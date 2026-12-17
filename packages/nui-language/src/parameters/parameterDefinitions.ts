@@ -163,7 +163,6 @@ const parameterDefinitionsForElement = (
           kind: "number",
           emptyInputDefaultValue: 1,
         },
-        { key: "showGenerated", label: "生成結果を表示", kind: "boolean" },
       ];
     case "moduleInstance":
       return [...commonParameters];

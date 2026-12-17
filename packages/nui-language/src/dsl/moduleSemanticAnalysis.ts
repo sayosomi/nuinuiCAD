@@ -2014,6 +2014,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
                 }
               };
             };
+            if (isRangeGeometryBinderPath(path)) return unsupportedOnKnownGeometry();
             if (!publicMember && activeGeometryValueBinder && !path.absolute && path.segments.length === 1 &&
                 path.segments[0] === activeGeometryValueBinder.name) {
               const property = sourceNumericGeometryPropertyForStaticTarget(
@@ -2028,9 +2029,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               return resolution?.target?.kind === "geometryValueForBinder" &&
                 resolution.target.binderId === activeGeometryValueBinder.binderId ? { node, resolution } : null;
             }
-            const lookup = ownerIndex === null
-              ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
-              : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
+            // A simple authored # receiver can be the active statement-for
+            // binder. Its overlay takes precedence over ordinary root names,
+            // just as in resolveGeometryProperty; qualified roles stay lexical.
+            const iterationOverlay = ownerIndex === null && !publicMember && !path.absolute && path.segments.length === 1
+              ? resolveModuleLexicalPath(lookupIndex, ownerIndex, path)
+              : undefined;
+            const lookup = iterationOverlay?.kind === "iteration" ? iterationOverlay
+              : ownerIndex === null
+                ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path, { authoredRolePath: true })
+                : resolveModuleLexicalPath(lookupIndex, ownerIndex, path);
             if (publicMember && lookup.kind === "resolved" && lookup.declaration.kind === "extract") {
               const selected = resolveSourceGeneratedPart(sourceNamespace, lookup.declaration, publicMember.name);
               if (selected.kind !== "resolved" || selected.declaration.kind !== "geometry" ||
@@ -2773,6 +2781,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   // Scoped aliases reuse the resolved record owner; only the selected arm
   // sees its required type and collection-backed field projection.
   const activeRecordMatchBindings: { name: string; source: Extract<RecordSourceLookup, { kind: "record" }> }[] = [];
+  let activeRangeGeometryBinderName: string | null = null;
+  const isRangeGeometryBinderPath = (path: ReturnType<typeof parseDslReferenceToken>) =>
+    activeRangeGeometryBinderName !== null && !path.absolute && path.segments[0] === activeRangeGeometryBinderName;
   let activeGeometryValueBinder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> | null = null;
   let activeRecordValueBinder: Extract<ModuleRecordSourceTarget, { kind: "recordValueForBinder" }> | null = null;
   const constructionInputResolutionStack = new Set<string>();
@@ -2871,6 +2882,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         { presentation: { key: "diagnostic.optional-value-required" } }
       ));
       return semantic(null, "invalid");
+    }
+    if (activeRangeGeometryBinderName) {
+      const parsed = parseDslSourceReference(trimmed);
+      if (parsed.kind === "valid" && isRangeGeometryBinderPath(parseDslReferenceToken(parsed.reference.pathText))) {
+        addLocal(statementIndex, issue("module-geometry-type-mismatch", semanticSpan,
+          `数値 range の binder「${activeRangeGeometryBinderName}」は図形として使用できません。`, {
+            presentation: { key: "diagnostic.module-geometry-type-mismatch", parameters: { target: activeRangeGeometryBinderName } }
+          }));
+        return semantic(null, "invalid");
+      }
     }
     if (activeGeometryValueBinder) {
       const binderPath = parseDslSourceReference(trimmed);
@@ -5752,6 +5773,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const pointPath = /^(start|end)\.(x|y)$/.exec(reference.property);
     const resolvedProperty = pointPath ? pointPath[2]! : reference.property;
     const resolvedPointKey = pointPath ? pointPath[1] : undefined;
+    if (isRangeGeometryBinderPath(parseDslReferenceToken(reference.elementName))) return unknownProperty();
     if (activeGeometryValueBinder) {
       const binderPath = parseDslReferenceToken(reference.elementName);
       if (!binderPath.absolute && binderPath.segments.length === 1 && binderPath.segments[0] === activeGeometryValueBinder.name) {
@@ -9029,6 +9051,34 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
   }
 
+  // Both scalar and geometry range maps use authored numeric operands. Resolve
+  // those operands in the surrounding scope, before installing the map binder.
+  const analyzeValueForRangeBounds = (
+    statementIndex: number,
+    ownerIndex: number | null,
+    range: { min: { text: string; span: DslSpan }; max: { text: string; span: DslSpan }; step: { text: string; span: DslSpan } }
+  ) => {
+    const analyzeBound = (bound: { text: string; span: DslSpan }) => analyzeExpression(
+      statementIndex, ownerIndex, bound.text, bound.span, { kind: "number" },
+      reference => ownerIndex === null
+        ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
+        : resolveBodyScalar(statementIndex, ownerIndex, reference),
+      undefined,
+      reference => resolveGeometryProperty(statementIndex, ownerIndex, reference),
+      ownerIndex === null ? undefined : reference => resolveGeometry(
+        statementIndex, ownerIndex, reference.name, reference.span,
+        reference.expectedGeometryType, {
+          expectedInterfaceType: reference.expectedGeometryType,
+          role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
+        }
+      ), ownerIndex === null ? [] : undefined
+    );
+    const min = analyzeBound(range.min);
+    const max = analyzeBound(range.max);
+    const step = analyzeBound(range.step);
+    return min?.type && max?.type && step?.type ? { min, max, step } : null;
+  };
+
   if (input.stagedRootScalarReferenceRoles) {
     for (const value of sourceNamespace.geometryArraySemanticAnalysis?.genericValues ?? []) {
       if (value.ownerModuleDefinitionStatementIndex !== null || !value.value) continue;
@@ -9047,7 +9097,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         if (!sourceElementType || !resultElementType) return;
         const raw = statement.initializer.slice(mapped.bodySpan.start - initializerStart, mapped.bodySpan.end - initializerStart);
         // Maps without a member operator need only the existing typed pass.
-        if (!raw.includes(".")) return;
+        if (!mapped.rangeSource && !raw.includes(".")) return;
         const previous = suppressLocalDiagnostics;
         const shadowedMembers = new Map<number, DslSpan>();
         suppressLocalDiagnostics = true; // The canonical root typed initializer reports body diagnostics.
@@ -9063,10 +9113,16 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             return resolveSourceScalar(value.statementIndex, null, reference.name, null, reference.span);
           }, undefined, ref => resolveGeometryProperty(value.statementIndex, null, ref),
           undefined, [], undefined, { name: mapped.binder, onRejectedMember: span => { shadowedMembers.set(span.start, span); } });
-          if (body?.references.some(ref => ref.authoredMember && ref.resolution === "resolved")) {
+          suppressLocalDiagnostics = previous;
+          const rangeBounds = mapped.rangeSource
+            ? analyzeValueForRangeBounds(value.statementIndex, null, mapped.rangeSource)
+            : null;
+          if (body && (mapped.rangeSource ? body.type && rangeBounds :
+            body.references.some(ref => ref.authoredMember && ref.resolution === "resolved"))) {
             rootMappedScalarCollectionBodies.set(mapped.binderId, {
               statementId: value.statementId, statementIndex: value.statementIndex, binderId: mapped.binderId,
-              sourceElementType: mapped.sourceElementType, resultElementType: mapped.resultElementType, body
+              sourceElementType: mapped.sourceElementType, resultElementType: mapped.resultElementType,
+              ...(rangeBounds ? { rangeBounds } : {}), body
             });
           }
         } finally { suppressLocalDiagnostics = previous; }
@@ -9126,6 +9182,27 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     analyzeRootCollectionControlFlow(value.value, value.statementIndex, value.source);
   }
 
+  const geometryMapScalarResolver = (
+    mapped: GeometryArrayMappedValue, statementId: string, statementIndex: number, ownerIndex: number | null
+  ) => (reference: { name: string; span: DslSpan }): ReferenceResolution => {
+    if (mapped.rangeSource) {
+      const path = parseDslReferenceToken(reference.name);
+      if (!path.absolute && path.segments.length === 1 && path.segments[0] === mapped.binder) {
+        return {
+          target: {
+            kind: "valueForBinder", binderId: mapped.binderId, statementId, statementIndex,
+            name: mapped.binder, sourceElementType: { kind: "number" }
+          },
+          type: { kind: "number" },
+          resolution: "resolved"
+        };
+      }
+    }
+    return ownerIndex === null
+      ? resolveSourceScalar(statementIndex, null, reference.name, null, reference.span)
+      : resolveBodyScalar(statementIndex, ownerIndex, reference);
+  };
+
   // Geometry collection maps use the existing geometry-value semantic parser
   // and a narrow immutable binder overlay. The collection owner supplies the
   // source identity/type; this pass owns the body spans and resolved leaves.
@@ -9135,12 +9212,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const initializerSpan = statement?.kind === "typedDeclaration" ? statement.payloadSpans.initializer : undefined;
     if (!statement || statement.kind !== "typedDeclaration" || !initializerSpan) continue;
     const mapped = value.value;
+    if (mapped.rangeSource) {
+      const bounds = analyzeValueForRangeBounds(value.statementIndex, null, mapped.rangeSource);
+      if (!bounds) continue;
+      mapped.rangeBounds = bounds;
+    }
+    const scalarResolver = geometryMapScalarResolver(mapped, value.statementId, value.statementIndex, null);
     const bodyRaw = statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start);
     const bodySource = `${" ".repeat(mapped.bodySpan.start)}${bodyRaw}`;
     const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
     for (const parserDiagnostic of parsedBody.diagnostics) addLocal(value.statementIndex, issue(parserDiagnostic.code, parserDiagnostic.span, parserDiagnostic.message));
     if (!parsedBody.ast) continue;
-    const binder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> = {
+    const binder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> | null = mapped.rangeSource ? null : {
       kind: "geometryValueForBinder",
       binderId: mapped.binderId,
       statementId: value.statementId,
@@ -9150,6 +9233,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
     const previousBinder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> | null = activeGeometryValueBinder;
     activeGeometryValueBinder = binder;
+    const previousRangeBinder: string | null = activeRangeGeometryBinderName;
+    activeRangeGeometryBinderName = mapped.rangeSource ? mapped.binder : null;
     try {
       const body = parseGeometryValueExpression({
         statementIndex: value.statementIndex,
@@ -9163,7 +9248,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           raw,
           span,
           expectedType,
-          (reference) => resolveSourceScalar(value.statementIndex, null, reference.name, null, reference.span),
+          scalarResolver,
           undefined,
           (reference) => resolveGeometryProperty(value.statementIndex, null, reference),
           (reference) => resolveGeometry(value.statementIndex, null, reference.name, reference.span, reference.expectedGeometryType, {
@@ -9189,6 +9274,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           span,
           expectedInterfaceType,
           {
+            ...(mapped.rangeSource ? { scalarResolver } : {}),
             geometryPropertyResolver: (reference) => resolveGeometryProperty(value.statementIndex, null, reference)
           }
         ),
@@ -9197,6 +9283,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (body) mapped.body = body;
     } finally {
       activeGeometryValueBinder = previousBinder;
+      activeRangeGeometryBinderName = previousRangeBinder;
     }
   }
 
@@ -9334,6 +9421,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         const sourceElementType = scalarTypeOfDslValueType(mapped.sourceElementType);
         const resultElementType = scalarTypeOfDslValueType(mapped.resultElementType);
         if (!sourceElementType || !resultElementType) continue;
+        const rangeBounds = mapped.rangeSource
+          ? analyzeValueForRangeBounds(value.statementIndex, definition.statementIndex, mapped.rangeSource)
+          : null;
+        if (mapped.rangeSource && !rangeBounds) continue;
         const bodyRaw = statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start);
         const semantic = analyzeExpression(
         value.statementIndex,
@@ -9381,6 +9472,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             binderId: mapped.binderId,
             sourceElementType: mapped.sourceElementType,
             resultElementType: mapped.resultElementType,
+            ...(rangeBounds ? { rangeBounds } : {}),
             body: semantic
           });
         }
@@ -9408,79 +9500,90 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const initializerSpan = statement.payloadSpans.initializer;
       if (!initializerSpan) continue;
       for (const mapped of geometryMappedValuesOf(value.value)) {
-      const bodyRaw = statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start);
-      const bodySource = `${" ".repeat(mapped.bodySpan.start)}${bodyRaw}`;
-      const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
-      for (const parserDiagnostic of parsedBody.diagnostics) addLocal(value.statementIndex, issue(parserDiagnostic.code, parserDiagnostic.span, parserDiagnostic.message));
-      if (!parsedBody.ast) continue;
-      const binder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> = {
-        kind: "geometryValueForBinder",
-        binderId: mapped.binderId,
-        statementId: value.statementId,
-        statementIndex: value.statementIndex,
-        name: mapped.binder,
-        sourceElementType: mapped.sourceElementType
-      };
-      const previousBinder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> | null = activeGeometryValueBinder;
-      activeGeometryValueBinder = binder;
-      try {
-        const body = parseGeometryValueExpression({
-          statementIndex: value.statementIndex,
-          ownerIndex: definition.statementIndex,
-          source: bodySource,
-          node: parsedBody.ast,
-          expectedInterfaceType: mapped.resultElementType,
-          analyzeScalar: (raw, span, expectedType) => analyzeExpression(
-            value.statementIndex,
-            definition.statementIndex,
-            raw,
-            span,
-            expectedType,
-            (reference) => resolveBodyScalar(value.statementIndex, definition.statementIndex, reference),
-            undefined,
-            (reference) => resolveGeometryProperty(value.statementIndex, definition.statementIndex, reference),
-            (reference) => resolveGeometry(value.statementIndex, definition.statementIndex, reference.name, reference.span, reference.expectedGeometryType, {
-              expectedInterfaceType: reference.expectedGeometryType,
-              role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
-            })
-          ),
-          resolveReference: (raw, span) => resolveGeometry(
-            value.statementIndex,
-            definition.statementIndex,
-            raw,
-            span,
-            mapped.resultElementType === "point" ? "point" : "line",
-            {
-              expectedInterfaceType: mapped.resultElementType,
-              role: mapped.resultElementType === "point" ? "pointReference" : "lineReference"
-            }
-          ),
-          parseConstruction: (raw, span, expectedInterfaceType) => parseGeometryValueConstruction(
-            value.statementIndex,
-            definition.statementIndex,
-            raw,
-            span,
-            expectedInterfaceType,
-            {
-              geometryPropertyResolver: (reference) => resolveGeometryProperty(value.statementIndex, definition.statementIndex, reference)
-            }
-          ),
-          addDiagnostic: (diagnostic) => addLocal(value.statementIndex, diagnostic)
-        });
-        if (body) {
-          mapped.body = body;
-          mappedGeometryCollectionBodies.push({
-            statementId: value.statementId,
-            statementIndex: value.statementIndex,
-            binderId: mapped.binderId,
-            sourceElementType: mapped.sourceElementType,
-            resultElementType: mapped.resultElementType,
-            body
-          });
+        if (mapped.rangeSource) {
+          const bounds = analyzeValueForRangeBounds(value.statementIndex, definition.statementIndex, mapped.rangeSource);
+          if (!bounds) continue;
+          mapped.rangeBounds = bounds;
         }
-      } finally {
-        activeGeometryValueBinder = previousBinder;
-      }
+        const scalarResolver = geometryMapScalarResolver(mapped, value.statementId, value.statementIndex, definition.statementIndex);
+        const bodyRaw = statement.initializer.slice(mapped.bodySpan.start - initializerSpan.start, mapped.bodySpan.end - initializerSpan.start);
+        const bodySource = `${" ".repeat(mapped.bodySpan.start)}${bodyRaw}`;
+        const parsedBody = parseScalarExpression(bodySource, mapped.bodySpan, { allowOpaqueNamedCalls: true, rolePostfix: input.stagedRootScalarReferenceRoles });
+        for (const parserDiagnostic of parsedBody.diagnostics) addLocal(value.statementIndex, issue(parserDiagnostic.code, parserDiagnostic.span, parserDiagnostic.message));
+        if (!parsedBody.ast) continue;
+        const binder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> | null = mapped.rangeSource ? null : {
+          kind: "geometryValueForBinder",
+          binderId: mapped.binderId,
+          statementId: value.statementId,
+          statementIndex: value.statementIndex,
+          name: mapped.binder,
+          sourceElementType: mapped.sourceElementType
+        };
+        const previousBinder: Extract<ModuleGeometrySourceTarget, { kind: "geometryValueForBinder" }> | null = activeGeometryValueBinder;
+        activeGeometryValueBinder = binder;
+        const previousRangeBinder: string | null = activeRangeGeometryBinderName;
+        activeRangeGeometryBinderName = mapped.rangeSource ? mapped.binder : null;
+        try {
+          const body = parseGeometryValueExpression({
+            statementIndex: value.statementIndex,
+            ownerIndex: definition.statementIndex,
+            source: bodySource,
+            node: parsedBody.ast,
+            expectedInterfaceType: mapped.resultElementType,
+            analyzeScalar: (raw, span, expectedType) => analyzeExpression(
+              value.statementIndex,
+              definition.statementIndex,
+              raw,
+              span,
+              expectedType,
+              scalarResolver,
+              undefined,
+              (reference) => resolveGeometryProperty(value.statementIndex, definition.statementIndex, reference),
+              (reference) => resolveGeometry(value.statementIndex, definition.statementIndex, reference.name, reference.span, reference.expectedGeometryType, {
+                expectedInterfaceType: reference.expectedGeometryType,
+                role: reference.expectedGeometryType === "point" ? "pointReference" : "lineReference"
+              })
+            ),
+            resolveReference: (raw, span) => resolveGeometry(
+              value.statementIndex,
+              definition.statementIndex,
+              raw,
+              span,
+              mapped.resultElementType === "point" ? "point" : "line",
+              {
+                expectedInterfaceType: mapped.resultElementType,
+                role: mapped.resultElementType === "point" ? "pointReference" : "lineReference"
+              }
+            ),
+            parseConstruction: (raw, span, expectedInterfaceType) => parseGeometryValueConstruction(
+              value.statementIndex,
+              definition.statementIndex,
+              raw,
+              span,
+              expectedInterfaceType,
+              {
+                ...(mapped.rangeSource ? { scalarResolver } : {}),
+                geometryPropertyResolver: (reference) => resolveGeometryProperty(value.statementIndex, definition.statementIndex, reference)
+              }
+            ),
+            addDiagnostic: (diagnostic) => addLocal(value.statementIndex, diagnostic)
+          });
+          if (body) {
+            mapped.body = body;
+            mappedGeometryCollectionBodies.push({
+              statementId: value.statementId,
+              statementIndex: value.statementIndex,
+              binderId: mapped.binderId,
+              sourceElementType: mapped.sourceElementType,
+              ...(mapped.rangeSource && mapped.rangeBounds ? { rangeBounds: mapped.rangeBounds } : {}),
+              resultElementType: mapped.resultElementType,
+              body
+            });
+          }
+        } finally {
+          activeGeometryValueBinder = previousBinder;
+          activeRangeGeometryBinderName = previousRangeBinder;
+        }
       }
     }
     mappedGeometryCollectionBodiesByDefinition.set(definition.statementIndex, mappedGeometryCollectionBodies);
@@ -10002,6 +10105,11 @@ export const decorateDocumentQualifiedModuleSemantics = (
     })),
     mappedScalarCollectionBodies: definition.mappedScalarCollectionBodies.map((mapped) => ({
       ...mapped,
+      ...(mapped.rangeBounds ? { rangeBounds: {
+        min: mapExpression(mapped.rangeBounds.min),
+        max: mapExpression(mapped.rangeBounds.max),
+        step: mapExpression(mapped.rangeBounds.step)
+      } } : {}),
       body: mapExpression(mapped.body)
     })),
     mappedRecordCollectionBodies: (definition.mappedRecordCollectionBodies ?? []).map((mapped) => ({
@@ -10011,6 +10119,11 @@ export const decorateDocumentQualifiedModuleSemantics = (
     })),
     mappedGeometryCollectionBodies: (definition.mappedGeometryCollectionBodies ?? []).map((mapped) => ({
       ...mapped,
+      ...(mapped.rangeBounds ? { rangeBounds: {
+        min: mapExpression(mapped.rangeBounds.min),
+        max: mapExpression(mapped.rangeBounds.max),
+        step: mapExpression(mapped.rangeBounds.step)
+      } } : {}),
       body: mapGeometryValueExpression(mapped.body)
     })),
     localGeometryValues: definition.localGeometryValues.map((value) => ({
@@ -10158,7 +10271,13 @@ export const decorateDocumentQualifiedModuleSemantics = (
       [key, { ...definition, value: mapRecordFieldValueExpression(definition.value) }])) } : {}),
     ...(analysis.rootMappedScalarCollectionBodies ? {
       rootMappedScalarCollectionBodies: new Map([...analysis.rootMappedScalarCollectionBodies].map(([id, mapped]) =>
-        [id, { ...mapped, body: mapExpression(mapped.body) }]))
+        [id, {
+          ...mapped, body: mapExpression(mapped.body),
+          ...(mapped.rangeBounds ? { rangeBounds: {
+            min: mapExpression(mapped.rangeBounds.min), max: mapExpression(mapped.rangeBounds.max),
+            step: mapExpression(mapped.rangeBounds.step)
+          } } : {})
+        }]))
     } : {}),
     mappedRecordCollectionBodies: analysis.mappedRecordCollectionBodies.map((mapped) => ({
       ...mapped,

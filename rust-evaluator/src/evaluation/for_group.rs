@@ -390,6 +390,55 @@ impl ScalarDocumentBindingResolver for IterationScalarBindingResolver<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AscendingRangeError {
+    NonFiniteMin,
+    NonFiniteMax,
+    NonFiniteStep,
+    MinGreaterThanMax,
+    NonPositiveStep,
+    IterationLimit,
+}
+
+/// The single numeric range rule for statement-for and value-for. The caller
+/// supplies resolved numbers from its own lexical/evaluation frame.
+pub(crate) fn ascending_range_values(
+    min: f64,
+    max: f64,
+    step: f64,
+) -> Result<Vec<f64>, AscendingRangeError> {
+    if !min.is_finite() {
+        return Err(AscendingRangeError::NonFiniteMin);
+    }
+    if !max.is_finite() {
+        return Err(AscendingRangeError::NonFiniteMax);
+    }
+    if !step.is_finite() {
+        return Err(AscendingRangeError::NonFiniteStep);
+    }
+    if min > max {
+        return Err(AscendingRangeError::MinGreaterThanMax);
+    }
+    if step <= 0.0 {
+        return Err(AscendingRangeError::NonPositiveStep);
+    }
+    let mut values = Vec::new();
+    for iteration_index in 0..=1000 {
+        let value = min + iteration_index as f64 * step;
+        if !matches!(
+            value.partial_cmp(&max),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        ) {
+            break;
+        }
+        values.push(value);
+        if values.len() > 1000 {
+            return Err(AscendingRangeError::IterationLimit);
+        }
+    }
+    Ok(values)
+}
+
 /// Reads and validates a forGroup element's min/max/step. Shared by the
 /// mutation-scheduler and generic forGroup runtimes - this has no
 /// resolver/environment dependency, so the same validation applies
@@ -421,88 +470,41 @@ pub(crate) fn for_group_loop_values(
         &local_variables.1,
     );
     let (min, max, step) = min.zip(max).zip(step).map(|((a, b), c)| (a, b, c))?;
-    let error = |message: String, state: &mut EvaluationState| {
-        state.errors.push(DependencyError {
-            code: None,
-            element_id: element_id(element).unwrap_or_default(),
-            element_name: element_name(element),
-            missing_dependency_id: element_id(element).unwrap_or_default(),
-            missing_dependency_name: Some(element_name(element).into()),
-            message,
-        });
-    };
-    if !min.is_finite() {
-        error(
-            format!(
-                "{} の min は有限の値にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    if !max.is_finite() {
-        error(
-            format!(
-                "{} の max は有限の値にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    if !step.is_finite() {
-        error(
-            format!(
-                "{} の step は有限の値にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    if min > max {
-        error(
-            format!(
-                "{} の min は max 以下にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    if step <= 0.0 {
-        error(
-            format!(
-                "{} の step は0より大きい値にしてください。",
-                element_name(element)
-            ),
-            state,
-        );
-        return None;
-    }
-    let mut values = Vec::new();
-    for iteration_index in 0..=1000 {
-        let value = min + iteration_index as f64 * step;
-        if !matches!(
-            value.partial_cmp(&max),
-            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-        ) {
-            return Some(values);
-        }
-        values.push(value);
-        if values.len() > 1000 {
-            error(
-                format!(
-                    "{} の範囲は1000回以下にしてください。",
-                    element_name(element)
-                ),
-                state,
-            );
-            return None;
+    match ascending_range_values(min, max, step) {
+        Ok(values) => Some(values),
+        Err(reason) => {
+            let name = element_name(element);
+            let message = match reason {
+                AscendingRangeError::NonFiniteMin => {
+                    format!("{name} の min は有限の値にしてください。")
+                }
+                AscendingRangeError::NonFiniteMax => {
+                    format!("{name} の max は有限の値にしてください。")
+                }
+                AscendingRangeError::NonFiniteStep => {
+                    format!("{name} の step は有限の値にしてください。")
+                }
+                AscendingRangeError::MinGreaterThanMax => {
+                    format!("{name} の min は max 以下にしてください。")
+                }
+                AscendingRangeError::NonPositiveStep => {
+                    format!("{name} の step は0より大きい値にしてください。")
+                }
+                AscendingRangeError::IterationLimit => {
+                    format!("{name} の範囲は1000回以下にしてください。")
+                }
+            };
+            state.errors.push(DependencyError {
+                code: None,
+                element_id: element_id(element).unwrap_or_default(),
+                element_name: name,
+                missing_dependency_id: element_id(element).unwrap_or_default(),
+                missing_dependency_name: Some(element_name(element).into()),
+                message,
+            });
+            None
         }
     }
-    Some(values)
 }
 
 fn generated_for_element_id(
@@ -907,8 +909,7 @@ mod tests {
             "variableName": "i",
             "min": min,
             "max": max,
-            "step": step,
-            "showGenerated": false
+            "step": step
         })
     }
 

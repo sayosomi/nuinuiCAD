@@ -284,7 +284,7 @@ it("#2161 retains ordered mixed selection and never restores a retired visibilit
     "nui 1",
     "point A = coordinate(x: 0, y: 0)",
     "point C = coordinate(x: 20, y: 0)",
-    "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+    "for i in range(min: 0, max: 2, step: 1) {",
     "  point Mark = coordinate(x: i * 6, y: 5)", "}"
   ].join("\n"));
   expect(fixture.compiled!.diagnostics).toEqual([]);
@@ -332,7 +332,7 @@ it("#2161 retains ordered mixed selection and never restores a retired visibilit
     "moveBezierHandleByDelta", "groupSelectedElements", "ungroupSelectedGroup",
     "wrapSelectedElementsInConditionalGroup", "addElseBranchToSelectedConditionalGroup",
     "deleteElseBranchFromSelectedConditionalGroup", "wrapSelectedElementsInForGroup",
-    "toggleSelectedForGroupGenerated", "indentSelectedElements", "outdentSelectedElements",
+    "indentSelectedElements", "outdentSelectedElements",
     "cycleElementActivity", "setElementActivity", "setSelectedElementsVisible",
     "setSelectedElementsHidden", "setSelectedElementsDisabled", "moveElementToInsertionIndex",
     "duplicateAsSnapshot",
@@ -485,16 +485,15 @@ describe("#2161 editable Canvas controls remain available", () => {
     expect(named("B")).toMatchObject({ parentGroupId: group.id, conditionalBranch: "then" });
   });
 
-  it("wraps an authored point in a loop and changes the loop's generated display", () => {
+  it("wraps an authored point in a loop without a separate generated display command", () => {
     const { current, named, select } = setup([a, b]);
     select("A");
     commands.wrapSelectedElementsInForGroup.run();
     const loop = current().elements.find(element => element.type === "forGroup");
     if (loop?.type !== "forGroup") throw Error("expected a new authored loop");
     expect(named("A").parentGroupId).toBe(loop.id);
-    useCadUiStore.setState({ selectedElementId: loop.id, selectedElementIds: [loop.id] });
-    commands.toggleSelectedForGroupGenerated.run();
-    expect(current().elements.find(element => element.id === loop.id)).toMatchObject({ showGenerated: !loop.showGenerated });
+    expect(commands).not.toHaveProperty("toggleSelectedForGroupGenerated");
+    expect(commands.toggleGroupExpanded).toBeDefined();
   });
 
   it("indents, outdents, and reorders an authored point", () => {

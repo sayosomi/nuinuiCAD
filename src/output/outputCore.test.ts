@@ -704,7 +704,7 @@ describe("SAY-64 output core", () => {
     const doc = sourceFor([
       "nui 1",
       "group Placed {",
-      "  for i in range(min: 1, max: 2, step: 1, showGenerated: true) {",
+      "  for i in range(min: 1, max: 2, step: 1) {",
       "    line Base = segment(start: (i, 0), end: (i + 5, 0))",
       "    line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 100), baseLines: [Base])",
       "  }",

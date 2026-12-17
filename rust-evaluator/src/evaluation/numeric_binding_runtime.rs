@@ -186,11 +186,12 @@ fn numeric_expression_mut<'a>(
     object.get_mut(parameter_key)
 }
 
-fn owns_point_iteration_binder(
+fn owns_geometry_iteration_property(
     consumer_id: &str,
     binder_id: &str,
+    property: &str,
     elements_by_id: &HashMap<&str, &Value>,
-    point_iteration_ids_by_owner: &HashMap<&str, String>,
+    geometry_iteration_by_owner: &HashMap<&str, (String, &str)>,
 ) -> bool {
     let Some(mut element) = elements_by_id.get(consumer_id).copied() else {
         return false;
@@ -211,9 +212,16 @@ fn owns_point_iteration_binder(
             Some("moduleInstance") => break,
             _ => return false,
         }
-        if point_iteration_ids_by_owner
+        if geometry_iteration_by_owner
             .get(owner_id)
-            .is_some_and(|id| id == binder_id)
+            .is_some_and(|(id, kind)| {
+                id == binder_id
+                    && match *kind {
+                        "point" => matches!(property, "x" | "y"),
+                        "line" | "path" => property == "length",
+                        _ => false,
+                    }
+            })
         {
             owns_id = true;
         }
@@ -330,7 +338,7 @@ fn validate_typed_expression_runtime_targets(
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
     consumer_id: &str,
-    point_iteration_ids_by_owner: &HashMap<&str, String>,
+    geometry_iteration_by_owner: &HashMap<&str, (String, &str)>,
     record_iteration: &RecordIterationAdmission<'_>,
 ) -> Result<(), String> {
     let mut pending = vec![(expression, Vec::<&str>::new())];
@@ -386,8 +394,7 @@ fn validate_typed_expression_runtime_targets(
                 ..
             } => {
                 if let Some(binder_id) = geometry_value_binder_id.as_deref() {
-                    if !matches!(property.as_str(), "x" | "y")
-                        || *r#type != ScalarType::Number
+                    if *r#type != ScalarType::Number
                         || !element_id.is_empty()
                         || geometry_value_point_key.is_some()
                         || geometry_value_occurrence.is_some()
@@ -395,16 +402,19 @@ fn validate_typed_expression_runtime_targets(
                         || for_group_template_element_id.is_some()
                         || for_group_index.is_some()
                         || geometry_collection_property_argument.is_some()
-                        || !owns_point_iteration_binder(
+                        || !owns_geometry_iteration_property(
                             consumer_id,
                             binder_id,
+                            property,
                             elements_by_id,
-                            point_iteration_ids_by_owner,
+                            geometry_iteration_by_owner,
                         )
                     {
-                        return Err(payload_error(
-                            "numeric binding typedExpression point binder is not owned by the consumer's lexical forGroup",
-                        ));
+                        // Preserve the existing Point rejection reason for x/y payloads.
+                        return Err(payload_error(match property.as_str() {
+                            "x" | "y" => "numeric binding typedExpression point binder is not owned by the consumer's lexical forGroup",
+                            _ => "numeric binding typedExpression geometry property is not owned by the consumer's lexical forGroup",
+                        }));
                     }
                     continue;
                 }
@@ -567,7 +577,7 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
     payload: &Value,
     elements_by_id: &HashMap<&str, &Value>,
     valid_binding_ids: &HashSet<&str>,
-    point_iteration_ids_by_owner: &HashMap<&str, String>,
+    geometry_iteration_by_owner: &HashMap<&str, (String, &str)>,
     binding_versions: Option<&ValidatedBindingVersions>,
 ) -> Result<Vec<ValidatedNumericBinding>, String> {
     let mut record_iteration_fields = HashMap::new();
@@ -676,7 +686,7 @@ pub(crate) fn validate_scoped_numeric_bindings_payload(
                 elements_by_id,
                 valid_binding_ids,
                 element_id.as_str(),
-                point_iteration_ids_by_owner,
+                geometry_iteration_by_owner,
                 &record_iteration,
             )?;
         }

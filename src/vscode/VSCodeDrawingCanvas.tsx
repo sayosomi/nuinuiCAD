@@ -2632,6 +2632,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           : creationCommandContext;
         return dispatchCommand(commandId, commandContext);
       },
+      conversionPointPickRequestId: coordinatePointConversionCanvasBasePick &&
+        isCoordinatePointConversionPickTarget(activePointPickTarget) ? coordinatePointConversionSession?.requestId : undefined,
       filterPointPickCandidates: coordinatePointConversionSession &&
         isCoordinatePointConversionPickTarget(activePointPickTarget)
         ? (candidates) => candidates

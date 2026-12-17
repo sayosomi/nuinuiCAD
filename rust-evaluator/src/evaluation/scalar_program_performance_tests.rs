@@ -37,7 +37,6 @@ fn evaluate(program: Value) -> EvaluationPayload {
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,

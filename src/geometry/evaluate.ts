@@ -73,10 +73,7 @@ import {
   type NumericBindingRuntimeEntry,
   type TransformationNumericBindingRuntimeEntry
 } from "./numericBindingRuntime";
-import {
-  resolveConditionalGroupCondition,
-  resolveForGroupEffectiveShowGenerated
-} from "./controlBooleanRuntime";
+import { resolveConditionalGroupCondition } from "./controlBooleanRuntime";
 import type { TypedScalarExpression } from "@nuinuicad/nui-language";
 import type { ConditionEvaluationTrace } from "../scalars/conditionEvaluationTrace";
 import type { ScalarEvaluation } from "@nuinuicad/nui-language";
@@ -190,12 +187,6 @@ export type EvaluateElementsOptions = {
    */
   conditionalGroupConditionsByElementId?: ReadonlyMap<ElementId, TypedScalarExpression>;
   /**
-   * Task 25's elementId-keyed `forGroup.showGenerated` bindings (already
-   * re-keyed by controlBooleanRuntime.ts's buildControlBooleanRuntimeEntries).
-   * Never affects iteration count/rows - presentation-only.
-   */
-  controlBooleanEntries?: readonly PropertyBindingRuntimeEntry[];
-  /**
    * Task 27's elementId-keyed compiled TextTemplateAst (already re-keyed by
    * textTemplateRuntime.ts's buildTextTemplateEntriesByElementId - never
    * built here). Unlike every entry above, this does NOT require
@@ -208,7 +199,7 @@ export type EvaluateElementsOptions = {
    * Task 27's elementId-keyed bare `@binding` `text.text` property source
    * (already re-keyed from textTemplateRuntime.ts's
    * buildTextPropertyBindingRuntimeEntries). Requires `scalarProgram`, like
-   * propertyBindingEntries/controlBooleanEntries above - a bound reference
+   * propertyBindingEntries above - a bound reference
    * always implies a typed declaration exists.
    */
   textPropertyBindingEntries?: readonly PropertyBindingRuntimeEntry[];
@@ -277,9 +268,9 @@ export const evaluateElements = (
   if (options.numericBindingEntries?.length && !options.scalarProgram) {
     throw new Error("evaluateElements: numericBindingEntries was given without a scalarProgram");
   }
-  if ((options.controlBooleanEntries?.length || options.conditionalGroupConditionsByElementId?.size) && !options.scalarProgram) {
+  if (options.conditionalGroupConditionsByElementId?.size && !options.scalarProgram) {
     throw new Error(
-      "evaluateElements: controlBooleanEntries/conditionalGroupConditionsByElementId was given without a " +
+      "evaluateElements: conditionalGroupConditionsByElementId was given without a " +
         "scalarProgram - a caller must always derive these from the same compiled document (see " +
         "controlBooleanRuntime.ts), never one without the other"
     );
@@ -374,7 +365,6 @@ export const evaluateElements = (
   const conditionInactiveElementIds = new Set<ElementId>();
   const conditionEvaluationTraces = new Map<ElementId, ConditionEvaluationTrace>();
   const effectiveEnabledIds = new Set<ElementId>();
-  const forGroupEffectiveShowGeneratedIds = new Set<ElementId>();
   const templateDescendantIds = forGroupTemplateDescendantIds(elements);
   const forGroupGeneratedRows: EvaluationResult["forGroupGeneratedRows"] = [];
   const moduleParameterOccurrences = new Map<string, ElementId>();
@@ -425,6 +415,9 @@ export const evaluateElements = (
     frameInputIdsByOwner.set(owner.ownerStatementId, ids);
   }
   const geometryRuntime = {
+    resolveIterationGeometryProperty: (
+      reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>, sourceOrder: number
+    ) => resolveGeometryPropertyForEvaluation(reference, sourceOrder),
     geometryValueErrors,
     attemptedGeometryMapOccurrences,
     serviceGeometryDemand: (demand: import("../scalars/expressionEvaluator").GeometryMaterializationDemand) => {
@@ -755,9 +748,6 @@ export const evaluateElements = (
     if (bucket) bucket.push(entry);
     else transformationNumericBindingsByRecipeId.set(entry.recipeId, [entry]);
   }
-  const controlBooleanEntriesByElementId = options.controlBooleanEntries
-    ? groupPropertyBindingRuntimeEntriesByElement(options.controlBooleanEntries)
-    : undefined;
   const conditionalGroupConditionsByElementId = options.conditionalGroupConditionsByElementId;
   const textPropertyBindingEntriesByElementId = options.textPropertyBindingEntries
     ? groupPropertyBindingRuntimeEntriesByElement(options.textPropertyBindingEntries)
@@ -1132,7 +1122,21 @@ export const evaluateElements = (
       executionPosition: target.executionPosition,
       construction: target.program
     };
-    withGeometryBinder(target.binderId, target.source, () => evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance));
+    if (target.source.kind === "rangeNumber") {
+      const previousLookup = activeGeometryValueBindingLookup;
+      const fallback = geometryValueBindingLookup();
+      const value = target.source.value;
+      activeGeometryValueBindingLookup = id => id === target.binderId
+        ? { status: "ok", type: { kind: "number" }, value: { kind: "number", value } }
+        : fallback(id);
+      try {
+        evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance);
+      } finally {
+        activeGeometryValueBindingLookup = previousLookup;
+      }
+    } else {
+      withGeometryBinder(target.binderId, target.source, () => evaluateGeometryValueEntry(entry, schedulerSourceOrder, skipLinearAdvance));
+    }
     return {
       kind: "geometryValue",
       occurrence: target.occurrence,
@@ -1172,6 +1176,7 @@ export const evaluateElements = (
           scalarBindingResolver.resolveOptionalMember!(target, type, evaluationSourceOrder)
       } : {})
     });
+    let collectionRangeIssue: string | undefined;
     const materializeCollectionNode = (
       node: import("../types/geometry").GeometryInputCollectionNode,
       seen: ReadonlySet<string> = new Set()
@@ -1196,12 +1201,10 @@ export const evaluateElements = (
             return computedGeometryValues.has(geometryValueOccurrenceKey(mapped.occurrence)) ? mapped : undefined;
           }
         };
-        const sourceNode = node.source.kind === "node"
-          ? node.source.node
-          : geometryCollectionNodesByValueId.get(node.source.valueId);
-        const length = sourceNode
-          ? geometryCollectionLengthForNode(sourceNode, scalarEnvironmentFor, collectionResolvers.resolveSourceCollectionNode)
-          : undefined;
+        const length = geometryCollectionLengthForNode(
+          node, scalarEnvironmentFor, collectionResolvers.resolveSourceCollectionNode, undefined,
+          issueCode => { collectionRangeIssue = issueCode; }
+        );
         if (length === undefined || !Number.isInteger(length) || length < 0) return null;
         const members: GeometryInputTarget[] = [];
         for (let index = 0; index < length; index += 1) {
@@ -1223,7 +1226,12 @@ export const evaluateElements = (
       }
       if (node.kind === "coalesce") {
         const left = materializeCollectionNode(node.leftBranch, seen);
-        return left ?? materializeCollectionNode(node.rightBranch, seen);
+        if (left) return left;
+        if (collectionRangeIssue !== undefined) return null;
+        const leftLength = geometryCollectionLengthForNode(node.leftBranch, scalarEnvironmentFor,
+          valueId => geometryCollectionNodesByValueId.get(valueId), seen, code => { collectionRangeIssue = code; });
+        if (collectionRangeIssue !== undefined || leftLength !== undefined) return null;
+        return materializeCollectionNode(node.rightBranch, seen);
       }
       const scrutinee = evaluateTypedExpression(node.scrutinee, scalarEnvironmentFor(node.sourceOrder));
       if (scrutinee.status !== "ok") return null;
@@ -1309,7 +1317,9 @@ export const evaluateElements = (
         return materializeGeometryValueMapTarget(target);
       }
       if (target.kind === "collectionValue") {
+        collectionRangeIssue = undefined;
         const selected = materializeCollectionNode(target.value);
+        if (!selected && collectionRangeIssue) invalid(target, collectionRangeIssue);
         if (!selected || selected.some((candidate) => candidate.kind === "collectionIndex" || candidate.kind === "collectionValue")) return null;
         return {
           kind: "collectionValue",
@@ -1369,7 +1379,9 @@ export const evaluateElements = (
         ? geometryCollectionNodesByValueId.get(target.collectionValueId)
         : undefined);
       if (collectionNode && containsDeferredGeometryValueMap(collectionNode)) {
+        let rangeSourceIssue: string | undefined;
         const collectionResolvers = {
+          onRangeSourceError: (issueCode: string) => { rangeSourceIssue = issueCode; },
           resolveSourceCollectionNode: (valueId: string) => geometryCollectionNodesByValueId.get(valueId),
           materializeGeometryValueMap: (mapTarget: Extract<GeometryInputTarget, { kind: "geometryValueMap" }>) => {
             // Selection remains valid when this mapped occurrence records a
@@ -1384,7 +1396,7 @@ export const evaluateElements = (
           collectionResolvers
         );
         if (!selected) {
-          invalid(target, "evaluation-collection-index-invalid");
+          invalid(target, rangeSourceIssue ?? "evaluation-collection-index-invalid");
           return null;
         }
         const mapped = selected.kind === "geometryValueMap"
@@ -2427,14 +2439,12 @@ export const evaluateElements = (
   const pushGeneratedVisibilityState = (
     generatedElement: CadElement,
     templateElement: CadElement,
-    showGenerated: boolean,
     forGroupElement: CadElement
   ) => {
-    if (showGenerated && (orderedVisibleEntries.size || orderedEnabledEntries.size)) {
+    if (orderedVisibleEntries.size || orderedEnabledEntries.size) {
       orderedGeneratedVisibility.push({ id: generatedElement.id, loopId: forGroupElement.id, templateId: templateElement.id });
     }
     if (
-      showGenerated &&
       effectiveVisibleIds.has(forGroupElement.id) &&
       effectiveVisibleIds.has(templateElement.id)
     ) {
@@ -2874,20 +2884,6 @@ export const evaluateElements = (
         forGroupExpectedOccurrenceCountByTemplateId.set(templateElement.id, expectedOccurrenceCount);
       }
 
-      // Evaluated once per forGroup entry, alongside min/max/step -
-      // never re-evaluated per iteration. Presentation-only: never gates ||
-      // alters the iteration loop below.
-      const showGeneratedEntry = controlBooleanEntriesByElementId?.get((sourceElement ?? element).id)?.[0];
-      const effectiveShowGenerated = showGeneratedEntry
-        ? resolveForGroupEffectiveShowGenerated(
-            showGeneratedEntry,
-            element.showGenerated,
-            lookupBinding,
-            resolveScalarGeometryProperty
-          )
-        : element.showGenerated;
-      if (effectiveShowGenerated) forGroupEffectiveShowGeneratedIds.add(element.id);
-
       const mutationOwner = options.forGroupMutationOwnerByElementId?.get((sourceElement ?? element).id);
       const moduleMutationOwner = options.moduleForGroupExecutionOwnerByElementId?.get((sourceElement ?? element).id);
       const iterationBindingId = mutationOwner?.iterationBindingId ?? moduleMutationOwner?.iterationBindingId ??
@@ -2997,6 +2993,23 @@ export const evaluateElements = (
         }
         if (node.kind === "geometryValueMap") {
           if (node.source.kind === "node") return node;
+          if (node.source.kind === "scalar") {
+            const source = node.source;
+            // A forwarded snapshot keeps its original occurrence generation.
+            if (source.capturedMembers) return node;
+            const length = scalarBindingResolver?.resolveCollectionLength?.(source.valueId, node.executionPosition);
+            if (length === undefined || !Number.isInteger(length) || length < 0 || length > 1000) return undefined;
+            const members: number[] = [];
+            for (let index = 0; index < length; index++) {
+              const result = scalarBindingResolver?.resolveCollectionIndex?.(
+                source.valueId, index, { kind: "number" }, length, node.executionPosition, node.executionPosition
+              );
+              if (result?.status !== "ok" || result.value.kind !== "number" || !Number.isFinite(result.value.value)) return undefined;
+              members.push(result.value.value);
+            }
+            return { ...node, source: { ...source, capturedMembers: members },
+              ...(runtimeGeneration === undefined ? {} : { runtimeGeneration }) };
+          }
           if (seen.has(node.source.valueId)) return undefined;
           const sourceNode = nodes.get(node.source.valueId);
           if (!sourceNode) return undefined;
@@ -3283,7 +3296,7 @@ export const evaluateElements = (
         let observedExit = -1;
         let observedDeclaration: { iteration: number; value: ScalarEvaluation } | undefined;
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
-        const outcome = linearMutationResolver.runForGroup({
+        const runOrderedForGroup = () => linearMutationResolver.runForGroup({
           ownerStatementId: mutationOwner.ownerStatementId,
           ...(frameInputs && options.typedDependencyGraph ? {
             activeBindingPrerequisites: (
@@ -3389,7 +3402,12 @@ export const evaluateElements = (
               expressionProbe = undefined;
             }
           } : {}),
-          onIterationStart: () => {
+          onIterationStart: (iterationIndex) => {
+            if (iterationGeometryMembersForLoop) {
+              const member = iterationGeometryMembersForLoop[iterationIndex];
+              if (member) activeGeometryMembersByBinderId.set(iterationBindingId, member);
+              else activeGeometryMembersByBinderId.delete(iterationBindingId);
+            }
             for (const entry of geometryValueProgram) {
               if (!entry.frameOwnerIds?.includes(mutationOwner.ownerStatementId)) continue;
               const key = geometryValueOccurrenceKey(entry.occurrence);
@@ -3459,7 +3477,7 @@ export const evaluateElements = (
           if (row) forGroupGeneratedRows.push(row);
           runtimeElements.push(generatedElement);
           runtimeElementsById.set(generatedElement.id, generatedElement);
-          pushGeneratedVisibilityState(generatedElement, templateElement, effectiveShowGenerated, element);
+          pushGeneratedVisibilityState(generatedElement, templateElement, element);
           withGeometryBinder(iterationBindingId, iterationGeometryMembersForLoop?.[context.iterationIndex], () => {
             evaluateRuntimeElement(
               generatedElement,
@@ -3472,6 +3490,11 @@ export const evaluateElements = (
           });
           return "completed";
         });
+        // Ordered scalar declarations run before their generated drawable.
+        // Keep the same active member for the whole iteration, including Exit.
+        const outcome = iterationGeometryMembersForLoop
+          ? withGeometryBinder(iterationBindingId, undefined, runOrderedForGroup)
+          : runOrderedForGroup();
         const completion = outcome === "completed" ? "complete" : "aborted";
         if (localLoopCapture && (nestedPath || localLoopInvocations === 1)) {
           localLoopInspectionResult = localLoopCapture.finish(completion);
@@ -3535,7 +3558,7 @@ export const evaluateElements = (
             runtimeElements.push(generatedElement);
             runtimeElementsById.set(generatedElement.id, generatedElement);
             if (templateElement) {
-              pushGeneratedVisibilityState(generatedElement, templateElement, effectiveShowGenerated, element);
+              pushGeneratedVisibilityState(generatedElement, templateElement, element);
             }
             evaluateRuntimeElement(
               generatedElement,
@@ -4929,7 +4952,6 @@ export const evaluateElements = (
     conditionInactiveElementIds,
     conditionEvaluationTraces,
     forGroupGeneratedRows,
-    forGroupEffectiveShowGeneratedIds,
     ...(moduleParameterOccurrences.size ? { moduleParameterOccurrences } : {}),
     ...(inspectionResult ? { inspectionResult } : {}),
     ...(localLoopInspectionResult && (!localLoopRequest?.ancestor || nestedParentInvocations === 1)

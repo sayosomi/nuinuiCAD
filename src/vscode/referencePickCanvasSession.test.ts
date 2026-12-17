@@ -652,7 +652,7 @@ group Outer {
   it("starts a valid fixed generated endpoint value read with its exact occurrence", () => {
     const reference = "G[1].end";
     const source = `nui 1
-for j in range(min: 0, max: 1, step: 1, showGenerated: true) {
+for j in range(min: 0, max: 1, step: 1) {
   line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0))
 }
 line H = segment(start: ${reference}, end: (10, 20))
@@ -735,7 +735,7 @@ line H = segment(start: ${reference}, end: (10, 20))
     const reference = "G[i].end";
     const source = `nui 1
 const i: number = 1
-for j in range(min: 0, max: 1, step: 1, showGenerated: true) {
+for j in range(min: 0, max: 1, step: 1) {
   line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0))
 }
 line H = segment(start: ${reference}, end: (10, 20))
@@ -760,11 +760,11 @@ line H = segment(start: ${reference}, end: (10, 20))
     expect(started.session).toBeNull();
   });
 
-  it("does not offer a generated endpoint when its loop hides generated geometry", () => {
+  it("does not offer a generated endpoint when its authored drawable is hidden", () => {
     const reference = "G[1].end";
     const source = `nui 1
-for j in range(min: 0, max: 1, step: 1, showGenerated: false) {
-  line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0))
+for j in range(min: 0, max: 1, step: 1) {
+  line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0), visible: false)
 }
 line H = segment(start: ${reference}, end: (10, 20))
 `;
@@ -800,7 +800,7 @@ line H = segment(start: ${reference}, end: (10, 20))
   it("rejects a future generated endpoint seed instead of selecting occurrence zero", () => {
     const reference = "G[1].end";
     const source = `nui 1
-for j in range(min: 0, max: 1, step: 1, showGenerated: true) {
+for j in range(min: 0, max: 1, step: 1) {
   line G = segment(start: (j * 20, 0), end: (j * 20 + 10, 0))
 }
 line H = segment(start: ${reference}, end: (10, 20))

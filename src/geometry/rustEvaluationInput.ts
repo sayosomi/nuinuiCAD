@@ -24,7 +24,7 @@ const rustGeometryInputTarget = (target: GeometryInputTarget): GeometryInputTarg
   if (withoutSourceText.kind === "geometryValueMap") {
     return {
       ...withoutSourceText,
-      source: rustGeometryInputTarget(withoutSourceText.source)
+      source: withoutSourceText.source.kind === "rangeNumber" ? withoutSourceText.source : rustGeometryInputTarget(withoutSourceText.source)
     } as GeometryInputTarget;
   }
   return withoutSourceText as GeometryInputTarget;
@@ -55,7 +55,6 @@ export type EvaluateDocumentInput = {
   bindingVersions?: RustBindingMutationPayload;
   propertyBindings?: readonly PropertyBindingRuntimeEntry[];
   numericBindings?: readonly NumericBindingRuntimeEntry[];
-  controlBooleanBindings?: readonly PropertyBindingRuntimeEntry[];
   geometryValueProgram?: EvaluateElementsOptions["geometryValueProgram"];
   geometryInputTargets?: Array<{
     elementId: ElementId;
@@ -141,7 +140,6 @@ export const buildRustEvaluationInput = (
           }
         }
       : {}),
-    ...(options.controlBooleanEntries?.length ? { controlBooleanBindings: options.controlBooleanEntries } : {}),
     ...(options.geometryValueProgram?.length ? { geometryValueProgram: options.geometryValueProgram } : {}),
     ...(options.geometryInputTargetsByElementId?.size
       ? {

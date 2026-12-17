@@ -149,7 +149,6 @@ use conditional_dependency_runtime::{
 };
 use control_boolean_runtime::{
     evaluate_scalar_expression_with_document_resolver, resolve_conditional_group_condition,
-    resolve_for_group_effective_show_generated,
 };
 use corner_radius_evaluator::evaluate_corner_radius_arc_line;
 use edge_extend_evaluator::{
@@ -203,14 +202,13 @@ use scalars::inspection::{
 };
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
-    validate_control_boolean_bindings_payload, validate_property_bindings_payload,
-    validate_scalar_program_for_inspection, validate_scalar_program_payload,
-    validate_text_property_bindings_payload, validate_text_templates_payload,
-    validate_typed_expression_payload, DependencyBindingSchedule, ForGroupExecutionRunOutcome,
-    ForGroupExecutionStatement, GeometryValueReleaseContext, ScalarBindingResolver,
-    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver, TypedScalarExpression,
-    ValidatedBindingVersions, ValidatedConditionExpression, ValidatedPropertyBinding,
-    ValidatedScalarProgram, ValidatedTextTemplate,
+    validate_property_bindings_payload, validate_scalar_program_for_inspection,
+    validate_scalar_program_payload, validate_text_property_bindings_payload,
+    validate_text_templates_payload, validate_typed_expression_payload, DependencyBindingSchedule,
+    ForGroupExecutionRunOutcome, ForGroupExecutionStatement, GeometryValueReleaseContext,
+    ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver,
+    TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
+    ValidatedPropertyBinding, ValidatedScalarProgram, ValidatedTextTemplate,
 };
 use split_line_evaluator::evaluate_split_line;
 use text_evaluator::{evaluate_text, TextTemplateContext};
@@ -1220,7 +1218,7 @@ fn decode_numeric_bindings(
     valid_binding_ids.extend(canonical_document_iteration_ids.iter().map(String::as_str));
     // This proof is offered per consumer, not to the global scalar binding
     // set. Bind the existing execution ID to its concrete authored loop and
-    // its decoded point collection, then check ancestry at each use.
+    // its decoded geometry collection, then check ancestry at each use.
     let mut duplicate_ids = HashSet::new();
     let mut seen_ids = HashSet::new();
     for id in input
@@ -1232,18 +1230,18 @@ fn decode_numeric_bindings(
             duplicate_ids.insert(id);
         }
     }
-    let point_iteration_ids_by_owner: HashMap<_, _> = input
+    let geometry_iteration_by_owner: HashMap<_, _> = input
         .elements
         .iter()
         .filter_map(|owner| {
             let owner_id = owner.get("id")?.as_str()?;
+            let kind = owner
+                .get("iterationElementValueType")?
+                .get("kind")?
+                .as_str()?;
             if !duplicate_ids.is_empty()
                 || element_type(owner) != Some("forGroup")
-                || owner
-                    .get("iterationElementValueType")?
-                    .get("kind")?
-                    .as_str()?
-                    != "point"
+                || !matches!(kind, "point" | "line" | "path")
                 || !geometry_collection_nodes
                     .contains_key(owner.get("iterationSourceValueId")?.as_str()?)
             {
@@ -1253,14 +1251,14 @@ fn decode_numeric_bindings(
                 .and_then(|versions| versions.for_group_owners_by_element_id.get(owner_id))
                 .map(|owner| owner.iteration_binding_id.clone())
                 .unwrap_or_else(|| format!("binding:iteration:{owner_id}"));
-            Some((owner_id, binding_id))
+            Some((owner_id, (binding_id, kind)))
         })
         .collect();
     validate_scoped_numeric_bindings_payload(
         &Value::Array(combined_payload),
         &elements_by_id,
         &valid_binding_ids,
-        &point_iteration_ids_by_owner,
+        &geometry_iteration_by_owner,
         binding_versions,
     )
     .map(Some)
@@ -1268,42 +1266,6 @@ fn decode_numeric_bindings(
         code: "numeric-binding-payload-invalid".to_owned(),
         message,
     })
-}
-
-/// Same validation order/fail-closed contract as `decode_property_bindings`,
-/// for Task 25's `forGroup.showGenerated` bindings.
-fn decode_control_boolean_bindings(
-    input: &EvaluationInput,
-    scalar_program: Option<&ValidatedScalarProgram>,
-    binding_versions: Option<&ValidatedBindingVersions>,
-) -> Result<Option<Vec<ValidatedPropertyBinding>>, EvaluationCommandError> {
-    let Some(payload) = input.control_boolean_bindings.as_ref() else {
-        return Ok(None);
-    };
-    let element_type_by_id: HashMap<&str, &str> = input
-        .elements
-        .iter()
-        .filter_map(|element| Some((element.get("id")?.as_str()?, element.get("type")?.as_str()?)))
-        .collect();
-    let valid_binding_ids: HashSet<&str> = scalar_program
-        .map(|program| {
-            program
-                .statements
-                .iter()
-                .map(|statement| statement.binding_id.as_str())
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            binding_versions
-                .map(|versions| versions.binding_ids.iter().map(String::as_str).collect())
-                .unwrap_or_default()
-        });
-    validate_control_boolean_bindings_payload(payload, &element_type_by_id, &valid_binding_ids)
-        .map(Some)
-        .map_err(|error| EvaluationCommandError {
-            code: error.code.as_str().to_owned(),
-            message: error.message,
-        })
 }
 
 /// Decodes+validates `input.condition_expressions` against `input.elements`'
@@ -1454,11 +1416,6 @@ pub fn evaluate_document(
         binding_versions.as_ref(),
         &geometry_collection_nodes,
     )?;
-    let control_boolean_bindings = decode_control_boolean_bindings(
-        &input,
-        scalar_program.as_ref(),
-        binding_versions.as_ref(),
-    )?;
     let condition_expressions = decode_condition_expressions(&input)?;
     let text_templates =
         decode_text_templates(&input, scalar_program.as_ref(), binding_versions.as_ref())?;
@@ -1487,7 +1444,6 @@ pub fn evaluate_document(
             binding_versions,
             property_bindings,
             numeric_bindings,
-            control_boolean_bindings,
             condition_expressions,
             text_templates,
             text_property_bindings,
@@ -1508,7 +1464,6 @@ struct DecodedScalarPayloads {
     binding_versions: Option<ValidatedBindingVersions>,
     property_bindings: Option<Vec<ValidatedPropertyBinding>>,
     numeric_bindings: Option<Vec<ValidatedNumericBinding>>,
-    control_boolean_bindings: Option<Vec<ValidatedPropertyBinding>>,
     condition_expressions: Option<Vec<ValidatedConditionExpression>>,
     text_templates: Option<Vec<ValidatedTextTemplate>>,
     text_property_bindings: Option<Vec<ValidatedPropertyBinding>>,
@@ -3457,9 +3412,6 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
         &geometry_collection_nodes,
     )
     .expect("evaluation test input numeric_bindings must be valid");
-    let control_boolean_bindings =
-        decode_control_boolean_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())
-            .expect("evaluation test input control_boolean_bindings must be valid");
     let condition_expressions = decode_condition_expressions(&input)
         .expect("evaluation test input condition_expressions must be valid");
     let text_templates =
@@ -3491,7 +3443,6 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
             binding_versions,
             property_bindings,
             numeric_bindings,
-            control_boolean_bindings,
             condition_expressions,
             text_templates,
             text_property_bindings,
@@ -3668,7 +3619,6 @@ fn evaluate_document_input_with_scalar_program(
         binding_versions,
         property_bindings,
         numeric_bindings,
-        control_boolean_bindings,
         condition_expressions,
         text_templates,
         text_property_bindings,
@@ -3864,7 +3814,6 @@ fn evaluate_document_input_with_scalar_program(
     let mut effective_enabled_ids = HashSet::<ElementId>::new();
     let mut effective_enabled_order = Vec::<ElementId>::new();
     let template_descendant_ids = for_group_template_descendant_ids(&state.elements);
-    let mut for_group_effective_show_generated_ids = Vec::<ElementId>::new();
     let mut completed_element_ids = HashSet::<ElementId>::new();
     let mut captured_instance_ids = HashSet::<ElementId>::new();
     let mut completed_instance_ids = HashSet::<ElementId>::new();
@@ -4295,12 +4244,6 @@ fn evaluate_document_input_with_scalar_program(
                 map.entry(entry.element_id.clone()).or_default().push(entry);
                 map
             });
-    let show_generated_by_element_id: HashMap<ElementId, ValidatedPropertyBinding> =
-        control_boolean_bindings
-            .into_iter()
-            .flatten()
-            .map(|entry| (entry.element_id.clone(), entry))
-            .collect();
     let condition_by_element_id: HashMap<ElementId, TypedScalarExpression> = condition_expressions
         .into_iter()
         .flatten()
@@ -5646,31 +5589,6 @@ fn evaluate_document_input_with_scalar_program(
                 complete_attempt_and_continue!();
             };
 
-            // Evaluated once per forGroup entry and never re-evaluated per
-            // iteration. Presentation-only: it never gates or alters the
-            // prepared iteration sequence below.
-            let literal_show_generated = element
-                .get("showGenerated")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let effective_show_generated = match show_generated_by_element_id.get(&id) {
-                Some(entry) => {
-                    let resolver = active_scalar_binding_resolver.expect(
-                        "scalar_binding_resolver must exist when control_boolean_bindings exist",
-                    );
-                    resolve_for_group_effective_show_generated(
-                        Some(entry),
-                        literal_show_generated,
-                        resolver,
-                        &state,
-                    )
-                }
-                None => literal_show_generated,
-            };
-            if effective_show_generated {
-                for_group_effective_show_generated_ids.push(id.clone());
-            }
-
             if scalar_mutation_resolver
                 .as_ref()
                 .is_some_and(|resolver| resolver.has_for_group_owner(&id))
@@ -5698,7 +5616,6 @@ fn evaluate_document_input_with_scalar_program(
                     &base_effective_enabled_ids,
                     &entries_by_element_id,
                     &numeric_entries_by_element_id,
-                    &show_generated_by_element_id,
                     &condition_by_element_id,
                     &text_templates_by_element_id,
                     &mut effective_visible_element_ids,
@@ -5706,7 +5623,6 @@ fn evaluate_document_input_with_scalar_program(
                     &mut effective_enabled_order,
                     &mut conditional_group_states,
                     &mut condition_inactive_ids,
-                    &mut for_group_effective_show_generated_ids,
                     generated_visibility_admissions.as_mut(),
                 );
                 let outcome = runtime
@@ -5716,7 +5632,6 @@ fn evaluate_document_input_with_scalar_program(
                         &element,
                         &element,
                         prepared_iterations,
-                        effective_show_generated,
                         &[],
                         &HashMap::new(),
                         &[],
@@ -5749,7 +5664,6 @@ fn evaluate_document_input_with_scalar_program(
                 &base_effective_enabled_ids,
                 &entries_by_element_id,
                 &numeric_entries_by_element_id,
-                &show_generated_by_element_id,
                 &condition_by_element_id,
                 &text_templates_by_element_id,
                 &source_statement_indices,
@@ -5759,14 +5673,12 @@ fn evaluate_document_input_with_scalar_program(
                 &mut effective_enabled_order,
                 &mut conditional_group_states,
                 &mut condition_inactive_ids,
-                &mut for_group_effective_show_generated_ids,
                 generated_visibility_admissions.as_mut(),
             );
             generic_runtime.run(
                 &element,
                 &element,
                 prepared_iterations,
-                effective_show_generated,
                 &[],
                 &[],
                 &[],
@@ -6373,8 +6285,8 @@ fn evaluate_document_input_with_scalar_program(
             .into_iter()
             .filter(|id| evaluated_ids.contains(id))
             .collect::<Vec<_>>();
-        // The loop executors recorded actual reached identities with
-        // showGenerated enabled. A nested loop precedes its generated children.
+        // The loop executors recorded actual reached identities. A nested
+        // loop precedes its generated children.
         let mut visible_ids = final_visible.iter().cloned().collect::<HashSet<_>>();
         for admission in generated_visibility_admissions.into_iter().flatten() {
             if visible_ids.contains(&admission.loop_id)
@@ -6732,7 +6644,6 @@ fn evaluate_document_input_with_scalar_program(
         condition_evaluation_traces: state.condition_evaluation_traces,
         for_group_generated_rows: state.for_group_generated_rows,
         module_parameter_occurrences,
-        for_group_effective_show_generated_ids,
         computed_scalar_bindings,
         computed_scalar_binding_versions,
         inspection_result,

@@ -223,15 +223,20 @@ export const useCanvasOverlayData = ({
     }
     return { pointIds, handleIds, curveIds };
   }, [canvasLayerPresentation, draggableSourceProof, elements, evaluation, excludedInteractionElementIds, moduleMaterialization]);
+  const ordinarySelectionEligibleIds = useMemo(() => canvasSelectionEligibleElementIds({
+    elements, evaluation, moduleMaterialization, showCanvasPoints, canvasLayerPresentation
+  }), [canvasLayerPresentation, elements, evaluation, moduleMaterialization, showCanvasPoints]);
   const selectionEligibleElementIds = useMemo(() => {
-    const ordinary = canvasSelectionEligibleElementIds({
-      elements, evaluation, moduleMaterialization, showCanvasPoints, canvasLayerPresentation
-    });
-    if (showCanvasPoints) return ordinary;
-    if (activeAdmittedPointId && visibleElementIds.has(activeAdmittedPointId)) ordinary.add(activeAdmittedPointId);
-    return dragTargetProofs?.pointIds.size ? new Set([...ordinary, ...dragTargetProofs.pointIds]) : ordinary;
-  }, [activeAdmittedPointId, canvasLayerPresentation, dragTargetProofs, elements, evaluation, moduleMaterialization,
-    showCanvasPoints, visibleElementIds]);
+    // When ordinary points are already shown, suspending drag proof during a
+    // gesture does not change selection authority or invalidate its menu.
+    if (showCanvasPoints) return ordinarySelectionEligibleIds;
+    const extraDragPointId = activeAdmittedPointId && visibleElementIds.has(activeAdmittedPointId)
+      ? activeAdmittedPointId : undefined;
+    if (!extraDragPointId && !dragTargetProofs?.pointIds.size) return ordinarySelectionEligibleIds;
+    const ids = new Set([...ordinarySelectionEligibleIds, ...(dragTargetProofs?.pointIds ?? [])]);
+    if (extraDragPointId) ids.add(extraDragPointId);
+    return ids;
+  }, [activeAdmittedPointId, dragTargetProofs, ordinarySelectionEligibleIds, showCanvasPoints, visibleElementIds]);
   const geometries = useMemo(
     () => {
       const elementById = new Map(elements.map((element) => [element.id, element]));

@@ -864,10 +864,10 @@ export const buildModuleGeometryArrayRuntime = ({
       // A mapped source must keep its own program and binder until demand.
       // Static alias lowering cannot represent a map nested inside a map.
       const hasMappedSource = sourceAliases?.some((alias) => alias.kind === "mappedValue") === true;
-      if (!sourceAliases || hasMappedSource) {
+      if (mappedValue.rangeSource || !sourceAliases || hasMappedSource) {
         if (
           mappedValue.body &&
-          (mappedValue.sourceIsImmutableCarry || hasMappedSource || sourceValue?.collection?.kind === "geometryValueMap")
+          (mappedValue.rangeBounds || mappedValue.sourceIsImmutableCarry || hasMappedSource || sourceValue?.collection?.kind === "geometryValueMap")
         ) {
           const value = {
             type: semantic.type,
@@ -875,6 +875,7 @@ export const buildModuleGeometryArrayRuntime = ({
             collection: {
               kind: "geometryValueMap" as const,
               sourceValueId: mappedValue.sourceValueId,
+              ...(mappedValue.rangeBounds ? { scalarSource: true as const } : {}),
               sourceStatementId: semantic.statementId,
               instancePath: [...currentPath],
               binderId: mappedValue.binderId,

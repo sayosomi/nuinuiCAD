@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dslCompletionContextAt } from "@nuinuicad/nui-language";
+import { argumentCompletionCandidates, constructionFor, dslCompletionContextAt } from "@nuinuicad/nui-language";
 
 const at = (line: string, token: string) => line.indexOf(token) + token.length;
 
@@ -116,12 +116,19 @@ describe("dslCompletionContextAt", () => {
     });
   });
 
-  it("keeps for-opening boolean attributes eligible through the shared synthetic-close reparse", () => {
-    const line = "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {";
-    expect(dslCompletionContextAt(line, line.indexOf("true") + 2)).toMatchObject({
-      kind: "propertyScalarValue",
-      propertyContext: { kind: "reference", expectedType: { kind: "boolean" } }
-    });
+  it("does not suggest the retired range display argument", () => {
+    const spec = constructionFor("for", "");
+    expect(spec).not.toBeNull();
+    const candidates = argumentCompletionCandidates(spec!, new Set(["min", "max"]))
+      .map(candidate => candidate.label);
+    expect(candidates).toContain("step");
+    expect(candidates).toContain("visible");
+    expect(candidates).not.toContain("showGenerated");
+  });
+
+  it("does not offer value completion for the retired for-opening argument", () => {
+    const line = "for i in range(min: 0, max: 2, step: 1, showGenerated: flag) {";
+    expect(dslCompletionContextAt(line, line.indexOf("flag") + 2)).toBeNull();
   });
 
   describe("number-kind reference narrowing", () => {

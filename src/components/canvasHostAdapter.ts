@@ -243,6 +243,7 @@ export type CanvasHostAdapter = {
     pickCandidateAuthority?: readonly PickCandidate[]
   ) => unknown;
   /** Optional host filter layered over the shared point-pick candidates. */
+  conversionPointPickRequestId?: number;
   filterPointPickCandidates?: (candidates: PickCandidate[]) => PickCandidate[];
   /** Cancels a host-owned Canvas pick flow while Canvas has focus. */
   cancelCanvasPickOperation?: () => unknown;

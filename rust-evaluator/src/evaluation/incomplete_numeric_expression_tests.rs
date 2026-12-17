@@ -11,7 +11,6 @@ fn generated_copy_reports_its_incomplete_numeric_expression_as_the_dependency_id
         geometry_value_program: None,
         module_materialization: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -33,7 +32,7 @@ fn generated_copy_reports_its_incomplete_numeric_expression_as_the_dependency_id
             }),
             json!({
                 "id": "loop", "name": "Loop", "type": "forGroup", "activity": "visible",
-                "variableName": "i", "min": 0, "max": 1, "step": 1, "showGenerated": true
+                "variableName": "i", "min": 0, "max": 1, "step": 1
             }),
             json!({
                 "id": "copy", "name": "Copy", "type": "copyLine", "activity": "visible",

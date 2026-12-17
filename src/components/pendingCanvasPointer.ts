@@ -6,6 +6,7 @@ export type CanvasPointerCoordinates = {
 };
 
 export type CanvasPointerModifiers = {
+  altKey: boolean;
   metaKey: boolean;
   ctrlKey: boolean;
   shiftKey: boolean;
