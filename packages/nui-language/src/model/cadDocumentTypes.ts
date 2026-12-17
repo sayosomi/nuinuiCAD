@@ -588,6 +588,8 @@ export type ForGroupElement = CadElementBase & {
   iterationRecordProjection?: {
     typeIdentity: string;
     fields: readonly ScalarProgramRecordField[];
+    /** Optional direct root literal: the ordinal scaffold selects exactly this singleton. */
+    optionalMemberValueIds?: readonly string[];
   };
   iterationElementType?: ScalarExpressionType;
   carries?: readonly { name: string; typeText: string; initializer: string }[];
