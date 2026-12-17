@@ -579,14 +579,20 @@ export const startVscodeReferencePickCanvasSession = ({
   }
   if (!target || !request.targetProof) return { session: null, result: rejected("stale") };
 
+  const authoringDraft = candidateSnapshot &&
+    candidateSnapshot.compiled === compiled.unassignedReferenceDraft?.compiled &&
+    candidateSnapshot.source.normalizedSource === source.normalizedSource &&
+    candidateSnapshot.source.sourceRevision === source.sourceRevision;
   const temporaryTarget = candidateSnapshot && sameSavedCandidateSources(compiled, candidateSnapshot.compiled)
     ? proveTemporarilyCompletedExtract({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot }) : null;
-  const candidateTarget = candidateSnapshot
+  const candidateTarget = candidateSnapshot && !authoringDraft
     ? temporaryTarget ?? reanchorReferencePickTargetToCanvasSnapshot({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot }) ??
       reanchorInsertedReferencePickTargetToCanvasSnapshot({ target, currentCompiled: compiled, canvasSnapshot: candidateSnapshot })
     : target;
   if (!candidateTarget) return { session: null, result: rejected("stale") };
-  const candidateCompiled = candidateSnapshot
+  const candidateCompiled = authoringDraft && candidateSnapshot
+    ? { ...compiled, document: candidateSnapshot.compiled.document }
+    : candidateSnapshot
     ? candidateCompiledForReferencePickTarget(candidateSnapshot.compiled, candidateTarget)
     : compiled;
   const candidateEvaluation = candidateSnapshot?.evaluation ?? evaluation;

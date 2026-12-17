@@ -862,6 +862,20 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  if (authored?.kind === "element") {
+    // VS Code snippet tabstops may select the whole token, with the active
+    // end exactly on the next comma or closing parenthesis.
+    const marker = authored.attrs.find(attr => attr.unassignedReference &&
+      exact.logicalPosition >= attr.valueStart && exact.logicalPosition <= attr.valueEnd);
+    if (marker?.unassignedReference) {
+      const range = physicalRangeForLogical(exact, { start: marker.valueStart, end: marker.valueEnd }, position);
+      if (range) return { target: targetFromExpectation(anchor, {
+        expectedGeometryInterface: marker.unassignedReference.geometryInterface,
+        role: marker.unassignedReference.role,
+        multiplicity: "single"
+      }, range), region: range };
+    }
+  }
   if (authored?.kind === "extract") {
     const slot = (span: DslSpan, expectedGeometryInterface: "path" | "point", regionSpan = span): ReferencePickTargetCandidate | null => {
       if (exact.logicalPosition < regionSpan.start || exact.logicalPosition > regionSpan.end) return null;

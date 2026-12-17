@@ -59,6 +59,9 @@ import {
   CANVAS_GRID_SPACING_SETTING
 } from "../../src/components/canvasGrid";
 import type { ExtensionToVscodeMessage, VscodeCanvasObservationSnapshot, VscodeToExtensionMessage, VscodeWebviewApi } from "../../src/vscode/protocol";
+import { projectIncompleteReferencePickCandidate } from "../../src/vscode/referencePickCandidateProjection";
+import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
+import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
 import { useVSCodeCoordinatePointConversionSession } from "../../src/vscode/useVSCodeCoordinatePointConversionSession";
 import { setVscodeWebviewApi, vscodeWebviewApi } from "../../src/vscode/vscodeWebviewApiContext";
 import * as referencePickCandidatesModule from "../../src/model/referencePickCandidates";
@@ -6755,6 +6758,107 @@ describe("VS Code production document lifecycle", () => {
       await rm(folder, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it.each(["line1", "line2"] as const)("#2561 registered Pick accepts a selected %s tabstop and writes one operand", async key => {
+    const sourceText = [
+      "nui 1",
+      "line H = segment(start: (0, 0), end: (20, 0))",
+      "line V = segment(start: (10, -5), end: (10, 5))",
+      "point P = intersection(line1: <?>, line2: <?>)",
+      "point After = offset(from: P, dx: 1, dy: 0)",
+      "point Free = coordinate(x: 18, y: 22)", ""
+    ].join("\n");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const doc = documentFor("/tmp/issue-2561-root.nui", "file:///tmp/issue-2561-root.nui", sourceText);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const from = sourceText.indexOf(`${key}: <?>`) + key.length + 2;
+    const to = from + 3;
+    const a = doc.positionAt(from);
+    const b = doc.positionAt(to);
+    Object.assign(editor.selection, { anchor: a, active: b, start: a, end: b, isEmpty: false });
+    const edits: { from: number; to: number; text: string }[] = [];
+    let panel: TestPanel | undefined;
+    try {
+      setup(false, editor, [doc], undefined, () => registry.start(),
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      mocks.showTextDocument.mockResolvedValue(editor);
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name !== "editor.action.insertSnippet") return undefined;
+        expect(args.ranges).toHaveLength(1);
+        const range = args.ranges[0];
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        edits.push(edit);
+        const current = doc.getText();
+        doc.setSourceText(current.slice(0, edit.from) + edit.text + current.slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const handle = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const emit = async (message: unknown) => {
+        for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(message)));
+      };
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const session = registry.peek(doc as unknown as vscode.TextDocument);
+      if (!session) throw new Error("No exact current Source session");
+      const source = { normalizedSource: sourceText, sourceRevision: session.getSourceRevision() };
+      const compiled = currentCompiledSemanticSnapshotFor(session)?.compiled;
+      if (!compiled || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
+          compiled.spans.sourceMap.source !== source.normalizedSource) throw new Error("No current authoring proof");
+      const start = async () => {
+        const before = messages().length;
+        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+        const request = await vi.waitFor(() => {
+          const result = messages().slice(before).find(message => message.type === "referencePickStartRequest");
+          if (!result) throw new Error("No registered Reference Pick start request");
+          return result;
+        });
+        expect(request.normalizedSourceOffset).toBe(from);
+        expect(request.targetProof).toMatchObject({ oldText: "<?>", range: { from, to } });
+        const draft = projectIncompleteReferencePickCandidate({ source, compiled, request });
+        if (!draft) throw new Error("No proved current preview for the selected tabstop");
+        const evaluation = evaluationPayloadToResult(await rust.evaluate(draft.document.elements,
+          buildEvaluationOptions({ compiledDocument: draft, evaluationLimitIndex: undefined })));
+        expect(evaluation.errors).toEqual([]);
+        const started = startVscodeReferencePickCanvasSession({
+          request, source, compiled, authoritativeDocumentUri: doc.uri.toString(),
+          authoritativeDocumentVersion: doc.version, evaluation, evaluationIsCurrent: false,
+          candidateSnapshot: { source, compiled: draft, evaluation }
+        });
+        if (started.result.status !== "started") throw new Error("The projected Canvas refused the tabstop");
+        await emit(started.result);
+        return started.result;
+      };
+      const canceled = await start();
+      await emit({ ...canceled, status: "canceled" });
+      expect(edits).toEqual([]);
+      expect(doc.getText()).toBe(sourceText);
+      const started = await start();
+      const ref = key === "line1" ? "H" : "V";
+      expect(started.candidateReferences).toContainEqual({ base: ref });
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: ref }] });
+      await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: ref }]));
+      expect(doc.getText()).toBe(sourceText.slice(0, from) + ref + sourceText.slice(to));
+      expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
+    } finally {
+      panel?.dispose();
+      registry.dispose();
+      await rust.dispose();
+    }
+  });
 
   it("#1849 shares exact Canvas and Pick Rust work, but not across a saved dependency edit", async () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1849-eval-")));

@@ -1092,6 +1092,22 @@ boundary. Canvas selection can show an editing-only dashed original-source
 helper and existing Bezier handles; these helpers are omitted from output.
 Save/reopen preserves the authored text.
 
+## Unassigned geometry references
+
+In an ordinary drawing declaration at file scope or inside a Group, use
+`<?>` as the complete value of a named argument that takes one geometry
+reference (a point, line, path, or endpoint). For example,
+`point Cross = intersection(line1: <?>, line2: <?>)` leaves both arguments
+to fill in. Select either marker in Source and use Reference Pick to replace
+it with a compatible Canvas reference. You can fill the markers in either
+order; each confirmed pick changes only that argument.
+
+A marker means the drawing is incomplete, not that the argument has a default.
+While editing, the Canvas shows only geometry proved independent of the
+unfilled references. The incomplete drawing is not silently exported as
+partial output. The marker is not a number, a value inside a list, or a
+substitute for a whole list.
+
 ## Typed values
 
 Typed scalar declarations use an explicit type annotation and initializer:

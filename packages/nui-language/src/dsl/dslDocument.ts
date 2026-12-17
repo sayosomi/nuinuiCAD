@@ -97,6 +97,13 @@ import {
   recordScalarBindingIdForPath,
   recordValueCollectionIdFor
 } from "../scalars/recordScalarLowering";
+import {
+  UNASSIGNED_GEOMETRY_REFERENCE_CODE, unassignedReferenceBindingInput
+} from "./dslUnassignedReference";
+import {
+  isUnassignedReferenceBindingDiagnostic, projectUnassignedReferenceDraft,
+  type UnassignedReferenceDraft
+} from "./dslUnassignedReferenceProjection";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { modifierConstReference, modifierPublicColorReference, modifierStylePaintRead } from "./dslModifierAuthoring";
@@ -332,6 +339,8 @@ export type CompiledDslDocument = {
   staticNameReferencesByStatementIndex?: ReadonlyMap<number, NonNullable<TextTemplateAst["staticNameReferences"]>>;
   /** Evaluation-neutral declaration and immutable-carry execution graph. */
   bindingVersions?: BindingVersionGraph;
+  /** Proven provisional execution, kept separate from current Source and formal output. */
+  unassignedReferenceDraft?: UnassignedReferenceDraft;
   /** Task 36 static dependency graph for this exact compile attempt. */
   typedDependencyGraph?: TypedDependencyGraph;
   /** Task 2 source-only lexical declarations, including inert module bodies. */
@@ -1168,6 +1177,21 @@ export const compileDslDocument = (
   const authored = options.preparsed ?? parseDslSnapshot(
     { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
   );
+  const incomplete = unassignedReferenceBindingInput(authored);
+  if (incomplete) {
+    const analysis = compileDslDocument(normalized, { ...options, preparsed: incomplete.parsed });
+    const draft = projectUnassignedReferenceDraft(authored, analysis, incomplete.seeds, options,
+      (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
+    return {
+      ...analysis,
+      ...(draft ? { unassignedReferenceDraft: draft } : {}),
+      // The incomplete binding input cannot be used as a complete document.
+      document: null,
+      statements: authored.statements,
+      diagnostics: analysis.diagnostics.map(item =>
+        isUnassignedReferenceBindingDiagnostic(item) ? { ...item, code: UNASSIGNED_GEOMETRY_REFERENCE_CODE } : item)
+    };
+  }
   const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
     ? projectSourceWithoutExample(authored)
     : null;

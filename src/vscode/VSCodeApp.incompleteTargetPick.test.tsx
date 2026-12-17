@@ -155,6 +155,37 @@ describe("#1538 production Source → Canvas incomplete target Pick", () => {
     useCadUiStore.setState({ canvasViewport: { panX: 0, panY: 0, zoom: 4 } });
   });
 
+  it("#2561 paints only the current independent draft and authoritatively picks a marked operand", async () => {
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    const api = apiFor();
+    const draft = "nui 1\nline A = segment(start: (0, 0), end: (20, 0))\n" +
+      "point Cross = intersection(line1: <?>, line2: <?>)\n" +
+      "point Hidden = offset(from: Cross, dx: 2, dy: 2)\n" +
+      "line B = segment(start: (10, -10), end: (10, 10))";
+    const presentation = vi.spyOn(canvasRevisionPresentation, "useRevisionCoherentCanvasPresentation");
+    render(<VSCodeApp api={api} />);
+    await changeSource(draft, "cold", 1);
+    await waitFor(() => expect(presentation.mock.results.some(result =>
+      result.type === "return" && result.value.compiledDocument?.spans.sourceMap.source === draft &&
+      result.value.renderEvaluation.computedGeometry.size === 2)).toBe(true));
+    const compiled = compileFreshCanonicalText(draft).currentCompiled;
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const from = draft.indexOf("<?>");
+    const target = queryDslReferencePickTarget({ source: { normalizedSource: draft, sourceRevision },
+      position: from + 3, semantic: { compiled, sourceRevision } })!;
+    const targetProof = referencePickTargetProofFor(draft, target)!;
+    await send({ type: "referencePickStartRequest", requestId: 2561, documentUri: "file:///2561.nui",
+      documentVersion: 1, normalizedSourceOffset: from, targetProof });
+    await waitFor(() => expect(results(api).at(-1)?.status).toBe("started"));
+    const viewport = screen.getByTestId("pick-viewport");
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 400, height: 300 } as DOMRect);
+    pickAt(5, 0, "A");
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(results(api).at(-1)).toMatchObject({ status: "confirmed", references: [expect.objectContaining({ base: "A" })],
+      targetProof: { range: { from, to: from + 3 } } });
+    expect(useCadDocumentStore.getState().sourceText).toBe(draft);
+  });
+
   it("#2545 draws fresh prefix geometry instead of a warm frame and picks into the exact hole", async () => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     const api = apiFor();

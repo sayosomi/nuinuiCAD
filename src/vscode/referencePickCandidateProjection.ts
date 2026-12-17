@@ -31,6 +31,9 @@ export const terminalGeometryHoleForPickRequest = ({ source, compiled, request }
     ? proveTerminalTangentLineHole(source, compiled, target) : null;
 };
 
+export const hasUnassignedReferenceDiagnostics = (compiled: CompiledDslDocument): boolean =>
+  compiled.diagnostics.some(diagnostic => diagnostic.code === "unassigned-geometry-reference");
+
 export const projectIncompleteReferencePickCandidate = ({
   source, compiled, request
 }: {
@@ -52,6 +55,10 @@ export const projectIncompleteReferencePickCandidate = ({
   });
   if (!target ||
     !referencePickTargetMatchesProof(source.normalizedSource, target, request.targetProof)) return null;
+  if (hasUnassignedReferenceDiagnostics(compiled)) {
+    const provisional = compiled.unassignedReferenceDraft?.compiled;
+    return provisional && isLastGoodDslDocument(provisional) ? provisional : null;
+  }
   const tangentLine = proveTerminalTangentLineHole(source, compiled, target);
   if (tangentLine) {
     // Import graphs must be recovered by the Host with exact saved dependencies.

@@ -71,6 +71,7 @@ import {
   parseModifierWidthValue
 } from "./dslModifierAuthoring";
 import { dslStatementKeywords } from "./dslStatementKeywords";
+import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
 
 export { dslStatementKeywordCompletions, dslStatementKeywords } from "./dslStatementKeywords";
 
@@ -1194,6 +1195,7 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
   const stack: BlockFrame[] = [];
   let hasExample = false;
   const modulesWithExportBlock = new Set<number>();
+  const unassignedReferenceStatementIndexes: number[] = [];
   const enclosingOf = () => {
     const top = stack.at(-1);
     return top ? { statementIndex: top.statementIndex, branch: top.branch } : null;
@@ -1251,6 +1253,17 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
       if (!allowed) {
         diagnostics.push(diagnostic(statement.line, "example 内ではこの文を使用できません。", "example-invalid-statement"));
       }
+    }
+    if (statement.kind === "element" && statement.attrs.some(attr => attr.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) &&
+        stack.every(frame => frame.kind === "group")) {
+      let marked = false;
+      for (const attr of statement.attrs) {
+        const reference = unassignedReferenceForOrdinaryArgument(statement, attr);
+        if (!reference) continue;
+        attr.unassignedReference = reference;
+        marked = true;
+      }
+      if (marked) unassignedReferenceStatementIndexes.push(index);
     }
     const modifierAncestor = stack.some((frame) => frame.kind === "modifier");
     if ((statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg") && statement.enclosing) {
@@ -1325,6 +1338,7 @@ const applyBlockStructure = (statements: DslStatement[], diagnostics: DslDiagnos
   for (const frame of stack) {
     diagnostics.push(diagnostic(frame.line, "ブロックが閉じられていません。「}」で閉じてください。", "unclosed-block"));
   }
+  return unassignedReferenceStatementIndexes;
 };
 
 const finalizeModifierStatements = (statements: DslStatement[], diagnostics: DslDiagnostic[]) => {
@@ -1758,7 +1772,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     }
     statements.splice(0, statements.length, ...projected);
   }
-  applyBlockStructure(statements, diagnostics);
+  const unassignedReferenceStatementIndexes = applyBlockStructure(statements, diagnostics);
   for (const statement of statements) if (statement.kind === "element" && statement.extractPart) {
     statement.enclosing = { statementIndex: statement.extractPart.declarationIndex, branch: "then" };
   }
@@ -1766,6 +1780,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
   reportDuplicateNames(statements, diagnostics);
   return {
     statements,
+    ...(unassignedReferenceStatementIndexes.length ? { unassignedReferenceStatementIndexes } : {}),
     diagnostics: diagnostics.map((item) => decorateDiagnostic(item, sourceMap)),
     sourceRevision: snapshot.sourceRevision,
     sourceMap,
