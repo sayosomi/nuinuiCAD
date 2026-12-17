@@ -254,6 +254,7 @@ type CoordinatePointCreationGesture = {
 
 const BEZIER_HANDLE_HIT_RADIUS_PX = 9;
 const POINT_PICK_CANDIDATE_RADIUS_PX = 10;
+const ORDINARY_OVERLAP_MENU_CLASS = "canvas-overlap-candidate-menu--ordinary";
 const conversionPointCandidateId = (point: PointPickCandidate): string | null => {
   if (!point.candidateElementId || (point.anchor.mode !== "reference" && point.anchor.mode !== "derived")) return null;
   const ref = point.sourceReference;
@@ -1652,17 +1653,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     if (hostAdapter.canvasReferenceCopyPopupOpen) return;
     if (viewportSize.width <= 0 || viewportSize.height <= 0) return;
+    const popup = canvasCandidatePopupForWheel(event.nativeEvent);
+    // The active ordinary popup owns its wheel at the native, non-passive
+    // boundary. Do not dispatch it again through React's passive listener.
+    if (popup?.parentElement === event.currentTarget && popup.classList.contains(ORDINARY_OVERLAP_MENU_CLASS)) return;
     event.preventDefault();
 
     if (overlapCandidateSessionRef.current) {
-      const next = candidateWheelDeltaFor({
-        remainder: overlapWheelDeltaRef.current,
-        deltaY: event.deltaY,
-        deltaMode: event.deltaMode,
-        viewportHeight: viewportSize.height
-      });
-      overlapWheelDeltaRef.current = next.remainder;
-      if (next.cycles !== 0) cycleOverlapCandidate(next.cycles);
+      cycleOverlapCandidateOnWheel(event);
       return;
     }
 
@@ -2109,6 +2107,36 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (!session) return;
     activateOverlapCandidate(session.activeIndex + offset);
   }, [activateOverlapCandidate]);
+
+  const cycleOverlapCandidateOnWheel = useCallback(({ deltaY, deltaMode }: Pick<WheelEvent, "deltaY" | "deltaMode">) => {
+    const next = candidateWheelDeltaFor({
+      remainder: overlapWheelDeltaRef.current,
+      deltaY,
+      deltaMode,
+      viewportHeight: viewportSize.height
+    });
+    overlapWheelDeltaRef.current = next.remainder;
+    if (next.cycles !== 0) cycleOverlapCandidate(next.cycles);
+  }, [cycleOverlapCandidate, viewportSize.height]);
+
+  const ordinaryOverlapMenuIdentity = overlapCandidateSession?.menuIdentity;
+  const canvasReferenceCopyPopupOpen = hostAdapter.canvasReferenceCopyPopupOpen;
+  useLayoutEffect(() => {
+    if (ordinaryOverlapMenuIdentity === undefined || canvasReferenceCopyPopupOpen ||
+        viewportSize.width <= 0 || viewportSize.height <= 0) return;
+    const popup = overlapPopupViewport?.querySelector<HTMLElement>(`:scope > .${ORDINARY_OVERLAP_MENU_CLASS}`);
+    if (!popup) return;
+    const onWheel = (event: WheelEvent) => {
+      if (overlapCandidateSessionRef.current?.menuIdentity !== ordinaryOverlapMenuIdentity || !event.cancelable) return;
+      // Cancel the browser's native list scroll first, or it can undo the
+      // selected row's scrollIntoView after the React commit.
+      event.preventDefault();
+      cycleOverlapCandidateOnWheel(event);
+    };
+    popup.addEventListener("wheel", onWheel, { passive: false });
+    return () => popup.removeEventListener("wheel", onWheel);
+  }, [canvasReferenceCopyPopupOpen, cycleOverlapCandidateOnWheel, ordinaryOverlapMenuIdentity, overlapPopupViewport,
+    viewportSize.height, viewportSize.width]);
 
   const openOverlapSession = useCallback((
     anchor: ScreenPoint,

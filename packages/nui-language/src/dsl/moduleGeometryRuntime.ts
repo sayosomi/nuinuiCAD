@@ -9,6 +9,7 @@ import {
   type ModuleGeometryInterfaceType
 } from "./moduleGeometryInterfaces";
 import type {
+  ModuleArgumentSemantic,
   ModuleGeometryPropertySourceTarget,
   ModuleGeometryReferenceSemantic,
   ModuleGeometryReferenceSite,
@@ -238,7 +239,14 @@ export const buildModuleGeometryRuntime = ({
       definitionDocumentId,
       instance,
       definition,
-      aliases: new Map()
+      aliases: new Map(),
+      ...(instance.parameterBindings.some(binding => binding.value?.kind === "instanceView") ? {
+        siblingPathForViewArgument: (binding: Extract<ModuleArgumentSemantic, { kind: "instanceView" }>) => {
+          if (!moduleRuntimeContext) return [...parentPath, binding.instanceStatementId];
+          const sibling = moduleRuntimeContext.instanceFor(binding.instanceIdentity);
+          return sibling ? moduleRuntimeContext.runtimePathForInstance(parentPath, sibling) : undefined;
+        }
+      } : {})
     };
     contextsByPath.set(key, context);
     const exportEntries = new Map<string, ExportEntry>();
@@ -615,6 +623,11 @@ export const buildModuleGeometryRuntime = ({
     instancePath: readonly string[],
     elementsById: ReadonlyMap<ElementId, CadElement>
   ): ModuleGeometryPropertyRuntimeTarget | undefined => {
+    if (target.kind === "instanceViewMemberProperty") {
+      const alias = sourceAliasForTarget(target.member, instancePath, contextsByPath, moduleMaterialization, exportsByPath,
+        rootRecordValuesByStatementId, recordCollectionLookup);
+      return alias ? propertyForAlias(alias, target.property, elementsById) : undefined;
+    }
     if (target.kind === "constructionInputScalarSlot") return undefined;
     if (target.kind === "geometryCarry") {
       return {

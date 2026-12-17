@@ -1299,7 +1299,7 @@ const typecheckGeometryTargetFor = (
       ...(pointKey ? { pointKey } : {})
     };
   }
-  if (target.kind === "parameter") {
+  if (target.kind === "parameter" || target.kind === "instanceViewMember") {
     return {
       statementId: target.definitionStatementId,
       statementIndex: -1,
@@ -1416,6 +1416,7 @@ const typecheckGeometryTargetFor = (
       ...(pointKey ? { pointKey } : {})
     };
   }
+  if (target.kind !== "deferredModuleExport") return null;
   return {
     statementId: target.instanceStatementId,
     statementIndex: target.instanceStatementIndex,
@@ -1931,7 +1932,9 @@ export const lowerExpression = (
       ? property.target.instanceStatementId
         : property.target.kind === "parameterProperty"
           ? property.target.definitionStatementId
-          : property.target.statementId;
+          : property.target.kind === "instanceViewMemberProperty"
+            ? property.target.member.definitionStatementId
+            : property.target.statementId;
   const targetSourceOrder = property.target.kind === "sourceGeometryProperty"
     ? property.target.statementIndex
     : property.target.kind === "deferredModuleExportProperty"
