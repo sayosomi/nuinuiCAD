@@ -58,7 +58,7 @@ import {
   type BindingId,
   type BindingSeed
 } from "./bindingCatalog";
-import { buildBindingControlMetadata, type BindingControlMetadata, type BindingControlOwner, type ModuleRecordIterationAuthority, type ModuleOptionalRecordCallerAuthority, type ImmutableCollectionCarry, type ImmutableForGroupPlan, type ImmutableGeometryCollectionCarry, type ImmutableGeometryCarryTargetPlan } from "./bindingVersions";
+import { buildBindingControlMetadata, type BindingControlMetadata, type BindingControlOwner, type ModuleRecordIterationAuthority, type ModuleOptionalRecordCallerAuthority, type ModuleRequiredRecordCallerAuthority, type ImmutableCollectionCarry, type ImmutableForGroupPlan, type ImmutableGeometryCollectionCarry, type ImmutableGeometryCarryTargetPlan } from "./bindingVersions";
 import type { LexicalScopeIndex } from "./lexicalScopeIndex";
 import {
   lowerScalarProgram,
@@ -206,6 +206,7 @@ export type ModuleScalarRuntimeCompilation = {
   materializedStylePaintSites: readonly MaterializedStylePaintSite[];
   rootOptionalTextHolesByStatementIndex: ReadonlyMap<number, readonly LoweredRootOptionalTextHole[]>;
   moduleRecordIterationAuthority: readonly ModuleRecordIterationAuthority[];
+  moduleRequiredRecordCallerAuthority: readonly ModuleRequiredRecordCallerAuthority[];
   moduleOptionalRecordCallerAuthority: readonly ModuleOptionalRecordCallerAuthority[];
   materializedForGroupCollectionSourcesByElementId: ReadonlyMap<ElementId, MaterializedForGroupCollectionSource>;
   materializedConditionalGroupConditions: readonly { elementId: ElementId; expression: TypedScalarExpression }[];
@@ -3809,6 +3810,7 @@ export const compileModuleScalarRuntime = ({
     optionalMemberValueIds?: readonly string[];
     fields: Map<number, NonNullable<NonNullable<MaterializedForGroupCollectionSource["iterationRecordProjection"]>["fields"]>[number]>;
   }>();
+  const requiredModuleRecordCallers = new Map<string, ModuleRequiredRecordCallerAuthority>();
   const optionalModuleRecordCallers = new Map<string, ModuleOptionalRecordCallerAuthority>();
   const optionalModuleRecordConsumerOwners = new Map<ElementId, ElementId>();
   const moduleRecordSeeds: BindingSeed[] = [];
@@ -3876,6 +3878,19 @@ export const compileModuleScalarRuntime = ({
         const runtime = bodyRuntimeEntry(context, loopBody);
         const iteration = context.iterations.get(loopBody.statementId);
         if (!runtime || !iteration) continue;
+        if (!optional && !requiredModuleRecordCallers.has(value.targetValueId)) {
+          const memberStatementIds = source.value.members.map(member => {
+            if (member.target.kind !== "recordValue") return null;
+            const analysis = sourceNamespace?.recordSemanticAnalysis;
+            const resolved = analysis?.valuesByStatementId.get(member.target.statementId);
+            return resolved && resolved.typeIdentity === nominal.identity ? resolved.statementId : null;
+          });
+          if (memberStatementIds.some(id => id === null)) continue;
+          requiredModuleRecordCallers.set(value.targetValueId, {
+            sourceValueId: value.targetValueId, typeIdentity: nominal.identity,
+            memberStatementIds: memberStatementIds.filter(id => id !== null)
+          });
+        }
         const bindingId = moduleRecordCollectionBinderFieldIdForPath([], iteration.id, [target.field]);
         const admitted = moduleRecordReads.get(runtime.elementId) ?? {
           callerSourceValueId: value.targetValueId, parameterIndex: parameter.parameterIndex, fields: new Map(), ...(optionalMemberValueIds ? { optionalMemberValueIds } : {})
@@ -9537,6 +9552,7 @@ export const compileModuleScalarRuntime = ({
     ...geometryCollectionNodesByValueId.keys()
   ]);
   const moduleRecordIterationAuthority: ModuleRecordIterationAuthority[] = [];
+  const usedRequiredModuleRecordCallers = new Set<string>();
   const materializedForGroupCollectionSourcesByElementId = new Map<ElementId, MaterializedForGroupCollectionSource>();
   for (const entry of moduleMaterialization.executionStatements) {
     if (entry.type !== "forGroup" || entry.runtimeIdentity?.kind !== "moduleBody") continue;
@@ -9602,15 +9618,18 @@ export const compileModuleScalarRuntime = ({
     const typeIdentity = nominal?.kind === "record" ? nominal.identity : undefined;
     const iteration = context.iterations.get(body.statementId);
     const fields = typeIdentity && recordRead && iteration ? [...recordRead.fields.values()] : undefined;
-    if (fields && typeIdentity && recordRead && iteration) moduleRecordIterationAuthority.push({
-      elementId: entry.runtimeElementId, ownerId: moduleOwnerIdFor(context.path, body.statementId),
-      iterationBindingId: iteration.id, parameterValueId: iterationSourceValueId,
-      instancePath: context.path, definitionId: context.definition.statementId,
-      parameterIndex: recordRead.parameterIndex, authoredLoopId: body.statementId,
-      callerSourceValueId: recordRead.callerSourceValueId, source: entry.statement.forSource,
-      sourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
-      typeIdentity, numericFields: fields.map(field => field.fieldIndex)
-    });
+    if (fields && typeIdentity && recordRead && iteration) {
+      if (!recordRead.optionalMemberValueIds) usedRequiredModuleRecordCallers.add(recordRead.callerSourceValueId);
+      moduleRecordIterationAuthority.push({
+        elementId: entry.runtimeElementId, ownerId: moduleOwnerIdFor(context.path, body.statementId),
+        iterationBindingId: iteration.id, parameterValueId: iterationSourceValueId,
+        instancePath: context.path, definitionId: context.definition.statementId,
+        parameterIndex: recordRead.parameterIndex, authoredLoopId: body.statementId,
+        callerSourceValueId: recordRead.callerSourceValueId, source: entry.statement.forSource,
+        sourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
+        typeIdentity, numericFields: fields.map(field => field.fieldIndex)
+      });
+    }
     materializedForGroupCollectionSourcesByElementId.set(entry.runtimeElementId, {
       iterationSourceValueId,
       iterationSourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
@@ -10231,6 +10250,7 @@ export const compileModuleScalarRuntime = ({
     materializedStylePaintSites,
     rootOptionalTextHolesByStatementIndex,
     moduleRecordIterationAuthority,
+    moduleRequiredRecordCallerAuthority: [...requiredModuleRecordCallers.values()].filter(caller => usedRequiredModuleRecordCallers.has(caller.sourceValueId)),
     moduleOptionalRecordCallerAuthority: [...optionalModuleRecordCallers.values()],
     materializedForGroupCollectionSourcesByElementId,
     materializedConditionalGroupConditions,

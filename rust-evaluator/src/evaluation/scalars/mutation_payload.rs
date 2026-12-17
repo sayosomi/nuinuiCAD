@@ -1567,6 +1567,7 @@ pub(crate) fn validate_binding_versions_payload(
             "immutableForGroups",
             "optionalRecordIterationAuthority",
             "moduleRecordIterationAuthority",
+            "moduleRequiredRecordCallerAuthority",
             "moduleOptionalRecordCallerAuthority",
         ],
         "binding versions payload",
@@ -1666,6 +1667,51 @@ pub(crate) fn validate_binding_versions_payload(
                     Code::InvalidControlOwner,
                     "duplicate Module Record authority",
                 ));
+            }
+        }
+    }
+    let mut module_required_callers = HashMap::new();
+    let mut used_module_required_callers = HashSet::new();
+    if let Some(callers) = object.get("moduleRequiredRecordCallerAuthority") {
+        let invalid = || {
+            issue(
+                Code::InvalidControlOwner,
+                "invalid Module required Record caller authority",
+            )
+        };
+        let callers = callers
+            .as_array()
+            .filter(|callers| !callers.is_empty())
+            .ok_or_else(invalid)?;
+        for caller in callers {
+            let caller = as_object(caller, "Module required Record caller authority")?;
+            reject_unexpected_fields(
+                caller,
+                &["sourceValueId", "typeIdentity", "memberStatementIds"],
+                "Module required Record caller authority",
+            )?;
+            let source_id = caller
+                .get("sourceValueId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(invalid)?;
+            let nominal = caller
+                .get("typeIdentity")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(invalid)?;
+            let ids = caller
+                .get("memberStatementIds")
+                .and_then(Value::as_array)
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|id| id.as_str().filter(|id| !id.is_empty()).ok_or_else(invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            if module_required_callers
+                .insert(source_id, (nominal, ids))
+                .is_some()
+            {
+                return Err(invalid());
             }
         }
     }
@@ -2451,6 +2497,31 @@ pub(crate) fn validate_binding_versions_payload(
                         &caller, projection, &iteration_binding_id, &collection_values,
                         &mut optional_record_authority, module_members, &record_map_binders,
                     )?;
+                    if module_members.is_none() {
+                        let (member_nominal, member_ids) = module_required_callers.get(caller_id).ok_or_else(invalid)?;
+                        let Some(ValidatedScalarProgramCollectionValue::Literal(members)) = collection_values.iter()
+                            .find(|node| node.value_id == caller_id).map(|node| &node.value) else { return Err(invalid()); };
+                        if *member_nominal != nominal || member_ids.len() != members.len() {
+                            return Err(invalid());
+                        }
+                        for (member_id, member) in member_ids.iter().zip(members) {
+                            let ValidatedScalarProgramCollectionMember::Record { fields, .. } = member else {
+                                return Err(invalid());
+                            };
+                            if decoded.fields.iter().any(|(_, field)| {
+                                let index = field.field_index.to_string();
+                                let expected = format!("record-field-binding:{}", encode(&[member_id, nominal, &index]));
+                                !fields.iter().any(|candidate| {
+                                    candidate.binding_id == expected
+                                        && record_field_path_matches(&candidate.record_statement_id, candidate.field_index,
+                                            candidate.field_path.as_deref(), field)
+                                })
+                            }) {
+                                return Err(invalid());
+                            }
+                        }
+                        used_module_required_callers.insert(caller_id);
+                    }
                     let seen: HashSet<_> = decoded.fields.iter().map(|(_, field)| field.field_index).collect();
                     let requested: HashSet<_> = expected_fields.iter().filter_map(Value::as_u64).map(|index| index as usize).collect();
                     if seen != requested || requested.len() != expected_fields.len()
@@ -2645,6 +2716,7 @@ pub(crate) fn validate_binding_versions_payload(
     }
     if !module_record_authority.is_empty()
         || used_module_optional_callers.len() != module_optional_callers.len()
+        || used_module_required_callers.len() != module_required_callers.len()
     {
         return Err(issue(
             Code::InvalidControlOwner,

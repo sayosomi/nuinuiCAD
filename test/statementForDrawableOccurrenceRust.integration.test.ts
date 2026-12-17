@@ -363,18 +363,23 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
   it("#2519 reads exact named required Record arguments without borrowing a sibling instance", async () => {
     const fixture = fixtureFromSource([
       "nui 1", "record Pair(x: number)", "const A: Pair = Pair(x: 7)", "const B: Pair = Pair(x: 23)",
-      "const forward: Pair[] = [A, B]", "const reverse: Pair[] = [B, A]", "const empty: Pair[] = []",
+      "const Alias: Pair = A", "const forward: Pair[] = [A, B]", "const reverse: Pair[] = [B, A]", "const empty: Pair[] = []",
+      "const repeated: Pair[] = [A, A]", "const viaAlias: Pair[] = [Alias, B]", "const substituted: Pair[] = [Pair(x: 93), B]",
       "module Scan(items: Pair[]) {", "  for item in items {",
       "    point Mark = coordinate(x: item.x, y: 0)", "  }", "}",
       "instance One = Scan(items: forward)", "instance Two = Scan(items: reverse)",
-      "instance Empty = Scan(items: empty)"
+      "instance Empty = Scan(items: empty)", "instance Repeat = Scan(items: repeated)",
+      "instance ViaAlias = Scan(items: viaAlias)", "instance Substitute = Scan(items: substituted)",
+      "instance Shared = Scan(items: forward)"
     ].join("\n"), true);
     expectCompiledWithoutErrors(fixture);
     const { reference, rust, options } = await evaluateBoth(fixture);
     const loops = fixture.elements.filter(element => element.type === "forGroup");
-    expect(loops).toHaveLength(3);
+    expect(loops).toHaveLength(7);
     for (const result of [reference, rust]) {
-      for (const [index, expected] of [[0, [7, 23]], [1, [23, 7]], [2, []]] as const) {
+      for (const [index, expected] of [
+        [0, [7, 23]], [1, [23, 7]], [2, []], [3, [7, 7]], [4, [null, null]], [5, [93, 23]], [6, [7, 23]]
+      ] as const) {
         const mark = fixture.elements.find(element => element.parentGroupId === loops[index]?.id && element.type === "freePoint");
         if (!mark) throw new Error("missing exact Module loop body");
         expect(result.forGroupGeneratedRows.filter(row => row.templateElementId === mark.id)
@@ -383,7 +388,13 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
             return point?.kind === "point" ? point.x : null;
           })).toEqual(expected);
       }
-      expect(result.errors).toEqual([]);
+      // This pre-existing Record alias has no backing field slot. The new
+      // authority preserves the failure and the atomic publication boundary.
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toMatchObject({ elementName: "[item=0] Mark", missingDependencyId: expect.stringMatching(/^record-field-binding:/) });
+      const failedMark = fixture.elements.find(element => element.parentGroupId === loops[4]?.id && element.type === "freePoint");
+      expect(result.forGroupGeneratedRows.filter(row => row.templateElementId === failedMark?.id)
+        .map(row => row.generatedElementId)).toContain(result.errors[0]?.elementId);
     }
     const wire = buildRustEvaluationInput(fixture.elements, options);
     const owners = wire.elements.filter(element => element.type === "forGroup");
@@ -396,6 +407,33 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     if (edge?.kind !== "alias") throw new Error("missing cloned edge");
     edge.targetValueId = second.targetValueId;
     await expect(rustStdio.evaluateInput(redirected)).rejects.toThrow();
+    const requiredLiteral = (input: typeof wire) => {
+      const node = input.bindingVersions?.collectionValues?.find(entry => entry.valueId === first.targetValueId);
+      if (node?.kind !== "literal" || node.members.length !== 2) throw new Error("missing exact required caller literal");
+      return node;
+    };
+    const reversed = structuredClone(wire);
+    requiredLiteral(reversed).members.reverse();
+    await expect(rustStdio.evaluateInput(reversed)).rejects.toThrow();
+    const proof = wire.bindingVersions?.moduleRequiredRecordCallerAuthority;
+    expect(proof).toHaveLength(6);
+    expect(proof?.filter(caller => caller.sourceValueId === first.targetValueId)).toHaveLength(1);
+    const mutatedDuplicate = structuredClone(wire);
+    const repeatedMembers = requiredLiteral(mutatedDuplicate).members;
+    repeatedMembers[1] = repeatedMembers[0]!;
+    await expect(rustStdio.evaluateInput(mutatedDuplicate)).rejects.toThrow();
+    const missing = structuredClone(wire);
+    requiredLiteral(missing).members.pop();
+    await expect(rustStdio.evaluateInput(missing)).rejects.toThrow();
+    const other = values.find(entry => entry.valueId === owners[5]?.iterationSourceValueId);
+    const otherCaller = other?.kind === "alias" ? values.find(entry => entry.valueId === other.targetValueId) : undefined;
+    if (otherCaller?.kind !== "literal" || !otherCaller.members[0]) throw new Error("missing separate same-nominal member");
+    const substituted = structuredClone(wire);
+    requiredLiteral(substituted).members[0] = otherCaller.members[0];
+    await expect(rustStdio.evaluateInput(substituted)).rejects.toThrow();
+    const missingProof = structuredClone(wire);
+    delete missingProof.bindingVersions?.moduleRequiredRecordCallerAuthority;
+    await expect(rustStdio.evaluateInput(missingProof)).rejects.toThrow();
     const escaped = structuredClone(wire);
     const entries = escaped.scalarExpressionPayload?.numericBindings ?? [];
     const firstRead = entries.find(entry => entry.elementId === fixture.elements.find(element => element.parentGroupId === owners[0]?.id && element.type === "freePoint")?.id);
