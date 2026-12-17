@@ -95,6 +95,17 @@ export type BindingVersionGraph = {
    * contract, not a version timeline and is deliberately separate from the
    * retired let/set mutation model. */
   immutableForGroups?: ReadonlyMap<string, ImmutableForGroupPlan>;
+  /** Independently resolved Source authority for optional root Record projections. */
+  optionalRecordIterationAuthority?: {
+    owners: readonly {
+      ownerId: string;
+      source: string;
+      sourceValueId: string;
+      sourceOrder: number;
+      typeIdentity: string;
+    }[];
+    schemas: readonly { typeIdentity: string; requiredNumericFields: readonly number[] }[];
+  };
 };
 
 export type ImmutableForGroupCarry = {

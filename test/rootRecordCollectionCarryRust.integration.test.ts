@@ -1259,6 +1259,72 @@ describe("SAY-488 record collection carry indexing through persistent Rust stdio
     ].join("\n"), true)).toThrow(`"code":"${diagnostic}"`);
   });
 
+  it.each([false, true])("#2511 anchors coherent source and field substitutions to compiler authority (ordered=%s)", async ordered => {
+    const header = ordered ? " carry count: number = 0" : "";
+    const next = ordered ? ["  next count = count + 1"] : [];
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number, label: string)",
+      'const live: Pair?[] = [Pair(x: 7, label: "a"), none]',
+      'const other: Pair?[] = [Pair(x: 17, label: "b"), none]',
+      "const absent: Pair?[] = [none, none]", "const empty: Pair?[] = []",
+      `for item in live${header} {`, "  point Live = coordinate(x: item?.x ?? 83, y: 0)", ...next, "}",
+      "for item in other {", "  point OtherPoint = coordinate(x: item?.x ?? 83, y: 0)", "}",
+      "for item in absent {", "  point Absent = coordinate(x: item?.x ?? 83, y: 0)", "}",
+      "for item in empty {", "  point Empty = coordinate(x: item?.x ?? 83, y: 0)", "}"
+    ].join("\n"), true);
+    expect(fixture.compiled?.doc.diagnostics).toEqual([]);
+    const original = buildRustEvaluationInput(fixture.elements, optionsFor(fixture));
+    const authority = original.bindingVersions?.optionalRecordIterationAuthority;
+    expect(authority?.schemas).toEqual([{ typeIdentity: authority?.owners[0]?.typeIdentity, requiredNumericFields: [0] }]);
+    expect(authority?.owners.map(owner => owner.source)).toEqual(["live", "other", "absent", "empty"]);
+    expect((await rustStdio!.evaluateInput(original)).errors).toEqual([]);
+
+    const swapped = structuredClone(original);
+    const [live, other] = swapped.elements.filter(element => element.type === "forGroup");
+    if (!live?.iterationRecordProjection || !other?.iterationRecordProjection) throw new Error("missing live and peer owner");
+    Object.assign(live, { iterationSourceValueId: other.iterationSourceValueId });
+    Object.assign(live.iterationRecordProjection, {
+      optionalMemberValueIds: other.iterationRecordProjection.optionalMemberValueIds
+    });
+    await expect(rustStdio!.evaluateInput(swapped)).rejects.toThrow(/lexical source or nominal schema/);
+
+    for (const [ordinal, fieldIndex, name] of [[2, 77, "Absent"], [3, 1, "Empty"]] as const) {
+      const forged = structuredClone(original);
+      const loop = forged.elements.filter(element => element.type === "forGroup")[ordinal];
+      const projection = loop?.iterationRecordProjection;
+      const consumer = forged.elements.find(element => element.name === name);
+      const expression = forged.scalarExpressionPayload?.numericBindings?.find(binding => binding.elementId === consumer?.id)?.typedExpression;
+      if (!loop || !projection || expression?.kind !== "binary" || expression.left.kind !== "reference") {
+        throw new Error("missing optional field projection for absence-only source");
+      }
+      const fieldPath = [{ recordStatementId: projection.typeIdentity, fieldIndex }];
+      const bindingId = moduleRecordCollectionBinderFieldIdForPath([], `binding:iteration:${loop.id}`, fieldPath);
+      Object.assign(projection.fields[0]!, { fieldIndex, fieldPath, bindingId });
+      Object.assign(expression.left, { bindingId });
+      await expect(rustStdio!.evaluateInput(forged), name).rejects.toThrow(/lexical source or nominal schema/);
+    }
+
+    const wrongBinder = structuredClone(original);
+    const presentId = live.iterationRecordProjection.optionalMemberValueIds?.[0];
+    const member = wrongBinder.bindingVersions?.collectionValues?.find(value => value.valueId === presentId);
+    if (member?.kind !== "recordMap") throw new Error("missing canonical present Record constructor");
+    Object.assign(member, { binderId: "unrelated-record-map-binder" });
+    await expect(rustStdio!.evaluateInput(wrongBinder)).rejects.toThrow(/optional Record iteration singleton/);
+
+    for (const defect of ["missing", "duplicate-owner", "unused-owner", "duplicate-field"] as const) {
+      const forged = structuredClone(original);
+      const proof = forged.bindingVersions?.optionalRecordIterationAuthority;
+      if (!proof) throw new Error("missing compiler authority");
+      if (defect === "missing") Reflect.deleteProperty(forged.bindingVersions!, "optionalRecordIterationAuthority");
+      if (defect === "duplicate-owner") Object.assign(proof, { owners: [...proof.owners, proof.owners[0]] });
+      if (defect === "unused-owner") Object.assign(proof, { owners: [
+        ...proof.owners, { ...proof.owners[0], ownerId: "unused-loop-owner" }
+      ] });
+      if (defect === "duplicate-field") Object.assign(proof.schemas[0]!, { requiredNumericFields: [0, 0] });
+      await expect(rustStdio!.evaluateInput(forged), defect).rejects.toThrow(/optional Record iteration/);
+    }
+  });
+
   it("#2511 rejects malformed transported optional members and a sibling field owner", async () => {
     const fixture = fixtureFromSource([
       "nui 1", "record Pair(x: number)", "record Other(x: number)",

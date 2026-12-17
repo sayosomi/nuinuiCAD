@@ -2873,6 +2873,10 @@ export const compileDslDocument = (
   const literalRootIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const optionalRootIterationRecordProjections = new Map<string, NonNullable<ForGroupElement["iterationRecordProjection"]>>();
   const optionalRootRecordNoneValueIds = new Set<string>();
+  type OptionalRecordIterationAuthority = NonNullable<BindingVersionGraph["optionalRecordIterationAuthority"]>;
+  const optionalRootSourceAuthority = new Map<string,
+    Omit<OptionalRecordIterationAuthority["owners"][number], "sourceOrder"> & { statementIndex: number }>();
+  const optionalRootNominalSchemas = new Map<string, OptionalRecordIterationAuthority["schemas"][number]>();
   const iterationRecordFieldBindingSeeds: readonly BindingSeed[] = sourceLexicalNamespace && stableStatementIdByIndex
     ? compiled.elements.flatMap((element) => {
         if (element.type !== "forGroup" || !element.iterationSource) return [];
@@ -2938,6 +2942,20 @@ export const compileDslDocument = (
               ? { valueId, absent: false } : null;
           });
           if (members.some(member => !member)) return [];
+          if (lookup.kind !== "resolved") return [];
+          optionalRootSourceAuthority.set(element.id, {
+            ownerId: stableId,
+            source: element.iterationSource,
+            sourceValueId: sourceId,
+            statementIndex: lookup.declaration.statementIndex,
+            typeIdentity: definition.statementId
+          });
+          if (!optionalRootNominalSchemas.has(definition.statementId)) {
+            optionalRootNominalSchemas.set(definition.statementId, {
+              typeIdentity: definition.statementId,
+              requiredNumericFields: definition.fields.flatMap(field => field.type.kind === "number" ? [field.fieldIndex] : [])
+            });
+          }
           optionalRootIterationRecordProjections.set(element.id, {
             typeIdentity: definition.statementId, fields, optionalMemberValueIds: members.map(member => member!.valueId)
           });
@@ -6654,7 +6672,7 @@ export const compileDslDocument = (
       });
     }
   }
-  const bindingVersions = bindingVersionsBase
+  const bindingVersions: BindingVersionGraph | undefined = bindingVersionsBase
     ? {
         ...bindingVersionsBase,
         ...(moduleForGroupExecutionOwnersByStatementId.size
@@ -6663,6 +6681,8 @@ export const compileDslDocument = (
         ...(immutableForGroups.size ? { immutableForGroups } : {})
       }
     : undefined;
+  const optionalRecordOwners: OptionalRecordIterationAuthority["owners"][number][] = [];
+  const optionalRecordSchemaIds = new Set<string>();
   // Collection statement-for sources use the same source declaration and
   // collection runtime IDs as ordinary collection indexing. Keep this join on
   // the compiled element so every evaluation host receives identical,
@@ -6719,13 +6739,23 @@ export const compileDslDocument = (
         literalRootIterationRecordProjections.has(element.id);
       const optionalProjection = optionalRootIterationRecordProjections.get(element.id);
       const optionalFields = optionalProjection?.fields.filter(field => readOptionalIterationFields.has(field.bindingId));
-      const activeOptionalProjection = optionalProjection && optionalFields?.length
+      const activeOptionalProjection = bindingVersions && optionalProjection && optionalFields?.length
         ? { ...optionalProjection, fields: optionalFields } : undefined;
       const iterationRecordProjection = !literalCollectionValueIds.has(valueId)
         ? undefined
         : activeOptionalProjection ?? (element.carries?.length
           ? iterationRecordProjections.get(element.id)
           : hasLiteralRootRecordProjection ? literalRootIterationRecordProjections.get(element.id) : undefined);
+      if (iterationRecordProjection?.optionalMemberValueIds) {
+        const authority = optionalRootSourceAuthority.get(element.id);
+        if (!authority) throw new Error("optional Record iteration lost its lexical Source authority");
+        const { statementIndex: sourceStatementIndex, ...owner } = authority;
+        optionalRecordOwners.push({
+          ...owner,
+          sourceOrder: rootScalarExecutionOrder?.sourceOrderByStatementIndex.get(sourceStatementIndex) ?? sourceStatementIndex
+        });
+        optionalRecordSchemaIds.add(authority.typeIdentity);
+      }
       return {
         ...element,
         iterationSourceValueId: valueId,
@@ -6740,6 +6770,12 @@ export const compileDslDocument = (
         ...(elementType ? { iterationElementType: elementType } : {})
       };
     });
+  }
+  if (bindingVersions && optionalRecordOwners.length) {
+    bindingVersions.optionalRecordIterationAuthority = {
+      owners: optionalRecordOwners,
+      schemas: [...optionalRecordSchemaIds].map(id => optionalRootNominalSchemas.get(id)!)
+    };
   }
   if (geometryCollectionNodesByValueId.size > 0 || optionalGeometryIterationSources.size > 0) {
     compiled = {
