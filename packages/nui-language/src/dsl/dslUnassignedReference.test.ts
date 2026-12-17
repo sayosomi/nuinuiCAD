@@ -213,15 +213,22 @@ it.each([
   { operation: "extend A#end(to: <?>)", expected: ["B", "Destination", "Independent"] }
 ])("#2570 S2b1 retains only current independent geometry and no formal Output: $operation", async ({ operation, expected }) => {
   const { compileDslDocument } = await import("./dslDocument");
-  const text = [
+  const { queryDslFormatting } = await import("./dslFormattingQuery");
+  const source = [
     "nui 1", "line A = segment(start:(0,0),end:(10,0))",
     "line B = segment(start:(0,10),end:(10,10))", operation,
     "point Destination = coordinate(x:28,y:0)",
     "point Depends = offset(from:A#end,dx:0,dy:0)",
     "point Independent = coordinate(x:60,y:3)"
   ].join("\n");
+  const format = (normalizedSource: string) =>
+    [...queryDslFormatting({ normalizedSource, options: { insertSpaces: true, tabSize: 2 } })].reverse()
+      .reduce((text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), normalizedSource);
+  const text = format(source);
+  expect(text).not.toBe(source);
+  expect(format(text)).toBe(text);
   const parsed = parseDsl(text);
-  const options = { stagedRootScalarReferenceRoles: true,
+  const options = { stagedRootScalarReferenceRoles: true as const,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `stage:${index}`])) };
   const editing = compileDslDocument(text, options);
   expect(editing.document).toBeNull();
