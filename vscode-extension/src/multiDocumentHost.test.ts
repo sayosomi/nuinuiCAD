@@ -1566,6 +1566,55 @@ describe("VS Code completion with the active Module host", () => {
     }
   });
 
+  it("#2545 uses a fresh Rust frame and rejects changed saved bytes without a watcher event", async () => {
+    const name = "2545-terminal-pick";
+    const text = [
+      "nui 1", `import "./${name}-lib.nui" as parts`, "instance S = parts::Panel()",
+      "line L = segment(start: (0, 0), end: (15, 0))", "path Path = from(source: L)", "point P = coordinate(x: 4, y: 0)",
+      "point R = tangentOffset(line: , base: P, distance: 3)"
+    ].join("\n");
+    const path = `/workspace/${name}-lib.nui`;
+    const saved = (x: number) => `nui 1\nexport module Panel() {\n  point Q = coordinate(x: ${x}, y: 0)\n}\n`;
+    const root = documentFor(`/workspace/${name}.nui`, text);
+    mocks.files.set(path, encoder.encode(saved(2)));
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      const doc = asTextDocument(root);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(doc)).toMatchObject({ status: "current", owner: "multi-document" }));
+      expect(await host.languageSemanticSnapshotFor(doc)).toBeNull();
+      const recovery = await host.terminalReferencePickGraphFor(doc, text.indexOf("line: ,") + "line: ".length);
+      expect(recovery?.runtime.preparedRustEvaluation.rustEligible).toBe(true);
+      expect(recovery?.semantic.sourceText).toBe(text);
+      expect(await recovery?.verify()).toBe(true);
+      if (!recovery) throw new Error("Expected a private Pick recovery frame");
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      try {
+        const evaluate = async (prepared: typeof recovery.runtime.preparedRustEvaluation) =>
+          evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+        expect(await recovery.verifyCompletion("L", evaluate)).toBe(true);
+        expect(await recovery.verifyCompletion("Path", evaluate)).toBe(true);
+        expect(await recovery.verifyCompletion("NotAValidReference", evaluate)).toBe(false);
+        const input = recovery.runtime.preparedRustEvaluation.input;
+        const evaluated = evaluationPayloadToResult(await rust.evaluateInput(input));
+        expect(evaluated.errors).toEqual([]);
+        const selected = input.elements.filter(element => element.name === "L" || element.name === "Path");
+        expect(selected).toHaveLength(2);
+        for (const element of selected) expect(evaluated.computedGeometry.has(element.id)).toBe(true);
+      } finally {
+        rust.dispose();
+      }
+      expect(await host.languageSemanticSnapshotFor(doc)).toBeNull();
+      mocks.files.set(path, encoder.encode(saved(8)));
+      expect(await recovery?.verify()).toBe(false);
+      expect(recovery?.isCurrent()).toBe(false);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("#1848 does not lend a saved graph to another document at the same URI, version, and text", async () => {
     const dependencyPath = "/workspace/1848-lifetime-library.nui";
     const rootPath = "/workspace/1848-lifetime-root.nui";

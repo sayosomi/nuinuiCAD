@@ -37,6 +37,8 @@ import type {
   VscodeReferencePickTargetProof
 } from "../../src/vscode/referencePickProtocol";
 import {
+  referencePickAuthoredText,
+  referencePickReferenceKey,
   referencePickNumericPropertyDraftFor,
   referencePickSeedReferences,
   referencePickTargetProofFor
@@ -49,6 +51,7 @@ import {
   activeVscodeMultiDocumentHost,
   canonicalVscodeDocumentId,
   type VscodeMultiDocumentDiagnosticSnapshot,
+  type VscodeMultiDocumentHost,
   type VscodeMultiDocumentLanguageSemanticSnapshot
 } from "./multiDocumentHost";
 import { referencePickTranslatorFor } from "./referencePickLocalization";
@@ -102,6 +105,7 @@ type ActiveReferencePick = {
   bridge: VscodeReferencePickSourceBridge | null;
   starting?: boolean;
   graphSemantic?: VscodeMultiDocumentLanguageSemanticSnapshot;
+  terminalGraph?: NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["terminalReferencePickGraphFor"]>>>;
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
   initialNumericPropertyDraft?: VscodeReferencePickNumericPropertyDraft;
@@ -1142,11 +1146,18 @@ export const registerVscodeReferencePickFeature = ({
     }
     current.starting = true;
     const capturedSource = current.editor.document.getText();
-    const graphSemantic = activeVscodeMultiDocumentHost() ? await graphSemanticSnapshotFor(current.editor.document) : null;
+    const host = activeVscodeMultiDocumentHost();
+    const exactGraphSemantic = host ? await graphSemanticSnapshotFor(current.editor.document) : null;
+    const expected = current.expectedTargetProof;
+    const terminalGraph = !exactGraphSemantic && !current.browse && expected && expected.role === "geometry" &&
+      expected.expectedGeometryInterface === "path" && expected.multiplicity === "single" && expected.oldText === ""
+      ? await host?.terminalReferencePickGraphFor?.(current.editor.document, current.normalizedSourceOffset) : null;
+    const graphSemantic = exactGraphSemantic ?? terminalGraph?.semantic ?? null;
     current.starting = false;
     if (active !== current || current.editor.document.version !== current.documentVersion ||
       current.editor.document.getText() !== capturedSource || !current.endpoint.isAuthoritativeReady()) return;
     current.graphSemantic = graphSemantic ?? undefined;
+    current.terminalGraph = terminalGraph ?? undefined;
     const currentSession = languageAnalysisSessionFor(current.editor.document);
     const rawSource = current.editor.document.getText();
     if (currentSession.getSource() !== rawSource) currentSession.replaceSource(rawSource);
@@ -1202,9 +1213,12 @@ export const registerVscodeReferencePickFeature = ({
         ? { initialNumericPropertyDraft: current.initialNumericPropertyDraft }
         : {}),
       ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
+      ...(terminalGraph ? { terminalGraphRoot: terminalGraph.evidence } : {}),
       ...(graphSemantic ? {
         semanticSnapshot: graphSemantic,
         validateSemanticSnapshot: async () => {
+          if (terminalGraph) return await terminalGraph.verify() && active === current &&
+            current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady();
           const latest = await graphSemanticSnapshotFor(current.editor.document);
           if (active !== current || !latest || latest.compiled !== graphSemantic.compiled ||
               latest.sourceDocumentUri !== graphSemantic.sourceDocumentUri || latest.rootDocumentId !== graphSemantic.rootDocumentId ||
@@ -1217,6 +1231,29 @@ export const registerVscodeReferencePickFeature = ({
       } : {}),
       postMessage: (message) => {
         if (message.type !== "referencePickStartRequest" || !graphSemantic) return current.endpoint.panel.webview.postMessage(message);
+        if (terminalGraph) {
+          void (async () => {
+            if (!rustTransport || !(await terminalGraph.verify()) || active !== current) throw new Error("Terminal Pick is stale");
+            const evaluation = await evaluatePreparedRust(terminalGraph.runtime.preparedRustEvaluation, rustTransport);
+            if (!(await terminalGraph.verify()) || active !== current || !current.endpoint.isAuthoritativeReady()) {
+              throw new Error("Terminal Pick changed during evaluation");
+            }
+            const graphSnapshot = projectReferencePickGraphSnapshot({
+              request: message, semantic: graphSemantic, evaluation, terminal: terminalGraph
+            });
+            const first = graphSnapshot?.result.candidateReferences[0];
+            if (!graphSnapshot || !first ||
+                !(await terminalGraph.verifyCompletion(referencePickAuthoredText(first), prepared => evaluatePreparedRust(prepared, rustTransport))) ||
+                active !== current || !current.endpoint.isAuthoritativeReady()) throw new Error("Terminal Pick projection unavailable");
+            current.graphPickResult = graphSnapshot.result;
+            await current.endpoint.panel.webview.postMessage({ ...message, graphSnapshot });
+          })().catch(() => {
+            if (active !== current) return;
+            cancelActive();
+            void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
+          });
+          return;
+        }
         const runtimeContext = graphSemantic.compiled.moduleRuntimeContext;
         if (!runtimeContext) return current.endpoint.panel.webview.postMessage(message);
         const runtime = projectVscodeMultiDocumentCanvasRuntime({
@@ -1295,7 +1332,12 @@ export const registerVscodeReferencePickFeature = ({
     const current = active;
     const bridge = current?.bridge;
     if (!current || !bridge) return;
-    if (current.graphSemantic && result.status !== "canceled") {
+    if (current.terminalGraph && result.status !== "canceled") {
+      if (!current.terminalGraph.isCurrent() || !current.endpoint.isAuthoritativeReady()) {
+        cancelActive();
+        return;
+      }
+    } else if (current.graphSemantic && result.status !== "canceled") {
       const latest = await graphSemanticSnapshotFor(current.editor.document);
       if (active !== current) return;
       if (!latest || latest.compiled !== current.graphSemantic.compiled || latest.sourceDocumentUri !== current.graphSemantic.sourceDocumentUri ||
@@ -1312,6 +1354,16 @@ export const registerVscodeReferencePickFeature = ({
         JSON.stringify(result.snapshot) !== JSON.stringify(current.graphPickResult.snapshot))) {
       cancelActive();
       return;
+    }
+    if (current.terminalGraph && result.status === "confirmed") {
+      const reference = result.resultKind === "geometry" && result.references.length === 1 ? result.references[0] : null;
+      const authorized = reference && current.graphPickResult?.candidateReferences.find(candidate =>
+        referencePickReferenceKey(candidate) === referencePickReferenceKey(reference));
+      if (!authorized || !rustTransport || !(await current.terminalGraph.verifyCompletion(referencePickAuthoredText(authorized),
+        prepared => evaluatePreparedRust(prepared, rustTransport))) || active !== current) {
+        if (active === current) cancelActive();
+        return;
+      }
     }
     const outcome = await bridge.handleResult(result);
     if (active !== current) return;
