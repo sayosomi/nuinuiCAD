@@ -5484,12 +5484,13 @@ export const compileDslDocument = (
           if (element.type !== "forGroup") return element;
           const metadata = iterationSources.get(element.id);
           if (!metadata) return element;
-          const { rootOptionalPointArgumentValueId, ...iterationSource } = metadata;
-          if (rootOptionalPointArgumentValueId !== undefined) {
+          const { rootOptionalGeometryArgument, ...iterationSource } = metadata;
+          if (rootOptionalGeometryArgument) {
             // A named Module parameter owns a distinct runtime collection ID.
             // Publish the resolved root plan under that exact ID, not a local name
             // or a scalar cardinality. Missing targets stay unavailable.
-            const source = optionalGeometryIterationSourceFor(rootOptionalPointArgumentValueId, "point", new Set(), rootPlans);
+            const { valueId, geometryType } = rootOptionalGeometryArgument;
+            const source = optionalGeometryIterationSourceFor(valueId, geometryType, new Set(), rootPlans);
             if (source) optionalGeometryIterationSources.set(iterationSource.iterationSourceValueId, source);
           }
           return { ...element, ...iterationSource };
