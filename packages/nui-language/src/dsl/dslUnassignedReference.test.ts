@@ -207,3 +207,50 @@ it("#2570 a transformCopy with a single unfinished named value never publishes f
       .toMatchObject({ sourceRevision: 18, segments: [{ from: source.indexOf(token), to: source.indexOf(token) + 3 }] });
   }
 });
+
+it.each([
+  { operation: "extend <?>(to: <?>)", expected: ["Destination", "Independent"] },
+  { operation: "extend A#end(to: <?>)", expected: ["B", "Destination", "Independent"] }
+])("#2570 S2b1 retains only current independent geometry and no formal Output: $operation", async ({ operation, expected }) => {
+  const { compileDslDocument } = await import("./dslDocument");
+  const { queryDslFormatting } = await import("./dslFormattingQuery");
+  const source = [
+    "nui 1", "line A = segment(start:(0,0),end:(10,0))",
+    "line B = segment(start:(0,10),end:(10,10))", operation,
+    "point Destination = coordinate(x:28,y:0)",
+    "point Depends = offset(from:A#end,dx:0,dy:0)",
+    "point Independent = coordinate(x:60,y:3)"
+  ].join("\n");
+  const format = (normalizedSource: string) =>
+    [...queryDslFormatting({ normalizedSource, options: { insertSpaces: true, tabSize: 2 } })].reverse()
+      .reduce((text, edit) => text.slice(0, edit.range.from) + edit.newText + text.slice(edit.range.to), normalizedSource);
+  const text = format(source);
+  expect(text).not.toBe(source);
+  expect(format(text)).toBe(text);
+  const parsed = parseDsl(text);
+  const options = { stagedRootScalarReferenceRoles: true as const,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `stage:${index}`])) };
+  const editing = compileDslDocument(text, options);
+  expect(editing.document).toBeNull();
+  expect(editing.unassignedReferenceDraft?.compiled.document?.elements.map(element => element.name)).toEqual(expected);
+  expect(editing.diagnostics.filter(diagnostic => diagnostic.code === "unassigned-geometry-reference")).toHaveLength(text.includes("extend <?>") ? 2 : 1);
+  const formal = compileDslDocument(text, { ...options, sourcePurpose: "formal-output" });
+  expect(formal.document).toBeNull();
+  expect(formal.unassignedReferenceDraft).toBeUndefined();
+});
+
+it.each([
+  "extend [<?>](to: <?>)",
+  "extend <?>(to: Missing)",
+  "extend <?>(to: <?>)\nextend A#end(to: Later)",
+  "line Broken = segment(start:Missing,end:(5,2))\nextend <?>(to: Later)",
+  "group Unsafe {\n  extend <?>(to: <?>)\n}"
+])("#2570 S2b1 does not grant exact stage authority to %s", async operation => {
+  const { compileDslDocument } = await import("./dslDocument");
+  const text = ["nui 1", "line A = segment(start:(0,0),end:(10,0))", operation,
+    "point Later = coordinate(x:28,y:0)"].join("\n");
+  const parsed = parseDsl(text);
+  const candidate = compileDslDocument(text, { stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `stage:${index}`])) });
+  expect(candidate.unassignedReferenceDraft?.extendPhase).toBeUndefined();
+});

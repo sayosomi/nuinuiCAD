@@ -1,3 +1,4 @@
+import { extendPhaseSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
 import { evaluationResultToPayload, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { serializeSourceEditingDocument, type SerializedSourceEditingDocument, type VscodeMultiDocumentCanvasRuntimeSnapshot } from "./multiDocumentRuntimeTransport";
 import type { TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
@@ -6,6 +7,12 @@ import { startVscodeReferencePickCanvasSession } from "./referencePickCanvasSess
 import type { CompiledDslDocument, SourceSnapshot } from "@nuinuicad/nui-language";
 import type { VscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
 import { referencePickTargetMatchesProof, sameReferencePickTargetProof, type VscodeReferencePickStartRequest, type VscodeReferencePickStartedResult } from "./referencePickProtocol";
+
+type ReferencePickFrame = {
+  candidate: SerializedSourceEditingDocument;
+  runtime: VscodeMultiDocumentCanvasRuntimeSnapshot;
+  evaluation: EvaluationPayload;
+};
 
 /** A host-produced Pick projection, never a serialized compiler or resolver.
  * All candidate semantics are resolved against the same graph root as Canvas. */
@@ -18,11 +25,9 @@ export type VscodeReferencePickGraphSnapshot = {
   session: Omit<VscodeReferencePickCanvasSession, "request">;
   result: VscodeReferencePickStartedResult;
   /** Recovery frame scoped to this exact Pick request, never an ordinary Canvas frame. */
-  terminalFrame?: {
-    candidate: SerializedSourceEditingDocument;
-    runtime: VscodeMultiDocumentCanvasRuntimeSnapshot;
-    evaluation: EvaluationPayload;
-  };
+  terminalFrame?: ReferencePickFrame;
+  /** Exact pre-effect geometry while picking an unfinished Extend header. */
+  extendHeaderFrame?: ReferencePickFrame;
 };
 
 export type VscodeReferencePickGraphContext = {
@@ -34,10 +39,11 @@ export type VscodeReferencePickGraphContext = {
 };
 
 /** Consume the existing graph compile and shared candidate/session owner. */
-export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation, terminal }: {
+export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation, terminal, phaseRuntime }: {
   request: VscodeReferencePickStartRequest;
   semantic: { sourceDocumentUri: string; rootDocumentId: string; documentVersion: number; graphRevision: number; sourceRevision: number; sourceText: string; compiled: CompiledDslDocument };
   evaluation: EvaluationResult;
+  phaseRuntime?: VscodeMultiDocumentCanvasRuntimeSnapshot;
   terminal?: {
     candidate: CompiledDslDocument;
     runtime: VscodeMultiDocumentCanvasRuntimeSnapshot;
@@ -45,7 +51,12 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   };
 }): VscodeReferencePickGraphSnapshot | null => {
   const draft = !terminal && request.mode !== "browse" && request.targetProof &&
-    semantic.compiled.graphUnassignedReferenceTargets ? semantic.compiled.unassignedReferenceDraft?.compiled : undefined;
+    semantic.compiled.graphUnassignedReferenceTargets ? referencePickDraftExecutionFor(semantic.compiled, request.targetProof) : undefined;
+  const extendHeader = Boolean(draft && request.targetProof &&
+    extendPhaseSlotForPick(semantic.compiled, request.targetProof)?.phase === "extendHeader");
+  if (extendHeader && (!phaseRuntime?.unassignedReferenceDraft || !phaseRuntime.rootOnly || !phaseRuntime.evaluationOnly ||
+      phaseRuntime.rootDocumentId !== semantic.rootDocumentId || phaseRuntime.graphRevision !== semantic.graphRevision ||
+      phaseRuntime.rootSourceRevision !== semantic.sourceRevision)) return null;
   if (draft && evaluation.errors.length) return null;
   if (request.documentUri !== semantic.sourceDocumentUri || request.documentVersion !== semantic.documentVersion ||
     semantic.compiled.spans.sourceMap.source !== semantic.sourceText ||
@@ -73,11 +84,15 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   const snapshot = { ...started.result.snapshot!, graphRevision: semantic.graphRevision,
     ...(terminal ? { sourceRevision: semantic.sourceRevision } : {}) };
   const candidate = terminal && serializeSourceEditingDocument(terminal.candidate);
-  if (terminal && !candidate) return null;
+  const headerCandidate = extendHeader && draft && serializeSourceEditingDocument(draft);
+  if ((terminal && !candidate) || (extendHeader && !headerCandidate)) return null;
   return { documentUri: semantic.sourceDocumentUri, rootDocumentId: semantic.rootDocumentId,
     documentVersion: semantic.documentVersion, graphRevision: semantic.graphRevision,
     source, session: { ...session, snapshot }, result: { ...started.result, snapshot },
-    ...(terminal && candidate ? { terminalFrame: { candidate, runtime: terminal.runtime, evaluation: evaluationResultToPayload(evaluation) } } : {})
+    ...(terminal && candidate ? { terminalFrame: { candidate, runtime: terminal.runtime, evaluation: evaluationResultToPayload(evaluation) } } : {}),
+    ...(phaseRuntime && headerCandidate ? {
+      extendHeaderFrame: { candidate: headerCandidate, runtime: phaseRuntime, evaluation: evaluationResultToPayload(evaluation) }
+    } : {})
   };
 };
 
@@ -103,12 +118,23 @@ export const referencePickGraphFreshness = (
   if (graph.graphRevision < snapshot.graphRevision) return "defer";
   if (graph.sourceRevision !== snapshot.source.sourceRevision) return "stale";
   if (snapshot.terminalFrame) {
+    if (snapshot.extendHeaderFrame) return "stale";
     const { candidate, runtime } = snapshot.terminalFrame;
     return request.mode !== "browse" && snapshot.result.snapshot.origin === "pinned" &&
       runtime.rootDocumentId === graph.rootDocumentId && runtime.graphRevision === graph.graphRevision &&
       runtime.rootSourceRevision === graph.sourceRevision + 1 && candidate.sourceRevision === runtime.rootSourceRevision &&
       candidate.sourceText === normalizedSource.slice(0, request.targetProof?.sourceAnchor.statementRange.from)
       ? "ready" : "stale";
+  }
+  if (snapshot.extendHeaderFrame) {
+    const { candidate, runtime } = snapshot.extendHeaderFrame;
+    if (request.mode === "browse" || request.targetProof?.oldText !== "<?>" ||
+        request.targetProof?.syntax !== "transformationTarget" || request.targetProof?.role !== "endpoint" ||
+        snapshot.result.snapshot.origin !== "pinned" || !snapshot.result.snapshot.matchesCurrentSource ||
+        !runtime.unassignedReferenceDraft || !runtime.rootOnly || !runtime.evaluationOnly ||
+        runtime.rootDocumentId !== graph.rootDocumentId || runtime.graphRevision !== graph.graphRevision ||
+        runtime.rootSourceRevision !== graph.sourceRevision || candidate.sourceRevision !== graph.sourceRevision ||
+        candidate.sourceText !== normalizedSource || snapshot.extendHeaderFrame.evaluation.errors.length) return "stale";
   }
   if (graph.failed) return "stale";
   return graph.ready ? "ready" : "defer";

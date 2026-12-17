@@ -1,3 +1,4 @@
+import { extendPhaseSlotForPick } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -21,6 +22,7 @@ import {
   planDslRenameEditsResult,
   queryDslRenameTarget,
   queryDslReferencePickTarget,
+  transformationStageKey,
   type DslRenameRejection,
   type DslRenameSnapshot
 } from "@nuinuicad/nui-language";
@@ -2017,7 +2019,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !compiled.graphUnassignedReferenceTargets?.size) return null;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: normalizedSourceOffset,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || target.multiplicity !== "single" || target.syntax === "transformationTarget" ||
+    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !extendPhaseSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
         normalizedSourceOffset > target.range.to) return null;
     const state = this.diagnosticsStateFor(document);
@@ -2030,7 +2032,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   async verifyUnassignedReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
-  }, evaluateCompletedCopy?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+  }, evaluateFinalDraft?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
     const current = await this.currentRootSemanticStateFor(document);
     if (!current?.isCurrent() || !this.options.semanticRootCompiler) return false;
     const { graph, compiled } = current;
@@ -2040,7 +2042,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         artifact.source !== graph.rootSource || !edit.replacement) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || target.multiplicity !== "single" || target.syntax === "transformationTarget" ||
+    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !extendPhaseSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled) return false;
@@ -2058,7 +2060,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2086,12 +2088,26 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         copyElements.push(elementId);
       }
     }
-    // No new Copy output is published while one of its proved inputs remains
-    // draft-only. Ordinary marker edits still use only the previous compiler gate.
-    if (!copyElements.length) return true;
+    const extend = !remaining.length ? compiled.unassignedReferenceDraft.extendPhase : undefined;
+    const recipes = extend ? execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [] : [];
+    const recipe = recipes[0];
+    const owner = recipe?.targets[0];
+    const operation = recipe?.operation;
+    const stableIdFor = (id: ElementId) => {
+      const index = execution.statementMap.byElementId.get(id)?.statementIndex;
+      return index === undefined ? undefined : execution.statementMap.statementIdByStatementIndex?.get(index);
+    };
+    if (extend && (recipes.length !== 1 || recipe?.sourceStatementId !== extend.ownerStatementId ||
+        recipe.construction !== "extend" || !recipe.enabled || !recipe.stageName ||
+        recipe.targets.length !== 1 || !owner?.endpointKey || owner.stagePath.length || owner.occurrenceIndex ||
+        !extend.endpointOwnerIds.has(stableIdFor(owner.ownerId) ?? "") || operation?.kind !== "extend" ||
+        operation.point.mode !== "reference" || !extend.pointOwnerIds.has(stableIdFor(operation.point.pointId) ?? ""))) return false;
+    // No new effect is published while one of its proved inputs remains
+    // draft-only. Ordinary marker edits still use only the compiler gate.
+    if (!copyElements.length && !extend) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
-    if (!evaluateCompletedCopy || !executionContext?.valid || !evaluationGraph?.valid ||
+    if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
         evaluationGraph.rootSource !== next.rootSource || evaluationGraph.rootSource.kind !== "root-current" ||
         executionContext.rootDocumentId !== evaluationGraph.rootDocumentId ||
         execution.spans.sourceMap.source !== next.rootSource.normalizedSource ||
@@ -2107,7 +2123,19 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }));
     if (!prepared.rustEligible) return false;
     try {
-      const evaluated = await evaluateCompletedCopy(prepared);
+      const evaluated = await evaluateFinalDraft(prepared);
+      if (extend) {
+        if (!recipe?.stageName || !owner?.endpointKey || operation?.kind !== "extend" || operation.point.mode !== "reference" ||
+            evaluated.errors.length || evaluated.geometryValueErrors?.length) return false;
+        const stage = evaluated.transformationStageGeometry?.get(transformationStageKey(owner.ownerId, undefined, [recipe.stageName]));
+        const base = evaluated.preMutationGeometry?.get(owner.ownerId);
+        const point = evaluated.computedGeometry.get(operation.point.pointId);
+        const otherKey = owner.endpointKey === "end" ? "start" : "end";
+        const same = (a: { x: number; y: number }, b: { x: number; y: number }) =>
+          Math.abs(a.x - b.x) <= 1e-7 && Math.abs(a.y - b.y) <= 1e-7;
+        if (stage?.kind !== "line" || base?.kind !== "line" || point?.kind !== "point" ||
+            !same(stage[owner.endpointKey], point) || !same(stage[otherKey], base[otherKey])) return false;
+      }
       const enabled = evaluated.effectiveEnabledElementIds;
       const observed = evaluated.evaluatedElementIds;
       const exact = () => current.isCurrent() && valid();

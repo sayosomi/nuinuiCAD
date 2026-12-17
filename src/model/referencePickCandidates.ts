@@ -1,3 +1,4 @@
+import { extendPhaseSlotForPick } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
@@ -517,6 +518,10 @@ const geometryForValueUse = (
   evaluation: EvaluationResult
 ): ComputedGeometry | undefined => {
   if (!context.target) return candidate.geometry;
+  const phase = context.compiled.unassignedReferenceDraft?.extendPhase;
+  if (phase && extendPhaseSlotForPick(context.compiled, context.target)?.phase === "extendPoint" &&
+      candidate.geometry.kind === "point" && entry.instancePath.length === 0 &&
+      phase.pointOwnerIds.has(entry.sourceStatementId)) return candidate.geometry;
   // An exported owner crosses a completed Module invocation. Within its own
   // definition, the ordinary compiler source-use binding selects the prefix.
   const targetModule = moduleDefinitionForScope(context.namespace, context.target.sourceAnchor.scopeId);
