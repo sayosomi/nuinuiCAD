@@ -18,6 +18,7 @@ import type { DslDiagnostic, DslDiagnosticPresentation } from "@nuinuicad/nui-la
 import {
   planDslRenameEditsResult,
   queryDslRenameTarget,
+  queryDslReferencePickTarget,
   type DslRenameRejection,
   type DslRenameSnapshot
 } from "@nuinuicad/nui-language";
@@ -1990,8 +1991,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!compiled?.unassignedReferenceDraft || compiled.moduleRuntimeContext?.graph !== graph ||
         compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
         compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
-        ![...(compiled.graphUnassignedReferenceTargets?.values() ?? [])].some(slots => slots.some(({ range }) =>
-          normalizedSourceOffset >= range.from && normalizedSourceOffset <= range.to))) return null;
+        !compiled.graphUnassignedReferenceTargets?.size) return null;
+    const target = queryDslReferencePickTarget({ source: graph.rootSource, position: normalizedSourceOffset,
+      semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
+    if (!target || target.multiplicity !== "single" || target.syntax === "transformationTarget" ||
+        target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
+        normalizedSourceOffset > target.range.to) return null;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
         !(await this.verifySavedUnassignedPickGraph(document, state.snapshot)) || !current.isCurrent()) return null;
@@ -2009,8 +2014,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const targets = compiled?.graphUnassignedReferenceTargets;
     const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
     if (!targets || !compiled.unassignedReferenceDraft || !artifact || !document.getText() ||
-        artifact.source !== graph.rootSource || !edit.replacement ||
-        ![...targets.values()].flat().some(({ range }) => range.from === edit.range.from && range.to === edit.range.to)) return false;
+        artifact.source !== graph.rootSource || !edit.replacement) return false;
+    const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
+      semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
+    if (!target || target.multiplicity !== "single" || target.syntax === "transformationTarget" ||
+        target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled) return false;
     const valid = await this.verifySavedUnassignedPickGraph(document, state.snapshot);
@@ -2021,11 +2029,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       artifact.statementIdByStatementIndex);
     if (!next || !current.isCurrent() || !valid()) return false;
     const completed = this.options.semanticRootCompiler(next);
-    const remaining = [...targets.values()].flat().length - 1;
-    const projected = completed?.graphUnassignedReferenceTargets;
+    const remainingMarkers = (
+      document: CompiledDslDocument,
+      removed?: { from: number; to: number }
+    ) => [...(document.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) =>
+      slots.filter(slot => !removed || slot.range.from !== removed.from || slot.range.to !== removed.to).map(slot =>
+        JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
+          slot.geometryInterface, slot.role, slot.exampleInstanceIds]))).sort();
+    const remaining = remainingMarkers(compiled, edit.range);
     return Boolean(completed && completed.moduleRuntimeContext?.graph === next &&
-      (remaining === 0 ? completed.document && !completed.diagnostics.some(item => item.severity === "error")
-        : completed.unassignedReferenceDraft && projected && [...projected.values()].flat().length === remaining) &&
+      (remaining.length === 0 ? completed.document && !completed.diagnostics.some(item => item.severity === "error")
+        : completed.unassignedReferenceDraft && JSON.stringify(remainingMarkers(completed)) === JSON.stringify(remaining)) &&
       current.isCurrent() && valid());
   }
 

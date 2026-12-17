@@ -297,6 +297,8 @@ export type DslExtractPart = {
 });
 
 export type DslModuleExportEntry = {
+  /** Internal execution projection only; preserves later authored slot ordinals. */
+  unassignedDraftExcluded?: true;
   /** The authored identifier is shared by the public slot and backing target. */
   shorthand?: true;
   /** Full ordinary const declaration span, excluding the entry delimiter. */

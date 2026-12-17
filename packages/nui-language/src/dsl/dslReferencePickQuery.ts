@@ -874,6 +874,31 @@ const targetCandidateAt = (
       }
     }
   }
+  if (authored?.kind === "moduleInstance" && compiled.unassignedReferenceDraft && compiled.graphUnassignedReferenceTargets) {
+    const mode = compiled.moduleRuntimeContext;
+    const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(anchor.statementId);
+    const argument = authored.arguments.find(arg => arg.label && arg.value &&
+      exact.logicalPosition >= arg.valueSpan.start && exact.logicalPosition <= arg.valueSpan.end);
+    if (instance?.identity?.documentId === mode?.rootDocumentId && instance?.identity?.localIdentity === anchor.statementId &&
+        instance.statementIndex === anchor.statementIndex && instance.calleeResolution === "resolved" && argument) {
+      const bindings = instance.parameterBindings.filter(binding => binding.argumentLabel === argument.label &&
+        binding.argumentSpan?.start === argument.valueSpan.start && binding.argumentSpan.end === argument.valueSpan.end);
+      const binding = bindings[0];
+      const geometry = moduleGeometryInterfaceTypeOf(binding?.parameterType ?? null);
+      const reference = binding?.value?.kind === "geometry" ? binding.value.reference : null;
+      if (bindings.length === 1 && geometry && reference &&
+          (reference.resolution === "resolved" || reference.resolution === "deferred")) {
+        const range = physicalRangeForLogical(exact, argument.valueSpan, position);
+        const physical = argument.valuePhysicalSpan;
+        if (range && physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1 &&
+            physical.segments[0]?.from === range.from && physical.segments[0]?.to === range.to &&
+            source.normalizedSource.slice(range.from, range.to) === argument.value) {
+          return { target: targetFromExpectation(anchor, { expectedGeometryInterface: geometry,
+            role: "geometry", multiplicity: "single" }, range), region: range };
+        }
+      }
+    }
+  }
   if (authored?.kind === "element") {
     // VS Code snippet tabstops may select the whole token, with the active
     // end exactly on the next comma or closing parenthesis.

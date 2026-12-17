@@ -1198,7 +1198,7 @@ export const registerVscodeReferencePickFeature = ({
       published.graph.rootSource.normalizedSource === graphSemantic.sourceText &&
       isProvenVscodeMissingSegmentPickTarget(graphSemantic.compiled, freshTarget));
     const graphDraftPick = Boolean(graphSemantic?.compiled.unassignedReferenceDraft &&
-      graphSemantic.compiled.graphUnassignedReferenceTargets && freshTarget && expected?.oldText === "<?>");
+      graphSemantic.compiled.graphUnassignedReferenceTargets && freshTarget && expected);
     if ((partialRepair || graphDraftPick) && !current.endpoint.verifyPreparedGraph) {
       clearActive(false);
       return;

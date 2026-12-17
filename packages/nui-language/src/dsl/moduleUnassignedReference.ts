@@ -14,10 +14,10 @@ export type GraphUnassignedReferenceTarget = {
 
 /**
  * The original graph may have incomplete-value diagnostics. Its current,
- * document-qualified callee and saved signature still own the authored slot;
+ * document-qualified callee and checked signature still own the authored slot;
  * this proof alone does not authorize materialization or candidate geometry.
  */
-export const resolveImportedUnassignedModuleArguments = (
+export const resolveModuleUnassignedArguments = (
   authored: ParseDslResult,
   context: ModuleRuntimeContext,
   statementIndex: number
@@ -44,10 +44,15 @@ export const resolveImportedUnassignedModuleArguments = (
   const imported = instance.authoredCalleeImport;
   const callee = instance.callee;
   const definitionId = callee?.definitionIdentity;
-  if (!imported || !definitionId || definitionId.documentId === rootDocumentId) return [];
+  if (!definitionId) return [];
   const defining = context.documentFor(definitionId.documentId);
   const location = callee.definitionLocation;
-  if (defining?.source.kind !== "dependency-saved" || location?.source.kind !== "dependency-saved" ||
+  if (definitionId.documentId === rootDocumentId) {
+    if (imported || defining !== root || location?.source.kind !== "root-current" ||
+        location.source.documentId !== rootDocumentId || location.source.sourceRevision !== source.sourceRevision ||
+        root.statementIdByStatementIndex.get(callee.definitionStatementIndex) !== definitionId.localIdentity ||
+        root.statements[callee.definitionStatementIndex]?.kind !== "moduleDefinition") return [];
+  } else if (!imported || defining?.source.kind !== "dependency-saved" || location?.source.kind !== "dependency-saved" ||
       location.source.documentId !== defining.source.documentId ||
       location.source.savedSourceFingerprint !== defining.source.savedSourceFingerprint ||
       graph.dependencyFingerprints.get(definitionId.documentId) !== defining.source.savedSourceFingerprint ||
@@ -110,7 +115,7 @@ const exampleInstancesForBodyStatement = (
   if (expectedDefinitionId && expectedDefinitionId !== ownerId) return [];
   const definition = ownerId && root.moduleSemanticAnalysis.definitionsByStatementId.get(ownerId);
   if (!definition || definition.identity?.documentId !== root.documentId ||
-      !definition.bodyStatementIds.includes(statementId) || definition.exports.some(slot => slot.exportedStatementId === statementId)) return [];
+      !definition.bodyStatementIds.includes(statementId)) return [];
   return root.moduleSemanticAnalysis.instances.flatMap(instance => {
     const source = authored.statements[instance.statementIndex];
     return instance.identity?.documentId === root.documentId && instance.calleeResolution === "resolved" &&
@@ -121,12 +126,34 @@ const exampleInstancesForBodyStatement = (
   });
 };
 
+const resolveOrdinaryGraphUnassignedReferences = (
+  authored: ParseDslResult, context: ModuleRuntimeContext, index: number
+): GraphUnassignedReferenceTarget[] => {
+  const root = context.documentFor(context.rootDocumentId);
+  const statement = authored.statements[index];
+  if (!root || root.source !== context.graph.rootSource || !context.graph.valid || context.analysis.graph !== context.graph ||
+      context.graph.rootSource.sourceRevision !== authored.sourceRevision ||
+      context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
+      statement?.kind !== "element" || root.statements[index] !== statement) return [];
+  return statement.attrs.flatMap(attribute => {
+    const marker = attribute.unassignedReference;
+    const physicalSpan = attribute.physicalSpan;
+    const range = physicalSpan?.segments[0];
+    if (!marker || !physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
+        !range || authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
+    return [{ label: attribute.key, logicalSpan: { start: attribute.valueStart, end: attribute.valueEnd },
+      physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range }];
+  });
+};
+
 export const resolveGraphUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget[] => {
   switch (authored.statements[index]?.kind) {
-    case "moduleInstance": return resolveImportedUnassignedModuleArguments(authored, context, index);
-    case "element": return resolveExampleModuleUnassignedReferences(authored, context, index);
+    case "moduleInstance": return resolveModuleUnassignedArguments(authored, context, index);
+    case "element": return (authored.statements[index] as Extract<DslStatement, { kind: "element" }>).attrs.some(attr => attr.unassignedReference)
+      ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
+      : resolveExampleModuleUnassignedReferences(authored, context, index);
     default: return [];
   }
 };
@@ -148,7 +175,7 @@ export const importedUnassignedModuleGeometryEdges = (context: ModuleRuntimeCont
   const indexById = root.statementMap.statementIndexByStatementId;
   if (!indexById) return null;
   const edges: {
-    consumerId: string; producerId: string; exportDefinitionId: string; exportStatementId: string;
+    consumerId: string; producerId: string; exportDefinitionId: string; exportStatementId: string; exportDocumentId: string;
     exportName: string; argument: string | null; from: number; to: number;
   }[] = [];
   const { rootDocumentId } = context;
@@ -165,16 +192,32 @@ export const importedUnassignedModuleGeometryEdges = (context: ModuleRuntimeCont
           target.instanceIdentity?.documentId !== rootDocumentId) continue;
       const instance = context.instanceFor(target.instanceIdentity);
       const definition = context.definitionFor(instance?.callee?.definitionIdentity);
-      const publication = definition?.exports.filter(item => item.kind === "geometry" &&
-        item.name === target.exportName && item.exportedIdentity?.documentId === target.exportedIdentity?.documentId &&
-        item.exportedIdentity?.localIdentity === target.exportedIdentity?.localIdentity);
-      if (!consumer || !instance || !definition?.identity || !target.exportedIdentity ||
+      const publication = definition?.exports.filter(item => item.kind === "geometry" && item.name === target.exportName);
+      const slot = publication?.[0];
+      const identity = slot?.exportedIdentity;
+      if (!consumer || !instance || !definition?.identity || publication?.length !== 1 || !identity ||
           instance.statementId !== target.instanceStatementId || instance.statementIndex !== target.instanceStatementIndex ||
-          publication?.length !== 1) return null;
+          identity.documentId !== definition.identity.documentId ||
+          (target.exportedIdentity
+            ? identity.documentId !== target.exportedIdentity.documentId || identity.localIdentity !== target.exportedIdentity.localIdentity
+            : definition.identity.documentId !== rootDocumentId || !slot?.sourceSlot ||
+              oldSlotTarget(root, slot.sourceSlot) !== identity.localIdentity)) return null;
       edges.push({ consumerId, producerId: instance.statementId, exportDefinitionId: definition.identity.localIdentity,
-        exportStatementId: target.exportedIdentity.localIdentity, exportName: target.exportName,
+        exportStatementId: identity.localIdentity, exportDocumentId: identity.documentId,
+        exportName: target.exportName,
         argument: site.parameterKey, from: site.span.start, to: site.span.end });
     }
   }
   return edges;
+};
+
+const oldSlotTarget = (
+  root: ModuleRuntimeDocument,
+  slot: NonNullable<ModuleRuntimeDocument["moduleSemanticAnalysis"]["definitions"][number]["exports"][number]["sourceSlot"]>
+) => {
+  const block = root.statements[slot.blockStatementIndex];
+  const entry = block?.kind === "moduleExportBlock" ? block.entries[slot.entryIndex] : undefined;
+  return entry && entry.name === slot.name && entry.nameSpan.start === slot.nameSpan.start &&
+    entry.nameSpan.end === slot.nameSpan.end && root.statementIdByStatementIndex.get(slot.blockStatementIndex) === slot.blockStatementId &&
+    root.statementIdByStatementIndex.get(slot.targetStatementIndex) === slot.targetStatementId ? slot.targetStatementId : null;
 };

@@ -592,9 +592,9 @@ export const startVscodeReferencePickCanvasSession = ({
   if (!candidateTarget) return { session: null, result: rejected("stale") };
   const graphDraft = authoringDraft && candidateSnapshot && compiled.graphUnassignedReferenceTargets
     ? candidateSnapshot.compiled : undefined;
-  const markedSlot = graphDraft && compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(
-    marker => marker.range.from === target.range.from && marker.range.to === target.range.to
-  );
+  const scopedMarkers = graphDraft ? compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex) : undefined;
+  const markedSlot = scopedMarkers?.find(marker => marker.range.from === target.range.from && marker.range.to === target.range.to)
+    ?? scopedMarkers?.[0];
   const exampleInstances = markedSlot?.exampleInstanceIds && new Set(markedSlot.exampleInstanceIds);
   const candidateCompiled = authoringDraft && candidateSnapshot
     ? { ...compiled, document: candidateSnapshot.compiled.document,

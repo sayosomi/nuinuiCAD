@@ -42,13 +42,13 @@ export const projectGraphUnassignedReferenceDraft = (
   options: CompileDslDocumentOptions,
   compile: (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument
 ): UnassignedReferenceDraft | undefined => {
-  if (options.sourcePurpose === "formal-output" || authored.unassignedReferenceStatementIndexes?.length) return;
+  if (options.sourcePurpose === "formal-output") return;
   const root = context.documentFor(context.rootDocumentId);
   const typed = bindingAnalysis.typedDependencyGraph;
   if (root?.source.kind !== "root-current" || !typed || root.source.normalizedSource !== authored.sourceMap.source ||
       root.source.sourceRevision !== authored.sourceRevision) return;
   const oldIds = root.statementIdByStatementIndex;
-  const seeds: string[] = [];
+  const seeds = new Set<string>();
   const markerRanges: { from: number; to: number }[] = [];
   for (const [index, statement] of authored.statements.entries()) {
     if (statement.kind !== "moduleInstance" && statement.kind !== "element") continue;
@@ -56,11 +56,14 @@ export const projectGraphUnassignedReferenceDraft = (
     if (markers.length) {
       const id = oldIds.get(index);
       if (!id) return;
-      seeds.push(id);
+      seeds.add(id);
       markerRanges.push(...markers.map(marker => marker.range));
     }
   }
-  if (!seeds.length || root.moduleSemanticAnalysis.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
+  if (!seeds.size || authored.unassignedReferenceStatementIndexes?.some(index => {
+    const id = oldIds.get(index);
+    return !id || !seeds.has(id);
+  }) || root.moduleSemanticAnalysis.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
     !(diagnostic.code === "invalid-source-reference" && diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
       diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
         markerRanges.some(marker => segment.from >= marker.from && segment.to <= marker.to))))) return;
@@ -71,7 +74,10 @@ export const projectGraphUnassignedReferenceDraft = (
     if (!consumers.has(producer)) consumers.set(producer, new Set());
     consumers.get(producer)!.add(consumer);
   };
-  for (const { producerId, consumerId } of moduleEdges) link(producerId, consumerId);
+  for (const { producerId, consumerId, exportStatementId, exportDocumentId } of moduleEdges) {
+    link(producerId, consumerId);
+    if (exportDocumentId === context.rootDocumentId) link(exportStatementId, consumerId);
+  }
   const authoredEdges = authoredGeometryEdges(context);
   for (const { producer, consumer } of authoredEdges) link(producer, consumer);
   for (const edge of typed.edges) {
@@ -81,7 +87,7 @@ export const projectGraphUnassignedReferenceDraft = (
     link(producer, consumer ?? "");
   }
 
-  const excluded = new Set(seeds);
+  const excluded = seeds;
   const queue = [...seeds];
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
     for (const consumer of consumers.get(queue[cursor]!) ?? []) {
@@ -101,22 +107,45 @@ export const projectGraphUnassignedReferenceDraft = (
       !((statement.kind === "element" && !statement.exported && !statement.extractPart) ||
         (statement.kind === "typedDeclaration" && !statement.exported)))) return;
   }
-  if (root.moduleSemanticAnalysis.definitions.some(definition =>
-    definition.exports.some(slot => excluded.has(slot.exportedStatementId)))) return;
   const retained = projectUnassignedAuthoredStatements(authored, oldIds, excluded);
   if (!retained) return;
   const ids = projectStatementIndexMap(oldIds, retained.indexes);
   if (!ids) return;
-  const graph = projectAuthoringRootOnSavedGraph(context.graph, retained.parsed, ids, [moduleDeclarationContributor]);
+  const retainedStatements = retained.parsed.statements.slice();
+  for (const definition of root.moduleSemanticAnalysis.definitions) {
+    for (const slot of definition.exports) {
+      if (!excluded.has(slot.exportedStatementId)) continue;
+      const source = slot.sourceSlot;
+      const index = source && retained.indexes.get(source.blockStatementIndex);
+      const block = index === undefined ? undefined : retainedStatements[index];
+      const authoredSlot = source && block?.kind === "moduleExportBlock" ? block.entries[source.entryIndex] : undefined;
+      if (!source || index === undefined || block?.kind !== "moduleExportBlock" || !authoredSlot ||
+          source.targetStatementId !== slot.exportedStatementId || oldIds.get(source.blockStatementIndex) !== source.blockStatementId ||
+          authoredSlot.name !== source.name || authoredSlot.nameSpan.start !== source.nameSpan.start ||
+          authoredSlot.nameSpan.end !== source.nameSpan.end) return;
+      retainedStatements[index] = { ...block, entries: block.entries.map((entry, at) =>
+        at === source.entryIndex ? { ...entry, unassignedDraftExcluded: true } : entry) };
+    }
+  }
+  const parsed = { ...retained.parsed, statements: retainedStatements };
+  const graph = projectAuthoringRootOnSavedGraph(context.graph, parsed, ids, [moduleDeclarationContributor]);
   if (!graph) return;
   const projectedContext = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
   if (!projectedContext.valid || JSON.stringify(authoredGeometryEdges(projectedContext).map(edge => edge.key).sort()) !==
     JSON.stringify(authoredEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort())) return;
 
+  const exportKeys = (value: typeof root.moduleSemanticAnalysis, omit?: ReadonlySet<string>) => value.definitions.flatMap(definition =>
+    definition.exports.flatMap(slot => omit?.has(slot.exportedStatementId) ? [] : [JSON.stringify([
+      definition.statementId, slot.name, slot.kind, slot.exportedStatementId, slot.sourceSlot?.blockStatementId,
+      slot.sourceSlot?.entryIndex
+    ])])).sort();
+  const projectedRoot = projectedContext.analysisFor(projectedContext.rootDocumentId);
+  if (!projectedRoot || JSON.stringify(exportKeys(root.moduleSemanticAnalysis, excluded)) !==
+    JSON.stringify(exportKeys(projectedRoot))) return;
   const retainedModuleEdges = importedUnassignedModuleGeometryEdges(projectedContext);
   if (!retainedModuleEdges ||
       JSON.stringify(retainedModuleEdges) !== JSON.stringify(moduleEdges.filter(edge => !excluded.has(edge.consumerId)))) return;
-  const projected = compile(retained.parsed, {
+  const projected = compile(parsed, {
     ...options,
     assignedStatementIds: ids,
     assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, retained.indexes),

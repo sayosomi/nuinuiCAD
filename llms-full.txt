@@ -1103,14 +1103,15 @@ it with a compatible Canvas reference. You can fill the markers in either
 order; each confirmed pick changes only that argument.
 
 The same marker can be used for required single-geometry arguments in a
-Module call resolved through a saved import. It also works inside a private
-drawing declaration of a same-file Module viewed through a direct Example
+Module call resolved in the same file or through a saved import. It also
+works inside a drawing declaration of a same-file Module viewed through a direct Example
 instance; candidate references belong to that defining Module, not a
 same-named drawing elsewhere in the Example.
 
 A marker means the drawing is incomplete, not that the argument has a default.
 While editing, the Canvas shows only geometry proved independent of the
-unfilled references. The incomplete drawing is not silently exported as
+unfilled references. An affected Module export is unavailable during editing;
+other proved exports keep their authored slots. The incomplete drawing is not silently exported as
 partial output. The marker is not a number, a value inside a list, or a
 substitute for a whole list.
 

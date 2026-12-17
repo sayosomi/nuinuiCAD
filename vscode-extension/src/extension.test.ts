@@ -6981,13 +6981,28 @@ describe("VS Code production document lifecycle", () => {
   it.each([
     { scope: "saved", key: "first" }, { scope: "saved", key: "second" },
     { scope: "saved-changed", key: "first" },
+    { scope: "saved-replace", key: "first" },
     { scope: "Nested", key: "second" },
+    { scope: "OrdinaryWithSaved", key: "end" },
+    { scope: "LocalCall", key: "second" }, { scope: "ExportedAffected", key: "end" },
     { scope: "Example", key: "start" }, { scope: "Example", key: "end" }
   ] as const)("#2561 S2 $scope Module Pick commits only the selected $key tabstop", async ({ scope, key }) => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2561-s2-")));
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "library.nui");
-    const sourceText = (scope === "Nested" ? [
+    let sourceText = (scope === "LocalCall" ? [
+      "nui 1", "module Part(first: point, second: point) {",
+      "  point Mark = between(start: first, end: second, ratio: 0.5)", "  export { Mark }", "}",
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 20)",
+      "instance Draft = Part(first: <?>, second: <?>)", "point Dep = offset(from: Draft.Mark, dx: 2, dy: 3)",
+      "instance Sibling = Part(first: A, second: B)", "point Tail = offset(from: Sibling.Mark, dx: 3, dy: 4)", ""
+    ] : scope === "OrdinaryWithSaved" ? [
+      "nui 1", 'import "./library.nui" as lib',
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 20)",
+      "line L = segment(start: <?>, end: <?>)", "point Dep = onLine(from: L#start, distance: 1)",
+      "instance Sibling = lib::Part(first: A, second: B)",
+      "point Tail = offset(from: Sibling.Mark, dx: 3, dy: 4)", ""
+    ] : scope === "Nested" ? [
       "nui 1", 'import "./library.nui" as lib',
       "module Parent(dx: number) {",
       "  point A = coordinate(x: dx, y: 0)", "  point B = coordinate(x: dx + 20, y: 0)",
@@ -6997,7 +7012,7 @@ describe("VS Code production document lifecycle", () => {
       "  line Guide = segment(start: A, end: B)", "  export { Guide }", "}",
       "example {", "  instance Demo = Parent(dx: 0)", "  instance Sibling = Parent(dx: 40)",
       "  point A = coordinate(x: 120, y: 0)", "}", ""
-    ] : scope !== "Example" ? [
+    ] : scope !== "Example" && scope !== "ExportedAffected" ? [
       "nui 1", 'import "./library.nui" as lib',
       "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 20)",
       "instance Draft = lib::Part(first: <?>, second: <?>)",
@@ -7014,6 +7029,11 @@ describe("VS Code production document lifecycle", () => {
       "example {", "  instance Demo = Part(dx: 0)", "  instance Sibling = Part(dx: 40)",
       "  instance Foreign = Other(dx: 80)", "  point A = coordinate(x: 120, y: 0)", "}", ""
     ]).join("\n");
+    if (scope === "saved-replace") sourceText = sourceText.replace("first: <?>", "first: A");
+    if (scope === "ExportedAffected") sourceText = sourceText
+      .replace("export { Guide }", "export { Out: Derived, Guide }")
+      .replace("  point A = coordinate(x: 120, y: 0)", "  point A = coordinate(x: 120, y: 0)\n" +
+        "  path Hidden = from(source: Demo.Out)\n  path Kept = from(source: Demo.Guide)");
     const library = "nui 1\nexport module Part(first: point, second: point) {\n" +
       "point Mark = between(start: first, end: second, ratio: 0.5)\nexport { Mark }\n}\n";
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
@@ -7028,8 +7048,9 @@ describe("VS Code production document lifecycle", () => {
       const doc = documentFor(rootPath, `file://${rootPath}`, sourceText);
       doc.languageId = "nui";
       const editor = editorFor(doc);
-      const from = sourceText.indexOf(`${key}: <?>`) + key.length + 2;
-      const to = from + 3;
+      const oldText = scope === "saved-replace" ? "A" : "<?>";
+      const from = sourceText.indexOf(`${key}: ${oldText}`) + key.length + 2;
+      const to = from + oldText.length;
       const a = doc.positionAt(from), b = doc.positionAt(to);
       Object.assign(editor.selection, { anchor: a, active: b, start: a, end: b, isEmpty: false });
       mocks.evaluateRust = rust.evaluateInput;
@@ -7063,6 +7084,19 @@ describe("VS Code production document lifecycle", () => {
       await main({ type: "webviewReady" });
       await vi.waitFor(() => expect(messages().some(message => message.type === "multiDocumentGraphPublication" &&
         message.status === "current" && message.canvasRuntime?.evaluationOnly && message.canvasRuntime?.partialEvaluation)).toBe(true));
+      if (scope === "OrdinaryWithSaved" || scope === "ExportedAffected") {
+        const current = messages().findLast(message => message.type === "multiDocumentGraphPublication" && message.status === "current");
+        if (current?.type !== "multiDocumentGraphPublication" || current.status !== "current" || !current.canvasRuntime) {
+          throw new Error("No exact ordinary draft graph");
+        }
+        const names = current.canvasRuntime.preparedRustEvaluation.input.elements.map(element => element.name);
+        if (scope === "OrdinaryWithSaved") expect(names).toEqual(["A", "B", "Sibling", "Mark", "Tail"]);
+        else {
+          expect(names).toContain("Kept");
+          expect(names).not.toContain("Hidden");
+          expect(names).not.toContain("Derived");
+        }
+      }
       await main({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, to)).not.toBeNull();
       await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
@@ -7072,10 +7106,10 @@ describe("VS Code production document lifecycle", () => {
           JSON.stringify({ messages: messages().map(message => message.type), errors: mocks.showErrorMessage.mock.calls }));
         return sent;
       });
-      expect(request.targetProof).toMatchObject({ expectedGeometryInterface: "point", oldText: "<?>", range: { from, to } });
+      expect(request.targetProof).toMatchObject({ expectedGeometryInterface: "point", oldText, range: { from, to } });
       const started = request.graphSnapshot!.result;
-      const ref = key === "first" || key === "start" ? "A" : "B";
-      if (scope === "Example" || scope === "Nested") {
+      const ref = scope === "saved-replace" ? "B" : key === "first" || key === "start" ? "A" : "B";
+      if (scope === "Example" || scope === "Nested" || scope === "ExportedAffected") {
         expect(started.candidateReferences.map(candidate => candidate.base).sort()).toEqual(["A", "B", "Guide", "Guide"]);
         expect(request.graphSnapshot!.session.candidates.flatMap(candidate => {
           const geometry = candidate.geometry;

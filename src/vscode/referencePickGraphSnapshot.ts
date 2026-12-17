@@ -44,7 +44,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
     evidence: TerminalGeometryHoleParserEvidence;
   };
 }): VscodeReferencePickGraphSnapshot | null => {
-  const draft = !terminal && request.mode !== "browse" && request.targetProof?.oldText === "<?>" &&
+  const draft = !terminal && request.mode !== "browse" && request.targetProof &&
     semantic.compiled.graphUnassignedReferenceTargets ? semantic.compiled.unassignedReferenceDraft?.compiled : undefined;
   if (draft && evaluation.errors.length) return null;
   if (request.documentUri !== semantic.sourceDocumentUri || request.documentVersion !== semantic.documentVersion ||

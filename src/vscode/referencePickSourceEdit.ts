@@ -303,10 +303,10 @@ export const planVscodeReferencePickSourceEdit = ({
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
-  const importedMarker = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
-    compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(({ range }) =>
-      range.from === target.range.from && range.to === target.range.to);
-  if (!importedMarker && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
+  const exactGraphDraftSlot = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
+    compiled.graphUnassignedReferenceTargets && target.multiplicity === "single" &&
+    target.syntax !== "transformationTarget";
+  if (!exactGraphDraftSlot && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
   const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
   if (terminalGraphRoot && !terminalHole) return null;
   if (terminalHole && !terminalGraphRoot && !compiled.statements.some(statement => statement.kind === "import") &&

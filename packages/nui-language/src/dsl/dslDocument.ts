@@ -1182,7 +1182,8 @@ export const compileDslDocument = (
     { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
   );
   const graphDraftContext = options.moduleRuntimeContext;
-  if (options.sourcePurpose !== "formal-output" && graphDraftContext && !graphDraftContext.valid &&
+  if (options.sourcePurpose !== "formal-output" && graphDraftContext &&
+      (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length) &&
       !graphDraftContext.isolatedRootTransformCopyDiagnostic) {
     const root = graphDraftContext.documentFor(graphDraftContext.rootDocumentId);
     if (root?.source.kind === "root-current" && root.source.normalizedSource === normalized &&
