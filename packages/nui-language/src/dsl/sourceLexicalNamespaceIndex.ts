@@ -2,7 +2,7 @@ import { encodeIdentityTuple } from "../document/identityTuple";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets } from "./moduleLexicalResolution";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { isInUnloweredModuleSubtree } from "./dslCompilationGuard";
-import { parseDslReferenceToken } from "./dslReferenceTokens";
+import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
 import type { DslReferencePath } from "./dslReferenceTokens";
 import type { ModuleSemanticAnalysis } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
@@ -751,6 +751,23 @@ export const buildSourceLexicalNamespaceIndex = (
     ...options.recordTypes,
     stagedAuthoredEndpoint: options.stagedAuthoredEndpoint,
     resolveDeclaration: (statementIndex, name) => resolveRecordPath(statementIndex, parseDslReferenceToken(name)),
+    resolveIterationRecordSource: (statementIndex, name) => {
+      const path = parseDslReferenceToken(name);
+      if (path.absolute || path.segments.length !== 1) return null;
+      const slot = resolveModuleLexicalDeclaration({
+        sourceNamespace: baseIndex, stableStatementIdByIndex, parameterOverlays: recordTypeParameterOverlays
+      }, statementIndex, path.segments[0]!);
+      if (slot.kind !== "iteration") return null;
+      const notRecord = { kind: "notRecord" as const };
+      const loop = statements[slot.statementIndex];
+      const parsed = loop?.kind === "element" && loop.forSource ? parseDslSourceReference(loop.forSource) : null;
+      if (parsed?.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return notRecord;
+      const resolved = resolveRecordPath(slot.statementIndex, parsed.reference.path);
+      if (resolved.kind !== "resolved" || resolved.declaration.statement.kind !== "typedDeclaration") return notRecord;
+      const type = resolved.declaration.statement.valueType;
+      if (!isDslArrayValueType(type) || !nominalRecordTypeOfDslValueType(dslRequiredValueTypeOf(type.elementType))) return notRecord;
+      return { kind: "record", statementId: slot.statementId, sourceStatementIndex: resolved.declaration.statementIndex, valueType: type.elementType };
+    },
     resolveAuthoredInstanceStatementIndex: (statementIndex, receiver) => {
       const lookup = resolveModuleLexicalPath({
         sourceNamespace: baseIndex, stableStatementIdByIndex, parameterOverlays: recordTypeParameterOverlays

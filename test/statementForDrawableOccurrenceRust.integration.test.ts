@@ -140,6 +140,75 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
 
   afterAll(() => rustStdio?.dispose());
 
+  it.each([false, true])("#2496 preserves a required Record binder through a local alias (independent numeric carry=%s)", async ordered => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number, label: string)",
+      'const items: Pair[] = [Pair(x: 7, label: "one"), Pair(x: 23, label: "two")]',
+      ...(ordered ? [
+        "for k in range(min: 0, max: 0, step: 1) carry marker: number = 0 {",
+        "  next marker = marker + 1", "}"
+      ] : []),
+      "for item in items {",
+      "  const typed: Pair = item",
+      "  point Mark = coordinate(x: typed.x, y: 0)",
+      "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    // The actual field-read route already chooses ordered even without the
+    // independent numeric carry. Never coerce the wire to claim generic.
+    expect(fixture.compiled?.doc.bindingVersions?.requiresExecutionOrdering).toBe(true);
+    const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
+    const template = elementNamed(fixture, "Mark").id;
+    for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+      expect(occurrencePointsFor(fixture, result, template).map(({ row, point }) =>
+        [row.iterationIndex, row.generatedElementId, point])).toEqual([7, 23].map((x, index) =>
+          [index, `${template}@${elementNamed(fixture, "Mark").parentGroupId}:${index}`, { x, y: 0 }]));
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["[Pair(x: 7), none]", [43, 43]],
+    ["[none, Pair(x: 7)]", [43, 43]],
+    ["[]", []]
+  ] as const)("#2496 retains an optional alias without changing iteration %s", async (members, expected) => {
+    const fixture = fixtureFromSource([
+      "nui 1", "record Pair(x: number)",
+      `const items: Pair?[] = ${members}`,
+      "for item in items {", "  const typed: Pair? = item",
+      "  point Mark = coordinate(x: 43, y: 0)", "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const alias = fixture.compiled?.doc.sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementIndex
+      .get(4);
+    expect(alias?.reference).toMatchObject({
+      iterationStatementId: expect.any(String),
+      valueType: { kind: "optional", valueType: { kind: "record", identity: alias?.typeIdentity } }
+    });
+    const { reference, rust, referencePayload, rustPayload } = await evaluateBoth(fixture);
+    const template = elementNamed(fixture, "Mark").id;
+    for (const [result, payload] of [[reference, referencePayload], [rust, rustPayload]] as const) {
+      expect(occurrencePointsFor(fixture, result, template).map(({ row, point }) =>
+        [row.iterationIndex, point])).toEqual(expected.map((x, index) => [index, { x, y: 0 }]));
+      expect(runtimeDiagnosticsFor(fixture, payload)).toEqual([]);
+    }
+  });
+
+  it("#2496 rejects wrong nominal identity, implicit unwrap, and a shadowing non-record binder", () => {
+    const compile = (declarations: string[], loop: string, alias: string) => () => fixtureFromSource([
+      "nui 1", "record Pair(x: number)", ...declarations,
+      loop, `  const typed: ${alias}`, "  point Mark = coordinate(x: 43, y: 0)", "}"
+    ].join("\n"), true);
+    expect(compile(["record Other(x: number)", "const items: Pair[] = [Pair(x: 7)]"],
+      "for item in items {", "Other = item")).toThrow("record-nominal-type-mismatch");
+    expect(compile(["const items: Pair?[] = [none]"], "for item in items {",
+      "Pair = item")).toThrow("record-reference-not-record");
+    expect(compile(["const item: Pair = Pair(x: 7)", "const items: number[] = [3]"],
+      "for item in items {", "Pair = item")).toThrow("record-reference-not-record");
+  });
+
   type ExpectedOccurrence = [indices: number[], xy: number[]];
   type ExpectedOccurrenceGroup = [instance: string | null, template: string, entries: ExpectedOccurrence[]];
 
