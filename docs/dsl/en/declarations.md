@@ -117,6 +117,12 @@ to fill in. Select either marker in Source and use Reference Pick to replace
 it with a compatible Canvas reference. You can fill the markers in either
 order; each confirmed pick changes only that argument.
 
+A marker can also occupy one item of a named geometry-reference list, as in
+`line Edge = polyline(points: [<?>, Corner, <?>])`. In a Bézier construction,
+it can occupy the `point` field of a `knot` while its numeric fields remain
+ordinary values. Reference Pick from a marker replaces only that item or field,
+not the whole list.
+
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also
 works inside a drawing declaration of a same-file Module viewed through a direct Example
@@ -127,8 +133,7 @@ A marker means the drawing is incomplete, not that the argument has a default.
 While editing, the Canvas shows only geometry proved independent of the
 unfilled references. An affected Module export is unavailable during editing;
 other proved exports keep their authored slots. The incomplete drawing is not silently exported as
-partial output. The marker is not a number, a value inside a list, or a
-substitute for a whole list.
+partial output. The marker is neither a numeric value nor a substitute for a whole list.
 
 ## Typed values
 

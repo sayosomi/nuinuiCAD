@@ -6978,12 +6978,126 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
+  it.each(["polyline", "knot", "join", "mirrorCopy", "offset"] as const)("#2570 actual registered Pick starts from one %s item and keeps the second marker", async key => {
+    const constructions = {
+      polyline: "line Work = polyline(points: [<?>, <?>, B])",
+      knot: "curve Work = bezier(start: A,end: B,startAngle: 0,endAngle: 0,startLength: 4,endLength: 4,intermediates: [knot(point: <?>, angle: 0, incoming: 3, outgoing: 3), knot(point: <?>, angle: 0, incoming: 3, outgoing: 3)])",
+      join: "line Work = join(paths: [<?>, <?>])",
+      mirrorCopy: "line Work = mirrorCopy(axis1: A, axis2: Mid, baseLines: [<?>, <?>])",
+      offset: "line Work = offset(sources: [<?>, <?>], distance: 2, side: @left)"
+    };
+    const pointInput = key === "polyline" || key === "knot";
+    const sourceText = [
+      "nui 1",
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 50, y: 0)",
+      "point Mid = coordinate(x: 10, y: 10)",
+      ...(pointInput ? [] : [
+        "line Seed = segment(start: A, end: B)", "line Second = segment(start: B, end: Mid)"
+      ]),
+      constructions[key],
+      ...(key === "mirrorCopy" || key === "offset" ? [] : ["line After = segment(start: Work#start, end: B)"]),
+      "point Free = coordinate(x: 18, y: 22)", ""
+    ].join("\n");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const doc = documentFor("/tmp/issue-2570-root.nui", "file:///tmp/issue-2570-root.nui", sourceText);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    // Right-hand holes must be addressable before the left-hand ones.
+    const from = key === "knot" || key === "join" ? sourceText.lastIndexOf("<?>") : sourceText.indexOf("<?>");
+    const to = from + 3;
+    const a = doc.positionAt(from);
+    const b = doc.positionAt(to);
+    Object.assign(editor.selection, { anchor: a, active: b, start: a, end: b, isEmpty: false });
+    const edits: { from: number; to: number; text: string }[] = [];
+    let panel: TestPanel | undefined;
+    try {
+      setup(false, editor, [doc], undefined, () => registry.start(),
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      mocks.showTextDocument.mockResolvedValue(editor);
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name !== "editor.action.insertSnippet") return undefined;
+        expect(args.ranges).toHaveLength(1);
+        const range = args.ranges[0];
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        edits.push(edit);
+        const current = doc.getText();
+        doc.setSourceText(current.slice(0, edit.from) + edit.text + current.slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const handle = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const emit = async (message: unknown) => {
+        for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(message)));
+      };
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      await handle({ type: "webviewReady" });
+      await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const session = registry.peek(doc as unknown as vscode.TextDocument);
+      if (!session) throw new Error("No exact current Source session");
+      const source = { normalizedSource: sourceText, sourceRevision: session.getSourceRevision() };
+      const compiled = currentCompiledSemanticSnapshotFor(session)?.compiled;
+      if (!compiled || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
+          compiled.spans.sourceMap.source !== source.normalizedSource) throw new Error("No current authoring proof");
+      const start = async () => {
+        const before = messages().length;
+        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+        const request = await vi.waitFor(() => {
+          const result = messages().slice(before).find(message => message.type === "referencePickStartRequest");
+          if (!result) throw new Error("No registered Reference Pick start request");
+          return result;
+        });
+        expect(request.normalizedSourceOffset).toBe(from);
+        expect(request.targetProof).toMatchObject({ oldText: "<?>", range: { from, to } });
+        const draft = projectIncompleteReferencePickCandidate({ source, compiled, request });
+        if (!draft) throw new Error("No proved current preview for the selected tabstop");
+        const evaluation = evaluationPayloadToResult(await rust.evaluate(draft.document.elements,
+          buildEvaluationOptions({ compiledDocument: draft, evaluationLimitIndex: undefined })));
+        expect(evaluation.errors).toEqual([]);
+        const started = startVscodeReferencePickCanvasSession({
+          request, source, compiled, authoritativeDocumentUri: doc.uri.toString(),
+          authoritativeDocumentVersion: doc.version, evaluation, evaluationIsCurrent: false,
+          candidateSnapshot: { source, compiled: draft, evaluation }
+        });
+        if (started.result.status !== "started") throw new Error("The projected Canvas refused the tabstop");
+        await emit(started.result);
+        return started.result;
+      };
+      const canceled = await start();
+      await emit({ ...canceled, status: "canceled" });
+      expect(edits).toEqual([]);
+      expect(doc.getText()).toBe(sourceText);
+      const started = await start();
+      const ref = pointInput ? "Mid" : "Seed";
+      expect(started.candidateReferences).toContainEqual({ base: ref });
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: ref }] });
+      await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: ref }]));
+      expect(doc.getText()).toBe(sourceText.slice(0, from) + ref + sourceText.slice(to));
+      expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
+    } finally {
+      panel?.dispose();
+      registry.dispose();
+      await rust.dispose();
+    }
+  });
+
   it.each([
     { scope: "saved", key: "first" }, { scope: "saved", key: "second" },
     { scope: "saved-changed", key: "first" },
     { scope: "saved-replace", key: "first" },
     { scope: "Nested", key: "second" },
     { scope: "OrdinaryWithSaved", key: "end" },
+    { scope: "IndexedWithSaved", key: "second" },
     { scope: "LocalCall", key: "second" }, { scope: "ExportedAffected", key: "end" },
     { scope: "Example", key: "start" }, { scope: "Example", key: "end" }
   ] as const)("#2561 S2 $scope Module Pick commits only the selected $key tabstop", async ({ scope, key }) => {
@@ -6996,10 +7110,10 @@ describe("VS Code production document lifecycle", () => {
       "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 20)",
       "instance Draft = Part(first: <?>, second: <?>)", "point Dep = offset(from: Draft.Mark, dx: 2, dy: 3)",
       "instance Sibling = Part(first: A, second: B)", "point Tail = offset(from: Sibling.Mark, dx: 3, dy: 4)", ""
-    ] : scope === "OrdinaryWithSaved" ? [
+    ] : scope === "OrdinaryWithSaved" || scope === "IndexedWithSaved" ? [
       "nui 1", 'import "./library.nui" as lib',
       "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 20)",
-      "line L = segment(start: <?>, end: <?>)", "point Dep = onLine(from: L#start, distance: 1)",
+      scope === "IndexedWithSaved" ? "line L = polyline(points: [<?>, <?>])" : "line L = segment(start: <?>, end: <?>)", "point Dep = onLine(from: L#start, distance: 1)",
       "instance Sibling = lib::Part(first: A, second: B)",
       "point Tail = offset(from: Sibling.Mark, dx: 3, dy: 4)", ""
     ] : scope === "Nested" ? [
@@ -7049,7 +7163,7 @@ describe("VS Code production document lifecycle", () => {
       doc.languageId = "nui";
       const editor = editorFor(doc);
       const oldText = scope === "saved-replace" ? "A" : "<?>";
-      const from = sourceText.indexOf(`${key}: ${oldText}`) + key.length + 2;
+      const from = scope === "IndexedWithSaved" ? sourceText.lastIndexOf("<?>") : sourceText.indexOf(`${key}: ${oldText}`) + key.length + 2;
       const to = from + oldText.length;
       const a = doc.positionAt(from), b = doc.positionAt(to);
       Object.assign(editor.selection, { anchor: a, active: b, start: a, end: b, isEmpty: false });
@@ -7084,13 +7198,13 @@ describe("VS Code production document lifecycle", () => {
       await main({ type: "webviewReady" });
       await vi.waitFor(() => expect(messages().some(message => message.type === "multiDocumentGraphPublication" &&
         message.status === "current" && message.canvasRuntime?.evaluationOnly && message.canvasRuntime?.partialEvaluation)).toBe(true));
-      if (scope === "OrdinaryWithSaved" || scope === "ExportedAffected") {
+      if (scope === "OrdinaryWithSaved" || scope === "IndexedWithSaved" || scope === "ExportedAffected") {
         const current = messages().findLast(message => message.type === "multiDocumentGraphPublication" && message.status === "current");
         if (current?.type !== "multiDocumentGraphPublication" || current.status !== "current" || !current.canvasRuntime) {
           throw new Error("No exact ordinary draft graph");
         }
         const names = current.canvasRuntime.preparedRustEvaluation.input.elements.map(element => element.name);
-        if (scope === "OrdinaryWithSaved") expect(names).toEqual(["A", "B", "Sibling", "Mark", "Tail"]);
+        if (scope === "OrdinaryWithSaved" || scope === "IndexedWithSaved") expect(names).toEqual(["A", "B", "Sibling", "Mark", "Tail"]);
         else {
           expect(names).toContain("Kept");
           expect(names).not.toContain("Hidden");

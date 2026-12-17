@@ -147,6 +147,7 @@ const isDeferredGeometryInputTarget = (value: unknown): value is RuntimeGeometry
 
 /** Dependencies supplied by the compiler skeleton when it connects P6 in C1. */
 export type DslApplyArgsResolvers = DslGeometryResolverOverrides & {
+  omittedBezierPointSpans?: readonly DslSpan[];
   index: NameIndex;
   line: number;
   elementsForExpressions: CadElement[];
@@ -818,16 +819,19 @@ export const applyArgs = (
     });
     next = {
       ...next,
-      intermediatePoints: parsed.knots.map((knot, knotIndex) => {
+      intermediatePoints: parsed.knots.flatMap((knot, knotIndex) => {
         const value = (key: string) => knot.args.find(arg => arg.key === key);
         const point = value("point");
-        return {
+        if (point && resolvers.omittedBezierPointSpans?.some(span =>
+          span.start === intermediates.valueSpan.start + point.valueSpan.start &&
+          span.end === intermediates.valueSpan.start + point.valueSpan.end)) return [];
+        return [{
           id: resolvers.assignedIntermediateIds?.[knotIndex] ?? resolvers.createIntermediateId(),
           point: anchor(point?.value ?? "", point ? { start: intermediates.valueSpan.start + point.valueSpan.start, end: intermediates.valueSpan.start + point.valueSpan.end } : undefined),
           handleAngleDeg: numeric(value("angle")?.value ?? ""),
           incomingHandleLength: numeric(value("incoming")?.value ?? ""),
           outgoingHandleLength: numeric(value("outgoing")?.value ?? ""),
-        };
+        }];
       }),
     };
   }

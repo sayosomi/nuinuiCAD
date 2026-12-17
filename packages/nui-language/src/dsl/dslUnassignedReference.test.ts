@@ -95,3 +95,44 @@ it("#2561 never publishes an incomplete formal output or an unproved authoring d
   expect(unproved.unassignedReferenceDraft).toBeUndefined();
   expect(unproved.diagnostics.some(item => item.code === "missing-attribute-value")).toBe(true);
 });
+
+describe("#2570 typed structured reference occurrences", () => {
+  const top = fixture + [
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 30, y: 0)",
+    "line L = segment(start: A, end: B)"
+  ].join("\n") + "\n";
+
+  it("retains authored ordinal, exact CRLF leaves and same-text comment isolation", () => {
+    const text = (top + [
+      "group G {",
+      "  // <?> is not a slot.",
+      "  line W = polyline(points: [",
+      "    <?>, A,",
+      "    <?>,",
+      "  ])",
+      "}"
+    ].join("\n")).replace(/\n/g, "\r\n");
+    const markers = parseDsl(text).statements.flatMap(statement =>
+      statement.attrs.flatMap(attribute => attribute.structuredReferenceMarkers ?? []));
+    expect(markers.map(marker => marker.index)).toEqual([0, 2]);
+    const normalized = text.replace(/\r\n/g, "\n");
+    expect(markers.map(marker => marker.physicalSpan.segments.map(span => normalized.slice(span.from, span.to))))
+      .toEqual([[token], [token]]);
+    expect(markers.map(marker => marker.physicalSpan.segments[0]?.from)).toEqual(
+      [...normalized.matchAll(/<\?>/g)].slice(1).map(match => match.index)
+    );
+  });
+
+  it.each([
+    ["line W = polyline(points: [<?>, L, <?>])", "module-geometry-type-mismatch"],
+    ["line W = polyline(points: [<?>, Unknown, <?>])", "module-undefined-geometry-reference"],
+    ["curve W = bezier(start: A, end: B, startAngle: 0, endAngle: 0, startLength: 3, endLength: 3, intermediates: [knot(point: <?>, angle: true, incoming: 2, outgoing: 2)])",
+      "module-scalar-type-mismatch"]
+  ])("does not mistake a different invalid input for a permitted hole: %s", async (line, code) => {
+    const { compileDslDocument } = await import("./dslDocument");
+    const compiled = compileDslDocument(top + line);
+    expect(compiled.unassignedReferenceDraft).toBeUndefined();
+    expect(compiled.diagnostics.map(item => item.code)).toContain(code);
+  });
+});

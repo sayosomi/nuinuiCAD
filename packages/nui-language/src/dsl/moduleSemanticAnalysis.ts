@@ -44,7 +44,7 @@ import {
 import { moduleCallEdges, moduleRecursionCycles } from "./moduleCallGraph";
 import { analyzeModuleBody } from "./moduleBodySemantic";
 import { parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
-import { coordinateComponent } from "./dslParameterSpanScanner";
+import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { isPointOffsetPairCandidateSource, parseScalarExpression } from "../scalars/expressionParser";
 import { projectAuthoredOrdinaryMember, projectAuthoredCollectionIndex, projectAuthoredPublicCollectionIndex, projectAuthoredPublicRecordCollectionField, type ScalarExpressionAst } from "../scalars/expressionAst";
 import { moduleRecordFieldExpressionFor, recordDefaultKeyFor, recordValueCollectionIdFor, indexedRecordValueCollectionIdFor, recordFieldContentsCollectionValueIdFor } from "../scalars/recordScalarLowering";
@@ -8406,13 +8406,31 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const outer = statement.payloadSpans.intermediates;
       if (source && outer) for (const [index, knot] of knotSpans(source, outer).entries()) {
         const span = knotField(source, knot, 0);
-        if (!span) continue;
+        if (!span || statement.attrs.some(attr => attr.omitStructuredReferenceMarkersInBinding &&
+          attr.structuredReferenceMarkers?.some(marker => marker.field === "point" && marker.span.start === span.start &&
+            marker.span.end === span.end))) continue;
         const reference = resolveGeometry(statementIndex, null, source.slice(span.start, span.end), span, "point", {
           expectedInterfaceType: "point", allowCoordinate: true, role: "pointReference",
           scalarResolver: reference => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
           geometryPropertyResolver: reference => resolveGeometryProperty(statementIndex, null, reference)
         });
         sites.push({ parameterKey: `intermediates:${index}:point`, span, reference });
+      }
+    }
+    // The ordinary point-list runtime accepts legacy point anchors. In a
+    // structured draft prove each retained item with the same typed point
+    // resolver as a point Pick, without filling or evaluating any marker.
+    for (const attr of statement.attrs) {
+      const markers = attr.structuredReferenceMarkers;
+      if (!markers?.length || markers.some(marker => marker.field || marker.geometryInterface !== "point") || !rootSource) continue;
+      const holes = new Map(markers.map(marker => [marker.span.start, marker.span.end]));
+      for (const span of splitDslTopLevelSpans(rootSource, { start: attr.valueStart + 1, end: attr.valueEnd - 1 }, ",")) {
+        if (span.start === span.end || holes.get(span.start) === span.end) continue;
+        resolveGeometry(statementIndex, null, rootSource.slice(span.start, span.end), span, "point", {
+          expectedInterfaceType: "point", allowCoordinate: true, role: "pointReference",
+          scalarResolver: reference => resolveSourceScalar(statementIndex, null, reference.name, null, reference.span),
+          geometryPropertyResolver: reference => resolveGeometryProperty(statementIndex, null, reference)
+        });
       }
     }
     for (const arg of spec.args) {

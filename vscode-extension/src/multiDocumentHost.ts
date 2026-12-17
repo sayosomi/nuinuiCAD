@@ -2029,14 +2029,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       artifact.statementIdByStatementIndex);
     if (!next || !current.isCurrent() || !valid()) return false;
     const completed = this.options.semanticRootCompiler(next);
-    const remainingMarkers = (
-      document: CompiledDslDocument,
-      removed?: { from: number; to: number }
-    ) => [...(document.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) =>
-      slots.filter(slot => !removed || slot.range.from !== removed.from || slot.range.to !== removed.to).map(slot =>
-        JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-          slot.geometryInterface, slot.role, slot.exampleInstanceIds]))).sort();
-    const remaining = remainingMarkers(compiled, edit.range);
+    const remainingMarkers = (document: CompiledDslDocument, beforeEdit = false) =>
+      [...(document.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) =>
+        slots.filter(slot => !beforeEdit || slot.range.from !== edit.range.from || slot.range.to !== edit.range.to).map(slot => {
+          const shift = beforeEdit && slot.range.from >= edit.range.to
+            ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
+          return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot,
+            slot.range.from + shift, slot.range.to + shift]);
+        })).sort();
+    const remaining = remainingMarkers(compiled, true);
     return Boolean(completed && completed.moduleRuntimeContext?.graph === next &&
       (remaining.length === 0 ? completed.document && !completed.diagnostics.some(item => item.severity === "error")
         : completed.unassignedReferenceDraft && JSON.stringify(remainingMarkers(completed)) === JSON.stringify(remaining)) &&
