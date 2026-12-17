@@ -1089,6 +1089,7 @@ fn decode_record_iteration_projection(
     binder_id: &str,
     collections: &[ValidatedScalarProgramCollection],
     authority: &mut OptionalRecordIterationAuthority<'_>,
+    module_members: Option<&[Value]>,
     record_map_binders: &HashMap<&str, &str>,
 ) -> Result<ValidatedRecordIterationProjection, ScalarPayloadIssue> {
     let label = "record iteration projection";
@@ -1116,7 +1117,7 @@ fn decode_record_iteration_projection(
             .get("iterationElementValueType")
             .is_some_and(|kind| {
                 let record = if optional {
-                    if element.get("parentGroupId").is_some()
+                    if (module_members.is_none() && element.get("parentGroupId").is_some())
                         || kind.get("kind").and_then(Value::as_str) != Some("optional")
                     {
                         return false;
@@ -1188,19 +1189,22 @@ fn decode_record_iteration_projection(
         let owner = element
             .get("id")
             .and_then(Value::as_str)
+            .filter(|_| module_members.is_none())
             .and_then(|id| authority.owners.remove(id));
-        if !owner.is_some_and(|owner| {
-            Some(owner.source) == element.get("iterationSource").and_then(Value::as_str)
-                && owner.source_value_id == source_value_id
-                && Some(owner.source_order as u64)
-                    == element.get("iterationSourceOrder").and_then(Value::as_u64)
-                && owner.type_identity == nominal_id
-                && authority.schemas.get(nominal_id).is_some_and(|schema| {
-                    fields
-                        .iter()
-                        .all(|(_, field)| schema.contains(&field.field_index))
-                })
-        }) {
+        if module_members.is_none()
+            && !owner.is_some_and(|owner| {
+                Some(owner.source) == element.get("iterationSource").and_then(Value::as_str)
+                    && owner.source_value_id == source_value_id
+                    && Some(owner.source_order as u64)
+                        == element.get("iterationSourceOrder").and_then(Value::as_u64)
+                    && owner.type_identity == nominal_id
+                    && authority.schemas.get(nominal_id).is_some_and(|schema| {
+                        fields
+                            .iter()
+                            .all(|(_, field)| schema.contains(&field.field_index))
+                    })
+            })
+        {
             return Err(issue(
                 Code::InvalidControlOwner,
                 "optional Record iteration disagrees with its lexical source or nominal schema",
@@ -1214,7 +1218,10 @@ fn decode_record_iteration_projection(
         };
         let ids = raw_ids
             .as_array()
-            .filter(|ids| ids.len() == members.len())
+            .filter(|ids| {
+                ids.len() == members.len()
+                    && module_members.map_or(true, |proof| proof.len() == ids.len())
+            })
             .ok_or_else(invalid)?;
         let collections_by_id: HashMap<_, _> = collections
             .iter()
@@ -1232,7 +1239,26 @@ fn decode_record_iteration_projection(
                 ])
             );
             let canonical = format!("record-value:{}", serde_json::json!([[], statement_id]));
-            if canonical != id
+            let module_kind = if let Some(entries) = module_members {
+                let proof = as_object(&entries[index], "Module optional Record member")?;
+                reject_unexpected_fields(
+                    proof,
+                    &["kind", "valueId"],
+                    "Module optional Record member",
+                )?;
+                if proof.get("valueId").and_then(Value::as_str) != Some(id) {
+                    return Err(invalid());
+                }
+                Some(
+                    proof
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .ok_or_else(invalid)?,
+                )
+            } else {
+                None
+            };
+            if (module_kind != Some("named") && canonical != id)
                 || !matches!(ordinal, ValidatedScalarProgramCollectionMember::Literal {
                 r#type: ScalarType::Number, value: ScalarValue::Number(value)
             } if *value == index as f64)
@@ -1241,8 +1267,60 @@ fn decode_record_iteration_projection(
             }
             match collections_by_id.get(id) {
                 Some(ValidatedScalarProgramCollectionValue::None)
-                    if !collections_by_id
-                        .contains_key(format!("{id}:constructor-seed").as_str()) => {}
+                    if (module_kind.is_none() || module_kind == Some("none"))
+                        && !collections_by_id
+                            .contains_key(format!("{id}:constructor-seed").as_str()) => {}
+                Some(ValidatedScalarProgramCollectionValue::Literal(named))
+                    if module_kind == Some("named") =>
+                {
+                    let canonical_named = id
+                        .strip_prefix("record-value:")
+                        .and_then(|suffix| serde_json::from_str::<Value>(suffix).ok())
+                        .filter(|identity| {
+                            identity
+                                .get(0)
+                                .and_then(Value::as_array)
+                                .is_some_and(Vec::is_empty)
+                        })
+                        .and_then(|identity| {
+                            identity.get(1).and_then(Value::as_str).map(str::to_owned)
+                        })
+                        .is_some_and(|statement_id| {
+                            statement_id.starts_with("statement:typedDeclaration:")
+                                && id
+                                    == format!(
+                                        "record-value:{}",
+                                        serde_json::json!([[], statement_id])
+                                    )
+                        });
+                    let [ValidatedScalarProgramCollectionMember::Record {
+                        type_identity,
+                        fields: named_fields,
+                    }] = named.as_slice()
+                    else {
+                        return Err(invalid());
+                    };
+                    if !canonical_named || type_identity != nominal_id {
+                        return Err(invalid());
+                    }
+                    for (_, field) in &fields {
+                        let mut found = named_fields.iter().filter(|candidate| {
+                            record_field_path_matches(
+                                &candidate.record_statement_id,
+                                candidate.field_index,
+                                candidate.field_path.as_deref(),
+                                field,
+                            )
+                        });
+                        if !found
+                            .next()
+                            .is_some_and(|item| item.r#type == ScalarType::Number)
+                            || found.next().is_some()
+                        {
+                            return Err(invalid());
+                        }
+                    }
+                }
                 Some(ValidatedScalarProgramCollectionValue::RecordMap {
                     source_value_id: seed,
                     source_type_identity,
@@ -1250,7 +1328,8 @@ fn decode_record_iteration_projection(
                     binder_fields,
                     fields: member_fields,
                     ..
-                }) if source_type_identity == nominal_id
+                }) if (module_kind.is_none() || module_kind == Some("inline"))
+                    && source_type_identity == nominal_id
                     && result_type_identity == nominal_id
                     && seed == &format!("{id}:constructor-seed")
                     && record_map_binders
@@ -1487,6 +1566,9 @@ pub(crate) fn validate_binding_versions_payload(
             "collectionValues",
             "immutableForGroups",
             "optionalRecordIterationAuthority",
+            "moduleRecordIterationAuthority",
+            "moduleRequiredRecordCallerAuthority",
+            "moduleOptionalRecordCallerAuthority",
         ],
         "binding versions payload",
     )?;
@@ -1541,25 +1623,158 @@ pub(crate) fn validate_binding_versions_payload(
         .unwrap_or_default();
     let mut optional_record_authority =
         decode_optional_record_iteration_authority(object.get("optionalRecordIterationAuthority"))?;
+    let mut module_record_authority = HashMap::new();
+    if let Some(entries) = object.get("moduleRecordIterationAuthority") {
+        let entries = entries.as_array().ok_or_else(|| {
+            issue(
+                Code::InvalidFieldType,
+                "Module Record authority must be an array",
+            )
+        })?;
+        if entries.is_empty() {
+            return Err(issue(
+                Code::InvalidControlOwner,
+                "empty Module Record authority",
+            ));
+        }
+        for witness in entries {
+            let witness = as_object(witness, "Module Record authority")?;
+            reject_unexpected_fields(
+                witness,
+                &[
+                    "elementId",
+                    "ownerId",
+                    "iterationBindingId",
+                    "parameterValueId",
+                    "instancePath",
+                    "definitionId",
+                    "parameterIndex",
+                    "authoredLoopId",
+                    "callerSourceValueId",
+                    "source",
+                    "sourceOrder",
+                    "typeIdentity",
+                    "numericFields",
+                ],
+                "Module Record authority",
+            )?;
+            let id = string(
+                require_field(witness, "elementId", "Module Record authority")?,
+                "Module Record authority element",
+            )?;
+            if module_record_authority.insert(id, witness).is_some() {
+                return Err(issue(
+                    Code::InvalidControlOwner,
+                    "duplicate Module Record authority",
+                ));
+            }
+        }
+    }
+    let mut module_required_callers = HashMap::new();
+    let mut used_module_required_callers = HashSet::new();
+    if let Some(callers) = object.get("moduleRequiredRecordCallerAuthority") {
+        let invalid = || {
+            issue(
+                Code::InvalidControlOwner,
+                "invalid Module required Record caller authority",
+            )
+        };
+        let callers = callers
+            .as_array()
+            .filter(|callers| !callers.is_empty())
+            .ok_or_else(invalid)?;
+        for caller in callers {
+            let caller = as_object(caller, "Module required Record caller authority")?;
+            reject_unexpected_fields(
+                caller,
+                &["sourceValueId", "typeIdentity", "memberStatementIds"],
+                "Module required Record caller authority",
+            )?;
+            let source_id = caller
+                .get("sourceValueId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(invalid)?;
+            let nominal = caller
+                .get("typeIdentity")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(invalid)?;
+            let ids = caller
+                .get("memberStatementIds")
+                .and_then(Value::as_array)
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|id| id.as_str().filter(|id| !id.is_empty()).ok_or_else(invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            if module_required_callers
+                .insert(source_id, (nominal, ids))
+                .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    let mut module_optional_callers = HashMap::new();
+    let mut used_module_optional_callers = HashSet::new();
+    if let Some(callers) = object.get("moduleOptionalRecordCallerAuthority") {
+        let invalid = || {
+            issue(
+                Code::InvalidControlOwner,
+                "invalid Module optional Record caller authority",
+            )
+        };
+        let callers = callers
+            .as_array()
+            .filter(|callers| !callers.is_empty())
+            .ok_or_else(invalid)?;
+        for caller in callers {
+            let caller = as_object(caller, "Module optional Record caller authority")?;
+            reject_unexpected_fields(
+                caller,
+                &["sourceValueId", "typeIdentity", "members"],
+                "Module optional Record caller authority",
+            )?;
+            let source_id = caller
+                .get("sourceValueId")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?;
+            let nominal = caller
+                .get("typeIdentity")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?;
+            let members = caller
+                .get("members")
+                .and_then(Value::as_array)
+                .ok_or_else(invalid)?;
+            if module_optional_callers
+                .insert(source_id, (nominal, members))
+                .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+    }
     // The generic RecordMap decoder does not retain the normalized binder
     // identity. Inspect it only for the optional singleton proof boundary.
-    let record_map_binders: HashMap<_, _> = if optional_record_authority.owners.is_empty() {
-        HashMap::new()
-    } else {
-        object
-            .get("collectionValues")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|value| value.get("kind").and_then(Value::as_str) == Some("recordMap"))
-            .filter_map(|value| {
-                Some((
-                    value.get("valueId")?.as_str()?,
-                    value.get("binderId")?.as_str()?,
-                ))
-            })
-            .collect()
-    };
+    let record_map_binders: HashMap<_, _> =
+        if optional_record_authority.owners.is_empty() && module_optional_callers.is_empty() {
+            HashMap::new()
+        } else {
+            object
+                .get("collectionValues")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|value| value.get("kind").and_then(Value::as_str) == Some("recordMap"))
+                .filter_map(|value| {
+                    Some((
+                        value.get("valueId")?.as_str()?,
+                        value.get("binderId")?.as_str()?,
+                    ))
+                })
+                .collect()
+        };
     let mut optional_match_binder_ids = HashSet::new();
     let mut collection_local_bindings = HashMap::<String, HashSet<BindingId>>::new();
     for collection in &collection_values {
@@ -2233,6 +2448,90 @@ pub(crate) fn validate_binding_versions_payload(
         let record_projection = element
             .get("iterationRecordProjection")
             .map(|projection| {
+                if module_execution_owner {
+                    let invalid = || issue(Code::InvalidControlOwner, "Module Record projection disagrees with its call-site authority");
+                    let id = element_id.as_str();
+                    let witness = module_record_authority.remove(id).ok_or_else(invalid)?;
+                    let get = |name| witness.get(name).and_then(Value::as_str).ok_or_else(invalid);
+                    let path = witness.get("instancePath").and_then(Value::as_array)
+                        .filter(|path| path.len() == 1).and_then(|path| path[0].as_str()).ok_or_else(invalid)?;
+                    let encode = |parts: &[&str]| encode_identity_tuple(&parts.iter().map(|part| (*part).to_owned()).collect::<Vec<_>>());
+                    let authored_loop = get("authoredLoopId")?;
+                    let tuple = encode(&[path, authored_loop]);
+                    let parameter = witness.get("parameterIndex").and_then(Value::as_u64).ok_or_else(invalid)?;
+                    let parameter_tail = format!("{}:parameter:{parameter}", get("definitionId")?);
+                    let parameter_id = get("parameterValueId")?;
+                    let caller_id = get("callerSourceValueId")?;
+                    let nominal = get("typeIdentity")?;
+                    let source_order = witness.get("sourceOrder").and_then(Value::as_f64)
+                        .filter(|order| order.is_finite() && *order >= 0.0 && *order < exit_source_order as f64).ok_or_else(invalid)?;
+                    let expected_fields = witness.get("numericFields").and_then(Value::as_array)
+                        .filter(|fields| !fields.is_empty()).ok_or_else(invalid)?;
+                    if owner_statement_id != format!("module-owner:{tuple}")
+                        || iteration_binding_id != format!("module-iteration:{tuple}")
+                        || scope_id != format!("module-instance-scope:{}", encode(&[path, &format!("for:{authored_loop}")]))
+                        || get("ownerId")? != owner_statement_id || get("iterationBindingId")? != iteration_binding_id
+                        || id != format!("module-runtime:{}", encode(&["moduleBody", path, authored_loop]))
+                        || element.get("parentGroupId").and_then(Value::as_str) != Some(format!("module-runtime:{}", encode(&["moduleInstance", path])).as_str())
+                        || parameter_id != format!("module-collection:{}", encode(&[path, &parameter_tail]))
+                        || element.get("iterationSourceValueId").and_then(Value::as_str) != Some(parameter_id)
+                        || element.get("iterationSource").and_then(Value::as_str) != Some(get("source")?)
+                        || element.get("iterationSourceOrder").and_then(Value::as_f64) != Some(source_order)
+                        || projection.get("typeIdentity").and_then(Value::as_str) != Some(nominal)
+                        || !matches!(collection_values.iter().find(|node| node.value_id == parameter_id).map(|node| &node.value),
+                            Some(ValidatedScalarProgramCollectionValue::Alias(target)) if target == caller_id)
+                    {
+                        return Err(invalid());
+                    }
+                    // Root projection checks still validate the actual literal and the same
+                    // canonical field identifiers; only the verified parameter edge is followed.
+                    let mut caller = (*element).clone();
+                    caller.as_object_mut().ok_or_else(invalid)?.insert("iterationSourceValueId".into(), Value::String(caller_id.to_owned()));
+                    let module_members = if projection.get("optionalMemberValueIds").is_some() {
+                        let (member_nominal, members) = module_optional_callers.get(caller_id).ok_or_else(invalid)?;
+                        if *member_nominal != nominal { return Err(invalid()); }
+                        used_module_optional_callers.insert(caller_id);
+                        Some(members.as_slice())
+                    } else { None };
+                    let decoded = decode_record_iteration_projection(
+                        &caller, projection, &iteration_binding_id, &collection_values,
+                        &mut optional_record_authority, module_members, &record_map_binders,
+                    )?;
+                    if module_members.is_none() {
+                        let (member_nominal, member_ids) = module_required_callers.get(caller_id).ok_or_else(invalid)?;
+                        let Some(ValidatedScalarProgramCollectionValue::Literal(members)) = collection_values.iter()
+                            .find(|node| node.value_id == caller_id).map(|node| &node.value) else { return Err(invalid()); };
+                        if *member_nominal != nominal || member_ids.len() != members.len() {
+                            return Err(invalid());
+                        }
+                        for (member_id, member) in member_ids.iter().zip(members) {
+                            let ValidatedScalarProgramCollectionMember::Record { fields, .. } = member else {
+                                return Err(invalid());
+                            };
+                            if decoded.fields.iter().any(|(_, field)| {
+                                let index = field.field_index.to_string();
+                                let expected = format!("record-field-binding:{}", encode(&[member_id, nominal, &index]));
+                                !fields.iter().any(|candidate| {
+                                    candidate.binding_id == expected
+                                        && record_field_path_matches(&candidate.record_statement_id, candidate.field_index,
+                                            candidate.field_path.as_deref(), field)
+                                })
+                            }) {
+                                return Err(invalid());
+                            }
+                        }
+                        used_module_required_callers.insert(caller_id);
+                    }
+                    let seen: HashSet<_> = decoded.fields.iter().map(|(_, field)| field.field_index).collect();
+                    let requested: HashSet<_> = expected_fields.iter().filter_map(Value::as_u64).map(|index| index as usize).collect();
+                    if seen != requested || requested.len() != expected_fields.len()
+                        || decoded.fields.iter().any(|(_, field)| (module_members.is_none() && field.r#type != ScalarType::Number)
+                            || field.field_path.as_ref().is_some_and(|path| path.len() != 1))
+                    {
+                        return Err(invalid());
+                    }
+                    return Ok(decoded);
+                }
                 if module_execution_owner
                     || owner_statement_id != element_id
                     || iteration_binding_id != format!("binding:iteration:{element_id}")
@@ -2248,6 +2547,7 @@ pub(crate) fn validate_binding_versions_payload(
                     &iteration_binding_id,
                     &collection_values,
                     &mut optional_record_authority,
+                    None,
                     &record_map_binders,
                 )
             })
@@ -2391,6 +2691,7 @@ pub(crate) fn validate_binding_versions_payload(
             &format!("binding:iteration:{id}"),
             &collection_values,
             &mut optional_record_authority,
+            None,
             &record_map_binders,
         )?;
         generic_record_projections.insert(id.to_owned(), projected);
@@ -2412,6 +2713,15 @@ pub(crate) fn validate_binding_versions_payload(
                 "record iteration projection has no validated owner",
             ));
         }
+    }
+    if !module_record_authority.is_empty()
+        || used_module_optional_callers.len() != module_optional_callers.len()
+        || used_module_required_callers.len() != module_required_callers.len()
+    {
+        return Err(issue(
+            Code::InvalidControlOwner,
+            "unused Module Record authority",
+        ));
     }
     if !optional_record_authority.owners.is_empty() {
         return Err(issue(

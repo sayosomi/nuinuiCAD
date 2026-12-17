@@ -2874,6 +2874,14 @@ export const evaluateElements = (
         );
         const resolveCollectionRecordField = scalarBindingResolver?.resolveCollectionRecordField;
         const recordProjection = forGroupElement.iterationRecordProjection;
+        const moduleRecordSource = recordProjection && collection?.kind === "alias"
+          ? options.bindingVersions?.moduleRecordIterationAuthority?.find(authority =>
+            authority.elementId === element.id && authority.parameterValueId === collection.valueId &&
+            authority.callerSourceValueId === collection.targetValueId && authority.typeIdentity === recordProjection.typeIdentity)
+          : undefined;
+        const recordCollection = moduleRecordSource
+          ? options.scalarProgram?.collectionValues?.find(candidate => candidate.valueId === moduleRecordSource.callerSourceValueId)
+          : collection;
         const optionalIds = recordProjection?.optionalMemberValueIds;
         if (recordProjection && optionalIds && optionalIds.length === length) {
           readOptionalRecordFields = index => new Map(recordProjection.fields.map(field => {
@@ -2887,10 +2895,15 @@ export const evaluateElements = (
               }, optionalType, sourceOrder) : undefined;
             return [field.bindingId, result ?? unavailableScalarBinding()];
           }));
-        } else if (collection?.kind === "literal" && resolveCollectionRecordField) {
+        } else if (recordCollection?.kind === "literal" && resolveCollectionRecordField) {
           const recordMembers = iterationValues.map((index) => {
-            const member = collection.members[index];
+            const member = recordCollection.members[index];
             if (!member || member.kind !== "record") return new Map<BindingId, ScalarEvaluation>();
+            if (moduleRecordSource && recordProjection) {
+              return new Map(recordProjection.fields.map(field => [field.bindingId, resolveCollectionRecordField(
+                moduleRecordSource.callerSourceValueId, index, field, sourceOrder
+              )] as const));
+            }
             return new Map(member.fields.map((field) => [
               moduleRecordCollectionBinderFieldIdForPath(
                 [],

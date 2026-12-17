@@ -539,3 +539,131 @@ describe("#2482 numeric field projection of the exact literal root record binder
     expect(result.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", code }));
   });
 });
+
+describe("#2489 resolves a builtin's generated ordinal in the active ordered frame", () => {
+  const producers = [
+    "nui 1", "point Anchor = coordinate(x: 0, y: 0)",
+    "for i in range(min: 2, max: 4, step: 2) {",
+    "  point G = coordinate(x: i * 10, y: 0)", "}",
+    "for k in range(min: 3, max: 5, step: 2) {",
+    "  line H = segment(start: (0, 0), end: (k * 10, 0))", "}"
+  ];
+  it.each([
+    { label: "plain range", expression: "distance(G[j], Anchor)", expected: [20, 40], carry: false, binder: true },
+    { label: "carry and root name decoy", expression: "distance(G[j], Anchor)", expected: [20, 40], carry: true, binder: true },
+    { label: "local const ordinal", expression: "distance(G[localOrdinal], Anchor)", expected: [20, 40], carry: true, local: true },
+    { label: "literal ordinal", expression: "distance(G[1], Anchor)", expected: [40, 40], carry: true, literal: true },
+    { label: "existing root literal", expression: "rootAnswer", expected: [40, 40], carry: true },
+    { label: "existing property", expression: "H[j]#length", expected: [30, 50], carry: true },
+    { label: "negative and valid ordinal", expression: "distance(G[j - 1], Anchor)", expected: [null, 20], carry: true },
+    { label: "fractional ordinal", expression: "distance(G[j + 0.5], Anchor)", expected: [null, null], carry: true },
+    { label: "out-of-range ordinal", expression: "distance(G[j + 2], Anchor)", expected: [null, null], carry: true }
+  ])("$label", async ({ expression, expected, carry, binder, local, literal }) => {
+    const f = fixtureFromSource([...producers,
+      "const j: number = 1",
+      ...(expression === "rootAnswer" ? ["const rootAnswer: number = distance(G[1], Anchor)"] : []),
+      `for j in range(min: 0, max: 1, step: 1)${carry ? " carry count: number = 0" : ""} {`,
+      ...(local ? ["  const localOrdinal: number = j"] : []),
+      "  point FrameValue = coordinate(x: j, y: 99)",
+      `  const selected: number = ${expression}`,
+      "  point Mark = coordinate(x: selected, y: j)",
+      ...(carry ? ["  next count = count + 1"] : []), "}"
+    ].join("\n"), true);
+    expect(f.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(f)).toBe(true);
+    const producer = f.elements.find(e => e.name === "G");
+    const anchor = f.elements.find(e => e.name === "Anchor");
+    const consumer = f.elements.find(e => e.name === "Mark");
+    const frameValue = f.elements.find(e => e.name === "FrameValue");
+    const loop = f.elements.find(e => e.type === "forGroup" && e.variableName === "j");
+    const catalog = f.compiled!.doc.bindingAnalysis!.catalog;
+    const decoy = catalog.bindings.find(e => e.name === "j" && e.effectiveScopeId === catalog.scopeIndex.rootScopeId);
+    const selected = catalog.bindings.find(e => e.name === "selected");
+    const localOrdinal = catalog.bindings.find(e => e.name === "localOrdinal");
+    if (!producer || !anchor || !consumer || !frameValue || !loop || !decoy || !selected) throw new Error("missing exact builtin owners");
+    const options = optionsFor(f);
+    const input = buildRustEvaluationInput(f.elements, options);
+    const iterationBindingId = `binding:iteration:${loop.id}`;
+    expect(iterationBindingId).not.toBe(decoy.id);
+    const scopeId = `for:${loop.id}`;
+    const wire = input.bindingVersions;
+    expect(wire?.forGroupOwners).toContainEqual(expect.objectContaining({ ownerStatementId: loop.id, iterationBindingId, scopeId }));
+    const selectedVersion = wire?.versions.find(entry => entry.bindingId === selected.id);
+    expect(selectedVersion).toMatchObject({ scopeId, control: {
+      kind: "forGroup", ownerChain: [expect.objectContaining({ kind: "forGroup", ownerStatementId: loop.id })]
+    } });
+    if (binder || local || literal) {
+      if (local) expect(localOrdinal?.effectiveScopeId).toBe(scopeId);
+      expect(selectedVersion?.initializer).toMatchObject({ kind: "call", name: "distance", args: [
+        { kind: "geometryReference", target: {
+          kind: "forGroupOccurrence", templateElementId: producer.id,
+          index: literal ? { kind: "numberLiteral", value: 1 }
+            : { kind: "reference", bindingId: local ? localOrdinal!.id : iterationBindingId }
+        } },
+        { kind: "geometryReference", target: { statementId: anchor.id } }
+      ] });
+    }
+
+    const rust = immutableRust();
+    try {
+      for (const [engine, payload] of [
+        ["TypeScript", evaluateElementsReferencePayload(f.elements, options)], ["Rust", await rust.evaluateInput(input)]
+      ] as const) {
+        const result = evaluationPayloadToResult(payload);
+        const rows = (id: string) => result.forGroupGeneratedRows?.filter(row => row.templateElementId === id) ?? [];
+        const geometry = (id: string) => rows(id).map(row => result.computedGeometry.get(row.generatedElementId));
+        expect(geometry(producer.id), engine).toMatchObject([
+          { kind: "point", x: 20, y: 0 }, { kind: "point", x: 40, y: 0 }
+        ]);
+        expect(geometry(frameValue.id), engine).toMatchObject([
+          { kind: "point", x: 0, y: 99 }, { kind: "point", x: 1, y: 99 }
+        ]);
+        expect(rows(consumer.id).map(row => row.occurrencePath.map(step => step.iterationIndex)), engine)
+          .toEqual([[0], [1]]);
+        expect(new Set(rows(consumer.id).map(row => row.generatedElementId)).size, engine).toBe(2);
+        for (const [ordinal, outcome] of geometry(consumer.id).entries()) {
+          const x = expected[ordinal];
+          if (x === null) expect(outcome, engine).toBeUndefined();
+          else expect(outcome, engine).toMatchObject({ kind: "point", x, y: ordinal });
+        }
+        expect(result.errors, engine).toHaveLength(expected.filter(x => x === null).length);
+        for (const error of result.errors) {
+          expect(error.elementName, engine).toMatch(/Mark$/u);
+          expect(error.message, engine).not.toMatch(/binding|束縛/u);
+        }
+      }
+    } finally {
+      await rust.dispose();
+    }
+  });
+
+  it("does not let a builtin see a not-yet-generated point in the same loop", async () => {
+    const f = fixtureFromSource([
+      "nui 1", "point Anchor = coordinate(x: 0, y: 0)",
+      "for j in range(min: 0, max: 1, step: 1) carry count: number = 0 {",
+      "  point G = coordinate(x: 20 + 20 * j, y: 0)",
+      "  if (j == 0) {", "    const selected: number = distance(G[j + 1], Anchor)",
+      "    point Mark = coordinate(x: selected, y: j)", "  }", "  next count = count + 1", "}"
+    ].join("\n"), true);
+    expect(f.compiled?.diagnostics).toEqual([]);
+    expect(isRustEligibleFixture(f)).toBe(true);
+    const mark = f.elements.find(e => e.name === "Mark")!;
+    const options = optionsFor(f);
+    const rust = immutableRust();
+    try {
+      for (const [engine, payload] of [
+        ["TypeScript", evaluateElementsReferencePayload(f.elements, options)],
+        ["Rust", await rust.evaluateInput(buildRustEvaluationInput(f.elements, options))]
+      ] as const) {
+        const result = evaluationPayloadToResult(payload);
+        const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === mark.id) ?? [];
+        expect(rows.every(row => !result.computedGeometry.has(row.generatedElementId)), engine).toBe(true);
+        expect(result.errors, engine).toHaveLength(1);
+        expect(result.errors[0]?.elementName, engine).toMatch(/Mark$/u);
+        expect(result.errors[0]?.message, engine).not.toMatch(/binding|束縛/u);
+      }
+    } finally {
+      await rust.dispose();
+    }
+  });
+});

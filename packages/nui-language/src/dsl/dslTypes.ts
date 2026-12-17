@@ -145,6 +145,8 @@ export type DslModuleParameter = {
   /** Canonical source-level type, including the generalized immutable T[] form. */
   valueType: DslValueType | null;
   /** Source-only unresolved nominal record type. Never enters Module runtime in SAY-114. */
+  /** Parameter-only nominal readonly view of a Module's public geometry. */
+  instanceViewReference?: { name: string; nameSpan: DslSpan };
   recordTypeReference?: DslRecordTypeReference | null;
   typeSpan: DslSpan | null;
   choiceOptionSpans: readonly DslSpan[];

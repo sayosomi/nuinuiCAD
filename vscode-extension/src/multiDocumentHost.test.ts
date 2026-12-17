@@ -9736,8 +9736,20 @@ it("#2468 D3 registers the command against published caller roots and rechecks r
       let accept: () => unknown;
       let hide: () => unknown;
       let items: readonly Item[] = [];
+      let value = "";
+      const valueListeners = new Set<(value: string) => unknown>();
       const publications: Array<readonly Item[]> = [];
       const picker = {
+        get value() { return value; },
+        set value(next: string) {
+          if (next === value) return;
+          value = next;
+          for (const listener of valueListeners) listener(next);
+        },
+        onDidChangeValue(listener: (value: string) => unknown) {
+          valueListeners.add(listener);
+          return { dispose: () => { valueListeners.delete(listener); } };
+        },
         get items() { return items; },
         set items(next: readonly Item[]) { items = next; publications.push(next); },
         publications,

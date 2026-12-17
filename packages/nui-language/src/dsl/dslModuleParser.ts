@@ -150,8 +150,21 @@ const moduleParameterType = (
   source: string,
   typeSpan: DslSpan,
   diagnostics: DslModuleDiagnostic[]
-): Pick<DslModuleParameter, "type" | "valueType" | "recordTypeReference" | "choiceOptionSpans"> => {
+): Pick<DslModuleParameter, "type" | "valueType" | "recordTypeReference" | "instanceViewReference" | "choiceOptionSpans"> => {
   const text = source.slice(typeSpan.start, typeSpan.end);
+  const instanceViewPrefix = /^instance\s+/u.exec(text);
+  if (instanceViewPrefix) {
+    const nameSpan = trimSpan(source, typeSpan.start + instanceViewPrefix[0].length, typeSpan.end);
+    const path = readDslReferencePathSegments(source, nameSpan.start, nameSpan.end);
+    if (path.kind !== "valid" || path.end !== nameSpan.end) {
+      diagnostic(diagnostics, "instance 型には Module 定義名が必要です。", typeSpan, "module-instance-view-invalid-type");
+      return { type: null, valueType: null, recordTypeReference: null, choiceOptionSpans: [] };
+    }
+    return {
+      type: null, valueType: null, recordTypeReference: null, choiceOptionSpans: [],
+      instanceViewReference: { name: source.slice(nameSpan.start, nameSpan.end), nameSpan }
+    };
+  }
   if (text === "point" || text === "line" || text === "path") {
     return { type: { kind: text }, valueType: { kind: text }, recordTypeReference: null, choiceOptionSpans: [] };
   }
@@ -195,12 +208,17 @@ const parameterFromArg = (source: string, arg: ScannedArg, diagnostics: DslModul
   const parsedType = typeSpan.start === typeSpan.end
     ? { type: null, valueType: null, recordTypeReference: null, choiceOptionSpans: [] as DslSpan[] }
     : moduleParameterType(source, typeSpan, diagnostics);
+  if ("instanceViewReference" in parsedType && parsedType.instanceViewReference && defaultSpan) {
+    diagnostic(diagnostics, "instance 型の引数に default は指定できません。", defaultSpan, "module-instance-view-default");
+  }
   return {
     kind: "moduleParameter",
     ...name,
     type: parsedType.type,
     valueType: parsedType.valueType,
     recordTypeReference: parsedType.recordTypeReference,
+    ...("instanceViewReference" in parsedType && parsedType.instanceViewReference
+      ? { instanceViewReference: parsedType.instanceViewReference } : {}),
     typeSpan: typeSpan.start === typeSpan.end ? null : typeSpan,
     choiceOptionSpans: parsedType.choiceOptionSpans,
     defaultValue: defaultSpan ? source.slice(defaultSpan.start, defaultSpan.end) : null,

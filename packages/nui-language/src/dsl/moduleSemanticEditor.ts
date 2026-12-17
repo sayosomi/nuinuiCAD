@@ -25,7 +25,7 @@ import { isDslGeometryValueType } from "./dslValueTypes";
 /** Source identity used by editor operations. It deliberately contains no
  * runtime element id && no name-derived registry key. */
 export type ModuleSemanticTarget =
-  | { kind: "moduleDefinition"; statementId: StatementIdentity }
+  | { kind: "moduleDefinition"; statementId: StatementIdentity; documentId?: DocumentId }
   | { kind: "moduleParameter"; slot: ModuleParameterSlot }
   | { kind: "moduleInstance"; statementId: StatementIdentity }
   | { kind: "moduleSource"; statementId: StatementIdentity; documentId?: DocumentId }
@@ -99,6 +99,9 @@ export const moduleSemanticTargetKey = (target: ModuleSemanticTarget): string =>
   if (target.kind === "moduleExportSlot") {
     return `moduleExportSlot:${JSON.stringify([target.documentId ?? null, target.moduleStatementId,
       target.statementId, target.entryIndex, ...(target.namespace === "layer" ? ["layer"] : [])])}`;
+  }
+  if (target.kind === "moduleDefinition" && target.documentId !== undefined) {
+    return `foreignModuleDefinition:${JSON.stringify([target.documentId, target.statementId])}`;
   }
   if (target.kind === "moduleSource" && target.documentId !== undefined) {
     return `foreignModuleSource:${JSON.stringify([target.documentId, target.statementId])}`;
