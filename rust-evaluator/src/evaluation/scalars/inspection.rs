@@ -1222,9 +1222,11 @@ fn generated_geometry_property_index(node: &Node) -> Option<(&str, &Node)> {
     .then_some((template.as_str(), index.as_ref()))
 }
 
-fn generated_template_provenance(state: &EvaluationState) -> impl FnMut(&str) -> bool + '_ {
+fn generated_template_provenance<'a>(
+    state: &'a EvaluationState,
+    charge: impl Fn() -> bool + 'a,
+) -> impl FnMut(&str) -> bool + 'a {
     let mut checked = HashMap::new();
-    let mut remaining = MAX_NODES;
     move |id| {
         if let Some(&allowed) = checked.get(id) {
             return allowed;
@@ -1235,6 +1237,9 @@ fn generated_template_provenance(state: &EvaluationState) -> impl FnMut(&str) ->
                 .get(key)
                 .and_then(|index| state.elements.get(*index))
         };
+        if !charge() {
+            return false;
+        }
         let mut element = lookup(id);
         let mut valid = element.and_then(element_type).is_some_and(|ty| {
             !matches!(
@@ -1250,11 +1255,9 @@ fn generated_template_provenance(state: &EvaluationState) -> impl FnMut(&str) ->
             if parent.is_null() {
                 break;
             }
-            let Some(next) = remaining.checked_sub(1) else {
-                valid = false;
-                break;
-            };
-            remaining = next;
+            if !charge() {
+                return false;
+            }
             element = parent.as_str().and_then(lookup);
             let kind = element.and_then(element_type);
             saw_loop |= kind == Some("forGroup");
@@ -1831,6 +1834,8 @@ struct NodeProof {
     value: Option<ScalarValue>,
 }
 
+type CarryProvenanceProof<'a> = dyn Fn(&str, &dyn Fn() -> bool) -> bool + 'a;
+
 pub(crate) struct InspectionFrame {
     root: usize,
     target: usize,
@@ -1838,6 +1843,7 @@ pub(crate) struct InspectionFrame {
     control_witnesses: HashMap<usize, Option<ControlWitness>>,
     enclosing_optional: Vec<(usize, usize, usize)>,
     retained: usize,
+    provenance_nodes: usize,
     rejected: bool,
     byte_limit: usize,
     exhausted: bool,
@@ -1845,6 +1851,7 @@ pub(crate) struct InspectionFrame {
     borrowed_loop_index: bool,
     strict_choice_member: bool,
     reach_only: bool,
+    budget_before_target_proof: bool,
     loop_target_observed: Option<bool>,
 }
 
@@ -1852,6 +1859,7 @@ pub(crate) struct OccurrenceBudget<'a> {
     pub(crate) nodes: usize,
     pub(crate) bytes: usize,
     pub(crate) exhausted: Cell<bool>,
+    pub(crate) attempted_nodes: Cell<usize>,
     pub(crate) choice_member: Option<(&'a str, &'a ScalarType)>,
     pub(crate) geometry_member: Option<(&'a str, &'a str)>,
 }
@@ -1900,7 +1908,7 @@ impl InspectionFrame {
         selector: &InspectionSelector,
         root: &Node,
         state: &EvaluationState,
-        prove_carry: &dyn Fn(&str) -> bool,
+        prove_carry: &CarryProvenanceProof<'_>,
     ) -> Option<Self> {
         Self::with_declaration_proofs(
             selector,
@@ -1915,7 +1923,7 @@ impl InspectionFrame {
         selector: &InspectionSelector,
         root: &Node,
         prove_drawable: impl FnMut(&str) -> bool,
-        prove_carry: Option<&dyn Fn(&str) -> bool>,
+        prove_carry: Option<&CarryProvenanceProof<'_>>,
         generated_state: Option<&EvaluationState>,
     ) -> Option<Self> {
         let lane = if selector.mode == InspectionMode::Ordinary {
@@ -2030,7 +2038,7 @@ impl InspectionFrame {
         target_span: Span,
         root: &Node,
         mut prove_drawable: impl FnMut(&str) -> bool,
-        prove_carry: Option<&dyn Fn(&str) -> bool>,
+        prove_carry: Option<&CarryProvenanceProof<'_>>,
         generated_state: Option<&EvaluationState>,
         lane: InspectionLane,
         node_budget: usize,
@@ -2040,18 +2048,43 @@ impl InspectionFrame {
         let allow_collection =
             matches!(lane, InspectionLane::Ordered | InspectionLane::OrderedLocal);
         let allow_optional = matches!(lane, InspectionLane::OrderedLocal);
-        let prove_carry = if allow_optional && budget.is_none() {
-            prove_carry
-        } else {
-            None
+        let provenance_nodes = Cell::new(0usize);
+        let occurrence_work = budget.filter(|_| generated_state.is_some());
+        let charge_occurrence_work = || {
+            if let Some(work) = occurrence_work {
+                work.attempted_nodes.set(work.attempted_nodes.get() + 1);
+            }
         };
+        let proof_allowance = Cell::new(0usize);
+        let limit_exceeded = || {
+            if let Some(limit) = budget {
+                limit.exhausted.set(true);
+            }
+        };
+        let charge_proof = || {
+            let Some(remains) = proof_allowance.get().checked_sub(1) else {
+                limit_exceeded();
+                return false;
+            };
+            proof_allowance.set(remains);
+            provenance_nodes.set(provenance_nodes.get() + 1);
+            charge_occurrence_work();
+            true
+        };
+        let bound_carry = prove_carry
+            .filter(|_| allow_optional && budget.is_none())
+            .map(|prove| move |id: &str| prove(id, &charge_proof));
+        let prove_carry = bound_carry
+            .as_ref()
+            .map(|prove| prove as &dyn Fn(&str) -> bool);
+        let remaining_budget = || node_budget.saturating_sub(provenance_nodes.get());
         let allow_indexed_geometry = allow_optional && budget.is_none();
         // The budgeted caller only passes generated state for a directly
         // selected borrowed index; no nested geometry carrier is admitted.
         let bounded_borrow = budget.is_some() && generated_state.is_some();
         let mut prove_generated = generated_state
             .filter(|_| allow_optional)
-            .map(generated_template_provenance);
+            .map(|state| generated_template_provenance(state, charge_proof));
         let allow_indexed_property = budget.is_none()
             && matches!(
                 lane,
@@ -2060,11 +2093,6 @@ impl InspectionFrame {
         let ordinary_numeric =
             super::expression_evaluator::static_expression_type(root) == Some(ScalarType::Number);
         let byte_limit = budget.map_or(MAX_BYTES, |limit| limit.bytes);
-        let limit_exceeded = || {
-            if let Some(limit) = budget {
-                limit.exhausted.set(true);
-            }
-        };
         if super::condition_evaluation_trace::node_span(root) != (root_span.start, root_span.end) {
             return None;
         }
@@ -2080,12 +2108,21 @@ impl InspectionFrame {
         let mut optional_nodes = HashMap::new();
         let mut static_bytes = 0usize;
         while let Some((node, parent)) = pending.pop() {
+            // Proof lookups share the limit with indexed AST nodes and
+            // witnesses. Reserve the current node before the lookup.
+            let occupied = nodes.len() + control_witnesses.len() + pending.len();
+            if occupied >= remaining_budget() {
+                limit_exceeded();
+                return None;
+            }
+            proof_allowance.set(remaining_budget() - occupied - 1);
+            charge_occurrence_work();
             if budget.is_some()
                 && match node {
                     Node::Call { args, .. } => args.len(),
                     Node::ValueMatch { arms, .. } => arms.len(),
                     _ => 0,
-                } >= node_budget
+                } >= remaining_budget()
                     .saturating_sub(nodes.len() + control_witnesses.len() + pending.len())
             {
                 limit_exceeded();
@@ -2167,7 +2204,8 @@ impl InspectionFrame {
             {
                 return None;
             }
-            if nodes.len() + control_witnesses.len() + pending.len() + children.len() >= node_budget
+            if nodes.len() + control_witnesses.len() + pending.len() + children.len()
+                >= remaining_budget()
             {
                 limit_exceeded();
                 return None;
@@ -2179,10 +2217,13 @@ impl InspectionFrame {
             pending.extend(children.into_iter().map(|(_, child)| (child, span)));
             if let Some((_, witnesses)) = choice_comparison {
                 for witness in witnesses {
-                    if nodes.len() + control_witnesses.len() + pending.len() + 1 >= node_budget {
+                    if nodes.len() + control_witnesses.len() + pending.len() + 1
+                        >= remaining_budget()
+                    {
                         limit_exceeded();
                         return None;
                     }
+                    charge_occurrence_work();
                     let key = identity(witness);
                     if nodes.contains_key(&key) || control_witnesses.insert(key, None).is_some() {
                         return None;
@@ -2227,11 +2268,13 @@ impl InspectionFrame {
                     _ => return None,
                 };
                 if budget.is_some()
-                    && nodes.len() + control_witnesses.len() + pending.len() + 1 >= node_budget
+                    && nodes.len() + control_witnesses.len() + pending.len() + 1
+                        >= remaining_budget()
                 {
                     limit_exceeded();
                     return None;
                 }
+                charge_occurrence_work();
                 if !span.contains(witness_span)
                     || nodes.contains_key(&witness)
                     || control_witnesses.insert(witness, None).is_some()
@@ -2298,6 +2341,7 @@ impl InspectionFrame {
             control_witnesses,
             enclosing_optional,
             retained: static_bytes,
+            provenance_nodes: provenance_nodes.get(),
             rejected: false,
             byte_limit,
             exhausted: false,
@@ -2305,6 +2349,7 @@ impl InspectionFrame {
             borrowed_loop_index: bounded_borrow,
             strict_choice_member: budget.is_some_and(|budget| budget.choice_member.is_some()),
             reach_only: false,
+            budget_before_target_proof: false,
             loop_target_observed: None,
         })
     }
@@ -2313,14 +2358,20 @@ impl InspectionFrame {
         (self.root, self.target)
     }
 
-    pub(crate) fn for_loop_reach_only(root: &Node, known: (usize, usize)) -> Option<Self> {
-        (identity(root) == known.0).then(|| Self {
-            root: known.0,
-            target: known.1,
+    pub(crate) fn for_loop_reach_only(
+        root: &Node,
+        known: Option<(usize, usize)>,
+        attempted_nodes: usize,
+    ) -> Option<Self> {
+        let root_key = identity(root);
+        known.is_none_or(|known| root_key == known.0).then(|| Self {
+            root: root_key,
+            target: known.map_or(0, |known| known.1),
             nodes: HashMap::new(),
             control_witnesses: HashMap::new(),
             enclosing_optional: Vec::new(),
             retained: 0,
+            provenance_nodes: attempted_nodes,
             rejected: false,
             byte_limit: 0,
             exhausted: false,
@@ -2329,6 +2380,7 @@ impl InspectionFrame {
                 || literal_generated_distance_index(root).is_some(),
             strict_choice_member: false,
             reach_only: true,
+            budget_before_target_proof: known.is_none(),
             loop_target_observed: None,
         })
     }
@@ -2440,10 +2492,13 @@ impl InspectionFrame {
     }
 
     pub(crate) fn occurrence_nodes(&self) -> usize {
-        self.nodes.len() + self.control_witnesses.len()
+        self.nodes.len() + self.control_witnesses.len() + self.provenance_nodes
     }
 
     pub(crate) fn occurrence_value(&self, published: &ScalarEvaluation) -> OccurrenceValue {
+        if self.budget_before_target_proof {
+            return OccurrenceValue::Budget;
+        }
         if self.reach_only || self.exhausted {
             return match self.loop_target_observed {
                 Some(true) => OccurrenceValue::Budget,

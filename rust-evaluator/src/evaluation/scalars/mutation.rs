@@ -978,7 +978,10 @@ impl<'a> ScalarMutationResolver<'a> {
                             selector,
                             expression,
                             state,
-                            &|binding_id| {
+                            &|binding_id, charge| {
+                                if !charge() {
+                                    return false;
+                                }
                                 let Some(
                                     crate::evaluation::types::GeometryInputTarget::GeometryValue {
                                         occurrence,
@@ -997,28 +1000,36 @@ impl<'a> ScalarMutationResolver<'a> {
                                     return false;
                                 }
                                 let mut matched = false;
-                                let mut visits = 0;
                                 for plan in self.program.immutable_for_groups.values() {
+                                    if !charge() {
+                                        return false;
+                                    }
                                     for carry in &plan.geometry_carries {
-                                        visits += 1;
-                                        if visits > 20_000 {
+                                        if !charge() {
                                             return false;
                                         }
                                         if carry.binding_id != binding_id {
                                             continue;
                                         }
-                                        if matched
-                                            || !self
-                                                .program
-                                                .for_group_owners_by_element_id
-                                                .values()
-                                                .any(|owner| {
-                                                    owner.owner_statement_id
-                                                        == plan.owner_statement_id
-                                                        && owner.exit_source_order
-                                                            <= version.source_order
-                                                })
+                                        if matched {
+                                            return false;
+                                        }
+                                        // Count the complete census, independent of hash iteration
+                                        // order and identical to the TypeScript budget.
+                                        let mut proven_owner = false;
+                                        for owner in
+                                            self.program.for_group_owners_by_element_id.values()
                                         {
+                                            if !charge() {
+                                                return false;
+                                            }
+                                            if owner.owner_statement_id == plan.owner_statement_id
+                                                && owner.exit_source_order <= version.source_order
+                                            {
+                                                proven_owner = true;
+                                            }
+                                        }
+                                        if !proven_owner {
                                             return false;
                                         }
                                         matched = true;

@@ -691,16 +691,25 @@ export const evaluateElements = (
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
-    inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder) => {
+    inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder, charge) => {
+      if (!charge()) return false;
       const value = geometryCarryValues.get(bindingId);
       if (!value || value.kind === "unavailable") return false;
       let matched = false;
-      let visits = 0;
       for (const plan of options.bindingVersions?.immutableForGroups?.values() ?? []) {
+        if (!charge()) return false;
         for (const carry of plan.geometryCarries ?? []) {
-          if (++visits > 20_000) return false;
+          if (!charge()) return false;
           if (carry.bindingId !== bindingId) continue;
           if (matched || !plan.executionOwner || plan.executionOwner.exitSourceOrder > consumerOrder) return false;
+          let ownerCount = 0;
+          // Charge the same canonical census in both engines, not the
+          // engine-dependent position of a matching map entry.
+          for (const owner of options.forGroupMutationOwnerByElementId?.values() ?? []) {
+            if (!charge()) return false;
+            if (owner.ownerStatementId === plan.ownerStatementId && owner.exitSourceOrder <= consumerOrder) ownerCount++;
+          }
+          if (ownerCount !== 1) return false;
           matched = true;
         }
       }

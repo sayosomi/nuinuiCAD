@@ -3579,8 +3579,9 @@ describe("#2159 S3a direct ordered declaration names for generated or finalized 
         character: source[generated.length + 1]!.lastIndexOf("+") };
       await run();
       expect(request).toHaveBeenCalledOnce();
-      // 21 literals + 20 additions + the property root + row identity.
-      const nodesPerRow = 43;
+      // 21 literals + 20 additions + property root + authored template and
+      // owning loop proof + row identity, all under the one receipt cap.
+      const nodesPerRow = 45;
       const retained = Math.floor(20_000 / nodesPerRow);
       for (const receipt of [ts, native]) {
         expect(receipt).toMatchObject({ status: "truncated", failed: false, unreached: false });

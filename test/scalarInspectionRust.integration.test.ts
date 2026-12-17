@@ -7687,6 +7687,10 @@ it.each([false, true])("#2159 S2 reads the actual escaped geometry carry after i
     "for i in ticks carry Edge: path = Curve25 {",
     "  next Edge = Curve40",
     "}",
+    // A distinct execution owner must not change admission according to
+    // which owner the Rust map happens to visit first.
+    "for j in range(min: 0, max: 0, step: 1) carry clock: number = 0 {",
+    "  next clock = clock + 1", "}",
     "const builtin: number = lineAngle(Edge#start, Axis#start)",
     "const property: number = Edge#startAngleDeg",
   ];
@@ -7788,5 +7792,39 @@ it("#2159 S2 preserves a zero-iteration carry and does not publish a stale seed 
         }
       }
     }
+  } finally { await rust.dispose(); }
+});
+
+it("#2159 applies one occurrence budget to AST work and repeated generated-owner proofs in both engines", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    // 19 additions, 20 numeric leaves, one property and two owner lookups
+    // per row. The old AST-only allowance admitted too many iterations.
+    const index = [...Array<string>(19).fill("0"), "1"].join(" + ");
+    const line = `  const selected: number = H[${index}]#length`;
+    const f = fixtureFromSource([
+      "nui 1", "for i in range(min: 0, max: 1, step: 1) {",
+      "  line H = segment(start: (0, i * 10), end: (10 + 20 * i, i * 10))", "}",
+      "for j in range(min: 0, max: 500, step: 1) {", line,
+      "  point Checked = coordinate(x: selected, y: j)", "}"
+    ].join("\n"), true);
+    const target = queryDslLocalRangeInspectionSite(f.compiled!.doc, {
+      line: 5, character: line.indexOf("1]")
+    });
+    if (target?.selected.kind !== "const-expression") throw new Error("missing generated index leaf");
+    const options = optionsFor(f);
+    const inspected = { ...options, localLoopInspectionSelector: localLoopInspectionSelectorFor(target) };
+    const ts = evaluateElementsReferencePayload(f.elements, inspected);
+    const native = await rust.evaluateInput(buildRustEvaluationInput(f.elements, inspected));
+    const { localLoopInspectionResult: receipt, ...ordinary } = native;
+    expect(receipt).toEqual(ts.localLoopInspectionResult);
+    expect(ordinary).toEqual(await rust.evaluateInput(buildRustEvaluationInput(f.elements, options)));
+    expect(receipt).toMatchObject({ status: "truncated", failed: false, unreached: false });
+    expect(receipt?.rows).toHaveLength(465);
+    expect(receipt?.rows.at(0)).toMatchObject({ nodes: 43, ordinal: 0, value: { kind: "number", value: 1 } });
+    expect(receipt?.rows.at(-1)).toMatchObject({ ordinal: 464, value: { kind: "number", value: 1 } });
+    expect(receipt?.nodeCount).toBe(19_999);
   } finally { await rust.dispose(); }
 });
