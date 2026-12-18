@@ -45,10 +45,18 @@ export const makeNumericExpression = (expression: string): NumericValue => {
 };
 
 /** Strip only suffixes on complete authored geometry terms. */
-export const lowerAuthoredGeometryNumeric = (source: string): string => {
+export const lowerAuthoredGeometryNumeric = (
+  source: string, recordDeletion?: (start: number, end: number) => void
+): string => {
   if (source.indexOf("(") < 0 || source.indexOf(":") < 0) return source;
   const decimal = authoredNumericLiteralParts(source.trim());
-  if (decimal) return decimal.raw;
+  if (decimal) {
+    if (recordDeletion && decimal.metadata) {
+      const leading = source.length - source.trimStart().length;
+      recordDeletion(leading + decimal.metadata.span.start, leading + decimal.metadata.span.end);
+    }
+    return decimal.raw;
+  }
   const spans = findAuthoredNumericExpressionLiteralSpans(source);
   if (!spans) return source;
   let result = "";
@@ -56,6 +64,7 @@ export const lowerAuthoredGeometryNumeric = (source: string): string => {
   for (const { metadata } of spans) {
     if (!metadata) continue;
     result += source.slice(cursor, metadata.span.start);
+    recordDeletion?.(metadata.span.start, metadata.span.end);
     cursor = metadata.span.end;
   }
   return result + source.slice(cursor);
@@ -221,22 +230,31 @@ const numericGeometryPropertyAliasPattern = new RegExp(
 const numericMeasurementNamePattern = (token: string) =>
   cachedRegExp(`(^|[(,]\\s*)${escapeRegExp(token)}(?=\\s*[,)])`);
 
-/** Reproduce only the normalizer's positional measurement replacements at
- * already-resolved source occurrences. Never infer a reference from output
- * text: foreign transforms or mismatched committed output have no projection. */
-export const legacyNumericMeasurementProjection = (
+/** Track the existing annotation removals, then the normalizer's positional
+ * measurement replacements at already-resolved occurrences. Never infer a
+ * reference from output text or accept a different normalized operand. */
+export const legacyNumericNormalizationProjection = (
   source: string,
   normalized: string,
   occurrences: readonly { start: number; end: number; token: string; elementId: string }[]
 ): ((span: { start: number; end: number }) => { start: number; end: number } | null) | null => {
-  if (!occurrences.length || source !== source.trim() || lowerAuthoredGeometryNumeric(source) !== source) return null;
+  if (source !== source.trim()) return null;
+  const applied: { start: number; end: number; shift: number }[] = [];
+  let expression = lowerAuthoredGeometryNumeric(source, (start, end) => {
+    applied.push({ start, end, shift: start - end });
+  });
+  if (expression !== expression.trim() || !applied.length && !occurrences.length) return null;
+  const overlapsApplied = (start: number, end: number) =>
+    applied.some(edit => edit.start < end && start < edit.end);
+  const shiftBefore = (start: number) =>
+    applied.reduce((sum, edit) => edit.end <= start ? sum + edit.shift : sum, 0);
   const ordered = [...occurrences].sort((a, b) => a.start - b.start);
   const byToken = new Map<string, typeof ordered>();
   let previousEnd = 0;
   for (const occurrence of ordered) {
     const { start, end, token, elementId } = occurrence;
     if (start < previousEnd || start >= end || end > source.length || !elementId ||
-        source.slice(start, end) !== token) return null;
+        overlapsApplied(start, end) || source.slice(start, end) !== token) return null;
     const prior = byToken.get(token);
     if (prior && prior[0]!.elementId !== elementId) return null;
     if (prior) prior.push(occurrence);
@@ -244,8 +262,6 @@ export const legacyNumericMeasurementProjection = (
     previousEnd = end;
   }
 
-  let expression = source;
-  const applied: { start: number; end: number; shift: number }[] = [];
   for (const [token, expected] of [...byToken].sort(([left], [right]) => right.length - left.length)) {
     const edits: typeof applied = [];
     let cursor = 0;
@@ -257,7 +273,7 @@ export const legacyNumericMeasurementProjection = (
         return match;
       }
       const { start, end, elementId } = occurrence;
-      const shift = applied.reduce((sum, edit) => edit.end <= start ? sum + edit.shift : sum, 0);
+      const shift = shiftBefore(start);
       if (index + prefix.length !== start + shift) {
         mismatched = true;
         return match;
@@ -266,13 +282,13 @@ export const legacyNumericMeasurementProjection = (
       return prefix + elementId;
     });
     if (mismatched || cursor !== expected.length) return null;
-    applied.push(...edits);
+    for (const edit of edits) applied.push(edit);
   }
   if (expression !== normalized) return null;
   return ({ start, end }) => {
     if (start < 0 || start >= end || end > source.length ||
-        applied.some(edit => edit.start < end && start < edit.end)) return null;
-    const shift = applied.reduce((sum, edit) => edit.end <= start ? sum + edit.shift : sum, 0);
+        overlapsApplied(start, end)) return null;
+    const shift = shiftBefore(start);
     return { start: start + shift, end: end + shift };
   };
 };

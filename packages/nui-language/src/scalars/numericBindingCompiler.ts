@@ -29,7 +29,7 @@ import {
 import { buildPlacementRefsByStatementIndex } from "../dsl/dslPrintLayoutPlacementIndex";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
-import { isNumericExpression, legacyNumericMeasurementProjection, makeNumericExpression } from "../geometry/numericExpressions";
+import { isNumericExpression, legacyNumericNormalizationProjection, makeNumericExpression } from "../geometry/numericExpressions";
 import type { BindingAnalysis } from "./bindingAnalysis";
 import type { BindingId } from "./bindingCatalog";
 import { resolveReferencesAtSites, type BindingResolution, type SiteReferenceRequest } from "./bindingResolution";
@@ -984,13 +984,13 @@ export const compileNumericBindings = ({
     }
     if (!typedExpression && typedRefs.length === 0) continue;
     // Keep the exact authored occurrence attached to its own binding. For
-    // changed legacy text, only proven positional normalizer replacements can
+    // changed legacy text, only proven normalizer edits can
     // shift a span. In particular, an ID containing the binder spelling is
     // not that occurrence, even if it lands at the old authored offset.
     const sameExpression = candidate.source === candidate.expression;
-    const measurementProjection = !typedExpression && !sameExpression && geometryResolution
-      ? legacyNumericMeasurementProjection(candidate.source, candidate.expression,
-        [...geometryResolution.claimedReferenceOccurrenceIndexes].flatMap(index => {
+    const normalizationProjection = !typedExpression && !sameExpression
+      ? legacyNumericNormalizationProjection(candidate.source, candidate.expression,
+        [...geometryResolution?.claimedReferenceOccurrenceIndexes ?? []].flatMap(index => {
           const resolution = typedResolutions[index];
           const geometry = resolution?.kind === "resolvedGeometry" ? resolution.target : null;
           const reference = candidate.references[index];
@@ -1029,7 +1029,7 @@ export const compileNumericBindings = ({
         !references.some((used) => used.expressionStart === candidateReference.span.start)
       ) : undefined;
       const legacySpan = !typedExpression && candidate.source.slice(authoredSpan.start, authoredSpan.end) === reference.name
-        ? sameExpression ? authoredSpan : measurementProjection?.(authoredSpan)
+        ? sameExpression ? authoredSpan : normalizationProjection?.(authoredSpan)
         : undefined;
       const expressionStart = typedReference?.span.start ?? legacySpan?.start;
       const expressionEnd = typedReference?.span.end ?? legacySpan?.end;

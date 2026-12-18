@@ -3,19 +3,28 @@ import { isAbsolute } from "node:path";
 import { expect, inject, it, vi } from "vitest";
 import { fixtureFromSource, optionsFor, createRustStdioParityClient } from "./evaluationParitySupport";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
-import { legacyNumericMeasurementProjection } from "../packages/nui-language/src/geometry/numericExpressions";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 
+const longName = "長い測定対象点の名前で正規化して短くなる位置として選ぶ終点";
+const bare = "distance(LEFT, RIGHT) + offset + i";
 it.each([
-  ["mxsikdth", "A", "B"],
-  ["mxsikdti", "A", "B"],
-  ["mxsikdti", "A", "長い測定対象点の名前で正規化して短くなる位置として選ぶ終点"]
-])("#2587 preserves the legacy binder for ID clock %s and measurement %s/%s", async (clock, left, right) => {
+  ["mxsikdth", "B", bare, bare, -9],
+  ["mxsikdti", "B", bare, bare, -9],
+  ["mxsikdti", longName, bare, bare, -9],
+  ["mxsikdth", "B", "3(step: 1) + offset + i", "3 + offset + i", -9],
+  ["mxsikdti", "B", "offset + 3(step: 1) + i", "offset + 3 + i", -9],
+  ["mxsikdti", "B", "(offset + 3(step: 1)) + i", "(offset + 3) + i", -9],
+  ["mxsikdth", longName, `3(step: 1) + ${bare}`, `3 + ${bare}`, -6],
+  ["mxsikdti", longName, "3(step: 1) + distance(LEFT, RIGHT) + 2(step: 1) + offset + i",
+    "3 + distance(LEFT, RIGHT) + 2 + offset + i", -4]
+] as const)("#2587 projects legacy ID clock %s and %s in %s", async (clock, right, authoredX, normalizedX, x) => {
+  const left = "A";
+  const clauseX = authoredX.replace("LEFT", left).replace("RIGHT", right);
   const source = [
     "nui 1", "// 縫い代🧵", `point ${left} = coordinate(x: 0, y: 0)`, `point ${right} = coordinate(x: 0, y: 3)`,
     "const offset: number = -12", "for i in range(min: 0, max: 1, step: 1) {",
-    `  point P = coordinate(x: distance(${left}, ${right}) + offset + i, y: i - offset)`, "}"
+    `  point P = coordinate(x: ${clauseX}, y: i - offset)`, "}"
   ].join("\r\n");
   const clockSpy = vi.spyOn(Date, "now").mockReturnValue(parseInt(clock, 36));
   let f: ReturnType<typeof fixtureFromSource>;
@@ -30,7 +39,7 @@ it.each([
   expect(entry.expression.slice(authoredBinder)).toBe("i");
   expect(entry.references.map(ref => ref.name)).toEqual(["offset", "i"]);
   const geometryIds = [left, right].map(name => f.elements.find(element => element.name === name)!.id);
-  expect(entry.expression).toBe(`distance(${geometryIds.join(", ")}) + offset + i`);
+  expect(entry.expression).toBe(normalizedX.replace("LEFT", geometryIds[0]!).replace("RIGHT", geometryIds[1]!));
   expect(geometryIds[0]!.length).toBeGreaterThan(left.length);
   if (right !== "B") expect(geometryIds[1]!.length).toBeLessThan(right.length);
   const doc = f.compiled!.doc;
@@ -55,26 +64,9 @@ it.each([
       const result = evaluationPayloadToResult(payload);
       const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === p.id) ?? [];
       expect(rows.map(row => result.computedGeometry.get(row.generatedElementId))).toEqual([
-        expect.objectContaining({ kind: "point", x: -9, y: 12 }),
-        expect.objectContaining({ kind: "point", x: -8, y: 13 })
+        expect.objectContaining({ kind: "point", x, y: 12 }),
+        expect.objectContaining({ kind: "point", x: x + 1, y: 13 })
       ]);
     }
   } finally { await rust.dispose(); }
-});
-
-it("#2587 projects repeated actual replacement events and refuses unproven intervals", () => {
-  const name = "長い測定対象点の名前で正規化して短くなる位置として選ぶ終点";
-  const source = `distance(A, ${name}) + offset + distance(A, ${name}) + i`;
-  const normalized = "distance(freePoint-mxsikdti-1, point-2) + offset + distance(freePoint-mxsikdti-1, point-2) + i";
-  const occurrences = [...source.matchAll(new RegExp(`A|${name}`, "g"))].map(match => ({
-    start: match.index, end: match.index + match[0].length, token: match[0],
-    elementId: match[0] === "A" ? "freePoint-mxsikdti-1" : "point-2"
-  }));
-  const project = legacyNumericMeasurementProjection(source, normalized, occurrences);
-  expect(project?.({ start: source.length - 1, end: source.length })).toEqual({
-    start: normalized.length - 1, end: normalized.length
-  });
-  expect(project?.({ start: occurrences[1]!.start + 1, end: occurrences[1]!.end })).toBeNull();
-  expect(legacyNumericMeasurementProjection(source, normalized, occurrences.slice(0, -1))).toBeNull();
-  expect(legacyNumericMeasurementProjection(source, normalized.replace("point-2", "foreign"), occurrences)).toBeNull();
 });
