@@ -28643,9 +28643,10 @@ it.each([
   }
 });
 
-it.each(["root", "same-file Module Example", "#2596 root reveal"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
   const reverseReveal = kind === "#2596 root reveal";
-  const moduleExample = kind === "same-file Module Example";
+  const externalOccurrences = kind === "#2598 external occurrences";
+  const moduleExample = kind === "same-file Module Example" || externalOccurrences;
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2558-host-canvas-")));
   const root = join(folder, "root.nui");
   const lib = join(folder, "lib.nui");
@@ -28668,14 +28669,20 @@ it.each(["root", "same-file Module Example", "#2596 root reveal"] as const)("#25
     "  point AxisEnd = coordinate(x: 0, y: 30)",
     "  line Right = segment(start: (20, 10), end: (40, 10))",
     "  line Preview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right])",
-    "}", "example {", "  instance Own = Face()", "  instance External = lib::Neighbor()", "}"
+    "}", "example {", "  instance Own = Face()",
+    ...(externalOccurrences ? [
+      "  instance A = lib::Neighbor(dy: 10)", "  instance B = lib::Neighbor(dy: 65)",
+      "  instance C = lib::Wrapper()"
+    ] : ["  instance External = lib::Neighbor(dy: 10)"]), "}"
   ]).join("\n");
-  const libSource = ["nui 1", "export module Neighbor() {",
+  const libSource = ["nui 1", "export module Neighbor(dy: number) {",
     "  point AxisStart = coordinate(x: 0, y: 0)",
     "  point AxisEnd = coordinate(x: 0, y: 30)",
-    "  line Other = segment(start: (70, 10), end: (90, 10))",
+    "  line Other = segment(start: (70, dy), end: (90, dy))",
     "  line ExternalPreview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Other])",
-    "}", ""].join("\n");
+    "}",
+    ...(externalOccurrences ? ["export module Wrapper() {", "  instance Nested = Neighbor(dy: 115)", "}"] : []),
+    ""].join("\n");
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
@@ -28866,12 +28873,98 @@ it.each(["root", "same-file Module Example", "#2596 root reveal"] as const)("#25
         expect.anything()
       ));
     };
-    if (kind !== "root") {
-      await click(-80);
+    if (externalOccurrences) {
+      const expectExternal = async (name: "A" | "B", y: number) => {
+        const payload = toView.findLast(message => message.type === "rustEvaluationResponse")?.payload as EvaluationPayload;
+        const rendered = payload.mirrorCopyPreviews?.filter(({ preview }) => preview.groups.some(group =>
+          group.segments[0]?.start.x === -70 && group.segments[0]?.start.y === y));
+        expect(rendered).toHaveLength(1);
+        const externalOwner = rendered![0]!.elementId;
+        expect(payload.computedGeometry.some(geometry => geometry.elementId === externalOwner)).toBe(false);
+        await click(-80, y);
+        expect(useCadUiStore.getState().selectedElementIds).toEqual([externalOwner]);
+        await vi.waitFor(() => expect(toHost.findLast(message => message.type === "canvasObservationPublication"))
+          .toMatchObject({ snapshot: { selectedElementIds: [externalOwner], nativeSelection: { containsReadOnlyOrdinary: true } } }));
+        editor.revealRange.mockClear();
+        await f12();
+        const callee = "Neighbor";
+        const prefix = `instance ${name} = lib::`;
+        const offset = doc.getText().indexOf(prefix);
+        expect(offset).toBeGreaterThanOrEqual(0);
+        const start = offset + prefix.length;
+        await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledWith(
+          expect.objectContaining({ start: doc.positionAt(start), end: doc.positionAt(start + callee.length) }),
+          expect.anything()
+        ));
+        return externalOwner;
+      };
+      const a = await expectExternal("A", 10);
+      expect(await expectExternal("B", 65)).not.toBe(a);
+      const writes = mocks.writeReferenceClipboard.mock.calls.length;
+      fireEvent.contextMenu(viewport);
+      expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")["nuinuiCAD.canvasCanCopyReference"]).not.toBe(true);
+      await act(async () => {
+        await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
+        await commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")!();
+        fireEvent.keyDown(viewport, { key: "Delete" });
+        await Promise.all([...pending]);
+      });
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(writes);
+      const nested = (toView.findLast(message => message.type === "rustEvaluationResponse")?.payload as EvaluationPayload)
+        .mirrorCopyPreviews?.find(({ preview }) =>
+          preview.groups.some(group => group.segments[0]?.start.x === -70 && group.segments[0]?.start.y === 115));
+      expect(nested).toBeDefined();
+      await click(-80, 115);
       expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      editor.revealRange.mockClear();
       await f12();
       expect(editor.revealRange).not.toHaveBeenCalled();
-      expect(toView.some(message => message.type === "canvasSourceDefinitionRequest")).toBe(false);
+      const edited = source.replace("A = lib::Neighbor(dy: 10)", "A = lib::Neighbor(dy: 65)")
+        .replace("B = lib::Neighbor(dy: 65)", "B = lib::Neighbor(dy: 10)");
+      await act(async () => {
+        doc.setSourceText(edited);
+        doc.version += 1;
+        emitDocumentChange(doc);
+        await Promise.all([...pending]);
+      });
+      await vi.waitFor(expectCurrentFrame);
+      await expectExternal("B", 10);
+      await expectExternal("A", 65);
+      const setSource = async (text: string) => {
+        await act(async () => {
+          doc.setSourceText(text);
+          doc.version += 1;
+          emitDocumentChange(doc);
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(expectCurrentFrame);
+      };
+      await setSource(edited.replace("example {", "layer default(visible: false)\nexample {"));
+      expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.checked).toBe(false);
+      await click(-80, 65);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      editor.revealRange.mockClear();
+      await f12();
+      expect(editor.revealRange).not.toHaveBeenCalled();
+      await setSource(edited);
+      await click(30);
+      await expectReveal("Right");
+      await click(-30);
+      await expectReveal("Preview");
+      const external = await expectExternal("B", 10);
+      // A disk edit without a root edit can leave a still-visible selection
+      // while invalidating its saved dependency authority.
+      const version = doc.version;
+      await writeFile(lib, libSource.replace("(70, dy)", "(71, dy)"));
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([external]);
+      editor.revealRange.mockClear();
+      await f12();
+      expect(doc.version).toBe(version);
+      expect(editor.revealRange).not.toHaveBeenCalled();
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(edited);
+      expect(errors).toEqual([]);
+      return;
     }
     await click(-30);
     await vi.waitFor(() => expect(toHost.findLast(message => message.type === "canvasObservationPublication"))
