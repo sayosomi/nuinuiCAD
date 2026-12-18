@@ -30,7 +30,7 @@ import { buildPlacementRefsByStatementIndex } from "../dsl/dslPrintLayoutPlaceme
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
 import { isNumericExpression, makeNumericExpression } from "../geometry/numericExpressions";
-import { tokenize } from "../geometry/numericExpressionParser";
+import { legacyNumericNormalizationProjection } from "../geometry/numericExpressionNormalizationInternal";
 import type { BindingAnalysis } from "./bindingAnalysis";
 import type { BindingId } from "./bindingCatalog";
 import { resolveReferencesAtSites, type BindingResolution, type SiteReferenceRequest } from "./bindingResolution";
@@ -494,14 +494,19 @@ export const compileNumericBindings = ({
         }
       }
       if (statement.kind === "element" && statement.construction === "bezier" && element.type === "bezierCurve") {
+        const omittedKnots = new Set(statement.attrs.flatMap(attr => attr.omitStructuredReferenceMarkersInBinding
+          ? attr.structuredReferenceMarkers?.filter(marker => marker.field === "point").map(marker => marker.index) ?? []
+          : []));
+        let retainedKnotIndex = 0;
         for (const [index, knot] of knots.entries()) {
+          if (omittedKnots.has(index)) continue;
+          const point = element.intermediatePoints[retainedKnotIndex++];
+          if (!point) continue;
           const slots = bezierKnotScalarArguments(knot.args);
           if (!slots.some(arg => containsCallLocalArgument(parseCallLocalArgumentExpression(arg.value, undefined, stagedRootScalarReferenceRoles)))) continue;
           const seen = new Map(priorParentKeys);
           for (const slot of slots) {
             if (slots.filter(other => other.key === slot.key).length !== 1) continue;
-            const point = element.intermediatePoints[index];
-            if (!point) continue;
             const parameter = "intermediate:" + point.id + ":" + slot.parameter;
             const key = propertyBindingOccurrenceKey(statementIndex, parameter);
             localArguments.add(parameter);
@@ -968,7 +973,7 @@ export const compileNumericBindings = ({
         "local-argument-unavailable", "このBezier引数を正準の number 式に解決できません。"));
       continue;
     }
-    if (candidate.scalarParseResult.ast && typedRefs.length > 0) {
+    if (typedExpression && candidate.scalarParseResult.ast && typedRefs.length > 0) {
       typedReferenceSpans = typedRefs.flatMap(({ reference }) => {
         const sourceNameSpan = {
           start: reference.nameSpan.start - candidate.valueSpan.start,
@@ -980,21 +985,31 @@ export const compileNumericBindings = ({
         return [{ name: reference.name, span: expressionSpan }];
       }).sort((left, right) => left.span.start - right.span.start);
     }
-    if (!typedExpression && typedReferenceSpans.length === 0 && candidate.references.length === 0) continue;
-    let tokens: ReturnType<typeof tokenize>;
-    if (typedExpression || typedReferenceSpans.length > 0) {
-      tokens = [];
-    } else {
-      try {
-        tokens = tokenize(candidate.expression);
-      } catch {
-        diagnostics.push(diagnosticAt(
-          spans, candidate.statement, candidate.references[0].span, NUMERIC_BINDING_MAPPING_CODE,
-          "numeric 式の型付き参照を正準の評価対象へ対応付けられません。"
-        ));
-        continue;
-      }
-    }
+    if (!typedExpression && typedRefs.length === 0) continue;
+    // Keep the exact authored occurrence attached to its own binding. For
+    // changed legacy text, only proven normalizer edits can
+    // shift a span. In particular, an ID containing the binder spelling is
+    // not that occurrence, even if it lands at the old authored offset.
+    const sameExpression = candidate.source === candidate.expression;
+    const normalizationProjection = !typedExpression && !sameExpression
+      ? legacyNumericNormalizationProjection(candidate.source, candidate.expression,
+        [...geometryResolution?.claimedReferenceOccurrenceIndexes ?? []].flatMap(index => {
+          const resolution = typedResolutions[index];
+          const geometry = resolution?.kind === "resolvedGeometry" ? resolution.target : null;
+          const reference = candidate.references[index];
+          if (!reference || !geometry || (geometry.kind !== undefined && geometry.kind !== "drawable") ||
+              geometry.pointKey || geometry.stagePath &&
+                (geometry.stagePath.length !== 1 || geometry.stagePath[0] !== "final") ||
+              !byId.has(geometry.statementId) ||
+              elementIdByStatementIndex.get(geometry.statementIndex) !== geometry.statementId) return [];
+          return [{
+            start: reference.nameSpan.start - candidate.valueSpan.start,
+            end: reference.nameSpan.end - candidate.valueSpan.start,
+            token: reference.name, elementId: geometry.statementId
+          }];
+        }))
+      : null;
+    let lastLegacyEnd = 0;
     const references: CompiledNumericBindingReference[] = [];
     for (const { reference, bindingId } of typedRefs) {
       if (typedExpression && isRootNumericConstructionInputBinding(bindingId)) {
@@ -1008,23 +1023,25 @@ export const compileNumericBindings = ({
         });
         continue;
       }
-      const typedReference = typedReferenceSpans.find((candidateReference) =>
+      const authoredSpan = {
+        start: reference.nameSpan.start - candidate.valueSpan.start,
+        end: reference.nameSpan.end - candidate.valueSpan.start
+      };
+      const typedReference = typedExpression ? typedReferenceSpans.find((candidateReference) =>
         candidateReference.name === reference.name &&
         !references.some((used) => used.expressionStart === candidateReference.span.start)
-      );
-      const expressionStart = typedReference?.span.start ?? tokens.find((item) =>
-        item.type === "localVariable" && item.variableId === reference.name &&
-        !references.some((used) => used.expressionStart === item.start)
-      )?.start;
-      const expressionEnd = typedReference?.span.end ?? tokens.find((item) =>
-        item.type === "localVariable" && item.variableId === reference.name &&
-        !references.some((used) => used.expressionStart === item.start)
-      )?.end;
+      ) : undefined;
+      const legacySpan = !typedExpression && candidate.source.slice(authoredSpan.start, authoredSpan.end) === reference.name
+        ? sameExpression ? authoredSpan : normalizationProjection?.(authoredSpan)
+        : undefined;
+      const expressionStart = typedReference?.span.start ?? legacySpan?.start;
+      const expressionEnd = typedReference?.span.end ?? legacySpan?.end;
       const expressionToken = expressionStart === undefined || expressionEnd === undefined
         ? undefined
         : candidate.expression.slice(expressionStart, expressionEnd);
       if (expressionStart === undefined || expressionEnd === undefined ||
-          expressionToken !== reference.name) {
+          expressionToken !== reference.name ||
+          !typedExpression && (expressionStart < lastLegacyEnd || expressionStart >= expressionEnd)) {
         diagnostics.push(diagnosticAt(
           spans, candidate.statement, reference.span, NUMERIC_BINDING_MAPPING_CODE,
           "numeric 式の型付き参照を正準の評価対象へ対応付けられません。"
@@ -1032,6 +1049,7 @@ export const compileNumericBindings = ({
         rejected = true;
         break;
       }
+      if (!typedExpression) lastLegacyEnd = expressionEnd;
       references.push({ bindingId, name: reference.name, span: reference.span, nameSpan: reference.nameSpan,
         physicalNameSpan: reference.exposeSemanticOccurrence === false
           ? null

@@ -89,7 +89,7 @@ describe("exported geometry construction target contrast", () => {
   };
 
   it("resolves the non-exported declaration as a positive control", () => {
-    expect(generatedInputFixture).toContain("showGenerated: true");
+    expect(generatedInputFixture).toContain("for i in range(min: 0, max: 2, step: 1)");
     expect(ordinarySource).not.toBe(generatedInputFixture);
     expect(ordinarySource.replace("  export {\n", "  export {\n    Use: Use,\n")).toBe(generatedInputFixture);
     expectExactModuleInputTarget(ordinarySource);

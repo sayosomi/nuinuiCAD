@@ -2,14 +2,14 @@ import { effectiveVisibleElementIds } from "@nuinuicad/nui-language";
 import { isContainerElement } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import { mirrorCopyPreviewFill, mirrorCopyPreviewHasStroke, visibleMirrorCopyPreviewGroups } from "./mirrorCopyPreviewPresentation";
+import type { ComputedGeometryValueOffsetLineSegment } from "./evaluationTypes";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import { resolveLogicalTextLayout, rotateTextLayoutOffset, rotatedTextBlockOffsets, textBackgroundBounds } from "./textLayout";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspectionRuntime";
 import type {
   CadElement,
   ComputedArcLine,
-  ComputedBezierSegment,
-  ComputedOffsetLineSegment,
   ComputedText,
   ElementId,
   EvaluationResult,
@@ -70,7 +70,7 @@ const cubicDerivativeRoots = (p0: number, p1: number, p2: number, p3: number): n
     .filter((root) => root > 0 && root < 1);
 };
 
-type CubicSegment = Pick<ComputedBezierSegment, "start" | "control1" | "control2" | "end">;
+type CubicSegment = Record<"start" | "control1" | "control2" | "end", { x: number; y: number }>;
 
 const includeBezierSegment = (bounds: MutableBounds, segment: CubicSegment): MutableBounds => {
   const candidates = [0, 1,
@@ -96,7 +96,7 @@ const angleIsOnArc = (angleDeg: number, startAngleDeg: number, sweepAngleDeg: nu
 
 const includeArc = (
   bounds: MutableBounds,
-  arc: Pick<ComputedArcLine, "center" | "radius" | "startAngleDeg" | "sweepAngleDeg">
+  arc: Pick<ComputedArcLine, "radius" | "startAngleDeg" | "sweepAngleDeg"> & { center: { x: number; y: number } }
 ): MutableBounds => {
   const radius = Math.max(arc.radius, 0);
   if (!Number.isFinite(radius)) return bounds;
@@ -114,13 +114,17 @@ const includeArc = (
   }, bounds);
 };
 
-const includeOffsetSegment = (bounds: MutableBounds, segment: ComputedOffsetLineSegment): MutableBounds => {
+const includeOffsetSegment = (bounds: MutableBounds, segment: ComputedGeometryValueOffsetLineSegment): MutableBounds => {
   if (segment.kind === "line") {
     return includePoint(includePoint(bounds, segment.start.x, segment.start.y), segment.end.x, segment.end.y);
   }
   if (segment.kind === "bezier") return includeBezierSegment(bounds, segment);
   return includeArc(bounds, segment);
 };
+
+export const canvasPathSegmentsDrawingBounds = (
+  segments: readonly ComputedGeometryValueOffsetLineSegment[]
+): CanvasDrawingBounds | null => segments.reduce<MutableBounds>(includeOffsetSegment, null);
 
 const canvasTextDrawableExtent = (text: Pick<ComputedText, "text" | "fontSize">) => {
   if (typeof text.text !== "string" || !Number.isFinite(text.fontSize) || text.fontSize <= 0) return null;
@@ -261,7 +265,10 @@ export const canvasGeneratedSelectionEligibility = (
 };
 
 /** Normal Canvas Fit includes rendered occurrences without making them selectable. */
-export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibilityInput): CanvasDrawingBounds | null => {
+export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibilityInput & {
+  showCanvasFills?: boolean;
+  includeMirrorPreviews?: boolean;
+}): CanvasDrawingBounds | null => {
   const elementById = new Map(input.elements.map((element) => [element.id, element]));
   const templateByGeneratedId = new Map<ElementId, CadElement | undefined>();
   for (const { generatedElementId, templateElementId, elementType } of input.evaluation.forGroupGeneratedRows ?? []) {
@@ -271,15 +278,26 @@ export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibili
     // An ambiguous or unproved origin never makes a runtime ID eligible.
     else if (templateByGeneratedId.get(generatedElementId) !== resolved) templateByGeneratedId.set(generatedElementId, undefined);
   }
+  const presentedIds = effectiveCanvasVisibleElementIds(input);
   const visibleIds = currentDrawableIds({
     ...input,
-    visibleIds: effectiveCanvasVisibleElementIds(input),
+    visibleIds: presentedIds,
     drawableElementFor: (id) => elementById.get(id) ?? templateByGeneratedId.get(id),
     // Rust lists evaluated authored elements only. A proved occurrence must
     // still have current computed geometry, visibility and activity at its own ID.
     isProvenGeneratedOccurrence: (id) => !elementById.has(id) && templateByGeneratedId.get(id) !== undefined
   });
-  return canvasDrawingBoundsForVisibleIds({ evaluation: input.evaluation, visibleIds, elementById, includeTextBackground: true });
+  let bounds = canvasDrawingBoundsForVisibleIds({
+    evaluation: input.evaluation, visibleIds, elementById, includeTextBackground: true
+  });
+  if (input.includeMirrorPreviews === false) return bounds;
+  for (const [id, preview] of input.evaluation.mirrorCopyPreviews ?? []) {
+    for (const group of visibleMirrorCopyPreviewGroups(id, preview, presentedIds)) {
+      if (!mirrorCopyPreviewHasStroke(group) && !mirrorCopyPreviewFill(group, input.showCanvasFills ?? true)) continue;
+      bounds = group.segments.reduce<MutableBounds>(includeOffsetSegment, bounds);
+    }
+  }
+  return bounds;
 };
 
 export const visibleCanvasDrawingBounds = ({

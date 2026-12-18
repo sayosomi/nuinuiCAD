@@ -1,9 +1,9 @@
 import type { DslReferencePath, StatementInfo } from "@nuinuicad/nui-language";
-import { formatDslReferencePath, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
-import type { SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
+import type { SourceLexicalDeclaration, SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
 import { derivedAnchor, referenceAnchor } from "./pointAnchors";
 import type { CadElement, ElementId, PointAnchor } from "../types/geometry";
 
@@ -26,6 +26,24 @@ export const sourceReferenceBaseForProvenMember = (
   base: formatDslReferencePath({ absolute: receiver.absolute, segments: [...receiver.segments, name] }),
   ...(stagedAuthoredMembers ? { authoredMember: { receiver: formatDslReferencePath(receiver), name } } : {})
 });
+
+/** A lexical path alone cannot prove the authored selector of a generated part. */
+export const sourceReferenceForProvenGeneratedPart = (
+  namespace: SourceLexicalNamespaceIndex,
+  useIndex: number,
+  path: DslReferencePath,
+  declaration: SourceLexicalDeclaration
+): Pick<CanonicalGeometrySourceReference, "base" | "authoredMember"> | null => {
+  const part = declaration.statement.kind === "element" ? declaration.statement.extractPart : undefined;
+  if (!part || path.segments.length < 2) return null;
+  const receiver = { absolute: path.absolute, segments: path.segments.slice(0, -1) };
+  const head = resolveSourceLexicalPath(namespace, useIndex, receiver);
+  if (head.kind !== "resolved" || head.declaration.statementIndex !== part.declarationIndex) return null;
+  const found = resolveSourceGeneratedPart(namespace, head.declaration, declaration.name);
+  return found.kind === "resolved" && found.declaration.statementId === declaration.statementId
+    ? sourceReferenceBaseForProvenMember(receiver, declaration.name, true)
+    : null;
+};
 
 /** Provenance required at the semantic-reference boundary. Runtime element
  * type/name is deliberately not used to infer Module visibility. */
@@ -179,7 +197,7 @@ const instanceForPath = (
     : undefined;
 };
 
-const rootReferenceSegmentsForModuleInstance = (
+const referenceSegmentsForModuleInstance = (
   instanceStatementId: string,
   instanceName: string,
   namespace: SourceLexicalNamespaceIndex
@@ -206,18 +224,19 @@ const rootReferenceSegmentsForModuleInstance = (
   return [...groupNames, instanceName];
 };
 
-/** Choose the shortest spelling whose existing lexical lookup proves this
- * exact root-document instance. Group-qualified paths need not share an
- * ancestor scope with the target. Keep declaration ordering independently. */
-const rootInstanceReferenceAtTarget = (
+/** Choose the shortest spelling that resolves to this exact authored
+ * instance from the target's Source position. Qualification may traverse a
+ * sibling Group, but only within the same caller Module (or document root).
+ * Declaration order remains an independent requirement. */
+const instanceReferenceAtTarget = (
   candidatePath: readonly string[],
   target: SourcePosition,
   context: ModuleSemanticCandidateContext
 ) => {
   const instance = instanceForPath(candidatePath, context);
   const namespace = context.sourceLexicalNamespace;
-  if (!instance || !namespace || instance.callerModuleDefinitionStatementId !== null ||
-      target.moduleDefinitionStatementId !== null || instance.statementIndex >= target.statementIndex) return null;
+  if (!instance || !namespace || instance.callerModuleDefinitionStatementId !== target.moduleDefinitionStatementId ||
+      instance.statementIndex >= target.statementIndex) return null;
   const resolves = (path: { absolute: boolean; segments: string[] }) => {
     const lookup = resolveSourceLexicalPath(namespace, target.statementIndex, path);
     return lookup.kind === "resolved" && lookup.declaration.kind === "moduleInstance" &&
@@ -226,12 +245,13 @@ const rootInstanceReferenceAtTarget = (
   };
   const direct = { absolute: false, segments: [instance.name] };
   if (resolves(direct)) return direct;
-  const segments = rootReferenceSegmentsForModuleInstance(instance.statementId, instance.name, namespace);
+  const segments = referenceSegmentsForModuleInstance(instance.statementId, instance.name, namespace);
   if (!segments) return null;
   for (let start = segments.length - 2; start >= 0; start -= 1) {
     const relative = { absolute: false, segments: segments.slice(start) };
     if (resolves(relative)) return relative;
   }
+  if (target.moduleDefinitionStatementId !== null) return null;
   // The Module export compiler first resolves the head relatively. It
   // traverses a qualified instance prefix (and honors its absolute flag)
   // only if that first declaration is a group. A shadowing instance or
@@ -261,7 +281,7 @@ const isExportVisible = (
     const instance = instanceForPath(candidatePath, context);
     if (!instance || instance.callerModuleDefinitionStatementId !== null) return false;
     if (!targetPosition) return true;
-    return rootInstanceReferenceAtTarget(candidatePath, targetPosition, context) !== null;
+    return instanceReferenceAtTarget(candidatePath, targetPosition, context) !== null;
   }
 
   // A nested export is visible only from the caller Module body in which its
@@ -277,12 +297,7 @@ const isExportVisible = (
   if (!nestedInstanceId) return false;
   const nestedInstance = context.moduleSemanticAnalysis?.instancesByStatementId.get(nestedInstanceId);
   if (!nestedInstance || nestedInstance.callerModuleDefinitionStatementId !== targetOrigin.moduleDefinitionStatementId) return false;
-  const declaration = sourcePositionForStatementIndex(
-    nestedInstance.statementIndex,
-    nestedInstance.callerModuleDefinitionStatementId,
-    context
-  );
-  return declaration ? lexicallyVisibleFrom(declaration, targetPosition, context) : false;
+  return instanceReferenceAtTarget(candidatePath, targetPosition, context) !== null;
 };
 
 /** Returns false only at the semantic candidate boundary. Drawing && normal
@@ -354,7 +369,7 @@ export const sourceReferenceForRuntimeElement = ({
     if (targetElementId === undefined) {
       const namespace = context.sourceLexicalNamespace;
       if (!namespace) return null;
-      const instanceSegments = rootReferenceSegmentsForModuleInstance(instanceStatementId, instanceName, namespace);
+      const instanceSegments = referenceSegmentsForModuleInstance(instanceStatementId, instanceName, namespace);
       if (!instanceSegments) return null;
       const resolved = resolveSourceLexicalPath(namespace, 0, { absolute: false, segments: instanceSegments });
       if (resolved?.kind !== "resolved" || resolved.declaration.statementId !== instanceStatementId) return null;
@@ -365,12 +380,12 @@ export const sourceReferenceForRuntimeElement = ({
       };
     }
     const targetPosition = sourcePositionFor(targetElementId, context);
-    const rootPath = origin.instancePath.length === 1 && targetPosition
-      ? rootInstanceReferenceAtTarget(origin.instancePath, targetPosition, context)
+    const instancePath = targetPosition
+      ? instanceReferenceAtTarget(origin.instancePath, targetPosition, context)
       : null;
-    if (origin.instancePath.length === 1 && targetPosition && !rootPath) return null;
+    if (targetPosition && !instancePath) return null;
     return {
-      ...sourceReferenceBaseForProvenMember(rootPath ?? { segments: [instanceName], absolute: false }, exported.name, context.stagedAuthoredMembers),
+      ...sourceReferenceBaseForProvenMember(instancePath ?? { segments: [instanceName], absolute: false }, exported.name, context.stagedAuthoredMembers),
       ...(occurrenceIndex === undefined ? {} : { occurrenceIndex }),
       ...(pointKey ? { pointKey } : {})
     };

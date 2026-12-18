@@ -3,9 +3,8 @@ import type { DslReferencePickSourceAnchor, SourceLexicalNamespaceIndex } from "
 import type { ModuleOrigin, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ElementId } from "../types/geometry";
 import {
-  isSemanticGeometryCandidateAllowed,
   sourceReferenceForRuntimeElement,
-  sourceReferenceBaseForProvenMember,
+  sourceReferenceForProvenGeneratedPart,
   type CanonicalGeometrySourceReference,
   type ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
@@ -38,8 +37,8 @@ const lexicalDeclarationPath = (
   };
   let scopeId: string | null = declaration.scopeId;
   while (scopeId !== null) {
-    if (resolves(false)) return { absolute: false, segments };
-    if (scopeId === namespace.scopeIndex.rootScopeId && resolves(true)) return { absolute: true, segments };
+    if (resolves(false)) return { path: { absolute: false, segments }, declaration };
+    if (scopeId === namespace.scopeIndex.rootScopeId && resolves(true)) return { path: { absolute: true, segments }, declaration };
     const scope = namespace.scopeIndex.scopes.get(scopeId);
     if (!scope || (scope.kind !== "group" && scope.kind !== "extract")) break;
     const owner = namespace.allDeclarations.find((item) => sourceNamespaceScopeIdForDeclaration(item) === scopeId);
@@ -149,9 +148,14 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
   if (localDefinition === origin.moduleDefinitionStatementId &&
       (originDocumentId === undefined || originDocumentId === context.moduleRuntimeContext?.rootDocumentId)) {
     if (origin.sourceStatementId === target.statementId) return null;
-    const path = lexicalDeclarationPath(namespace, target.statementIndex, origin.sourceStatementId);
-    return path ? {
-      base: formatDslReferencePath(path),
+    const lexical = lexicalDeclarationPath(namespace, target.statementIndex, origin.sourceStatementId);
+    if (!lexical) return null;
+    const { path, declaration } = lexical;
+    const reference = context.stagedAuthoredMembers && declaration.statement.kind === "element" && declaration.statement.extractPart
+      ? sourceReferenceForProvenGeneratedPart(namespace, target.statementIndex, path, declaration)
+      : { base: formatDslReferencePath(path) };
+    return reference ? {
+      ...reference,
       ...(pointKey ? { pointKey } : {}),
       ...(occurrenceIndex !== undefined ? { occurrenceIndex } : {})
     } : null;
@@ -163,11 +167,6 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
     context,
     proxyElementId
   });
-  if (!isSemanticGeometryCandidateAllowed({
-    candidateElementId: runtimeElementId,
-    targetElementId: proxyElementId,
-    context: proxyContext
-  })) return null;
   const reference = sourceReferenceForRuntimeElement({
     runtimeElementId,
     targetElementId: proxyElementId,
@@ -176,14 +175,11 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
     occurrenceIndex
   });
   if (!reference) return null;
-  const instanceId = origin.instancePath.at(-1);
   const definition = origin.moduleDefinitionIdentity && context.moduleRuntimeContext
     ? context.moduleRuntimeContext.definitionFor(origin.moduleDefinitionIdentity)
     : context.moduleSemanticAnalysis?.definitionsByStatementId.get(origin.moduleDefinitionStatementId);
   const exported = definition?.exports.find((item) => item.exportedStatementId === origin.sourceStatementId);
-  const path = instanceId && lexicalDeclarationPath(namespace, target.statementIndex, instanceId);
-  return path && exported ? {
-    ...reference,
-    ...sourceReferenceBaseForProvenMember(path, exported.name, context.stagedAuthoredMembers)
-  } : null;
+  // Reuse the boundary's exact instance spelling rather than choosing a
+  // second path here. This Source-anchor route still requires a public export.
+  return exported ? reference : null;
 };

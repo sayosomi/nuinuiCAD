@@ -203,8 +203,7 @@ describe("preMutationGeometry", () => {
         type: "forGroup",
         activity: "visible",
         variableName: "i",
-        min: 0, max: 1, step: 1,
-        showGenerated: true
+        min: 0, max: 1, step: 1
       },
       {
         ...curve({ id: "template-curve", name: "Template curve", parentGroupId: "loop" }),

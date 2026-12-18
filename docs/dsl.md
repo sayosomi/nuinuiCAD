@@ -32,6 +32,10 @@ as a point boundary. Bare `start` and `end` refer to the extracted source.
 Choice values use
 `@option`; their names remain unprefixed in `choice(...)` declarations.
 
+A Module parameter such as `face: instance faceLib::Face` reads public
+geometry from an existing instance of that exact definition; see
+[Modules](dsl/en/modules.md#arguments-and-exports).
+
 Use a top-level `example { ... }` block to keep trial geometry and Module
 instances in the same Source file. Open the file in the usual Canvas. Put an
 import directly inside the example if only the preview needs it. Other files
@@ -361,8 +365,10 @@ inside a placed Group and the owner's effective output Layer is selected. The
 owner supplies the output layer, and each source group's semantic
 visibility is respected when it has a source element identity. Canvas-only
 filters do not affect output. A mirror preview cannot be referenced as
-geometry or a path value, selected, edited, or used by Reference Pick or
-geometry completion. `const x: path = mirrorCopy(...)` is rejected.
+geometry or a path value, edited, or used by Reference Pick or geometry
+completion. Canvas may select a current visible nonzero-width reflected
+stroke solely to jump to its own declaration (F12); its fill and the spaces
+between disconnected strokes are not selection targets. `const x: path = mirrorCopy(...)` is rejected.
 `corner` and other deferred constructors remain unsupported.
 
 ## Print layout and physical overflow

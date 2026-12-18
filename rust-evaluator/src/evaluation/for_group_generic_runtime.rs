@@ -2,8 +2,9 @@
 //! iteration path. Mirrors `ForGroupExecutionRuntime`'s shape - same owned
 //! template-id filtering and explicit ancestor-iteration-variable threading.
 //! It shares the prepared iteration sequence with the mutation runtime and
-//! adds typed ancestor values through a narrow resolver adapter, without a
-//! mutation scheduler or statement-frame environment.
+//! adds typed ancestor values through a narrow resolver adapter. A generated
+//! nested template with an ordered owner is handed to the existing scheduler
+//! with that concrete occurrence's frame inputs.
 
 use super::*;
 use crate::evaluation::for_group::{
@@ -14,22 +15,22 @@ use crate::evaluation::for_group::{
 use crate::evaluation::types::element_name;
 
 pub(super) struct GenericForGroupRuntime<'a> {
+    dependency_graph: Option<&'a ConditionalDependencyGraph>,
+    branch_selections: &'a HashMap<String, String>,
     original_elements: &'a [Value],
     transformation_recipes: &'a [Value],
     base_effective_enabled_ids: &'a HashSet<ElementId>,
     entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedPropertyBinding>>,
     numeric_entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedNumericBinding>>,
-    show_generated_by_element_id: &'a HashMap<ElementId, ValidatedPropertyBinding>,
     condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
     text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
     source_statement_indices: &'a HashMap<ElementId, usize>,
-    active_scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
+    fallback_scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
     effective_visible_element_ids: &'a mut Vec<ElementId>,
     effective_enabled_ids: &'a mut HashSet<ElementId>,
     effective_enabled_order: &'a mut Vec<ElementId>,
     conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
     condition_inactive_ids: &'a mut HashSet<ElementId>,
-    for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
     visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     record_fields: Vec<(String, ScalarEvaluation)>,
 }
@@ -37,41 +38,41 @@ pub(super) struct GenericForGroupRuntime<'a> {
 impl<'a> GenericForGroupRuntime<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
+        dependency_graph: Option<&'a ConditionalDependencyGraph>,
+        branch_selections: &'a HashMap<String, String>,
         original_elements: &'a [Value],
         transformation_recipes: &'a [Value],
         base_effective_enabled_ids: &'a HashSet<ElementId>,
         entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedPropertyBinding>>,
         numeric_entries_by_element_id: &'a HashMap<ElementId, Vec<ValidatedNumericBinding>>,
-        show_generated_by_element_id: &'a HashMap<ElementId, ValidatedPropertyBinding>,
         condition_by_element_id: &'a HashMap<ElementId, TypedScalarExpression>,
         text_templates_by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
         source_statement_indices: &'a HashMap<ElementId, usize>,
-        active_scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
+        fallback_scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
         effective_visible_element_ids: &'a mut Vec<ElementId>,
         effective_enabled_ids: &'a mut HashSet<ElementId>,
         effective_enabled_order: &'a mut Vec<ElementId>,
         conditional_group_states: &'a mut HashMap<ElementId, Option<&'static str>>,
         condition_inactive_ids: &'a mut HashSet<ElementId>,
-        for_group_effective_show_generated_ids: &'a mut Vec<ElementId>,
         visibility_admissions: Option<&'a mut Vec<GeneratedVisibilityAdmission>>,
     ) -> Self {
         Self {
+            dependency_graph,
+            branch_selections,
             original_elements,
             transformation_recipes,
             base_effective_enabled_ids,
             entries_by_element_id,
             numeric_entries_by_element_id,
-            show_generated_by_element_id,
             condition_by_element_id,
             text_templates_by_element_id,
             source_statement_indices,
-            active_scalar_binding_resolver,
+            fallback_scalar_binding_resolver,
             effective_visible_element_ids,
             effective_enabled_ids,
             effective_enabled_order,
             conditional_group_states,
             condition_inactive_ids,
-            for_group_effective_show_generated_ids,
             visibility_admissions,
             record_fields: Vec::new(),
         }
@@ -80,10 +81,72 @@ impl<'a> GenericForGroupRuntime<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run(
         &mut self,
+        mutation_resolver: &mut Option<ScalarMutationResolver<'_>>,
         template_for_group: &Value,
         instance_for_group: &Value,
         prepared_iterations: PreparedForGroupIterations,
-        effective_show_generated: bool,
+        ancestor_iteration_variables: &[Value],
+        ancestor_iteration_binding_ids: &[String],
+        ancestor_iteration_value_overrides: &[Option<scalars::ScalarEvaluation>],
+        ancestor_element_id_map: &HashMap<ElementId, ElementId>,
+        ancestor_occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
+        state: &mut EvaluationState,
+    ) {
+        // Decide once per owner. The ordinary specialization cannot touch
+        // generated inspection state within the iteration or drawable loops.
+        let generated = state
+            .local_loop_inspection
+            .as_ref()
+            .and_then(|request| request.generated_legacy.as_ref())
+            .is_some_and(|request| {
+                ancestor_occurrence_path.is_empty()
+                    && template_for_group
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|owner| {
+                            instance_for_group.get("id").and_then(Value::as_str) == Some(owner)
+                                && request.matches_owner_route(
+                                    owner,
+                                    local_loop_inspection::Route::Generic,
+                                )
+                        })
+            });
+        if generated {
+            self.run_owner::<true>(
+                mutation_resolver,
+                template_for_group,
+                instance_for_group,
+                prepared_iterations,
+                ancestor_iteration_variables,
+                ancestor_iteration_binding_ids,
+                ancestor_iteration_value_overrides,
+                ancestor_element_id_map,
+                ancestor_occurrence_path,
+                state,
+            )
+        } else {
+            self.run_owner::<false>(
+                mutation_resolver,
+                template_for_group,
+                instance_for_group,
+                prepared_iterations,
+                ancestor_iteration_variables,
+                ancestor_iteration_binding_ids,
+                ancestor_iteration_value_overrides,
+                ancestor_element_id_map,
+                ancestor_occurrence_path,
+                state,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_owner<const GENERATED: bool>(
+        &mut self,
+        mutation_resolver: &mut Option<ScalarMutationResolver<'_>>,
+        template_for_group: &Value,
+        instance_for_group: &Value,
+        prepared_iterations: PreparedForGroupIterations,
         ancestor_iteration_variables: &[Value],
         ancestor_iteration_binding_ids: &[String],
         ancestor_iteration_value_overrides: &[Option<scalars::ScalarEvaluation>],
@@ -107,7 +170,18 @@ impl<'a> GenericForGroupRuntime<'a> {
                     (ancestor_occurrence_path, ancestor_iteration_variables),
                     local_loop_inspection::Route::Generic,
                     iteration_values.len(),
-                    iteration_value_overrides.iter().any(Option::is_some),
+                    (
+                        iteration_value_overrides.iter().any(Option::is_some),
+                        template_for_group["iterationSourceValueId"]
+                            .as_str()
+                            .and_then(|id| state.geometry_collection_nodes.get(id))
+                            .is_some_and(|node| {
+                                matches!(
+                                    node.as_ref(),
+                                    types::GeometryInputCollectionNode::Leaf { .. }
+                                )
+                            }),
+                    ),
                 )
             },
         );
@@ -128,18 +202,39 @@ impl<'a> GenericForGroupRuntime<'a> {
 
         let iteration_binding_id = format!("binding:iteration:{template_for_group_id}");
         let previous_geometry_binder = state.geometry_value_binders.remove(&iteration_binding_id);
+        let previous_none = state
+            .explicit_none_geometry_binders
+            .remove(&iteration_binding_id);
         let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
-            if let Some(member) = geometry_members
-                .get_mut(iteration_index)
-                .and_then(Option::take)
-            {
+            if GENERATED && observing == local_loop_inspection::Observation::Selected {
+                if let Some(request) = state.local_loop_inspection.as_mut() {
+                    request.begin_generated_frame(
+                        &template_for_group_id,
+                        local_loop_inspection::Route::Generic,
+                        &iteration_binding_id,
+                        iteration_index,
+                        variable_value,
+                        state.errors.len() + state.geometry_value_errors.len(),
+                    );
+                }
+            }
+            if geometry_members.is_explicit_none(iteration_index) {
+                state
+                    .explicit_none_geometry_binders
+                    .insert(iteration_binding_id.clone());
+            }
+            if let Some(member) = geometry_members.take_target(iteration_index) {
                 state
                     .geometry_value_binders
                     .insert(iteration_binding_id.clone(), member);
             }
             self.record_fields.truncate(ancestor_record_field_count);
-            if let Some(resolver) = self.active_scalar_binding_resolver {
+            let document_resolver = mutation_resolver
+                .as_ref()
+                .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                .or(self.fallback_scalar_binding_resolver);
+            if let Some(resolver) = document_resolver {
                 self.record_fields
                     .extend(resolver.resolve_generic_record_fields(
                         &template_for_group_id,
@@ -183,17 +278,22 @@ impl<'a> GenericForGroupRuntime<'a> {
                     }
                 }
             }
-            // The resolver is owned by this actual iteration, including
-            // shadowing binder identities and all of its lazy results.
-            let iteration_resolver = self.active_scalar_binding_resolver.map(|resolver| {
-                IterationScalarBindingResolver::new(
-                    resolver,
-                    &child_ancestor_iteration_variables,
-                    &child_ancestor_iteration_binding_ids,
-                    &child_ancestor_iteration_value_overrides,
-                )
-                .with_local_declarations(&child_ancestor_iteration_binding_ids)
-            });
+            // Preserve the ordinary per-iteration declaration cache for the
+            // static resolver. The mutation resolver has no declaration cache
+            // here and is reborrowed for each drawable, so a nested ordered
+            // occurrence can commit before the next sibling reads its result.
+            let iteration_resolver = self
+                .fallback_scalar_binding_resolver
+                .filter(|_| mutation_resolver.is_none())
+                .map(|resolver| {
+                    IterationScalarBindingResolver::new(
+                        resolver,
+                        &child_ancestor_iteration_variables,
+                        &child_ancestor_iteration_binding_ids,
+                        &child_ancestor_iteration_value_overrides,
+                    )
+                    .with_local_declarations(&child_ancestor_iteration_binding_ids)
+                });
             let active_resolver = iteration_resolver
                 .as_ref()
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver);
@@ -201,10 +301,10 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
                 }
-                self.run_generated_element(
+                self.run_generated_element::<GENERATED>(
+                    mutation_resolver,
                     generated_element,
                     template_id,
-                    effective_show_generated,
                     instance_is_visible,
                     loop_id.as_deref(),
                     &child_ancestor_iteration_variables,
@@ -216,7 +316,10 @@ impl<'a> GenericForGroupRuntime<'a> {
                     state,
                 );
             }
-            state.geometry_value_binders.remove(&iteration_binding_id);
+            let active_geometry = state.geometry_value_binders.remove(&iteration_binding_id);
+            state
+                .explicit_none_geometry_binders
+                .remove(&iteration_binding_id);
             if observing == local_loop_inspection::Observation::Selected {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.generic_retire(
@@ -225,9 +328,17 @@ impl<'a> GenericForGroupRuntime<'a> {
                         iteration_value_overrides
                             .get(iteration_index)
                             .and_then(Option::as_ref),
+                        active_geometry.as_ref(),
                         |address, byte_budget| {
                             iteration_resolver.as_ref().map_or(
-                                local_loop_inspection::Observed::Unreached,
+                                // The mutation adapter has no local declaration resolver.
+                                // Preserve its existing unproven result rather than
+                                // implying a proven inactive declaration.
+                                if mutation_resolver.is_some() {
+                                    local_loop_inspection::Observed::Unproven
+                                } else {
+                                    local_loop_inspection::Observed::Unreached
+                                },
                                 |resolver| {
                                     resolver.inspect_retired_local(
                                         address,
@@ -238,6 +349,13 @@ impl<'a> GenericForGroupRuntime<'a> {
                             )
                         },
                     );
+                    if GENERATED {
+                        request.retire_generated_frame(
+                            &template_for_group_id,
+                            local_loop_inspection::Route::Generic,
+                            state.errors.len() + state.geometry_value_errors.len(),
+                        );
+                    }
                 }
             } else if observing == local_loop_inspection::Observation::Parent {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
@@ -256,6 +374,11 @@ impl<'a> GenericForGroupRuntime<'a> {
             }
         }
         self.record_fields.truncate(ancestor_record_field_count);
+        if previous_none {
+            state
+                .explicit_none_geometry_binders
+                .insert(iteration_binding_id.clone());
+        }
         if let Some(previous) = previous_geometry_binder {
             state
                 .geometry_value_binders
@@ -264,11 +387,11 @@ impl<'a> GenericForGroupRuntime<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_generated_element(
+    fn run_generated_element<const GENERATED: bool>(
         &mut self,
+        mutation_resolver: &mut Option<ScalarMutationResolver<'_>>,
         mut generated_element: Value,
         template_id: ElementId,
-        effective_show_generated: bool,
         instance_is_visible: bool,
         loop_id: Option<&str>,
         ancestor_iteration_variables: &[Value],
@@ -276,27 +399,50 @@ impl<'a> GenericForGroupRuntime<'a> {
         ancestor_iteration_value_overrides: &[Option<scalars::ScalarEvaluation>],
         ancestor_element_id_map: &HashMap<ElementId, ElementId>,
         occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
-        active_resolver: Option<&dyn ScalarDocumentBindingResolver>,
+        fallback_iteration_resolver: Option<&dyn ScalarDocumentBindingResolver>,
         state: &mut EvaluationState,
     ) {
         let Some(generated_id) = element_id(&generated_element) else {
             return;
         };
-        if effective_show_generated {
-            if let (Some(admissions), Some(loop_id)) =
-                (self.visibility_admissions.as_mut(), loop_id)
-            {
-                admissions.push(GeneratedVisibilityAdmission {
-                    id: generated_id.clone(),
-                    loop_id: loop_id.to_owned(),
-                    template_id: template_id.clone(),
-                });
-            }
+        let selected_legacy = if GENERATED {
+            state
+                .local_loop_inspection
+                .as_mut()
+                .and_then(|request| request.generated_legacy.as_mut())
+                .and_then(|request| {
+                    request.attempt(
+                        &template_id,
+                        &generated_element,
+                        &generated_id,
+                        occurrence_path,
+                        state.elements_by_id.contains_key(&generated_id),
+                    )
+                })
+                .filter(|_| {
+                    mutation_resolver.is_none()
+                        && !self.entries_by_element_id.contains_key(&template_id)
+                        && !state.geometry_input_targets.contains_key(&template_id)
+                        && !state.computed_geometry.contains_key(&generated_id)
+                })
+        } else {
+            None
+        };
+        let tracked_legacy_id = if GENERATED {
+            selected_legacy.as_ref().map(|_| generated_id.clone())
+        } else {
+            None
+        };
+        let mut legacy_projection = None;
+        let mut legacy_observation = None;
+        if let (Some(admissions), Some(loop_id)) = (self.visibility_admissions.as_mut(), loop_id) {
+            admissions.push(GeneratedVisibilityAdmission {
+                id: generated_id.clone(),
+                loop_id: loop_id.to_owned(),
+                template_id: template_id.clone(),
+            });
         }
-        if effective_show_generated
-            && instance_is_visible
-            && self.effective_visible_element_ids.contains(&template_id)
-        {
+        if instance_is_visible && self.effective_visible_element_ids.contains(&template_id) {
             self.effective_visible_element_ids
                 .push(generated_id.clone());
         }
@@ -322,12 +468,27 @@ impl<'a> GenericForGroupRuntime<'a> {
             self.effective_enabled_order.push(generated_id.clone());
         }
         let local_variables = iteration_local_variables(ancestor_iteration_variables);
+        let mutation_iteration_resolver = mutation_resolver.as_ref().map(|resolver| {
+            IterationScalarBindingResolver::new(
+                resolver,
+                ancestor_iteration_variables,
+                ancestor_iteration_binding_ids,
+                ancestor_iteration_value_overrides,
+            )
+        });
+        let active_resolver = mutation_iteration_resolver
+            .as_ref()
+            .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+            .or(fallback_iteration_resolver);
         if let Some(entries) = self.numeric_entries_by_element_id.get(&template_id) {
             let ordinary = active_resolver
                 .expect("scalar_binding_resolver must exist when numeric bindings exist");
             let numeric_resolver = (!self.record_fields.is_empty()).then(|| {
                 IterationScalarBindingResolver::new(
-                    self.active_scalar_binding_resolver
+                    mutation_resolver
+                        .as_ref()
+                        .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver)
+                        .or(self.fallback_scalar_binding_resolver)
                         .expect("generic record fields require the base scalar resolver"),
                     ancestor_iteration_variables,
                     ancestor_iteration_binding_ids,
@@ -340,18 +501,79 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .as_ref()
                 .map(|p| p as &dyn ScalarDocumentBindingResolver)
                 .unwrap_or(ordinary);
-            match apply_numeric_bindings_in_frame(
-                &generated_element,
-                Some(entries),
-                resolver,
-                self.source_statement_indices.get(&template_id).copied(),
-                state,
-                Some(ancestor_element_id_map),
-            ) {
+            let outcome = if GENERATED {
+                if let Some(selection) = selected_legacy
+                    .as_ref()
+                    .zip(tracked_legacy_id.as_deref())
+                    .filter(|(selector, _)| {
+                        selector.admits_entries(entries)
+                            && state
+                                .local_loop_inspection
+                                .as_mut()
+                                .and_then(|request| request.generated_legacy.as_mut())
+                                .is_some_and(|request| request.allows_splice())
+                    })
+                    .and_then(|(selector, actual_id)| selector.splice_selection(actual_id))
+                {
+                    apply_numeric_bindings_for_legacy_observation(
+                        &generated_element,
+                        Some(entries),
+                        resolver,
+                        self.source_statement_indices.get(&template_id).copied(),
+                        state,
+                        Some(ancestor_element_id_map),
+                        selection,
+                    )
+                    .map(|(element, projection)| {
+                        legacy_projection = projection;
+                        element
+                    })
+                } else {
+                    apply_numeric_bindings_in_frame(
+                        &generated_element,
+                        Some(entries),
+                        resolver,
+                        self.source_statement_indices.get(&template_id).copied(),
+                        state,
+                        Some(ancestor_element_id_map),
+                    )
+                }
+            } else {
+                apply_numeric_bindings_in_frame(
+                    &generated_element,
+                    Some(entries),
+                    resolver,
+                    self.source_statement_indices.get(&template_id).copied(),
+                    state,
+                    Some(ancestor_element_id_map),
+                )
+            };
+            match outcome {
                 Ok(materialized) => generated_element = materialized,
                 Err(errors) => {
                     state.errors.extend(errors);
                     return;
+                }
+            }
+        }
+        if GENERATED {
+            if let Some(selector) = selected_legacy
+                .as_ref()
+                .filter(|_| legacy_projection.is_some())
+            {
+                let actual_expression_bytes = generated_element[&selector.parameter_key]
+                    ["expression"]
+                    .as_str()
+                    .map(str::len);
+                if !state
+                    .local_loop_inspection
+                    .as_mut()
+                    .and_then(|request| request.generated_legacy.as_mut())
+                    .is_some_and(|request| {
+                        actual_expression_bytes.is_some_and(|bytes| request.allows_parser(bytes))
+                    })
+                {
+                    legacy_projection = None;
                 }
             }
         }
@@ -377,13 +599,58 @@ impl<'a> GenericForGroupRuntime<'a> {
             ) else {
                 return;
             };
-            let nested_effective_show_generated =
-                self.record_effective_show_generated(&generated_element, &template_id, state);
+            drop(mutation_iteration_resolver);
+            if let Some(resolver) = mutation_resolver
+                .as_mut()
+                .filter(|resolver| resolver.has_for_group_owner(&template_id))
+            {
+                // The template is already registered as this concrete child.
+                // Use the normal scheduler to seed/retire each invocation;
+                // the parent generic loop has no ordered frame to share.
+                let mut environment = resolver.begin_for_group_environment();
+                let mut runtime = ForGroupExecutionRuntime::new(
+                    self.dependency_graph,
+                    self.branch_selections,
+                    self.original_elements,
+                    self.transformation_recipes,
+                    self.base_effective_enabled_ids,
+                    self.entries_by_element_id,
+                    self.numeric_entries_by_element_id,
+                    self.condition_by_element_id,
+                    self.text_templates_by_element_id,
+                    self.effective_visible_element_ids,
+                    self.effective_enabled_ids,
+                    self.effective_enabled_order,
+                    self.conditional_group_states,
+                    self.condition_inactive_ids,
+                    self.visibility_admissions.as_deref_mut(),
+                )
+                .with_generic_ancestor_bindings(
+                    ancestor_iteration_variables,
+                    ancestor_iteration_binding_ids,
+                    ancestor_iteration_value_overrides,
+                );
+                runtime
+                    .run(
+                        resolver,
+                        &mut environment,
+                        nested_template,
+                        &generated_element,
+                        nested_prepared_iterations,
+                        ancestor_iteration_variables,
+                        ancestor_element_id_map,
+                        occurrence_path,
+                        state,
+                    )
+                    .expect("validated forGroup scheduler must not mutate an iteration binding");
+                resolver.commit_for_group_environment(&environment);
+                return;
+            }
             self.run(
+                mutation_resolver,
                 nested_template,
                 &generated_element,
                 nested_prepared_iterations,
-                nested_effective_show_generated,
                 ancestor_iteration_variables,
                 ancestor_iteration_binding_ids,
                 ancestor_iteration_value_overrides,
@@ -455,7 +722,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     Err(error) => state.errors.push(error),
                 }
             }
-            _ => evaluate_element_by_type(
+            _ => evaluate_element_by_type_with_numeric_observer(
                 generated_id,
                 generated_element,
                 local_variables,
@@ -470,8 +737,43 @@ impl<'a> GenericForGroupRuntime<'a> {
                     by_element_id: self.text_templates_by_element_id,
                     scalar_binding_resolver: active_resolver,
                 },
-                state,
+                (
+                    state,
+                    None,
+                    if GENERATED {
+                        selected_legacy
+                            .as_ref()
+                            .zip(legacy_projection.as_ref())
+                            .map(|(selector, projection)| {
+                                (
+                                    selector.parameter_key.as_str(),
+                                    projection.parser_selection(),
+                                    &mut legacy_observation,
+                                )
+                            })
+                    } else {
+                        None
+                    },
+                ),
             ),
+        }
+        if GENERATED {
+            if let (Some(observation), Some(projection), Some(id)) = (
+                legacy_observation,
+                legacy_projection,
+                tracked_legacy_id.as_deref(),
+            ) {
+                if let (Some((span, value)), Some(geometry), Some(request)) = (
+                    projection.project_observation(observation),
+                    state.computed_geometry.get(id),
+                    state
+                        .local_loop_inspection
+                        .as_mut()
+                        .and_then(|request| request.generated_legacy.as_mut()),
+                ) {
+                    request.record(id, span, value, geometry);
+                }
+            }
         }
         execute_transformation_recipes_through(
             self.transformation_recipes,
@@ -484,32 +786,5 @@ impl<'a> GenericForGroupRuntime<'a> {
             state,
             Some(ancestor_element_id_map),
         );
-    }
-
-    fn record_effective_show_generated(
-        &mut self,
-        instance_for_group: &Value,
-        template_for_group_id: &str,
-        state: &EvaluationState,
-    ) -> bool {
-        let literal = instance_for_group
-            .get("showGenerated")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let effective = match self.show_generated_by_element_id.get(template_for_group_id) {
-            Some(entry) => {
-                let resolver = self.active_scalar_binding_resolver.expect(
-                    "scalar_binding_resolver must exist when control_boolean_bindings exist",
-                );
-                resolve_for_group_effective_show_generated(Some(entry), literal, resolver, state)
-            }
-            None => literal,
-        };
-        if effective {
-            if let Some(id) = element_id(instance_for_group) {
-                self.for_group_effective_show_generated_ids.push(id);
-            }
-        }
-        effective
     }
 }

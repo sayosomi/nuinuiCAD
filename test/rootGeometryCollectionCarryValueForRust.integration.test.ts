@@ -45,6 +45,26 @@ describe("root geometry collection carry value-for through persistent Rust", () 
     rustStdio?.dispose();
   });
 
+  it("freezes the numeric source per committed geometry carry generation", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "const seed: point[] = [(99, 0)]",
+      "for i in range(min: 0, max: 2, step: 1) carry a: point[] = seed carry b: point[] = seed {",
+      "  const mapped: point[] = for n in range(min: i * 10, max: i * 10, step: 1) { coordinate(x: n, y: 0) }",
+      "  next a = mapped",
+      "  next b = a",
+      "}",
+      "line Selected = segment(start: a[0], end: b[0])"
+    ].join("\n"), true);
+    const { typescript, rust } = await evaluateBoth(fixture);
+    for (const value of [typescript, rust]) {
+      expect(value.errors).toEqual([]);
+      expect(selectedGeometry(fixture, value.computedGeometry, "Selected")).toMatchObject({
+        kind: "line", start: { x: 20, y: 0 }, end: { x: 10, y: 0 }
+      });
+    }
+  }, 30_000);
+
   it("maps the incoming point carry and selects the committed point", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

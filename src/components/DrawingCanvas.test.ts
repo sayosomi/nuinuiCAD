@@ -107,7 +107,7 @@ const bezierCurve = (
 const forGroupPickElements = (): CadElement[] => [
   {
     id: "loop", name: "Loop", type: "forGroup", activity: "visible",
-    variableName: "i", min: 0, max: 2, step: 1, showGenerated: true
+    variableName: "i", min: 0, max: 2, step: 1
   },
   {
     id: "loop-point", name: "Loop_point", type: "freePoint", activity: "visible",
@@ -135,7 +135,7 @@ const forGroupPickElements = (): CadElement[] => [
 
 const generatedGeometryNameSource = [
   "nui 1",
-  "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+  "for i in range(min: 0, max: 2, step: 1) {",
   "  line Mark = segment(start: (i * 30 + 10, i * 18 + 12), end: (i * 30 + 22, i * 18 + 12))",
   "}"
 ].join("\n");
@@ -3889,7 +3889,7 @@ describe("DrawingCanvas point dragging", () => {
     view.unmount();
 
     const hiddenCompiled = compileFreshCanonicalText(
-      generatedGeometryNameSource.replace("showGenerated: true", "showGenerated: false")
+      generatedGeometryNameSource.replace("end: (i * 30 + 22, i * 18 + 12)", "end: (i * 30 + 22, i * 18 + 12), visible: false")
     ).currentCompiled;
     const hiddenElements = hiddenCompiled.document?.elements ?? [];
     useCadStore.setState({
@@ -3923,6 +3923,90 @@ describe("DrawingCanvas point dragging", () => {
     });
     expect(hitTestCanvasGeometry({ screen: { x: 5, y: 40 }, offsetLines, lines: [], points: [] })).toBe(members[0]!.id);
     expect(hitTestCanvasGeometry({ screen: { x: 35, y: 40 }, offsetLines, lines: [], points: [] })).toBe(members[1]!.id);
+  });
+
+  it("#2558 selects the same display-only owner from either disconnected mirror stroke and never from the gap", () => {
+    const view = renderSourceBackedCanvas({ source: [
+      "nui 1",
+      "line RightA = segment(start: (20, 10), end: (40, 10))",
+      "line RightB = segment(start: (65, 10), end: (85, 10))",
+      "line Left = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [RightA, RightB])"
+    ].join("\n"), showCanvasGeometryNames: false });
+    const id = view.elements.find(element => element.name === "Left")!.id;
+    const right = view.elements.find(element => element.name === "RightA")!.id;
+    expect(view.evaluation.mirrorCopyPreviews?.get(id)?.groups).toHaveLength(2);
+    expect(view.evaluation.computedGeometry.has(id)).toBe(false);
+    const viewport = view.container.querySelector(".canvas-viewport")!;
+    const click = (x: number, pointerId: number) => {
+      const { x: clientX, y: clientY } = screenFor({ x, y: 10 });
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX, clientY, pointerId });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX, clientY, pointerId });
+    };
+    click(-30, 25581);
+    click(-75, 25582);
+    click(-52, 25583);
+    click(30, 25584);
+    expect(vi.mocked(view.hostAdapter.selectElement).mock.calls.map(call => call[0])).toEqual([id, id, right]);
+    expect(useCadUiStore.getState().canvasReadOnlyElementIds?.has(id)).toBe(true);
+    expect(useCadUiStore.getState().canvasReadOnlyElementIds?.has(right)).not.toBe(true);
+  });
+
+  it("#2558 never uses a stale or failed mirror preview, or exposes a mirror to line Pick", () => {
+    const view = renderSourceBackedCanvas({ source: [
+      "nui 1",
+      "line Right = segment(start: (20, 10), end: (40, 10))",
+      "line Left = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])"
+    ].join("\n"), showCanvasDraggableTargets: true });
+    const id = view.elements.find(element => element.name === "Left")!.id;
+    const viewport = view.container.querySelector(".canvas-viewport")!;
+    const point = screenFor({ x: -30, y: 10 });
+    const click = (pointerId: number) => {
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: point.x, clientY: point.y, pointerId });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: point.x, clientY: point.y, pointerId });
+    };
+    const evaluationState = { ...referenceEvaluationState(0), evaluation: view.evaluation };
+    const canvasFocusRef = createRef<HTMLDivElement>();
+    view.rerender(createElement(DrawingCanvas, { evaluation: view.evaluation,
+      evaluationState: { ...evaluationState, isStale: true }, hostAdapter: view.hostAdapter, canvasFocusRef }));
+    click(25588);
+    view.rerender(createElement(DrawingCanvas, { evaluation: view.evaluation,
+      evaluationState: { ...evaluationState, status: "failed" }, hostAdapter: view.hostAdapter, canvasFocusRef }));
+    click(25589);
+    const target = { elementId: id, parameterKey: "baseLineIds" };
+    view.rerender(createElement(DrawingCanvas, { evaluation: view.evaluation,
+      hostAdapter: { ...view.hostAdapter, activeLinePickTarget: target,
+        activePickModeSession: pickModeSessionForTarget("line", target) }, canvasFocusRef }));
+    click(25590);
+    expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
+    expect(view.hostAdapter.applyPickedLine).not.toHaveBeenCalled();
+    expect(view.container.querySelectorAll('[data-line-pick-candidate="true"]')).toHaveLength(1);
+  });
+
+  it("#2558 reuses normal overlapping line choices and refuses zero-width and hidden mirrors", async () => {
+    const view = renderSourceBackedCanvas({ source: [
+      "nui 1", "style NoStroke {", "  width: 0px,", "}", "style Hidden {", "  visible: false,", "}",
+      "line Right = segment(start: (20, 10), end: (40, 10))",
+      "line Existing = segment(start: (-20, 10), end: (-40, 10))",
+      "line Left = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
+      "line High = segment(start: (20, 35), end: (40, 35))",
+      "line Zero [NoStroke] = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [High])",
+      "line HiddenMirror [Hidden] = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [High])"
+    ].join("\n") });
+    const viewport = view.container.querySelector(".canvas-viewport")!;
+    const click = (y: number, pointerId: number) => {
+      const { x: clientX, y: clientY } = screenFor({ x: -30, y });
+      fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX, clientY, pointerId });
+      fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX, clientY, pointerId });
+    };
+    click(35, 25585);
+    expect(view.hostAdapter.selectElement).not.toHaveBeenCalled();
+    for (const name of ["Zero", "HiddenMirror"]) {
+      const id = view.elements.find(element => element.name === name)!.id;
+      expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(id)).toBe(false);
+    }
+    click(10, 25586);
+    const choices = await view.findAllByRole("option");
+    expect(choices.map(choice => choice.querySelector("strong")?.textContent)).toEqual(["Left", "Existing"]);
   });
 
   it("projects source-backed mirrorCopy Style and one live Geometry Names label per declaration", () => {

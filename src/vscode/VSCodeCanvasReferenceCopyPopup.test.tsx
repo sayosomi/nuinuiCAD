@@ -1,10 +1,11 @@
 import { createRef } from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CanvasReferenceCopyLeaf } from "./canvasReferenceCopy";
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
-import { CANVAS_REFERENCE_COPY_ARRAY_KEY } from "./canvasReferenceCopyProtocol";
+import { CANVAS_REFERENCE_COPY_ARRAY_KEY, type CanvasReferenceCopyFromWebview } from "./canvasReferenceCopyProtocol";
 import { referencePickReferenceKey } from "./referencePickProtocol";
+import { useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
 
 const base = { base: "Straight" };
 const leaves = [base, { ...base, pointKey: "start" }].map(reference => ({
@@ -71,6 +72,45 @@ const fixture = (copyLeaves: readonly CanvasReferenceCopyLeaf[] = [...leaves, ..
   const view = render(element(viewportSize));
   return { ...view, onChoose, onCancel, onBackgroundPointerDown, onBackgroundWheel, resize: (size: { width: number; height: number }) => view.rerender(element(size)) };
 };
+
+it("#2540 presents a scoped single leaf and waits for Enter instead of copying on open", () => {
+  const leaf = { ...leaves[0]!, moduleDefinitionScope: "Face" };
+  const { onChoose, onCancel } = fixture([leaf]);
+  const tree = screen.getByRole("tree", { name: "Copy Reference" });
+  expect(within(tree).getByText("Use inside the definition of Face (Module body scope)")).toBeVisible();
+  expect(onChoose).not.toHaveBeenCalled();
+  fireEvent.keyDown(tree, { key: "Escape" });
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  expect(onChoose).not.toHaveBeenCalled();
+});
+
+it("#2540 waits for an explicit choice with a single definition-scoped candidate", async () => {
+  const post = vi.fn<(message: CanvasReferenceCopyFromWebview) => void>();
+  const preparation: CanvasReferenceCopyPreparation = {
+    identity: {
+      incarnationId: "current", documentVersion: 11, hostDocumentUri: "file:///face.nui",
+      normalizedSource: "nui 1", runtimeElementId: "line"
+    },
+    hiddenLayerIds: new Set(), localPrivateModule: true
+  };
+  const current = () => true;
+  const collectBatch = () => null;
+  const { result } = renderHook(() => useVSCodeCanvasReferenceCopy({
+    preparation, collectBatch, incarnationId: "current", post, isCurrent: current, popupFits: current
+  }));
+  await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "canvasReferenceCopyProof" })));
+  const request = post.mock.calls.map(([message]) => message).find(item =>
+    item.type === "canvasReferenceCopyProof" && item.identity);
+  if (request?.type !== "canvasReferenceCopyProof") throw new Error("Missing copy proof generation");
+  const generation = request.generation;
+  const leaf = { ...leaves[0]!, moduleDefinitionScope: "Face" };
+  act(() => result.current.receive({ type: "canvasReferenceCopyProofResult", generation, leaves: [leaf] }));
+  act(() => result.current.receive({ type: "canvasReferenceCopyOpen", generation, requestId: 1 }));
+  expect(result.current.popup?.proof.leaves).toEqual([leaf]);
+  expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: "canvasReferenceCopyLeaf" }));
+  act(() => result.current.choose(leaf.key));
+  expect(post).toHaveBeenCalledWith({ type: "canvasReferenceCopyLeaf", generation, requestId: 1, leafKey: leaf.key });
+});
 
 it("#2054 exposes exact body and endpoint entries under a noninteractive identity", () => {
   const { onChoose } = fixture();

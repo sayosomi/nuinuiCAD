@@ -13,6 +13,7 @@ import {
   cancelCanvasSelectionSession,
   canvasSelectionForElement,
   canvasSelectionSnapshot,
+  extendSelectionByOffset,
   finalizeCanvasSelectionSession,
   previewCanvasSelection,
   replaceCanvasSelection,
@@ -284,7 +285,7 @@ it("#2161 retains ordered mixed selection and never restores a retired visibilit
     "nui 1",
     "point A = coordinate(x: 0, y: 0)",
     "point C = coordinate(x: 20, y: 0)",
-    "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+    "for i in range(min: 0, max: 2, step: 1) {",
     "  point Mark = coordinate(x: i * 6, y: 5)", "}"
   ].join("\n"));
   expect(fixture.compiled!.diagnostics).toEqual([]);
@@ -332,7 +333,7 @@ it("#2161 retains ordered mixed selection and never restores a retired visibilit
     "moveBezierHandleByDelta", "groupSelectedElements", "ungroupSelectedGroup",
     "wrapSelectedElementsInConditionalGroup", "addElseBranchToSelectedConditionalGroup",
     "deleteElseBranchFromSelectedConditionalGroup", "wrapSelectedElementsInForGroup",
-    "toggleSelectedForGroupGenerated", "indentSelectedElements", "outdentSelectedElements",
+    "indentSelectedElements", "outdentSelectedElements",
     "cycleElementActivity", "setElementActivity", "setSelectedElementsVisible",
     "setSelectedElementsHidden", "setSelectedElementsDisabled", "moveElementToInsertionIndex",
     "duplicateAsSnapshot",
@@ -458,6 +459,46 @@ describe("#2161 editable Canvas controls remain available", () => {
   const a = "point A = coordinate(x: 1, y: 2)";
   const b = "point B = coordinate(x: 3, y: 4)";
 
+  it("#2558 admits an explicitly selected mirror for navigation but neither mutates it nor selects it implicitly", () => {
+    const { current, named } = setup([
+      "line Right = segment(start: (20, 10), end: (40, 10))",
+      "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
+      "line Other = segment(start: (50, 10), end: (60, 10))"
+    ]);
+    const right = named("Right").id, mirror = named("Preview").id, other = named("Other").id;
+    useCadUiStore.getState().setCanvasSelectionEligibility(current().elements, new Set([right, mirror, other]), new Set([mirror]));
+    const source = current().sourceText;
+    selectElement(mirror, "replace");
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([mirror]);
+    expect(commands.reverseSelectedPath.run()).toBe(false);
+    expect(commands.groupSelectedElements.run()).toBe(false);
+    expect("deleteSelectedElement" in commands).toBe(false);
+    expect(current().sourceText).toBe(source);
+    selectElement(right, "replace");
+    selectElement(other, "range");
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementIds: [right, other], selectedElementId: other, selectionAnchorElementId: right
+    });
+    selectElement(right, "replace");
+    selectElement(mirror, "range");
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementIds: [right, mirror], selectedElementId: mirror, selectionAnchorElementId: right
+    });
+    selectElement(mirror, "replace");
+    selectElement(other, "range");
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementIds: [mirror, other], selectedElementId: other, selectionAnchorElementId: mirror
+    });
+    selectAllElements();
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([right, other]);
+    selectElement(right, "replace");
+    selectElementByOffset(1);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([other]);
+    selectElement(right, "replace");
+    extendSelectionByOffset(1);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([right, other]);
+  });
+
   it("groups and ungroups authored points, preserving their order", () => {
     const { current, named, select } = setup([a, b]);
     select("A", "B");
@@ -485,16 +526,15 @@ describe("#2161 editable Canvas controls remain available", () => {
     expect(named("B")).toMatchObject({ parentGroupId: group.id, conditionalBranch: "then" });
   });
 
-  it("wraps an authored point in a loop and changes the loop's generated display", () => {
+  it("wraps an authored point in a loop without a separate generated display command", () => {
     const { current, named, select } = setup([a, b]);
     select("A");
     commands.wrapSelectedElementsInForGroup.run();
     const loop = current().elements.find(element => element.type === "forGroup");
     if (loop?.type !== "forGroup") throw Error("expected a new authored loop");
     expect(named("A").parentGroupId).toBe(loop.id);
-    useCadUiStore.setState({ selectedElementId: loop.id, selectedElementIds: [loop.id] });
-    commands.toggleSelectedForGroupGenerated.run();
-    expect(current().elements.find(element => element.id === loop.id)).toMatchObject({ showGenerated: !loop.showGenerated });
+    expect(commands).not.toHaveProperty("toggleSelectedForGroupGenerated");
+    expect(commands.toggleGroupExpanded).toBeDefined();
   });
 
   it("indents, outdents, and reorders an authored point", () => {

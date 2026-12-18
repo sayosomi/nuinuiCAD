@@ -160,6 +160,7 @@ type NumericOperandTarget = {
 
 type ReferencePickTargetCandidate = {
   target: DslReferencePickTarget;
+  exactStructuredMarker?: true;
   /** The syntactic region that identifies this target during broad activation. */
   region: DslReferencePickRange;
 };
@@ -862,6 +863,83 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  const rootStagePhase = compiled.unassignedReferenceDraft?.rootStagePhase;
+  if (rootStagePhase?.ownerStatementId === anchor.statementId) {
+    const slot = rootStagePhase.slots.find(candidate =>
+      exact.logicalPosition >= candidate.logicalSpan.start && exact.logicalPosition <= candidate.logicalSpan.end);
+    const range = slot && physicalRangeForLogical(exact, slot.logicalSpan, position);
+    if (slot && range && slot.range.from === range.from && slot.range.to === range.to &&
+      slot.physicalSpan.sourceRevision === source.sourceRevision) {
+      const target = targetFromExpectation(anchor, {
+        expectedGeometryInterface: slot.geometryInterface, role: slot.role, multiplicity: "single"
+      }, range);
+      return { target: slot.phase === "stageHeader" ? { ...target, syntax: "transformationTarget",
+        selectionCount: { min: 1, max: 1 } } : target, region: range, exactStructuredMarker: true };
+    }
+  }
+
+  {
+    const marker = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(slot =>
+      exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
+    if (marker) {
+      const range = physicalRangeForLogical(exact, marker.logicalSpan, position);
+      if (range && range.from === marker.range.from && range.to === marker.range.to) {
+        return { target: targetFromExpectation(anchor, {
+          expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: "single"
+        }, range), region: range, ...(marker.structuredSlot ? { exactStructuredMarker: true } : {}) };
+      }
+    }
+  }
+  if (authored?.kind === "moduleInstance" && compiled.unassignedReferenceDraft && compiled.graphUnassignedReferenceTargets) {
+    const mode = compiled.moduleRuntimeContext;
+    const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(anchor.statementId);
+    const argument = authored.arguments.find(arg => arg.label && arg.value &&
+      exact.logicalPosition >= arg.valueSpan.start && exact.logicalPosition <= arg.valueSpan.end);
+    if (instance?.identity?.documentId === mode?.rootDocumentId && instance?.identity?.localIdentity === anchor.statementId &&
+        instance.statementIndex === anchor.statementIndex && instance.calleeResolution === "resolved" && argument) {
+      const bindings = instance.parameterBindings.filter(binding => binding.argumentLabel === argument.label &&
+        binding.argumentSpan?.start === argument.valueSpan.start && binding.argumentSpan.end === argument.valueSpan.end);
+      const binding = bindings[0];
+      const geometry = moduleGeometryInterfaceTypeOf(binding?.parameterType ?? null);
+      const reference = binding?.value?.kind === "geometry" ? binding.value.reference : null;
+      if (bindings.length === 1 && geometry && reference &&
+          (reference.resolution === "resolved" || reference.resolution === "deferred")) {
+        const range = physicalRangeForLogical(exact, argument.valueSpan, position);
+        const physical = argument.valuePhysicalSpan;
+        if (range && physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1 &&
+            physical.segments[0]?.from === range.from && physical.segments[0]?.to === range.to &&
+            source.normalizedSource.slice(range.from, range.to) === argument.value) {
+          return { target: targetFromExpectation(anchor, { expectedGeometryInterface: geometry,
+            role: "geometry", multiplicity: "single" }, range), region: range };
+        }
+      }
+    }
+  }
+  if (authored?.kind === "element") {
+    // VS Code snippet tabstops may select the whole token, with the active
+    // end exactly on the next comma or closing parenthesis.
+    for (const attr of authored.attrs) {
+      const marker = attr.structuredReferenceMarkers?.find(leaf =>
+        exact.logicalPosition >= leaf.span.start && exact.logicalPosition <= leaf.span.end);
+      if (!marker || marker.physicalSpan.sourceRevision !== source.sourceRevision) continue;
+      const range = physicalRangeForLogical(exact, marker.span, position);
+      if (range && marker.physicalSpan.segments.length === 1 &&
+          marker.physicalSpan.segments[0]?.from === range.from && marker.physicalSpan.segments[0]?.to === range.to)
+        return { target: targetFromExpectation(anchor, {
+          expectedGeometryInterface: marker.geometryInterface, role: "geometry", multiplicity: "single"
+        }, range), region: range, exactStructuredMarker: true };
+    }
+    const marker = authored.attrs.find(attr => attr.unassignedReference &&
+      exact.logicalPosition >= attr.valueStart && exact.logicalPosition <= attr.valueEnd);
+    if (marker?.unassignedReference) {
+      const range = physicalRangeForLogical(exact, { start: marker.valueStart, end: marker.valueEnd }, position);
+      if (range) return { target: targetFromExpectation(anchor, {
+        expectedGeometryInterface: marker.unassignedReference.geometryInterface,
+        role: marker.unassignedReference.role,
+        multiplicity: "single"
+      }, range), region: range };
+    }
+  }
   if (authored?.kind === "extract") {
     const slot = (span: DslSpan, expectedGeometryInterface: "path" | "point", regionSpan = span): ReferencePickTargetCandidate | null => {
       if (exact.logicalPosition < regionSpan.start || exact.logicalPosition > regionSpan.end) return null;
@@ -1026,6 +1104,10 @@ const targetResolutionForCandidates = (
   exactCandidate: ReferencePickTargetCandidate | null,
   candidates: readonly ReferencePickTargetCandidate[]
 ): DslReferencePickTargetResolution => {
+  // The exact indexed marker is a different authored edit from the old
+  // whole-list picker. Let it win only while the cursor is on its token.
+  if (exactCandidate?.exactStructuredMarker)
+    return { kind: "target", target: targetWithActivation(exactCandidate, exactCandidate.region) };
   if (candidates.length === 0) return { kind: "none" };
 
   const containingOrEmpty = candidates.filter((candidate) => {

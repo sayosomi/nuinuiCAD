@@ -498,7 +498,7 @@ describe("renderCanvasGeometry", () => {
     expect(hiddenOwner.bezierCurveTo).not.toHaveBeenCalled();
 
     const visibleSource = render(new Set(["preview-owner", "hidden-source"]));
-    expect(visibleSource.bezierCurveTo).toHaveBeenCalledTimes(1);
+    expect(visibleSource.bezierCurveTo).toHaveBeenCalledTimes(2);
     expect(visibleSource.setLineDash).toHaveBeenCalledWith([]);
   });
 
@@ -543,7 +543,7 @@ describe("renderCanvasGeometry", () => {
     expect(styled.ctx.fill).not.toHaveBeenCalled();
   });
 
-  it("does not apply selection or Pick emphasis to preview strokes and restores context state", () => {
+  it("uses normal selection emphasis but no Pick emphasis on preview strokes and restores context state", () => {
     const theme: CanvasTheme = { ...LEGACY_CANVAS_THEME, foreground: "#135724", pickCandidate: "#ff00ff" };
     const stroke = renderMirrorPreviews({
       previews: new Map([["owner", previewLine()]]),
@@ -558,17 +558,18 @@ describe("renderCanvasGeometry", () => {
     });
 
     expect(stroke.strokes).toEqual([
-      { strokeStyle: "#135724", lineWidth: 1, lineDash: [], globalAlpha: 1 }
+      { strokeStyle: "#135724", lineWidth: 1, lineDash: [], globalAlpha: 1 },
+      { strokeStyle: "#135724", lineWidth: 1.2, lineDash: [], globalAlpha: 1 }
     ]);
     expect(stroke.ctx.fill).not.toHaveBeenCalled();
-    expect(stroke.ctx.save).toHaveBeenCalledTimes(1);
-    expect(stroke.ctx.restore).toHaveBeenCalledTimes(1);
+    expect(stroke.ctx.save).toHaveBeenCalledTimes(2);
+    expect(stroke.ctx.restore).toHaveBeenCalledTimes(2);
     expect(stroke.currentState()).toEqual({
       strokeStyle: "initial", lineWidth: 7, lineDash: [], globalAlpha: 1
     });
   });
 
-  it("keeps display-only mirrorCopy previews outside Canvas selection and hit candidates", () => {
+  it("does not promote display-only mirrorCopy previews to ordinary geometry hit candidates", () => {
     const owner = {
       id: "preview-owner",
       name: "Preview",

@@ -93,6 +93,7 @@ export type ForGroupExecutionExecutionPlan = {
   iterationValues: readonly number[];
   iterationValueOverrides?: readonly ScalarEvaluation[];
   iterationRecordFieldOverrides?: readonly ReadonlyMap<BindingId, ScalarEvaluation>[];
+  readIterationRecordFields?: (index: number) => ReadonlyMap<BindingId, ScalarEvaluation>;
   statements: readonly ForGroupExecutionStatement[];
   /** The document owner refreshes frame-local geometry before scalar execution. */
   onIterationStart?: (iterationIndex: number) => void;
@@ -186,13 +187,15 @@ export const createIncrementalLinearMutationEvaluator = (
   graph: BindingVersionGraph,
   resolveGeometryProperty?: (reference: TypedScalarGeometryPropertyReferenceNode, sourceOrder: number,
     observeIndex?: import("./scalarInspection").ScalarInspectionFrame["observe"]) => ScalarEvaluation,
-  resolveGeometryTarget?: (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number) => GeometryBuiltinTargetLookupResult | undefined,
+  resolveGeometryTarget?: (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number,
+    observeIndex?: import("./scalarInspection").ScalarInspectionFrame["observe"]) => GeometryBuiltinTargetLookupResult | undefined,
   collectionValues?: readonly ScalarProgramCollection[],
   resolveCollectionLength?: (collectionValueId: string, sourceOrder: number) => number | undefined,
   resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
   getEarlyDependencyVersionIds?: () => ReadonlySet<BindingVersionId>,
   serviceGeometryDemand?: GeometryMaterializationService,
-  inspection?: ScalarInspectionCapture
+  inspection?: ScalarInspectionCapture,
+  resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined
 ): IncrementalLinearMutationEvaluator => {
   const evaluateTypedExpression: typeof import("./expressionEvaluator").evaluateTypedExpression = (expression, environment) =>
     evaluateTypedExpressionWithGeometryDemands(expression, environment, serviceGeometryDemand);
@@ -257,6 +260,10 @@ export const createIncrementalLinearMutationEvaluator = (
     resolveGeometryTarget,
     resolveCollectionLength,
     (collectionValueId, sourceOrder, capturedSnapshots) => {
+      if (!capturedSnapshots) {
+        const record = resolveIterationRecord?.(collectionValueId);
+        if (record) return record;
+      }
       const snapshots = capturedSnapshots ?? activeCollectionCarrySnapshots;
       const result = collectionSnapshotFor(collectionValueId, sourceOrder, snapshots, new Map(), capturedSnapshots);
       return result;
@@ -457,6 +464,7 @@ export const createIncrementalLinearMutationEvaluator = (
       ? inspection.frame({ bindingId: version.bindingId, sourceOrder: version.sourceOrder, versionId: version.id, statementId: statementIdFor(version) }, version.initializer)
       : undefined;
     const observeGeometryProperty = capture?.geometryPropertyLookup;
+    const observeGeneratedTarget = capture?.generatedTargetLookup;
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
       : resultForDeclaredType(evaluateTypedExpression(version.initializer, {
@@ -474,7 +482,12 @@ export const createIncrementalLinearMutationEvaluator = (
                 resolveGeometryProperty(reference, version.sourceOrder, observeIndex))
             : reference => resolveGeometryProperty(reference, version.sourceOrder)
         } : {}),
-        ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, version.sourceOrder) } : {})
+        ...(resolveGeometryTarget ? {
+          lookupGeometryTarget: observeGeneratedTarget
+            ? target => observeGeneratedTarget(target, observeIndex =>
+                resolveGeometryTarget(target, version.sourceOrder, observeIndex))
+            : target => resolveGeometryTarget(target, version.sourceOrder)
+        } : {})
       }), version.declaredType);
     currentByBindingId.set(version.bindingId, evaluation);
     if (version.kind === "declare" && version.control.ownerChain.length) {
@@ -569,10 +582,10 @@ export const createIncrementalLinearMutationEvaluator = (
   const evaluateFrameExpression = (
     expression: TypedScalarExpression, sourceOrder: number,
     locals?: ReadonlyMap<BindingId, ScalarEvaluation>,
-    onExpressionEvaluated?: import("./scalarInspection").ScalarInspectionFrame["observe"]
+    inspectionFrame?: import("./scalarInspection").ScalarInspectionFrame
   ): ScalarEvaluation =>
     evaluateTypedExpression(expression, {
-      ...(onExpressionEvaluated ? { onExpressionEvaluated } : {}),
+      ...(inspectionFrame ? { onExpressionEvaluated: inspectionFrame.observe } : {}),
       ...(collectionResolver ? collectionResolver.environmentFor(sourceOrder) : {}),
       lookupBinding: bindingId => locals?.get(bindingId) ?? resolveCurrent(bindingId),
       ...(resolveCollectionLength ? {
@@ -580,8 +593,18 @@ export const createIncrementalLinearMutationEvaluator = (
           resolveCollectionLength(collectionValueId, sourceOrder) ??
           collectionResolver?.environmentFor(sourceOrder).lookupCollectionLength?.(collectionValueId)
       } : {}),
-      ...(resolveGeometryProperty ? { lookupGeometryProperty: (reference) => resolveGeometryProperty(reference, sourceOrder) } : {}),
-      ...(resolveGeometryTarget ? { lookupGeometryTarget: (target) => resolveGeometryTarget(target, sourceOrder) } : {})
+      ...(resolveGeometryProperty ? {
+        lookupGeometryProperty: inspectionFrame?.geometryPropertyLookup
+          ? reference => inspectionFrame.geometryPropertyLookup!(reference, observeIndex =>
+              resolveGeometryProperty(reference, sourceOrder, observeIndex))
+          : reference => resolveGeometryProperty(reference, sourceOrder)
+      } : {}),
+      ...(resolveGeometryTarget ? {
+        lookupGeometryTarget: inspectionFrame?.generatedTargetLookup
+          ? target => inspectionFrame.generatedTargetLookup!(target, observeIndex =>
+              resolveGeometryTarget(target, sourceOrder, observeIndex))
+          : target => resolveGeometryTarget(target, sourceOrder)
+      } : {})
     });
 
   const executeLoopVersion = (version: BindingVersion, frame: ForGroupExecutionFrame<ScalarEvaluation>,
@@ -602,7 +625,7 @@ export const createIncrementalLinearMutationEvaluator = (
     }, version.initializer) : undefined;
     const evaluation = version.initialState.kind === "poisoned" || !version.initializer
       ? poisoned(version)
-      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder, undefined, witness?.observe), version.declaredType);
+      : resultForDeclaredType(evaluateFrameExpression(version.initializer, version.sourceOrder, undefined, witness), version.declaredType);
     if (witness) capture?.accept(witness, evaluation.status === "ok");
     const isLoopLocal = version.control.ownerChain.length > 0;
     if (isLoopLocal) {
@@ -838,6 +861,7 @@ export const createIncrementalLinearMutationEvaluator = (
         iterationValues: plan.iterationValues,
         ...(plan.iterationValueOverrides ? { iterationValueOverrides: plan.iterationValueOverrides } : {}),
         ...(plan.iterationRecordFieldOverrides ? { iterationRecordFieldOverrides: plan.iterationRecordFieldOverrides } : {}),
+        ...(plan.readIterationRecordFields ? { readIterationRecordFields: plan.readIterationRecordFields } : {}),
         generatedStatements: plan.statements,
         ...(immutableCarryPlan || plan.onIterationComplete || plan.onInspectionCommitted ? {
           onIterationComplete: (frame, context) => {

@@ -58,7 +58,7 @@ it.each([
     const arg = { elements, evaluation, showCanvasPoints: true, canvasLayerPresentation: layer };
     const measured = {
       id, authored: effectiveVisibleElementIds(elements).has(id),
-      bindings: options.propertyBindingEntries ?? options.controlBooleanEntries, geometry: evaluation.computedGeometry.get(id)?.kind,
+      bindings: options.propertyBindingEntries, geometry: evaluation.computedGeometry.get(id)?.kind,
       enabled: wire.effectiveEnabledElementIds.includes(id), rust: wire.effectiveVisibleElementIds.includes(id),
       ts: ts.effectiveVisibleElementIds.includes(id), decoded: evaluation.effectiveVisibleElementIds!.has(id),
       canvas: effectiveCanvasVisibleElementIds(arg).has(id), drawable: canvasPresentationEligibleElementIds(arg).has(id),
@@ -165,7 +165,7 @@ it.each(["true", "Show"] as const)("projects generated %s visibility without sel
   const fixture = fixtureFromSource([
     "nui 1",
     "const Show: boolean = true",
-    "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+    "for i in range(min: 0, max: 1, step: 1) {",
     `  line Mark = segment(start: (0, i), end: (20, i), visible: ${selector})`,
     "}",
   ].join("\n"));
@@ -231,7 +231,7 @@ it("keeps evaluated SVG visibility independent of the transient Canvas Layer sel
 it.each([
   ["dynamic true", "flag", "true", true, true, false],
   ["dynamic false", "flag", "true", false, false, false],
-  ["showGenerated false", "flag", "false", true, false, false],
+  ["literal drawable false", "flag", "false", true, false, false],
   ["literal hidden", "false", "true", true, false, false],
   ["nested loops", "flag", "true", true, true, true],
 ] as const)("uses the resolved ordered ancestor gate for generated draws: %s", async (_label, gate, show, flag, expectedVisible, nested) => {
@@ -240,9 +240,9 @@ it.each([
     "module Pattern(flag: boolean) {",
     "  style Hidden {", "    visible: false,", "  }",
     `  group Outer (visible: ${gate}) {`,
-    ...(nested ? ["    for outer in range(min: 0, max: 0, step: 1, showGenerated: true) {"] : []),
-    `    for i in range(min: 0, max: 1, step: 1, showGenerated: ${show}) {`,
-    "    line Mark = segment(start: (0, i), end: (20, i))",
+    ...(nested ? ["    for outer in range(min: 0, max: 0, step: 1) {"] : []),
+    `    for i in range(min: 0, max: 1, step: 1) {`,
+    `    line Mark = segment(start: (0, i), end: (20, i), visible: ${show})`,
     "    line Styled[Hidden] = segment(start: (0, i + 10), end: (20, i + 10))",
     "    line Literal = segment(start: (0, i + 20), end: (20, i + 20), visible: false)",
     "    }",

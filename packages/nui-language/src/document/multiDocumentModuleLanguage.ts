@@ -117,6 +117,15 @@ const resolvedModuleIdentity = (
       analysis.diagnostics.some((diagnostic) => diagnostic.severity === "error") ||
       (compiled.moduleRuntimeContext && !compiled.moduleRuntimeContext.valid)) return null;
 
+  if (target.documentId) {
+    const qualified = qualifySemanticIdentity(target.documentId, target.statementId);
+    const definition = compiled.moduleRuntimeContext?.definitionFor(qualified);
+    if (definition?.identity && sameIdentity(definition.identity, qualified)) return definition.identity;
+    if (target.documentId !== analysis.documentId) return null;
+    const local = analysis.definitionsByStatementId.get(target.statementId);
+    return local ? moduleIdentityForDefinition(local, compiled) : null;
+  }
+
   const candidates = new Map<string, DocumentQualifiedSemanticIdentity<string>>();
   let inconsistent = false;
   const localDefinition = analysis.definitionsByStatementId.get(target.statementId);

@@ -1,6 +1,9 @@
+import { rootStageSlotForPick } from "./referencePickDraftExecution";
+import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslReferencePickTarget,
+  compileDslDocument,
   createLogicalStatementSourceMap,
   parseDslSourceReferenceAt,
   type SourceSnapshot
@@ -179,6 +182,42 @@ const multilineReplacement = (
  * multi-value value references can also be retained; transformation header
  * seeds must belong to that authorized snapshot before any replacement.
  */
+const unassignedDraftReplacementIsValid = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  range: { from: number; to: number },
+  replacement: string
+): boolean => {
+  const markers = (doc: CompiledDslDocument) => doc.diagnostics.filter(
+    item => item.code === "unassigned-geometry-reference");
+  const before = markers(compiled);
+  if (!before.length) return true;
+  if (!compiled.unassignedReferenceDraft || compiled.moduleRuntimeContext) return false;
+  const replaced = before.filter(item => item.physicalSpan?.segments.length === 1 &&
+    item.physicalSpan.segments[0]?.from === range.from && item.physicalSpan.segments[0]?.to === range.to);
+  if (replaced.length > 1) return false;
+  const result = compileDslDocument(
+    source.normalizedSource.slice(0, range.from) + replacement + source.normalizedSource.slice(range.to),
+    { sourceRevision: source.sourceRevision + 1, assignedStatementIds: compiled.statementMap?.statementIdByStatementIndex,
+      assignedElementIds: compiled.statementMap?.elementIdByStatementIndex }
+  );
+  const remaining = before.length - replaced.length;
+  const shift = replacement.length - (range.to - range.from);
+  const signature = (doc: CompiledDslDocument, diagnostics: typeof before, beforeEdit: boolean) =>
+    diagnostics.map(item => [item.statementIndex === undefined ? undefined :
+      doc.statementMap?.statementIdByStatementIndex?.get(item.statementIndex),
+      item.physicalSpan?.segments.map(segment => {
+        const delta = beforeEdit && segment.from >= range.to ? shift : 0;
+        return [segment.from + delta, segment.to + delta];
+      })]);
+  return markers(result).length === remaining &&
+    JSON.stringify(signature(compiled, before.filter(item => !replaced.includes(item)), true)) ===
+      JSON.stringify(signature(result, markers(result), false)) &&
+    ![...result.diagnostics, ...result.bindingIssueDiagnostics ?? []].some(
+      item => item.severity === "error" && item.code !== "unassigned-geometry-reference") &&
+    Boolean(remaining ? result.unassignedReferenceDraft : result.document);
+};
+
 export const planVscodeReferencePickSourceEdit = ({
   source,
   compiled,
@@ -187,7 +226,9 @@ export const planVscodeReferencePickSourceEdit = ({
   references,
   allowedCandidateReferences,
   numericProperty,
-  allowedNumericCandidates
+  allowedNumericCandidates,
+  terminalGraphRoot,
+  requiresGraphDraftValidation = false
 }: {
   source: SourceSnapshot;
   compiled: CompiledDslDocument;
@@ -197,6 +238,8 @@ export const planVscodeReferencePickSourceEdit = ({
   allowedCandidateReferences: readonly CanonicalGeometrySourceReference[];
   numericProperty?: VscodeReferencePickNumericPropertyDraft;
   allowedNumericCandidates?: readonly VscodeReferencePickNumericCandidate[];
+  terminalGraphRoot?: TerminalGeometryHoleParserEvidence;
+  requiresGraphDraftValidation?: boolean;
 }): VscodeReferencePickSourceEditPlan | null => {
   const target = queryDslReferencePickTarget({
     source,
@@ -208,6 +251,12 @@ export const planVscodeReferencePickSourceEdit = ({
     }
   });
   if (!targetProof || !target || !referencePickTargetMatchesProof(source.normalizedSource, target, targetProof)) return null;
+  if (targetProof.oldText === "<?>" && (!compiled.unassignedReferenceDraft ||
+      !compiled.diagnostics.some(item => item.code === "unassigned-geometry-reference" &&
+        item.physicalSpan?.sourceRevision === source.sourceRevision &&
+        item.physicalSpan.segments.length === 1 &&
+        item.physicalSpan.segments[0]?.from === target.range.from &&
+        item.physicalSpan.segments[0]?.to === target.range.to))) return null;
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   if (target.role === "numericPropertyBase") {
     if (
@@ -225,6 +274,7 @@ export const planVscodeReferencePickSourceEdit = ({
     // Confirmation identifies a published candidate; it cannot supply its
     // own spelling metadata, even when the canonical key is identical.
     const replacement = referencePickAuthoredText(allowedCandidate.reference, numericProperty.property, authoredRoles);
+    if (!unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
     return {
       range: { ...target.range },
       replacement,
@@ -238,7 +288,8 @@ export const planVscodeReferencePickSourceEdit = ({
   )) return null;
   if (!references.every((reference) => referenceMatchesTargetShape(targetProof, reference))) return null;
 
-  const authoredSeeds = referencePickSeedReferences(targetProof, authoredRoles);
+  const stageSlot = rootStageSlotForPick(compiled, target);
+  const authoredSeeds = stageSlot?.phase === "stageHeader" ? [] : referencePickSeedReferences(targetProof, authoredRoles);
   const sourceKey = authoredRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
   const candidateKeys = new Set(allowedCandidateReferences.map(sourceKey));
   if (target.syntax === "transformationTarget" && (!authoredSeeds || authoredSeeds.some(reference =>
@@ -270,6 +321,14 @@ export const planVscodeReferencePickSourceEdit = ({
     target.syntax === "transformationTarget" && /^as\b/.test(source.normalizedSource.slice(target.range.to))
       ? `${selectedText} ` : selectedText;
   if (replacement === null) return null;
+  const exactGraphDraftSlot = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
+    compiled.graphUnassignedReferenceTargets && target.multiplicity === "single" &&
+    (target.syntax !== "transformationTarget" || stageSlot?.phase === "stageHeader");
+  if (!exactGraphDraftSlot && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
+  const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
+  if (terminalGraphRoot && !terminalHole) return null;
+  if (terminalHole && !terminalGraphRoot && !compiled.statements.some(statement => statement.kind === "import") &&
+      !localTerminalGeometryCompletionIsValid(source, compiled, target, replacement)) return null;
   if (isMultilineList && replacement !== targetProof.oldText) {
     // The isolated list can parse even when the owning statement's physical
     // continuation breaks. Reprove that boundary before any Source mutation.
@@ -280,11 +339,18 @@ export const planVscodeReferencePickSourceEdit = ({
     if (map.invalidContinuationLines.length || map.statements.length !== 1 ||
         map.statements[0]?.range.from !== 0 || map.statements[0]?.range.to !== candidate.length) return null;
   }
+  // Workbench snippet insertion can decline or mirror an already active
+  // snippet's placeholders. A proved draft marker is a literal one-cell
+  // document transaction, regardless of the construct that owns the slot.
+  const literalDraftMarker = targetProof.oldText === "<?>" && exactGraphDraftSlot &&
+    compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>
+      slot.range.from === target.range.from && slot.range.to === target.range.to &&
+      slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface);
   return {
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(isMultilineList ? { preserveWhitespace: true } : {})
+    ...(isMultilineList || terminalHole || stageSlot || literalDraftMarker ? { preserveWhitespace: true } : {})
   };
 };
 

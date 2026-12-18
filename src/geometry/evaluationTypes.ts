@@ -1,3 +1,5 @@
+import type { GeneratedLegacyRangeResult } from "./generatedLegacyRangeInspection";
+import type { ModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionBatch";
 import type { LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
@@ -421,15 +423,6 @@ export type EvaluationResult = {
   /** Compiler binding key to the generated drawable resolved at the Module call. */
   moduleParameterOccurrences?: ReadonlyMap<string, ElementId>;
   /**
-   * Task 25: `forGroup` element ids whose generated-result presentation is
-   * currently enabled (the literal `showGenerated` value, || the resolved
-   * typed boolean binding when bound). Never affects iteration count/rows -
-   * `forGroupGeneratedRows` above is always fully populated regardless of
-   * membership here. Consulted only by presentation surfaces such as the
-   * Source Editor's generated-rows widget.
-   */
-  forGroupEffectiveShowGeneratedIds?: Set<ElementId>;
-  /**
    * Task 20: version-0 TS reference evaluation of the compiled scalar
    * program's const declarations, keyed by BindingId. Present only when the source document had a non-empty
    * `EvaluateElementsOptions.scalarProgram` && only on the TS reference
@@ -438,6 +431,8 @@ export type EvaluationResult = {
    */
   inspectionResult?: ScalarInspectionResult;
   localLoopInspectionResult?: LocalLoopInspectionResult;
+  generatedLegacyRangeInspectionResult?: GeneratedLegacyRangeResult;
+  moduleLoopInspectionBatchResult?: ModuleLoopInspectionBatchResult;
   computedScalarBindings?: ReadonlyMap<BindingId, ScalarEvaluation>;
   /** TS-only declaration execution history retained for runtime value projections. */
   computedScalarBindingVersions?: ReadonlyMap<BindingVersionId, BindingVersionRuntimeHistory>;

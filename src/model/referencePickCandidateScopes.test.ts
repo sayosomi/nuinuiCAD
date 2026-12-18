@@ -8,7 +8,12 @@ import {
 } from "../vscode/referencePickCanvasSession";
 import { planVscodeReferencePickSourceEdit } from "../vscode/referencePickSourceEdit";
 import { referencePickTargetProofFor } from "../vscode/referencePickProtocol";
-import { compileDslDocument, resolveSourceLexicalPath, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, resolveSourceLexicalPath, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import {
+  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+  moduleDeclarationContributor, savedSourceFingerprintFromHost
+} from "@nuinuicad/nui-language/workspace";
+import { sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
@@ -452,6 +457,88 @@ describe("generated Module parameter Pick in both evaluators", () => {
   }, 120_000);
   afterAll(() => rust?.dispose());
 
+  it.each(["same", "outside", "other", "shadow"] as const)("#2564 picks the child export from the $0 scope", async location => {
+    const library = [
+      "nui 1", "export module Child(y: number) {",
+      "  line Private = segment(start: (0, y + 1), end: (20, y + 1))",
+      "  line Public = segment(start: (0, y), end: (20, y))",
+      "  point Marker = coordinate(x: 1, y: y)",
+      "  export { Out: Public, Mark: Marker }", "}"
+    ].join("\n");
+    const ref = location === "same" ? "N.Out" : location === "shadow" ? "J::N.Out" : "H::N.Out";
+    const targets = [
+      `line Mirror = mirrorCopy(axis1: A, axis2: B, baseLines: [${ref}])`,
+      `path Probe = from(source: ${ref})`
+    ];
+    const text = [
+      "nui 1", 'import "./child.nui" as lib',
+      "module Wrapper() {", "  instance Only = lib::Child(y: 30)", "}",
+      "module DifferentParent() {", "  group H {", "    instance N = lib::Child(y: 40)", "  }", "}",
+      "module Parent() {", "  instance Wrapped = Wrapper()",
+      "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 0, y: 10)",
+      "  group J {", "    instance N = lib::Child(y: 20)", "  }",
+      "  group H {", "    instance N = lib::Child(y: 10)",
+      ...(location === "same" ? targets.map(target => `    ${target}`) : []), "  }",
+      ...(location === "outside" ? targets.map(target => `  ${target}`) : []),
+      ...(location === "other" || location === "shadow" ? ["  group T {",
+        ...(location === "shadow" ? ["    point H = coordinate(x: 2, y: 3)"] : []),
+        ...targets.map(target => `    ${target}`), "  }"] : []),
+      "}", "example {", "  instance Display = Parent()", "  instance Decoy = DifferentParent()", "}"
+    ].join("\n");
+    const source = { kind: "root-current" as const, documentId: documentIdFromHost("file:///scope-2564.nui"),
+      normalizedSource: text, sourceRevision: REVISION };
+    const graph = await buildMultiDocumentImportGraph({
+      root: source, stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+      loader: { async loadSavedDependency() {
+        return { status: "loaded", snapshot: {
+          kind: "dependency-saved", documentId: documentIdFromHost("file:///child.nui"),
+          savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:scope-2564"), normalizedSource: library
+        } };
+      } }
+    });
+    const artifact = graph.nodes.get(source.documentId)?.artifact;
+    expect(graph.valid).toBe(true);
+    if (!artifact) throw new Error("Missing current root graph");
+    const compiled = compileDslDocument(text, {
+      preparsed: artifact.parsed, sourceRevision: REVISION, stagedRootScalarReferenceRoles: true,
+      assignedStatementIds: artifact.statementIdByStatementIndex,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+    });
+    expect(compiled.diagnostics).toEqual([]);
+    const { elements, options } = evaluationInput(compiled);
+    for (const evaluation of [evaluateElements(elements, options), evaluationPayloadToResult(await rust.evaluate(elements, options))]) {
+      expect(evaluation.errors).toEqual([]);
+      // Wrong-owner and transitive exports are actually drawn; absence from
+      // Pick must be due to Source authority, not absent runtime geometry.
+      expect([...evaluation.computedGeometry.values()].filter(item => item.name === "Public").map(item =>
+        item.kind === "line" ? item.start.y : null).sort()).toEqual([10, 20, 30, 40]);
+      for (const [key, role] of [["baseLines: [", "multiple"], ["source: ", "single"]] as const) {
+        const position = text.lastIndexOf(key) + key.length + ref.length - 2;
+        const target = queryDslReferencePickTarget({ source, position, semantic: { compiled, sourceRevision: REVISION } });
+        expect(target).toMatchObject({ multiplicity: role });
+        if (!target) throw new Error("Missing current Pick target");
+        const candidates = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true });
+        const exports = candidates.filter(candidate => candidate.geometry?.name === "Public").map(candidate => ({
+          y: candidate.geometry?.kind === "line" ? candidate.geometry.start.y : null,
+          choices: candidate.options.map(option => sourceReferenceText(option.reference, true))
+        }));
+        if (location === "shadow") {
+          expect(exports).not.toContainEqual(expect.objectContaining({ y: 10 }));
+        } else {
+          expect(exports).toContainEqual({ y: 10, choices: [ref] });
+        }
+        expect(exports).toContainEqual({ y: 20, choices: ["J::N.Out"] });
+        expect(exports.filter(candidate => candidate.choices.includes(ref)).map(candidate => candidate.y))
+          .toEqual([location === "shadow" ? 20 : 10]);
+        expect(exports.some(candidate => candidate.y === 30 || candidate.y === 40)).toBe(false);
+        expect(candidates.some(candidate => candidate.geometry?.name === "Private" || candidate.geometry?.name === "Marker")).toBe(false);
+        expect(referencePickCandidates({ compiled, evaluation, stagedAuthoredMembers: true,
+          target: { ...target, sourceAnchor: { ...target.sourceAnchor, sourceRevision: REVISION - 1 } }
+        })).toEqual([]);
+      }
+    }
+  });
+
   const draft = [
     "nui 1",
     "module Draft(input: line) {",
@@ -506,14 +593,12 @@ describe("generated Module parameter Pick in both evaluators", () => {
           .toEqual([0, 1, 2]);
         expect(generatedIds.map(id => evaluation.effectiveVisibleElementIds?.has(id) ?? false), engine)
           .toEqual(presentation === "visible-generated" ? [true, true, true] : [false, false, false]);
-        const forGroupId = rows[0]?.forGroupId;
-        expect(forGroupId && evaluation.forGroupEffectiveShowGeneratedIds?.has(forGroupId) === true, engine)
-          .toBe(presentation === "visible-generated");
-        if (presentation === "visible-generated") {
-          const use = elements.find(element => element.name === "Use");
-          expect(use, engine).toBeDefined();
-          expect(use && evaluation.computedGeometry.get(use.id), engine).toMatchObject({ start: { y: 3 } });
-        }
+        // An authored parameter keeps its exact selected occurrence even
+        // when ordinary visibility legitimately excludes it from Canvas Pick.
+        expect([...(evaluation.moduleParameterOccurrences?.values() ?? [])], engine).toContain(generatedIds[2]);
+        const use = elements.find(element => element.name === "Use");
+        expect(use, engine).toBeDefined();
+        expect(use && evaluation.computedGeometry.get(use.id), engine).toMatchObject({ start: { y: 3 } });
       }
     }
   };
@@ -604,9 +689,9 @@ describe("generated Module parameter Pick in both evaluators", () => {
     }
   });
 
-  it("retains the hidden generated-row control when showGenerated is false", async () => {
-    const source = generatedInputFixture.replace("showGenerated: true", "showGenerated: false");
-    await assertPicks(source, [[], [], [{ base: "input" }]], undefined, "hidden-generated");
+  it("preserves a hidden generated argument without offering it in Canvas Pick", async () => {
+    const source = generatedInputFixture.replace("end: (20, i)", "end: (20, i), visible: false");
+    await assertPicks(source, [[], [], []], undefined, "hidden-generated");
   });
 
   it("distinguishes nested instances with different parameter bindings", async () => {

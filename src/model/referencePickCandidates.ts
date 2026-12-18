@@ -1,3 +1,4 @@
+import { isUnassignedScalarGeometryName, rootStageSlotForPick } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
@@ -50,7 +51,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { isAuthoredDirectPointKey, sourceReferenceBaseForProvenMember, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -343,20 +344,9 @@ const ordinarySourceReference = (
   if (!declaration || declaration.kind !== "geometry") return null;
 
   const useIndex = context.target?.sourceAnchor.statementIndex ?? 0;
-  const referenceForResolvedPath = (path: DslReferencePath): CanonicalGeometrySourceReference => {
-    const part = declaration.statement.kind === "element" ? declaration.statement.extractPart : undefined;
-    if (context.stagedAuthoredMembers && part && path.segments.length > 1) {
-      const receiver = { absolute: path.absolute, segments: path.segments.slice(0, -1) };
-      const head = resolveSourceLexicalPath(context.namespace, useIndex, receiver);
-      if (head.kind === "resolved" && head.declaration.statementIndex === part.declarationIndex) {
-        const found = resolveSourceGeneratedPart(context.namespace, head.declaration, declaration.name);
-        if (found.kind === "resolved" && found.declaration.statementId === declaration.statementId) {
-          return sourceReferenceBaseForProvenMember(receiver, declaration.name, true);
-        }
-      }
-    }
-    return { base: formatDslReferencePath(path) };
-  };
+  const referenceForResolvedPath = (path: DslReferencePath): CanonicalGeometrySourceReference =>
+    (context.stagedAuthoredMembers ? sourceReferenceForProvenGeneratedPart(context.namespace, useIndex, path, declaration) : null) ??
+    { base: formatDslReferencePath(path) };
 
   const candidates = [
     [declaration.name],
@@ -528,6 +518,10 @@ const geometryForValueUse = (
   evaluation: EvaluationResult
 ): ComputedGeometry | undefined => {
   if (!context.target) return candidate.geometry;
+  const phase = context.compiled.unassignedReferenceDraft?.rootStagePhase;
+  if (phase && rootStageSlotForPick(context.compiled, context.target)?.phase === "stagePoint" &&
+      candidate.geometry.kind === "point" && entry.instancePath.length === 0 &&
+      phase.pointOwnerIds.has(entry.sourceStatementId)) return candidate.geometry;
   // An exported owner crosses a completed Module invocation. Within its own
   // definition, the ordinary compiler source-use binding selects the prefix.
   const targetModule = moduleDefinitionForScope(context.namespace, context.target.sourceAnchor.scopeId);
@@ -1093,6 +1087,10 @@ export const referencePickCandidates = ({
       reference = { ...reference, occurrenceIndex: candidateGeometry.generatedOccurrenceIndex };
     }
 
+    if (target && (compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId || compiled.unassignedReferenceDraft?.missingScalarGeometryCoordinateId) &&
+        (reference.pointKey || reference.authoredMember || reference.occurrenceIndex !== undefined ||
+          !isUnassignedScalarGeometryName(reference.base) ||
+          (target.expectedGeometryInterface === "point" ? geometry.kind !== "point" : geometry.kind === "point"))) continue;
     if (target?.expectedGeometryInterface === "point" && target.role !== "numericPropertyBase") {
       const pointOptions = selectablePointsForGeometry(geometry, elementsById)
         .filter((point) =>

@@ -25,6 +25,8 @@ export type CanvasFitDrawingPresentation = {
   elements: readonly CadElement[];
   /** Current Canvas layer visibility projected for the same presentation. */
   canvasLayerPresentation?: CanvasLayerPresentation;
+  /** False for the retained fallback frame, which keeps its earlier Fit behavior. */
+  includeMirrorPreviews?: boolean;
 };
 
 export type CommandId =
@@ -58,7 +60,6 @@ export type CommandId =
   | "deleteElseBranchFromSelectedConditionalGroup"
   | "addForGroup"
   | "wrapSelectedElementsInForGroup"
-  | "toggleSelectedForGroupGenerated"
   | "ungroupSelectedGroup"
   | "toggleGroupExpanded"
   | "indentSelectedElements"

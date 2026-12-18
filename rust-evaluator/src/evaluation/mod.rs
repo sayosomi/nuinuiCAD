@@ -44,6 +44,7 @@ mod for_group_generic_runtime;
 mod for_group_generic_runtime_tests;
 #[cfg(test)]
 mod for_group_tests;
+mod generated_legacy_range_inspection;
 mod geometry_value_kernels;
 mod geometry_value_runtime;
 #[cfg(test)]
@@ -134,22 +135,23 @@ mod types;
 
 use std::collections::{HashMap, HashSet};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use activity::{
     effective_activity_by_runtime, effective_drawing_modifier_resolution_by_runtime,
     effective_drawing_modifier_runtime_by_element_id, effective_drawing_modifier_stroke_by_runtime,
 };
-use bezier_evaluator::evaluate_bezier_curve;
+use bezier_evaluator::{evaluate_bezier_curve, evaluate_bezier_curve_with_legacy_observation};
 use bezier_feature_point_evaluator::{evaluate_bezier_bulge_point, evaluate_bezier_extreme_point};
 use common_tangent_evaluator::evaluate_common_tangent_line;
 use conditional_dependency_runtime::{
-    branch_for_controller_value, decode_conditional_dependency_graph, geometry_value_endpoint_id,
-    local_module_binding_prefix, ConditionalDependencyGraph, DependencyScheduledBindingReadiness,
+    branch_for_controller_value, decode_conditional_dependency_graph, encode_identity_tuple,
+    geometry_value_endpoint_id, local_module_binding_prefix, ConditionalDependencyGraph,
+    DependencyScheduledBindingReadiness,
 };
 use control_boolean_runtime::{
     evaluate_scalar_expression_with_document_resolver, resolve_conditional_group_condition,
-    resolve_for_group_effective_show_generated,
 };
 use corner_radius_evaluator::evaluate_corner_radius_arc_line;
 use edge_extend_evaluator::{
@@ -172,8 +174,9 @@ use line_copy_move_evaluator::{
 };
 use line_division_point_evaluator::evaluate_line_division_point;
 use line_evaluators::{
-    evaluate_angle_length_line, evaluate_arc_line, evaluate_line, evaluate_polyline,
-    evaluate_three_point_arc_line,
+    evaluate_angle_length_line, evaluate_arc_line, evaluate_line,
+    evaluate_line_with_legacy_observation, evaluate_polyline,
+    evaluate_polyline_with_legacy_observation, evaluate_three_point_arc_line,
 };
 use line_geometry_input::{
     decode_geometry_collection_nodes, decode_geometry_input_targets,
@@ -184,17 +187,20 @@ use line_intersections::is_self_intersecting_closed_path;
 use line_tangent_offset_point_evaluator::evaluate_line_tangent_offset_point;
 use numeric_binding_runtime::{
     apply_numeric_bindings, apply_numeric_bindings_at_recipe_position,
-    apply_numeric_bindings_for_drawable_inspection,
+    apply_numeric_bindings_for_drawable_inspection, apply_numeric_bindings_for_legacy_observation,
     apply_numeric_bindings_for_transformation_inspection, apply_numeric_bindings_in_frame,
-    validate_scoped_numeric_bindings_payload, ValidatedNumericBinding,
+    validate_scoped_numeric_bindings_payload, LegacyNumericBindingSelection,
+    LegacyNumericBindingSelectionKind, ValidatedNumericBinding,
 };
-use numeric_expression::{evaluate_numeric_or_push, numeric_value};
+use numeric_expression::{
+    evaluate_numeric_or_push, numeric_value, LegacyNumericObservation, LegacyNumericSelection,
+};
 use offset_line_evaluator::evaluate_offset_line;
 use path_reverse_evaluator::evaluate_path_reverse;
 use point_anchor::{point_from_geometry, resolve_derived_point};
 use point_evaluators::{
-    evaluate_division_point, evaluate_free_point, evaluate_offset_point,
-    evaluate_polar_offset_point,
+    evaluate_division_point, evaluate_free_point, evaluate_free_point_with_legacy_observation,
+    evaluate_offset_point, evaluate_polar_offset_point, FreePointAxis,
 };
 use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
 use scalars::inspection::{
@@ -203,14 +209,13 @@ use scalars::inspection::{
 };
 use scalars::{
     validate_binding_versions_payload, validate_condition_expressions_payload,
-    validate_control_boolean_bindings_payload, validate_property_bindings_payload,
-    validate_scalar_program_for_inspection, validate_scalar_program_payload,
-    validate_text_property_bindings_payload, validate_text_templates_payload,
-    validate_typed_expression_payload, DependencyBindingSchedule, ForGroupExecutionRunOutcome,
-    ForGroupExecutionStatement, GeometryValueReleaseContext, ScalarBindingResolver,
-    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver, TypedScalarExpression,
-    ValidatedBindingVersions, ValidatedConditionExpression, ValidatedPropertyBinding,
-    ValidatedScalarProgram, ValidatedTextTemplate,
+    validate_property_bindings_payload, validate_scalar_program_for_inspection,
+    validate_scalar_program_payload, validate_text_property_bindings_payload,
+    validate_text_templates_payload, validate_typed_expression_payload, DependencyBindingSchedule,
+    ForGroupExecutionRunOutcome, ForGroupExecutionStatement, GeometryValueReleaseContext,
+    ScalarBindingResolver, ScalarDocumentBindingResolver, ScalarEvaluation, ScalarMutationResolver,
+    TypedScalarExpression, ValidatedBindingVersions, ValidatedConditionExpression,
+    ValidatedPropertyBinding, ValidatedScalarProgram, ValidatedTextTemplate,
 };
 use split_line_evaluator::evaluate_split_line;
 use text_evaluator::{evaluate_text, TextTemplateContext};
@@ -218,6 +223,7 @@ use types::{
     element_display_name, element_id, element_type, insert_geometry, DependencyError,
     EffectiveDrawingModifierStroke, ElementId, EvaluationState, EvaluationWarning,
     GeometryInputTarget, GeometryMutationExecution, GeometryValueOccurrence,
+    ModuleLoopMaterializationCensus,
 };
 pub use types::{EvaluationCommandError, EvaluationInput, EvaluationPayload};
 
@@ -1270,42 +1276,6 @@ fn decode_numeric_bindings(
     })
 }
 
-/// Same validation order/fail-closed contract as `decode_property_bindings`,
-/// for Task 25's `forGroup.showGenerated` bindings.
-fn decode_control_boolean_bindings(
-    input: &EvaluationInput,
-    scalar_program: Option<&ValidatedScalarProgram>,
-    binding_versions: Option<&ValidatedBindingVersions>,
-) -> Result<Option<Vec<ValidatedPropertyBinding>>, EvaluationCommandError> {
-    let Some(payload) = input.control_boolean_bindings.as_ref() else {
-        return Ok(None);
-    };
-    let element_type_by_id: HashMap<&str, &str> = input
-        .elements
-        .iter()
-        .filter_map(|element| Some((element.get("id")?.as_str()?, element.get("type")?.as_str()?)))
-        .collect();
-    let valid_binding_ids: HashSet<&str> = scalar_program
-        .map(|program| {
-            program
-                .statements
-                .iter()
-                .map(|statement| statement.binding_id.as_str())
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            binding_versions
-                .map(|versions| versions.binding_ids.iter().map(String::as_str).collect())
-                .unwrap_or_default()
-        });
-    validate_control_boolean_bindings_payload(payload, &element_type_by_id, &valid_binding_ids)
-        .map(Some)
-        .map_err(|error| EvaluationCommandError {
-            code: error.code.as_str().to_owned(),
-            message: error.message,
-        })
-}
-
 /// Decodes+validates `input.condition_expressions` against `input.elements`'
 /// actual types (each entry's owner must be a `conditionalGroup`). Unlike
 /// the two binding decoders above, this has no `scalar_program`-derived
@@ -1446,18 +1416,13 @@ pub fn evaluate_document(
     }
     let property_bindings =
         decode_property_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())?;
-    let geometry_collection_nodes =
+    let (geometry_collection_nodes, optional_geometry_iteration_sources) =
         decode_geometry_collection_nodes(input.geometry_collection_nodes.as_ref())?;
     let numeric_bindings = decode_numeric_bindings(
         &input,
         scalar_program.as_ref(),
         binding_versions.as_ref(),
         &geometry_collection_nodes,
-    )?;
-    let control_boolean_bindings = decode_control_boolean_bindings(
-        &input,
-        scalar_program.as_ref(),
-        binding_versions.as_ref(),
     )?;
     let condition_expressions = decode_condition_expressions(&input)?;
     let text_templates =
@@ -1487,7 +1452,6 @@ pub fn evaluate_document(
             binding_versions,
             property_bindings,
             numeric_bindings,
-            control_boolean_bindings,
             condition_expressions,
             text_templates,
             text_property_bindings,
@@ -1495,6 +1459,7 @@ pub fn evaluate_document(
             geometry_input_targets,
             module_parameter_occurrence_targets,
             geometry_collection_nodes,
+            optional_geometry_iteration_sources,
             conditional_dependency_graph,
         },
     ))
@@ -1508,7 +1473,6 @@ struct DecodedScalarPayloads {
     binding_versions: Option<ValidatedBindingVersions>,
     property_bindings: Option<Vec<ValidatedPropertyBinding>>,
     numeric_bindings: Option<Vec<ValidatedNumericBinding>>,
-    control_boolean_bindings: Option<Vec<ValidatedPropertyBinding>>,
     condition_expressions: Option<Vec<ValidatedConditionExpression>>,
     text_templates: Option<Vec<ValidatedTextTemplate>>,
     text_property_bindings: Option<Vec<ValidatedPropertyBinding>>,
@@ -1516,6 +1480,7 @@ struct DecodedScalarPayloads {
     geometry_input_targets: GeometryInputTargets,
     module_parameter_occurrence_targets: ModuleParameterOccurrenceTargets,
     geometry_collection_nodes: HashMap<String, types::GeometryInputCollectionNode>,
+    optional_geometry_iteration_sources: HashMap<String, types::OptionalGeometryIterationSource>,
     conditional_dependency_graph: Option<ConditionalDependencyGraph>,
 }
 
@@ -2000,18 +1965,23 @@ fn evaluate_element_by_type(
     text_context: TextTemplateContext,
     state: &mut EvaluationState,
 ) {
-    evaluate_element_by_type_with_literal_observer(
+    evaluate_element_by_type_with_numeric_observer(
         id,
         element,
         local_variables,
         conditional_group_states,
         condition_context,
         text_context,
-        (state, None),
+        (state, None, None),
     );
 }
 
-type LiteralNumericObserver<'a> = (&'static str, &'a mut Option<f64>);
+type LegacyCoordinateObserver<'a> = (
+    &'a str,
+    LegacyNumericSelection,
+    &'a mut Option<LegacyNumericObservation>,
+);
+type LiteralNumericObserver<'a> = (&'a str, &'a mut Option<f64>);
 
 fn observe_literal_numeric((key, observed): LiteralNumericObserver<'_>, slots: &[(&str, f64)]) {
     *observed = slots
@@ -2020,14 +1990,18 @@ fn observe_literal_numeric((key, observed): LiteralNumericObserver<'_>, slots: &
         .map(|(_, value)| *value);
 }
 
-fn evaluate_element_by_type_with_literal_observer(
+fn evaluate_element_by_type_with_numeric_observer(
     id: ElementId,
     element: Value,
     local_variables: (HashMap<String, f64>, HashMap<String, String>),
     conditional_group_states: &mut HashMap<ElementId, Option<&'static str>>,
     condition_context: ConditionalGroupContext,
     text_context: TextTemplateContext,
-    (state, literal_observer): (&mut EvaluationState, Option<LiteralNumericObserver<'_>>),
+    (state, literal_observer, legacy_observer): (
+        &mut EvaluationState,
+        Option<LiteralNumericObserver<'_>>,
+        Option<LegacyCoordinateObserver<'_>>,
+    ),
 ) {
     let capture_id = id.clone();
     let mutation_target_ids = geometry_mutation_target_ids(&element);
@@ -2077,7 +2051,22 @@ fn evaluate_element_by_type_with_literal_observer(
             evaluate_materialized_element(&element, &id, &local_variables, state)
         }
         Some("freePoint") => {
-            evaluate_free_point(&element, &local_variables, state, literal_observer)
+            if let Some((key @ ("x" | "y"), selection, observed)) = legacy_observer {
+                let axis = if key == "x" {
+                    FreePointAxis::X
+                } else {
+                    FreePointAxis::Y
+                };
+                *observed = evaluate_free_point_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    axis,
+                    selection,
+                );
+            } else {
+                evaluate_free_point(&element, &local_variables, state, literal_observer);
+            }
         }
         Some("offsetPoint") => evaluate_offset_point(&element, &local_variables, state),
         Some("polarOffsetPoint") => {
@@ -2097,8 +2086,32 @@ fn evaluate_element_by_type_with_literal_observer(
         }
         Some("bezierBulgePoint") => evaluate_bezier_bulge_point(&element, &local_variables, state),
         Some("intersectionPoint") => evaluate_intersection_point(&element, &local_variables, state),
-        Some("line") => evaluate_line(&element, &local_variables, state),
-        Some("polyline") => evaluate_polyline(&element, &local_variables, state),
+        Some("line") => {
+            if let Some((key, selection, observed)) = legacy_observer {
+                *observed = evaluate_line_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    key,
+                    selection,
+                );
+            } else {
+                evaluate_line(&element, &local_variables, state);
+            }
+        }
+        Some("polyline") => {
+            if let Some((key, selection, observed)) = legacy_observer {
+                *observed = evaluate_polyline_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    key,
+                    selection,
+                );
+            } else {
+                evaluate_polyline(&element, &local_variables, state);
+            }
+        }
         Some("angleLengthLine") => evaluate_angle_length_line(&element, &local_variables, state),
         Some("commonTangentLine") => evaluate_common_tangent_line(&element, state),
         Some("arcLine") => evaluate_arc_line(&element, &local_variables, state),
@@ -2108,7 +2121,19 @@ fn evaluate_element_by_type_with_literal_observer(
         Some("cornerRadiusArcLine") => {
             evaluate_corner_radius_arc_line(&element, &local_variables, state)
         }
-        Some("bezierCurve") => evaluate_bezier_curve(&element, &local_variables, state),
+        Some("bezierCurve") => {
+            if let Some((key, selection, observed)) = legacy_observer {
+                *observed = evaluate_bezier_curve_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    key,
+                    selection,
+                );
+            } else {
+                evaluate_bezier_curve(&element, &local_variables, state);
+            }
+        }
         Some("offsetLine") => evaluate_offset_line(&element, &local_variables, state),
         Some("joinedPath") => evaluate_joined_path(&element, state),
         Some("splitLine") => evaluate_split_line(&element, &local_variables, state),
@@ -3447,7 +3472,7 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
     let property_bindings =
         decode_property_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())
             .expect("evaluation test input property_bindings must be valid");
-    let geometry_collection_nodes =
+    let (geometry_collection_nodes, optional_geometry_iteration_sources) =
         decode_geometry_collection_nodes(input.geometry_collection_nodes.as_ref())
             .expect("evaluation test input geometry_collection_nodes must be valid");
     let numeric_bindings = decode_numeric_bindings(
@@ -3457,9 +3482,6 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
         &geometry_collection_nodes,
     )
     .expect("evaluation test input numeric_bindings must be valid");
-    let control_boolean_bindings =
-        decode_control_boolean_bindings(&input, scalar_program.as_ref(), binding_versions.as_ref())
-            .expect("evaluation test input control_boolean_bindings must be valid");
     let condition_expressions = decode_condition_expressions(&input)
         .expect("evaluation test input condition_expressions must be valid");
     let text_templates =
@@ -3491,7 +3513,6 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
             binding_versions,
             property_bindings,
             numeric_bindings,
-            control_boolean_bindings,
             condition_expressions,
             text_templates,
             text_property_bindings,
@@ -3499,6 +3520,7 @@ fn evaluate_document_input(input: EvaluationInput) -> EvaluationPayload {
             geometry_input_targets,
             module_parameter_occurrence_targets,
             geometry_collection_nodes,
+            optional_geometry_iteration_sources,
             conditional_dependency_graph,
         },
     )
@@ -3659,6 +3681,53 @@ fn ordered_enabled_drawable(
     true
 }
 
+// Select inspection work before the two document indexes. No-selector uses
+// the original inserts/filter-map with no duplicate discriminant or callback.
+fn numeric_inspection_element_index<const TRACK: bool>(
+    elements: &[Value],
+    mut duplicate: impl FnMut(&str),
+) -> HashMap<ElementId, usize> {
+    let mut index_by_id = HashMap::new();
+    for (index, element) in elements.iter().enumerate() {
+        if let Some(id) = element_id(element) {
+            if TRACK {
+                if index_by_id.insert(id, index).is_some() {
+                    if let Some(id) = element["id"].as_str() {
+                        duplicate(id);
+                    }
+                }
+            } else {
+                index_by_id.insert(id, index);
+            }
+        }
+    }
+    index_by_id
+}
+
+fn numeric_inspection_statement_index<const TRACK: bool>(
+    entries: Option<&Value>,
+    mut observe: impl FnMut(&str),
+) -> HashMap<ElementId, usize> {
+    entries
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let element_id = entry.get("elementId")?.as_str()?;
+                    if TRACK {
+                        observe(element_id);
+                    }
+                    Some((
+                        element_id.to_owned(),
+                        entry.get("statementIndex")?.as_u64()? as usize,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn evaluate_document_input_with_scalar_program(
     input: EvaluationInput,
     decoded: DecodedScalarPayloads,
@@ -3668,7 +3737,6 @@ fn evaluate_document_input_with_scalar_program(
         binding_versions,
         property_bindings,
         numeric_bindings,
-        control_boolean_bindings,
         condition_expressions,
         text_templates,
         text_property_bindings,
@@ -3676,6 +3744,7 @@ fn evaluate_document_input_with_scalar_program(
         geometry_input_targets,
         module_parameter_occurrence_targets,
         geometry_collection_nodes,
+        optional_geometry_iteration_sources,
         conditional_dependency_graph,
     } = decoded;
     let inspection_selector = input
@@ -3698,6 +3767,17 @@ fn evaluate_document_input_with_scalar_program(
         });
     let mut inspected_coordinate = None;
     let mut inspected_literal_coordinate = None;
+    let mut inspected_legacy_coordinate = None;
+    let legacy_root_scope = input.module_materialization.is_none();
+    let generated_legacy_selector = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| {
+            input.evaluation_limit_index.is_none() && input.module_materialization.is_none()
+        })
+        .and_then(generated_legacy_range_inspection::GeneratedLegacySelector::parse);
+    let mut duplicate_generated_legacy_owner = false;
+    let mut duplicate_legacy_owner = false;
     let mut coordinate_attempts = 0u8;
     let evaluation_limit_index = input
         .evaluation_limit_index
@@ -3706,12 +3786,22 @@ fn evaluate_document_input_with_scalar_program(
     let drawing_modifiers = input
         .drawing_modifiers
         .unwrap_or_else(|| Value::Array(Vec::new()));
-    let mut element_index_by_id = HashMap::<ElementId, usize>::new();
-    for (index, element) in input.elements.iter().enumerate() {
-        if let Some(id) = element_id(element) {
-            element_index_by_id.insert(id, index);
-        }
-    }
+    let selected_legacy_element = drawable_inspection_selector
+        .as_ref()
+        .filter(|selector| selector.is_legacy())
+        .map(|selector| selector.element_id.as_str());
+    let element_index_by_id =
+        if selected_legacy_element.is_some() || generated_legacy_selector.is_some() {
+            numeric_inspection_element_index::<true>(&input.elements, |id| {
+                duplicate_legacy_owner |= selected_legacy_element == Some(id);
+                duplicate_generated_legacy_owner |=
+                    generated_legacy_selector.as_ref().is_some_and(|selector| {
+                        id == selector.owner_element_id || id == selector.template_element_id
+                    });
+            })
+        } else {
+            numeric_inspection_element_index::<false>(&input.elements, |_| {})
+        };
     let evaluation_indices = if let Some(order) = input.evaluation_order.as_ref() {
         let mut indices = Vec::with_capacity(evaluation_limit_index);
         let mut seen = HashSet::new();
@@ -3752,22 +3842,18 @@ fn evaluate_document_input_with_scalar_program(
         .as_ref()
         .and_then(|value| value.get("dependencyPlans"))
         .cloned();
-    let source_statement_indices = input
-        .source_statement_indices
-        .as_ref()
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    Some((
-                        entry.get("elementId")?.as_str()?.to_owned(),
-                        entry.get("statementIndex")?.as_u64()? as usize,
-                    ))
-                })
-                .collect::<HashMap<_, _>>()
+    let mut generated_statement_matches = (0u8, 0u8);
+    let source_statement_indices = if let Some(selector) = generated_legacy_selector.as_ref() {
+        numeric_inspection_statement_index::<true>(input.source_statement_indices.as_ref(), |id| {
+            if id == selector.owner_element_id {
+                generated_statement_matches.0 = generated_statement_matches.0.saturating_add(1);
+            } else if id == selector.template_element_id {
+                generated_statement_matches.1 = generated_statement_matches.1.saturating_add(1);
+            }
         })
-        .unwrap_or_default();
+    } else {
+        numeric_inspection_statement_index::<false>(input.source_statement_indices.as_ref(), |_| {})
+    };
     let instance_snapshots = input
         .module_materialization
         .as_ref()
@@ -3784,19 +3870,220 @@ fn evaluate_document_input_with_scalar_program(
         effective_drawing_modifier_runtime_by_element_id(&input.elements, Some(&drawing_modifiers));
     let activities = effective_activity_by_runtime(&source_effective_drawing_modifier_runtime);
     let group_states = group_state_by_element_id(&input.elements, &activities);
+    let elements_by_id: HashMap<_, _> = input
+        .elements
+        .iter()
+        .enumerate()
+        .filter_map(|(index, element)| element_id(element).map(|id| (id, index)))
+        .collect();
+    let generated_terminal = generated_legacy_selector
+        .filter(|selector| {
+            !duplicate_generated_legacy_owner
+                && generated_statement_matches == (1, 1)
+                && selector.admits_execution(binding_versions.as_ref())
+                && selector.admits(&input.elements, &elements_by_id, &source_statement_indices)
+        })
+        .and_then(|selector| {
+            let mut terminal = local_loop_inspection::LocalLoopInspection::parse(
+                &selector.binder_packet(),
+                selector.is_ordered(),
+            )?;
+            terminal.generated_legacy = Some(
+                generated_legacy_range_inspection::GeneratedLegacyRangeInspection::new(selector)?,
+            );
+            Some(terminal)
+        });
+    let local_loop_inspection = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| input.evaluation_limit_index.is_none())
+        .and_then(|request| {
+            let inspection = local_loop_inspection::LocalLoopInspection::parse(
+                request,
+                binding_versions.is_some(),
+            )?;
+            let Some((loop_id, instance_id)) = inspection.module_target() else {
+                return input.module_materialization.is_none().then_some(inspection);
+            };
+            let materialization = input.module_materialization.as_ref()?;
+            let [instance] = materialization.instances.as_slice() else {
+                return None;
+            };
+            let owner = binding_versions
+                .as_ref()?
+                .for_group_owners_by_element_id
+                .get(loop_id)?;
+            let element = input.elements.get(*elements_by_id.get(loop_id)?)?;
+            let parent = input.elements.get(*elements_by_id.get(instance_id)?)?;
+            let parent_is_admitted = if let Some(outer_id) = inspection.generated_module_outer() {
+                let outer = input.elements.get(*elements_by_id.get(outer_id)?)?;
+                parent["parentGroupId"].as_str() == Some(outer_id)
+                    && element_type(outer) == Some("forGroup")
+                    && outer.get("parentGroupId").map_or(true, Value::is_null)
+                    && outer.get("iterationSource").map_or(true, Value::is_null)
+            } else {
+                true // The existing nongenerated Module lane keeps its original checks.
+            };
+            (parent_is_admitted
+                && instance.instance_id == instance_id
+                && instance.instance_path.len() == 1
+                && element_type(parent) == Some("moduleInstance")
+                && element["parentGroupId"].as_str() == Some(instance_id)
+                && owner.module_execution_owner
+                && inspection.matches_module_owner(
+                    &owner.owner_statement_id,
+                    &owner.scope_id,
+                    &owner.iteration_binding_id,
+                ))
+            .then_some(inspection)
+        });
+    let local_loop_inspection = generated_terminal.or(local_loop_inspection);
+
+    let mut module_loop_inspection_batch = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| input.evaluation_limit_index.is_none())
+        .and_then(|request| {
+            let versions = binding_versions.as_ref()?;
+            let materialization = input.module_materialization.as_ref()?;
+            if materialization.instances.len() > 256 {
+                return None;
+            }
+            let batch = local_loop_inspection::ModuleLoopInspectionBatch::parse(request, true)?;
+            let instances = materialization
+                .instances
+                .iter()
+                .map(|instance| (instance.instance_id.as_str(), instance))
+                .collect::<HashMap<_, _>>();
+            if instances.len() != materialization.instances.len() {
+                return None;
+            }
+            let proof = materialization.loop_inspection_census.as_ref()?;
+            let budget = 1_048_576usize;
+            let selector_bytes =
+                local_loop_inspection::bounded_json_bytes(request.get("selector")?, budget)?;
+            local_loop_inspection::bounded_json_bytes(proof, budget.checked_sub(selector_bytes)?)?;
+            if proof.get("instances")?.as_array()?.len() != instances.len() {
+                return None;
+            }
+            let proof = ModuleLoopMaterializationCensus::deserialize(proof).ok()?;
+            if proof.definition.statement_id.is_empty() || proof.loop_statement_id.is_empty() {
+                return None;
+            }
+            // Compiler provenance supplies the authored definition for every actual
+            // snapshot. Reconstruct the requested loop's canonical owners here;
+            // the selector is not evidence about completeness or relatedness.
+            let mut seen = HashSet::new();
+            let mut expected = HashMap::new();
+            let mut remaining_owner_bytes = selector_bytes;
+            let mut remaining_paths = 20_000usize;
+            for entry in &proof.instances {
+                let id = entry.instance_id.as_str();
+                let path = &instances.get(id)?.instance_path;
+                if !seen.insert(id)
+                    || entry.definition.statement_id.is_empty()
+                    || path.is_empty()
+                    || path.len() > 256
+                {
+                    return None;
+                }
+                remaining_paths = remaining_paths.checked_sub(path.len())?;
+                if entry.definition != proof.definition {
+                    continue;
+                }
+                // Even malformed identities cannot cause unbounded scratch
+                // construction by repeating a long authored statement ID.
+                remaining_owner_bytes =
+                    remaining_owner_bytes.checked_sub(proof.loop_statement_id.len())?;
+                for segment in path {
+                    remaining_owner_bytes = remaining_owner_bytes.checked_sub(segment.len())?;
+                }
+                let parts = std::iter::once("moduleBody".to_owned())
+                    .chain(path.iter().cloned())
+                    .chain(std::iter::once(proof.loop_statement_id.clone()))
+                    .collect::<Vec<_>>();
+                expected.insert(
+                    id,
+                    format!("module-runtime:{}", encode_identity_tuple(&parts)),
+                );
+            }
+            let mut remaining_parents = 20_000usize;
+            for member in batch.members() {
+                let loop_id = member["ownerElementId"].as_str()?;
+                let instance_id = member["moduleInstanceId"].as_str()?;
+                if expected.remove(instance_id)?.as_str() != loop_id {
+                    return None;
+                }
+                let instance = instances.get(instance_id)?;
+                let owner = versions.for_group_owners_by_element_id.get(loop_id)?;
+                let element = input.elements.get(*elements_by_id.get(loop_id)?)?;
+                if instance.instance_path.is_empty() || instance.instance_path.len() > 256 {
+                    return None;
+                }
+                let generated = if let Some(outer_id) =
+                    member.pointer("/ancestor/ownerId").and_then(Value::as_str)
+                {
+                    let outer = input.elements.get(*elements_by_id.get(outer_id)?)?;
+                    let parent = input.elements.get(*elements_by_id.get(instance_id)?)?;
+                    if instance.instance_path.len() != 1
+                        || element_type(parent) != Some("moduleInstance")
+                        || parent["parentGroupId"].as_str() != Some(outer_id)
+                        || element_type(outer) != Some("forGroup")
+                        || !outer.get("parentGroupId").map_or(true, Value::is_null)
+                        || !outer.get("iterationSource").map_or(true, Value::is_null)
+                        || !versions
+                            .for_group_owners_by_element_id
+                            .contains_key(outer_id)
+                    {
+                        return None;
+                    }
+                    true
+                } else {
+                    false
+                };
+                remaining_parents = remaining_parents.checked_sub(instance.instance_path.len())?;
+                let mut next = (!generated).then_some(instance_id);
+                for depth in (1..=if generated {
+                    0
+                } else {
+                    instance.instance_path.len()
+                })
+                    .rev()
+                {
+                    let id = next?;
+                    let ancestor = instances.get(id)?;
+                    let parent = input.elements.get(*elements_by_id.get(id)?)?;
+                    if element_type(parent) != Some("moduleInstance")
+                        || ancestor.instance_path != instance.instance_path[..depth]
+                        || depth == 1 && !parent.get("parentGroupId").map_or(true, Value::is_null)
+                    {
+                        return None;
+                    }
+                    next = parent["parentGroupId"].as_str();
+                }
+                if next.is_some()
+                    || element_type(element) != Some("forGroup")
+                    || element["parentGroupId"].as_str() != Some(instance_id)
+                    || !owner.module_execution_owner
+                    || member["ownerStatementId"].as_str()
+                        != Some(owner.owner_statement_id.as_str())
+                    || member["scopeId"].as_str() != Some(owner.scope_id.as_str())
+                    || member["iterationBindingId"].as_str()
+                        != Some(owner.iteration_binding_id.as_str())
+                    || (member["selected"]["kind"] == "binder"
+                        && member["selected"]["sourceOrder"].as_u64()
+                            != versions
+                                .element_source_orders
+                                .get(loop_id)
+                                .map(|position| *position as u64))
+                {
+                    return None;
+                }
+            }
+            expected.is_empty().then_some(batch)
+        });
     let mut state = EvaluationState {
-        local_loop_inspection: input
-            .inspection_selector
-            .as_ref()
-            .filter(|_| {
-                input.module_materialization.is_none() && input.evaluation_limit_index.is_none()
-            })
-            .and_then(|request| {
-                local_loop_inspection::LocalLoopInspection::parse(
-                    request,
-                    binding_versions.is_some(),
-                )
-            }),
+        local_loop_inspection,
         effective_style: source_effective_drawing_modifier_runtime,
         lazy_geometry_value_programs: input
             .geometry_value_program
@@ -3812,12 +4099,7 @@ fn evaluate_document_input_with_scalar_program(
             })
             .map(|(source, entry)| (entry.occurrence.clone(), source.clone()))
             .collect(),
-        elements_by_id: input
-            .elements
-            .iter()
-            .enumerate()
-            .filter_map(|(index, element)| element_id(element).map(|id| (id, index)))
-            .collect(),
+        elements_by_id,
         elements: input.elements,
         group_states,
         drawing_modifiers,
@@ -3835,6 +4117,8 @@ fn evaluate_document_input_with_scalar_program(
             .into_iter()
             .map(|(value_id, node)| (value_id, std::sync::Arc::new(node)))
             .collect(),
+        optional_geometry_iteration_sources,
+        explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),
@@ -3864,7 +4148,6 @@ fn evaluate_document_input_with_scalar_program(
     let mut effective_enabled_ids = HashSet::<ElementId>::new();
     let mut effective_enabled_order = Vec::<ElementId>::new();
     let template_descendant_ids = for_group_template_descendant_ids(&state.elements);
-    let mut for_group_effective_show_generated_ids = Vec::<ElementId>::new();
     let mut completed_element_ids = HashSet::<ElementId>::new();
     let mut captured_instance_ids = HashSet::<ElementId>::new();
     let mut completed_instance_ids = HashSet::<ElementId>::new();
@@ -4295,12 +4578,6 @@ fn evaluate_document_input_with_scalar_program(
                 map.entry(entry.element_id.clone()).or_default().push(entry);
                 map
             });
-    let show_generated_by_element_id: HashMap<ElementId, ValidatedPropertyBinding> =
-        control_boolean_bindings
-            .into_iter()
-            .flatten()
-            .map(|entry| (entry.element_id.clone(), entry))
-            .collect();
     let condition_by_element_id: HashMap<ElementId, TypedScalarExpression> = condition_expressions
         .into_iter()
         .flatten()
@@ -5482,6 +5759,7 @@ fn evaluate_document_input_with_scalar_program(
         let selected_coordinate = drawable_inspection_selector.as_ref().filter(|selector| {
             selector.element_id == id
                 && selector.terminal_kind(&element).is_some()
+                && (!selector.is_legacy() || legacy_root_scope && !duplicate_legacy_owner)
                 && selector.owner_is_ordinary(&state)
                 && selector.mode
                     == if scalar_mutation_resolver.is_some() {
@@ -5544,6 +5822,36 @@ fn evaluate_document_input_with_scalar_program(
             }
         }
 
+        let legacy_selector = selected_coordinate.filter(|selector| {
+            coordinate_attempts == 1
+                && selector.is_legacy()
+                && !entries_by_element_id.contains_key(&id)
+                // Match the Source/TypeScript root carrier: a scoped splice
+                // witness is not permission to admit synthesized same-slot root entries.
+                && !numeric_entries_by_element_id.get(&id).is_some_and(|entries| {
+                    entries.iter().any(|entry| entry.matches_parameter_key(selector.parameter_key()))
+                })
+                && !state.geometry_input_targets.contains_key(&id)
+        });
+        let legacy_source = legacy_selector
+            .and_then(|selector| selector.legacy_expression(&element))
+            .map(ToOwned::to_owned);
+        let legacy_selection = legacy_selector.zip(legacy_source.as_deref()).map(
+            |(selector, normalized_expression)| LegacyNumericBindingSelection {
+                element_id: &id,
+                binding_owner_id: &id,
+                parameter_key: selector.parameter_key(),
+                normalized_expression,
+                normalized_range_utf16: selector.legacy_operator_range(),
+                kind: if selector.consumes_legacy_operand() {
+                    LegacyNumericBindingSelectionKind::Consumed
+                } else {
+                    LegacyNumericBindingSelectionKind::Operator
+                },
+            },
+        );
+        let mut legacy_projection = None;
+        let mut legacy_observation = None;
         let mut coordinate_observation = None;
         let coordinate_error_count = selected_coordinate.map(|_| state.errors.len());
         let coordinate_was_published =
@@ -5561,9 +5869,23 @@ fn evaluate_document_input_with_scalar_program(
             if let Some(entries) = numeric_entries_by_element_id.get(&id) {
                 let resolver = active_scalar_binding_resolver
                     .expect("scalar_binding_resolver must exist when numeric bindings exist");
-                let outcome = if let Some(selector) = selected_coordinate
-                    .filter(|selector| coordinate_attempts == 1 && !selector.is_literal())
-                {
+                let outcome = if let Some(selection) = legacy_selection.clone() {
+                    apply_numeric_bindings_for_legacy_observation(
+                        &element,
+                        Some(entries),
+                        resolver,
+                        current_source_order,
+                        &mut state,
+                        None,
+                        selection,
+                    )
+                    .map(|(element, projection)| {
+                        legacy_projection = projection;
+                        element
+                    })
+                } else if let Some(selector) = selected_coordinate.filter(|selector| {
+                    coordinate_attempts == 1 && !selector.is_literal() && !selector.is_legacy()
+                }) {
                     apply_numeric_bindings_for_drawable_inspection(
                         &element,
                         Some(entries),
@@ -5593,6 +5915,14 @@ fn evaluate_document_input_with_scalar_program(
                         complete_attempt_and_continue!();
                     }
                 }
+            }
+        }
+
+        if let Some(selection) = legacy_selection {
+            if !numeric_entries_by_element_id.contains_key(&id) {
+                legacy_projection = numeric_binding_runtime::legacy_projection_without_bindings(
+                    &element, selection,
+                );
             }
         }
 
@@ -5646,31 +5976,6 @@ fn evaluate_document_input_with_scalar_program(
                 complete_attempt_and_continue!();
             };
 
-            // Evaluated once per forGroup entry and never re-evaluated per
-            // iteration. Presentation-only: it never gates or alters the
-            // prepared iteration sequence below.
-            let literal_show_generated = element
-                .get("showGenerated")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let effective_show_generated = match show_generated_by_element_id.get(&id) {
-                Some(entry) => {
-                    let resolver = active_scalar_binding_resolver.expect(
-                        "scalar_binding_resolver must exist when control_boolean_bindings exist",
-                    );
-                    resolve_for_group_effective_show_generated(
-                        Some(entry),
-                        literal_show_generated,
-                        resolver,
-                        &state,
-                    )
-                }
-                None => literal_show_generated,
-            };
-            if effective_show_generated {
-                for_group_effective_show_generated_ids.push(id.clone());
-            }
-
             if scalar_mutation_resolver
                 .as_ref()
                 .is_some_and(|resolver| resolver.has_for_group_owner(&id))
@@ -5698,7 +6003,6 @@ fn evaluate_document_input_with_scalar_program(
                     &base_effective_enabled_ids,
                     &entries_by_element_id,
                     &numeric_entries_by_element_id,
-                    &show_generated_by_element_id,
                     &condition_by_element_id,
                     &text_templates_by_element_id,
                     &mut effective_visible_element_ids,
@@ -5706,9 +6010,14 @@ fn evaluate_document_input_with_scalar_program(
                     &mut effective_enabled_order,
                     &mut conditional_group_states,
                     &mut condition_inactive_ids,
-                    &mut for_group_effective_show_generated_ids,
                     generated_visibility_admissions.as_mut(),
                 );
+                if let Some(batch) = module_loop_inspection_batch.as_mut() {
+                    runtime.sibling_inspection = batch.begin_siblings(&id);
+                    if runtime.sibling_inspection.is_none() {
+                        state.local_loop_inspection = batch.begin(&id);
+                    }
+                }
                 let outcome = runtime
                     .run(
                         resolver,
@@ -5716,7 +6025,6 @@ fn evaluate_document_input_with_scalar_program(
                         &element,
                         &element,
                         prepared_iterations,
-                        effective_show_generated,
                         &[],
                         &HashMap::new(),
                         &[],
@@ -5724,6 +6032,13 @@ fn evaluate_document_input_with_scalar_program(
                     )
                     .expect("validated forGroup scheduler must not mutate an iteration binding");
                 resolver.commit_for_group_environment(&environment);
+                if let Some(batch) = module_loop_inspection_batch.as_mut() {
+                    if let Some(group) = runtime.sibling_inspection.take() {
+                        batch.retire_siblings(group);
+                    } else if let Some(capture) = state.local_loop_inspection.take() {
+                        batch.retire(capture);
+                    }
+                }
                 if outcome == ForGroupExecutionRunOutcome::Stopped {
                     completed_element_ids.insert(id.clone());
                     capture_completed_instances(
@@ -5744,29 +6059,31 @@ fn evaluate_document_input_with_scalar_program(
             }
 
             let mut generic_runtime = GenericForGroupRuntime::new(
+                conditional_dependency_graph.as_ref(),
+                &conditional_branch_selections,
                 &original_elements,
                 &transformation_recipes,
                 &base_effective_enabled_ids,
                 &entries_by_element_id,
                 &numeric_entries_by_element_id,
-                &show_generated_by_element_id,
                 &condition_by_element_id,
                 &text_templates_by_element_id,
                 &source_statement_indices,
-                active_scalar_binding_resolver,
+                scalar_binding_resolver
+                    .as_ref()
+                    .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver),
                 &mut effective_visible_element_ids,
                 &mut effective_enabled_ids,
                 &mut effective_enabled_order,
                 &mut conditional_group_states,
                 &mut condition_inactive_ids,
-                &mut for_group_effective_show_generated_ids,
                 generated_visibility_admissions.as_mut(),
             );
             generic_runtime.run(
+                &mut scalar_mutation_resolver,
                 &element,
                 &element,
                 prepared_iterations,
-                effective_show_generated,
                 &[],
                 &[],
                 &[],
@@ -5853,7 +6170,7 @@ fn evaluate_document_input_with_scalar_program(
                     complete_attempt_and_continue!();
                 }
                 state.elements[index] = element.clone();
-                evaluate_element_by_type_with_literal_observer(
+                evaluate_element_by_type_with_numeric_observer(
                     id.clone(),
                     element,
                     local_variables,
@@ -5871,6 +6188,15 @@ fn evaluate_document_input_with_scalar_program(
                     (
                         &mut state,
                         literal_key.map(|key| (key, &mut literal_observation)),
+                        legacy_selector.zip(legacy_projection.as_ref()).map(
+                            |(selector, projection)| {
+                                (
+                                    selector.parameter_key(),
+                                    projection.parser_selection(),
+                                    &mut legacy_observation,
+                                )
+                            },
+                        ),
                     ),
                 )
             }
@@ -5894,6 +6220,16 @@ fn evaluate_document_input_with_scalar_program(
         {
             if let Some(observation) = coordinate_observation {
                 inspected_coordinate = Some(observation);
+            }
+            if let (Some(selector), Some(projection), Some(observation)) =
+                (legacy_selector, legacy_projection, legacy_observation)
+            {
+                inspected_legacy_coordinate = state
+                    .computed_geometry
+                    .get(&id)
+                    .and_then(|geometry| selector.legacy_terminal_value(geometry))
+                    .zip(projection.project_consumed_to_normalized(observation.consumed))
+                    .map(|(root, span)| (root, span, observation.value));
             }
             if let Some(observation) = literal_observation {
                 inspected_literal_coordinate = Some(observation);
@@ -6322,7 +6658,21 @@ fn evaluate_document_input_with_scalar_program(
     }
 
     let mut inspection_result = if let Some(selector) = drawable_inspection_selector.as_ref() {
-        if coordinate_attempts == 1 && selector.is_literal() {
+        if selector.is_legacy() {
+            inspected_legacy_coordinate
+                .filter(|_| {
+                    coordinate_attempts == 1
+                        && state
+                            .computed_geometry
+                            .get(&selector.element_id)
+                            .is_some_and(|point| {
+                                state.base_transformation_geometry.get(&selector.element_id)
+                                    == Some(point)
+                            })
+                })
+                .and_then(|(root, span, value)| selector.legacy_result(root, span, value))
+                .or_else(|| selector.unavailable())
+        } else if coordinate_attempts == 1 && selector.is_literal() {
             inspected_literal_coordinate
                 .and_then(|value| selector.literal_result(value))
                 .or_else(|| selector.unavailable())
@@ -6373,8 +6723,8 @@ fn evaluate_document_input_with_scalar_program(
             .into_iter()
             .filter(|id| evaluated_ids.contains(id))
             .collect::<Vec<_>>();
-        // The loop executors recorded actual reached identities with
-        // showGenerated enabled. A nested loop precedes its generated children.
+        // The loop executors recorded actual reached identities. A nested
+        // loop precedes its generated children.
         let mut visible_ids = final_visible.iter().cloned().collect::<HashSet<_>>();
         for admission in generated_visibility_admissions.into_iter().flatten() {
             if visible_ids.contains(&admission.loop_id)
@@ -6686,6 +7036,11 @@ fn evaluate_document_input_with_scalar_program(
         &state.computed_geometry_values,
     );
 
+    let generated_legacy_range_inspection_result = state
+        .local_loop_inspection
+        .as_ref()
+        .and_then(|request| request.generated_legacy_result(&state));
+
     EvaluationPayload {
         computed_geometry,
         mirror_copy_previews: state
@@ -6732,10 +7087,12 @@ fn evaluate_document_input_with_scalar_program(
         condition_evaluation_traces: state.condition_evaluation_traces,
         for_group_generated_rows: state.for_group_generated_rows,
         module_parameter_occurrences,
-        for_group_effective_show_generated_ids,
         computed_scalar_bindings,
         computed_scalar_binding_versions,
         inspection_result,
+        generated_legacy_range_inspection_result,
+        module_loop_inspection_batch_result: module_loop_inspection_batch
+            .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result),
         local_loop_inspection_result: state
             .local_loop_inspection
             .and_then(local_loop_inspection::LocalLoopInspection::result),

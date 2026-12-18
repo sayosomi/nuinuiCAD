@@ -11,8 +11,8 @@ import {
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate } from "../../src/vscode/canvasReferenceCopy";
-import { validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
+import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { MAX_STALE_REFERENCE_COPY_CANDIDATES, validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
 import { referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence, referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
@@ -908,6 +908,13 @@ export const activate = (
   const canvasCoordinatePointCreationAvailabilityContextKey = "nuinuiCAD.canvasCoordinatePointCreationAvailable";
   let canvasSourceHandoffSession: DocumentSession | null = null;
   let lastActiveCanvasSession: DocumentSession | null = null;
+  let definitionShortcutProbeSequence = 0;
+  let pendingDefinitionShortcut: {
+    session: DocumentSession;
+    probeId: number;
+    documentVersion: number;
+    selection?: { runtimeElementId: string; selectionGeneration: number };
+  } | null = null;
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
   const explicitUnusedItemsByUri = new Map<string, {
@@ -1406,7 +1413,10 @@ export const activate = (
 
   let emptyCopyWindowFocused = vscode.window.state.focused;
   const emptyCopyWindowFocusListener = vscode.window.onDidChangeWindowState(({ focused }) => {
-    if (!focused) for (const watch of hiddenDragObservers) watch.retire();
+    if (!focused) {
+      pendingDefinitionShortcut = null;
+      for (const watch of hiddenDragObservers) watch.retire();
+    }
     if (focused === emptyCopyWindowFocused) return;
     emptyCopyWindowFocused = focused;
     if (!focused) {
@@ -4653,7 +4663,7 @@ export const activate = (
           const verified = await host.verifySavedPickGraph(session.document, state.snapshot);
           return Boolean(verified?.() && currentStaleCanvasReferenceCopy(session, identity));
         }
-        const authority = identity.graph ?? (identity.generated && identity.localGraph
+        const authority = identity.graph ?? (identity.localGraph
           ? { ...identity.localGraph, rootDocumentId: identity.hostDocumentUri }
           : null);
         return Boolean(authority && await host?.isCanvasGraphCommitAuthorityCurrent(session.document, authority));
@@ -4759,6 +4769,7 @@ export const activate = (
         lastActiveCanvasSession = session;
       }
       flushPendingCanvasFocus(session);
+      completeCanvasDefinitionShortcut();
       handleInlineModuleCanvasViewStateChange();
       handleExtractModuleCanvasViewStateChange();
       updateCoordinatePointCreationContext();
@@ -5070,6 +5081,19 @@ export const activate = (
         });
         return;
       }
+      if (message.type === "canvasSourceDefinitionShortcutProof") {
+        const pending = pendingDefinitionShortcut;
+        if (!pending || pending.session !== session || pending.probeId !== message.probeId) return;
+        const proof = message.selection;
+        if (!proof || proof.documentVersion !== pending.documentVersion ||
+            !Number.isSafeInteger(proof.selectionGeneration) || !proof.runtimeElementId) {
+          pendingDefinitionShortcut = null;
+          return;
+        }
+        pending.selection = proof;
+        completeCanvasDefinitionShortcut();
+        return;
+      }
       if (message.type === "canvasObservationPublication") {
         const previousSelection = ordinaryDefinitionObservation(session)?.nativeSelection;
         const accepted = observationFeature.acceptCanvasPublication({
@@ -5090,6 +5114,7 @@ export const activate = (
           updateCanvasReferenceCopyContext();
         }
         handleExtractModuleCanvasObservationPublication(session.document);
+        if (accepted) completeCanvasDefinitionShortcut();
         return;
       }
       if (message.type === "inlineModuleCanvasTargetsPublication") {
@@ -5364,7 +5389,8 @@ export const activate = (
         await applyCanvasHistory(session, message);
         return;
       }
-      if (message.type === "canvasReferenceCopyProof" || message.type === "canvasReferenceCopyBatchProof") {
+      if (message.type === "canvasReferenceCopyProof" || message.type === "canvasReferenceCopyBatchProof" ||
+          message.type === "canvasReferenceCopyStaleCandidates") {
         if (benchmarkConfig || !session.referenceCopy ||
           !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
         if (message.type === "canvasReferenceCopyProof" && !message.identity) {
@@ -5380,7 +5406,24 @@ export const activate = (
           let unsupported = !identity.graph && member.localUnsupported === true;
           let privateModule = member.localPrivateModule === true &&
             !identity.graph && !identity.staleGraph && !identity.generated && !member.localLeaves?.length;
-          let leaves = identity.graph || identity.staleGraph || member.localPrivateModule ? [] : member.localLeaves ?? [];
+          let leaves: readonly CanvasReferenceCopyLeaf[] = identity.graph || identity.staleGraph ||
+            identity.localExample || member.localPrivateModule ? [] :
+            (member.localLeaves ?? []).filter(leaf => !leaf.moduleDefinitionScope);
+          if (identity.localExample === true) {
+            // A local Example request names only the canonical Host occurrence.
+            // Do not combine a rendered client ID with independent Source claims.
+            const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+            if (!forBatch && !identity.graph && !identity.staleGraph && !identity.generated && identity.localGraph &&
+                canvasReferenceCopyIdentityIsCurrent(session, identity) && publication?.status === "current" &&
+                publication.localExampleCopyOccurrences?.some(occurrence =>
+                  occurrence.runtimeElementId === identity.runtimeElementId)) {
+              const leaf = activeVscodeMultiDocumentHost()?.localExampleReferenceCopyLeafFor(session.document, {
+                ...identity.localGraph, rootDocumentId: publication.graph.rootDocumentId
+              }, identity.runtimeElementId);
+              if (leaf) leaves = [leaf];
+            }
+            return { identity, leaves, privateModule: false, displayName, unsupported };
+          }
           if (identity.staleGraph && !member.localLeaves && canvasReferenceCopyIdentityIsCurrent(session, identity, forBatch)) {
             const stale = currentStaleCanvasReferenceCopy(session, identity);
             const document = stale?.continuity.oldCompiled.document;
@@ -5434,7 +5477,7 @@ export const activate = (
                     : [...instanceNames, displayName].join("::");
                 }
               }
-              if (!generated && owner?.kind === "moduleBody" &&
+              const exactModuleCopyOwner = !generated && owner?.kind === "moduleBody" &&
                   owner.sourceDocumentId === identity.graph.sourceDocumentId &&
                   owner.sourceStatementId === identity.graph.sourceStatementId &&
                   JSON.stringify(owner.instancePath) === JSON.stringify(identity.graph.instancePath) &&
@@ -5442,11 +5485,18 @@ export const activate = (
                   (!templateId || (forBatch
                     ? result.generatedEligibility?.get(identity.runtimeElementId)?.templateElementId === templateId
                     : native?.generatedElementId === identity.runtimeElementId &&
-                      native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId))) {
+                      native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId));
+              if (exactModuleCopyOwner) {
                 privateModule = isPrivateModuleReferenceOrigin(originId, {
                   moduleMaterialization: compiled.moduleMaterialization, moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
                   moduleRuntimeContext: compiled.moduleRuntimeContext
                 });
+              }
+              const definitionLeaf = !forBatch && exactModuleCopyOwner && !templateId
+                ? canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId, identity.graph.rootDocumentId) : null;
+              if (definitionLeaf) {
+                leaves = [definitionLeaf];
+                privateModule = false;
               }
               const authoredRoles = (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
               const selectionInput = { compiled, evaluation, selectedElementId: identity.runtimeElementId, stagedAuthoredMembers: authoredRoles };
@@ -5468,12 +5518,46 @@ export const activate = (
                   (identity.graph.sourceStatementId === undefined && candidate.identity.instancePath.length === 0 &&
                     identity.graph.sourceDocumentId === identity.graph.rootDocumentId)) &&
                 JSON.stringify(candidate.identity.instancePath) === JSON.stringify(identity.graph.instancePath)) {
-                leaves = canvasReferenceCopyLeavesForCandidate(candidate, authoredRoles);
+                leaves = [...canvasReferenceCopyLeavesForCandidate(candidate, authoredRoles), ...leaves];
               }
             }
           }
           return { identity, leaves, privateModule, displayName, unsupported };
         };
+        if (message.type === "canvasReferenceCopyStaleCandidates") {
+          if (!session.referenceCopy.canPublish(message.generation) || typeof message.normalizedSource !== "string" ||
+              !Array.isArray(message.identities) ||
+              message.identities.length === 0 || message.identities.length > MAX_STALE_REFERENCE_COPY_CANDIDATES) return;
+          const first = message.identities[0]?.staleGraph;
+          const seen = new Set<string>();
+          if (!first || !message.identities.every(identity => {
+            const stale = identity?.staleGraph;
+            if (!stale || identity.incarnationId !== message.incarnationId ||
+                identity.generation !== message.generation || identity.graph !== undefined ||
+                identity.generated !== undefined || identity.localGraph !== undefined ||
+                identity.batchSelectionGeneration !== undefined || typeof identity.runtimeElementId !== "string" ||
+                !identity.runtimeElementId || seen.has(identity.runtimeElementId) ||
+                typeof stale.sourceDocumentId !== "string" || typeof stale.sourceStatementId !== "string" ||
+                !Array.isArray(stale.instancePath) || !stale.instancePath.every((part: unknown) => typeof part === "string") ||
+                stale.incarnationId !== first.incarnationId || stale.hostDocumentUri !== first.hostDocumentUri ||
+                stale.documentVersion !== first.documentVersion || stale.evaluationRequestId !== first.evaluationRequestId ||
+                stale.oldGraphRevision !== first.oldGraphRevision || stale.oldSourceRevision !== first.oldSourceRevision ||
+                stale.currentGraphRevision !== first.currentGraphRevision || stale.currentSourceRevision !== first.currentSourceRevision) return false;
+            seen.add(identity.runtimeElementId);
+            return true;
+          })) return;
+          // Reserve the generation and invalidate earlier native availability.
+          // The probe cannot retain a proof, copy leaf, or command authority.
+          session.referenceCopy.publish(message.generation, null, []);
+          const eligibleIds = message.identities.flatMap(identity =>
+            prepare({ identity: { ...identity, normalizedSource: message.normalizedSource } }, false).leaves.length
+              ? [identity.runtimeElementId] : []);
+          void panel.webview.postMessage({
+            type: "canvasReferenceCopyStaleCandidatesResult", generation: message.generation,
+            incarnationId: message.incarnationId, eligibleIds
+          } satisfies ExtensionToVscodeMessage);
+          return;
+        }
         if (message.type === "canvasReferenceCopyBatchProof") {
           const selection = ordinaryDefinitionObservation(session)?.nativeSelection;
           if (!Array.isArray(message.members) || !session.referenceCopy.canReceiveBatch(message.requestId,
@@ -6069,7 +6153,9 @@ export const activate = (
           const state = host?.diagnosticsStateFor(doc);
           if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
               state.snapshot.compiled !== semantic.compiled || state.snapshot.graphRevision !== semantic.graphRevision) return null;
-          const isSavedGraphCurrent = await host.verifySavedPickGraph(doc, state.snapshot);
+          const isSavedGraphCurrent = semantic.compiled.graphUnassignedReferenceTargets
+            ? await host.verifySavedUnassignedPickGraph(doc, state.snapshot)
+            : await host.verifySavedPickGraph(doc, state.snapshot);
           if (!isSavedGraphCurrent) {
             // Only retire work belonging to this still-matching publication.
             const current = currentCanvasGraphRuntimePublicationFor(doc);
@@ -6181,6 +6267,28 @@ export const activate = (
   const moveElementToGroupFeature = registerVscodeMoveElementToGroupCommandFeature({
     activeSourceEditor: activeNuiTextEditorForCommand,
     languageAnalysisSessionFor,
+    readModuleAuthority: async document => {
+      const host = activeVscodeMultiDocumentHost();
+      if (!host) return null;
+      const snapshot = await host.languageSemanticSnapshotFor(document);
+      const context = snapshot?.compiled.moduleRuntimeContext;
+      if (!snapshot || !context?.valid || snapshot.documentVersion !== document.version) return null;
+      const state = host.diagnosticsStateFor(document);
+      if (state.status !== "current" || state.documentVersion !== document.version ||
+          (state.owner === "multi-document" ? state.snapshot.compiled !== snapshot.compiled || state.snapshot.graph !== context.graph
+            : context.graph.dependencyFingerprints.size !== 0)) return null;
+      const isCurrent = () => {
+        if (activeVscodeMultiDocumentHost() !== host || document.isClosed || document.version !== snapshot.documentVersion ||
+            normalizedSourceFor(document.getText()) !== snapshot.sourceText) return false;
+        const latest = host.diagnosticsStateFor(document);
+        return latest.status === "current" && latest.rootGeneration === state.rootGeneration &&
+          (state.owner === "multi-document" ? latest.owner === "multi-document" && latest.snapshot === state.snapshot : latest.owner === "local");
+      };
+      const verify = async () => isCurrent() && (state.owner === "multi-document"
+        ? await host.isSavedGraphSnapshotCurrent(document, state.snapshot)
+        : (await host.languageSemanticSnapshotFor(document))?.compiled === snapshot.compiled) && isCurrent();
+      return await verify() ? { compiled: snapshot.compiled, sourceRevision: snapshot.sourceRevision, isCurrent, verify } : null;
+    },
     displayLanguageFor: extensionDisplayLanguage
   });
   const refactorCodeActionProvider = vscode.languages.registerCodeActionsProvider(
@@ -6218,6 +6326,7 @@ export const activate = (
     activeSourceEditor: activeNuiTextEditorForCommand,
     rustProcessOwner,
     language: extensionDisplayLanguage,
+    publishedRootsForDependency: document => activeVscodeMultiDocumentHost()?.publishedScalarInspectionRootsForDependency(document) ?? null,
     authorityFor: (document) => {
       const host = activeVscodeMultiDocumentHost();
       const state = host?.diagnosticsStateFor(document, { exactOpenObject: true });
@@ -6395,7 +6504,8 @@ export const activate = (
     void session.panel.webview.postMessage({ type: "canvasCommand", commandId } satisfies ExtensionToVscodeMessage);
   };
 
-  const goToSourceDefinition = (context?: unknown): void => {
+  const goToSourceDefinition = (context?: unknown, shortcutProbeId?: number): void => {
+    pendingDefinitionShortcut = null;
     const session = canvasSessionForCommand();
     if (
       !session ||
@@ -6513,8 +6623,76 @@ export const activate = (
     };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
+      ...(shortcutProbeId === undefined ? {} : { shortcutProbeId }),
       ...(generated ? { generatedGeneration: generated.generation }
         : { selectionGeneration: selectedCapability!.generation, selectedRuntimeElementId: ordinaryElementId! })
+    } satisfies ExtensionToVscodeMessage);
+  };
+
+  const completeCanvasDefinitionShortcut = (): void => {
+    const ticket = pendingDefinitionShortcut;
+    if (!ticket) return;
+    const { session, documentVersion, selection } = ticket;
+    if (!session.panel.visible || sessions.get(session.documentUri, "canvas") !== session ||
+        session.document.version !== documentVersion || session.authoritativeDocumentVersion !== documentVersion ||
+        session.inFlightCanvasHistory !== null || canvasSourceHandoffSession !== null ||
+        canvasRefusalGateFor(session, "overlap") !== undefined) {
+      pendingDefinitionShortcut = null;
+      return;
+    }
+    if (!selection || !session.panel.active || canvasSessionForCommand() !== session) return;
+    const observation = ordinaryDefinitionObservation(session);
+    const actual = observation?.nativeSelection;
+    if (!actual || actual.generation < selection.selectionGeneration) return;
+    if (actual.generation !== selection.selectionGeneration || actual.containsGenerated ||
+        observation?.selectedElementIds.length !== 1 || observation.selectedElementIds[0] !== selection.runtimeElementId) {
+      pendingDefinitionShortcut = null;
+      return;
+    }
+    goToSourceDefinition(undefined, ticket.probeId);
+  };
+
+  const canvasDefinitionShortcutSession = (): DocumentSession | undefined => {
+    const active = canvasSessionForCommand();
+    const visible = sessions.valuesForSurface("canvas").filter(session => session.panel.visible);
+    // A key can arrive before the Workbench's active editor update reaches
+    // the extension. Only the visible Canvas paired with that Source qualifies.
+    return active?.panel.active ? active : visible.length === 1 && visible[0] === lastActiveCanvasSession &&
+      vscode.window.activeTextEditor?.document === visible[0]?.document ? visible[0] : undefined;
+  };
+
+  const retireCanvasDefinitionShortcut = (
+    session = canvasDefinitionShortcutSession(), invokedAt = performance.timeOrigin + performance.now()
+  ): void => {
+    pendingDefinitionShortcut = null;
+    if (!session?.webviewReady) return;
+    void session.panel.webview.postMessage({ type: "canvasSourceDefinitionShortcutRetire", invokedAt } satisfies ExtensionToVscodeMessage);
+  };
+
+  const isCanvasDefinitionShortcut = (context: unknown): boolean =>
+    typeof context === "object" && context !== null && "canvasDefinitionShortcut" in context &&
+    context.canvasDefinitionShortcut === true;
+
+  const goToSourceDefinitionFromCanvasShortcut = (): void => {
+    const invokedAt = performance.timeOrigin + performance.now();
+    pendingDefinitionShortcut = null;
+    const session = canvasDefinitionShortcutSession();
+    if (session?.panel.active && (session.generatedSelection || canvasRefusalGateFor(session, "overlap") !== undefined ||
+        canvasMissingDefinitionFor(session) || (ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1)) {
+      retireCanvasDefinitionShortcut(session, invokedAt);
+      goToSourceDefinition();
+      return;
+    }
+    if (!session?.webviewReady) return;
+    if (session.authoritativeDocumentVersion !== session.document.version) {
+      retireCanvasDefinitionShortcut(session, invokedAt);
+      return;
+    }
+    const probeId = ++definitionShortcutProbeSequence;
+    const documentVersion = session.document.version;
+    pendingDefinitionShortcut = { session, probeId, documentVersion };
+    void session.panel.webview.postMessage({
+      type: "canvasSourceDefinitionShortcutProbe", probeId, documentVersion, invokedAt
     } satisfies ExtensionToVscodeMessage);
   };
 
@@ -6702,7 +6880,8 @@ export const activate = (
   );
   const explainEmptyCanvasDefinitionShortcutCommand = vscode.commands.registerCommand(
     "nuinuiCAD.explainEmptyCanvasDefinitionShortcut", (context?: unknown) => {
-      if (context !== undefined) return;
+      if (isCanvasDefinitionShortcut(context)) retireCanvasDefinitionShortcut();
+      else if (context !== undefined) return;
       const session = canvasSessionForCommand();
       if (!session || canvasRefusalGateFor(session, "overlap") !== undefined ||
           canvasMissingDefinitionFor(session) || currentNativeGeneratedSelection(session)?.canDefine) return;
@@ -6710,8 +6889,15 @@ export const activate = (
     }
   );
   const goToSourceDefinitionCommand = vscode.commands.registerCommand(
-    "nuinuiCAD.goToSourceDefinition",
-    goToSourceDefinition
+    "nuinuiCAD.goToSourceDefinition", (context?: unknown) => {
+      if (isCanvasDefinitionShortcut(context)) {
+        retireCanvasDefinitionShortcut();
+        goToSourceDefinition();
+      } else goToSourceDefinition(context);
+    }
+  );
+  const goToSourceDefinitionShortcutCommand = vscode.commands.registerCommand(
+    "nuinuiCAD.goToSourceDefinitionFromCanvasShortcut", goToSourceDefinitionFromCanvasShortcut
   );
   const revealInCanvasCommand = vscode.commands.registerCommand(
     "nuinuiCAD.revealInCanvas",
@@ -6788,6 +6974,7 @@ export const activate = (
     explainEmptyCanvasCopyShortcutCommand,
     explainEmptyCanvasDefinitionShortcutCommand,
     goToSourceDefinitionCommand,
+    goToSourceDefinitionShortcutCommand,
     generatedDefinitionFocusListener,
     emptyCopyWindowFocusListener,
     revealInCanvasCommand,
@@ -6840,6 +7027,7 @@ export const activate = (
   const handleActiveCanvasTabChange = (groupsChanged?: vscode.TabGroupChangeEvent) => {
     observeGeneratedDefinitionFocus(undefined, groupsChanged);
     updateActiveCanvasTabContext();
+    completeCanvasDefinitionShortcut();
   };
   const activeCanvasTabContextListeners = vscode.Disposable.from(
     vscode.window.tabGroups.onDidChangeTabs(() => handleActiveCanvasTabChange()),

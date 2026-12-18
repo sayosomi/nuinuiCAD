@@ -112,7 +112,6 @@ fn input(scalar_program: Option<Value>, binding_versions: Option<Value>) -> Eval
         scalar_program,
         binding_versions,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,

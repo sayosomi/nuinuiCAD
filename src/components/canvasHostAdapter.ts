@@ -125,6 +125,8 @@ export type CanvasHostAdapter = {
   canonicalElements: CadElement[];
   /** Runtime-only IDs are real Canvas candidates, not ephemeral creation previews. */
   runtimeElementIds?: ReadonlySet<ElementId>;
+  /** Current Host-proved runtime-only mirror IDs, for ordinary navigation selection only. */
+  directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
   evaluationLimitIndex: number | undefined;
   compiledDocumentRevision: number;
   canvasTheme: CanvasTheme;
@@ -163,6 +165,7 @@ export type CanvasHostAdapter = {
   /** A separate, presentation-only gesture. Never updates normal selection. */
   staleReferenceCopy?: {
     onSelect: (id: ElementId | null) => void;
+    onInspect?: (ids: readonly ElementId[], anchor: { x: number; y: number }) => void;
     highlightedElementId: ElementId | null;
   };
   /** Optional host projection for the semantic context of the latest right click. */

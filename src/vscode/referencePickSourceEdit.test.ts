@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { referencePickSeedReferences, referencePickTargetProofFor } from "./referencePickProtocol";
 import { planVscodeReferencePickSourceEdit, planVscodeReferencePickExplicitEdit } from "./referencePickSourceEdit";
+import { referencePickCandidates, referencePickSourceIdentityAtTarget } from "../model/referencePickCandidates";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
 
 const REVISION = 82;
 
@@ -33,6 +37,55 @@ const fixture = (source: string, fragment: string, cursorOffset = 0, authoredRol
 };
 
 describe("planVscodeReferencePickSourceEdit", () => {
+  it("#2542 inserts same-Module generated parts with dot selectors in mirrorCopy", () => {
+    const source = [
+      "nui 1", "module Face() {",
+      "  point O = coordinate(x: 0, y: 0)",
+      "  point Axis = coordinate(x: 0, y: 20)",
+      "  line Base = segment(start: O, end: (20, 0))",
+      "  point Cut = coordinate(x: 10, y: 0)",
+      "  group face {",
+      "    line Other = segment(start: (0, 5), end: (20, 5))",
+      "    transformCopy head_dart_upper(startPoint: O, endPoint: Axis, angleDeg: 0, mirrorX: false, parts: [upper: Base])",
+      "  }",
+      "  group seam {",
+      "    extract Extract(source: Base, parts: [top_line: start..Cut, side_lower_line: Cut..end])",
+      "    line Target = mirrorCopy(axis1: O, axis2: Axis, baseLines: [Base])",
+      "  }",
+      "}", "example {", "  instance Sample = Face()", "}"
+    ].join("\n");
+    const { compiled, proof, position } = fixture(source, "baseLines: [Base]", "baseLines: [".length, true);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing current fixture document");
+    const snapshot = { normalizedSource: source, sourceRevision: REVISION };
+    const target = queryDslReferencePickTarget({ source: snapshot, position,
+      semantic: { sourceRevision: REVISION, sourceText: source, compiled } })!;
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const origins = compiled.moduleMaterialization!.originByRuntimeElementId;
+    const declarations = compiled.sourceLexicalNamespace!.allDeclarations;
+    const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    const options = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true });
+    const desired = ["top_line", "upper", "side_lower_line", "Other"] as const;
+    const entries = desired.map(name => {
+      const declaration = declarations.find(item => item.name === name && item.kind === "geometry");
+      if (!declaration) throw new Error(`missing authored declaration ${name}`);
+      const candidate = options.find(item => origins.get(item.elementId)?.sourceStatementId === declaration.statementId);
+      const option = candidate?.options.find(item => item.kind === "geometry");
+      if (!option) throw new Error(`missing candidate for ${name}`);
+      return { id: declaration.statementId, reference: option.reference };
+    });
+    const references = entries.map(({ reference }) => reference);
+    const edit = planVscodeReferencePickSourceEdit({ source: snapshot, compiled, normalizedSourceOffset: position,
+      targetProof: proof, references, allowedCandidateReferences: options.flatMap(option => option.options.map(item => item.reference)) });
+    expect(edit?.replacement).toBe("[Extract.top_line, face::head_dart_upper.upper, Extract.side_lower_line, face::Other]");
+    for (const { id, reference } of entries) {
+      expect(referencePickSourceIdentityAtTarget(compiled, target, reference)?.declarationStatementId).toBe(id);
+    }
+    const rewritten = source.slice(0, edit!.range.from) + edit!.replacement + source.slice(edit!.range.to);
+    expect(compile(rewritten, REVISION + 1, true).diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  });
+
   it("seeds and edits a multiline array without rewriting its comments or adjacent source", () => {
     const array = "[\n    A, // keep A\n    // standalone\n    B // keep comment text\n  ]";
     const source = [
@@ -88,7 +141,7 @@ describe("planVscodeReferencePickSourceEdit", () => {
     const source = [
       "nui 1",
       "line A = segment(start: (0, 0), end: (10, 0))",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
       "  line G = segment(start: (i, 0), end: (10, 0))",
       "}",
       "line B = segment(start: (10, 0), end: (20, 0))",
@@ -509,4 +562,34 @@ it("#2320 preserves a proved indexed collection seed that is not a published bar
   });
   expect(plan?.range).toEqual(proof.range);
   expect(plan?.replacement).toBe(list);
+});
+
+it("#2570 a visible marker without current draft authority cannot be filled", () => {
+  const top = "nui 1\npoint A = coordinate(x: 0, y: 0)\n";
+  const withAllow = (allow: string) => top + `const Allow: ${allow}\n` +
+    "line Work = polyline(points: [A, (9,9), <?>], enabled: Allow)\n";
+  for (const [source, expected] of [
+    [withAllow("boolean = true"), true], [withAllow('string = "no"'), false]
+  ] as const) {
+    const { compiled, position, proof } = fixture(source, "<?>", 1, true);
+    const reference = { base: "A" };
+    expect(Boolean(compiled.unassignedReferenceDraft), JSON.stringify(compiled.diagnostics)).toBe(expected);
+    if (!expected) expect(compiled.diagnostics.map(item => item.code)).toContain("property-binding-type-mismatch");
+    const plan = planVscodeReferencePickSourceEdit({
+      source: { normalizedSource: source, sourceRevision: REVISION },
+      compiled, normalizedSourceOffset: position, targetProof: proof,
+      references: [reference], allowedCandidateReferences: [reference]
+    });
+    expect(Boolean(plan)).toBe(expected);
+    if (!expected) {
+      // A current parser target alone is not a publication receipt, even
+      // when the current diagnostic list has not presented the marker yet.
+      expect(planVscodeReferencePickSourceEdit({
+        source: { normalizedSource: source, sourceRevision: REVISION },
+        compiled: { ...compiled, diagnostics: compiled.diagnostics.filter(item => item.code !== "unassigned-geometry-reference") },
+        normalizedSourceOffset: position, targetProof: proof,
+        references: [reference], allowedCandidateReferences: [reference]
+      })).toBeNull();
+    }
+  }
 });

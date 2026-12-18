@@ -2,19 +2,21 @@
 //! Numeric expression tokens remain owned by the existing
 //! numeric-expression runtime after this pass.
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use serde_json::{Map, Value};
 
 use super::errors::geometry_error;
+use super::numeric_expression::{LegacyNumericObservation, LegacyNumericSelection};
 use super::scalar_expression_runtime::evaluate_document_typed_expression_with_optional_observer;
 use super::scalars::inspection::{
     DrawableNumericInspectionSelector, InspectionFrame, TransformationNumericInspectionSelector,
 };
 use super::scalars::{
     declared_scalar_expression_type, validate_typed_expression_payload, BuiltinFunctionName,
-    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationErrorContext, ScalarType,
-    ScalarValue, TypedBuiltinArgument, TypedScalarCallTarget, TypedScalarExpression,
-    ValidatedBindingVersions,
+    ScalarBinaryOperator, ScalarDocumentBindingResolver, ScalarEvaluation,
+    ScalarEvaluationErrorContext, ScalarType, ScalarValue, TypedBuiltinArgument,
+    TypedScalarCallTarget, TypedScalarExpression, ValidatedBindingVersions,
 };
 use super::types::{
     element_display_name, element_id, element_name, element_type, DependencyError, EvaluationState,
@@ -28,6 +30,14 @@ pub(crate) struct ValidatedNumericBindingReference {
     expression_end: usize,
 }
 
+impl ValidatedNumericBindingReference {
+    fn matches(&self, binding: &str, span: &Range<usize>) -> bool {
+        self.binding_id == binding
+            && self.expression_start == span.start
+            && self.expression_end == span.end
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ValidatedNumericBinding {
     pub(crate) element_id: String,
@@ -38,6 +48,41 @@ pub(crate) struct ValidatedNumericBinding {
 }
 
 impl ValidatedNumericBinding {
+    pub(crate) fn matches_parameter_key(&self, key: &str) -> bool {
+        self.parameter_key == key
+    }
+
+    pub(super) fn matches_legacy_binder(
+        &self,
+        owner: &str,
+        expression: &str,
+        binder: &str,
+    ) -> bool {
+        self.element_id == owner
+            && self.expression == expression
+            && self.typed_expression.is_none()
+            && self
+                .references
+                .iter()
+                .any(|reference| reference.binding_id == binder)
+    }
+
+    pub(super) fn matches_canonical_legacy_reference(
+        &self,
+        binding: &str,
+        span: &Range<usize>,
+    ) -> bool {
+        self.typed_expression.is_none()
+            && self.references.len() <= 20_000
+            && self
+                .references
+                .iter()
+                .filter(|reference| reference.matches(binding, span))
+                .take(2)
+                .count()
+                == 1
+    }
+
     /// This decoded builtin can consult drawable stages but cannot read a
     /// scalar binding, directly or through a computed collection operand.
     pub(crate) fn is_binding_free_direct_path_distance(&self) -> bool {
@@ -256,6 +301,15 @@ fn owns_record_iteration_field(
     let Some(mut consumer) = elements_by_id.get(consumer_id).copied() else {
         return false;
     };
+    // Module Record authority is limited to the direct drawable consumer;
+    // the validated owner must not leak a field to ancestors or siblings.
+    if versions
+        .for_group_owners_by_element_id
+        .get(field.owner_id)
+        .is_some_and(|owner| owner.module_execution_owner)
+    {
+        return consumer.get("parentGroupId").and_then(Value::as_str) == Some(field.owner_id);
+    }
     let mut visited = HashSet::from([consumer_id]);
     let mut owns_field = false;
     while let Some(parent) = consumer.get("parentGroupId") {
@@ -355,7 +409,26 @@ fn validate_typed_expression_runtime_targets(
                                 "numeric binding typedExpression record iteration field cannot be admitted with an ownerless nested ordered loop",
                             ));
                         }
-                        if field.declared_type != &ScalarType::Number
+                        let optional_direct = matches!(field.declared_type,
+                            ScalarType::Optional { value_type } if value_type.as_ref() == &ScalarType::Number)
+                            && matches!(expression, TypedScalarExpression::Binary {
+                                operator: ScalarBinaryOperator::Coalesce, left, ..
+                            } if std::ptr::eq(left.as_ref(), node))
+                            && elements_by_id
+                                .get(consumer_id)
+                                .and_then(|element| element.get("parentGroupId"))
+                                .and_then(Value::as_str)
+                                == Some(field.owner_id);
+                        let module_indirect = record_iteration.versions.is_some_and(|versions| {
+                            versions
+                                .for_group_owners_by_element_id
+                                .get(field.owner_id)
+                                .is_some_and(|owner| owner.module_execution_owner)
+                                && !std::ptr::eq(expression, node)
+                                && !optional_direct
+                        });
+                        if (field.declared_type != &ScalarType::Number && !optional_direct)
+                            || module_indirect
                             || r#type.as_ref() != Some(field.declared_type)
                             || local_binding_ids.contains(&binding_id.as_str())
                             || !record_iteration.versions.is_some_and(|versions| {
@@ -990,13 +1063,14 @@ pub(crate) fn apply_numeric_bindings_in_frame(
     state: &mut EvaluationState,
     geometry_element_ids: Option<&HashMap<String, String>>,
 ) -> Result<Value, Vec<DependencyError>> {
-    apply_numeric_bindings_with_inspection(
+    apply_numeric_bindings_with_inspection::<false>(
         element,
         entries,
         resolver,
         NumericBindingPosition::ordinary(current_source_order),
         state,
         geometry_element_ids,
+        None,
         None,
     )
 }
@@ -1010,7 +1084,7 @@ pub(crate) fn apply_numeric_bindings_for_drawable_inspection(
     selector: &DrawableNumericInspectionSelector,
     observed: &mut Option<(InspectionFrame, f64)>,
 ) -> Result<Value, Vec<DependencyError>> {
-    apply_numeric_bindings_with_inspection(
+    apply_numeric_bindings_with_inspection::<false>(
         element,
         entries,
         resolver,
@@ -1018,6 +1092,7 @@ pub(crate) fn apply_numeric_bindings_for_drawable_inspection(
         state,
         None,
         Some((NumericInspectionOwner::Drawable(selector), observed)),
+        None,
     )
 }
 
@@ -1038,7 +1113,7 @@ pub(crate) fn apply_numeric_bindings_for_transformation_inspection(
             .next()
             .is_some_and(|entry| entry.typed_expression.is_some())
         && matching.next().is_none();
-    apply_numeric_bindings_with_inspection(
+    apply_numeric_bindings_with_inspection::<false>(
         element,
         Some(entries),
         resolver,
@@ -1046,6 +1121,7 @@ pub(crate) fn apply_numeric_bindings_for_transformation_inspection(
         state,
         None,
         inspect.then_some((NumericInspectionOwner::Transformation(selector), observed)),
+        None,
     )
 }
 
@@ -1059,7 +1135,7 @@ pub(crate) fn apply_numeric_bindings_at_recipe_position(
     direct_measurement_position: Option<f64>,
     state: &mut EvaluationState,
 ) -> Result<Value, Vec<DependencyError>> {
-    apply_numeric_bindings_with_inspection(
+    apply_numeric_bindings_with_inspection::<false>(
         element,
         Some(entries),
         resolver,
@@ -1070,7 +1146,316 @@ pub(crate) fn apply_numeric_bindings_at_recipe_position(
         state,
         None,
         None,
+        None,
     )
+}
+
+/// Identity is supplied by the caller for one already selected frame/slot.
+/// The authored sidecar owner and actual runtime element can differ in a loop.
+#[derive(Clone)]
+pub(crate) struct LegacyNumericBindingSelection<'a> {
+    pub(crate) element_id: &'a str,
+    pub(crate) binding_owner_id: &'a str,
+    pub(crate) parameter_key: &'a str,
+    pub(crate) normalized_expression: &'a str,
+    pub(crate) normalized_range_utf16: Range<usize>,
+    pub(crate) kind: LegacyNumericBindingSelectionKind<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LegacyNumericBindingSelectionKind<'a> {
+    // The current wire selector admits only operators. Whole-node selection
+    // is exercised by the materialization tests but is not exposed yet.
+    #[allow(dead_code)]
+    Consumed,
+    Operator,
+    RawReference {
+        binding_id: &'a str,
+    },
+}
+
+pub(crate) fn legacy_projection_without_bindings<'a>(
+    element: &Value,
+    selection: LegacyNumericBindingSelection<'a>,
+) -> Option<LegacyNumericBindingProjection<'a>> {
+    LegacySpliceProjection::new(element, selection)?.finish(element)
+}
+
+pub(crate) fn apply_numeric_bindings_for_legacy_observation<'a>(
+    element: &Value,
+    entries: Option<&Vec<ValidatedNumericBinding>>,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    current_source_order: Option<usize>,
+    state: &mut EvaluationState,
+    geometry_element_ids: Option<&HashMap<String, String>>,
+    selection: LegacyNumericBindingSelection<'a>,
+) -> Result<(Value, Option<LegacyNumericBindingProjection<'a>>), Vec<DependencyError>> {
+    let mut projection = LegacySpliceProjection::new(element, selection);
+    let materialized = apply_numeric_bindings_with_inspection::<true>(
+        element,
+        entries,
+        resolver,
+        NumericBindingPosition::ordinary(current_source_order),
+        state,
+        geometry_element_ids,
+        None,
+        projection.as_mut(),
+    )?;
+    let selected = projection.and_then(|projection| projection.finish(&materialized));
+    Ok((materialized, selected))
+}
+
+/// Bounded witness returned only with successful materialization of this slot.
+/// Byte coordinates accepted here must be from the corresponding parser call.
+pub(crate) struct LegacyNumericBindingProjection<'a> {
+    normalized_expression: &'a str,
+    actual_range: Range<usize>,
+    actual_len: usize,
+    kind: LegacyNumericBindingSelectionKind<'a>,
+    raw_reference: Option<(Range<usize>, f64)>,
+    splices: Vec<LegacySpliceBoundary>,
+}
+
+struct LegacySpliceBoundary {
+    original: Range<usize>,
+    replacement_len: usize,
+}
+
+impl LegacyNumericBindingProjection<'_> {
+    pub(crate) fn parser_selection(&self) -> LegacyNumericSelection {
+        match self.kind {
+            LegacyNumericBindingSelectionKind::Consumed
+            | LegacyNumericBindingSelectionKind::RawReference { .. } => {
+                LegacyNumericSelection::Consumed(self.actual_range.clone())
+            }
+            LegacyNumericBindingSelectionKind::Operator => {
+                LegacyNumericSelection::Operator(self.actual_range.clone())
+            }
+        }
+    }
+
+    pub(super) fn project_observation(
+        &self,
+        observation: LegacyNumericObservation,
+    ) -> Option<(Range<usize>, f64)> {
+        let projected = self.project_consumed_to_normalized(observation.consumed)?;
+        if let Some((raw_span, raw)) = &self.raw_reference {
+            // Parsed full replacement must attest the existing BindingId
+            // lookup, not an outer unary operator or an inner magnitude.
+            return (projected == *raw_span && raw.to_bits() == observation.value.to_bits())
+                .then_some((projected, *raw));
+        }
+        Some((projected, observation.value))
+    }
+
+    pub(crate) fn project_consumed_to_normalized(
+        &self,
+        mut consumed: Range<usize>,
+    ) -> Option<Range<usize>> {
+        if consumed.start >= consumed.end || consumed.end > self.actual_len {
+            return None;
+        }
+        match self.kind {
+            LegacyNumericBindingSelectionKind::Consumed
+            | LegacyNumericBindingSelectionKind::RawReference { .. }
+                if consumed != self.actual_range =>
+            {
+                return None;
+            }
+            LegacyNumericBindingSelectionKind::Operator
+                if consumed.start > self.actual_range.start
+                    || consumed.end < self.actual_range.end =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        // Invert the actual splice order. Each inverse restores the coordinate
+        // system in which the previous splice's recorded boundaries were used.
+        for splice in self.splices.iter().rev() {
+            let inserted_end = splice.original.start.checked_add(splice.replacement_len)?;
+            let reverse = |boundary: usize| {
+                if boundary <= splice.original.start {
+                    Some(boundary)
+                } else if boundary < inserted_end {
+                    // A cut inside a rewritten number has no authored boundary.
+                    None
+                } else {
+                    splice.original.end.checked_add(boundary - inserted_end)
+                }
+            };
+            consumed = reverse(consumed.start)?..reverse(consumed.end)?;
+        }
+        // Both endpoints must be UTF-8 boundaries in the verified normalized
+        // expression, not just character indices or JS UTF-16 offsets.
+        let left = self
+            .normalized_expression
+            .get(..consumed.start)?
+            .encode_utf16()
+            .count();
+        let count = self
+            .normalized_expression
+            .get(consumed)?
+            .encode_utf16()
+            .count();
+        Some(left..left + count)
+    }
+}
+
+struct LegacySpliceProjection<'a> {
+    selection: LegacyNumericBindingSelection<'a>,
+    range: Range<usize>,
+    previous_start: usize,
+    current_len: usize,
+    matched_entry: bool,
+    invalid: bool,
+    raw_value: Option<f64>,
+    splices: Vec<LegacySpliceBoundary>,
+}
+
+impl<'a> LegacySpliceProjection<'a> {
+    fn new(element: &Value, selection: LegacyNumericBindingSelection<'a>) -> Option<Self> {
+        let source = numeric_expression(element, selection.parameter_key)?;
+        if element.get("id").and_then(Value::as_str) != Some(selection.element_id)
+            || source != selection.normalized_expression
+            || source.len() > 1_048_576
+        {
+            return None;
+        }
+        let start = utf16_byte_offset(source, selection.normalized_range_utf16.start)?;
+        let end = utf16_byte_offset(source, selection.normalized_range_utf16.end)?;
+        (start < end).then_some(Self {
+            selection,
+            range: start..end,
+            previous_start: source.len(),
+            current_len: source.len(),
+            matched_entry: false,
+            invalid: false,
+            raw_value: None,
+            splices: Vec::new(),
+        })
+    }
+
+    fn enter(&mut self, entry: &ValidatedNumericBinding) -> bool {
+        if self.invalid || entry.parameter_key != self.selection.parameter_key {
+            return false;
+        }
+        if self.matched_entry
+            || entry.element_id != self.selection.binding_owner_id
+            || entry.expression != self.selection.normalized_expression
+            || entry.typed_expression.is_some()
+            || entry.references.len() > 20_000
+            || matches!(self.selection.kind, LegacyNumericBindingSelectionKind::RawReference { binding_id }
+                if !entry.matches_canonical_legacy_reference(binding_id, &self.selection.normalized_range_utf16))
+        {
+            self.invalid = true;
+            return false;
+        }
+        self.matched_entry = true;
+        true
+    }
+
+    fn splice(
+        &mut self,
+        start: usize,
+        end: usize,
+        literal_len: usize,
+        applied_reference: Option<(&ValidatedNumericBindingReference, f64)>,
+    ) {
+        if self.invalid {
+            return;
+        }
+        if start >= end || end > self.previous_start || end > self.current_len {
+            self.invalid = true;
+            return;
+        }
+        self.previous_start = start;
+
+        let rebase = |value: usize| (value - (end - start)).checked_add(literal_len);
+        let Some(len) = rebase(self.current_len) else {
+            self.invalid = true;
+            return;
+        };
+        self.current_len = len;
+
+        let replace = if self.range.end <= start {
+            // Splice is after the selection.
+            Some(self.range.clone())
+        } else if end <= self.range.start {
+            // Earlier descending splice shifts the selected full operand.
+            rebase(self.range.start)
+                .zip(rebase(self.range.end))
+                .map(|(start, end)| start..end)
+        } else if let LegacyNumericBindingSelectionKind::RawReference { binding_id } =
+            self.selection.kind
+        {
+            // Full raw-reference substitution alone may replace the exact
+            // selected range. Capture the existing resolved value here.
+            match applied_reference {
+                Some((reference, value))
+                    if self.range == (start..end)
+                        && reference
+                            .matches(binding_id, &self.selection.normalized_range_utf16)
+                        && self.raw_value.is_none()
+                        && value.is_finite() =>
+                {
+                    self.raw_value = Some(value);
+                    start.checked_add(literal_len).map(|end| start..end)
+                }
+                _ => None,
+            }
+        } else if matches!(
+            self.selection.kind,
+            LegacyNumericBindingSelectionKind::Consumed
+        ) && self.range.start <= start
+            && end <= self.range.end
+            && (self.range.start != start || self.range.end != end)
+        {
+            // A full reference strictly inside the reduction may change its length.
+            // An exact reference selection is not a parser operand: in particular,
+            // a substituted negative literal has no authored unary operator.
+            rebase(self.range.end).map(|end| self.range.start..end)
+        } else {
+            None
+        };
+        if let Some(range) = replace {
+            self.range = range;
+            self.splices.push(LegacySpliceBoundary {
+                original: start..end,
+                replacement_len: literal_len,
+            });
+        } else {
+            self.invalid = true;
+        }
+    }
+
+    fn finish(self, element: &Value) -> Option<LegacyNumericBindingProjection<'a>> {
+        let materialized = numeric_expression(element, self.selection.parameter_key)?;
+        if self.invalid
+            || materialized.len() != self.current_len
+            || materialized.len() > 1_048_576
+            || (!self.matched_entry && materialized != self.selection.normalized_expression)
+            || materialized.get(self.range.clone()).is_none()
+        {
+            return None;
+        }
+        let raw_reference = if matches!(
+            self.selection.kind,
+            LegacyNumericBindingSelectionKind::RawReference { .. }
+        ) {
+            Some((self.selection.normalized_range_utf16, self.raw_value?))
+        } else {
+            None
+        };
+        Some(LegacyNumericBindingProjection {
+            normalized_expression: self.selection.normalized_expression,
+            actual_range: self.range,
+            actual_len: self.current_len,
+            kind: self.selection.kind,
+            raw_reference,
+            splices: self.splices,
+        })
+    }
 }
 
 enum NumericInspectionOwner<'a> {
@@ -1098,7 +1483,8 @@ impl NumericBindingPosition {
     }
 }
 
-fn apply_numeric_bindings_with_inspection(
+#[allow(clippy::too_many_arguments)]
+fn apply_numeric_bindings_with_inspection<const OBSERVE_LEGACY: bool>(
     element: &Value,
     entries: Option<&Vec<ValidatedNumericBinding>>,
     resolver: &dyn ScalarDocumentBindingResolver,
@@ -1109,6 +1495,7 @@ fn apply_numeric_bindings_with_inspection(
         NumericInspectionOwner<'_>,
         &mut Option<(InspectionFrame, f64)>,
     )>,
+    mut legacy_projection: Option<&mut LegacySpliceProjection<'_>>,
 ) -> Result<Value, Vec<DependencyError>> {
     let Some(entries) = entries else {
         return Ok(element.clone());
@@ -1116,6 +1503,10 @@ fn apply_numeric_bindings_with_inspection(
     let mut materialized = element.clone();
     let mut errors = Vec::new();
     for entry in entries {
+        let trace_splice = OBSERVE_LEGACY
+            && legacy_projection
+                .as_deref_mut()
+                .is_some_and(|projection| projection.enter(entry));
         // Generated numeric spelling may contain remapped geometry ids. The
         // validated source template owns the typed sidecar's integrity check.
         let canonical_source = if entry.typed_expression.is_some() && geometry_element_ids.is_some()
@@ -1233,6 +1624,11 @@ fn apply_numeric_bindings_with_inspection(
                 break;
             };
             expression.replace_range(start..end, &literal);
+            if trace_splice {
+                if let Some(projection) = legacy_projection.as_deref_mut() {
+                    projection.splice(start, end, literal.len(), Some((reference, value)));
+                }
+            }
         }
         if entry_failed {
             continue;
@@ -1414,6 +1810,8 @@ mod tests {
             transformation_dependency_plans: None,
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
+            optional_geometry_iteration_sources: Default::default(),
+            explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
@@ -1476,6 +1874,8 @@ mod tests {
             transformation_dependency_plans: None,
             geometry_input_targets: HashMap::new(),
             geometry_collection_nodes: HashMap::new(),
+            optional_geometry_iteration_sources: Default::default(),
+            explicit_none_geometry_binders: std::collections::HashSet::new(),
             geometry_value_binders: HashMap::new(),
             generated_input_values: Default::default(),
             for_group_generated_rows: Vec::new(),
@@ -1507,6 +1907,215 @@ mod tests {
     impl ScalarDocumentBindingResolver for StubResolver {
         fn resolve_binding(&self, _binding_id: &str, _state: &EvaluationState) -> ScalarEvaluation {
             self.0.clone()
+        }
+    }
+
+    #[test]
+    fn legacy_projection_follows_the_same_validated_generated_splices_once() {
+        use LegacyNumericBindingSelectionKind::{Consumed, Operator};
+        let source = "distance(点😀, B)\r\n + offset + i";
+        let occurrence = |needle: &str| {
+            let start = source.rfind(needle).unwrap();
+            let left = source[..start].encode_utf16().count();
+            left..left + needle.encode_utf16().count()
+        };
+        let offsets = occurrence("offset");
+        let iteration = occurrence("i");
+        let element = point_with_expression(source);
+        let entries = validate_numeric_bindings_payload(
+            &json!([numeric_entry(
+                source,
+                None,
+                json!([
+                    {"bindingId":"offset", "name":"offset",
+                     "expressionStart":offsets.start, "expressionEnd":offsets.end},
+                    {"bindingId":"i", "name":"i",
+                     "expressionStart":iteration.start, "expressionEnd":iteration.end}
+                ])
+            )]),
+            &HashMap::from([("p", &element)]),
+            &HashSet::from(["offset", "i"]),
+        )
+        .unwrap();
+
+        struct CountingResolver {
+            calls: std::cell::RefCell<Vec<String>>,
+            fail_offset: bool,
+        }
+
+        impl ScalarDocumentBindingResolver for CountingResolver {
+            fn resolve_binding(&self, id: &str, _: &EvaluationState) -> ScalarEvaluation {
+                self.calls.borrow_mut().push(id.to_owned());
+                ScalarEvaluation::Ok {
+                    r#type: ScalarType::Number,
+                    value: ScalarValue::Number(match id {
+                        "i" => 3.0,
+                        "offset" if self.fail_offset => f64::NAN,
+                        "offset" => -12.0,
+                        _ => panic!("unexpected binding: {id}"),
+                    }),
+                }
+            }
+        }
+
+        let mut generated = element.clone();
+        generated["id"] = json!("p@loop:1");
+        let resolver = CountingResolver {
+            calls: Default::default(),
+            fail_offset: false,
+        };
+        let select = |range, kind| LegacyNumericBindingSelection {
+            element_id: "p@loop:1",
+            binding_owner_id: "p",
+            parameter_key: "x",
+            normalized_expression: source,
+            normalized_range_utf16: range,
+            kind,
+        };
+        let eval = |selection, resolver: &CountingResolver| {
+            apply_numeric_bindings_for_legacy_observation(
+                &generated,
+                Some(&entries),
+                resolver,
+                None,
+                &mut state(element.clone()),
+                None,
+                selection,
+            )
+        };
+        let output = "distance(点😀, B)\r\n + -12 + 3";
+        let first = output.rfind(" + 3").unwrap();
+        let (value, selection) = eval(select(0..offsets.end, Consumed), &resolver).unwrap();
+        assert_eq!(numeric_expression(&value, "x"), Some(output));
+        let selection = selection.unwrap();
+        assert!(
+            matches!(selection.parser_selection(), LegacyNumericSelection::Consumed(range) if range == (0..first))
+        );
+        assert_eq!(
+            selection.project_consumed_to_normalized(0..first),
+            Some(0..offsets.end)
+        );
+        assert!(selection
+            .project_consumed_to_normalized(0..output.len())
+            .is_none());
+        assert_eq!(*resolver.calls.borrow(), ["i", "offset"]);
+        let (_, selection) = eval(select(occurrence("+"), Operator), &resolver).unwrap();
+        let selection = selection.unwrap();
+        assert!(
+            matches!(selection.parser_selection(), LegacyNumericSelection::Operator(range) if range == (first + 1..first + 2))
+        );
+        assert_eq!(
+            selection.project_consumed_to_normalized(0..output.len()),
+            Some(0..iteration.end)
+        );
+        let inside_replacement = output.find("-12").unwrap() + 1;
+        assert!(selection
+            .project_consumed_to_normalized(inside_replacement..output.len())
+            .is_none());
+        let middle_of_emoji = output.find('😀').unwrap() + 1;
+        assert!(selection
+            .project_consumed_to_normalized(middle_of_emoji..output.len())
+            .is_none());
+
+        let first_plus = source.find('+').unwrap();
+        let first_plus = source[..first_plus].encode_utf16().count();
+        let (_, first_op) = eval(select(first_plus..first_plus + 1, Operator), &resolver).unwrap();
+        let first_op = first_op.unwrap();
+        assert_eq!(
+            first_op.project_consumed_to_normalized(0..first),
+            Some(0..offsets.end)
+        );
+        assert!(first_op
+            .project_consumed_to_normalized(0..inside_replacement)
+            .is_none());
+        for (range, kind) in [
+            (offsets.clone(), Consumed),
+            (offsets.start + 1..iteration.end, Consumed),
+            (offsets.clone(), Operator),
+            (11..12, Consumed), // Inside the emoji's UTF-16 surrogate pair.
+        ] {
+            assert!(eval(select(range, kind), &resolver).unwrap().1.is_none());
+        }
+        // Use the actual point coordinate parser to obtain both ranges,
+        // rather than deriving the displayed reduction from an operator token.
+        use super::super::point_anchor::computed_point;
+        use super::super::point_evaluators::{
+            evaluate_free_point_with_legacy_observation, FreePointAxis,
+        };
+        let variables = (HashMap::new(), HashMap::new());
+        for (projection, expected, normalized_end) in [
+            (first_op, -7.0, offsets.end),
+            (selection, -4.0, iteration.end),
+        ] {
+            let mut eval_state = state(generated.clone());
+            for (id, x, y) in [("点😀", 0.0, 0.0), ("B", 3.0, 4.0)] {
+                eval_state
+                    .computed_geometry
+                    .insert(id.to_owned(), computed_point(id, id, x, y));
+            }
+            let actual = evaluate_free_point_with_legacy_observation(
+                &value,
+                &variables,
+                &mut eval_state,
+                FreePointAxis::X,
+                projection.parser_selection(),
+            )
+            .unwrap();
+            assert_eq!(actual.value, expected);
+            assert_eq!(
+                projection.project_consumed_to_normalized(actual.consumed),
+                Some(0..normalized_end),
+            );
+        }
+
+        let mut wrong_owner = select(occurrence("+"), Operator);
+        wrong_owner.binding_owner_id = "not-p";
+        assert!(eval(wrong_owner, &resolver).unwrap().1.is_none());
+        let mut stale = select(occurrence("+"), Operator);
+        stale.normalized_expression = "stale";
+        assert!(eval(stale, &resolver).unwrap().1.is_none());
+        let failing = CountingResolver {
+            calls: Default::default(),
+            fail_offset: true,
+        };
+        assert!(eval(select(occurrence("+"), Operator), &failing).is_err());
+        assert_eq!(*failing.calls.borrow(), ["i", "offset"]);
+
+        let ordinary = apply_numeric_bindings(
+            &generated,
+            Some(&entries),
+            &resolver,
+            None,
+            &mut state(element),
+        )
+        .unwrap();
+        assert_eq!(ordinary, value);
+    }
+
+    #[test]
+    fn splice_projection_rejects_non_descending_or_ambiguous_traces() {
+        let source = "a + b";
+        let element = point_with_expression(source);
+        let make = || {
+            LegacySpliceProjection::new(
+                &element,
+                LegacyNumericBindingSelection {
+                    element_id: "p",
+                    binding_owner_id: "p",
+                    parameter_key: "x",
+                    normalized_expression: source,
+                    normalized_range_utf16: 0..5,
+                    kind: LegacyNumericBindingSelectionKind::Consumed,
+                },
+            )
+            .unwrap()
+        };
+        for sequence in [[(0, 1), (4, 5)], [(4, 5), (4, 5)]] {
+            let mut projection = make();
+            for (start, end) in sequence {
+                projection.splice(start, end, 1, None);
+            }
+            assert!(projection.finish(&element).is_none());
         }
     }
 

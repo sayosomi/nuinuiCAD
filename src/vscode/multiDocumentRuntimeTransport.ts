@@ -1,3 +1,4 @@
+import { canvasExampleCopyOccurrenceFor, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
@@ -30,7 +31,7 @@ import { canvasLayerSourceDocumentFor, canvasSavedLayerSourceDocumentFor } from 
 import type { CanvasLayerSourceDocument } from "../model/canvasLayerPresentation";
 import type { DslReferencePickTarget, LogicalStatement, LogicalStatementSourceMap } from "@nuinuicad/nui-language";
 import {
-  anchorReferenceElementId, hasIsolatedRootTransformCopyFailure, parseDslAuthoredEndpointReference, parseDslSourceReference, physicalSpanForLogicalRange, sourceOwnerForRuntimeElementId
+  anchorReferenceElementId, hasIsolatedRootTransformCopyFailure, parseDslAuthoredEndpointReference, parseDslSourceReference, physicalSpanForLogicalRange, queryDslCanvasSourceDefinitionQualified, sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
 import type {
   DuplicateSnapshotRuntimeSourceOwnership,
@@ -119,6 +120,8 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
   partialEvaluation?: true;
   /** Compiler errors leave this graph without source mutation authority. */
   evaluationOnly?: true;
+  /** Fresh, independently proved geometry outside an unassigned reference closure. */
+  unassignedReferenceDraft?: true;
   /** Uses the exact compiled Host root and Rust input without Module materialization. */
   rootOnly?: true;
   graphRevision: number;
@@ -142,6 +145,8 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     generatedReferenceRoots?: readonly (readonly [ElementId, GeneratedCanvasReferenceRoot])[];
     /** Narrow compiler-verified owner evidence; never includes ModuleRuntimeContext. */
     sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
+    /** Mirror owners with a proven direct caller in this exact root frame. */
+    directExternalMirrorNavigationIds?: readonly ElementId[];
   };
 };
 
@@ -162,6 +167,8 @@ export type VscodeMultiDocumentRevealMaterialization = {
 export type VscodeMultiDocumentCanvasRuntimePresentation = {
   rootOnly?: true;
   evaluationOnly?: true;
+  /** Fresh, independently proved geometry outside an unassigned reference closure. */
+  unassignedReferenceDraft?: true;
   graphRevision: number;
   rootDocumentId: string;
   rootSourceRevision: number;
@@ -173,6 +180,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   sourceEditing?: VscodeMultiDocumentCanvasSourceEditingDocument;
   generatedReferenceRoots?: ReadonlyMap<ElementId, GeneratedCanvasReferenceRoot>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
+  directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
 };
 
 const serializeStatementMap = (statementMap: StatementMap): SerializedStatementMap => ({
@@ -528,18 +536,21 @@ export const isProvenVscodeMissingSegmentPickTarget = (compiled: CompiledDslDocu
  * consumed by the VS Code Canvas. This is deliberately the only production
  * runtime projection; the Webview never rebuilds the graph or compiler state.
  */
-export const projectVscodeMultiDocumentCanvasRuntime = ({
+const projectCanvasRuntime = ({
   graph,
   compiled,
-  graphRevision
+  graphRevision,
+  unassignedDraft = false
 }: {
   graph: MultiDocumentImportGraph<unknown>;
   compiled: CompiledDslDocument;
   graphRevision: number;
+  unassignedDraft?: boolean;
 }): VscodeMultiDocumentCanvasRuntimeSnapshot | null => {
   if (!graph.valid || graph.rootSource.kind !== "root-current") return null;
-  const evaluationOnly = hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics);
-  if (evaluationOnly
+  const isolatedFailure = hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics);
+  const evaluationOnly = unassignedDraft || isolatedFailure;
+  if (isolatedFailure
     ? (compiled.bindingIssueDiagnostics ?? []).some(diagnostic => diagnostic.severity === "error")
     : hasGatingError(compiled)) return null;
   const document = exactLastGoodDocument(compiled);
@@ -574,7 +585,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   });
   const requiresModuleRuntime = hasCrossDocumentMaterialization || hasImportedInstance;
   const requiresRootOnlyRuntime = hasImportedNominalRecordDependency(graph, compiled);
-  if (!requiresModuleRuntime && (!requiresRootOnlyRuntime || evaluationOnly)) return null;
+  if (!requiresModuleRuntime && (!requiresRootOnlyRuntime || evaluationOnly) && !unassignedDraft) return null;
 
   const provenMissingSegmentEndpoints = requiresModuleRuntime
     ? provenMissingSegmentEndpointsFor(document, graph)
@@ -589,6 +600,22 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   );
   if (!preparedRustEvaluation.rustEligible) return null;
   const sourceOwnership = sourceOwnershipFor(document, graph, graphRevision);
+  const directExternalMirrorNavigationIds = !evaluationOnly && requiresModuleRuntime
+    ? document.document.elements.flatMap(element => {
+      if (element.type !== "symmetricCopyLine" || !compiled.statementMap) return [];
+      const owner = sourceOwnerForRuntimeElementId({
+        statementMap: compiled.statementMap,
+        moduleMaterialization: materialization,
+        moduleRuntimeContext: context
+      }, element.id);
+      if (owner?.kind !== "moduleBody" || owner.source?.kind !== "dependency-saved" ||
+          owner.origin?.runtimeInstancePath?.length !== 1 || owner.origin.instancePath.length !== 1) return [];
+      const target = queryDslCanvasSourceDefinitionQualified({
+        source: graph.rootSource, compiled, runtimeElementId: element.id
+      });
+      return target?.source.kind === "root-current" && target.source.documentId === graph.rootDocumentId
+        ? [element.id] : [];
+    }) : [];
   const generatedReferenceRoots = !evaluationOnly && !provenMissingSegmentEndpoints?.size
     ? [...generatedCanvasReferenceRoots(document)]
     : [];
@@ -600,7 +627,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
     document: document.document
   });
 
-  if (!requiresModuleRuntime) {
+  if (!requiresModuleRuntime && (!unassignedDraft || !materialization)) {
     const sourceEditing = serializeSourceEditingDocument(document);
     if (
       !sourceEditing ||
@@ -610,6 +637,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
     ) return null;
     return {
       rootOnly: true,
+      ...(unassignedDraft ? { partialEvaluation: true, evaluationOnly: true, unassignedReferenceDraft: true } : {}),
       graphRevision,
       rootDocumentId: String(graph.rootDocumentId),
       rootSourceRevision: graph.rootSource.sourceRevision,
@@ -618,7 +646,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
         instanceBaseGeometrySnapshots: [],
         layerSourceDocuments: [rootLayerSourceDocument],
         origins: [],
-        sourceEditing,
+        ...(!unassignedDraft ? { sourceEditing } : {}),
         ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
         sourceOwnership
       }
@@ -630,6 +658,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
   return {
     ...(provenMissingSegmentEndpoints?.size || evaluationOnly ? { partialEvaluation: true } : {}),
     ...(evaluationOnly ? { evaluationOnly: true } : {}),
+    ...(unassignedDraft ? { unassignedReferenceDraft: true } : {}),
     graphRevision,
     rootDocumentId: String(graph.rootDocumentId),
     rootSourceRevision: graph.rootSource.sourceRevision,
@@ -658,6 +687,7 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
       ...(!evaluationOnly ? { sourceEditing: serializeSourceEditingDocument(document) } : {}),
       ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
       sourceOwnership,
+      ...(directExternalMirrorNavigationIds.length ? { directExternalMirrorNavigationIds } : {}),
       revealMaterialization: {
         executionStatements: materialization.executionStatements,
         sourceExecutionUnits: materialization.sourceExecutionUnits,
@@ -673,6 +703,18 @@ export const projectVscodeMultiDocumentCanvasRuntime = ({
       }
     }
   };
+};
+
+export const projectVscodeMultiDocumentCanvasRuntime = (
+  input: Omit<Parameters<typeof projectCanvasRuntime>[0], "unassignedDraft">
+): VscodeMultiDocumentCanvasRuntimeSnapshot | null => {
+  const draft = input.compiled.unassignedReferenceDraft?.compiled;
+  if (!draft) return projectCanvasRuntime(input);
+  const original = input.compiled.moduleRuntimeContext;
+  const graph = draft.moduleRuntimeContext?.graph;
+  if (!original || original.graph !== input.graph || !graph || graph.rootSource !== input.graph.rootSource ||
+      graph.dependencyFingerprints !== input.graph.dependencyFingerprints) return null;
+  return projectCanvasRuntime({ graph, compiled: draft, graphRevision: input.graphRevision, unassignedDraft: true });
 };
 
 /**
@@ -750,6 +792,24 @@ export const projectVscodeMultiDocumentCanvasIdentity = ({
   };
 };
 
+/** Publish just canonical copy occurrences without changing local Canvas rendering. */
+export const projectVscodeLocalExampleCopyOccurrences = (
+  graph: MultiDocumentImportGraph<unknown>, compiled: CompiledDslDocument
+): readonly CanvasExampleCopyOccurrence[] => {
+  const document = exactLastGoodDocument(compiled);
+  const context = document?.moduleRuntimeContext;
+  if (!graph.valid || !document || !context?.valid || context.graph !== graph ||
+      context.rootDocumentId !== graph.rootDocumentId ||
+      document.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
+      document.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
+      document.statementMap.sourceRevision !== graph.rootSource.sourceRevision || hasGatingError(compiled)) return [];
+  return [...(compiled.moduleMaterialization?.originByRuntimeElementId.keys() ?? [])]
+    .flatMap(runtimeElementId => {
+      const occurrence = canvasExampleCopyOccurrenceFor(compiled, runtimeElementId, graph.rootDocumentId);
+      return occurrence ? [occurrence] : [];
+    });
+};
+
 /** Rehydrate only the presentation maps needed by Canvas helpers. */
 export const canvasRuntimePresentationFor = (
   snapshot: VscodeMultiDocumentCanvasRuntimeSnapshot
@@ -760,6 +820,8 @@ export const canvasRuntimePresentationFor = (
   return {
     ...(snapshot.rootOnly ? { rootOnly: true as const } : {}),
     ...(snapshot.evaluationOnly ? { evaluationOnly: true as const } : {}),
+    ...(snapshot.unassignedReferenceDraft && snapshot.evaluationOnly && snapshot.partialEvaluation
+      ? { unassignedReferenceDraft: true as const } : {}),
     graphRevision: snapshot.graphRevision,
     rootDocumentId: snapshot.rootDocumentId,
     rootSourceRevision: snapshot.rootSourceRevision,
@@ -790,6 +852,10 @@ export const canvasRuntimePresentationFor = (
     ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
         snapshot.modulePresentation.generatedReferenceRoots?.length
       ? { generatedReferenceRoots: new Map(snapshot.modulePresentation.generatedReferenceRoots) }
+      : {}),
+    ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
+        snapshot.modulePresentation.directExternalMirrorNavigationIds?.length
+      ? { directExternalMirrorNavigationIds: new Set(snapshot.modulePresentation.directExternalMirrorNavigationIds) }
       : {}),
     ...(snapshot.modulePresentation.sourceOwnership
       ? { sourceOwnership: snapshot.modulePresentation.sourceOwnership }

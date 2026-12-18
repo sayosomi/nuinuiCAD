@@ -118,3 +118,49 @@ it("debits every retained ancestry identity before materializing the row", () =>
   expect(result.nodeCount).toBe(19_995);
   expect(result.rows.every(row => row.nodes === 31)).toBe(true);
 });
+
+it("parses only the bounded ordered Module selector shape and echoes the exact instance", async () => {
+  const { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector } = await import("./localLoopInspectionPayload");
+  const moduleSelector = {
+    ...selector,
+    moduleInstanceId: "actual-instance",
+    ownerStatementId: "canonical-mutation-owner",
+    ownerElementId: "materialized-loop-element",
+    scopeId: "actual-module-loop-scope",
+    iterationBindingId: "actual-module-binder",
+    requiresExecutionOrdering: true,
+    selected: { ...selector.selected, bindingId: "materialized-binding", statementId: "materialized-declaration" }
+  } as const;
+  const parsed = parseLocalLoopInspectionSelector(moduleSelector);
+  expect(parsed).toEqual(moduleSelector);
+  expect(sameLocalLoopInspectionSelector(parsed, { ...parsed!, moduleInstanceId: "different-instance" })).toBe(false);
+  expect(createLocalLoopInspectionCapture(parsed!, { route: "generic", iterationCount: 1 })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, requiresExecutionOrdering: false })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, moduleInstanceId: moduleSelector.ownerElementId })).toBeUndefined();
+  const generated = { ...moduleSelector, ancestor: { ownerId: "root-range" } };
+  expect(parseLocalLoopInspectionSelector(generated)).toEqual(generated);
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector,
+    ancestor: { ownerId: "nested-range", lineage: ["root-range", "nested-range"] } })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector,
+    ancestor: { ownerId: moduleSelector.moduleInstanceId } })).toBeUndefined();
+  expect(sameLocalLoopInspectionSelector(parsed, generated)).toBe(false);
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, selected: { kind: "binder" } })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector({ ...moduleSelector, moduleInstanceId: undefined })).toBeUndefined();
+  expect(parseLocalLoopInspectionSelector(selector)).toEqual(selector);
+});
+
+it("applies the remaining request allowance without mistaking an empty invocation for truncation", () => {
+  const limits = {rows: 0, nodes: 0, bytes: 4096};
+  const empty = createLocalLoopInspectionCapture(selector, {route: "generic", iterationCount: 0}, limits)!;
+  expect(empty.finish("complete")).toMatchObject({status: "complete", nodeCount: 0, rows: []});
+  const skipped = createLocalLoopInspectionCapture(selector, {route: "generic", iterationCount: 1}, limits)!;
+  expect(skipped.budgetForNext()).toBeUndefined();
+  skipped.retire(0, 7, retired, {kind:"success", value:{kind:"number", value:7}, nodes:1});
+  expect(skipped.finish("complete")).toMatchObject({status:"truncated", nodeCount:0, rows: []});
+  const single = createLocalLoopInspectionCapture(selector, {route: "generic", iterationCount: 2},
+    {rows: 1, nodes: 2, bytes: 4096})!;
+  single.retire(0, 7, retired, {kind:"success", value:{kind:"number", value:7}, nodes:1});
+  expect(single.budgetForNext()).toBeUndefined();
+  single.retire(1, 8, retired, {kind:"success", value:{kind:"number", value:8}, nodes:1});
+  expect(single.finish("complete")).toMatchObject({status:"truncated", nodeCount:2, rows:[{ordinal:0}]});
+});

@@ -16,8 +16,7 @@ const forGroup: ForGroupElement = {
   variableName: "i",
   min: 0,
   max: 1,
-  step: 1,
-  showGenerated: true
+  step: 1
 };
 
 const basePoints: CadElement[] = [
@@ -247,8 +246,7 @@ describe("expandForGroupIteration (nested forGroup ownership and iteration conte
     variableName: "i",
     min: 0,
     max: 1,
-    step: 1,
-    showGenerated: false
+    step: 1
   };
   const innerForGroupTemplate: ForGroupElement = {
     id: "inner",
@@ -259,7 +257,6 @@ describe("expandForGroupIteration (nested forGroup ownership and iteration conte
     min: 0,
     max: 2,
     step: 1,
-    showGenerated: false,
     parentGroupId: "outer"
   };
   const pointTemplate: FreePointElement = {

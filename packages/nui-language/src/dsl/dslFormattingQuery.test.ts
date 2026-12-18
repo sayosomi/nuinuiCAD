@@ -32,6 +32,20 @@ it("#1831 keeps authored suffixes intact while formatting their enclosing statem
   expect(compileDslDocument(formatted).diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
 });
 
+it("#2561 keeps unassigned references exact and idempotent on format and reopen", () => {
+  const source = "nui 1\npoint A = coordinate(x:1,y:2)\nline L = segment(start:<?>,end:<?>)\npoint Later = coordinate(x:3,y:4)";
+  const formatted = applyEdits(source, format(source));
+  expect(formatted).not.toBe(source);
+  expect(formatted.match(/<\?>/g)).toEqual(["<?>", "<?>"]);
+  expect(format(formatted)).toEqual([]);
+  const compiled = compileDslDocument(formatted);
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.map(item => item.code)).toEqual([
+    "unassigned-geometry-reference", "unassigned-geometry-reference"
+  ]);
+  expect(compiled.unassignedReferenceDraft?.compiled.document?.elements.map(item => item.name)).toEqual(["A", "Later"]);
+});
+
 const defaultOptions: DslFormattingOptions = { tabSize: 2, insertSpaces: true };
 
 const format = (
@@ -620,6 +634,13 @@ describe("nui source formatting query", () => {
       "    2",
       "}"
     ].join("\n"));
+  });
+
+  it("keeps an operator-leading RHS attached when formatting an equal-prefix input", () => {
+    const source = ["group G {", "  const a: number = 5", "  - 3", "  const intact: number = 20", "}"].join("\n");
+    const formatted = formatText(source);
+    expect(formatted).toBe(["group G {", "  const a: number = 5", "    - 3", "  const intact: number = 20", "}"].join("\n"));
+    expect(format(formatted)).toEqual([]);
   });
 
   it("leaves incomplete calls and missing values unchanged while formatting independent safe statements", () => {

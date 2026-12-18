@@ -12,7 +12,8 @@ import {
   createLazyScalarProgramEvaluator,
   finalizeScalarProgramEvaluation,
   createScalarProgramCollectionResolver,
-  type ScalarProgramEvaluation
+  type ScalarProgramEvaluation,
+  type ScalarProgramCollectionSnapshot
 } from "../scalars/declarationEvaluator";
 import {
   createIncrementalLinearMutationEvaluator,
@@ -113,6 +114,7 @@ export type LinearScalarBindingResolver = {
 };
 
 export type DocumentGeometryRuntime = {
+  resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined;
   resolveIterationGeometryProperty?: (
     reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>, sourceOrder: number
   ) => ScalarEvaluation;
@@ -159,7 +161,9 @@ const indexReaderForProperty = (reference: TypedScalarGeometryPropertyReferenceN
   observer?: OccurrenceIndexObserver): OccurrenceIndexResolver => {
   if (!observer) return evaluate;
   const target = reference.geometryCollectionPropertyArgument?.target;
-  const borrowed = target?.kind === "geometryCollectionIndex" ? target.index : undefined;
+  const borrowed = target?.kind === "geometryCollectionIndex" ? target.index
+    : reference.forGroupOccurrenceTemplateElementId && !reference.forGroupInputBindingId
+      ? reference.forGroupOccurrenceIndex : undefined;
   return borrowed
     ? (expression, order) => evaluate(expression, order, expression === borrowed ? observer : undefined)
     : evaluate;
@@ -483,7 +487,8 @@ export const geometryCollectionLengthForNode = (
   node: GeometryInputCollectionNode,
   environmentFor: (sourceOrder: number) => ScalarEvaluationEnvironment,
   resolveSourceCollectionNode?: (valueId: string) => GeometryInputCollectionNode | undefined,
-  seen: ReadonlySet<string> = new Set()
+  seen: ReadonlySet<string> = new Set(),
+  onRangeSourceError?: (issueCode: string) => void
 ): number | undefined => {
   if (node.kind === "none") return undefined;
   if (node.kind === "leaf") return node.targets.length;
@@ -495,13 +500,22 @@ export const geometryCollectionLengthForNode = (
           sourceNode,
           environmentFor,
           resolveSourceCollectionNode,
-          new Set([...seen, node.collectionValueId])
+          new Set([...seen, node.collectionValueId]), onRangeSourceError
         )
       : undefined;
   }
   if (node.kind === "geometryValueMap") {
+    if (node.source.kind === "scalar") {
+      if (node.source.capturedMembers) return node.source.capturedMembers.length;
+      const environment = environmentFor(node.executionPosition);
+      const resolved = environment.lookupCollectionLengthEvaluation?.(node.source.valueId) ??
+        environment.lookupCollectionLength?.(node.source.valueId);
+      if (typeof resolved === "number") return resolved;
+      if (resolved?.status === "error") onRangeSourceError?.(resolved.issueCode);
+      return undefined;
+    }
     if (node.source.kind === "node") {
-      return geometryCollectionLengthForNode(node.source.node, environmentFor, resolveSourceCollectionNode, seen);
+      return geometryCollectionLengthForNode(node.source.node, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
     }
     if (seen.has(node.source.valueId)) return undefined;
     const sourceNode = resolveSourceCollectionNode?.(node.source.valueId);
@@ -510,18 +524,24 @@ export const geometryCollectionLengthForNode = (
           sourceNode,
           environmentFor,
           resolveSourceCollectionNode,
-          new Set([...seen, node.source.valueId])
+          new Set([...seen, node.source.valueId]), onRangeSourceError
         )
       : undefined;
   }
   if (node.kind === "if") {
     const condition = evaluateTypedExpression(node.condition, environmentFor(node.sourceOrder));
     if (condition.status !== "ok" || condition.value.kind !== "boolean") return undefined;
-    return geometryCollectionLengthForNode(condition.value.value ? node.thenBranch : node.elseBranch, environmentFor, resolveSourceCollectionNode, seen);
+    return geometryCollectionLengthForNode(condition.value.value ? node.thenBranch : node.elseBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
   }
   if (node.kind === "coalesce") {
-    return geometryCollectionLengthForNode(node.leftBranch, environmentFor, resolveSourceCollectionNode, seen) ??
-      geometryCollectionLengthForNode(node.rightBranch, environmentFor, resolveSourceCollectionNode, seen);
+    let issue: string | undefined;
+    const left = geometryCollectionLengthForNode(node.leftBranch, environmentFor, resolveSourceCollectionNode, seen,
+      code => { issue = code; });
+    if (issue !== undefined) {
+      onRangeSourceError?.(issue);
+      return undefined;
+    }
+    return left ?? geometryCollectionLengthForNode(node.rightBranch, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError);
   }
   const scrutinee = evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder));
   if (scrutinee.status !== "ok") return undefined;
@@ -530,10 +550,11 @@ export const geometryCollectionLengthForNode = (
     : scrutinee.value.kind === "choice" ? scrutinee.value.value : undefined;
   if (label === undefined) return undefined;
   const arm = node.arms.find((candidate) => candidate.label === label);
-  return arm ? geometryCollectionLengthForNode(arm.value, environmentFor, resolveSourceCollectionNode, seen) : undefined;
+  return arm ? geometryCollectionLengthForNode(arm.value, environmentFor, resolveSourceCollectionNode, seen, onRangeSourceError) : undefined;
 };
 
 type GeometryCollectionNodeRuntime = {
+  onRangeSourceError?: (issueCode: string) => void;
   resolveSourceCollectionNode?: (valueId: string) => GeometryInputCollectionNode | undefined;
   materializeGeometryValueMap?: (
     target: Extract<GeometryInputTarget, { kind: "geometryValueMap" }>
@@ -565,6 +586,27 @@ export const resolveGeometryCollectionMemberForNode = (
       : undefined;
   }
   if (node.kind === "geometryValueMap") {
+    const scalarSource = node.source.kind === "scalar" ? node.source : undefined;
+    if (scalarSource) {
+      if (!Number.isSafeInteger(index) || index < 0) return undefined;
+      const member = scalarSource.capturedMembers
+        ? scalarSource.capturedMembers[index]
+        : (() => {
+          const result = environmentFor(node.executionPosition).lookupCollectionIndex?.(
+            scalarSource.valueId, index, { kind: "number" }, null, node.executionPosition
+          );
+          if (result?.status === "error") runtime?.onRangeSourceError?.(result.issueCode);
+          return result?.status === "ok" && result.value.kind === "number" ? result.value.value : undefined;
+        })();
+      if (member === undefined || !Number.isFinite(member)) return undefined;
+      return {
+        kind: "geometryValueMap", binderId: node.binderId,
+        occurrence: { sourceStatementId: node.sourceStatementId, instancePath: node.instancePath, mappedMemberIndex: index,
+          ...(node.runtimeGeneration === undefined ? {} : { runtimeGeneration: node.runtimeGeneration }) },
+        geometryType: node.geometryType, source: { kind: "rangeNumber", value: member },
+        program: node.program, executionPosition: node.executionPosition, declaredInterfaceType: node.declaredInterfaceType
+      };
+    }
     const sourceNode = node.source.kind === "node"
       ? node.source.node
       : seen.has(node.source.valueId)
@@ -602,8 +644,20 @@ export const resolveGeometryCollectionMemberForNode = (
     return resolveGeometryCollectionMemberForNode(condition.value.value ? node.thenBranch : node.elseBranch, index, environmentFor, runtime, seen);
   }
   if (node.kind === "coalesce") {
-    return resolveGeometryCollectionMemberForNode(node.leftBranch, index, environmentFor, runtime, seen) ??
-      resolveGeometryCollectionMemberForNode(node.rightBranch, index, environmentFor, runtime, seen);
+    let issue: string | undefined;
+    const left = resolveGeometryCollectionMemberForNode(node.leftBranch, index, environmentFor, {
+      ...runtime, onRangeSourceError: code => { issue = code; }
+    }, seen);
+    if (issue !== undefined) {
+      runtime?.onRangeSourceError?.(issue);
+      return undefined;
+    }
+    if (left) return left;
+    const leftLength = geometryCollectionLengthForNode(node.leftBranch, environmentFor,
+      runtime?.resolveSourceCollectionNode, seen, code => { issue = code; });
+    if (issue !== undefined) runtime?.onRangeSourceError?.(issue);
+    if (issue !== undefined || leftLength !== undefined) return undefined;
+    return resolveGeometryCollectionMemberForNode(node.rightBranch, index, environmentFor, runtime, seen);
   }
   const scrutinee = evaluateTypedExpression(node.scrutinee, environmentFor(node.sourceOrder));
   if (scrutinee.status !== "ok") return undefined;
@@ -624,7 +678,9 @@ const resolveDocumentGeometryCollectionEndpoint = (
 ): GeometryCollectionEndpointLookupResult => {
   const node = geometry.geometryCollectionNodesByValueId?.get(target.collectionValueId);
   if (!node) return { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
+  let rangeSourceIssue: string | undefined;
   const collectionRuntime: GeometryCollectionNodeRuntime = {
+    onRangeSourceError: issueCode => { rangeSourceIssue = issueCode; },
     resolveSourceCollectionNode: (valueId) => geometry.geometryCollectionNodesByValueId?.get(valueId),
     materializeGeometryValueMap: (mapped) => {
       const key = geometryValueOccurrenceKey(mapped.occurrence);
@@ -644,13 +700,10 @@ const resolveDocumentGeometryCollectionEndpoint = (
     environmentFor,
     collectionRuntime.resolveSourceCollectionNode
   );
-  if (typeof length !== "number") {
-    return { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
-  }
-  if (index >= length) return { kind: "error", issueCode: "evaluation-collection-index-invalid" };
+  if (typeof length === "number" && index >= length) return { kind: "error", issueCode: "evaluation-collection-index-invalid" };
   const selected = resolveGeometryCollectionMemberForNode(node, index, environmentFor, collectionRuntime);
   const member = selected?.kind === "geometryValueMap" ? collectionRuntime.materializeGeometryValueMap!(selected) : selected;
-  if (!member) return { kind: "error", issueCode: "evaluation-collection-index-unavailable" };
+  if (!member) return { kind: "error", issueCode: rangeSourceIssue ?? "evaluation-collection-index-unavailable" };
   if (member.kind === "coordinate") {
     return target.geometryType === "point" && typeof member.anchor.x === "number" && typeof member.anchor.y === "number"
       ? { kind:"value", geometry:{ kind:"point", x:member.anchor.x, y:member.anchor.y } }
@@ -803,7 +856,7 @@ export const createDocumentScalarBindingResolver = (
     resolveGeometryCollectionEndpoint,
     geometry?.serviceGeometryDemand,
     capture,
-    { statements, ...(iteration ? { iteration } : {}) }
+    { statements, resolveIterationRecord: geometry?.resolveIterationRecord, ...(iteration ? { iteration } : {}) }
   );
   const evaluator = makeEvaluator(inspection);
   const collectionResolver = evaluator.collectionResolver;
@@ -880,8 +933,11 @@ export const createDocumentLinearScalarBindingResolver = (
       }
     : undefined;
   const resolveGeometryTarget = geometry
-    ? (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number): GeometryBuiltinTargetLookupResult | undefined => {
-        return resolveDocumentGeometryTarget(geometry, target, sourceOrder, evaluateOccurrenceIndex);
+    ? (target: ScalarExpressionResolvedGeometryTarget, sourceOrder: number, observer?: OccurrenceIndexObserver): GeometryBuiltinTargetLookupResult | undefined => {
+        const borrowed = target.kind === "forGroupOccurrence" && observer ? target.index : undefined;
+        return resolveDocumentGeometryTarget(geometry, target, sourceOrder, borrowed
+          ? (expression, order) => evaluateOccurrenceIndex(expression, order, expression === borrowed ? observer : undefined)
+          : evaluateOccurrenceIndex);
       }
     : undefined;
   function environmentFor(sourceOrder: number): ScalarEvaluationEnvironment {
@@ -914,7 +970,8 @@ export const createDocumentLinearScalarBindingResolver = (
     resolveGeometryCollectionEndpoint,
     getEarlyDependencyVersionIds,
     geometry?.serviceGeometryDemand,
-    inspection
+    inspection,
+    geometry?.resolveIterationRecord
   );
   const collectionResolver = createScalarProgramCollectionResolver(
     { collectionValues },
@@ -922,7 +979,8 @@ export const createDocumentLinearScalarBindingResolver = (
     resolveGeometryProperty,
     resolveGeometryTarget,
     resolveGeometryCollectionLength,
-    evaluator.resolveCollectionSnapshot,
+    (valueId, sourceOrder, snapshots) => (snapshots ? undefined : geometry?.resolveIterationRecord?.(valueId)) ??
+      evaluator.resolveCollectionSnapshot(valueId, sourceOrder),
     resolveGeometryCollectionEndpoint
   );
   const evaluateOccurrenceIndex = (expression: TypedScalarExpression, sourceOrder: number,
@@ -931,7 +989,13 @@ export const createDocumentLinearScalarBindingResolver = (
     lookupBinding: evaluator.resolveCurrent,
     lookupGeometryProperty: (reference) => resolveDocumentGeometryProperty(geometry!, reference, sourceOrder, resolveGeometryCollectionLength, evaluateOccurrenceIndex, undefined, resolveGeometryCollectionEndpoint),
     lookupGeometryTarget: (target) => resolveDocumentGeometryTarget(geometry!, target, sourceOrder, evaluateOccurrenceIndex),
-    ...collectionResolver?.environmentFor(sourceOrder)
+    ...collectionResolver?.environmentFor(sourceOrder),
+    // The ordinary collection environment supplies an unobserved lookup.
+    // Within a borrowed index, retain the request-local observer for the
+    // exact index of a reached nested property as well.
+    ...(observeIndex && resolveGeometryProperty ? {
+      lookupGeometryProperty: reference => resolveGeometryProperty(reference, sourceOrder, observeIndex)
+    } : {})
   });
   return {
     advanceTo: (position, dependencyReadyVersionIds, dependencyScheduledPrerequisiteVersionIdsByVersionId) => evaluator.advanceTo(

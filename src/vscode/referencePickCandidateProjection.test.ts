@@ -351,3 +351,53 @@ it.each(['upstream', 'downstream', 'completion', 'missing-id', 'duplicate-id', '
   if (mutation === 'fingerprint') snapshot.compiled.moduleRuntimeContext = { valid: false } as never;
   expect(proveTemporarilyCompletedExtract({ target, currentCompiled: compiled, canvasSnapshot: snapshot })).toBeNull();
 });
+
+describe("#2545 terminal tangentOffset line hole", () => {
+  const prefix = `${base}
+path R = from(source: A)
+point B = coordinate(x: 4, y: 0)
+`;
+  const hole = "point Out = tangentOffset(line: , base: B, distance: 3)";
+  const inputFor = (text: string) => {
+    const compiled = compileFreshCanonicalText(text, true).currentCompiled;
+    const source = { normalizedSource: text, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+    const normalizedSourceOffset = text.indexOf("line: ,") + "line: ".length;
+    const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset, semantic: { compiled, sourceRevision: source.sourceRevision } });
+    if (!target) throw new Error("Missing target");
+    const request = { type: "referencePickStartRequest" as const, requestId: 2545, documentUri: "file:///terminal.nui",
+      documentVersion: 1, normalizedSourceOffset, targetProof: referencePickTargetProofFor(text, target)! };
+    return { source, compiled, request };
+  };
+
+  it("evaluates a candidate-only prefix and keeps the original zero-width edit target", () => {
+    const input = inputFor(prefix + hole);
+    const compiled = projectIncompleteReferencePickCandidate(input);
+    expect(compiled).not.toBeNull();
+    if (!compiled) throw new Error("Missing candidate projection");
+    const normalizedSource = compiled.spans.sourceMap.source;
+    expect(normalizedSource).toBe(prefix);
+    const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+    expect(evaluation.errors).toEqual([]);
+    const { result, session } = startVscodeReferencePickCanvasSession({
+      ...input, authoritativeDocumentUri: input.request.documentUri, authoritativeDocumentVersion: 1,
+      evaluation, evaluationIsCurrent: false, candidateSnapshot: {
+        source: { normalizedSource, sourceRevision: compiled.spans.sourceMap.sourceRevision }, compiled, evaluation
+      }
+    });
+    expect(result.status).toBe("started");
+    if (result.status !== "started") throw new Error("Pick was not started");
+    expect(result.candidateReferences.map(reference => reference.base).sort()).toEqual(["A", "R"]);
+    expect(session?.target?.range).toEqual({ from: input.request.normalizedSourceOffset, to: input.request.normalizedSourceOffset });
+    expect(input.source.normalizedSource).toBe(prefix + hole);
+  });
+
+  it("does not project nested, nonterminal, multi-hole or unrelated drafts", () => {
+    for (const text of [
+      prefix + "group G {\n  " + hole + "\n}",
+      prefix + hole + "\npoint After = coordinate(x: 0, y: 0)",
+      prefix + hole.replace("base: B", "base: "),
+    ]) {
+      expect(projectIncompleteReferencePickCandidate(inputFor(text))).toBeNull();
+    }
+  });
+});

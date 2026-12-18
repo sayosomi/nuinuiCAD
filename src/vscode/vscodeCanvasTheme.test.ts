@@ -4,7 +4,8 @@ import {
   compositeCssColorOver,
   contrastRatio,
   parseCssColor,
-  resolveVSCodeCanvasTheme
+  resolveVSCodeCanvasTheme,
+  staleCopyStatusColors
 } from "./vscodeCanvasTheme";
 
 const stylesFor = (values: Record<string, string>) => ({
@@ -364,5 +365,24 @@ describe("resolveVSCodeCanvasTheme", () => {
     expect(theme.pickCandidate).toBe("var(--unknown-color)");
     expect(theme.bezierHandleLine).toBe("color(display-p3 0 0 0)");
     expect(theme.minorGrid).toBe("not-a-color");
+  });
+});
+
+describe("stale reference-copy indicator colors", () => {
+  it.each([
+    ["#ffffff", "#111111", "#000000"],
+    ["#1e1e1e", "#e8e8e8", "#ffb43b"],
+    ["#eeeeee", "#eeeeee", "#eeeeee"],
+    ["#101010", "#101010", "#101010"]
+  ])("keeps the warning edge and text discernible against theme %s", (background, foreground, warning) => {
+    const normal = resolveVSCodeCanvasTheme(stylesFor({
+      "--vscode-editor-background": background,
+      "--vscode-editor-foreground": foreground,
+      "--vscode-editorWarning-foreground": warning
+    }));
+    const marker = staleCopyStatusColors(normal);
+    expect(contrastFor(marker.edge, background)).toBeGreaterThanOrEqual(3);
+    expect(contrastFor(marker.text, marker.edge)).toBeGreaterThanOrEqual(4.5);
+    expect(normal.background).toBe(background);
   });
 });

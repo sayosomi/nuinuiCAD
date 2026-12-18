@@ -1,5 +1,7 @@
+import { parseGeneratedLegacyRangeResult, type GeneratedLegacyRangeResult } from "./generatedLegacyRangeInspection";
+import type { ModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionBatch";
 import type { LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
-import { parseLocalLoopInspectionResult } from "../scalars/localLoopInspectionPayload";
+import { parseLocalLoopInspectionResult, parseModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionPayload";
 import { parseScalarInspectionResult } from "../scalars/scalarInspection";
 import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type {
@@ -325,11 +327,11 @@ export type EvaluationPayload = {
   conditionEvaluationTraces?: Array<{ elementId: ElementId; trace: ConditionEvaluationTrace }>;
   forGroupGeneratedRows?: ForGroupGeneratedRow[];
   moduleParameterOccurrences?: Array<{ bindingKey: string; elementId: ElementId }>;
-  /** Task 25: `forGroup` ids whose generated-result presentation is enabled. */
-  forGroupEffectiveShowGeneratedIds?: ElementId[];
   /** Task 21: Rust && TypeScript share this JSON-friendly binding output. */
   inspectionResult?: ScalarInspectionResult;
   localLoopInspectionResult?: LocalLoopInspectionResult;
+  generatedLegacyRangeInspectionResult?: GeneratedLegacyRangeResult;
+  moduleLoopInspectionBatchResult?: ModuleLoopInspectionBatchResult;
   computedScalarBindings?: ScalarBindingEvaluationPayload[];
   computedScalarBindingVersions?: ScalarBindingVersionEvaluationPayload[];
 };
@@ -383,9 +385,10 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
     ...(result.moduleParameterOccurrences?.size ? {
       moduleParameterOccurrences: Array.from(result.moduleParameterOccurrences, ([bindingKey, elementId]) => ({ bindingKey, elementId }))
     } : {}),
-    forGroupEffectiveShowGeneratedIds: Array.from(result.forGroupEffectiveShowGeneratedIds ?? []),
     ...(result.inspectionResult ? { inspectionResult: result.inspectionResult } : {}),
     ...(result.localLoopInspectionResult ? { localLoopInspectionResult: result.localLoopInspectionResult } : {}),
+    ...(result.generatedLegacyRangeInspectionResult ? { generatedLegacyRangeInspectionResult: result.generatedLegacyRangeInspectionResult } : {}),
+    ...(result.moduleLoopInspectionBatchResult ? { moduleLoopInspectionBatchResult: result.moduleLoopInspectionBatchResult } : {}),
     computedScalarBindings: result.computedScalarBindings
       ? Array.from(result.computedScalarBindings, ([bindingId, evaluation]) => ({ bindingId, evaluation }))
       : undefined,
@@ -403,6 +406,16 @@ const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspecti
 const localLoopInspectionFieldFor = (input: unknown): { localLoopInspectionResult?: LocalLoopInspectionResult } => {
   const localLoopInspectionResult = parseLocalLoopInspectionResult(input);
   return localLoopInspectionResult ? { localLoopInspectionResult } : {};
+};
+
+const generatedLegacyRangeFieldFor = (input: unknown) => {
+  const generatedLegacyRangeInspectionResult = parseGeneratedLegacyRangeResult(input);
+  return generatedLegacyRangeInspectionResult ? { generatedLegacyRangeInspectionResult } : {};
+};
+
+const moduleLoopInspectionBatchFieldFor = (input: unknown): { moduleLoopInspectionBatchResult?: ModuleLoopInspectionBatchResult } => {
+  const moduleLoopInspectionBatchResult = parseModuleLoopInspectionBatchResult(input);
+  return moduleLoopInspectionBatchResult ? { moduleLoopInspectionBatchResult } : {};
 };
 
 type TerminalField = (value: unknown) => boolean;
@@ -516,6 +529,9 @@ export const evaluationPayloadToResult = (
 ): EvaluationResultWithDrawingModifierInspection => ({
   ...inspectionFieldFor(payload.inspectionResult),
   ...localLoopInspectionFieldFor(payload.localLoopInspectionResult),
+  ...(payload.generatedLegacyRangeInspectionResult === undefined ? {}
+    : generatedLegacyRangeFieldFor(payload.generatedLegacyRangeInspectionResult)),
+  ...moduleLoopInspectionBatchFieldFor(payload.moduleLoopInspectionBatchResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
   mirrorCopyPreviews: new Map((payload.mirrorCopyPreviews ?? []).map(({ elementId, preview }) => [elementId, preview])),
   transformationStageGeometry: new Map(
@@ -552,7 +568,6 @@ export const evaluationPayloadToResult = (
   ...(payload.moduleParameterOccurrences?.length ? {
     moduleParameterOccurrences: new Map(payload.moduleParameterOccurrences.map(({ bindingKey, elementId }) => [bindingKey, elementId]))
   } : {}),
-  forGroupEffectiveShowGeneratedIds: new Set(payload.forGroupEffectiveShowGeneratedIds ?? []),
   ...(payload.computedScalarBindings !== undefined
     ? {
         computedScalarBindings: parseComputedScalarBindings(payload.computedScalarBindings)

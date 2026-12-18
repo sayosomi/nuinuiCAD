@@ -47,6 +47,7 @@ type CanvasOverlayProps = {
   ordinaryLabelsPainted?: boolean;
   overlayIdentityCandidates?: CanvasIdentityCandidate[];
   mirrorCopyPreviewLabels?: readonly MirrorCopyPreviewLabel[];
+  mirrorCopySelectionPaths?: readonly MirrorCopySelectionPath[];
   selectedBezierEditingHelper: BezierEditingHelperOverlay | null;
   selectedExtractEditingHelper?: { points: ScreenPoint[] } | null;
   selectedBezierHandles: BezierHandleOverlay[];
@@ -76,6 +77,12 @@ type CanvasOverlayProps = {
   hoverRepresentativeElementId: ElementId | null;
 };
 
+export type MirrorCopySelectionPath = {
+  ownerId: ElementId;
+  points: readonly ScreenPoint[];
+  widthPx: number;
+};
+
 export type MirrorCopyPreviewLabel = {
   ownerId: ElementId;
   name: string;
@@ -102,6 +109,7 @@ export const CanvasOverlay = ({
   ordinaryLabelsPainted = false,
   overlayIdentityCandidates = [],
   mirrorCopyPreviewLabels = [],
+  mirrorCopySelectionPaths = [],
   selectedBezierEditingHelper,
   selectedExtractEditingHelper,
   selectedBezierHandles,
@@ -145,6 +153,10 @@ export const CanvasOverlay = ({
   });
   const candidateOverridesNormal = (elementId: ElementId) =>
     (isNumericReferencePickActive || isLinePickActive) && pickCandidateLineIds.has(elementId);
+  const normalLineSelectionStyle = (width: number, isPickSelected = false) => ({
+    pointerEvents: "none" as const,
+    strokeWidth: Math.max(isPickSelected ? 13 : 10, width + 9)
+  });
   type LineShape =
     | { x1: number; y1: number; x2: number; y2: number }
     | { points: string };
@@ -173,11 +185,7 @@ export const CanvasOverlay = ({
               ? "overlay-selected-line overlay-normal-selection-layer"
               : "overlay-selected-line"}
             data-normal-selection={isPickSelected ? "true" : undefined}
-            style={{
-              pointerEvents: "none",
-              strokeWidth: Math.max(isPickSelected ? 13 : 10,
-                (effectiveDrawingModifierStrokes?.get(elementId)?.widthPx ?? 1) + 9)
-            }}
+            style={normalLineSelectionStyle(effectiveDrawingModifierStrokes?.get(elementId)?.widthPx ?? 1, isPickSelected)}
           />
         ) : null}
         <Line
@@ -322,6 +330,18 @@ export const CanvasOverlay = ({
         />
       );
     })}
+    {mirrorCopySelectionPaths.map(({ ownerId, points, widthPx }, index) => (
+      selectedElementIdSet.has(ownerId) && points.length > 1 ? (
+        <polyline
+          key={`mirror-selection-${ownerId}-${index}`}
+          data-mirror-copy-selection={ownerId}
+          points={points.map(point => `${point.x},${point.y}`).join(" ")}
+          className="overlay-selected-line"
+          style={normalLineSelectionStyle(widthPx)}
+          aria-hidden="true"
+        />
+      ) : null
+    ))}
     {moduleInstanceSelectionFrames.map((frame) => (
       <g
         key={`module-instance-frame-${frame.instanceId}`}

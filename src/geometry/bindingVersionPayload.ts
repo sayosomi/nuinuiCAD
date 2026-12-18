@@ -28,6 +28,11 @@ export type RustBindingMutationPayload = {
     moduleExecutionOwner?: true;
   }[];
   collectionValues?: readonly ScalarProgramCollection[];
+  optionalRecordIterationAuthority?: BindingVersionGraph["optionalRecordIterationAuthority"];
+  moduleLocalOptionalRecordIterations?: BindingVersionGraph["moduleLocalOptionalRecordIterations"];
+  moduleRecordIterationAuthority?: BindingVersionGraph["moduleRecordIterationAuthority"];
+  moduleRequiredRecordCallerAuthority?: BindingVersionGraph["moduleRequiredRecordCallerAuthority"];
+  moduleOptionalRecordCallerAuthority?: BindingVersionGraph["moduleOptionalRecordCallerAuthority"];
   immutableForGroups?: readonly {
     ownerStatementId: string;
     carries: readonly {
@@ -162,8 +167,18 @@ export const buildRustBindingMutationPayload = (
     ],
     elementSourceOrders,
     ...(elementSourceExecutionUnits ? { elementSourceExecutionUnits } : {}),
-    ...(collectionValues?.length ? { collectionValues } : {})
-    ,...(graph.immutableForGroups?.size
+    ...(collectionValues?.length ? { collectionValues } : {}),
+    ...(graph.moduleRequiredRecordCallerAuthority?.length
+      ? { moduleRequiredRecordCallerAuthority: graph.moduleRequiredRecordCallerAuthority } : {}),
+    ...(graph.moduleOptionalRecordCallerAuthority?.length
+      ? { moduleOptionalRecordCallerAuthority: graph.moduleOptionalRecordCallerAuthority } : {}),
+    ...(graph.moduleLocalOptionalRecordIterations?.length
+      ? { moduleLocalOptionalRecordIterations: graph.moduleLocalOptionalRecordIterations } : {}),
+    ...(graph.moduleRecordIterationAuthority?.length
+      ? { moduleRecordIterationAuthority: graph.moduleRecordIterationAuthority } : {}),
+    ...(graph.optionalRecordIterationAuthority
+      ? { optionalRecordIterationAuthority: graph.optionalRecordIterationAuthority } : {}),
+    ...(graph.immutableForGroups?.size
       ? {
           immutableForGroups: [...graph.immutableForGroups.values()].map((plan) => ({
             ownerStatementId: plan.ownerStatementId,

@@ -35,7 +35,7 @@ import { divisionPointGeometryKernel, polarPointGeometryKernel } from "../geomet
 import { anchorReferenceElementId, resolveDerivedPoint } from "../model/pointAnchors";
 import { CanvasCandidateMenus } from "./CanvasCandidateMenus";
 import { candidateWheelDeltaFor, canvasCandidatePopupForWheel, canvasCandidatePopupScrollport, canvasCandidateWheelPixels } from "./canvasCandidateWheel";
-import { CanvasOverlay, type MirrorCopyPreviewLabel } from "./CanvasOverlay";
+import { CanvasOverlay, type MirrorCopySelectionPath, type MirrorCopyPreviewLabel } from "./CanvasOverlay";
 import { CanvasPointCandidatePreview } from "./CanvasOverlapCandidateMenu";
 import { moduleInstanceSelectionFrameOverlays } from "./moduleInstanceSelectionFrame";
 import {
@@ -46,7 +46,8 @@ import {
   hitTestCanvasGeometryAll,
   hitTestLineCandidates,
   hitTestLineMeasurementCandidates,
-  sampleBezierCurveScreenPoints
+  sampleBezierCurveScreenPoints,
+  samplePathSegmentScreenPoints
 } from "./DrawingCanvasHitTest";
 import type { LineMeasurementCandidate } from "./DrawingCanvasHitTest";
 import type { ScreenPoint } from "./DrawingCanvasHitTest";
@@ -64,7 +65,8 @@ import {
   worldToScreen
 } from "./canvasViewport";
 import { VIEWPORT_ZOOM_STEP } from "../geometry/viewport";
-import { renderCanvasGeometry, visibleMirrorCopyPreviewGroups } from "./canvasRenderer";
+import { renderCanvasGeometry } from "./canvasRenderer";
+import { navigableMirrorCopyPreviewGroups, visibleMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspectionRuntime";
 import { canvasAuthoredPaintOrder } from "./canvasDrawOrder";
 import { canvasFillInteriorHitTest, projectCanvasFills } from "./canvasFillPresentation";
@@ -147,6 +149,7 @@ type DrawingCanvasProps = {
   renderDragProjection?: boolean;
   cancelHostDragPreview?: () => void;
   canRenderReleasedDrag?: (receipt: CanvasDragReleaseReceipt) => boolean;
+  formalReleasedPoint?: (receipt: CanvasDragReleaseReceipt, originalId: ElementId) => ElementId | undefined;
   onDiscardReleasedDrag?: (receipt: CanvasDragReleaseReceipt) => void;
   retainedImageSourceUrl?: CanvasHostAdapter["resolveImageSourceUrl"];
 };
@@ -183,6 +186,7 @@ type PointDragState = DragBase & {
   zoom: number;
   originWorldPoint: CanvasWorldPoint | null;
   dragActivated: boolean;
+  retainSelectionOnCommit?: boolean;
   overlapCandidates?: CanvasIdentityCandidate[];
   overlapSelectionBefore?: SelectionSnapshot;
   overlapSelectionMode?: CanvasSelectionMode;
@@ -252,6 +256,7 @@ type CoordinatePointCreationGesture = {
 
 const BEZIER_HANDLE_HIT_RADIUS_PX = 9;
 const POINT_PICK_CANDIDATE_RADIUS_PX = 10;
+const ORDINARY_OVERLAP_MENU_CLASS = "canvas-overlap-candidate-menu--ordinary";
 const conversionPointCandidateId = (point: PointPickCandidate): string | null => {
   if (!point.candidateElementId || (point.anchor.mode !== "reference" && point.anchor.mode !== "derived")) return null;
   const ref = point.sourceReference;
@@ -553,6 +558,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   renderDragProjection = false,
   cancelHostDragPreview,
   canRenderReleasedDrag,
+  formalReleasedPoint,
   onDiscardReleasedDrag,
   retainedImageSourceUrl
 }, ref) {
@@ -567,6 +573,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const [releasedDrag, setReleasedDrag] = useState<{
     action: VisualDragAction; receipt: CanvasDragReleaseReceipt;
   } | null>(null);
+  const pendingPointGrip = useRef<{ elementId: ElementId; receipt: CanvasDragReleaseReceipt } | null>(null);
   const coordinatePointCreationGestureRef = useRef<CoordinatePointCreationGesture | null>(null);
   const pendingEditorFocusRef = useRef<{ pointerId: number } | null>(null);
   const [reactHandledPointerEvents] = useState(() => new WeakSet<Event>());
@@ -619,6 +626,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     elementId: ElementId;
     handleId?: string;
     pointOnly?: true;
+    afterRelease?: true;
     evaluation: EvaluationResult;
     sourceRevision: number;
     compiledDocumentRevision: number;
@@ -889,7 +897,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     polylines,
     points,
     visibleElementIds,
-    selectionEligibleElementIds,
+    selectionEligibleElementIds: geometrySelectionEligibleIds,
     overlayLines,
     overlayPoints,
     overlayArcs,
@@ -927,6 +935,51 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ? hostAdapter.draggableSourceProof : undefined,
     resolveImageSourceUrl: retainedImageSourceUrl ?? hostAdapter.resolveImageSourceUrl
   });
+  // The eligible owners belong to the current rendered frame, not to the
+  // viewport or provisional selection used to display the overlap menu.
+  const currentMirrorFrame = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) &&
+    evaluationState?.status !== "failed" && evaluationState?.status !== "evaluating";
+  const mirrorNavigationGroups = useMemo(() => {
+    const groupsByOwner = new Map<ElementId, {
+      name: string; groups: ReturnType<typeof visibleMirrorCopyPreviewGroups>
+    }>();
+    if (!currentMirrorFrame || !evaluation.mirrorCopyPreviews?.size) return groupsByOwner;
+    const owners = new Map(elements.map(owner => [owner.id, owner]));
+    for (const id of evaluation.mirrorCopyPreviews.keys()) {
+      const owner = owners.get(id);
+      if (!owner || previewElementIds.has(id) ||
+          (hostAdapter.runtimeElementIds?.has(id) && !hostAdapter.directExternalMirrorNavigationIds?.has(id))) continue;
+      const groups = navigableMirrorCopyPreviewGroups(owner, evaluation, visibleElementIds);
+      if (groups.length) groupsByOwner.set(id, { name: owner.name, groups });
+    }
+    return groupsByOwner;
+  }, [currentMirrorFrame, elements, evaluation, hostAdapter.directExternalMirrorNavigationIds,
+    hostAdapter.runtimeElementIds, previewElementIds, visibleElementIds]);
+  // These are navigation hit paths, never computed geometry or Pick inputs.
+  const mirrorNavigation = useMemo(() => {
+    const paths: NonNullable<Parameters<typeof hitTestCanvasGeometryAll>[0]["mirrorPreviewLines"]>[number][] = [];
+    const identities = new Map<ElementId, CanvasIdentityCandidate>();
+    const selectionPaths: MirrorCopySelectionPath[] = [];
+    for (const [id, { name, groups }] of mirrorNavigationGroups) {
+      const screenPaths = groups.flatMap(group => group.segments.map(segment => {
+        const points = samplePathSegmentScreenPoints(segment,
+          point => worldToScreen(point, viewportSize, canvasViewport));
+        if (points.length > 1) selectionPaths.push({ ownerId: id, points, widthPx: group.stroke.widthPx });
+        return points;
+      }));
+      const first = screenPaths[0]?.[0];
+      if (!first) continue;
+      paths.push({ elementId: id, name, paths: screenPaths });
+      identities.set(id, { elementId: id, kind: "line", name, representativeScreen: first });
+    }
+    return { paths, identities, selectionPaths };
+  }, [canvasViewport, mirrorNavigationGroups, viewportSize]);
+  const selectionEligibleElementIds = useMemo(() => mirrorNavigationGroups.size
+    ? new Set([...geometrySelectionEligibleIds, ...mirrorNavigationGroups.keys()])
+    : geometrySelectionEligibleIds, [geometrySelectionEligibleIds, mirrorNavigationGroups]);
+  const canvasReadOnlyIds = useMemo(() => mirrorNavigationGroups.size
+    ? new Set([...(hostAdapter.runtimeElementIds ?? []), ...mirrorNavigationGroups.keys()])
+    : hostAdapter.runtimeElementIds, [hostAdapter.runtimeElementIds, mirrorNavigationGroups]);
   const mirrorCopyPreviewLabels = useMemo<MirrorCopyPreviewLabel[]>(() => {
     if (!showCanvasGeometryNames) return [];
     const elementById = new Map(elements.map((element) => [element.id, element]));
@@ -953,6 +1006,43 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   ]);
   const releaseVisible = Boolean(releasedDrag && !canvasModalMode &&
     releasedDrag.action.baseEvaluation === evaluation && canRenderReleasedDrag?.(releasedDrag.receipt));
+  // Give the exact selected point one more grip after the Host verified
+  // its write. Do not restore a selection that the user has changed.
+  useLayoutEffect(() => {
+    const pending = pendingPointGrip.current;
+    if (!pending) return;
+    if (!showCanvasDraggableTargets || canvasModalMode || selectStaleReference) {
+      pendingPointGrip.current = null;
+      return;
+    }
+    const formalId = formalReleasedPoint?.(pending.receipt, pending.elementId);
+    if (!formalId) {
+      if (!canRenderReleasedDrag?.(pending.receipt)) pendingPointGrip.current = null;
+      return;
+    }
+    if (formalId !== hostAdapter.getCanvasSelectionSnapshot().selectedElementId) {
+      pendingPointGrip.current = null;
+      return;
+    }
+    if (!draggablePointIds?.has(formalId) || !selectionEligibleElementIds.has(formalId)) {
+      pendingPointGrip.current = null;
+      return;
+    }
+    pendingPointGrip.current = null;
+    const document = hostAdapter.getCurrentCanonicalDocument();
+    confirmedDragOverlapRef.current = {
+      elementId: formalId,
+      pointOnly: true,
+      afterRelease: true,
+      evaluation,
+      sourceRevision: document.sourceRevision,
+      compiledDocumentRevision: document.compiledDocumentRevision,
+      scope: hostAdapter.selectionSessionScope
+    };
+    setConfirmedDragIdentity({ elementId: formalId, pointOnly: true });
+  }, [canRenderReleasedDrag, canvasModalMode, draggablePointIds, evaluation, formalReleasedPoint, hostAdapter,
+    selectStaleReference, selectionEligibleElementIds, showCanvasDraggableTargets]);
+
   const visualDragAction = activeVisualDrag ?? (releaseVisible ? releasedDrag?.action ?? null : null);
   const discardReleasedDrag = useCallback(() => {
     if (!releasedDrag) return;
@@ -1207,9 +1297,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const isFilledInterior = useMemo(() => canvasFillInteriorHitTest(
     canvasFills, viewportSize, canvasViewport, () => canvasRef.current?.getContext("2d") ?? null
   ), [canvasFills, viewportSize, canvasViewport]);
-  const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false) => hitTestCanvasGeometryAll({
+  const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false, includeNavigation = false) => hitTestCanvasGeometryAll({
     screen,
     ...(!canvasModalMode ? { paintRank: canvasPaintOrder.rankById } : {}),
+    ...(includeNavigation && !canvasModalMode ? { mirrorPreviewLines: mirrorNavigation.paths } : {}),
     ...(includeFilledInterior && showCanvasFills && !canvasModalMode &&
       evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ? { isFilledInterior } : {}),
     ...(includeGenerated && generatedAndAuthoredHitOverlays ? generatedAndAuthoredHitOverlays : {
@@ -1223,7 +1314,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       texts: interactiveOverlayTexts,
       points: interactiveOverlayPoints
     })
-  }), [canvasModalMode, canvasPaintOrder, compiledDocumentRevision, evaluationState, isFilledInterior, showCanvasFills, generatedAndAuthoredHitOverlays, interactiveOverlayArcs, interactiveOverlayCurves, interactiveOverlayImages,
+  }), [canvasModalMode, canvasPaintOrder, mirrorNavigation.paths, compiledDocumentRevision, evaluationState, isFilledInterior, showCanvasFills, generatedAndAuthoredHitOverlays, interactiveOverlayArcs, interactiveOverlayCurves, interactiveOverlayImages,
     interactiveOverlayJoinedPaths, interactiveOverlayLines, interactiveOverlayOffsetLines, interactiveOverlayPoints,
     interactiveOverlayPolylines, interactiveOverlayTexts]);
   const generatedIdentityCandidatesById = useMemo(() => new Map(computedOverlayIdentityCandidates
@@ -1232,10 +1323,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const identityCandidatesForHits = useCallback(
     (hits: readonly { elementId: ElementId }[], includeGenerated = false) => hits.flatMap((hit) => {
       const candidate = interactiveOverlayIdentityCandidatesById.get(hit.elementId) ??
-        (includeGenerated ? generatedIdentityCandidatesById.get(hit.elementId) : undefined);
+        (includeGenerated ? generatedIdentityCandidatesById.get(hit.elementId) : undefined) ??
+        mirrorNavigation.identities.get(hit.elementId);
       return candidate ? [candidate] : [];
     }),
-    [generatedIdentityCandidatesById, interactiveOverlayIdentityCandidatesById]
+    [generatedIdentityCandidatesById, interactiveOverlayIdentityCandidatesById, mirrorNavigation.identities]
   );
   const reusableDragEvaluation = useCallback((snapshotElements: typeof elements) => {
     if (evaluationState?.isStale) return undefined;
@@ -1610,17 +1702,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     if (hostAdapter.canvasReferenceCopyPopupOpen) return;
     if (viewportSize.width <= 0 || viewportSize.height <= 0) return;
+    const popup = canvasCandidatePopupForWheel(event.nativeEvent);
+    // The active ordinary popup owns its wheel at the native, non-passive
+    // boundary. Do not dispatch it again through React's passive listener.
+    if (popup?.parentElement === event.currentTarget && popup.classList.contains(ORDINARY_OVERLAP_MENU_CLASS)) return;
     event.preventDefault();
 
     if (overlapCandidateSessionRef.current) {
-      const next = candidateWheelDeltaFor({
-        remainder: overlapWheelDeltaRef.current,
-        deltaY: event.deltaY,
-        deltaMode: event.deltaMode,
-        viewportHeight: viewportSize.height
-      });
-      overlapWheelDeltaRef.current = next.remainder;
-      if (next.cycles !== 0) cycleOverlapCandidate(next.cycles);
+      cycleOverlapCandidateOnWheel(event);
       return;
     }
 
@@ -2068,6 +2157,36 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     activateOverlapCandidate(session.activeIndex + offset);
   }, [activateOverlapCandidate]);
 
+  const cycleOverlapCandidateOnWheel = useCallback(({ deltaY, deltaMode }: Pick<WheelEvent, "deltaY" | "deltaMode">) => {
+    const next = candidateWheelDeltaFor({
+      remainder: overlapWheelDeltaRef.current,
+      deltaY,
+      deltaMode,
+      viewportHeight: viewportSize.height
+    });
+    overlapWheelDeltaRef.current = next.remainder;
+    if (next.cycles !== 0) cycleOverlapCandidate(next.cycles);
+  }, [cycleOverlapCandidate, viewportSize.height]);
+
+  const ordinaryOverlapMenuIdentity = overlapCandidateSession?.menuIdentity;
+  const canvasReferenceCopyPopupOpen = hostAdapter.canvasReferenceCopyPopupOpen;
+  useLayoutEffect(() => {
+    if (ordinaryOverlapMenuIdentity === undefined || canvasReferenceCopyPopupOpen ||
+        viewportSize.width <= 0 || viewportSize.height <= 0) return;
+    const popup = overlapPopupViewport?.querySelector<HTMLElement>(`:scope > .${ORDINARY_OVERLAP_MENU_CLASS}`);
+    if (!popup) return;
+    const onWheel = (event: WheelEvent) => {
+      if (overlapCandidateSessionRef.current?.menuIdentity !== ordinaryOverlapMenuIdentity || !event.cancelable) return;
+      // Cancel the browser's native list scroll first, or it can undo the
+      // selected row's scrollIntoView after the React commit.
+      event.preventDefault();
+      cycleOverlapCandidateOnWheel(event);
+    };
+    popup.addEventListener("wheel", onWheel, { passive: false });
+    return () => popup.removeEventListener("wheel", onWheel);
+  }, [canvasReferenceCopyPopupOpen, cycleOverlapCandidateOnWheel, ordinaryOverlapMenuIdentity, overlapPopupViewport,
+    viewportSize.height, viewportSize.width]);
+
   const openOverlapSession = useCallback((
     anchor: ScreenPoint,
     candidates: CanvasIdentityCandidate[],
@@ -2191,7 +2310,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (!pointer) return;
       const namedCandidates: CanvasIdentityCandidate[] = [];
       const seen = new Set<ElementId>();
-      for (const candidate of identityCandidatesForHits(hitCandidatesAt(pointer, true, true), true)) {
+      for (const candidate of identityCandidatesForHits(hitCandidatesAt(pointer, true, true, true), true)) {
         if (seen.has(candidate.elementId)) continue;
         if (!candidate?.name) continue;
         seen.add(candidate.elementId);
@@ -2214,8 +2333,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   useEffect(() => {
     if (!evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)) return;
-    useCadUiStore.getState().setCanvasSelectionEligibility(elements, selectionEligibleElementIds, hostAdapter.runtimeElementIds);
-  }, [compiledDocumentRevision, elements, evaluationState, hostAdapter.runtimeElementIds, selectionEligibleElementIds]);
+    useCadUiStore.getState().setCanvasSelectionEligibility(elements, selectionEligibleElementIds, canvasReadOnlyIds);
+  }, [canvasReadOnlyIds, compiledDocumentRevision, elements, evaluationState, selectionEligibleElementIds]);
 
   useEffect(() => {
     const previous = canvasInvalidationInputsRef.current;
@@ -2450,6 +2569,16 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }
   }), [applyPendingPointerTransition, cancelCoordinatePointCreationGesture, cancelGeometryDrag, cancelRectangleSelection, canvasReferenceCopyReady, clearConfirmedDragOverlap, clearHoveredElement, cancelOverlapSession, hostAdapter.canvasReferenceCopyPopupOpen, previewElementIds, renderDragProjection, selectStaleReference, selectionEligibleElementIds]);
 
+  const commitPointDrag = useCallback((action: CanvasPointDragAction, retainSelection: boolean) => {
+    const wasSelected = retainSelection && formalReleasedPoint &&
+      hostAdapter.getCanvasSelectionSnapshot().selectedElementId === action.elementId;
+    const receipt = canvasDragReleaseReceipt(hostAdapter.movePointElementByDelta(action));
+    if (receipt && wasSelected && (action.dx !== 0 || action.dy !== 0)) {
+      pendingPointGrip.current = { elementId: action.elementId, receipt };
+    }
+    return receipt;
+  }, [formalReleasedPoint, hostAdapter]);
+
   /**
    * Resolves an intent only against the current render.  The original pointer
    * carries coordinates && modifiers, never an old hit-test result.  The
@@ -2678,12 +2807,17 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const selectionMode = selectionModeFor(intent);
     const includeGenerated = allowGenerated && !intent.pointerReleased;
     const shortClick = Math.max(movement, deferredBlank?.peakHeldDistance ?? 0) < POINT_DRAG_THRESHOLD_PX;
-    const allHits = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick);
+    const allHits = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick, !selectStaleReference && shortClick);
     const hitCandidates = confirmedElementId ? allHits.filter(candidate => candidate.elementId === confirmedElementId) : allHits;
-    const identityCandidates = identityCandidatesForHits(hitCandidates, includeGenerated);
+    // A successful drag biases the next grip, not an ordinary short
+    // click. Keep the original candidate order for the pointerup menu.
+    const identityCandidates = identityCandidatesForHits(
+      confirmedPoint && chosenDrag.afterRelease ? allHits : hitCandidates,
+      includeGenerated
+    );
     const frontmostCandidate = hitCandidates[0];
     if (frontmostCandidate && !intent.pointerReleased && showCanvasFills &&
-        hitCandidatesAt(screen, includeGenerated).length === 0) {
+        hitCandidatesAt(screen, includeGenerated, false, !selectStaleReference && shortClick).length === 0) {
       focusCanvas();
       // Until release, keep the same rectangle gesture as an unfilled interior.
       // Reuse the ordinary click candidates, but never create a copy/drag proof
@@ -2766,6 +2900,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       scheduleEditorFocus(intent.pointerId, intent.pointerReleased);
       return;
     }
+    const retainSelectionOnCommit = showCanvasDraggableTargets && selectionMode === "replace" &&
+      !intent.modifiers.altKey && draggablePointIds?.has(elementId) === true;
     const dragBase = currentDocumentDragBase();
     const originWorldPoint = pointWorldPositionFor(evaluation, elementId) ??
       pointWorldPositionFor(dragBase.baseEvaluation, elementId);
@@ -2783,7 +2919,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "release-mutation-attempted", eventType: "pointerup",
           pointerId: intent.pointerId, dragKind: "point", targetElementId: elementId,
           clientX: intent.latest.clientX, clientY: intent.latest.clientY, movementPx: movement });
-        hostAdapter.movePointElementByDelta({
+        commitPointDrag({
           elementId,
           dx: worldDelta.dx,
           dy: worldDelta.dy,
@@ -2792,7 +2928,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           commitMode: "commit",
           baseElements: dragBase.baseElements,
           baseEvaluation: dragBase.baseEvaluation
-        });
+        }, retainSelectionOnCommit);
       }
       scheduleEditorFocus(intent.pointerId, true);
       return;
@@ -2809,6 +2945,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       zoom: canvasViewport.zoom,
       originWorldPoint,
       dragActivated: false,
+      ...(retainSelectionOnCommit ? { retainSelectionOnCommit: true } : {}),
       ...dragBase,
       ...(identityCandidates.length > 1 && isPointCandidate && overlapSelectionBefore ? {
         overlapCandidates: identityCandidates,
@@ -2828,6 +2965,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     applyPointPickCandidate,
     openConversionPointMenu,
     beginRectangleSelection,
+    commitPointDrag,
     showCanvasFills,
     canvasViewport.zoom,
     canvasGridSettings.snapEnabled,
@@ -2860,6 +2998,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     hostAdapter,
     clearConfirmedDragOverlap,
     draggableHandleIds,
+    draggablePointIds,
+    showCanvasDraggableTargets,
     interactiveOverlayIdentityCandidatesById,
     matchesConfirmedDragFrame,
     openOverlapSession,
@@ -3111,7 +3251,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "release-mutation-attempted", eventType: "pointerup",
         pointerId: drag.pointerId, dragKind: "point", targetElementId: drag.elementId,
         clientX: event.clientX, clientY: event.clientY, movementPx: movement });
-      const receipt = canvasDragReleaseReceipt(hostAdapter.movePointElementByDelta(action));
+      const receipt = commitPointDrag(action, drag.retainSelectionOnCommit === true);
       if (renderDragProjection && receipt) setReleasedDrag({
         action: { ...action, baseEvaluation: drag.visualBaseEvaluation }, receipt
       });
@@ -3157,6 +3297,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       return;
     }
     markReactPointerEvent(event);
+    pendingPointGrip.current = null;
     if (conversionPointMenuRef.current) updateConversionPointMenu(null);
     if (event.button === 0) generatedGesture.current = null;
     if (event.button === 0 && renderDragProjection) cancelGeometryDrag();
@@ -3194,7 +3335,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (event.button === 0 && selectStaleReference) {
       staleReferenceClick.current = null;
       if (!canvasReferenceCopyReady || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
-          !canvasPointerBoundaryFallbackShouldRun(event.nativeEvent)) {
+          !canvasPointerBoundaryFallbackShouldRun(event.nativeEvent ?? event as unknown as Event)) {
         if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "rejected", eventType: "pointerdown", pointerId: event.pointerId,
           condition: "stale-reference-click-guard-rejected" });
         return;
@@ -3462,6 +3603,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       }
     }
     if (event.key !== "Escape" || event.currentTarget !== document.activeElement) return;
+    pendingPointGrip.current = null;
     if (confirmedDragOverlapRef.current) clearConfirmedDragOverlap();
     if (event.repeat) {
       event.preventDefault();
@@ -3519,6 +3661,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       hitCandidatesAt(screen, !canvasModalMode).length > 0 ? "element" : "blank";
     const eventTarget = event.target instanceof Element ? event.target : null;
     if (!eventTarget?.closest(".canvas-overlap-candidate-menu--ordinary")) {
+      pendingPointGrip.current = null;
       cancelOverlapSession();
       if (confirmedDragOverlapRef.current) clearConfirmedDragOverlap();
     }
@@ -3763,7 +3906,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           generated.visibilityToken &&
           generatedHitEligibility?.get(generated.elementId)?.visibilityToken === generated.visibilityToken) {
         const screen = screenPointForPointerEvent({ currentTarget: event.currentTarget, clientX, clientY });
-        const hits = hitCandidatesAt(screen, true, true);
+        const hits = hitCandidatesAt(screen, true, true, true);
         if (hits[0]?.elementId !== generated.elementId) return;
         const candidates = identityCandidatesForHits(hits, true);
         if (candidates.length > 1) openOverlapSession(screen, candidates, generated.selectionMode);
@@ -3782,8 +3925,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (event.button === 0 && !event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey &&
           selectStaleReference === staleClick.select && canvasReferenceCopyReady &&
           Math.hypot(event.clientX - staleClick.clientX, event.clientY - staleClick.clientY) < POINT_DRAG_THRESHOLD_PX) {
-        const first = hitCandidatesAt(screenPointForPointerEvent(event))[0];
-        staleClick.select(first?.elementId ?? null);
+        const anchor = screenPointForPointerEvent(event);
+        const ids = [...new Set(hitCandidatesAt(anchor).map(hit => hit.elementId))];
+        if (hostAdapter.staleReferenceCopy?.onInspect) hostAdapter.staleReferenceCopy.onInspect(ids, anchor);
+        else staleClick.select(ids[0] ?? null);
       }
       return;
     }
@@ -3998,6 +4143,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             effectiveDrawingModifierStrokes={evaluation.effectiveDrawingModifierStrokes}
             overlayIdentityCandidates={displayOverlayIdentityCandidates}
             mirrorCopyPreviewLabels={mirrorCopyPreviewLabels}
+            mirrorCopySelectionPaths={mirrorNavigation.selectionPaths}
             showCanvasPointNames={showCanvasPointNames}
             showCanvasGeometryNames={showCanvasGeometryNames}
             hoveredElementIds={hoveredElementIds}

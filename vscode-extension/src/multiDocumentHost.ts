@@ -1,8 +1,15 @@
+import { isUnassignedScalarGeometryName } from "@nuinuicad/nui-language";
+import { rootStageSlotForPick } from "../../src/vscode/referencePickDraftExecution";
+import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
   type CanvasErrorShape, type CanvasShapeHistory
 } from "../../src/model/canvasOccurrencePresentation";
 import type { StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
+import { exactStaleCanvasOperandContinuation, startStaleCanvasOperandContinuity } from "./staleCanvasOperandContinuity";
+import type { ElementId, EvaluationResult } from "../../src/types/geometry";
+import { prepareRustEvaluation, type PreparedRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { createHash } from "node:crypto";
 import { constants as fileFlags, realpathSync, type BigIntStats } from "node:fs";
@@ -16,6 +23,8 @@ import type { DslDiagnostic, DslDiagnosticPresentation } from "@nuinuicad/nui-la
 import {
   planDslRenameEditsResult,
   queryDslRenameTarget,
+  queryDslReferencePickTarget,
+  transformationStageKey,
   type DslRenameRejection,
   type DslRenameSnapshot
 } from "@nuinuicad/nui-language";
@@ -76,6 +85,7 @@ import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublicat
 import type { VscodeCanvasGraphCommitAuthority } from "../../src/vscode/protocol";
 import {
   projectVscodeMultiDocumentCanvasIdentity,
+  projectVscodeLocalExampleCopyOccurrences,
   type VscodeMultiDocumentCanvasRuntimeSnapshot
 } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { publishVscodeMultiDocumentGraphPublication } from "../../src/vscode/vscodeWebviewSession";
@@ -83,6 +93,7 @@ import { reconcileStatements } from "@nuinuicad/nui-language/document";
 import { createLanguageAnalysisSession, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import { createOpenDocumentAnalysisRegistry, type OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
+import { buildTerminalReferencePickGraph, savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
 
 const currentCompiledFor = (
   session: NuiLanguageAnalysisSession,
@@ -335,6 +346,8 @@ type LastGoodCanvasRuntime = {
   document: vscode.TextDocument;
   documentVersion: number;
   observationsAreCurrent: () => boolean;
+  rawSource: string;
+  operandContinuity?: ReturnType<typeof startStaleCanvasOperandContinuity>;
 };
 
 type SavedDependencyLoadResult = Awaited<ReturnType<MultiDocumentSavedSourceLoader["loadSavedDependency"]>>;
@@ -711,10 +724,30 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (!supportedDocument(event.document)) return;
         const changedId = this.documentIdForUri(event.document.uri);
         if (this.openDocumentFor(changedId) !== event.document || !this.openDocumentAnalysis.isOpen(event.document)) return;
+        const history = event.reason !== undefined && (
+          event.reason === vscode.TextDocumentChangeReason?.Undo || event.reason === vscode.TextDocumentChangeReason?.Redo);
+        const lastGood = this.lastGoodCanvasRuntimeByRootId.get(changedId);
+        if (lastGood?.document === event.document && lastGood.operandContinuity !== null) {
+          const edit = {
+            version: event.document.version, source: event.document.getText(), changes: event.contentChanges ?? [],
+            isHistoryReplay: history
+          };
+          // VS Code also emits same-version metadata-only notifications (e.g. dirty changes).
+          const metadataOnly = !edit.isHistoryReplay && edit.changes.length === 0 &&
+            (lastGood.operandContinuity
+              ? lastGood.operandContinuity.witness.snapshot(edit.version, edit.source) !== null
+              : edit.version === lastGood.documentVersion &&
+                edit.source === lastGood.rawSource);
+          if (!metadataOnly) {
+            if (lastGood.operandContinuity) {
+              if (!lastGood.operandContinuity.witness.observe(edit)) lastGood.operandContinuity = null;
+            } else {
+              lastGood.operandContinuity = startStaleCanvasOperandContinuity(lastGood.compiled, lastGood.documentVersion, lastGood.rawSource, edit);
+            }
+          }
+        }
         const state = this.rootByDocumentId.get(changedId);
-        if (state) state.historyDocumentVersion = event.reason !== undefined && (
-          event.reason === vscode.TextDocumentChangeReason?.Undo || event.reason === vscode.TextDocumentChangeReason?.Redo
-        ) ? event.document.version : undefined;
+        if (state) state.historyDocumentVersion = history ? event.document.version : undefined;
         try {
           this.syncSession(event.document, changedId);
         } catch (error) {
@@ -876,7 +909,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       this.options.diagnosticsProjector &&
       graph &&
       diagnostics &&
-      rootNode?.artifact.imports.length
+      (rootNode?.artifact.imports.length || this.unassignedPickGraphIsProved(diagnostics))
     ) {
       return {
         status: "current",
@@ -1009,6 +1042,70 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
   }
 
+  /**
+   * Candidate admission for a saved dependency, not an evaluation authority.
+   * Capture only already published root identities. In particular, never call
+   * activateRoot, documentIdForUri, reverse-import discovery or verifySaved.
+   */
+  publishedScalarInspectionRootsForDependency(document: vscode.TextDocument): readonly {
+    document: vscode.TextDocument;
+    documentId: DocumentId;
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot;
+    compiled: LastGoodDslDocument;
+    artifact: MultiDocumentGraphNode<unknown>["artifact"];
+    isCurrent: () => boolean;
+  }[] | null {
+    const dependencyId = this.diagnosticRootIdByDocument.get(document);
+    if (this.disposed || !dependencyId || document.isClosed || document.isDirty || !supportedDocument(document) ||
+        this.rootByDocumentId.get(dependencyId)?.document !== document ||
+        this.rootByDocumentId.size > maxScalarInspectionDependencies) return null;
+    const raw = document.getText();
+    if (raw.length >= maxScalarInspectionFileBytes) return null;
+    const normalized = normalizedSourceFor(raw);
+    const sourceVersion = document.version;
+    const sourceUri = document.uri.toString();
+    const dependencyIsCurrent = () => !this.disposed && !document.isClosed && !document.isDirty &&
+      this.diagnosticRootIdByDocument.get(document) === dependencyId &&
+      this.rootByDocumentId.get(dependencyId)?.document === document &&
+      document.version === sourceVersion && document.uri.toString() === sourceUri;
+    const candidates = [];
+    let remaining = maxScalarInspectionDependencies * maxScalarInspectionEdges;
+    for (const [rootId, state] of this.rootByDocumentId) {
+      if (rootId === dependencyId) continue;
+      const { document: root, documentUri, documentVersion, rootGeneration, graphRevision, graph, diagnostics, compiled } = state;
+      const fingerprint = graph?.dependencyFingerprints.get(dependencyId);
+      if (!fingerprint || !graph || !diagnostics || !compiled || !graph.valid ||
+          state.diagnosticsStatus !== "current" || state.pending || state.buildRequest ||
+          diagnostics.graph !== graph || diagnostics.compiled !== compiled ||
+          !isLastGoodDslDocument(compiled) || compiled.moduleRuntimeContext?.graph !== graph ||
+          compiled.moduleRuntimeContext.rootDocumentId !== rootId || !compiled.moduleRuntimeContext.valid ||
+          compiled.statementMap.sourceRevision !== graph.rootSource.sourceRevision ||
+          graph.rootDocumentId !== rootId || graph.rootSource.kind !== "root-current" ||
+          graph.nodes.get(rootId)?.artifact.source !== graph.rootSource ||
+          diagnostics.documentVersion !== documentVersion || diagnostics.rootGeneration !== rootGeneration ||
+          diagnostics.graphRevision !== graphRevision || graph.dependencyFingerprints.size > maxScalarInspectionDependencies ||
+          graph.nodes.size !== graph.dependencyFingerprints.size + 1 || graph.edges.length > maxScalarInspectionEdges) continue;
+      const artifact: MultiDocumentGraphNode<unknown>["artifact"] | undefined = graph.nodes.get(dependencyId)?.artifact;
+      if (!artifact) continue;
+      const source: MultiDocumentGraphNode<unknown>["artifact"]["source"] = artifact.source;
+      if (source.kind !== "dependency-saved" || source.documentId !== dependencyId ||
+          source.savedSourceFingerprint !== fingerprint || source.normalizedSource !== normalized) continue;
+      remaining -= graph.dependencyFingerprints.size + graph.edges.length;
+      if (remaining < 0) return null;
+      const observationsAreCurrent = this.captureStaleReferenceObservations(graph);
+      const isCurrent = () => dependencyIsCurrent() && !root.isClosed &&
+        this.rootByDocumentId.get(rootId) === state && this.diagnosticRootIdByDocument.get(root) === rootId &&
+        state.document === root && root.uri.toString() === documentUri && root.version === documentVersion &&
+        state.diagnosticsStatus === "current" && !state.pending && !state.buildRequest &&
+        state.graph === graph && state.diagnostics === diagnostics && state.compiled === compiled &&
+        state.rootGeneration === rootGeneration && state.graphRevision === graphRevision && observationsAreCurrent();
+      if (isCurrent()) candidates.push({
+        document: root, documentId: rootId, snapshot: diagnostics, compiled, artifact, isCurrent
+      });
+    }
+    return dependencyIsCurrent() ? candidates : null;
+  }
+
   private readonly openScalarInspectionFile = open;
 
   /** Capture an exact active root without requesting a graph build or a saved-file read. */
@@ -1113,6 +1210,24 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     };
   }
 
+  private unassignedPickGraphIsProved(snapshot: VscodeMultiDocumentDiagnosticSnapshot) {
+    const compiled = snapshot.compiled;
+    const graph = snapshot.graph;
+    const candidate = compiled?.unassignedReferenceDraft?.compiled.moduleRuntimeContext?.graph;
+    return Boolean(compiled?.graphUnassignedReferenceTargets?.size && compiled.document === null &&
+      compiled.moduleRuntimeContext?.graph === graph && candidate?.rootSource === graph.rootSource &&
+      candidate.dependencyFingerprints === graph.dependencyFingerprints);
+  }
+
+  async verifySavedUnassignedPickGraph(
+    document: vscode.TextDocument,
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot
+  ): Promise<(() => boolean) | null> {
+    if (!this.unassignedPickGraphIsProved(snapshot)) return null;
+    const isCurrent = this.savedPickGraphCurrentFence(document, snapshot);
+    return isCurrent() && await this.savedGraphSourcesCurrent(snapshot.graph, isCurrent) && isCurrent() ? isCurrent : null;
+  }
+
   /** Check saved bytes at an action boundary and retire a graph superseded on disk. */
   async isSavedGraphSnapshotCurrent(
     document: vscode.TextDocument,
@@ -1196,6 +1311,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     document: vscode.TextDocument,
     snapshot: VscodeMultiDocumentDiagnosticSnapshot
   ): Promise<(() => boolean) | null> {
+    const isCurrent = this.savedPickGraphCurrentFence(document, snapshot);
+    return isCurrent() && await this.isSavedGraphSnapshotCurrent(document, snapshot) && isCurrent() ? isCurrent : null;
+  }
+
+  private savedPickGraphCurrentFence(document: vscode.TextDocument, snapshot: VscodeMultiDocumentDiagnosticSnapshot): () => boolean {
     const { graph } = snapshot;
     const documentTokens = [...graph.dependencyFingerprints.keys()]
       .map(id => [id, this.savedObservationTokenByDocumentId.get(id)] as const);
@@ -1204,7 +1324,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       return uri ? [uri.toString()] : [];
     }));
     const uriTokens = [...uriKeys].map(key => [key, this.savedObservationTokenByUri.get(key)] as const);
-    const isCurrent = (): boolean => {
+    return (): boolean => {
       if (this.disposed || !vscode.workspace.textDocuments.includes(document) ||
           document.version !== snapshot.documentVersion ||
           normalizedSourceFor(document.getText()) !== graph.rootSource.normalizedSource) return false;
@@ -1214,7 +1334,55 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         uriTokens.every(([key, token]) => this.savedObservationTokenByUri.get(key) === token) &&
         !this.hasPendingSavedPickGraphObservation(snapshot);
     };
-    return isCurrent() && await this.isSavedGraphSnapshotCurrent(document, snapshot) && isCurrent() ? isCurrent : null;
+  }
+
+  /** Pick-only candidate authority; never publish it as the document's runtime. */
+  async terminalReferencePickGraphFor(document: vscode.TextDocument, normalizedSourceOffset: number) {
+    const current = await this.currentRootSemanticStateFor(document);
+    if (!current?.isCurrent() || !this.options.semanticRootCompiler || !this.options.canvasRuntimeProjector) return null;
+    const state = this.diagnosticsStateFor(document);
+    if (state.status !== "current" || state.owner !== "multi-document" ||
+        state.snapshot.graph !== current.graph || state.snapshot.graphRevision !== current.graphRevision) return null;
+    const snapshot = state.snapshot;
+    const fenced = this.savedPickGraphCurrentFence(document, snapshot);
+    const isCurrent = () => current.isCurrent() && fenced();
+    const verify = async () => isCurrent() && await this.savedGraphSourcesCurrent(current.graph, isCurrent) && isCurrent();
+    const projection = await buildTerminalReferencePickGraph({
+      originalGraph: current.graph, normalizedSourceOffset,
+      declarationContributors: this.options.declarationContributors,
+      stagedRootScalarReferenceRoles: this.options.stagedRootScalarReferenceRoles
+    });
+    if (!projection || !(await verify())) return null;
+    const candidate = this.options.semanticRootCompiler(projection.candidateGraph);
+    if (!candidate?.document || candidate.moduleRuntimeContext?.graph !== projection.candidateGraph ||
+        [...candidate.diagnostics, ...(candidate.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error")) return null;
+    const runtime = this.options.canvasRuntimeProjector({
+      graph: projection.candidateGraph, compiled: candidate, graphRevision: current.graphRevision
+    });
+    if (!runtime?.preparedRustEvaluation.rustEligible || !isCurrent()) return null;
+    const verifyCompletion = async (
+      replacement: string, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>
+    ): Promise<boolean> => {
+      if (!isCurrent()) return false;
+      const graph = await projection.complete(replacement);
+      const completed = graph && this.options.semanticRootCompiler?.(graph);
+      if (!graph || !completed?.document || completed.moduleRuntimeContext?.graph !== graph ||
+          [...completed.diagnostics, ...(completed.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error")) return false;
+      const resultOwner = completed.sourceElementsByStatementIndex.get(projection.target.sourceAnchor.statementIndex);
+      const evaluationInput = this.options.canvasRuntimeProjector?.({ graph, compiled: completed, graphRevision: current.graphRevision });
+      if (resultOwner?.type !== "lineTangentOffsetPoint" || !evaluationInput?.preparedRustEvaluation.rustEligible || !isCurrent()) return false;
+      const evaluated = await evaluate(evaluationInput.preparedRustEvaluation);
+      return evaluated.errors.length === 0 && evaluated.computedGeometry.has(resultOwner.id) && await verify();
+    };
+    return {
+      semantic: {
+        sourceDocumentUri: current.documentUri, rootDocumentId: String(current.documentId),
+        documentVersion: current.documentVersion, graphRevision: current.graphRevision,
+        sourceRevision: current.graph.rootSource.sourceRevision, sourceText: current.graph.rootSource.normalizedSource,
+        compiled: projection.compiled
+      },
+      candidate, runtime, verify, isCurrent, verifyCompletion, evidence: projection.evidence
+    };
   }
 
   private async savedGraphSourcesCurrent(
@@ -1394,6 +1562,26 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       document.getText() !== sourceText
     ) return true;
     return currentAuthority() ?? true;
+  }
+
+  /** Read the exact compiled graph which published this local Canvas occurrence.
+   * Local diagnostics ownership does not mean the installed graph is absent. */
+  localExampleReferenceCopyLeafFor(
+    document: vscode.TextDocument,
+    authority: { rootDocumentId: string; graphRevision: number; sourceRevision: number },
+    runtimeElementId: string
+  ) {
+    const current = this.captureReferenceSpellingPublication(document, document.getText());
+    const documentId = this.diagnosticRootIdByDocument.get(document);
+    const state = documentId && this.rootByDocumentId.get(documentId);
+    const graph = state?.graph;
+    const compiled = state?.compiled;
+    if (!current?.isCurrent() || !compiled || !graph || !graph.valid ||
+        graph.rootDocumentId !== authority.rootDocumentId ||
+        state.graphRevision !== authority.graphRevision ||
+        graph.rootSource.sourceRevision !== authority.sourceRevision ||
+        compiled.moduleRuntimeContext?.graph !== graph) return null;
+    return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, authority.rootDocumentId);
   }
 
   async isCanvasGraphCommitAuthorityCurrent(
@@ -1840,6 +2028,221 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       sourceText: graph.rootSource.normalizedSource,
       compiled
     };
+  }
+
+  /** Editor-only semantic authority for a proved unassigned argument. */
+  async unassignedReferencePickSemanticSnapshotFor(
+    document: vscode.TextDocument, normalizedSourceOffset: number
+  ): Promise<VscodeMultiDocumentLanguageSemanticSnapshot | null> {
+    const current = await this.currentRootSemanticStateFor(document);
+    if (!current?.isCurrent()) return null;
+    const { documentId, graph, compiled } = current;
+    if (!compiled?.unassignedReferenceDraft || compiled.moduleRuntimeContext?.graph !== graph ||
+        compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
+        compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
+        !compiled.graphUnassignedReferenceTargets?.size) return null;
+    const target = queryDslReferencePickTarget({ source: graph.rootSource, position: normalizedSourceOffset,
+      semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
+    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+        target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
+        normalizedSourceOffset > target.range.to) return null;
+    const state = this.diagnosticsStateFor(document);
+    if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
+        !(await this.verifySavedUnassignedPickGraph(document, state.snapshot)) || !current.isCurrent()) return null;
+    return { documentVersion: current.documentVersion, sourceDocumentUri: current.documentUri, rootDocumentId: String(documentId),
+      graphRevision: current.graphRevision, sourceRevision: graph.rootSource.sourceRevision,
+      sourceText: graph.rootSource.normalizedSource, compiled };
+  }
+
+  async verifyUnassignedReferencePickCompletion(document: vscode.TextDocument, edit: {
+    range: { from: number; to: number }; replacement: string;
+  }, evaluateFinalDraft?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+    const current = await this.currentRootSemanticStateFor(document);
+    if (!current?.isCurrent() || !this.options.semanticRootCompiler) return false;
+    const { graph, compiled } = current;
+    const targets = compiled?.graphUnassignedReferenceTargets;
+    const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
+    if (!targets || !compiled.unassignedReferenceDraft || !artifact || !document.getText() ||
+        artifact.source !== graph.rootSource || !edit.replacement ||
+        (compiled.unassignedReferenceDraft.missingScalarGeometryBindingId || compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId) &&
+        !isUnassignedScalarGeometryName(edit.replacement)) return false;
+    const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
+      semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
+    if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
+        target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
+    const state = this.diagnosticsStateFor(document);
+    if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled) return false;
+    const valid = await this.verifySavedUnassignedPickGraph(document, state.snapshot);
+    if (!valid?.() || !current.isCurrent()) return false;
+    const rebuild = savedReferencePickGraphRebuilder(graph, this.options.declarationContributors, this.options.stagedRootScalarReferenceRoles);
+    const text = graph.rootSource.normalizedSource;
+    const next = await rebuild?.(text.slice(0, edit.range.from) + edit.replacement + text.slice(edit.range.to),
+      artifact.statementIdByStatementIndex);
+    if (!next || !current.isCurrent() || !valid()) return false;
+    const completed = this.options.semanticRootCompiler(next);
+    const remainingMarkers = (document: CompiledDslDocument, beforeEdit = false) =>
+      [...(document.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) =>
+        slots.filter(slot => !beforeEdit || slot.range.from !== edit.range.from || slot.range.to !== edit.range.to).map(slot => {
+          const shift = beforeEdit && slot.range.from >= edit.range.to
+            ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
+          return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textMeasurementAnchor,
+            slot.range.from + shift, slot.range.to + shift]);
+        })).sort();
+    const remaining = remainingMarkers(compiled, true);
+    if (!completed || completed.moduleRuntimeContext?.graph !== next ||
+        !(remaining.length === 0 ? completed.document && !completed.diagnostics.some(item => item.severity === "error")
+          : completed.unassignedReferenceDraft && JSON.stringify(remainingMarkers(completed)) === JSON.stringify(remaining)) ||
+        !current.isCurrent() || !valid()) return false;
+
+    const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
+    if (!isLastGoodDslDocument(execution)) return false;
+    const previouslyExcluded = compiled.unassignedReferenceDraft.excludedStatementIds;
+    const releasedIds = new Set<string>();
+    const releasedElements = new Set<ElementId>();
+    const completedPartElements: ElementId[] = [];
+    const completedLengthLabels: ElementId[] = [];
+    const lengthLabelIds = new Set([...(compiled.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) => {
+      const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      return id && slots.some(slot => slot.structuredSlot?.field === "lengthReceiver" || slot.textMeasurementAnchor) ? [id] : [];
+    }));
+    for (const id of previouslyExcluded) {
+      const index = execution.statementMap.statementIndexByStatementId?.get(id);
+      if (index === undefined) continue;
+      const statement = execution.statements[index];
+      if (!statement) return false;
+      releasedIds.add(id);
+      const elementId = execution.statementMap.elementIdByStatementIndex.get(index);
+      if (elementId) releasedElements.add(elementId);
+      if (lengthLabelIds.has(id)) {
+        if (!elementId || statement.kind !== "element" || statement.type !== "text") return false;
+        completedLengthLabels.push(elementId);
+      }
+      if (statement.kind === "element" && (statement.extractPart?.declaration === "transformCopy" || statement.extractPart?.declaration === "extract")) {
+        if (!elementId) return false;
+        completedPartElements.push(elementId);
+      }
+    }
+    const stagePhase = !remaining.length ? compiled.unassignedReferenceDraft.rootStagePhase : undefined;
+    const recipes = stagePhase ? execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [] : [];
+    const recipe = recipes[0];
+    const operation = recipe?.operation;
+    const stableIdFor = (id: ElementId) => {
+      const index = execution.statementMap.byElementId.get(id)?.statementIndex;
+      return index === undefined ? undefined : execution.statementMap.statementIdByStatementIndex?.get(index);
+    };
+    const stageInputs = operation?.kind === "extend" ? [operation.point]
+      : operation?.kind === "move" ? [operation.startPoint, operation.endPoint]
+        : operation?.kind === "mirrorMove" ? [operation.axisPoint1, operation.axisPoint2] : [];
+    if (stagePhase) {
+      const authored = recipe && execution.statements[recipe.sourceStatementIndex];
+      const completedGroupIndex = authored?.enclosing?.statementIndex;
+      const completedGroupId = completedGroupIndex === undefined ? undefined
+        : execution.statementMap.statementIdByStatementIndex?.get(completedGroupIndex);
+      let exampleAncestor = authored?.enclosing;
+      while (exampleAncestor && execution.statements[exampleAncestor.statementIndex]?.kind === "group") {
+        exampleAncestor = execution.statements[exampleAncestor.statementIndex]?.enclosing;
+      }
+      const exampleIndex = exampleAncestor?.statementIndex;
+      const completedExampleId = exampleIndex === undefined || execution.statements[exampleIndex]?.kind !== "example"
+        ? undefined : execution.statementMap.statementIdByStatementIndex?.get(exampleIndex);
+      const isExtend = stagePhase.construction === "extend";
+      const isEdge = stagePhase.construction === "edge";
+      const selectsEndpoint = isExtend || isEdge;
+      if ((completedGroupIndex !== undefined && !completedGroupId) ||
+          completedGroupId !== stagePhase.directGroupStatementId || completedExampleId !== stagePhase.exampleStatementId || recipes.length !== 1 || recipe?.sourceStatementId !== stagePhase.ownerStatementId ||
+          recipe.construction !== stagePhase.construction || operation?.kind !== stagePhase.construction ||
+          !recipe.enabled || !recipe.stageName || authored?.kind !== "transformation" ||
+          !recipe.targets.length || recipe.targets.length !== authored.targets.length ||
+          (isExtend && recipe.targets.length !== 1) ||
+          (isEdge && (recipe.targets.length !== 2 || recipe.targets[0]!.ownerId === recipe.targets[1]!.ownerId ||
+            operation?.kind !== "edge" || operation.intersectionIndex !== 0)) ||
+          recipe.targets.some((target, ordinal) => target.source !== authored.targets[ordinal]?.source ||
+            Boolean(target.endpointKey) !== selectsEndpoint || target.stagePath.length || target.occurrenceIndex ||
+            !stagePhase.targetOwnerIds.has(stableIdFor(target.ownerId) ?? "")) ||
+          stageInputs.length !== (isEdge ? 0 : isExtend ? 1 : 2) || stageInputs.some(input =>
+            input.mode !== "reference" || !stagePhase.pointOwnerIds.has(stableIdFor(input.pointId) ?? ""))) return false;
+    }
+    // No new effect is published while one of its proved inputs remains
+    // draft-only. Ordinary marker edits still use only the compiler gate.
+    const pendingScalarGeometry = compiled.unassignedReferenceDraft.missingScalarGeometryBindingId;
+    const completingScalarGeometry = pendingScalarGeometry &&
+      pendingScalarGeometry !== completed.unassignedReferenceDraft?.missingScalarGeometryBindingId
+      ? pendingScalarGeometry : undefined;
+    const completingCoordinate = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId : undefined;
+    if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingScalarGeometry && !completingCoordinate) return true;
+    const executionContext = execution.moduleRuntimeContext;
+    const evaluationGraph = executionContext?.graph;
+    if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
+        evaluationGraph.rootSource !== next.rootSource || evaluationGraph.rootSource.kind !== "root-current" ||
+        executionContext.rootDocumentId !== evaluationGraph.rootDocumentId ||
+        execution.spans.sourceMap.source !== next.rootSource.normalizedSource ||
+        execution.spans.sourceMap.sourceRevision !== next.rootSource.sourceRevision ||
+        execution.statementMap.sourceRevision !== next.rootSource.sourceRevision ||
+        evaluationGraph.dependencyFingerprints !== next.dependencyFingerprints) return false;
+    // A valid import-free root has no graph Canvas publication after the last
+    // marker, but this same checked compile can still prepare a private evaluation.
+    const prepared = this.options.canvasRuntimeProjector?.({
+      graph: next, compiled: completed, graphRevision: current.graphRevision
+    })?.preparedRustEvaluation ?? prepareRustEvaluation(execution.document.elements, buildEvaluationOptions({
+      compiledDocument: execution, evaluationLimitIndex: execution.document.evaluationLimitIndex
+    }));
+    if (!prepared.rustEligible) return false;
+    try {
+      const evaluated = await evaluateFinalDraft(prepared);
+      if (stagePhase) {
+        const hasFinitePosition = (point: {x: number; y: number}) => Number.isFinite(point.x) && Number.isFinite(point.y);
+        if (!recipe?.stageName || evaluated.errors.length || evaluated.geometryValueErrors?.length ||
+            stageInputs.some(input => {
+              const point = input.mode === "reference" ? evaluated.computedGeometry.get(input.pointId) : undefined;
+              return point?.kind !== "point" || !hasFinitePosition(point);
+            })) return false;
+        const same = (a: {x: number; y: number}, b: {x: number; y: number}) =>
+          Math.abs(a.x - b.x) <= 1e-7 && Math.abs(a.y - b.y) <= 1e-7;
+        let edgeEndpoint: {x: number; y: number} | undefined;
+        for (const owner of recipe.targets) {
+          const stage = evaluated.transformationStageGeometry?.get(transformationStageKey(owner.ownerId, undefined, [recipe.stageName]));
+          const base = evaluated.preMutationGeometry?.get(owner.ownerId);
+          if (stage?.kind !== "line" || base?.kind !== "line" ||
+              ![stage.start, stage.end, base.start, base.end].every(hasFinitePosition)) return false;
+          if (operation?.kind === "edge") {
+            const key = owner.endpointKey;
+            if (!key || (edgeEndpoint && !same(edgeEndpoint, stage[key])) ||
+                !same(stage[key === "end" ? "start" : "end"], base[key === "end" ? "start" : "end"])) return false;
+            edgeEndpoint = stage[key];
+          }
+          if (operation?.kind === "extend") {
+            const key = owner.endpointKey;
+            const point = operation.point.mode === "reference" ? evaluated.computedGeometry.get(operation.point.pointId) : undefined;
+            if (!key || point?.kind !== "point") return false;
+            const other = key === "end" ? "start" : "end";
+            if (!same(stage[key], point) || !same(stage[other], base[other])) return false;
+          }
+        }
+      }
+      if (completingScalarGeometry) {
+        const scalar = evaluated.computedScalarBindings?.get(completingScalarGeometry);
+        if (evaluated.errors.length || evaluated.geometryValueErrors?.length ||
+            scalar?.status !== "ok" || scalar.value.kind !== "number" || !Number.isFinite(scalar.value.value)) return false;
+      }
+      const enabled = evaluated.effectiveEnabledElementIds;
+      const observed = evaluated.evaluatedElementIds;
+      if (completingCoordinate) {
+        const point = evaluated.computedGeometry.get(completingCoordinate);
+        if (point?.kind !== "point" || !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+            !observed || !enabled || [...releasedElements].some(id => !observed.has(id) ||
+              enabled.has(id) && !evaluated.computedGeometry.has(id))) return false;
+      }
+      const exact = () => current.isCurrent() && valid();
+      return Boolean(enabled && observed &&
+        !evaluated.errors.some(error => releasedElements.has(error.elementId)) &&
+        !evaluated.geometryValueErrors?.some(error => releasedIds.has(error.occurrence.sourceStatementId)) &&
+        completedLengthLabels.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.get(id)?.kind === "text")) &&
+        completedPartElements.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.has(id))) &&
+        exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact());
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -2823,12 +3226,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const canvasIdentity = !canvasRuntime && compiled && this.options.canvasRuntimeProjector
       ? projectVscodeMultiDocumentCanvasIdentity({ graph, compiled, graphRevision })
       : null;
+    const localExampleCopyOccurrences = !canvasRuntime && !staleCanvasRuntime && compiled && this.options.canvasRuntimeProjector
+      ? projectVscodeLocalExampleCopyOccurrences(graph, compiled) : [];
     const publication: VscodeMultiDocumentGraphPublication = {
       type: "multiDocumentGraphPublication",
       documentVersion,
       status: "current",
       hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)),
       graph: vscodeMultiDocumentGraphSnapshot(graph, graphRevision),
+      ...(localExampleCopyOccurrences.length ? { localExampleCopyOccurrences } : {}),
       canvasRuntime: canvasRuntime ?? staleCanvasRuntime ?? canvasIdentity
     };
     publishMultiDocumentGraphPhase({
@@ -2849,10 +3255,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     state.graph = graph;
     state.compiled = compiled;
     state.staleReferenceContinuity = undefined;
+    const operand = staleCanvasRuntime && lastGood?.document === document ? lastGood.operandContinuity : undefined;
+    const operandSnapshot = operand?.witness.snapshot(documentVersion, document.getText());
+    const witnessedOperand = compiled && operand && operandSnapshot &&
+      exactStaleCanvasOperandContinuation(operand, compiled, operandSnapshot) ? operandSnapshot : undefined;
+    const adjacent = lastGood && documentVersion === lastGood.documentVersion + 1 &&
+      graph.rootSource.sourceRevision === lastGood.runtime.rootSourceRevision + 1;
     if (staleCanvasRuntime && lastGood && compiled && lastGood.document === document &&
-        documentVersion === lastGood.documentVersion + 1 &&
-        graph.rootSource.sourceRevision === lastGood.runtime.rootSourceRevision + 1 &&
-        lastGood.observationsAreCurrent()) {
+        (adjacent || witnessedOperand) && lastGood.observationsAreCurrent()) {
       const observationsAreCurrent = this.captureStaleReferenceObservations(graph);
       const isCurrent = (): boolean => {
         const session = this.openDocumentAnalysis.peek(document);
@@ -2862,11 +3272,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           state.diagnosticsStatus === "current" && state.graphRevision === graphRevision &&
           session?.getSourceRevision() === graph.rootSource.sourceRevision &&
           normalizedSourceFor(session.getSource()) === graph.rootSource.normalizedSource &&
-          observationsAreCurrent() && lastGood.observationsAreCurrent();
+          observationsAreCurrent() && lastGood.observationsAreCurrent() &&
+          (adjacent || witnessedOperand?.isCurrent() === true);
       };
       state.staleReferenceContinuity = {
         oldCompiled: lastGood.compiled, currentCompiled: compiled,
-        oldPrepared: lastGood.runtime.preparedRustEvaluation, isCurrent
+        oldPrepared: lastGood.runtime.preparedRustEvaluation, isCurrent,
+        ...(!adjacent && witnessedOperand ? { sourceTransition: {
+          kind: "witnessed-root-segment-operand",
+          previousSourceRevision: lastGood.runtime.rootSourceRevision,
+          currentSourceRevision: graph.rootSource.sourceRevision,
+          witness: witnessedOperand
+        } } : {})
       };
     }
     const rootNode = graph.nodes.get(state.documentId);
@@ -2891,7 +3308,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       canvasRuntime.preparedRustEvaluation.rustEligible
     ) {
       this.lastGoodCanvasRuntimeByRootId.set(state.documentId, {
-        runtime: canvasRuntime, compiled, document, documentVersion,
+        runtime: canvasRuntime, compiled, document, documentVersion, rawSource,
         observationsAreCurrent: this.captureStaleReferenceObservations(graph)
       });
     }

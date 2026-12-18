@@ -138,11 +138,47 @@ pub(crate) trait ScalarEvaluationEnvironment {
         }
     }
 
+    /// Selected ordered lookups may report the borrowed index they already
+    /// evaluated. Other environments retain their ordinary property reader.
+    #[allow(clippy::too_many_arguments)]
+    fn lookup_for_group_geometry_property_observed<'node>(
+        &self,
+        template_element_id: &str,
+        index: &'node TypedScalarExpression,
+        point_key: Option<&str>,
+        stage_path: Option<&[String]>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+        _observer: &mut ExpressionObserver<'node, '_>,
+    ) -> ScalarEvaluation {
+        self.lookup_for_group_geometry_property(
+            template_element_id,
+            Some(index),
+            point_key,
+            stage_path,
+            property,
+            target_source_order,
+            property_type,
+        )
+    }
+
     fn lookup_geometry_builtin_target(
         &self,
         _target: &ScalarExpressionResolvedGeometryTarget,
     ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
         Err(GeometryBuiltinRuntimeError::Unavailable)
+    }
+
+    /// Retain the compiler's borrowed scalar even when a geometry signature
+    /// normalizes the surrounding target by cloning it.
+    fn lookup_geometry_builtin_target_observed<'node>(
+        &self,
+        target: &ScalarExpressionResolvedGeometryTarget,
+        _index: &'node TypedScalarExpression,
+        _observer: &mut ExpressionObserver<'node, '_>,
+    ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+        self.lookup_geometry_builtin_target(target)
     }
 
     fn lookup_geometry_collection_endpoint_target(
@@ -480,8 +516,13 @@ where
     evaluate_typed_expression_internal(node, environment, Some(observer))
 }
 
-pub(super) type ExpressionObserver<'node, 'callback> =
+pub(crate) type ExpressionObserver<'node, 'callback> =
     dyn FnMut(&'node TypedScalarExpression, &ScalarEvaluation) + 'callback;
+
+struct BorrowedIndexReach<'callback> {
+    target: usize,
+    on_commit: &'callback mut dyn FnMut(bool, bool),
+}
 
 pub(super) fn evaluate_typed_expression_with_local_binding<'node>(
     node: &'node TypedScalarExpression,
@@ -502,13 +543,13 @@ pub(super) fn evaluate_typed_expression_with_local_binding<'node>(
     evaluate_typed_expression_internal(node, &local, observer)
 }
 
-fn evaluate_typed_expression_internal<'node>(
+pub(crate) fn evaluate_typed_expression_internal<'node>(
     node: &'node TypedScalarExpression,
     environment: &dyn ScalarEvaluationEnvironment,
     observer: Option<&mut ExpressionObserver<'node, '_>>,
 ) -> ScalarEvaluation {
     ExpressionEvaluation::new(node)
-        .run(environment, observer, false)
+        .run(environment, observer, None, None, false)
         .expect("ordinary expression evaluation does not suspend")
 }
 
@@ -533,7 +574,7 @@ impl<'a> ExpressionEvaluation<'a> {
         &mut self,
         environment: &impl ScalarEvaluationEnvironment,
     ) -> Option<ScalarEvaluation> {
-        self.run(environment, None, true)
+        self.run(environment, None, None, None, true)
     }
 
     pub(crate) fn resume_with_observer<F>(
@@ -544,13 +585,50 @@ impl<'a> ExpressionEvaluation<'a> {
     where
         F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
     {
-        self.run(environment, Some(observer), true)
+        self.run(environment, Some(observer), None, None, true)
+    }
+
+    pub(super) fn resume_with_bounded_nested_observer<F>(
+        &mut self,
+        environment: &impl ScalarEvaluationEnvironment,
+        observer: &mut F,
+        remaining: &dyn Fn() -> (usize, usize),
+    ) -> Option<ScalarEvaluation>
+    where
+        F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
+    {
+        self.run(environment, Some(observer), Some(remaining), None, true)
+    }
+
+    pub(super) fn resume_with_bounded_loop_index_observer<F>(
+        &mut self,
+        environment: &impl ScalarEvaluationEnvironment,
+        observer: &mut F,
+        remaining: &dyn Fn() -> (usize, usize),
+        target: usize,
+        reached: &mut dyn FnMut(bool, bool),
+    ) -> Option<ScalarEvaluation>
+    where
+        F: FnMut(&TypedScalarExpression, &ScalarEvaluation),
+    {
+        self.run(
+            environment,
+            Some(observer),
+            Some(remaining),
+            Some(BorrowedIndexReach {
+                target,
+                on_commit: reached,
+            }),
+            true,
+        )
     }
 
     fn run(
         &mut self,
         environment: &dyn ScalarEvaluationEnvironment,
         mut observer: Option<&mut ExpressionObserver<'a, '_>>,
+        remaining_nested: Option<&dyn Fn() -> (usize, usize)>,
+        mut borrowed_reach: Option<BorrowedIndexReach<'_>>,
         suspend: bool,
     ) -> Option<ScalarEvaluation> {
         let mut work = std::mem::take(&mut self.work);
@@ -585,18 +663,80 @@ impl<'a> ExpressionEvaluation<'a> {
             // not the outer capture, until the work item is known to commit.
             // One entry per visited node in the existing bounded expression.
             let mut arm_observations = Vec::new();
+            let mut reached_target = None;
             match item {
                 EvalWork::Eval(node) => {
                     if observer.is_some() {
                         work.push(EvalWork::Record(node));
                     }
-                    eval_node(
-                        node,
-                        environment,
-                        collection_index_lookup_context,
-                        &mut work,
-                        &mut output,
-                    );
+                    if let Some(remaining) =
+                        remaining_nested.filter(|_| may_observe_generated_index(node))
+                    {
+                        let (nodes_remaining, bytes_remaining) = remaining();
+                        let mut scratch_bytes = 0usize;
+                        let mut overflow = false;
+                        let mut reached = None;
+                        let target = borrowed_reach.as_ref().map(|reach| reach.target);
+                        let mut collect =
+                            |node: &'a TypedScalarExpression, evaluation: &ScalarEvaluation| {
+                                // Reach is a single status bit, not another
+                                // retained value; keep observing it after the
+                                // value scratch budget has already been used.
+                                if target == Some(std::ptr::from_ref(node) as usize) {
+                                    reached =
+                                        Some(matches!(evaluation, ScalarEvaluation::Ok { .. }));
+                                }
+                                if overflow {
+                                    return;
+                                }
+                                if let ScalarEvaluation::Ok { value, .. } = evaluation {
+                                    let payload = match value {
+                                        ScalarValue::String(value) => value.len().saturating_mul(6),
+                                        ScalarValue::Choice { value, options } => options
+                                            .iter()
+                                            .fold(value.len().saturating_mul(6), |size, option| {
+                                                size.saturating_add(option.len().saturating_mul(12))
+                                                    .saturating_add(48)
+                                            }),
+                                        _ => 32,
+                                    };
+                                    scratch_bytes =
+                                        scratch_bytes.saturating_add(payload.saturating_add(64));
+                                    if arm_observations.len() >= nodes_remaining
+                                        || scratch_bytes > bytes_remaining
+                                    {
+                                        overflow = true;
+                                    } else {
+                                        arm_observations.push((node, evaluation.clone()));
+                                    }
+                                }
+                            };
+                        eval_node(
+                            node,
+                            environment,
+                            collection_index_lookup_context,
+                            &mut work,
+                            &mut output,
+                            observer.is_some().then_some(&mut collect),
+                        );
+                        let committed_value =
+                            matches!(output.last(), Some(ScalarEvaluation::Ok { .. }));
+                        if overflow || !committed_value {
+                            arm_observations.clear();
+                        }
+                        if committed_value {
+                            reached_target = reached.map(|succeeded| (succeeded, overflow));
+                        }
+                    } else {
+                        eval_node(
+                            node,
+                            environment,
+                            collection_index_lookup_context,
+                            &mut work,
+                            &mut output,
+                            None,
+                        );
+                    }
                 }
                 EvalWork::Record(node) => {
                     if let Some(observer) = observer.as_deref_mut() {
@@ -878,6 +1018,11 @@ impl<'a> ExpressionEvaluation<'a> {
                     observer(node, &result);
                 }
             }
+            if let (Some((succeeded, overflow)), Some(reach)) =
+                (reached_target, borrowed_reach.as_mut())
+            {
+                (reach.on_commit)(succeeded, overflow);
+            }
         }
 
         Some(
@@ -885,6 +1030,28 @@ impl<'a> ExpressionEvaluation<'a> {
                 .pop()
                 .expect("root result must be present when the work stack empties"),
         )
+    }
+}
+
+fn may_observe_generated_index(node: &TypedScalarExpression) -> bool {
+    match node {
+        TypedScalarExpression::GeometryProperty {
+            for_group_template_element_id: Some(_),
+            for_group_index: Some(_),
+            ..
+        } => true,
+        TypedScalarExpression::Call { args, .. } => args.iter().any(|argument| match argument {
+            TypedBuiltinArgument::GeometryReference {
+                target: Some(target),
+                ..
+            }
+            | TypedBuiltinArgument::GeometryEndpoint {
+                target: Some(target),
+                ..
+            } => target.for_group_template_element_id.is_some() && target.for_group_index.is_some(),
+            _ => false,
+        }),
+        _ => false,
     }
 }
 
@@ -904,6 +1071,7 @@ fn eval_node<'a>(
     collection_index_lookup_context: CollectionIndexLookupContext,
     work: &mut Vec<EvalWork<'a>>,
     output: &mut Vec<ScalarEvaluation>,
+    observer: Option<&mut ExpressionObserver<'a, '_>>,
 ) {
     match node {
         TypedScalarExpression::NumberLiteral { value, r#type, .. } => {
@@ -1045,15 +1213,28 @@ fn eval_node<'a>(
                     },
                 }
             } else if let Some(template_element_id) = for_group_template_element_id {
-                environment.lookup_for_group_geometry_property(
-                    template_element_id,
-                    for_group_index.as_deref(),
-                    geometry_value_point_key.as_deref(),
-                    stage_path.as_deref(),
-                    property,
-                    for_group_target_source_order.unwrap_or(*target_source_order),
-                    r#type,
-                )
+                if let (Some(index), Some(observer)) = (for_group_index.as_deref(), observer) {
+                    environment.lookup_for_group_geometry_property_observed(
+                        template_element_id,
+                        index,
+                        geometry_value_point_key.as_deref(),
+                        stage_path.as_deref(),
+                        property,
+                        for_group_target_source_order.unwrap_or(*target_source_order),
+                        r#type,
+                        observer,
+                    )
+                } else {
+                    environment.lookup_for_group_geometry_property(
+                        template_element_id,
+                        for_group_index.as_deref(),
+                        geometry_value_point_key.as_deref(),
+                        stage_path.as_deref(),
+                        property,
+                        for_group_target_source_order.unwrap_or(*target_source_order),
+                        r#type,
+                    )
+                }
             } else if let Some(binder_id) = geometry_value_binder_id {
                 environment.lookup_geometry_value_binder_property(
                     binder_id,
@@ -1281,6 +1462,7 @@ fn eval_node<'a>(
                             args,
                             &[],
                             environment,
+                            observer,
                         ));
                     }
                 } else if args.iter().any(|argument| {
@@ -1468,6 +1650,7 @@ fn continue_geometry_builtin<'a>(
             args,
             &dynamic_endpoint_targets,
             environment,
+            None,
         ));
     }
 }

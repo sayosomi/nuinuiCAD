@@ -10,6 +10,7 @@ import { createTranslator, resolveLocale, type TranslationCatalog } from "./loca
 export const diagnosticTranslationCatalog = {
   "typoSuggestion.diagnosticSuffix": { en: "Did you mean '{candidate}'?", ja: "「{candidate}」のことですか？" },
   "diagnostic.related.first-export": { en: "First export with this name", ja: "この名前の最初のexport" },
+  "diagnostic.unassigned-geometry-reference": { en: "Choose a geometry reference for argument '{parameter}'.", ja: "引数「{parameter}」の参照を選んでください。" },
   "diagnostic.missing-attribute-value": { en: "Argument '{parameter}' has no value.", ja: "引数「{parameter}」の値がありません。" },
   "diagnostic.unknown-dsl-keyword": { en: "Unknown DSL keyword.", ja: "不明なDSLキーワードです。" },
   "diagnostic.unknown-type": { en: "Unknown type annotation '{type}'.", ja: "不明な型注釈です: {type}" },

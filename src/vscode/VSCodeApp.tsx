@@ -9,12 +9,13 @@ import type {
 } from "./protocol";
 import { createVscodeSurfaceFeedbackIncarnationId, type VscodeCanvasFrameIdentity } from "./surfaceFeedbackProtocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
 import { useCanvasOpenPhaseAwareRustTransport } from "./useCanvasOpenPhaseAwareRustTransport";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluationStateIsCurrentFor, useEvaluationEngine } from "../geometry/useEvaluationEngine";
 import {
   effectiveCompiledDocument,
@@ -51,7 +52,8 @@ import {
 } from "../dsl/dslCanvasRevealRuntime";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
-import { canvasElementDrawingBounds } from "../geometry/canvasDrawingBounds";
+import { canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
+import { navigableMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { groupCanvasGeometry } from "../geometry/groupCanvasGeometry";
 import {
@@ -296,7 +298,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const previewActive = useCadDocumentStore((state) => state.previewElements !== null);
   const observationSelectionSubject = useCadUiStore((state) => state.selectionSubject);
   const observationReadOnlyElementIds = useCadUiStore(state => state.canvasReadOnlyElementIds);
-  const observationSelectedElementIds = useCadUiStore((state) => state.selectedElementIds);
+  const observationSelectedElementIds = useCadUiStore(useShallow((state) => state.selectedElementIds));
   const canvasSelectionEligibleElementIds = useCadUiStore((state) => state.canvasSelectionEligibleElementIds);
   const commandErrorEvent = useCadUiStore((state) => state.commandErrorEvent);
   const lastPublishedCommandErrorEventIdRef = useRef<number | null>(null);
@@ -482,9 +484,17 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       message: event.message
     });
   }, [api, commandErrorEvent, latestHostDocumentVersion, surfaceFeedbackIncarnationId]);
+  const draftCandidate = currentCompiledDocument.unassignedReferenceDraft?.compiled;
+  const authoringDraft = draftCandidate && isLastGoodDslDocument(draftCandidate) && !previewActive &&
+    draftCandidate.spans.sourceMap.source === normalizedSourceFor(sourceText) &&
+    draftCandidate.spans.sourceMap.sourceRevision === currentSourceRevision ? draftCandidate : undefined;
+  const localEvaluationDocument = authoringDraft ?? evaluationDocument;
+  const localEvaluationElements = authoringDraft?.document.elements ?? elements;
+  const localEvaluationLimit = authoringDraft?.document.evaluationLimitIndex ?? evaluationLimitIndex;
+  const localEvaluationRevision = authoringDraft ? currentSourceRevision : compiledDocumentRevision;
   const evaluationOptions = useMemo(
-    () => buildEvaluationOptions({ compiledDocument: evaluationDocument, evaluationLimitIndex }),
-    [evaluationDocument, evaluationLimitIndex]
+    () => buildEvaluationOptions({ compiledDocument: localEvaluationDocument, evaluationLimitIndex: localEvaluationLimit }),
+    [localEvaluationDocument, localEvaluationLimit]
   );
   const currentHostGraph = useMemo(() => {
     const publication = multiDocumentGraphPublication;
@@ -554,6 +564,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const activeMultiDocumentRuntimeSnapshot = multiDocumentRuntimeSnapshot?.identityOnly
     ? null
     : multiDocumentRuntimeSnapshot;
+  const graphAuthoringDraft = Boolean(activeMultiDocumentRuntimeSnapshot?.unassignedReferenceDraft &&
+    activeMultiDocumentRuntimeSnapshot.evaluationOnly && activeMultiDocumentRuntimeSnapshot.partialEvaluation);
   const localSourceIsCurrentAndValid =
     currentCompiledDocument.document !== null &&
     currentCompiledDocument.statementMap !== null &&
@@ -577,7 +589,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     elements.length === 0 &&
     !currentCompiledDocument.statements.some(statement => statement.kind === "import");
   const localEvaluationIsActive = authoritativeHostSourceIsApplied && !activeMultiDocumentRuntimeSnapshot &&
-    (previewActive || localSourceIsCurrentAndValid || invalidLocalEmptyPlaceholder);
+    (previewActive || localSourceIsCurrentAndValid || invalidLocalEmptyPlaceholder || Boolean(authoringDraft));
   const staleMultiDocumentRuntimeSnapshot = useMemo<VscodeMultiDocumentCanvasRuntimeSnapshot | null>(() => {
     const publication = currentHostGraph;
     const stale = publication?.canvasRuntime;
@@ -774,10 +786,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       }
     : null;
   const localEvaluationState = useEvaluationEngine(
-    elements,
+    localEvaluationElements,
     evaluationOptions,
-    compiledDocumentRevision,
-    activeMultiDocumentRuntimeSnapshot ? undefined : localEvaluationTransport,
+    localEvaluationRevision,
+    activeMultiDocumentRuntimeSnapshot ? undefined : authoringDraft ? rustTransport.transport : localEvaluationTransport,
     localEvaluationIsActive
   );
   useLayoutEffect(() => {
@@ -788,10 +800,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   // incomplete target-pick placeholder) must not paint the prior document's
   // geometry while the matching empty evaluation is pending.
   const localPresentationEvaluationState =
-    elements.length === 0 &&
-    localEvaluationState.isStale &&
-    (localSourceIsCurrentAndValid || invalidLocalEmptyPlaceholder)
-      ? { ...localEvaluationState, evaluation: emptyEvaluationResult(elements, evaluationOptions) }
+    localEvaluationState.isStale && (authoringDraft ||
+      (elements.length === 0 && (localSourceIsCurrentAndValid || invalidLocalEmptyPlaceholder)))
+      ? { ...localEvaluationState, evaluation: emptyEvaluationResult(localEvaluationElements, evaluationOptions) }
       : localEvaluationState;
   const evaluationState = activeMultiDocumentRuntimeSnapshot
     ? multiDocumentRuntimeEvaluationState
@@ -830,6 +841,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         !authoritativeHostSourceSnapshot || !localEvaluationIsCurrent) return null;
     return {
       normalizedSource: authoritativeHostSourceSnapshot.normalizedSource,
+      localExampleCopyOccurrences: currentHostGraph.localExampleCopyOccurrences,
       graphIdentity: {
         hostDocumentUri: currentHostGraph.hostDocumentUri,
         graphRevision: currentHostGraph.graph.revision,
@@ -1842,6 +1854,45 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [canvasSelectionEligibleElementIds, compiledDocumentRevision, elements, sourceRevision, sourceText, tryApplyPendingCanvasSelectionRestore]);
 
   const nativeSelectionGenerationRef = useRef(0);
+  const nativeDefinitionShortcutProbe = useRef<number | null>(null);
+  const nativeDefinitionKeys = useRef<Array<{
+    at: number; documentVersion: number | null; runtimeElementId: string | null; selectionGeneration: number;
+  }> | null>([]);
+  useEffect(() => {
+    const recordKey = (event: KeyboardEvent) => {
+      if (event.key !== "F12" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          isEditableFocusTarget(document.activeElement) ||
+          (event.target instanceof Element && isEditableFocusTarget(event.target))) return;
+      const keys = nativeDefinitionKeys.current;
+      if (!keys) return;
+      if (keys.length >= 8) {
+        // An unpaired burst is ambiguous until this focus epoch ends.
+        nativeDefinitionKeys.current = null;
+        return;
+      }
+      const state = useCadUiStore.getState();
+      const id = state.selectedElementId;
+      const version = latestHostDocumentVersionRef.current;
+      const eligible = !event.repeat && canvasFocusRef.current === document.activeElement &&
+        state.selectionSubject.kind === "elements" && state.selectedElementIds.length === 1;
+      keys.push({
+        at: event.timeStamp >= 1e12 ? event.timeStamp : performance.timeOrigin + event.timeStamp,
+        documentVersion: version, runtimeElementId: eligible ? id : null,
+        selectionGeneration: nativeSelectionGenerationRef.current
+      });
+      // Listen only for correlation: the native VS Code resolver still owns F12.
+    };
+    const invalidate = () => {
+      nativeDefinitionShortcutProbe.current = null;
+      nativeDefinitionKeys.current = [];
+    };
+    window.addEventListener("keydown", recordKey, true);
+    window.addEventListener("blur", invalidate);
+    return () => {
+      window.removeEventListener("keydown", recordKey, true);
+      window.removeEventListener("blur", invalidate);
+    };
+  }, []);
   const currentSelectionGeneration = useCallback(() => nativeSelectionGenerationRef.current, []);
   useLayoutEffect(() => useCadUiStore.subscribe((current, previous) => {
     if (current.selectionSubject === previous.selectionSubject &&
@@ -2837,7 +2888,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         });
         return;
       }
-      if (message.type === "canvasReferenceCopyProofResult" || message.type === "canvasReferenceCopyOpen" ||
+      if (message.type === "canvasReferenceCopyProofResult" || message.type === "canvasReferenceCopyStaleCandidatesResult" ||
+        message.type === "canvasReferenceCopyOpen" ||
         message.type === "canvasReferenceCopyConfirm" || message.type === "canvasReferenceCopyFinish" ||
         message.type === "canvasReferenceCopyCollectBatch") {
         const receive = drawingCanvasRef.current?.receiveCanvasReferenceCopy;
@@ -3074,7 +3126,40 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
               : pending.range.from === message.localRange?.from && pending.range.to === message.localRange?.to) &&
             currentGeneratedDefinitionProof(message.generation) !== null
         });
+      } else if (message.type === "canvasSourceDefinitionShortcutRetire") {
+        const keys = nativeDefinitionKeys.current;
+        const key = keys?.[0];
+        // Normal F12 (including a native refusal) owns one receipt, even
+        // when it produces no navigation request. Menus never retire a key.
+        if (key && key.at <= message.invokedAt) keys?.shift();
+      } else if (message.type === "canvasSourceDefinitionShortcutProbe") {
+        nativeDefinitionShortcutProbe.current = null;
+        const state = useCadUiStore.getState();
+        const id = state.selectedElementId;
+        const version = message.documentVersion;
+        const keys = nativeDefinitionKeys.current;
+        const key = keys?.[0];
+        // Match native dispatch in key order, not to the last key sampled.
+        // A second key must never become the proof for the earlier invocation.
+        if (key && key.at <= message.invokedAt) keys?.shift();
+        const selection = key && key.at <= message.invokedAt && key.documentVersion === version &&
+          key.runtimeElementId === id && key.selectionGeneration === nativeSelectionGenerationRef.current &&
+          latestHostDocumentVersionRef.current === version && document.hasFocus() &&
+          canvasFocusRef.current === document.activeElement && canvasHistoryInFlightRef.current === null &&
+          !drawingCanvasRef.current?.hasProvisionalOverlap?.() && state.selectionSubject.kind === "elements" &&
+          state.selectedElementIds.length === 1 && id && state.canvasSelectionEligibleElementIds?.has(id)
+          ? { documentVersion: version, runtimeElementId: id, selectionGeneration: key.selectionGeneration }
+          : null;
+        if (selection) {
+          nativeDefinitionShortcutProbe.current = message.probeId;
+          publishCanvasObservation(version);
+        }
+        api.postMessage({ type: "canvasSourceDefinitionShortcutProof", probeId: message.probeId, selection });
       } else if (message.type === "canvasSourceDefinitionRequest") {
+        const shortcutProbeIsCurrent = message.shortcutProbeId === undefined ||
+          (nativeDefinitionShortcutProbe.current === message.shortcutProbeId && document.hasFocus() &&
+            canvasFocusRef.current === document.activeElement);
+        if (message.shortcutProbeId !== undefined) nativeDefinitionShortcutProbe.current = null;
         lastGeneratedDefinitionRequest.current = null;
         const expectedDocumentVersion = latestHostDocumentVersionRef.current;
         const generatedGeneration = message.generatedGeneration;
@@ -3083,7 +3168,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const currentSelection = useCadUiStore.getState();
         const singleOrdinary = currentSelection.selectionSubject.kind === "elements" &&
           canvasSelectionMemberCount(currentSelection.selectionSubject, currentSelection.selectedElementIds.length) === 1;
-        if (expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null ||
+        if (!shortcutProbeIsCurrent || expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null ||
             drawingCanvasRef.current?.hasProvisionalOverlap?.() ||
             (generatedGeneration !== undefined ? !generatedProof :
               message.selectionGeneration !== nativeSelectionGenerationRef.current)) {
@@ -3342,11 +3427,37 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
           canvasLayerPresentation: layerPresentation
         });
+        // Reveal may admit the root declaration's render-only owner, never a
+        // semantic reference, materialized Module child, or guessed alias.
+        const authoredCompile = runtimePresentation?.sourceEditing?.compiled ?? effectiveCompiledDocument(currentState);
+        const statementIndex = sourceTarget.target.kind === "statement-owner" ? sourceTarget.target.sourceStatementIndex : undefined;
+        const statement = statementIndex === undefined ? undefined : authoredCompile?.statements[statementIndex];
+        const authoredMirror = statement?.kind === "element" && statement.type === "symmetricCopyLine" &&
+          !statement.enclosing && statementIndex !== undefined ? authoredCompile?.sourceElementsByStatementIndex.get(statementIndex) : undefined;
+        const mirrorOwner = authoredMirror && authoredCompile?.statementMap
+          ? sourceOwnerForRuntimeElementId(authoredCompile, authoredMirror.id)
+          : null;
+        const exactProjection = !graphBackedProjectedRequest || (runtimeProjection?.candidates.length === 1 &&
+          runtimeProjection.candidates[0] === authoredMirror?.id);
+        const rootMirror = authoredMirror && mirrorOwner?.kind === "ordinary" &&
+          mirrorOwner.sourceStatementIndex === statementIndex && exactProjection
+          ? runtimeElements.find(element => element.id === authoredMirror.id)
+          : undefined;
+        const mirrorBounds = rootMirror && !canvasModalMode()
+          ? canvasPathSegmentsDrawingBounds(navigableMirrorCopyPreviewGroups(
+              rootMirror,
+              currentEvaluation,
+              effectiveCanvasVisibleElementIds({ elements: runtimeElements, evaluation: currentEvaluation, canvasLayerPresentation: layerPresentation })
+            ).flatMap(group => group.segments))
+          : null;
+        const revealEligibility = rootMirror && mirrorBounds
+          ? new Set([...selectionEligibleIds, rootMirror.id])
+          : selectionEligibleIds;
         const revealPresentation = {
           elements: runtimeElements,
           effectiveVisibleElementIds,
           effectiveEnabledElementIds,
-          selectionEligibleElementIds: selectionEligibleIds
+          selectionEligibleElementIds: revealEligibility
         };
         const revealResult = graphBackedProjectedRequest
           ? sourceTarget.target.kind === "semantic" && projectedSemantic
@@ -3372,8 +3483,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
 
         const selectionIds = [...revealResult.runtimeElementIds];
         const primarySelectionId = revealResult.primaryRuntimeElementId;
-        let revealBounds = null;
-        if (selectionIds.length === 1) {
+        let revealBounds = primarySelectionId === rootMirror?.id ? mirrorBounds : null;
+        if (selectionIds.length === 1 && !revealBounds) {
           const containerTarget = canvasNavigationContainerTarget({
             runtimeElementIds: selectionIds,
             elements: runtimeElements,
@@ -3395,7 +3506,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           primarySelectionId,
           true,
           "requested",
-          currentEvaluationIsCurrent ? selectionEligibleIds : undefined,
+          currentEvaluationIsCurrent ? revealEligibility : undefined,
           runtimeElements,
           { preservePickMode: canvasModalCanvasOperationAllowed("reveal", canvasModalMode()) }
         )) {
@@ -3949,13 +4060,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           ? rustTransport.retainedErrorGeometryForInput(activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)
           : undefined}
         staleCanvasPresentation={staleCanvasPresentation}
+        authoringDraft={authoringDraft}
         canvasUpdateProgress={canvasUpdateProgress}
         surfaceFeedbackIncarnationId={surfaceFeedbackIncarnationId}
-        canvasUpdateTerminal={currentCompilerFailure || canvasUpdateGraphIsTerminal || settledImportedCanvasUnavailable
+        canvasUpdateTerminal={!authoringDraft && !graphAuthoringDraft && (currentCompilerFailure || canvasUpdateGraphIsTerminal || settledImportedCanvasUnavailable)
           ? "unavailable"
           : null}
-        compilerFailureMessage={currentCompilerFailure?.message ?? null}
-        suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(currentCompilerFailure && !staleCanvasPresentation)}
+        compilerFailureMessage={authoringDraft || graphAuthoringDraft ? null : currentCompilerFailure?.message ?? null}
+        suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(!authoringDraft && !graphAuthoringDraft && currentCompilerFailure && !staleCanvasPresentation)}
         documentVersion={latestHostDocumentVersion}
         currentSelectionGeneration={currentSelectionGeneration}
         emptyCopyDisplay={emptyCopyDisplay}

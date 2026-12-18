@@ -45,7 +45,7 @@ const labels = (options: readonly { option: ReferencePickGeometryOption }[]) =>
 describe("referencePickCandidatePresentationForHits", () => {
   it("presents a compiler-authorized generated hit as its exact occurrence with bulk available in Details", () => {
     const source = `nui 1
-for i in range(min: 0, max: 1, step: 1, showGenerated: true) {
+for i in range(min: 0, max: 1, step: 1) {
   line Mark = segment(start: (i * 20, 0), end: (i * 20 + 10, 0))
   line Anchor = segment(start: (100, 0), end: (110, 0))
   reverse Anchor()

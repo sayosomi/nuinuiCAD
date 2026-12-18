@@ -1,3 +1,4 @@
+import { referencePickDraftExecutionFor } from "./referencePickDraftExecution";
 import {
   compileDslDocument,
   parseDslSnapshot,
@@ -10,11 +11,30 @@ import {
 import { isLastGoodDslDocument, reconcileStatements, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { EvaluationResult } from "../types/geometry";
 import { isEmptyExtractRightBoundary, proveTemporarilyCompletedExtract } from "./referencePickExtractProjectionProof";
+import { proveTerminalTangentLineHole } from "./referencePickTerminalGeometryHole";
 import { reanchorInsertedReferencePickTargetToCanvasSnapshot } from "./referencePickCanvasSession";
 import { referencePickSeedReferences, referencePickTargetMatchesProof, type VscodeReferencePickStartRequest } from "./referencePickProtocol";
 
 /** A Pick-only execution artifact. The current Source remains target and edit
  * authority; neither the canonical document nor its history is changed here. */
+export const terminalGeometryHoleForPickRequest = ({ source, compiled, request }: {
+  source: SourceSnapshot;
+  compiled: CompiledDslDocument;
+  request: VscodeReferencePickStartRequest;
+}) => {
+  if (request.mode === "browse" || !request.targetProof) return null;
+  const target = queryDslReferencePickTarget({
+    source, position: request.normalizedSourceOffset, semantic: {
+      sourceRevision: source.sourceRevision, sourceText: source.normalizedSource, compiled
+    }
+  });
+  return target && referencePickTargetMatchesProof(source.normalizedSource, target, request.targetProof)
+    ? proveTerminalTangentLineHole(source, compiled, target) : null;
+};
+
+export const hasUnassignedReferenceDiagnostics = (compiled: CompiledDslDocument): boolean =>
+  compiled.diagnostics.some(diagnostic => diagnostic.code === "unassigned-geometry-reference");
+
 export const projectIncompleteReferencePickCandidate = ({
   source, compiled, request
 }: {
@@ -24,7 +44,7 @@ export const projectIncompleteReferencePickCandidate = ({
 }): LastGoodDslDocument | null => {
   if (
     !request.targetProof ||
-    compiled.document || !compiled.statementMap ||
+    !compiled.statementMap ||
     compiled.spans.sourceMap.source !== source.normalizedSource ||
     compiled.spans.sourceMap.sourceRevision !== source.sourceRevision ||
     compiled.statementMap.sourceRevision !== source.sourceRevision
@@ -36,6 +56,17 @@ export const projectIncompleteReferencePickCandidate = ({
   });
   if (!target ||
     !referencePickTargetMatchesProof(source.normalizedSource, target, request.targetProof)) return null;
+  if (hasUnassignedReferenceDiagnostics(compiled)) {
+    const provisional = referencePickDraftExecutionFor(compiled, target);
+    return provisional && isLastGoodDslDocument(provisional) ? provisional : null;
+  }
+  const tangentLine = proveTerminalTangentLineHole(source, compiled, target);
+  if (tangentLine) {
+    // Import graphs must be recovered by the Host with exact saved dependencies.
+    if (compiled.statements.some(statement => statement.kind === "import")) return null;
+    return compileCandidateProjection(tangentLine.prefix, source, compiled, target);
+  }
+  if (compiled.document) return null;
   const statement = compiled.statements[target.sourceAnchor.statementIndex];
   if (!statement || (statement.kind !== "transformation" && statement.kind !== "extract")) return null;
   if (statement.kind === "transformation" && target.syntax !== "transformationTarget") return null;
@@ -88,6 +119,18 @@ export const projectIncompleteReferencePickCandidate = ({
   const candidateText = temporaryEnd
     ? source.normalizedSource.slice(0, target.range.from) + "end" + source.normalizedSource.slice(target.range.to)
     : source.normalizedSource.slice(0, from) + source.normalizedSource.slice(to);
+  return compileCandidateProjection(candidateText, source, compiled, target, temporaryEnd);
+};
+
+const compileCandidateProjection = (
+  candidateText: string,
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  target: NonNullable<ReturnType<typeof queryDslReferencePickTarget>>,
+  temporaryEnd = false
+): LastGoodDslDocument | null => {
+  if (!compiled.statementMap) return null;
+  const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   const candidateSource = { normalizedSource: candidateText, sourceRevision: source.sourceRevision + 1 };
   const parsed = parseDslSnapshot(candidateSource, authoredRoles);
   const reconciled = reconcileStatements({

@@ -182,7 +182,8 @@ export const vscodeCanvasContextDataFor = (
   referenceCopy?: { generation: number; documentUri: string; incarnationId: string },
   generatedSelection?: Pick<CanvasGeneratedSelectionProof, "generation" | "hostDocumentUri" | "incarnationId" | "canDefine">,
   multiCopy?: { generation: number; documentUri: string; incarnationId: string },
-  ordinaryDefinition?: { generation: number; documentUri: string; incarnationId: string }
+  ordinaryDefinition?: { generation: number; documentUri: string; incarnationId: string },
+  selectionReadOnly = false
 ): string => vscodeWebviewContextDataFor(kind, {
   ...((kind === "element" || kind === "staleReferenceCopy") && referenceCopy ? {
     "nuinuiCAD.canvasCanCopyReference": true,
@@ -202,6 +203,7 @@ export const vscodeCanvasContextDataFor = (
     "nuinuiCAD.canvasOrdinaryDefinitionIncarnation": ordinaryDefinition.incarnationId
   } : {}),
   "nuinuiCAD.canvasHasSelection": hasSelection,
+  ...(selectionReadOnly ? { "nuinuiCAD.canvasSelectionReadOnly": true } : {}),
   ...(generatedSelection ? {
     "nuinuiCAD.canvasHasGeneratedSelection": true,
     "nuinuiCAD.canvasCanDefineGeneratedSelection": generatedSelection.canDefine,
@@ -361,6 +363,11 @@ export type VscodeToExtensionMessage =
   | VscodeCanvasThemeToExtensionMessage
   | VscodeReferencePickToExtensionMessage
   | {
+      type: "canvasSourceDefinitionShortcutProof";
+      probeId: number;
+      selection: { documentVersion: number; runtimeElementId: string; selectionGeneration: number } | null;
+    }
+  | {
       type: "canvasSourceDefinitionResult";
       requestId: number;
       generatedGeneration?: number;
@@ -512,7 +519,9 @@ export type ExtensionToVscodeMessage =
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
-  | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string }
+  | { type: "canvasSourceDefinitionShortcutProbe"; probeId: number; documentVersion: number; invokedAt: number }
+  | { type: "canvasSourceDefinitionShortcutRetire"; invokedAt: number }
+  | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string; shortcutProbeId?: number }
   | CanvasGeneratedDefinitionConfirm
   | VscodeCanvasNavigationRequest
   | VscodeInlineModuleSelectionRequest
