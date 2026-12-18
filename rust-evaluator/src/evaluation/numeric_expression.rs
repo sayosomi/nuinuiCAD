@@ -34,6 +34,13 @@ pub(crate) enum LegacyNumericSelection {
     Operator(Range<usize>),
 }
 
+/// One concrete reduction from this invocation's actual parser input.
+#[derive(Debug, PartialEq)]
+pub(crate) struct LegacyNumericObservation {
+    pub(crate) value: f64,
+    pub(crate) consumed: Range<usize>,
+}
+
 pub(crate) fn numeric_value_with_observation(
     value: &Value,
     state: &EvaluationState,
@@ -41,7 +48,7 @@ pub(crate) fn numeric_value_with_observation(
     local_variables: &HashMap<String, f64>,
     local_variable_names: &HashMap<String, String>,
     selection: LegacyNumericSelection,
-) -> Result<(f64, Option<f64>), NumericEvalError> {
+) -> Result<(f64, Option<LegacyNumericObservation>), NumericEvalError> {
     numeric_value_internal::<true>(
         value,
         state,
@@ -60,7 +67,7 @@ fn numeric_value_internal<const OBSERVE: bool>(
     local_variables: &HashMap<String, f64>,
     local_variable_names: &HashMap<String, String>,
     selection: Option<LegacyNumericSelection>,
-) -> Result<(f64, Option<f64>), NumericEvalError> {
+) -> Result<(f64, Option<LegacyNumericObservation>), NumericEvalError> {
     if let Some(number) = value.as_f64() {
         return Ok((number, None));
     }
@@ -160,7 +167,8 @@ struct Observation {
     matched_end: Option<usize>,
     char_end: usize,
     byte_end: usize,
-    captured: Option<f64>,
+    operator_token_spans: Option<Vec<Range<usize>>>,
+    captured: Option<LegacyNumericObservation>,
     invalid: bool,
 }
 
@@ -179,6 +187,8 @@ impl Observation {
             return None;
         }
         Some(Self {
+            operator_token_spans: matches!(selection, LegacyNumericSelection::Operator(_))
+                .then(Vec::new),
             selection,
             token_count: 0,
             matched_start: None,
@@ -209,7 +219,11 @@ impl Observation {
                 .map(|ch| ch.len_utf8())
                 .sum::<usize>();
         self.char_end = end;
-        // Retain only the two selected boundaries, never a per-token span table.
+        // An operator's reduction can start and end at other tokens. Only
+        // that opt-in selection needs their offsets from this tokenize pass.
+        if let Some(spans) = &mut self.operator_token_spans {
+            spans.push(byte_start..self.byte_end);
+        }
         let range = match &self.selection {
             LegacyNumericSelection::Consumed(range) | LegacyNumericSelection::Operator(range) => {
                 range
@@ -240,12 +254,22 @@ impl Observation {
             if self.captured.is_some() || !value.is_finite() {
                 self.invalid = true;
             } else {
-                self.captured = Some(value);
+                let consumed = match &self.selection {
+                    LegacyNumericSelection::Consumed(range) => Some(range.clone()),
+                    LegacyNumericSelection::Operator(_) => self
+                        .operator_token_spans
+                        .as_ref()
+                        .and_then(|spans| spans.get(start).zip(spans.get(end.checked_sub(1)?)))
+                        .map(|(first, last)| first.start..last.end),
+                };
+                self.captured =
+                    consumed.map(|consumed| LegacyNumericObservation { value, consumed });
+                self.invalid = self.captured.is_none();
             }
         }
     }
 
-    fn result(self) -> Option<f64> {
+    fn result(self) -> Option<LegacyNumericObservation> {
         if self.invalid {
             None
         } else {
@@ -1333,7 +1357,7 @@ mod tests {
     fn evaluate(
         expression: &str,
         selection: LegacyNumericSelection,
-    ) -> Result<(f64, Option<f64>), NumericEvalError> {
+    ) -> Result<(f64, Option<LegacyNumericObservation>), NumericEvalError> {
         numeric_value_with_observation(
             &json!({ "expression": expression }),
             &empty_evaluation_state(),
@@ -1344,25 +1368,29 @@ mod tests {
         )
     }
 
+    fn observation(value: f64, consumed: Range<usize>) -> Option<LegacyNumericObservation> {
+        Some(LegacyNumericObservation { value, consumed })
+    }
+
     #[test]
     fn observes_exact_left_associative_reductions_in_utf8_bytes() {
         use LegacyNumericSelection::{Consumed, Operator};
         let expression = "@縫い + 3\r\n + 4";
         assert_eq!(
             evaluate(expression, Operator(8..9)).unwrap(),
-            (9.0, Some(5.0))
+            (9.0, observation(5.0, 0..11))
         );
         assert_eq!(
             evaluate(expression, Operator(14..15)).unwrap(),
-            (9.0, Some(9.0))
+            (9.0, observation(9.0, 0..17))
         );
         assert_eq!(
             evaluate(expression, Consumed(0..11)).unwrap(),
-            (9.0, Some(5.0))
+            (9.0, observation(5.0, 0..11))
         );
         assert_eq!(
             evaluate(expression, Consumed(0..17)).unwrap(),
-            (9.0, Some(9.0))
+            (9.0, observation(9.0, 0..17))
         );
         for wrong in [
             Operator(4..5),
@@ -1378,17 +1406,17 @@ mod tests {
     fn keeps_parentheses_function_and_unary_reductions_distinct() {
         use LegacyNumericSelection::{Consumed, Operator};
         let expression = "-sqrt((2 + 7)) * 4";
-        for (selection, expected) in [
-            (Consumed(0..18), -12.0),
-            (Consumed(6..13), 9.0),
-            (Consumed(7..12), 9.0),
-            (Consumed(1..14), 3.0),
-            (Operator(0..1), -3.0),
-            (Operator(9..10), 9.0),
+        for (selection, expected, range) in [
+            (Consumed(0..18), -12.0, 0..18),
+            (Consumed(6..13), 9.0, 6..13),
+            (Consumed(7..12), 9.0, 7..12),
+            (Consumed(1..14), 3.0, 1..14),
+            (Operator(0..1), -3.0, 0..14),
+            (Operator(9..10), 9.0, 7..12),
         ] {
             assert_eq!(
                 evaluate(expression, selection).unwrap(),
-                (-12.0, Some(expected))
+                (-12.0, observation(expected, range))
             );
         }
     }
@@ -1408,6 +1436,7 @@ mod tests {
         let mut obs = Observation::new(expression, Operator(2..3)).unwrap();
         let tokens = tokenize_internal::<false>(expression, Some(&mut obs)).unwrap();
         assert_eq!(obs.token_count, 0);
+        assert_eq!(obs.operator_token_spans.as_ref().unwrap().capacity(), 0);
         assert!(obs.matched_start.is_none());
         assert!(obs.matched_end.is_none());
         let state = empty_evaluation_state();
@@ -1460,7 +1489,18 @@ mod tests {
                     axis,
                     LegacyNumericSelection::Operator(1..2),
                 ),
-                Some(expected),
+                observation(expected, 0..3),
+            );
+            let mut root_state = empty_evaluation_state();
+            assert_eq!(
+                evaluate_free_point_with_legacy_observation(
+                    &element,
+                    &variables,
+                    &mut root_state,
+                    axis,
+                    LegacyNumericSelection::Operator(3..4),
+                ),
+                observation(9.0, 0..5),
             );
             assert_eq!(observed.computed_geometry, ordinary.computed_geometry);
             assert_eq!(observed.computed_geometry["p"]["x"].as_f64(), Some(9.0));

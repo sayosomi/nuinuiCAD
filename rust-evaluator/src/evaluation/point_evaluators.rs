@@ -8,7 +8,8 @@ use super::geometry_value_kernels::{
     StructuralPoint,
 };
 use super::numeric_expression::{
-    evaluate_numeric_or_push, numeric_value_with_observation, LegacyNumericSelection,
+    evaluate_numeric_or_push, numeric_value_with_observation, LegacyNumericObservation,
+    LegacyNumericSelection,
 };
 use super::point_anchor::{
     computed_point, get_computed_point_or_error, point_anchor_for_element, point_anchor_or_error,
@@ -51,7 +52,7 @@ pub(crate) fn evaluate_free_point_with_legacy_observation(
     state: &mut EvaluationState,
     axis: FreePointAxis,
     selection: LegacyNumericSelection,
-) -> Option<f64> {
+) -> Option<LegacyNumericObservation> {
     let mut selection = Some(selection);
     let mut captured = None;
     let (x, y) = evaluate_free_point_coordinates(element, state, |actual_axis, value, state| {
