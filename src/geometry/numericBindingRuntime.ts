@@ -254,27 +254,52 @@ export const materializeNumericBindingElement = (
     }
     let expression = value.expression;
     const spliceTrace = selectedEntry && selectedTarget ? traceSelectedLegacySplices(selectedTarget) : undefined;
-    for (const reference of [...entry.references].reverse()) {
-      const evaluation = resolveBinding(reference.bindingId);
-      const evaluatedValue = evaluation.status === "ok" ? evaluation.value : null;
-      if (evaluation.status !== "ok" || evaluation.type.kind !== "number" || evaluatedValue?.kind !== "number" || !Number.isFinite(evaluatedValue.value)) {
-        errors.push(evaluationFailure(materialized, entry, evaluation, elements));
-        entryFailed = true;
-        break;
+    // Keep the ordinary splice walk free of selected-reference checks. The
+    // selected walk records the same validated replacement, never a second lookup.
+    if (spliceTrace) {
+      for (const reference of [...entry.references].reverse()) {
+        const evaluation = resolveBinding(reference.bindingId);
+        const evaluatedValue = evaluation.status === "ok" ? evaluation.value : null;
+        if (evaluation.status !== "ok" || evaluation.type.kind !== "number" || evaluatedValue?.kind !== "number" || !Number.isFinite(evaluatedValue.value)) {
+          errors.push(evaluationFailure(materialized, entry, evaluation, elements));
+          entryFailed = true;
+          break;
+        }
+        if (expression.slice(reference.expressionStart, reference.expressionEnd) !== reference.name) {
+          errors.push(mappingFailure(materialized, entry.parameterKey));
+          return { ok: false, errors };
+        }
+        const literal = numericLiteralForExpression(evaluatedValue.value);
+        if (literal === null) {
+          errors.push(evaluationFailure(materialized, entry, evaluation, elements));
+          entryFailed = true;
+          break;
+        }
+        expression = `${expression.slice(0, reference.expressionStart)}${literal}${expression.slice(reference.expressionEnd)}`;
+        spliceTrace.applied(reference.expressionStart, reference.expressionEnd, literal.length,
+          reference.bindingId, evaluatedValue.value, literal);
       }
-      if (expression.slice(reference.expressionStart, reference.expressionEnd) !== reference.name) {
-        errors.push(mappingFailure(materialized, entry.parameterKey));
-        return { ok: false, errors };
+    } else {
+      for (const reference of [...entry.references].reverse()) {
+        const evaluation = resolveBinding(reference.bindingId);
+        const evaluatedValue = evaluation.status === "ok" ? evaluation.value : null;
+        if (evaluation.status !== "ok" || evaluation.type.kind !== "number" || evaluatedValue?.kind !== "number" || !Number.isFinite(evaluatedValue.value)) {
+          errors.push(evaluationFailure(materialized, entry, evaluation, elements));
+          entryFailed = true;
+          break;
+        }
+        if (expression.slice(reference.expressionStart, reference.expressionEnd) !== reference.name) {
+          errors.push(mappingFailure(materialized, entry.parameterKey));
+          return { ok: false, errors };
+        }
+        const literal = numericLiteralForExpression(evaluatedValue.value);
+        if (literal === null) {
+          errors.push(evaluationFailure(materialized, entry, evaluation, elements));
+          entryFailed = true;
+          break;
+        }
+        expression = `${expression.slice(0, reference.expressionStart)}${literal}${expression.slice(reference.expressionEnd)}`;
       }
-      const literal = numericLiteralForExpression(evaluatedValue.value);
-      if (literal === null) {
-        errors.push(evaluationFailure(materialized, entry, evaluation, elements));
-        entryFailed = true;
-        break;
-      }
-      expression = `${expression.slice(0, reference.expressionStart)}${literal}${expression.slice(reference.expressionEnd)}`;
-      spliceTrace?.applied(reference.expressionStart, reference.expressionEnd, literal.length,
-        reference.bindingId, evaluatedValue.value, literal);
     }
     if (entryFailed) continue;
     materialized = setParameterValue(materialized, entry.parameterKey, { kind: "expression", expression });

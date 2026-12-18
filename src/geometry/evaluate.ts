@@ -768,6 +768,10 @@ export const evaluateElements = (
     generatedReceiptTruncated = true;
     return false;
   } : undefined;
+  // Ordinary entry points remain the original functions. Only the exact
+  // selected drawable temporarily installs the two observation adapters.
+  let materializeRuntimeNumeric = materializeNumericBindingElement;
+  let evaluateRuntimeDrawable = evaluateElement;
   let generatedFrame: { elementId: string; ordinal: number; binder: number } | undefined;
   let pendingGenerated: (GeneratedLegacyRangeRow & { geometry: ComputedGeometry }) | undefined;
   const retainGeneratedReceipt = (ordinal: number, expectedErrorCount: number | undefined) => {
@@ -2771,14 +2775,6 @@ export const evaluateElements = (
       !numericEntriesForElement?.some(entry => entry.parameterKey === legacySelector.parameterKey)
       ? legacySelector : undefined;
     const legacyRaw = legacySelected ? getParameterValue(element, legacySelected.parameterKey) as NumericValue | undefined : undefined;
-    const generatedSelection = generatedFrame && admittedGenerated &&
-      generatedFrame.elementId === element.id && sourceElement?.id === admittedGenerated.source.elementId &&
-      ancestorOccurrencePath.length === 1 &&
-      ancestorOccurrencePath[0]?.templateForGroupId === admittedGenerated.ownerElementId &&
-      ancestorOccurrencePath[0]?.iterationIndex === generatedFrame.ordinal &&
-      numericEntriesForElement?.some(entry => entry.parameterKey === admittedGenerated.source.key &&
-        entry.references.length && !entry.typedExpression) ? admittedGenerated.source : undefined;
-    let generatedSplice: MaterializedLegacyArithmeticOperator | undefined;
     const rawLiteralSlot = selectedCoordinate?.ownerKind === "drawableNumericLiteral"
       ? getParameterValue(element, selectedCoordinate.parameterKey) : undefined;
     const canObserveLiteral = selectedCoordinate?.ownerKind === "drawableNumericLiteral" &&
@@ -2801,7 +2797,7 @@ export const evaluateElements = (
         }
         return lookupBinding(bindingId);
       };
-      const materialized = materializeNumericBindingElement(
+      const materialized = materializeRuntimeNumeric(
         element,
         numericEntriesForElement,
         numericLookupBinding,
@@ -2825,16 +2821,12 @@ export const evaluateElements = (
             ? inspection.frame({ elementId: element.id, parameterKey: entry.parameterKey }, node)
             : undefined,
           applied: (frame, value) => { inspectedCoordinate = { frame, value }; }
-        } : undefined,
-        generatedSelection && spendGeneratedInspectionWork?.(generatedSelection.expression) ? {
-          target: generatedSelection, sourceRevision: generatedSelection.sourceRevision, runtimeElementId: element.id
         } : undefined
       );
       if (!materialized.ok) {
         errors.push(...materialized.errors);
         return;
       }
-      generatedSplice = materialized.legacyArithmeticOperator;
       element = materialized.element;
       runtimeElementsById.set(element.id, element);
     }
@@ -3644,10 +3636,54 @@ export const evaluateElements = (
               forGroupId: element.id, templateElementId: template.id, iterationIndex: step.iterationIndex
             });
           if (!selected) return evaluateRuntimeElement(drawable, template, bindings, ids, path);
-          generatedFrame = { elementId: drawable.id, ordinal: step.iterationIndex, binder: binder.value };
+          const target = admittedGenerated!.source;
+          const frame = { elementId: drawable.id, ordinal: step.iterationIndex, binder: binder.value };
+          generatedFrame = frame;
+          let splice: MaterializedLegacyArithmeticOperator | undefined;
+          const ordinaryMaterialize = materializeRuntimeNumeric;
+          const ordinaryEvaluate = evaluateRuntimeDrawable;
+          materializeRuntimeNumeric = (...args) => {
+            const [runtime, entries, , , , , , , source] = args;
+            if (runtime.id !== frame.elementId || source?.id !== target.elementId ||
+                !entries?.some(entry => entry.parameterKey === target.key && entry.references.length && !entry.typedExpression) ||
+                !spendGeneratedInspectionWork?.(target.expression)) return ordinaryMaterialize(...args);
+            args[11] = { target, sourceRevision: target.sourceRevision, runtimeElementId: frame.elementId };
+            const result = ordinaryMaterialize(...args);
+            if (result.ok) splice = result.legacyArithmeticOperator;
+            return result;
+          };
+          evaluateRuntimeDrawable = (runtime, context, registries) => {
+            if (runtime.id !== frame.elementId || runtime.type !== "freePoint" || !splice ||
+                splice.runtimeElementId !== runtime.id || splice.key !== target.key) {
+              return ordinaryEvaluate(runtime, context, registries);
+            }
+            const operand = runtime[target.key];
+            if (typeof operand !== "object" || operand.resolvedReferences?.length ||
+                operand.expression !== splice.expression || !spendGeneratedInspectionWork?.(splice.expression)) {
+              return ordinaryEvaluate(runtime, context, registries);
+            }
+            const observed = splice;
+            return ordinaryEvaluate(runtime, { ...context, observeLegacyPointCoordinate: {
+              key: target.key,
+              operator: observed.operatorSpan,
+              ...(observed.rawValue !== undefined ? { consumedOperand: true as const } : {}),
+              applied: (reduction, coordinate) => {
+                const geometry = computedGeometry.get(runtime.id);
+                if (observed.rawValue !== undefined && !Object.is(reduction.value, observed.rawValue)) return;
+                const span = observed.projectConsumedToNormalized(reduction.span);
+                if (!pendingGenerated && span && geometry?.kind === "point" &&
+                    Object.is(geometry[target.key], coordinate)) pendingGenerated = {
+                  generatedElementId: frame.elementId, ordinal: frame.ordinal,
+                  binder: frame.binder, coordinate, value: reduction.value, span, geometry
+                };
+              }
+            } }, registries);
+          };
           try {
             evaluateRuntimeElement(drawable, template, bindings, ids, path);
           } finally {
+            evaluateRuntimeDrawable = ordinaryEvaluate;
+            materializeRuntimeNumeric = ordinaryMaterialize;
             generatedFrame = undefined;
           }
         } : undefined;
@@ -4155,13 +4191,7 @@ export const evaluateElements = (
       (legacySelected.consumedOperand ? /^[0-9.(]/.test(legacyOperand.expression[legacySelected.targetSpan.start] ?? "") :
         isNumericArithmeticOperator(legacyOperand.expression.slice(legacySelected.targetSpan.start, legacySelected.targetSpan.end)))
       ? legacySelected : undefined;
-    const generatedOperand = generatedSelection && elementToEvaluate.type === "freePoint"
-      ? elementToEvaluate[generatedSelection.key] : undefined;
-    const generatedOperator = generatedSplice && generatedOperand && typeof generatedOperand === "object" &&
-      !generatedOperand.resolvedReferences?.length && generatedOperand.expression === generatedSplice.expression &&
-      generatedSplice.runtimeElementId === elementToEvaluate.id && generatedSplice.key === generatedSelection?.key &&
-      spendGeneratedInspectionWork?.(generatedSplice.expression) ? generatedSplice : undefined;
-    evaluateElement(elementToEvaluate, {
+    evaluateRuntimeDrawable(elementToEvaluate, {
       computedGeometry,
       resolveGeometrySnapshot: selectedTransformationGeometry,
       computedGeometryValues,
@@ -4214,20 +4244,6 @@ export const evaluateElements = (
           if (geometry && Object.is(committedCoordinate, coordinate)) {
             legacyTerminal = { geometry, coordinate, ...reduction };
           }
-        }
-      } } : generatedOperator && generatedSelection && generatedFrame ? { observeLegacyPointCoordinate: {
-        key: generatedSelection.key,
-        operator: generatedOperator.operatorSpan,
-        ...(generatedOperator.rawValue !== undefined ? { consumedOperand: true as const } : {}),
-        applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => {
-          const geometry = computedGeometry.get(elementToEvaluate.id);
-          if (generatedOperator.rawValue !== undefined && !Object.is(reduction.value, generatedOperator.rawValue)) return;
-          const span = generatedOperator.projectConsumedToNormalized(reduction.span);
-          if (!pendingGenerated && span && generatedFrame && geometry?.kind === "point" &&
-              Object.is(geometry[generatedSelection.key], coordinate)) pendingGenerated = {
-            generatedElementId: generatedFrame.elementId, ordinal: generatedFrame.ordinal,
-            binder: generatedFrame.binder, coordinate, value: reduction.value, span, geometry
-          };
         }
       } } : {}),
       ...(selectedCoordinate?.ownerKind === "drawableNumericLiteral" && canObserveLiteral
