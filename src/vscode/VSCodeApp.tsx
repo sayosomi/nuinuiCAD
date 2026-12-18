@@ -3421,21 +3421,32 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           evaluation: currentEvaluation,
           sourceVisibility: true
         });
-        // Reveal may admit the root declaration's render-only owner, never a
-        // semantic reference, materialized Module child, or guessed alias.
+        // Render-only mirrors may participate in Reveal for an exact authored
+        // declaration. Graph-backed Module bodies require one current,
+        // same-document owner; no matching by name or by a visible subset.
         const authoredCompile = runtimePresentation?.sourceEditing?.compiled ?? effectiveCompiledDocument(currentState);
         const statementIndex = sourceTarget.target.kind === "statement-owner" ? sourceTarget.target.sourceStatementIndex : undefined;
         const statement = statementIndex === undefined ? undefined : authoredCompile?.statements[statementIndex];
-        const authoredMirror = statement?.kind === "element" && statement.type === "symmetricCopyLine" &&
-          !statement.enclosing && statementIndex !== undefined ? authoredCompile?.sourceElementsByStatementIndex.get(statementIndex) : undefined;
-        const mirrorOwner = authoredMirror && authoredCompile?.statementMap
-          ? sourceOwnerForRuntimeElementId(authoredCompile, authoredMirror.id)
+        const mirrorStatement = statement?.kind === "element" && statement.type === "symmetricCopyLine" ? statement : undefined;
+        const authoredMirror = mirrorStatement && statementIndex !== undefined
+          ? authoredCompile?.sourceElementsByStatementIndex.get(statementIndex) : undefined;
+        const projectedId = graphBackedProjectedRequest && runtimeProjection?.candidates.length === 1
+          ? runtimeProjection.candidates[0] : undefined;
+        const rootId = authoredMirror && !mirrorStatement?.enclosing &&
+          (!graphBackedProjectedRequest || projectedId === authoredMirror.id) ? authoredMirror.id : undefined;
+        const moduleId = mirrorStatement?.enclosing && graphBackedProjectedRequest && projectedId &&
+          runtimeModuleMaterialization?.rootDocumentId === runtimePresentation?.rootDocumentId
+          ? projectedId : undefined;
+        const mirrorId = rootId ?? moduleId;
+        const mirrorOwner = mirrorId && authoredCompile?.statementMap
+          ? sourceOwnerForRuntimeElementId({ ...authoredCompile, moduleMaterialization: runtimeModuleMaterialization }, mirrorId)
           : null;
-        const exactProjection = !graphBackedProjectedRequest || (runtimeProjection?.candidates.length === 1 &&
-          runtimeProjection.candidates[0] === authoredMirror?.id);
-        const rootMirror = authoredMirror && mirrorOwner?.kind === "ordinary" &&
-          mirrorOwner.sourceStatementIndex === statementIndex && exactProjection
-          ? runtimeElements.find(element => element.id === authoredMirror.id)
+        const exactOwner = mirrorOwner && mirrorOwner.sourceStatementIndex === statementIndex &&
+          (rootId ? mirrorOwner.kind === "ordinary" : mirrorOwner.kind === "moduleBody" &&
+            mirrorOwner.source?.kind === "root-current" &&
+            mirrorOwner.sourceDocumentId === runtimePresentation?.rootDocumentId);
+        const revealMirror = exactOwner
+          ? runtimeElements.find(element => element.id === mirrorId && element.type === "symmetricCopyLine")
           : undefined;
         // The diagnostic replays this same presentation query, never the evaluator.
         const resolveRevealForLayers = (layers: typeof layerPresentation) => {
@@ -3446,15 +3457,15 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
             canvasLayerPresentation: layers
           });
-          const mirrorBounds = rootMirror && !canvasModalMode()
+          const mirrorBounds = revealMirror && !canvasModalMode()
             ? canvasPathSegmentsDrawingBounds(navigableMirrorCopyPreviewGroups(
-                rootMirror,
+                revealMirror,
                 currentEvaluation,
                 effectiveCanvasVisibleElementIds({ elements: runtimeElements, evaluation: currentEvaluation, canvasLayerPresentation: layers })
               ).flatMap(group => group.segments))
             : null;
-          const revealEligibility = rootMirror && mirrorBounds
-            ? new Set([...selectionEligibleIds, rootMirror.id])
+          const revealEligibility = revealMirror && mirrorBounds
+            ? new Set([...selectionEligibleIds, revealMirror.id])
             : selectionEligibleIds;
           const revealPresentation = {
             elements: runtimeElements,
@@ -3485,7 +3496,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                 if (proposed.revealResult.status !== "resolved" || proposed.revealResult.degradations.length > 0) return false;
                 const [id, ...otherIds] = proposed.revealResult.runtimeElementIds;
                 if (!id || otherIds.length || currentEvaluation.errors.some(error => error.elementId === id)) return false;
-                if (id === rootMirror?.id) return Boolean(proposed.mirrorBounds);
+                if (id === revealMirror?.id) return Boolean(proposed.mirrorBounds);
                 const container = canvasNavigationContainerTarget({
                   runtimeElementIds: [id],
                   elements: runtimeElements,
@@ -3514,7 +3525,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
 
         const selectionIds = [...revealResult.runtimeElementIds];
         const primarySelectionId = revealResult.primaryRuntimeElementId;
-        let revealBounds = primarySelectionId === rootMirror?.id ? mirrorBounds : null;
+        let revealBounds = primarySelectionId === revealMirror?.id ? mirrorBounds : null;
         if (selectionIds.length === 1 && !revealBounds) {
           const containerTarget = canvasNavigationContainerTarget({
             runtimeElementIds: selectionIds,

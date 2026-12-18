@@ -40,3 +40,13 @@ it("distinguishes named settings from unavailable read-only controls", () => {
     { id: "B", label: "B.Seam" }
   ]);
 });
+
+it("finds a specific layer in a large list but avoids an unbounded diagnostic search", () => {
+  const layers = presentation(Array.from({ length: 256 }, (_, i) => row(String(i))));
+  const one = vi.fn((candidate: CanvasLayerPresentation) => !candidate.hiddenLayerIds.has("117"));
+  expect(canvasRevealHiddenLayers(layers, one)?.map(layer => layer.id)).toEqual(["117"]);
+  expect(one.mock.calls.length).toBeLessThan(32);
+  const all = vi.fn((candidate: CanvasLayerPresentation) => candidate.hiddenLayerIds.size === 0);
+  expect(canvasRevealHiddenLayers(layers, all)).toBeUndefined();
+  expect(all.mock.calls.length).toBe(32);
+});

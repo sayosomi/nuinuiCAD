@@ -1,6 +1,8 @@
 import type { DslCanvasRevealHiddenLayer } from "@nuinuicad/nui-language";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 
+const maxRevealLayerWitnesses = 32;
+
 /**
  * Diagnose a failed Reveal without mutating visibility or evaluating anything
  * again. The caller's witness uses exactly the same current target and
@@ -14,13 +16,20 @@ export const canvasRevealHiddenLayers = (
   if (hidden.length === 0) return undefined;
 
   let enabled = new Set(hidden);
-  const test = (ids: ReadonlySet<string>) => canReveal({
-    ...layers,
-    hiddenLayerIds: new Set(hidden.filter(id => !ids.has(id)))
-  });
+  let probes = 0;
+  let exhausted = false;
+  const test = (ids: ReadonlySet<string>) => {
+    if (probes >= maxRevealLayerWitnesses) {
+      exhausted = true;
+      return false;
+    }
+    probes++;
+    return canReveal({ ...layers, hiddenLayerIds: new Set(hidden.filter(id => !ids.has(id))) });
+  };
   if (!test(enabled)) return undefined;
 
   const without = (ids: readonly string[]) => {
+    if (exhausted) return;
     const candidate = new Set(enabled);
     for (const id of ids) candidate.delete(id);
     if (test(candidate)) {
@@ -33,7 +42,7 @@ export const canvasRevealHiddenLayers = (
     without(ids.slice(middle));
   };
   without(hidden);
-  if (enabled.size === 0) return undefined;
+  if (exhausted || enabled.size === 0) return undefined;
 
   const rows = layers.layers.filter(row => enabled.has(row.id));
   if (rows.length !== enabled.size || rows.some(row => !row.label) ||
