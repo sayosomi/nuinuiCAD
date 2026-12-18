@@ -28245,6 +28245,205 @@ describe("#2570 S2b2 registered mutation contract", () => {
 
 
 
+  it.each([
+    ["move A(from: Zero, to: <?>)", "Shift", 5, 15, "to"],
+    ["move A(from: <?>, to: Shift)", "Zero", 5, 15, "from"],
+    ["mirrorMove A(axis1: Axis0, axis2: <?>)", "Axis1", -2, -12, "axis2"],
+    ["mirrorMove A(axis1: <?>, axis2: Axis1)", "Axis0", -2, -12, "axis1"]
+  ] as const)("#2634 picks and commits one exact current Module point in %s", async (operation, fill, startX, endX, label) => {
+    const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2634-")));
+    const root = join(dir, "root.nui");
+    const raw = [
+      "nui 1", 'import "./library.nui" as lib', "export module Ear() {", "group outer {", "group shape {",
+      "point Zero = coordinate(x: 0, y: 0)", "point Shift = coordinate(x: 3, y: 0)",
+      "point PreShift = coordinate(x: 2, y: 0)",
+      "point Axis0 = coordinate(x: 0, y: -20)", "point Axis1 = coordinate(x: 0, y: 20)",
+      "line A = segment(start: (0, 0), end: (10, 0))",
+      "move A(from: Zero, to: PreShift)", "point Prior = offset(from: A#end, dx: 0, dy: 0)",
+      operation, "point During = offset(from: A#end, dx: 0, dy: 0)",
+      "reverse A()", "point After = offset(from: A#start, dx: 0, dy: 0)",
+      "}", "group sibling {", "line A = segment(start: (0, 20), end: (10, 20))",
+      "reverse A()", "point Kept = offset(from: A#end, dx: 0, dy: 0)",
+      "}", "}", "}", "example {", "instance Demo = Ear()", "instance Witness = lib::Public()", "point ExternalWitness = offset(from: Witness.mark, dx: 0, dy: 0)", "}"
+    ].join("\n");
+    const library = join(dir, "library.nui");
+    const savedLibrary = "nui 1\nexport module Public() {\n point ExternalDatum = coordinate(x: 20, y: 20)\n export { mark: ExternalDatum }\n}\n";
+    try {
+      await writeFile(library, savedLibrary);
+      const full = raw.replace("<?>", fill);
+      await writeFile(root, raw);
+      await setupNative(raw, "concrete-edge", "<?>", async ({run, replies, patches, doc, host, proof, emit, rust, acknowledge, undo}) => {
+        const nativeDoc = doc as unknown as vscode.TextDocument;
+        const currentDraft = () => host.unassignedReferencePickSemanticSnapshotFor(nativeDoc, proof.to);
+        const draft = await currentDraft();
+        const staged = draft?.compiled.unassignedReferenceDraft;
+        expect(staged?.moduleStagePoint).toBeDefined();
+        const projected = staged?.compiled;
+        if (!projected || !isLastGoodDslDocument(projected)) throw Error("Expected current saved-graph draft");
+        const origins = projected.moduleMaterialization!.originByRuntimeElementId;
+        const targetOwner = staged!.moduleStagePoint!.targetOwnerStatementId;
+        const lines = projected.document.elements.filter(item=>item.name==="A");
+        expect(lines).toHaveLength(2);
+        expect(lines.find(item=>origins.get(item.id)?.sourceStatementId===targetOwner)?.visible).toBe(false);
+        expect(lines.find(item=>origins.get(item.id)?.sourceStatementId!==targetOwner)?.visible).toBe(true);
+        expect(projected.document.elements.some(item=>item.name==="During" || item.name==="After")).toBe(false);
+        const partialResult = evaluationPayloadToResult(await rust.evaluate(projected.document.elements,
+          buildEvaluationOptions({compiledDocument:projected,evaluationLimitIndex:undefined})));
+        expect(partialResult.errors).toEqual([]);
+        const coords = (name: string) => partialResult.computedGeometry.get(projected.document.elements.find(item=>item.name===name)!.id);
+        expect(coords("Prior")).toMatchObject({x:12,y:0});
+        expect(coords("Kept")).toMatchObject({x:0,y:20});
+        expect(coords("ExternalWitness")).toMatchObject({x:20,y:20});
+        const current = host.diagnosticsStateFor(nativeDoc);
+        if (current.status !== "current" || current.owner !== "multi-document") throw Error("Expected actual saved-graph authority");
+        expect(current.snapshot.formalOutput).toBeDefined();
+        expect(current.snapshot.formalOutput?.compiled?.unassignedReferenceDraft).toBeUndefined();
+        expect(current.snapshot.formalOutput?.compiled?.document?.elements.some(item=>item.name==="A") ?? false).toBe(false);
+        expect(draft?.compiled.graphUnassignedReferenceTargets?.values().next().value?.[0]?.label).toBe(label);
+
+        const begin = async (previous?: number) => {
+          await run();
+          return vi.waitFor(() => {
+            const latest = replies().findLast(message => message.type === "referencePickStartRequest" && message.mode === "target-bound");
+            if (latest?.type !== "referencePickStartRequest" || !latest.graphSnapshot || latest.requestId === previous) throw Error("No exact target-bound request");
+            expect(latest.targetProof).toMatchObject({ range:proof, oldText:"<?>", expectedGeometryInterface:"point" });
+            return latest.graphSnapshot.result;
+          });
+        };
+        const canceled = await begin();
+        expect(canceled.candidateReferences).toContainEqual({base:fill});
+        expect(canceled.candidateReferences.some(ref=>/^(?:During|After|External)/.test(ref.base))).toBe(false);
+        await emit(canceled);
+        await emit({...canceled,status:"canceled"});
+        await emit({...canceled,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
+        expect(patches).toEqual([]);
+        const rejected = await begin(canceled.requestId);
+        await emit(rejected);
+        const beforeRejected = mocks.showErrorMessage.mock.calls.length;
+        const bad = label === "axis1" ? "Axis1" : label === "axis2" ? "Axis0" : "ExternalWitness";
+        let rejectedAxisInRust = false;
+        if (label.startsWith("axis")) {
+          expect(rejected.candidateReferences).toContainEqual({base:bad});
+          mocks.evaluateRust = async input => {
+            const result = await rust.evaluateInput(input);
+            if (input.elements.some(item=>item.name==="During")) {
+              expect(result.errors.length).toBeGreaterThan(0);
+              rejectedAxisInRust = true;
+            }
+            return result;
+          };
+        } else expect(rejected.candidateReferences).not.toContainEqual({base:bad});
+        await emit({...rejected,status:"confirmed",resultKind:"geometry",references:[{base:bad}]});
+        if (label.startsWith("axis")) {
+          await vi.waitFor(()=>expect(rejectedAxisInRust).toBe(true));
+          await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(beforeRejected));
+        }
+        mocks.evaluateRust = rust.evaluateInput;
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(raw);
+        let previous = rejected.requestId;
+        if (label === "to") {
+          const omitted = await begin(previous);
+          previous = omitted.requestId;
+          await emit(omitted);
+          let omittedFromCompletedRust = false;
+          mocks.evaluateRust = async input => {
+            const result = await rust.evaluateInput(input);
+            const affected = input.elements.find(item=>item.name==="During");
+            if (!affected) return result;
+            expect(result.computedGeometry.find(item=>item.elementId===affected.id)).toMatchObject({kind:"point",x:endX,y:0});
+            expect(result.errors).toEqual([]);
+            omittedFromCompletedRust = true;
+            return {...result, computedGeometry:result.computedGeometry.filter(item=>item.elementId!==affected.id)};
+          };
+          const beforeOmitted = mocks.showErrorMessage.mock.calls.length;
+          await emit({...omitted,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
+          await vi.waitFor(()=>expect(omittedFromCompletedRust).toBe(true));
+          await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(beforeOmitted));
+          expect(patches).toEqual([]);
+          expect(doc.getText()).toBe(raw);
+          mocks.evaluateRust = rust.evaluateInput;
+        }
+        const accepted = await begin(previous);
+        await emit(accepted);
+        await emit({...accepted,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:fill}]));
+        expect(doc.getText()).toBe(full);
+        const result = await vi.waitFor(async ()=>{
+          const compiled = (await host.languageSemanticSnapshotFor(nativeDoc))?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source!==full) throw Error("Expected restored full stage");
+          const evaluated = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+            buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+          return {compiled,evaluated};
+        });
+        const {compiled,evaluated: actual}=result;
+        expect(actual.errors).toEqual([]);
+        const point = (name: string) => actual.computedGeometry.get(compiled.document.elements.find(el=>el.name===name)!.id);
+        expect(point("Prior")).toMatchObject({x:12,y:0});
+        expect(point("During")).toMatchObject({x:endX,y:0});
+        expect(point("After")).toMatchObject({x:endX,y:0});
+        expect(point("Kept")).toMatchObject({x:0,y:20});
+        expect(point("ExternalWitness")).toMatchObject({x:20,y:20});
+        const recipes = compiled.runtimeTransformationRecipes!;
+        expect(recipes.map(recipe=>recipe.construction)).toEqual(["move", operation.split(" ")[0], "reverse", "reverse"]);
+        const [prior, selected, after, independent] = recipes;
+        expect(selected?.targets[0]?.ownerId).toBe(prior?.targets[0]?.ownerId);
+        expect(after?.targets[0]?.ownerId).toBe(prior?.targets[0]?.ownerId);
+        expect(independent?.targets[0]?.ownerId).not.toBe(prior?.targets[0]?.ownerId);
+        const plans = compiled.typedDependencyGraph!.transformationPlans;
+        const planFor = (r: typeof recipes[number]) => plans.find(item=>item.recipeId===r.id);
+        expect(planFor(selected!)?.predecessorRecipeIndices.map(i=>recipes[i]?.id)).toEqual([prior?.id]);
+        expect(planFor(after!)?.predecessorRecipeIndices.map(i=>recipes[i]?.id)).toEqual([prior?.id, selected?.id]);
+        expect(planFor(independent!)?.predecessorRecipeIndices).toEqual([]);
+        const trans = actual.transformationStageGeometry!;
+        const stageGeometry = (r: typeof recipes[number]) => trans.get(r.targets[0]!.ownerId + "\u0000*\u0000" + r.stageName);
+        expect(stageGeometry(prior!)).toMatchObject({kind:"line",start:{x:2,y:0},end:{x:12,y:0}});
+        expect(stageGeometry(selected!)).toMatchObject({kind:"line",start:{x:startX,y:0},end:{x:endX,y:0}});
+        expect(stageGeometry(after!)).toMatchObject({kind:"line",start:{x:endX,y:0},end:{x:startX,y:0}});
+        expect(stageGeometry(independent!)).toMatchObject({kind:"line",start:{x:10,y:20},end:{x:0,y:20}});
+        const graph = compiled.typedDependencyGraph!;
+        for (const [use, recipe] of [["Prior",prior],["During",selected],["After",after],["Kept",independent]] as const) {
+          expect(graph.edges.some(edge=>!edge.reason && edge.from.kind==="element" && edge.from.name===use &&
+            edge.to.kind==="geometry-stage" && edge.to.ownerId===recipe!.targets[0]!.ownerId &&
+            edge.to.stagePath[0]===recipe!.stageName),use).toBe(true);
+        }
+        await undo();
+        await acknowledge();
+        expect(doc.getText()).toBe(raw);
+        await vi.waitFor(async()=>expect(await currentDraft()).not.toBeNull());
+        const stale = await begin(accepted.requestId);
+        await emit(stale);
+        await writeFile(library,"nui 1\nexport module Public() {}\n");
+        await emit({...stale,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
+        expect(doc.getText()).toBe(raw);
+        expect(patches).toHaveLength(1);
+      }, root);
+      if (label === "to") {
+        await writeFile(library,savedLibrary);
+        // The edited Host was disposed above. This Host loads untouched on-disk
+        // authored bytes, not a previous editor buffer or last-good snapshot.
+        expect(await readFile(root,"utf8")).toBe(raw);
+        await setupNative(raw,"concrete-edge","<?>", async({doc,host,proof})=>{
+          const fresh = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
+          expect(fresh?.compiled.unassignedReferenceDraft?.moduleStagePoint?.operation.kind).toBe("move");
+        },root);
+        const ambiguous = raw.replace("instance Demo = Ear()", "instance Demo = Ear()\ninstance Other = Ear()");
+        await writeFile(root,ambiguous);
+        await setupNative(ambiguous,"concrete-edge","<?>", async({doc,host,proof,patches})=>{
+          expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to)).toBeNull();
+          expect(patches).toEqual([]);
+        },root);
+        const targetHole = raw.replace(operation, "move <?>(from: Zero, to: Shift)");
+        await writeFile(root,targetHole);
+        await setupNative(targetHole,"concrete-edge","<?>", async({doc,host,proof})=>{
+          expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to)).toBeNull();
+        },root);
+      }
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+
   it("#2626 picks only a known Module Extend destination and preserves exact prior/independent stages", async () => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2626-")));
     const root = join(folder, "root.nui");
@@ -28276,7 +28475,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(formal).toBeDefined();
         expect(formal?.compiled?.unassignedReferenceDraft).toBeUndefined();
         expect(formal?.compiled?.document?.elements.some(item => item.name === "A") ?? false).toBe(false);
-        expect(initial?.compiled.unassignedReferenceDraft?.moduleExtendTo).toBeDefined();
+        expect(initial?.compiled.unassignedReferenceDraft?.moduleStagePoint).toBeDefined();
         const evaluate = async (compiled: LastGoodDslDocument) => evaluationPayloadToResult(await rust.evaluate(
           compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })
         ));
@@ -28404,8 +28603,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
         const native = doc as unknown as vscode.TextDocument;
         const authoring = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
         const draft = authoring?.compiled.unassignedReferenceDraft;
-        if (!draft?.moduleExtendTo || !isLastGoodDslDocument(draft.compiled)) throw new Error("Missing reopened saved draft");
-        const targetOwner = draft.moduleExtendTo.targetOwnerStatementId;
+        if (!draft?.moduleStagePoint || !isLastGoodDslDocument(draft.compiled)) throw new Error("Missing reopened saved draft");
+        const targetOwner = draft.moduleStagePoint.targetOwnerStatementId;
         const lines = async (compiled: LastGoodDslDocument) => {
           const result = evaluationPayloadToResult(await rust.evaluate(
             compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })

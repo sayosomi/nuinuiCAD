@@ -17,7 +17,7 @@ export type UnassignedReferenceDraft = {
   compiled: CompiledDslDocument;
   excludedStatementIds: ReadonlySet<string>;
   rootStagePhase?: RootStageUnassignedPhase;
-  moduleExtendTo?: import("./moduleExtendUnassignedReferenceProjection").ModuleExtendToDraft;
+  moduleStagePoint?: import("./moduleStagePointUnassignedReferenceProjection").ModuleStagePointDraft;
   /** Authored binding retained for analysis only until its direct geometry operands are complete. */
   missingScalarGeometryOwnerStatementId?: string;
   missingScalarGeometryBindingId?: import("../scalars/bindingCatalog").BindingId;
