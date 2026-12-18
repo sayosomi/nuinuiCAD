@@ -19,8 +19,13 @@ it.each(["generic", "ordered"] as const)("#2152 retires the selected generated t
     const doc = fixture.compiled!.doc;
     const options = optionsFor(fixture);
     expect(!!options.bindingVersions?.requiresExecutionOrdering).toBe(ordered);
-    for (const [line, row] of [[3, p], [4, same]] as const) {
-      const target = queryDslGeneratedLegacyRangeTarget(doc, { line: line + ordering.length + Number(ordered), character: row.indexOf("+") })!;
+    for (const [line, character, snippet, expectedValues] of [
+      [3, p.indexOf("+"), "offset + i", [-12, -11]],
+      [4, same.indexOf("+"), "offset + i", [-12, -11]],
+      [3, p.indexOf("offset"), "offset", [-12, -12]],
+      [4, same.indexOf("+ i") + 2, "i", [0, 1]]
+    ] as const) {
+      const target = queryDslGeneratedLegacyRangeTarget(doc, { line: line + ordering.length + Number(ordered), character })!;
       expect(target.executionMode).toBe(executionMode);
       expect(target.source.key).toBe("x");
       const selector = generatedLegacyRangeSelectorFor(doc, target)!;
@@ -51,8 +56,8 @@ it.each(["generic", "ordered"] as const)("#2152 retires the selected generated t
             sourceRevision: map.sourceRevision, normalizedSource: map.source
           }, target.source)?.(span)?.expression
         }))).toEqual([
-          { ordinal: 0, binder: 0, coordinate: -8, value: -12, actual: target.source.elementId, excerpt: "offset + i" },
-          { ordinal: 1, binder: 1, coordinate: -7, value: -11, actual: target.source.elementId, excerpt: "offset + i" }
+          { ordinal: 0, binder: 0, coordinate: -8, value: expectedValues[0], actual: target.source.elementId, excerpt: snippet },
+          { ordinal: 1, binder: 1, coordinate: -7, value: expectedValues[1], actual: target.source.elementId, excerpt: snippet }
         ]);
       }
     }
