@@ -6264,10 +6264,49 @@ describe("VS Code production document lifecycle", () => {
         return current.snapshot.graph;
       });
       const settleAsync = async () => act(async () => { await Promise.all([...pending]); });
-      const chooseTarget = async (point = fixture.point) => {
+      const chooseTarget = async (point = fixture.point, localPointName?: string) => {
+        let expectedPointId: string | undefined;
         await vi.waitFor(() => {
           if (fixture.id !== "generated control") {
-            expect(renderedPoint(drawPoint)).toBe(true);
+            // A retained frame can show the expected SVG circle before it
+            // grants input authority. Match actual draw, Rust reply and point.
+            const frame = incoming.findLast(message => message.type === "canvasFrameDrawn");
+            const publication = outgoing.findLast(message => message.type === "multiDocumentGraphPublication");
+            expect(frame?.documentVersion).toBe(doc.version);
+            if (publication?.type === "multiDocumentGraphPublication" && publication.status === "current" &&
+                publication.graph?.valid && publication.documentVersion === doc.version) {
+              expect(frame?.graphIdentity).toMatchObject({ graphRevision: publication.graph.revision });
+            } else {
+              expect(frame?.graphIdentity).toBeUndefined();
+            }
+            expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.disabled).toBe(false);
+            const eligible = useCadUiStore.getState().canvasSelectionEligibleElementIds;
+            if (localPointName) {
+              // The final authored edit removes the import and draws an
+              // ordinary standalone point without requesting Host Rust.
+              const state = useCadDocumentStore.getState();
+              expect(state.sourceText).toBe(doc.getText());
+              const local = state.currentCompiled.document?.elements.find(element =>
+                element.type === "freePoint" && element.name === localPointName);
+              expect(local && eligible?.has(local.id)).toBe(true);
+              expectedPointId = local!.id;
+            } else {
+              type RustReply = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
+              const matchingPoints = (message: RustReply) =>
+                (message.payload as EvaluationPayload).computedGeometry.filter(shape =>
+                  shape.kind === "point" && shape.x === point.x && shape.y === point.y &&
+                  eligible?.has(shape.elementId));
+              // Webview evaluation revision and transport request ID have
+              // separate lifecycles. Use the existing runtime element identity.
+              const response = outgoing.findLast((message): message is RustReply =>
+                message.type === "rustEvaluationResponse" && matchingPoints(message).length > 0);
+              const points = response ? matchingPoints(response) : [];
+              expect(points, "the current drawn frame makes this evaluated point selectable").toHaveLength(1);
+              expectedPointId = points[0]!.elementId;
+            }
+            const screen = worldToScreen(point, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+            expect(pointNodes(drawPoint).some(node => Math.abs(node.x - screen.x) < 0.1 &&
+              Math.abs(node.y - screen.y) < 0.1)).toBe(true);
             return;
           }
           const eligible = useCadUiStore.getState().generatedCanvasSelectionEligibility;
@@ -6288,6 +6327,7 @@ describe("VS Code production document lifecycle", () => {
           expect(useCadUiStore.getState().selectionSubject.kind).toBe("generated");
         } else {
           await vi.waitFor(() => expect(gates()).toMatchObject({ ordinary: true, generated: false, key: true, palette: true }));
+          expect(useCadUiStore.getState().selectedElementId).toBe(expectedPointId);
           expect(pointNodes(selectedRing).some(node => Math.abs(node.x - x) < 0.1 && Math.abs(node.y - y) < 0.1),
             "selected point at the actual target position").toBe(true);
         }
@@ -6735,7 +6775,7 @@ describe("VS Code production document lifecycle", () => {
         await vi.waitFor(() => expect(incoming).toContainEqual(expect.objectContaining({
           type: "canvasFrameDrawn", documentVersion: doc.version
         })));
-        await chooseTarget();
+        await chooseTarget(fixture.point, "Fresh");
         const beforeFresh = evidence();
         await dispatch(gates().key);
         await vi.waitFor(() => expect(evidence().requests).toBe(beforeFresh.requests + 1));
@@ -15699,10 +15739,10 @@ describe("VS Code production document lifecycle", () => {
       emitDocumentChange(a);
       for (const listener of mocks.documentSaveListeners) listener(a);
       await currentGraph(a);
-      expect(graphMessages(previewA)).toEqual(expect.arrayContaining([
+      await vi.waitFor(() => expect(graphMessages(previewA)).toEqual(expect.arrayContaining([
         expect.objectContaining({ status: "building", documentVersion: 2 }),
         expect.objectContaining({ status: "current", documentVersion: 2 })
-      ]));
+      ])));
       expect(graphMessages(previewA)).not.toEqual(expect.arrayContaining([expect.objectContaining({ status: "unavailable" })]));
       expect(observations).toEqual(expect.arrayContaining(["graphBuildStarted", "currentGraphPrepared"]));
 
