@@ -127,7 +127,7 @@ describe("Graph selected line authority", () => {
     })).toBeNull();
   });
 
-  it("selects actual Graph Source roles but does not request evaluation or publish an owner value", async () => {
+  it("selects actual Graph Source roles without publishing an owner value", async () => {
     const { compiled, source } = await fixture();
     const at = (declaration: string, token: string, doc = compiled) => {
       const lines = source.split("\n");
@@ -142,7 +142,7 @@ describe("Graph selected line authority", () => {
     expect(builtin?.graphLineRead?.selectedModuleInstanceIds).toEqual(nested?.graphLineRead?.selectedModuleInstanceIds);
     expect(builtin?.expression).toBe("distance(Axis#start, B.B#end)");
     expect(builtin?.graphLineRead?.selection).toMatchObject({ kind: "builtinArgument", slot: 1 });
-    expect(builtin?.selector).toBeUndefined();
+    expect(builtin?.selector?.targetPath).toEqual([]);
     expect(at("Distance", "B.B#end")).toBeNull();
     expect(at("BLength", "B.B")).toBeNull();
     const first = at("FirstLength", "length");

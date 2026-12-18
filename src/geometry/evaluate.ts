@@ -6,7 +6,7 @@ import { optionalIterationMemberAt } from "./optionalIterationMembers";
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
-import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
+import type { DslEvaluationResultTarget, ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
 import type {
@@ -127,6 +127,8 @@ import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
 export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
   inspectionSelector?: ScalarInspectionSelector;
+  /** Temporary in-process compiler proof; never serialized as an AST. */
+  graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   /** Compiler-resolved dependency-first element order. */
@@ -690,6 +692,8 @@ export const evaluateElements = (
     );
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
+  const graphLine = inspectionSelector?.ownerKind === undefined && inspectionSelector
+    ? options.graphLineInspection : undefined;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
     inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder, charge) => {
       if (!charge()) return false;
@@ -714,7 +718,13 @@ export const evaluateElements = (
         }
       }
       return matched;
-    } : undefined) : undefined;
+    } : undefined, graphLine && {
+      elementId: graphLine.elementId,
+      argumentSlot: graphLine.selection.kind === "builtinArgument" ? graphLine.selection.slot : undefined,
+      acceptsFrame: root => graphLine.bindingId === (inspectionSelector.ownerKind === undefined && inspectionSelector.bindingId) &&
+        graphLine.sourceOrder === (inspectionSelector.ownerKind === undefined && inspectionSelector.sourceOrder) &&
+        graphLine.acceptsExactFrame(options.moduleMaterialization, root)
+    }) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
   const localLoopRequest = options.localLoopInspectionSelector;
   const requestedBatch = !localLoopRequest && !inspectionSelector && options.evaluationLimitIndex === undefined &&
@@ -5062,8 +5072,11 @@ export const evaluateElements = (
     inspectionResult = inspection.result(publishedDrawableInspection);
   } else if (inspection && inspectionSelector?.ownerKind === undefined && inspectionSelector) {
     const binding = publishedComputedScalarBindings?.get(inspectionSelector.bindingId);
+    const terminalsProven = !graphLine || graphLine.selectedModuleInstanceIds.every(instanceId =>
+      instanceBaseGeometry.has(instanceId) && evaluatedElementIds.has(instanceId) &&
+      effectiveEnabledIds.has(instanceId) && !conditionInactiveElementIds.has(instanceId));
     if (inspectionSelector.mode === "ordinary") {
-      inspectionResult = inspection.result(!linearMutationEnabled ? binding : undefined);
+      inspectionResult = inspection.result(terminalsProven && !linearMutationEnabled ? binding : undefined);
     } else {
       const version = publishedComputedScalarBindingVersions?.get(inspectionSelector.versionId);
       const evaluation = version?.evaluation;
@@ -5073,7 +5086,7 @@ export const evaluateElements = (
         (!binding || binding.status === "ok" &&
           binding.type.kind === evaluation.type.kind && binding.value.kind === evaluation.value.kind &&
           "value" in binding.value && "value" in evaluation.value && Object.is(binding.value.value, evaluation.value.value));
-      inspectionResult = inspection.result(corroborated ? evaluation : undefined);
+      inspectionResult = inspection.result(terminalsProven && corroborated ? evaluation : undefined);
     }
   }
 

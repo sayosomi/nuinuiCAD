@@ -3875,8 +3875,14 @@ export const queryDslEvaluationResult = (
         const physical = selected && physicalSpanForLogicalRange(map, logical, proofToken);
         const token = physical && physical.segments.length === 1 ? physical.segments[0] : undefined;
         if (selected && token && classifyDslCaretHit(token, offset, map.source.length) !== "none") {
+          const address = { bindingId: owner.proof.bindingId, sourceOrder: owner.version.sourceOrder,
+            rootSpan: root.span, targetPath: [], targetSpan: root.span };
           return {
             owner: owner.proof, token, graphLineRead: selected,
+            selectedModuleInstanceIds: selected.selectedModuleInstanceIds,
+            selector: requiresExecutionOrdering
+              ? { ...address, mode: "ordered", versionId: owner.proof.versionId, statementId: owner.proof.statementId }
+              : { ...address, mode: "ordinary" },
             expression: logical.logicalText.slice(root.span.start, root.span.end), requiresExecutionOrdering
           };
         }

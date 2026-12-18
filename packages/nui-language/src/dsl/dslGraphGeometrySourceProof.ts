@@ -96,9 +96,13 @@ export const proveGraphLineRead = (
   const origin = materialization.originByRuntimeElementId.get(elementId);
   const path = origin?.runtimeInstancePath;
   const backingIdentity = materialization.runtimeIdentityByElementId.get(elementId);
-  const receipt = (backingSource: QualifiedIdentity, ids: readonly string[]) => ({
-    node, selection, elementId, callerInstanceId: caller.id, selectedModuleInstanceIds: ids,
-    backingSource, stagePath: ["final"] as const
+  const receipt = (backingSource: QualifiedIdentity, ids: readonly string[]) => Object.freeze({
+    node, selection: Object.freeze({ ...selection, span: Object.freeze({ ...selection.span }) }),
+    elementId, callerInstanceId: caller.id, selectedModuleInstanceIds: Object.freeze([...ids]),
+    backingSource: Object.freeze({ ...backingSource }), stagePath: Object.freeze(["final"] as const),
+    bindingId: version.bindingId, sourceOrder: version.sourceOrder,
+    acceptsExactFrame: (artifact: CompiledDslDocument["moduleMaterialization"], candidate: TypedScalarExpression) =>
+      artifact === materialization && candidate === node
   });
   // A forwarded parameter can point back into the root. Its geometry does not
   // inherit the caller's identity, enabled state, or terminal outcome.

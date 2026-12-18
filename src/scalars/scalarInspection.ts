@@ -192,7 +192,8 @@ const runtimeGeneratedTemplateProof = (
 const childrenFor = (
   node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean,
   allowIndexedGeometry: boolean, allowIndexedProperty: boolean, proveCarry?: (id: string) => boolean,
-  proveGenerated?: DrawableProof
+  proveGenerated?: DrawableProof,
+  graphArgument?: { slot: number; elementId: string }
 ): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
@@ -217,7 +218,8 @@ const childrenFor = (
         ? undefined : proveGenerated;
       if (node.args.some(argument => argument.kind !== "scalar") &&
           (!proveDrawable || !canInspectOrdinaryGeometryCall(node, allowIndexedGeometry, Boolean(proveCarry), Boolean(allowGenerated)) ||
-            node.args.some(argument => argument.kind !== "scalar" && argument.target &&
+            node.args.some((argument, index) => argument.kind !== "scalar" && argument.target &&
+              !(graphArgument?.slot === index && graphArgument.elementId === argument.target.statementId) &&
               (argument.target.kind === "geometryCarry" ? !proveCarry?.(argument.target.bindingId)
                 : argument.target.kind === "forGroupOccurrence" ? !allowGenerated?.(argument.target.templateElementId)
                 : argument.target.kind !== "geometryValue" && argument.target.kind !== "geometryCollectionIndex" &&
@@ -324,7 +326,12 @@ export const createScalarInspectionCapture = (
     borrowedGeometryRoot?: TypedScalarExpression;
     proveBorrowedMappedProperty?: (node: TypedScalarExpression) => boolean;
   },
-  publishedEscapedCarry?: (bindingId: string, consumerOrder: number, charge: () => boolean) => boolean
+  publishedEscapedCarry?: (bindingId: string, consumerOrder: number, charge: () => boolean) => boolean,
+  graphLine?: {
+    acceptsFrame: (root: TypedScalarExpression) => boolean;
+    elementId: string;
+    argumentSlot?: number;
+  }
 ): ScalarInspectionCapture => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
   const byteBudget = Math.min(MAX_BYTES, limits?.bytes ?? MAX_BYTES);
@@ -374,7 +381,9 @@ export const createScalarInspectionCapture = (
           (selector.mode === "ordered" &&
             (owner.versionId !== selector.versionId || owner.statementId !== selector.statementId))) return undefined;
       accepted = undefined;
-      if (!sameSpan(root.span, selector.rootSpan)) return undefined;
+      if (!sameSpan(root.span, selector.rootSpan) || graphLine &&
+          (selector.ownerKind !== undefined || selector.targetPath.length !== 0 ||
+            !sameSpan(selector.targetSpan, root.span) || !graphLine.acceptsFrame(root))) return undefined;
 
       // Index only this owner. Parent paths are not copied during discovery.
       const allowOptional = selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector);
@@ -424,9 +433,13 @@ export const createScalarInspectionCapture = (
         const geometryField = node.kind === "geometryProperty" && limits?.isLoopGeometryProperty?.(node);
         const indexedProperty = boundedGeneratedProperty && limits?.proveBorrowedMappedProperty?.(node);
         if (indexedProperty && ++mappedPropertyCount > 1) return undefined;
-        const children = choiceComparison || geometryField ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
+        const graphProperty = graphLine && node === root && graphLine.argumentSlot === undefined &&
+          node.kind === "geometryProperty" && node.elementId === graphLine.elementId && canInspectOrdinaryGeometryProperty(node);
+        const graphArgument = graphLine?.argumentSlot !== undefined && node === root
+          ? { elementId: graphLine.elementId, slot: graphLine.argumentSlot } : undefined;
+        const children = choiceComparison || geometryField || graphProperty ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
           indexedProperty || selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry,
-          boundedGeneratedRoot && node !== root ? undefined : proveGenerated);
+          boundedGeneratedRoot && node !== root ? undefined : proveGenerated, graphArgument);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witnesses = choiceComparison && node.kind === "binary" ? [node.left, node.right]
