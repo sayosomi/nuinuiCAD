@@ -37,6 +37,23 @@ describe("revealInCanvasNotificationFor", () => {
     });
   });
 
+  it("names actionable controls in Japanese and never suggests unavailable edits", () => {
+    const layers = [{ id: "A", label: "A.Seam", control: { kind: "named" as const, label: "seam" } }];
+    expect(revealInCanvasNotificationFor({
+      status: "failed", reason: "no-revealable-runtime-target", hiddenLayers: layers
+    }, "ja")).toEqual({
+      severity: "error",
+      message: "レイヤー設定で図形が非表示になっています: 「A.Seam」。「seam」の名前設定をオンにしてください。"
+    });
+    expect(revealInCanvasNotificationFor({
+      status: "failed", reason: "no-revealable-runtime-target",
+      hiddenLayers: [...layers, { id: "B", label: "B.Seam" }]
+    }, "en")).toEqual({
+      severity: "error",
+      message: "The geometry is hidden by the following layer settings: “A.Seam”, “B.Seam”."
+    });
+  });
+
   it("reports semantic owner fallback as one Warning", () => {
     const notification = revealInCanvasNotificationFor({
       status: "resolved",

@@ -1,0 +1,42 @@
+import { expect, it, vi } from "vitest";
+import type { CanvasLayerPresentation, CanvasLayerRow } from "../model/canvasLayerPresentation";
+import { canvasRevealHiddenLayers } from "./canvasRevealHiddenLayers";
+
+const row = (id: string, label = id): CanvasLayerRow => ({
+  id, name: "Seam", label, isDefault: false, sourceVisible: false,
+  sourceTarget: { kind: "declaration", statementId: id }
+});
+const presentation = (layers: CanvasLayerRow[]): CanvasLayerPresentation => ({
+  layers,
+  hiddenLayerIds: new Set(layers.map(layer => layer.id)),
+  layerIdByElementId: new Map(),
+  unmappedModuleDrawableIds: new Set()
+});
+
+it("finds one sufficient owner and input combination without un-hiding anything", () => {
+  const layers = presentation([row("owner"), row("A", "A.Seam"), row("B", "B.Seam"), row("unrelated")]);
+  const result = canvasRevealHiddenLayers(layers, ({ hiddenLayerIds }) =>
+    !hiddenLayerIds.has("owner") && (!hiddenLayerIds.has("A") || !hiddenLayerIds.has("B")));
+  expect(result).toHaveLength(2);
+  expect(result?.[0]?.id).toBe("owner");
+  expect(result?.[1]?.label).toMatch(/^[AB]\.Seam$/);
+  expect([...layers.hiddenLayerIds]).toEqual(["owner", "A", "B", "unrelated"]);
+});
+
+it("keeps the generic failure when clearing the layer gates cannot reveal the target", () => {
+  const layers = presentation([row("owner")]);
+  const compute = vi.fn(() => false);
+  expect(canvasRevealHiddenLayers(layers, compute)).toBeUndefined();
+  expect(compute).toHaveBeenCalledOnce();
+});
+
+it("distinguishes named settings from unavailable read-only controls", () => {
+  const a = row("A", "A.Seam");
+  const b = { ...row("B", "B.Seam"), sourceReadOnly: true as const };
+  const layers = presentation([a, b]);
+  layers.namedGroups = [{ name: "Seam", state: "off", setting: false, editableName: true, rows: [a] }];
+  expect(canvasRevealHiddenLayers(layers, candidate => candidate.hiddenLayerIds.size === 0)).toEqual([
+    { id: "A", label: "A.Seam", control: { kind: "named", label: "Seam" } },
+    { id: "B", label: "B.Seam" }
+  ]);
+});
