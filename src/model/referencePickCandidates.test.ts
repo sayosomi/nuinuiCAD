@@ -789,13 +789,15 @@ it.each(["root", "module"] as const)("#2607 keeps legal endpoint choices and dro
   }));
   expect([...evaluation.errors]).toEqual([]);
   const target = targetAt(source, compiled, "start: Closed::Seed.Part#start", "start: ");
-  const get = (target: ReturnType<typeof targetAt> | null) =>
-    referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true })
+  const get = (target: ReturnType<typeof targetAt> | null, excludeCyclicSourceReferences?: true) =>
+    referencePickCandidates({ compiled, evaluation, target, excludeCyclicSourceReferences, stagedAuthoredMembers: true })
       .flatMap(candidate => candidate.options.map(option => option.reference));
-  const options = get(target);
+  const options = get(target, true);
   expect(options).toContainEqual(expect.objectContaining({ pointKey: "start", base: expect.stringMatching(/(?:^|::)Safe$/) }));
   expect(options).toContainEqual(expect.objectContaining({ pointKey: "start", authoredMember: { receiver: expect.stringMatching(/Sibling::Cut$/), name: "Top" } }));
   expect(options.some(ref => /(?:^|::)(Outline|Further)$/.test(ref.base) ||
     (ref.authoredMember?.name === "Top" && !ref.authoredMember.receiver.includes("Sibling")))).toBe(false);
+  expect(get(target).some(ref => ref.authoredMember?.name === "Top" &&
+    !ref.authoredMember.receiver.includes("Sibling"))).toBe(true);
   if (mode === "root") expect(get(null).some(ref => ref.authoredMember?.name === "Top")).toBe(true);
 });

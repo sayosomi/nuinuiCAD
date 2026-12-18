@@ -960,12 +960,15 @@ export const referencePickCandidates = ({
   compiled,
   evaluation,
   target,
+  excludeCyclicSourceReferences,
   includeHidden = false,
   stagedAuthoredMembers
 }: {
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   target: DslReferencePickTarget | null;
+  /** Only when confirmation writes a reference; coordinate conversion just reads geometry. */
+  excludeCyclicSourceReferences?: true;
   /** Semantic consumers may reference hidden geometry; visual pickers retain the default filter. */
   includeHidden?: boolean;
   stagedAuthoredMembers?: true;
@@ -1027,7 +1030,7 @@ export const referencePickCandidates = ({
   // through a second row for that same Source spelling.
   const blockedAuthoredReferences = new Set<string>();
   const graph = compiled.typedDependencyGraph;
-  const dependents = target && target.syntax !== "transformationTarget" && graph
+  const dependents = excludeCyclicSourceReferences && target && target.syntax !== "transformationTarget" && graph
     ? typedGeometryStagesDependingOnDrawables(graph, [...entriesByRuntimeId.values()].flatMap(entry =>
         entry.sourceStatementId === target.sourceAnchor.statementId &&
         entry.sourceStatementIndex === target.sourceAnchor.statementIndex &&
