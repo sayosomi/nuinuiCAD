@@ -1,0 +1,72 @@
+import type { CompiledDslDocument } from "./dslDocument";
+import { physicalSpanForLogicalRange, type SourceSnapshot } from "./logicalStatementSourceMap";
+import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
+import {
+  isNumericExpression, traceSelectedNumericMeasurementNames, type ProvenNumericMeasurementName
+} from "../geometry/numericExpressions";
+
+const maxSelectedExpressionBytes = 1024 * 1024;
+const maxMeasurementNames = 64;
+
+/** Opt-in Source proof for one exact freePoint coordinate. Does not evaluate it. */
+export const proveSelectedLegacyPointCoordinate = (
+  compiled: CompiledDslDocument,
+  snapshot: SourceSnapshot,
+  elementId: string,
+  key: "x" | "y"
+) => {
+  const map = compiled.spans.sourceMap;
+  if (!compiled.document || compiled.moduleRuntimeContext || compiled.materializedNumericBindings?.length ||
+      !compiled.statementMap || compiled.statementMap.sourceRevision !== snapshot.sourceRevision ||
+      map.sourceRevision !== snapshot.sourceRevision || map.source !== snapshot.normalizedSource) return null;
+  const owner = compiled.statementMap.byElementId.get(elementId);
+  if (!owner) return null;
+  const index = owner.statementIndex;
+  const statement = compiled.statements[index];
+  const element = compiled.sourceElementsByStatementIndex.get(index);
+  if (statement?.kind !== "element" || statement.type !== "freePoint" ||
+      statement.sourceRevision !== snapshot.sourceRevision || element?.type !== "freePoint" ||
+      element.id !== elementId || compiled.statementMap.elementIdByStatementIndex.get(index) !== elementId) return null;
+  const value = element[key];
+  const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(index, key));
+  if (!isNumericExpression(value) || binding?.typedExpression || (binding && binding.expression !== value.expression)) return null;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const valueSpan = statement.payloadSpans[key];
+  if (!logical || !valueSpan || valueSpan.start < 0 || valueSpan.start >= valueSpan.end ||
+      valueSpan.end > logical.logicalText.length || valueSpan.end - valueSpan.start > maxSelectedExpressionBytes ||
+      value.expression.length > maxSelectedExpressionBytes) return null;
+  const authored = logical.logicalText.slice(valueSpan.start, valueSpan.end);
+  if (new TextEncoder().encode(authored).length > maxSelectedExpressionBytes ||
+      new TextEncoder().encode(value.expression).length > maxSelectedExpressionBytes) return null;
+  const physical = physicalSpanForLogicalRange(map, logical, valueSpan);
+  const sourceSpan = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+  if (!sourceSpan || physical?.sourceRevision !== snapshot.sourceRevision ||
+      map.source.slice(sourceSpan.from, sourceSpan.to) !== authored) return null;
+
+  const names: ProvenNumericMeasurementName[] = [];
+  if (authored !== value.expression) {
+    const sites = compiled.sourceSemanticAnalysis?.rootElementScalarExpressionsByStatementId.get(elementId);
+    const site = sites?.find(candidate => candidate.parameterKey === key &&
+      candidate.span.start === valueSpan.start && candidate.span.end === valueSpan.end);
+    const arguments_ = site?.expression.geometryBuiltinArguments;
+    if (!arguments_?.length || arguments_.length > maxMeasurementNames) return null;
+    for (const { reference } of arguments_) {
+      const target = reference.target;
+      if (reference.resolution !== "resolved" || reference.role !== "pointReference" || reference.coordinate ||
+          target?.kind !== "sourceGeometry" || target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
+          !reference.nameSpan) return null;
+      const geometry = compiled.sourceElementsByStatementIndex.get(target.statementIndex);
+      if (!geometry || geometry.id !== target.statementId ||
+          compiled.statementMap.elementIdByStatementIndex.get(target.statementIndex) !== geometry.id) return null;
+      names.push({
+        token: reference.source,
+        start: reference.nameSpan.start - valueSpan.start,
+        end: reference.nameSpan.end - valueSpan.start,
+        elementId: geometry.id
+      });
+    }
+    names.sort((a, b) => a.start - b.start);
+  }
+  const trace = traceSelectedNumericMeasurementNames(authored, value.expression, names);
+  return trace && { sourceSpan, authored, normalized: value.expression, project: trace.project };
+};

@@ -218,6 +218,66 @@ const numericGeometryPropertyAliasPattern = new RegExp(
   "g"
 );
 
+const numericMeasurementNamePattern = (token: string) =>
+  cachedRegExp(`(^|[(,]\\s*)${escapeRegExp(token)}(?=\\s*[,)])`);
+
+export type ProvenNumericMeasurementName = {
+  start: number;
+  end: number;
+  token: string;
+  elementId: string;
+};
+
+/** Command-only normalization for already-resolved positional measurement names.
+ * Outputs only actual replacement locations; other lowering is not admitted.
+ */
+export const traceSelectedNumericMeasurementNames = (
+  authored: string,
+  compiled: string,
+  names: readonly ProvenNumericMeasurementName[]
+) => {
+  if (authored !== authored.trim() || lowerAuthoredGeometryNumeric(authored) !== authored) return null;
+  let previousEnd = 0;
+  const seen = new Set<string>();
+  for (const { start, end, token, elementId } of names) {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start < previousEnd || start >= end || end > authored.length ||
+        !token || !elementId || authored.slice(start, end) !== token || seen.has(token)) return null;
+    seen.add(token);
+    previousEnd = end;
+  }
+
+  let expression = authored;
+  const edits: { start: number; end: number; replacementLength: number }[] = [];
+  for (const name of [...names].sort((a, b) => b.token.length - a.token.length)) {
+    const pattern = numericMeasurementNamePattern(name.token);
+    const match = pattern.exec(expression);
+    const start = name.start + edits.reduce((shift, edit) =>
+      edit.end <= name.start ? shift + edit.replacementLength - (edit.end - edit.start) : shift, 0);
+    if (!match || match.index + match[1]!.length !== start) return null;
+    expression = expression.replace(pattern, `$1${name.elementId}`);
+    edits.push({ start: name.start, end: name.end, replacementLength: name.elementId.length });
+  }
+  if (expression !== compiled) return null;
+  const offset = (position: number) => {
+    if (!Number.isSafeInteger(position) || position < 0 || position > authored.length) return null;
+    const before = authored.charCodeAt(position - 1);
+    const after = authored.charCodeAt(position);
+    if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) return null;
+    // A boundary inside a rewritten name cannot prove a source child.
+    if (edits.some(edit => edit.start < position && position < edit.end)) return null;
+    return edits.reduce((mapped, edit) => edit.end <= position
+      ? mapped + edit.replacementLength - (edit.end - edit.start) : mapped, position);
+  };
+  return {
+    project: (span: { start: number; end: number }) => {
+      const start = offset(span.start);
+      const end = offset(span.end);
+      return start === null || end === null || start >= end ? null : { start, end };
+    }
+  };
+};
+
 export const normalizeNumericExpressionInput = (
   input: string,
   elements: CadElement[],
@@ -240,7 +300,7 @@ export const normalizeNumericExpressionInput = (
       `$1${element.id}:`
     );
     expression = expression.replace(
-      cachedRegExp(`(^|[(,]\\s*)${escapeRegExp(token)}(?=\\s*[,)])`),
+      numericMeasurementNamePattern(token),
       `$1${element.id}`
     );
   }
