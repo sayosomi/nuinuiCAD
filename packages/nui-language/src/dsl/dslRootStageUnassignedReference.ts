@@ -7,7 +7,7 @@ import { projectUnassignedAuthoredStatements, sameRetainedEdges, type Unassigned
 import { UNASSIGNED_GEOMETRY_REFERENCE_CODE, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
-import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { rootOrdinarySegmentDraftSlot, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
@@ -94,9 +94,9 @@ export const projectRootStageUnassignedReference = (
   stableIds: ReadonlyMap<number, string>;
   namespace: ReturnType<typeof buildSourceLexicalNamespaceIndex>;
   sourceElements: CompiledDslDocument["sourceElementsByStatementIndex"];
+  ordinarySlots?: NonNullable<ReturnType<typeof rootOrdinarySegmentDraftSlot>>;
 } | undefined => {
-  if (options.sourcePurpose === "formal-output" || authored.unassignedReferenceStatementIndexes?.length ||
-      authored.diagnostics.some(diagnostic => diagnostic.severity === "error")) return;
+  if (options.sourcePurpose === "formal-output" || authored.diagnostics.some(diagnostic => diagnostic.severity === "error")) return;
   const operations = authored.statements.flatMap((statement, index) => statement.kind === "transformation" ? [{ index, statement }] : []);
   const operation = operations[0];
   if (operations.length !== 1 || !operation) return;
@@ -145,6 +145,9 @@ export const projectRootStageUnassignedReference = (
       context.graph.dependencyFingerprints.size || context.graph.rootSource.normalizedSource !== authored.sourceMap.source ||
       context.graph.rootSource.sourceRevision !== authored.sourceRevision)) return;
   const stableIds = root?.statementIdByStatementIndex ?? options.assignedStatementIds;
+  const ordinary = context && construction === "edge" && directGroup === undefined &&
+      authored.unassignedReferenceStatementIndexes?.length ? rootOrdinarySegmentDraftSlot(authored, context) : null;
+  if (authored.unassignedReferenceStatementIndexes?.length && !ordinary) return;
   const ownerStatementId = stableIds?.get(statementIndex);
   const directGroupStatementId = directGroup === undefined ? undefined : stableIds?.get(directGroup);
   const exampleStatementId = exampleIndex === undefined ? undefined : stableIds?.get(exampleIndex);
@@ -157,8 +160,37 @@ export const projectRootStageUnassignedReference = (
   if (!directScope) return;
   const inOwnerScope = (index: number) => authored.statements[index]?.enclosing?.statementIndex === directGroup &&
     namespace.scopeIndex.scopeOfStatement.get(index) === directScope;
+  // An independent ordinary hole has its own compiler proof. Withhold the
+  // unfinished stage by its ID (not by substituting a legal write) to get
+  // that proof; then project the union of both obligations in each frame.
+  const ordinaryProof = (() => {
+    if (!ordinary || !context) return;
+    const withoutStage = projectUnassignedAuthoredStatements(authored, stableIds, new Set([ownerStatementId]));
+    if (!withoutStage) return;
+    const ids = projectStatementIndexMap(stableIds, withoutStage.indexes);
+    const index = withoutStage.indexes.get(ordinary.index);
+    if (!ids || index === undefined) return;
+    const parsed = { ...withoutStage.parsed, unassignedReferenceStatementIndexes: [index] };
+    const graph = projectAuthoringRootOnSavedGraph(context.graph, parsed, ids, [moduleDeclarationContributor]);
+    if (!graph) return;
+    const current = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, {
+      stagedRootScalarReferenceRoles: options.stagedRootScalarReferenceRoles
+    }));
+    const result = compile(parsed, { ...options, assignedStatementIds: ids, moduleRuntimeContext: current,
+      assignedElementIds: projectStatementIndexMap(options.assignedElementIds, withoutStage.indexes),
+      assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, withoutStage.indexes) });
+    const excluded = result.unassignedReferenceDraft?.excludedStatementIds;
+    const typed = result.typedDependencyGraph;
+    const projectedSlots = result.graphUnassignedReferenceTargets?.get(index);
+    if (!excluded?.has(stableIds.get(ordinary.index) ?? "") || !typed ||
+        projectedSlots?.length !== ordinary.slots.length ||
+        JSON.stringify(projectedSlots) !== JSON.stringify(ordinary.slots)) return;
+    return { excluded, typed, ids };
+  })();
+  if (ordinary && !ordinaryProof) return;
   const project = (excluded: ReadonlySet<string>) => {
-    const retained = projectUnassignedAuthoredStatements(authored, stableIds, excluded);
+    const combined = ordinaryProof ? new Set([...excluded, ...ordinaryProof.excluded]) : excluded;
+    const retained = projectUnassignedAuthoredStatements(authored, stableIds, combined);
     if (!retained) return null;
     const ids = projectStatementIndexMap(stableIds, retained.indexes);
     if (!ids) return null;
@@ -241,6 +273,13 @@ export const projectRootStageUnassignedReference = (
   }
   for (const id of affected) for (const consumer of consumers.get(id) ?? []) affected.add(consumer);
 
+  if (ordinaryProof?.typed.edges.some(edge => {
+    if (edge.reason) return false;
+    const reader = ordinaryProof.ids.get(edge.from.statementIndex);
+    const producer = ordinaryProof.ids.get(edge.to.statementIndex);
+    return reader && ordinaryProof.excluded.has(reader) && (!producer || affected.has(producer));
+  })) return;
+
   // Use the unchanged canonical A geometry as a dependency, not as an
   // available drawing. No source value or enabled flag is substituted.
   // Its existing presentation-only gate keeps it out of ordinary Canvas,
@@ -295,7 +334,9 @@ export const projectRootStageUnassignedReference = (
   }
   return {
     statementIndex, stableIds, namespace, sourceElements,
-    draft: { compiled: independentCandidate, excludedStatementIds: affected,
+    ...(ordinary ? { ordinarySlots: ordinary } : {}),
+    draft: { compiled: independentCandidate,
+      excludedStatementIds: ordinaryProof ? new Set([...affected, ...ordinaryProof.excluded]) : affected,
       rootStagePhase: { ownerStatementId, construction, ...(directGroupStatementId ? { directGroupStatementId } : {}),
         ...(exampleStatementId ? { exampleStatementId } : {}), headerCandidate: headerCandidate.compiled, targetOwnerIds, pointOwnerIds, slots,
         ...(edgeKnownOwnersByOrdinal ? { edgeKnownOwnersByOrdinal } : {}) } }

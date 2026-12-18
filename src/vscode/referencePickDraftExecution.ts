@@ -9,7 +9,12 @@ export const referencePickDraftExecutionFor = (compiled: CompiledDslDocument, ta
   const draft = compiled.unassignedReferenceDraft;
   if (!draft || !draft.rootStagePhase) return draft?.compiled;
   const slot = rootStageSlotForPick(compiled, target);
-  if (!slot) return undefined;
+  if (!slot) {
+    const ordinary = [...compiled.graphUnassignedReferenceTargets?.values() ?? []].some(slots => slots.some(candidate =>
+      !candidate.phase && candidate.role === target.role && target.syntax !== "transformationTarget" &&
+      candidate.range.from === target.range.from && candidate.range.to === target.range.to));
+    return ordinary ? draft.compiled : undefined;
+  }
   return slot.phase === "stageHeader" ? draft.rootStagePhase.headerCandidate : draft.compiled;
 };
 
