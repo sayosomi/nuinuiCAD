@@ -7,7 +7,7 @@ import {
   handlePoint,
   normalizeDegrees
 } from "./evaluateGeometryPrimitives";
-import { dependencyError, geometryError, getPointAnchorOrError, numericError } from "./evaluationContext";
+import { dependencyError, geometryError, getPointAnchorOrError, numericError, numericErrorWithObservation, pointAnchorOrErrorWithObservation } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
 import { lineTangentAngles } from "./lineMeasurements";
 import { arcGeometryKernel, commonTangentGeometryKernel, polarLineGeometryKernel, segmentGeometryKernel, throughArcGeometryKernel } from "./geometryValueKernels";
@@ -32,12 +32,12 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         const anchor = selected ? (key === "startPoint:x" || key === "startPoint:y" ? "start"
           : key === "endPoint:x" || key === "endPoint:y" ? "end" : undefined) : undefined;
         let reduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
-        const observation: Parameters<typeof getPointAnchorOrError>[11] = selected && axis ? {
+        const observation = selected && axis ? pointAnchorOrErrorWithObservation({
           axis, operator: selected.operator,
           ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
           record: (value: NonNullable<typeof reduction>) => { reduction = value; }
-        } : undefined;
-        const start = getPointAnchorOrError(
+        }) : undefined;
+        const start = (anchor === "start" && observation ? observation : getPointAnchorOrError)(
           element,
           element.startPoint,
           "start",
@@ -48,10 +48,9 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           localVariableNames,
           disabledByGroupId,
           undefined,
-          computedGeometryValues,
-          anchor === "start" ? observation : undefined
+          computedGeometryValues
         );
-        const end = getPointAnchorOrError(
+        const end = (anchor === "end" && observation ? observation : getPointAnchorOrError)(
           element,
           element.endPoint,
           "end",
@@ -62,8 +61,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           localVariableNames,
           disabledByGroupId,
           undefined,
-          computedGeometryValues,
-          anchor === "end" ? observation : undefined
+          computedGeometryValues
         );
         if (!start || !end) {
           break;
@@ -95,13 +93,13 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         const selected = context.observeLegacyPointCoordinate;
         const slot = selected ? legacyPolylineCoordinate(selected.key) : undefined;
         let reduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
-        const observation = selected && slot ? {
+        const observation = selected && slot ? pointAnchorOrErrorWithObservation({
           axis: slot.axis, operator: selected.operator,
           ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
           record: (value: NonNullable<typeof reduction>) => { reduction = value; }
-        } : undefined;
+        }) : undefined;
         const points = observation
-          ? element.points.map((point, index) => getPointAnchorOrError(
+          ? element.points.map((point, index) => (slot?.index === index ? observation : getPointAnchorOrError)(
             element,
             point,
             `point${index + 1}`,
@@ -112,8 +110,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
             localVariableNames,
             disabledByGroupId,
             undefined,
-            computedGeometryValues,
-            slot?.index === index ? observation : undefined
+            computedGeometryValues
           ))
           : element.points.map((point, index) => getPointAnchorOrError(
             element,
@@ -510,7 +507,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
           record: (value: NonNullable<typeof reduction>) => { reduction = value; }
         } : undefined;
-        const coordinateObservation: Parameters<typeof getPointAnchorOrError>[11] = observation && axis ? { ...observation, axis } : undefined;
+        const coordinateObservation = observation && axis ? pointAnchorOrErrorWithObservation({ ...observation, axis }) : undefined;
         const start = getPointAnchorOrError(
           element,
           element.startPoint,
@@ -533,7 +530,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         );
         const intermediatePoints = coordinateObservation
           ? element.intermediatePoints.map((intermediate, index) =>
-            getPointAnchorOrError(
+            (index === ordinal ? coordinateObservation : getPointAnchorOrError)(
               element,
               intermediate.point,
               `intermediate:${intermediate.id}`,
@@ -544,8 +541,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
               localVariableNames,
               disabledByGroupId,
               undefined,
-              computedGeometryValues,
-              index === ordinal ? coordinateObservation : undefined
+              computedGeometryValues
             )
           )
           : element.intermediatePoints.map((intermediate) =>
@@ -603,40 +599,35 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           localVariableValues,
           localVariableNames
         );
-        const intermediateHandles = observation && !axis
+        const observedHandle = observation && !axis ? numericErrorWithObservation(observation) : undefined;
+        const intermediateHandles = observedHandle
           ? element.intermediatePoints.map((intermediate, index) => ({
-            angleDeg: numericError(
+            angleDeg: (index === ordinal && slot?.field === "handleAngleDeg" ? observedHandle : numericError)(
               element,
               intermediate.handleAngleDeg,
               computedGeometry,
               elementsById,
               errors,
               localVariableValues,
-              localVariableNames,
-              undefined, undefined, undefined,
-              index === ordinal && slot?.field === "handleAngleDeg" ? observation : undefined
+              localVariableNames
             ),
-            incomingLength: numericError(
+            incomingLength: (index === ordinal && slot?.field === "incomingHandleLength" ? observedHandle : numericError)(
               element,
               intermediate.incomingHandleLength,
               computedGeometry,
               elementsById,
               errors,
               localVariableValues,
-              localVariableNames,
-              undefined, undefined, undefined,
-              index === ordinal && slot?.field === "incomingHandleLength" ? observation : undefined
+              localVariableNames
             ),
-            outgoingLength: numericError(
+            outgoingLength: (index === ordinal && slot?.field === "outgoingHandleLength" ? observedHandle : numericError)(
               element,
               intermediate.outgoingHandleLength,
               computedGeometry,
               elementsById,
               errors,
               localVariableValues,
-              localVariableNames,
-              undefined, undefined, undefined,
-              index === ordinal && slot?.field === "outgoingHandleLength" ? observation : undefined
+              localVariableNames
             )
           }))
           : element.intermediatePoints.map((intermediate) => ({
