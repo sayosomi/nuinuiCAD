@@ -27287,15 +27287,8 @@ it("#2607 registered Module endpoint Pick omits the extract that depends on its 
       if (!start || start.mode !== "target-bound") throw new Error("Missing registered point Pick");
       return start;
     });
-    const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
-    if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Missing current graph");
-    const evaluation = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
-      buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
-    const started = request.graphSnapshot?.result ?? startVscodeReferencePickCanvasSession({
-      request, authoritativeDocumentUri: native.uri.toString(), authoritativeDocumentVersion: native.version,
-      source: { normalizedSource: source, sourceRevision: compiled.spans.sourceMap.sourceRevision },
-      compiled, evaluation, evaluationIsCurrent: true
-    }).result;
+    expect(request.graphSnapshot, "registered Host must publish the actual saved Graph Pick snapshot").toBeDefined();
+    const started = request.graphSnapshot!.result;
     if (started.status !== "started") throw new Error("Point Pick failed: " + started.status);
     expect(started.candidateReferences).toContainEqual(expect.objectContaining({
       authoredMember: { receiver: expect.stringMatching(/Sibling::Cut$/), name: "Top" }, pointKey: "start"
