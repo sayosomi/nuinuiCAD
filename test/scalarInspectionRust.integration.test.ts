@@ -1,4 +1,4 @@
-import { queryDslLocalRangeInspectionSite, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
+import { queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
 import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -19,6 +19,50 @@ import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 import "./moduleLoopMaterializationCensusCases";
+
+it("#2152 observes only the requested legacy operation in the real committed coordinate", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const y of ["9 - 2 + 2", "2 / 0"]) {
+      const line = `point P = coordinate(x: 2 + 3 + 4, y: ${y})`;
+      const fixture = fixtureFromSource("nui 1\n" + line, true);
+      const doc = fixture.compiled!.doc;
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      expect(input).not.toHaveProperty("inspectionSelector");
+      expect(options.numericBindingEntries ?? []).toEqual([]);
+      const baseline = await rust.evaluateInput(input);
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      expect(baseline.errors).toHaveLength(y === "2 / 0" ? 1 : 0);
+      const targets = [
+        [line.indexOf("+"), "x", "2 + 3", 5],
+        [line.indexOf("+", line.indexOf("+") + 1), "x", "2 + 3 + 4", 9],
+        ...(y === "2 / 0" ? [] : [[line.indexOf("-"), "y", "9 - 2", 7] as const])
+      ] as const;
+      for (const [character, slot, expression, value] of targets) {
+        const selected = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 1, character });
+        if (!selected) throw new Error(`missing exact Source operator: ${slot} at ${character} in ${line}`);
+        expect(selected.selector.parameterKey).toBe(slot);
+        const requested = { ...options, inspectionSelector: selected.selector };
+        const { inspectionResult, ...normal } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, requested));
+        expect(normal).toEqual(baseline);
+        expect(inspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, requested).inspectionResult);
+        const row = readDslSelectedLegacyNumericInspectionRow(doc, selected, inspectionResult);
+        if (y === "2 / 0") {
+          expect(inspectionResult).toMatchObject({ status: "unavailable" });
+          expect(row).toBeNull();
+        } else {
+          expect(inspectionResult).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 9 } });
+          expect(row).toMatchObject({ expression, value: { kind: "number", value } });
+        }
+      }
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
 
 it("#1943 observes the actual Rust move for compound input and a carrier-relative coordinate", async () => {
   const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
