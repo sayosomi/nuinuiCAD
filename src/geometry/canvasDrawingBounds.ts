@@ -2,14 +2,13 @@ import { effectiveVisibleElementIds } from "@nuinuicad/nui-language";
 import { isContainerElement } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import type { ComputedGeometryValueOffsetLineSegment } from "./evaluationTypes";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import { resolveLogicalTextLayout, rotateTextLayoutOffset, rotatedTextBlockOffsets, textBackgroundBounds } from "./textLayout";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspectionRuntime";
 import type {
   CadElement,
   ComputedArcLine,
-  ComputedBezierSegment,
-  ComputedOffsetLineSegment,
   ComputedText,
   ElementId,
   EvaluationResult,
@@ -70,7 +69,7 @@ const cubicDerivativeRoots = (p0: number, p1: number, p2: number, p3: number): n
     .filter((root) => root > 0 && root < 1);
 };
 
-type CubicSegment = Pick<ComputedBezierSegment, "start" | "control1" | "control2" | "end">;
+type CubicSegment = Record<"start" | "control1" | "control2" | "end", { x: number; y: number }>;
 
 const includeBezierSegment = (bounds: MutableBounds, segment: CubicSegment): MutableBounds => {
   const candidates = [0, 1,
@@ -96,7 +95,7 @@ const angleIsOnArc = (angleDeg: number, startAngleDeg: number, sweepAngleDeg: nu
 
 const includeArc = (
   bounds: MutableBounds,
-  arc: Pick<ComputedArcLine, "center" | "radius" | "startAngleDeg" | "sweepAngleDeg">
+  arc: Pick<ComputedArcLine, "radius" | "startAngleDeg" | "sweepAngleDeg"> & { center: { x: number; y: number } }
 ): MutableBounds => {
   const radius = Math.max(arc.radius, 0);
   if (!Number.isFinite(radius)) return bounds;
@@ -114,13 +113,17 @@ const includeArc = (
   }, bounds);
 };
 
-const includeOffsetSegment = (bounds: MutableBounds, segment: ComputedOffsetLineSegment): MutableBounds => {
+const includeOffsetSegment = (bounds: MutableBounds, segment: ComputedGeometryValueOffsetLineSegment): MutableBounds => {
   if (segment.kind === "line") {
     return includePoint(includePoint(bounds, segment.start.x, segment.start.y), segment.end.x, segment.end.y);
   }
   if (segment.kind === "bezier") return includeBezierSegment(bounds, segment);
   return includeArc(bounds, segment);
 };
+
+export const canvasPathSegmentsDrawingBounds = (
+  segments: readonly ComputedGeometryValueOffsetLineSegment[]
+): CanvasDrawingBounds | null => segments.reduce<MutableBounds>(includeOffsetSegment, null);
 
 const canvasTextDrawableExtent = (text: Pick<ComputedText, "text" | "fontSize">) => {
   if (typeof text.text !== "string" || !Number.isFinite(text.fontSize) || text.fontSize <= 0) return null;

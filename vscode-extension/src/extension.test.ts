@@ -28643,17 +28643,25 @@ it.each([
   }
 });
 
-it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+it.each(["root", "same-file Module Example", "#2596 root reveal"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+  const reverseReveal = kind === "#2596 root reveal";
+  const moduleExample = kind === "same-file Module Example";
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2558-host-canvas-")));
   const root = join(folder, "root.nui");
   const lib = join(folder, "lib.nui");
-  const source = (kind === "root" ? [
+  const source = (!moduleExample ? [
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
     "line OverlapSource = segment(start: (20, 45), end: (40, 45))",
     "line Existing = segment(start: (-20, 45), end: (-40, 45))",
     "line OverlapMirror = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [OverlapSource])",
-    "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])"
+    reverseReveal
+      ? "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right, OverlapSource])"
+      : "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
+    ...(reverseReveal ? [
+      "layer Hide(visible: false)",
+      "line HiddenMirror in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])"
+    ] : [])
   ] : [
     "nui 1", 'import "./lib.nui" as lib', "module Face() {",
     "  point AxisStart = coordinate(x: 0, y: 0)",
@@ -28744,7 +28752,7 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
         const payload = message.payload as EvaluationPayload;
         const hit = payload.mirrorCopyPreviews?.find(preview =>
           preview.preview.groups.some(group => group.segments[0]?.start.x === -20 && group.segments[0]?.start.y === 10));
-        if (hit && kind !== "root") expect(payload.mirrorCopyPreviews).toContainEqual(expect.objectContaining({
+        if (hit && moduleExample) expect(payload.mirrorCopyPreviews).toContainEqual(expect.objectContaining({
           preview: expect.objectContaining({ groups: expect.arrayContaining([expect.objectContaining({
             segments: expect.arrayContaining([expect.objectContaining({ start: expect.objectContaining({ x: -70 }) })])
           })]) })
@@ -28762,6 +28770,72 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
             rust: m.canvasRuntime.preparedRustEvaluation?.rustEligible } } : m.status)
       }));
     }, { timeout: 3000 });
+    if (reverseReveal) {
+      const revealAt = async (offset: number) => {
+        editor.selection.active = doc.positionAt(offset);
+        const from = toView.length;
+        await act(async () => {
+          await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+          await Promise.all([...pending]);
+        });
+        const request = await vi.waitFor(() => {
+          const recorded = toView.slice(from).find(message => message.type === "canvasNavigationRequest");
+          if (recorded?.type !== "canvasNavigationRequest") throw Error("No registered Reveal request");
+          return recorded;
+        });
+        return vi.waitFor(() => {
+          const result = toHost.find(message => message.type === "canvasNavigationResult" &&
+            message.requestId === request.requestId && message.status !== "focused");
+          if (result?.type !== "canvasNavigationResult") throw Error("No real Canvas Reveal result");
+          return result;
+        });
+      };
+      expect(await revealAt(source.indexOf("line Preview") + "line ".length)).toMatchObject({ status: "resolved" });
+      const earlierRequest = toView.findLast(message => message.type === "canvasNavigationRequest");
+      if (earlierRequest?.type !== "canvasNavigationRequest") throw Error("Missing original mirror reveal request");
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([owner]);
+      // Both disjoint reflected y levels (10 and 45), not the original
+      // strokes at positive x, determine the fitted viewport centre.
+      const camera = useCadUiStore.getState().canvasViewport;
+      const centre = worldToScreen({ x: -30, y: 27.5 }, { width: 500, height: 400 }, camera);
+      expect(centre.x).toBeCloseTo(250, 5);
+      expect(centre.y).toBeCloseTo(200, 5);
+      const ordinary = await revealAt(source.indexOf("line Right") + "line ".length);
+      expect(ordinary).toMatchObject({ status: "resolved" });
+      expect(useCadUiStore.getState().selectedElementIds).toHaveLength(1);
+      expect(useCadUiStore.getState().selectedElementIds).not.toContain(owner);
+      const baseSelection = useCadUiStore.getState().selectedElementIds;
+      expect(await revealAt(source.lastIndexOf("[Right]") + 2)).toMatchObject({ status: "resolved" });
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
+      const beforeFailure = useCadUiStore.getState().canvasViewport;
+      expect(await revealAt(source.indexOf("line HiddenMirror") + "line ".length))
+        .toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
+      expect(useCadUiStore.getState().canvasViewport).toEqual(beforeFailure);
+      expect(doc.getText()).toBe(source);
+      const edited = source.replace("baseLines: [Right, OverlapSource]", "baseLines: [Right]");
+      await act(async () => {
+        doc.setSourceText(edited);
+        doc.version += 1;
+        emitDocumentChange(doc);
+        await Promise.all([...pending]);
+      });
+      await vi.waitFor(expectCurrentFrame);
+      const atVersionTwo = useCadUiStore.getState();
+      const emitted = toHost.length;
+      await act(async () => {
+        await (panel!.webview.postMessage as (message: unknown) => Promise<boolean>)(earlierRequest);
+        await Promise.all([...pending]);
+      });
+      await vi.waitFor(() => expect(toHost.slice(emitted)).toContainEqual(expect.objectContaining({
+        type: "canvasNavigationResult", requestId: earlierRequest.requestId, status: "failed", reason: "source-mismatch"
+      })));
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(atVersionTwo.selectedElementIds);
+      expect(useCadUiStore.getState().canvasViewport).toEqual(atVersionTwo.canvasViewport);
+      expect(doc.getText()).toBe(edited);
+      expect(errors).toEqual([]);
+      return;
+    }
     const click = async (x: number, y = 10) => {
       const p = worldToScreen({ x, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
       await act(async () => {
@@ -28802,6 +28876,13 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
     await click(-30);
     await vi.waitFor(() => expect(toHost.findLast(message => message.type === "canvasObservationPublication"))
       .toMatchObject({ snapshot: { selectedElementIds: [owner], nativeSelection: { containsReadOnlyOrdinary: true } } }));
+    const mirrorSelection = await vi.waitFor(() => {
+      const halo = mounted!.container.querySelector<SVGElement>(`[data-mirror-copy-selection="${owner}"]`);
+      expect(halo?.classList.contains("overlay-selected-line")).toBe(true);
+      return halo!;
+    });
+    expect(mirrorSelection.style.pointerEvents).toBe("none");
+    expect(mirrorSelection).not.toHaveAttribute("data-line-pick-candidate");
     await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasSelectionReadOnly")).toBe(true));
     await act(async () => {
       await commandHandlerFor("nuinuiCAD.toggleCanvasDraggableTargets")!();
