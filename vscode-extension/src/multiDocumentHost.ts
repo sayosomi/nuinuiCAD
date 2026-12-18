@@ -2104,6 +2104,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
       slot.range.from === edit.range.from && slot.range.to === edit.range.to);
     const exampleInstances = openingSlot?.exampleInstanceIds ? new Set(openingSlot.exampleInstanceIds) : undefined;
+    const admittedModuleStage = compiled.unassignedReferenceDraft.moduleStagePoint;
+    const moduleStage = admittedModuleStage?.ownerStatementId === target.sourceAnchor.statementId ? admittedModuleStage : undefined;
+    const releasesModuleMovement = moduleStage && moduleStage.operation.kind !== "extend";
     const copyHead = compiled.statements[target.sourceAnchor.statementIndex];
     const moduleCopy = Boolean(exampleInstances?.size && copyHead?.kind === "extract" && copyHead.declaration === "transformCopy");
     const moduleCopyDefinition = moduleCopy
@@ -2145,13 +2148,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
-      if (directModuleCopyMembers && statement.kind === "element" && statement.type !== null &&
+      if ((directModuleCopyMembers || releasesModuleMovement) && statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
         // Within the admitting definition its current Example must occur;
         // a coincident runtime ID from another occurrence is not enough.
         if (!(elementId || moduleOwners.length) ||
-            directModuleCopyMembers.has(id) && !moduleOwners.some(owner => owner.activeExample)) return false;
+            (directModuleCopyMembers?.has(id) || releasesModuleMovement) && !moduleOwners.some(owner => owner.activeExample)) return false;
         const publication = statement.type === "symmetricCopyLine" ? "mirror-preview" : "geometry";
         if (elementId) releasedDrawables.set(elementId, publication);
         for (const owner of moduleOwners) releasedDrawables.set(owner.id, publication);
@@ -2172,8 +2175,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       }
     }
     const stagePhase = !remaining.length ? compiled.unassignedReferenceDraft.rootStagePhase : undefined;
-    const moduleExtendTo = compiled.unassignedReferenceDraft.moduleExtendTo;
-    const moduleStage = moduleExtendTo?.ownerStatementId === target.sourceAnchor.statementId ? moduleExtendTo : undefined;
     // Compound stages need a separate completion proof; never fall through
     // to the compiler-only path for a withheld geometric write.
     if (moduleStage && remaining.length) return false;
@@ -2221,7 +2222,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (moduleStage) {
       const authored = recipe && execution.statements[recipe.sourceStatementIndex];
       const operand = recipe?.targets[0];
-      const destination = operation?.kind === "extend" && operation.point.mode === "reference" ? operation.point : undefined;
       const originOf = (runtimeId: ElementId | undefined) => runtimeId
         ? execution.moduleMaterialization?.originByRuntimeElementId.get(runtimeId) : undefined;
       const matchingOrigin = (origin: ReturnType<typeof originOf>) => origin?.kind === "moduleBody" &&
@@ -2229,22 +2229,31 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         origin.moduleDefinitionIdentity.localIdentity === moduleStage.moduleStatementId && origin.instancePath.length === 1 &&
         origin.instancePath[0] === moduleStage.exampleInstanceId;
       const ownerOrigin = originOf(operand?.ownerId);
-      const pointOrigin = originOf(destination?.pointId);
       const plan = execution.typedDependencyGraph?.transformationPlans.find(plan => plan.recipeId === recipe?.id);
       const previous = plan?.predecessorRecipeIndices.map(i => recipes[i]).at(-1);
+      const admitted = moduleStage.operation;
+      const endpoint = admitted.kind === "extend" ? admitted.endpoint : undefined;
       if (moduleStageRecipes.length !== 1 || !recipe?.enabled || !recipe.stageName || recipe.runtimeInstancePath?.length !== 1 ||
-          recipe.runtimeInstancePath[0] !== moduleStage.exampleInstanceId || recipe.construction !== "extend" ||
-          authored?.kind !== "transformation" || authored.construction !== "extend" || !operand ||
+          recipe.runtimeInstancePath[0] !== moduleStage.exampleInstanceId || recipe.construction !== admitted.kind ||
+          authored?.kind !== "transformation" || authored.construction !== admitted.kind || operation?.kind !== admitted.kind || !operand ||
           recipe.targets.length !== 1 || operand.source !== authored.targets[0]?.source ||
-          operand.endpointKey !== moduleStage.endpoint || operand.stagePath.length || operand.occurrenceIndex !== undefined ||
+          operand.endpointKey !== endpoint || operand.stagePath.length || operand.occurrenceIndex !== undefined ||
           !matchingOrigin(ownerOrigin) || ownerOrigin?.sourceStatementId !== moduleStage.targetOwnerStatementId ||
-          !matchingOrigin(pointOrigin) || !pointOrigin || !moduleStage.pointOwnerIds.has(pointOrigin.sourceStatementId) ||
-          !destination || !plan || !plan.ownerIds.includes(operand.ownerId) ||
+          !plan || !plan.ownerIds.includes(operand.ownerId) ||
           previous?.sourceStatementId !== moduleStage.predecessorStatementId ||
           (previous && (!previous.sourceStatementId || !previous.stageName || previous.runtimeInstancePath?.length !== 1 ||
             previous.runtimeInstancePath[0] !== moduleStage.exampleInstanceId ||
             !previous.targets.some(item => item.ownerId === operand.ownerId &&
               !item.stagePath.length && item.occurrenceIndex === undefined)))) return false;
+      if (stageInputs.length !== (admitted.kind === "extend" ? 1 : 2) || stageInputs.some((input, ordinal) => {
+        if (input.mode !== "reference") return true;
+        const origin = originOf(input.pointId);
+        return !origin || !matchingOrigin(origin) || !moduleStage.pointOwnerIds.has(origin.sourceStatementId) ||
+          (admitted.kind !== "extend" && (
+            Boolean(input.stagePath?.length && (input.stagePath.length !== 1 || input.stagePath[0] !== "final")) ||
+            ordinal === admitted.fixedPoint.ordinal && origin.sourceStatementId !== admitted.fixedPoint.ownerStatementId
+          ));
+      })) return false;
       modulePredecessorStage = previous?.stageName ?? undefined;
     }
     // No new effect is published while one of its proved inputs remains
@@ -2297,6 +2306,30 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             if (!key || (edgeEndpoint && !same(edgeEndpoint, stage[key])) ||
                 !same(stage[key === "end" ? "start" : "end"], base[key === "end" ? "start" : "end"])) return false;
             edgeEndpoint = stage[key];
+          }
+          if (moduleStage && (operation?.kind === "move" || operation?.kind === "mirrorMove")) {
+            const positions = stageInputs.map(input =>
+              input.mode === "reference" ? evaluated.computedGeometry.get(input.pointId) : undefined);
+            const [first, second] = positions;
+            if (first?.kind !== "point" || second?.kind !== "point") return false;
+            if (operation.kind === "move") {
+              const translation = { x: second.x - first.x, y: second.y - first.y };
+              if (!same({ x: stage.start.x - base.start.x, y: stage.start.y - base.start.y }, translation) ||
+                  !same({ x: stage.end.x - base.end.x, y: stage.end.y - base.end.y }, translation)) return false;
+            } else {
+              // Check the Rust result against the two reflection invariants:
+              // the midpoint lies on the axis and the change is normal to it.
+              const dx = second.x - first.x, dy = second.y - first.y;
+              const axisLength = Math.hypot(dx, dy);
+              if (!axisLength || !Number.isFinite(axisLength)) return false;
+              const ux = dx / axisLength, uy = dy / axisLength;
+              const isReflectedAcross = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+                const mx = (from.x + to.x) / 2 - first.x, my = (from.y + to.y) / 2 - first.y;
+                return Math.abs(mx * uy - my * ux) <= 1e-7 &&
+                  Math.abs((to.x - from.x) * ux + (to.y - from.y) * uy) <= 1e-7;
+              };
+              if (!isReflectedAcross(base.start, stage.start) || !isReflectedAcross(base.end, stage.end)) return false;
+            }
           }
           if (operation?.kind === "extend") {
             const key = owner.endpointKey;

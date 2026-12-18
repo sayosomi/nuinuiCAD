@@ -35,9 +35,9 @@ export const rootStageSlotForPick = (compiled: CompiledDslDocument, target: {
 
 type StageStatement = Extract<DslStatement, { kind: "transformation" }>;
 
-export const exactRootStageUnassignedSlots = (statement: StageStatement, authored: ParseDslResult): GraphUnassignedReferenceTarget[] => {
+export const exactStageUnassignedSlots = (statement: StageStatement, authored: ParseDslResult): GraphUnassignedReferenceTarget[] => {
   const layout = rootStageReferenceLayoutFor(statement.construction);
-  if (!layout || (statement.enclosing && statement.construction !== "extend") || !statement.targets.length || (!layout.headerList && (
+  if (!layout || !statement.targets.length || (!layout.headerList && (
       statement.targets.length !== 1 || statement.targets[0]?.span.start !== statement.targetSpan.start ||
       statement.targets[0]?.span.end !== statement.targetSpan.end))) return [];
   const params = layout.pointParameters;
@@ -71,6 +71,9 @@ export const exactRootStageUnassignedSlots = (statement: StageStatement, authore
   }
   return slots;
 };
+
+const exactRootStageUnassignedSlots = (statement: StageStatement, authored: ParseDslResult) =>
+  statement.enclosing && statement.construction !== "extend" ? [] : exactStageUnassignedSlots(statement, authored);
 
 export const rootStageUnassignedDiagnostic = (
   slot: GraphUnassignedReferenceTarget, statementIndex: number, line: number
