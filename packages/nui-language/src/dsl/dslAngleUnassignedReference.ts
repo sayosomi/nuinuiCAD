@@ -81,7 +81,7 @@ export const projectScalarGeometryUnassignedReference = (
   const textInputs = new Map<number, Set<number>>();
   const textSeeds = new Set<number>();
   let measuredTextOwner = false;
-  const angle = /^angle\s*\(/u.test(item.initializer) && !item.enclosing;
+  const angle = item.kind === "typedDeclaration" && /^angle\s*\(/u.test(expression) && !item.enclosing;
   const textInput = (at: number, raw: string, expected: "point" | "path") => {
     if (!isUnassignedScalarGeometryName(raw)) return false;
     const reference = parseDslSourceReference(raw);
