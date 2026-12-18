@@ -345,7 +345,8 @@ export const evaluateNumericValue = ({
   localVariableNames,
   currentElement,
   elements,
-  selectedArithmeticOperator
+  selectedArithmeticOperator,
+  selectedConsumedValue
 }: {
   value: NumericValue;
   computedGeometry: Map<ElementId, ComputedGeometry>;
@@ -357,6 +358,7 @@ export const evaluateNumericValue = ({
   currentElement?: CadElement;
   elements?: CadElement[];
   selectedArithmeticOperator?: NumericArithmeticReductionSelection;
+  selectedConsumedValue?: NumericArithmeticReductionSelection;
 }): { value?: number; error?: NumericExpressionError; arithmeticReduction?: NumericArithmeticReduction } => {
   if (!isNumericExpression(value)) return { value };
 
@@ -556,7 +558,9 @@ export const evaluateNumericValue = ({
     }, (name) => localVariables?.get(name));
     return selectedArithmeticOperator
       ? parser.parseWithSelectedArithmeticReduction(selectedArithmeticOperator)
-      : { value: parser.parse() };
+      : selectedConsumedValue
+        ? parser.parseWithSelectedArithmeticReduction(selectedConsumedValue, true)
+        : { value: parser.parse() };
   } catch (error) {
     const typedError = error as Error & { dependencyId?: ElementId; dependencyName?: string };
     return {

@@ -273,7 +273,8 @@ export const materializeNumericBindingElement = (
         break;
       }
       expression = `${expression.slice(0, reference.expressionStart)}${literal}${expression.slice(reference.expressionEnd)}`;
-      spliceTrace?.applied(reference.expressionStart, reference.expressionEnd, literal.length);
+      spliceTrace?.applied(reference.expressionStart, reference.expressionEnd, literal.length,
+        reference.bindingId, evaluatedValue.value, literal);
     }
     if (entryFailed) continue;
     materialized = setParameterValue(materialized, entry.parameterKey, { kind: "expression", expression });

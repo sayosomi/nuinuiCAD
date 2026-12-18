@@ -4147,8 +4147,10 @@ export const evaluateElements = (
       } } : generatedOperator && generatedSelection && generatedFrame ? { observeLegacyPointCoordinate: {
         key: generatedSelection.key,
         operator: generatedOperator.operatorSpan,
+        ...(generatedOperator.rawValue !== undefined ? { consumedOperand: true as const } : {}),
         applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => {
           const geometry = computedGeometry.get(elementToEvaluate.id);
+          if (generatedOperator.rawValue !== undefined && !Object.is(reduction.value, generatedOperator.rawValue)) return;
           const span = generatedOperator.projectConsumedToNormalized(reduction.span);
           if (!pendingGenerated && span && generatedFrame && geometry?.kind === "point" &&
               Object.is(geometry[generatedSelection.key], coordinate)) pendingGenerated = {

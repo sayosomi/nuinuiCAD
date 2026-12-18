@@ -33,6 +33,7 @@ export type ElementEvaluationContext = {
   observeLegacyPointCoordinate?: {
     key: LegacyCoordinateKey;
     operator: Readonly<{ start: number; end: number }>;
+    consumedOperand?: true;
     applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => void;
   };
   resolveGeometrySnapshot?: (

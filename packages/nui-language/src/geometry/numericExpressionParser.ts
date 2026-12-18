@@ -178,6 +178,7 @@ export class Parser {
   // Present only for the explicitly selected parse; normal instances allocate no trace state.
   declare private arithmeticObservation?: {
     operatorSpan: NumericArithmeticReductionSelection;
+    consumedOperand?: true;
     reduction?: NumericArithmeticReduction;
   };
 
@@ -199,8 +200,10 @@ export class Parser {
   }
 
   /** Uses the existing parse once. Geometry/attempt publication is the caller's responsibility. */
-  parseWithSelectedArithmeticReduction(operatorSpan: NumericArithmeticReductionSelection) {
-    const observation: NonNullable<Parser["arithmeticObservation"]> = { operatorSpan };
+  parseWithSelectedArithmeticReduction(operatorSpan: NumericArithmeticReductionSelection, consumedOperand = false) {
+    const observation: NonNullable<Parser["arithmeticObservation"]> = {
+      operatorSpan, ...(consumedOperand ? { consumedOperand: true } : {})
+    };
     this.arithmeticObservation = observation;
     try {
       const value = this.parse();
@@ -281,16 +284,22 @@ export class Parser {
     observation: NonNullable<Parser["arithmeticObservation"]>,
     first: Token | undefined, operator: Token | undefined, value: number
   ) {
-    if (!first || !operator || operator.start !== observation.operatorSpan.start ||
-        operator.end !== observation.operatorSpan.end || !Number.isFinite(value)) return;
+    if (!first || !operator || !Number.isFinite(value)) return;
     const last = this.tokens[this.index - 1];
-    if (last) observation.reduction = { span: { start: first.start, end: last.end }, value };
+    if (!last) return;
+    if (observation.consumedOperand ? first !== operator || first.start !== observation.operatorSpan.start ||
+      last.end !== observation.operatorSpan.end : operator.start !== observation.operatorSpan.start ||
+      operator.end !== observation.operatorSpan.end) return;
+    observation.reduction = { span: { start: first.start, end: last.end }, value };
   }
 
   private parseFactor(): number {
     const token = this.consume();
     if (!token) throw new Error("式が途中で終わっています。");
-    if (token.type === "number") return token.value;
+    if (token.type === "number") {
+      if (this.arithmeticObservation?.consumedOperand) this.observeArithmeticReduction(this.arithmeticObservation, token, token, token.value);
+      return token.value;
+    }
     if (token.type === "reference") return this.referenceValue(token);
     if (token.type === "localVariable") return this.localVariableValue(token.variableId);
     if (token.type === "element") {

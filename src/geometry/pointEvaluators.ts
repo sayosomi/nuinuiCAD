@@ -81,6 +81,7 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
         let selectedReduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
         const observation = selected ? {
           operator: selected.operator,
+          ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
           record: (reduction: NonNullable<typeof selectedReduction>) => { selectedReduction = reduction; }
         } : undefined;
         const x = evaluateNumber(element.x, selected?.key === "x" ? observation : undefined);

@@ -104,6 +104,7 @@ export const getComputedPointOrError = (
 
 type SelectedNumericObservation = {
   operator: Readonly<{ start: number; end: number }>;
+  consumedOperand?: true;
   record: (reduction: { span: { start: number; end: number }; value: number }) => void;
 };
 
@@ -129,7 +130,8 @@ export const numericError = (
     localVariableNames,
     currentElement: element,
     elements,
-    ...(observation ? { selectedArithmeticOperator: observation.operator } : undefined)
+    ...(observation?.consumedOperand ? { selectedConsumedValue: observation.operator }
+      : observation ? { selectedArithmeticOperator: observation.operator } : undefined)
   });
   if (result.value !== undefined) {
     if (observation && result.arithmeticReduction) observation.record(result.arithmeticReduction);
