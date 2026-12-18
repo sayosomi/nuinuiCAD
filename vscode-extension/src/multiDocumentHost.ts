@@ -346,6 +346,7 @@ type LastGoodCanvasRuntime = {
   document: vscode.TextDocument;
   documentVersion: number;
   observationsAreCurrent: () => boolean;
+  rawSource: string;
   operandContinuity?: ReturnType<typeof startStaleCanvasOperandContinuity>;
 };
 
@@ -736,12 +737,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             (lastGood.operandContinuity
               ? lastGood.operandContinuity.witness.snapshot(edit.version, edit.source) !== null
               : edit.version === lastGood.documentVersion &&
-                edit.source === lastGood.compiled.spans.sourceMap.source);
+                edit.source === lastGood.rawSource);
           if (!metadataOnly) {
             if (lastGood.operandContinuity) {
               if (!lastGood.operandContinuity.witness.observe(edit)) lastGood.operandContinuity = null;
             } else {
-              lastGood.operandContinuity = startStaleCanvasOperandContinuity(lastGood.compiled, lastGood.documentVersion, edit);
+              lastGood.operandContinuity = startStaleCanvasOperandContinuity(lastGood.compiled, lastGood.documentVersion, lastGood.rawSource, edit);
             }
           }
         }
@@ -3309,7 +3310,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       canvasRuntime.preparedRustEvaluation.rustEligible
     ) {
       this.lastGoodCanvasRuntimeByRootId.set(state.documentId, {
-        runtime: canvasRuntime, compiled, document, documentVersion,
+        runtime: canvasRuntime, compiled, document, documentVersion, rawSource,
         observationsAreCurrent: this.captureStaleReferenceObservations(graph)
       });
     }

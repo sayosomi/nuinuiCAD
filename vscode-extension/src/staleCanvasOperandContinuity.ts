@@ -1,4 +1,5 @@
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
+import { normalizedOffsetFromRaw, normalizedSourceFor, rawOffsetFromNormalized } from "./sourceOffsetAdapter";
 import { exactStaleReferenceCompile } from "../../src/model/staleCanvasReferenceProof";
 import {
   createStaleCanvasOperandEditWitness,
@@ -44,16 +45,19 @@ const uniqueSegmentSlot = (
 export const startStaleCanvasOperandContinuity = (
   compiled: CompiledDslDocument,
   version: number,
+  previousRawSource: string,
   edit: StaleCanvasOperandEdit
 ) => {
   const previous = exactStaleReferenceCompile(compiled);
   const change = edit.changes[0];
   if (!previous || !change || edit.isHistoryReplay || edit.changes.length !== 1 ||
       !Number.isSafeInteger(change.rangeOffset) || !Number.isSafeInteger(change.rangeLength) ||
-      change.rangeLength < 0 ||
-      /\r/.test(previous.root.normalizedSource)) return null;
-  const slot = uniqueSegmentSlot(previous, slot =>
-    change.rangeOffset >= slot.from && change.rangeOffset + change.rangeLength <= slot.to);
+      change.rangeOffset < 0 || change.rangeLength < 0 ||
+      change.rangeOffset + change.rangeLength > previousRawSource.length ||
+      normalizedSourceFor(previousRawSource) !== previous.root.normalizedSource) return null;
+  const normalizedFrom = normalizedOffsetFromRaw(previousRawSource, change.rangeOffset);
+  const normalizedTo = normalizedOffsetFromRaw(previousRawSource, change.rangeOffset + change.rangeLength);
+  const slot = uniqueSegmentSlot(previous, slot => normalizedFrom >= slot.from && normalizedTo <= slot.to);
   if (!slot) return null;
   const elementId = previous.statementMap.elementIdByStatementIndex.get(slot.index);
   if (!elementId) return null;
@@ -62,11 +66,14 @@ export const startStaleCanvasOperandContinuity = (
   if (!input || !("kind" in input) || input.kind !== "drawable" ||
       input.sourceText !== previous.root.normalizedSource.slice(slot.from, slot.to) ||
       input.stagePath?.length !== 1 || input.stagePath[0] !== "final") return null;
+  const rawFrom = rawOffsetFromNormalized(previousRawSource, slot.from);
+  const rawTo = rawOffsetFromNormalized(previousRawSource, slot.to);
+  if (previousRawSource.slice(rawFrom, rawTo) !== input.sourceText) return null;
   const witness = createStaleCanvasOperandEditWitness({
-    version, rawSource: previous.root.normalizedSource, from: slot.from, to: slot.to
+    version, rawSource: previousRawSource, from: rawFrom, to: rawTo
   });
   if (!witness?.observe(edit)) return null;
-  return { slot, witness };
+  return { slot, witness, rawFrom };
 };
 
 export const exactStaleCanvasOperandContinuation = (
@@ -75,10 +82,13 @@ export const exactStaleCanvasOperandContinuation = (
   snapshot: StaleCanvasOperandEditSnapshot
 ): boolean => {
   const current = exactStaleReferenceCompile(compiled);
-  if (!current || !snapshot.isCurrent() || snapshot.changes < 2) return false;
+  if (!current || !snapshot.isCurrent() || snapshot.changes < 2 || snapshot.from !== state.rawFrom) return false;
+  // The witness proves unchanged raw prefix/suffix and refuses line breaks in
+  // the single operand. CRLF conversion therefore cannot change its length.
+  const normalizedTo = state.slot.from + snapshot.to - snapshot.from;
   const slot = uniqueSegmentSlot(current, slot =>
     slot.statementId === state.slot.statementId && slot.role === state.slot.role &&
-    slot.from === snapshot.from && slot.to === snapshot.to);
+    slot.from === state.slot.from && slot.to === normalizedTo);
   if (!slot) return false;
   const elementId = current.statementMap.elementIdByStatementIndex.get(slot.index);
   if (elementId && compiled.geometryInputTargetsByElementId?.get(elementId)?.has(
