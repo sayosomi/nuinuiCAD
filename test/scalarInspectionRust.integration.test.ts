@@ -1,4 +1,4 @@
-import { queryDslLocalRangeInspectionSite, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
+import { queryDslLocalRangeInspectionSite, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor } from "../src/scalars/localLoopInspectionCapture";
 import { compileDslDocument, createModuleRuntimeContext, geometryValueOccurrenceKey, moduleGeometryInterfaceTypeOfElement, physicalSpanForLogicalRange, queryDslDefinition, readDslEvaluationResult, tokenizeScalarExpression, transformationPrefixName, transformationStageKey } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -19,6 +19,308 @@ import { prepareRustEvaluation } from "../src/geometry/rustEvaluationRunner";
 import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, pointEvaluationResultRows, segmentPointOperandEvaluationResultRows } from "../src/geometry/geometryEvaluationResultPresentation";
 import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 import "./moduleLoopMaterializationCensusCases";
+
+it("#2152 observes only the requested legacy operation in the real committed coordinate", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const y of ["9 - 2 + 2", "2 / 0"]) {
+      const line = `point P = coordinate(x: 2 + 3 + 4, y: ${y})`;
+      const fixture = fixtureFromSource("nui 1\n" + line, true);
+      const doc = fixture.compiled!.doc;
+      const options = optionsFor(fixture);
+      const input = buildRustEvaluationInput(fixture.elements, options);
+      expect(input).not.toHaveProperty("inspectionSelector");
+      expect(options.numericBindingEntries ?? []).toEqual([]);
+      const baseline = await rust.evaluateInput(input);
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      expect(baseline.errors).toHaveLength(y === "2 / 0" ? 1 : 0);
+      const targets = [
+        [line.indexOf("+"), "x", "2 + 3", 5],
+        [line.indexOf("+", line.indexOf("+") + 1), "x", "2 + 3 + 4", 9],
+        ...(y === "2 / 0" ? [] : [[line.indexOf("-"), "y", "9 - 2", 7] as const])
+      ] as const;
+      for (const [character, slot, expression, value] of targets) {
+        const selected = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 1, character });
+        if (!selected) throw new Error(`missing exact Source operator: ${slot} at ${character} in ${line}`);
+        expect(selected.selector.parameterKey).toBe(slot);
+        const requested = { ...options, inspectionSelector: selected.selector };
+        const { inspectionResult, ...normal } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, requested));
+        expect(normal).toEqual(baseline);
+        expect(inspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, requested).inspectionResult);
+        const row = readDslSelectedLegacyNumericInspectionRow(doc, selected, inspectionResult);
+        if (y === "2 / 0") {
+          expect(inspectionResult).toMatchObject({ status: "unavailable" });
+          expect(row).toBeNull();
+        } else {
+          expect(inspectionResult).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 9 } });
+          expect(row).toMatchObject({ expression, value: { kind: "number", value } });
+        }
+      }
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#2152 both runtime parsers stop observing above 20,000 actual tokens without changing geometry", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const [addends, unary, status] of [[9_900, "+", "ok"], [9_901, "", "unavailable"]] as const) {
+      // Parenthesize 100 shallow sums so the authored scalar frontend can
+      // compile this large legacy coordinate without a deep left spine.
+      const expression = unary + Array.from({ length: 100 }, (_, index) =>
+        `(${Array.from({ length: 99 + (index === 0 ? addends - 9_900 : 0) }, () => "1").join(" + ")})`).join(" + ");
+      const line = `point P = coordinate(x: ${expression}, y: 1)`;
+      const fixture = fixtureFromSource("nui 1\n" + line, true);
+      const doc = fixture.compiled!.doc;
+      const target = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 1, character: line.indexOf(" + ") + 1 });
+      expect(target?.selector).toMatchObject({ ownerKind: "drawableLegacyNumeric", parameterKey: "x" });
+      const opts = optionsFor(fixture);
+      expect(opts.numericBindingEntries ?? []).toEqual([]);
+      const ordinaryTS = evaluateElementsReferencePayload(fixture.elements, opts);
+      const ordinaryRust = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts));
+      for (const ordinary of [ordinaryTS, ordinaryRust]) {
+        expect(ordinary.errors).toEqual([]);
+        expect(evaluationPayloadToResult(ordinary).computedGeometry.get(fixture.elements[0]!.id))
+          .toMatchObject({ kind: "point", x: addends, y: 1 });
+      }
+      const requested = { ...opts, inspectionSelector: target!.selector };
+      const { inspectionResult: ts, ...selectedTS } = evaluateElementsReferencePayload(fixture.elements, requested);
+      const { inspectionResult: native, ...selectedRust } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, requested));
+      expect(selectedTS).toEqual(ordinaryTS);
+      expect(selectedRust).toEqual(ordinaryRust);
+      expect(native).toMatchObject({ status });
+      expect(ts).toEqual(native);
+      if (status === "ok") expect(readDslSelectedLegacyNumericInspectionRow(doc, target!, native))
+        .toMatchObject({ expression: "1 + 1", value: { kind: "number", value: 2 } });
+    }
+  } finally { await rust.dispose(); }
+});
+
+it("#2152 keeps equal-valued generated frames distinct before a selected legacy observation", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  const source = [
+    "nui 1", "// 縫い代🧵",
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 0, y: 3)",
+    "const offset: number = -12",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  point P = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
+    "  point Q = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
+    "}"
+  ].join("\r\n");
+  try {
+    const fixture = fixtureFromSource(source, true);
+    const options = optionsFor(fixture);
+    const templates = fixture.elements.filter(element => element.name === "P" || element.name === "Q");
+    expect(templates).toHaveLength(2);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    for (const template of templates) {
+      const entry = wire.scalarExpressionPayload?.numericBindings?.find(binding =>
+        binding.elementId === template.id && binding.parameterKey === "x");
+      expect(entry?.references).toHaveLength(2);
+      expect(entry).not.toHaveProperty("typedExpression");
+    }
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(wire)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload).not.toHaveProperty("inspectionResult");
+      const result = evaluationPayloadToResult(payload);
+      const all = new Set<string>();
+      for (const template of templates) {
+        const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id) ?? [];
+        expect(rows.map(row => row.occurrencePath.map(step => step.iterationIndex))).toEqual([[0], [1]]);
+        for (const row of rows) all.add(row.generatedElementId);
+        expect(rows.map(row => result.computedGeometry.get(row.generatedElementId))).toEqual([
+          expect.objectContaining({ kind: "point", x: -9, y: 12 }),
+          expect.objectContaining({ kind: "point", x: -8, y: 13 })
+        ]);
+      }
+      expect(all.size).toBe(4);
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#2152 observes the exact legacy segment endpoint and axis only after line commit", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const operand of ["2 + 3 + 4", "2 / 0"]) {
+      const axes = ["2 + 3 + 4", "6 - 1 + 4", "1 + 6 + 2", operand];
+      const segment = `line P = segment(start: (${axes[0]}, ${axes[1]}), end: (${axes[2]}, ${axes[3]}))`;
+      const fixture = fixtureFromSource("nui 1\n" + segment, true);
+      const options = optionsFor(fixture);
+      const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      expect(baseline.errors).toHaveLength(operand === "2 / 0" ? 1 : 0);
+      expect(options.numericBindingEntries ?? []).toEqual([]);
+      for (const [i, slot, excerpt, value] of [
+        [0, "startPoint:x", "2 + 3", 5], [1, "startPoint:y", "6 - 1", 5],
+        [2, "endPoint:x", "1 + 6", 7], [3, "endPoint:y", "2 + 3", 5]
+      ] as const) {
+        if (i === 3 && operand === "2 / 0") continue;
+        const expression = axes[i]!;
+        const expressionOffset = i === 3 ? segment.lastIndexOf(expression) : segment.indexOf(expression);
+        const selected = queryDslSelectedLegacyNumericEvaluationResult(fixture.compiled!.doc, {
+          line: 1, character: expressionOffset + expression.search(/[+-]/)
+        });
+        if (!selected) throw new Error(`missing exact named coordinate ${slot}`);
+        expect(selected.selector.parameterKey).toBe(slot);
+        const requested = { ...options, inspectionSelector: selected.selector };
+        const { inspectionResult, ...normal } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, requested));
+        expect(normal).toEqual(baseline);
+        expect(inspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, requested).inspectionResult);
+        const row = readDslSelectedLegacyNumericInspectionRow(fixture.compiled!.doc, selected, inspectionResult);
+        if (operand === "2 / 0") {
+          expect(inspectionResult).toMatchObject({ status: "unavailable" });
+          expect(row).toBeNull();
+        } else {
+          expect(inspectionResult).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 9 } });
+          expect(row).toMatchObject({ expression: excerpt, value: { kind: "number", value } });
+        }
+      }
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#2152 keeps polyline vertex identity across a zero-length edge and a late failed vertex", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const lastY of ["10 + 6", "2 / 0"]) {
+      const line = `line P = polyline(points: [(2 + 3 + 4, 9), (4 + 3 + 2, 9), (12, ${lastY})])`;
+      const fixture = fixtureFromSource("nui 1\n" + line, true);
+      const options = optionsFor(fixture);
+      expect(options.numericBindingEntries ?? []).toEqual([]);
+      const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      const broken = lastY === "2 / 0";
+      expect(baseline.errors).toHaveLength(broken ? 1 : 0);
+      for (const [operand, slot, excerpt, root, value] of [
+        ["2 + 3 + 4", "points:0:x", "2 + 3", 9, 5],
+        ["4 + 3 + 2", "points:1:x", "4 + 3", 9, 7],
+        ["10 + 6", "points:2:y", "10 + 6", 16, 16]
+      ] as const) {
+        if (broken && slot === "points:2:y") continue;
+        const selected = queryDslSelectedLegacyNumericEvaluationResult(fixture.compiled!.doc, {
+          line: 1, character: line.indexOf(operand) + operand.indexOf("+")
+        });
+        if (!selected) throw new Error(`missing exact polyline vertex ${slot}`);
+        expect(selected.selector.parameterKey).toBe(slot);
+        const requested = { ...options, inspectionSelector: selected.selector };
+        const { inspectionResult, ...normal } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, requested));
+        expect(normal).toEqual(baseline);
+        expect(inspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, requested).inspectionResult);
+        const row = readDslSelectedLegacyNumericInspectionRow(fixture.compiled!.doc, selected, inspectionResult);
+        if (broken) {
+          expect(inspectionResult).toMatchObject({ status: "unavailable" });
+          expect(row).toBeNull();
+        } else {
+          expect(inspectionResult).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: root } });
+          expect(row).toMatchObject({ expression: excerpt, value: { kind: "number", value } });
+        }
+      }
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#2152 observes consumed compound leaves and groups at their real canonical slot", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  const expr = "(2 + 3) * 4";
+  const reversed = "(3 + 2) * 4";
+  const knot = (x: string, outgoing: string) => `knot(point: (${x}, ${expr}), angle: ${expr}, incoming: ${expr}, outgoing: ${outgoing})`;
+  const bezier = "curve P = bezier(start: (0, 0), end: (25, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8, intermediates: [";
+  const cases = [
+    { source: (bad: boolean) => `line P = segment(start: (${expr}, ${expr}), end: (${expr}, ${bad ? "1 / 0" : expr}))`,
+      keys: ["startPoint:x", "startPoint:y", "endPoint:x", "endPoint:y"] },
+    { source: (bad: boolean) => `line P = polyline(points: [(${expr}, ${expr}), (${expr}, ${expr}), (12, ${bad ? "1 / 0" : "15"})])`,
+      keys: ["points:0:x", "points:0:y", "points:1:x", "points:1:y"] },
+    { source: (bad: boolean) => bezier + knot(expr, expr) + ", " + knot(reversed, bad ? "1 / 0" : expr) + "])",
+      keys: ["point:x", "point:y", "handleAngleDeg", "incomingHandleLength", "outgoingHandleLength"] }
+  ];
+  try {
+    for (const { source, keys } of cases) for (const bad of [false, true]) {
+      const clause = source(bad);
+      const fixture = fixtureFromSource("nui 1\r\n// 縫い代🧵\r\n" + clause, true);
+      const doc = fixture.compiled!.doc;
+      const options = optionsFor(fixture);
+      expect(options.numericBindingEntries ?? []).toEqual([]);
+      const wire = buildRustEvaluationInput(fixture.elements, options);
+      const baseline = await rust.evaluateInput(wire);
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      expect(baseline.errors).toHaveLength(bad ? 1 : 0);
+      const isKnot = fixture.elements[0]?.type === "bezierCurve";
+      const knotId = isKnot ? fixture.elements[0].intermediatePoints[0]!.id : undefined;
+      let at = 0;
+      for (const field of bad ? keys.slice(0, 1) : keys) {
+        at = clause.indexOf(expr, at);
+        expect(at).toBeGreaterThanOrEqual(0);
+        for (const [offset, authored, value] of [[0, "(2 + 3)", 5], [1, "2", 2], [5, "3", 3], [10, "4", 4]] as const) {
+          const target = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 2, character: at + offset });
+          if (!target) throw new Error(`missing compound consumed Source target ${field} ${authored}`);
+          expect(target.selector).toMatchObject({ consumedOperand: true,
+            parameterKey: knotId ? `intermediate:${knotId}:${field}` : field });
+          const requested = { ...options, inspectionSelector: target.selector };
+          const { inspectionResult, ...normal } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, requested));
+          expect(normal).toEqual(baseline);
+          expect(inspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, requested).inspectionResult);
+          if (bad) {
+            expect(inspectionResult).toMatchObject({ status: "unavailable" });
+            expect(readDslSelectedLegacyNumericInspectionRow(doc, target, inspectionResult)).toBeNull();
+          } else {
+            expect(inspectionResult).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 20 },
+              nodes: [{ path: [], span: target.selector.targetSpan, value: { kind: "number", value } }] });
+            const row = readDslSelectedLegacyNumericInspectionRow(doc, target, inspectionResult);
+            expect(row).toMatchObject({ expression: authored, value: { kind: "number", value } });
+            expect(doc.spans.sourceMap.source.slice(row!.sourceSpan.from, row!.sourceSpan.to)).toBe(authored);
+            // Same expression, same value, and same local interval in another slot are not evidence.
+            const other = keys.find(key => key !== field)!;
+            const wrong = { ...target.selector, parameterKey: knotId ? `intermediate:${knotId}:${other}` : other };
+            expect(readDslSelectedLegacyNumericInspectionRow(doc, target,
+              { ...inspectionResult!, selector: wrong } as typeof inspectionResult)).toBeNull();
+          }
+        }
+        at += expr.length;
+      }
+    }
+    const orderedPrefix = ["nui 1", "for i in range(min: 0, max: 0, step: 1) carry n: number = 1 {",
+      "  next n = n + 1", "}"];
+    for (const { source } of cases) {
+      const clause = source(false);
+      const fixture = fixtureFromSource([...orderedPrefix, clause].join("\n"), true);
+      const options = optionsFor(fixture);
+      expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+      const owner = fixture.elements.find(element => element.name === "P")!;
+      const sidecar = options.numericBindingEntries?.filter(entry => entry.elementId === owner.id);
+      expect(sidecar?.length).toBeGreaterThan(0);
+      expect(sidecar?.every(entry => !!entry.typedExpression)).toBe(true);
+      expect(queryDslSelectedLegacyNumericEvaluationResult(fixture.compiled!.doc,
+        { line: orderedPrefix.length, character: clause.indexOf(expr) })).toBeNull();
+    }
+    const duplicate = bezier + knot(expr, expr) + ", " + knot(expr, expr) + "])";
+    const fixture = fixtureFromSource("nui 1\n" + duplicate, true);
+    for (const offset of [0, 1]) expect(queryDslSelectedLegacyNumericEvaluationResult(fixture.compiled!.doc,
+      { line: 1, character: duplicate.indexOf(expr) + offset })).toBeNull();
+  } finally {
+    await rust.dispose();
+  }
+});
 
 it("#1943 observes the actual Rust move for compound input and a carrier-relative coordinate", async () => {
   const provided = inject("rustStdioParityBinaryPath" as never) as unknown;

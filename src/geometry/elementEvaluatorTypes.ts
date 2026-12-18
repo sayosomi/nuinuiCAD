@@ -1,3 +1,4 @@
+import type { LegacyCoordinateKey } from "@nuinuicad/nui-language";
 import type {
   CadElement,
   ComputedGeometry,
@@ -28,6 +29,13 @@ export type ElementEvaluationContext = {
   /** Only a selected declarative invocation observes the atomic kernel write. */
   observeTransformationCommit?: (element: CadElement) => void;
   observeLiteralNumericParameter?: { key: DrawableNumericInspectionKey; applied: (value: number) => void };
+  /** Exact materialized expression interval for one attempted legacy coordinate. */
+  observeLegacyPointCoordinate?: {
+    key: LegacyCoordinateKey;
+    operator: Readonly<{ start: number; end: number }>;
+    consumedOperand?: true;
+    applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => void;
+  };
   resolveGeometrySnapshot?: (
     elementId: ElementId,
     stagePath?: readonly string[]

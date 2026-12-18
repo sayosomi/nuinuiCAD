@@ -1,3 +1,4 @@
+import { createSelectedNumericSpanProjection } from "./selectedNumericSpanProjection";
 import type { CadElement, ElementId, NumericValue, PointAnchor } from "../types/geometry";
 import { derivedPointLabel } from "../model/pointAnchors";
 import { elementNameTokensForContext, elementQualifiedName } from "../model/elementNames";
@@ -187,6 +188,52 @@ const numericGeometryPropertyAliasPattern = new RegExp(
   `\\.(${Object.keys(NUMERIC_GEOMETRY_PROPERTY_INPUT_ALIASES).map(escapeNumericNormalizationRegExp).join("|")})(?=$|[\\s()+*/<>=!&|,])`,
   "g"
 );
+
+export type ProvenNumericMeasurementName = {
+  start: number;
+  end: number;
+  token: string;
+  elementId: string;
+};
+
+/** Command-only normalization for already-resolved positional measurement names.
+ * Outputs only actual replacement locations; other lowering is not admitted.
+ */
+export const traceSelectedNumericMeasurementNames = (
+  authored: string,
+  compiled: string,
+  names: readonly ProvenNumericMeasurementName[]
+) => {
+  if (authored !== authored.trim() || lowerAuthoredGeometryNumeric(authored) !== authored) return null;
+  let previousEnd = 0;
+  const seen = new Set<string>();
+  for (const { start, end, token, elementId } of names) {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start < previousEnd || start >= end || end > authored.length ||
+        !token || !elementId || authored.slice(start, end) !== token || seen.has(token)) return null;
+    seen.add(token);
+    previousEnd = end;
+  }
+
+  let expression = authored;
+  const edits: { start: number; end: number; replacementLength: number }[] = [];
+  for (const name of [...names].sort((a, b) => b.token.length - a.token.length)) {
+    const start = name.start + edits.reduce((shift, edit) =>
+      edit.end <= name.start ? shift + edit.replacementLength - (edit.end - edit.start) : shift, 0);
+    let matches = 0;
+    let exact = false;
+    expression = expression.replace(numericMeasurementNamePattern(name.token), (match: string, prefix: string, offset: number) => {
+      matches++;
+      if (offset + prefix.length !== start) return match;
+      exact = true;
+      return prefix + name.elementId;
+    });
+    if (!exact || matches !== 1) return null;
+    edits.push({ start: name.start, end: name.end, replacementLength: name.elementId.length });
+  }
+  if (expression !== compiled) return null;
+  return createSelectedNumericSpanProjection(authored, compiled, edits);
+};
 
 export const normalizeNumericExpressionInput = (
   input: string,
