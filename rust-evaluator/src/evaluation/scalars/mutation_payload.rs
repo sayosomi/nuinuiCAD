@@ -382,7 +382,6 @@ pub(crate) struct ValidatedModuleLocalOptionalRecordIteration {
 
 fn decode_module_local_optional_record_iteration(
     witness: &Value,
-    element_id: &str,
     element: &Value,
     owner_id: &str,
     scope_id: &str,
@@ -444,6 +443,10 @@ fn decode_module_local_optional_record_iteration(
         .ok_or_else(invalid)?;
     let tuple = encode(&[path, authored_loop]);
     let record_value_id = |id: &str| format!("record-value:{}", serde_json::json!([[path], id]));
+    let element_id = element
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid)?;
     let source_kind = element
         .get("iterationElementValueType")
         .ok_or_else(invalid)?;
@@ -2772,7 +2775,6 @@ pub(crate) fn validate_binding_versions_payload(
                 }
                 decode_module_local_optional_record_iteration(
                     witness,
-                    &element_id,
                     element,
                     &owner_statement_id,
                     &scope_id,
