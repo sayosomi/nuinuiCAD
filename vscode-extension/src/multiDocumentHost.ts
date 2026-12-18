@@ -2101,10 +2101,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         : operation?.kind === "mirrorMove" ? [operation.axisPoint1, operation.axisPoint2] : [];
     if (stagePhase) {
       const authored = recipe && execution.statements[recipe.sourceStatementIndex];
+      const completedGroupIndex = authored?.enclosing?.statementIndex;
+      const completedGroupId = completedGroupIndex === undefined ? undefined
+        : execution.statementMap.statementIdByStatementIndex?.get(completedGroupIndex);
       const isExtend = stagePhase.construction === "extend";
       const isEdge = stagePhase.construction === "edge";
       const selectsEndpoint = isExtend || isEdge;
-      if (recipes.length !== 1 || recipe?.sourceStatementId !== stagePhase.ownerStatementId ||
+      if ((completedGroupIndex !== undefined && !completedGroupId) ||
+          completedGroupId !== stagePhase.directGroupStatementId || recipes.length !== 1 || recipe?.sourceStatementId !== stagePhase.ownerStatementId ||
           recipe.construction !== stagePhase.construction || operation?.kind !== stagePhase.construction ||
           !recipe.enabled || !recipe.stageName || authored?.kind !== "transformation" ||
           !recipe.targets.length || recipe.targets.length !== authored.targets.length ||

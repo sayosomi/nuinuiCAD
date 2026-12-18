@@ -16,6 +16,7 @@ import { buildSourceLexicalNamespaceIndex, resolveSourceLexicalPath } from "./so
 export type RootStageUnassignedPhase = {
   ownerStatementId: string;
   construction: "edge" | "extend" | "move" | "mirrorMove";
+  directGroupStatementId?: string;
   /** Private selection geometry only; never the current Canvas or Output. */
   headerCandidate: CompiledDslDocument;
   targetOwnerIds: ReadonlySet<string>;
@@ -35,7 +36,7 @@ type StageStatement = Extract<DslStatement, { kind: "transformation" }>;
 
 export const exactRootStageUnassignedSlots = (statement: StageStatement, authored: ParseDslResult): GraphUnassignedReferenceTarget[] => {
   const layout = rootStageReferenceLayoutFor(statement.construction);
-  if (!layout || statement.enclosing || !statement.targets.length || (!layout.headerList && (
+  if (!layout || (statement.enclosing && statement.construction !== "extend") || !statement.targets.length || (!layout.headerList && (
       statement.targets.length !== 1 || statement.targets[0]?.span.start !== statement.targetSpan.start ||
       statement.targets[0]?.span.end !== statement.targetSpan.end))) return [];
   const params = layout.pointParameters;
@@ -102,11 +103,22 @@ export const projectRootStageUnassignedReference = (
   const construction = statement.construction;
   if (construction !== "edge" && construction !== "extend" && construction !== "move" && construction !== "mirrorMove") return;
   const slots = exactRootStageUnassignedSlots(statement, authored);
-  if (!slots.length || !options.stagedRootScalarReferenceRoles ||
-      authored.statements.some(item => item.enclosing ||
-        !(item.kind === "version" || item === statement ||
-          (item.kind === "element" && !item.exported && !item.extractPart &&
-            (item.category === "point" || (item.category === "line" && item.construction === "segment")))))) return;
+  const directGroup = statement.enclosing?.statementIndex;
+  if (!slots.length || !options.stagedRootScalarReferenceRoles) return;
+  const ordinaryGroups = new Set<number>();
+  for (const [index, item] of authored.statements.entries()) {
+    const parent = item.enclosing;
+    if (parent && (parent.branch !== "then" || !ordinaryGroups.has(parent.statementIndex))) return;
+    if (item.kind === "group" && directGroup !== undefined) {
+      ordinaryGroups.add(index);
+      continue;
+    }
+    if (item.kind === "blockEnd" && parent && directGroup !== undefined) continue;
+    if (!(item.kind === "version" || item === statement ||
+        (item.kind === "element" && !item.exported && !item.extractPart &&
+          (item.category === "point" || (item.category === "line" && item.construction === "segment"))))) return;
+  }
+  if (directGroup !== undefined && !ordinaryGroups.has(directGroup)) return;
   const context = options.moduleRuntimeContext;
   const root = context?.documentFor(context.rootDocumentId);
   if (context && (!root || !context.graph.valid || root.statements !== authored.statements ||
@@ -115,11 +127,16 @@ export const projectRootStageUnassignedReference = (
       context.graph.rootSource.sourceRevision !== authored.sourceRevision)) return;
   const stableIds = root?.statementIdByStatementIndex ?? options.assignedStatementIds;
   const ownerStatementId = stableIds?.get(statementIndex);
-  if (!stableIds || !ownerStatementId || authored.statements.some((item, index) => item.kind !== "version" && !stableIds.has(index))) return;
+  const directGroupStatementId = directGroup === undefined ? undefined : stableIds?.get(directGroup);
+  if ((directGroup !== undefined && !directGroupStatementId) || !stableIds || !ownerStatementId || authored.statements.some((item, index) => item.kind !== "version" && item.kind !== "blockEnd" && !stableIds.has(index))) return;
   const namespace = root?.sourceLexicalNamespace ?? buildSourceLexicalNamespaceIndex(authored.statements, stableIds, {
     stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
   });
   if (namespace.diagnostics.some(diagnostic => diagnostic.severity === "error")) return;
+  const directScope = namespace.scopeIndex.scopeOfStatement.get(statementIndex);
+  if (!directScope) return;
+  const inOwnerScope = (index: number) => authored.statements[index]?.enclosing?.statementIndex === directGroup &&
+    namespace.scopeIndex.scopeOfStatement.get(index) === directScope;
   const project = (excluded: ReadonlySet<string>) => {
     const retained = projectUnassignedAuthoredStatements(authored, stableIds, excluded);
     if (!retained) return null;
@@ -148,7 +165,7 @@ export const projectRootStageUnassignedReference = (
     const item = authored.statements[original];
     const id = stableIds.get(original);
     const source = header.compiled.sourceElementsByStatementIndex.get(index);
-    if (id && original < statementIndex && item?.kind === "element" && item.construction === "segment" &&
+    if (id && original < statementIndex && inOwnerScope(original) && item?.kind === "element" && item.construction === "segment" &&
         item.category === "line" && source?.type === "line") targetOwnerIds.add(id);
   }
   if (targetOwnerIds.size < (construction === "edge" ? 2 : 1)) return;
@@ -245,7 +262,7 @@ export const projectRootStageUnassignedReference = (
     sourceElements.set(original, element);
     const id = stableIds.get(original);
     const item = authored.statements[original];
-    if (id && !affected.has(id) && item?.kind === "element" && item.category === "point") pointOwnerIds.add(id);
+    if (id && inOwnerScope(original) && !affected.has(id) && item?.kind === "element" && item.category === "point") pointOwnerIds.add(id);
   }
   if (!pointOwnerIds.size && construction !== "edge") return;
   for (const attribute of construction === "edge" ? [] : statement.attrs) {
@@ -259,7 +276,7 @@ export const projectRootStageUnassignedReference = (
   return {
     statementIndex, stableIds, namespace, sourceElements,
     draft: { compiled: independentCandidate, excludedStatementIds: affected,
-      rootStagePhase: { ownerStatementId, construction, headerCandidate: headerCandidate.compiled, targetOwnerIds, pointOwnerIds, slots,
+      rootStagePhase: { ownerStatementId, construction, ...(directGroupStatementId ? { directGroupStatementId } : {}), headerCandidate: headerCandidate.compiled, targetOwnerIds, pointOwnerIds, slots,
         ...(edgeKnownOwnersByOrdinal ? { edgeKnownOwnersByOrdinal } : {}) } }
   };
 };
