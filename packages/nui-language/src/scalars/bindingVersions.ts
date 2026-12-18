@@ -95,6 +95,69 @@ export type BindingVersionGraph = {
    * contract, not a version timeline and is deliberately separate from the
    * retired let/set mutation model. */
   immutableForGroups?: ReadonlyMap<string, ImmutableForGroupPlan>;
+  /** Compiler-resolved caller edges for direct required Record field reads in Module loops. */
+  moduleLocalOptionalRecordIterations?: readonly ModuleLocalOptionalRecordIteration[];
+  moduleRecordIterationAuthority?: readonly ModuleRecordIterationAuthority[];
+  moduleRequiredRecordCallerAuthority?: readonly ModuleRequiredRecordCallerAuthority[];
+  moduleOptionalRecordCallerAuthority?: readonly ModuleOptionalRecordCallerAuthority[];
+  /** Independently resolved Source authority for optional root Record projections. */
+  optionalRecordIterationAuthority?: {
+    owners: readonly {
+      ownerId: string;
+      source: string;
+      sourceValueId: string;
+      sourceOrder: number;
+      typeIdentity: string;
+    }[];
+    schemas: readonly { typeIdentity: string; requiredNumericFields: readonly number[] }[];
+  };
+};
+
+export type ModuleRequiredRecordCallerAuthority = {
+  sourceValueId: string;
+  typeIdentity: string;
+  memberStatementIds: readonly string[];
+};
+
+export type ModuleOptionalRecordCallerAuthority = {
+  sourceValueId: string;
+  typeIdentity: string;
+  members: readonly { kind: "named" | "inline" | "none"; valueId: string }[];
+};
+
+/** Internal compiler authority for one direct typed whole-Record alias. */
+export type ModuleLocalOptionalRecordIteration = {
+  elementId: string;
+  ownerId: string;
+  iterationBindingId: string;
+  instancePath: readonly string[];
+  definitionId: string;
+  authoredLoopId: string;
+  sourceStatementId: string;
+  sourceValueId: string;
+  source: string;
+  sourceOrder: number;
+  aliasStatementId: string;
+  aliasValueId: string;
+  typeIdentity: string;
+  /** Every member refers to its exact compiled constructor or explicit none. */
+  memberValueIds: readonly string[];
+};
+
+export type ModuleRecordIterationAuthority = {
+  elementId: string;
+  ownerId: string;
+  iterationBindingId: string;
+  parameterValueId: string;
+  instancePath: readonly string[];
+  definitionId: string;
+  parameterIndex: number;
+  authoredLoopId: string;
+  callerSourceValueId: string;
+  source: string;
+  sourceOrder: number;
+  typeIdentity: string;
+  numericFields: readonly number[];
 };
 
 export type ImmutableForGroupCarry = {

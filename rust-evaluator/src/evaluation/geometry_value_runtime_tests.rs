@@ -418,7 +418,6 @@ fn input(elements: Vec<Value>, program: Vec<Value>) -> EvaluationInput {
         scalar_program: None,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings: None,
         condition_expressions: None,
         text_templates: None,
         text_property_bindings: None,
@@ -1008,6 +1007,8 @@ fn point_references_project_drawable_geometry_values_and_selected_stages() {
         )]),
         geometry_input_targets: HashMap::new(),
         geometry_collection_nodes: HashMap::new(),
+        optional_geometry_iteration_sources: Default::default(),
+        explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_value_binders: HashMap::from([(
             "binder:base-end".to_owned(),
             GeometryInputTarget::Drawable {
@@ -1294,6 +1295,8 @@ fn geometry_references_project_selected_drawable_stages_and_immutable_aliases() 
         computed_geometry_values: HashMap::new(),
         geometry_input_targets: HashMap::new(),
         geometry_collection_nodes: HashMap::new(),
+        optional_geometry_iteration_sources: Default::default(),
+        explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_value_binders: HashMap::from([(
             "binder:line".to_owned(),
             GeometryInputTarget::Drawable {
@@ -1666,6 +1669,8 @@ fn geometry_references_project_exact_identity_free_values_from_drawables_and_val
         computed_geometry_values,
         geometry_input_targets: HashMap::new(),
         geometry_collection_nodes: HashMap::new(),
+        optional_geometry_iteration_sources: Default::default(),
+        explicit_none_geometry_binders: std::collections::HashSet::new(),
         geometry_value_binders: HashMap::new(),
         generated_input_values: Default::default(),
         for_group_generated_rows: Vec::new(),

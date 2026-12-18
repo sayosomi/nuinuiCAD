@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, inject, it, vi } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
@@ -1167,5 +1167,140 @@ it("#1601 starts Pick with every layer off and restores an ordinary visible cand
     expect(resultMessages(api).at(-1)).toMatchObject({ status: "copy", reference: { base: "root_marker" } });
   } finally {
     hook.unmount();
+  }
+});
+
+it.each(["canonical", "source-alias", "other-authority"] as const)("#2545 binds a request-only evaluated frame to the canonical host root (%s)", async identity => {
+  const rootDocumentId = "file:///private/tmp/pick.nui";
+  const documentUri = identity === "source-alias" ? "file:///tmp/pick.nui" : rootDocumentId;
+  const hostDocumentUri = identity === "other-authority" ? "file:///private/tmp/other.nui" : rootDocumentId;
+  const { buildTerminalReferencePickGraph } = await import("../../vscode-extension/src/referencePickTerminalGraph");
+  const { createModuleRuntimeContext } = await import("@nuinuicad/nui-language");
+  const { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor, savedSourceFingerprintFromHost } = await import("@nuinuicad/nui-language/workspace");
+  const { projectVscodeMultiDocumentCanvasRuntime } = await import("./multiDocumentRuntimeTransport");
+  const { projectReferencePickGraphSnapshot } = await import("./referencePickGraphSnapshot");
+  const normalizedSource = [
+    "nui 1", 'import "./piece.nui" as piece', "instance Sample = piece::Part()", "line Edge = segment(start: (0, 0), end: (15, 0))", "point B = coordinate(x: 3, y: 0)",
+    "point Out = tangentOffset(line: , base: B, distance: 3)"
+  ].join("\n");
+  const source = { normalizedSource, sourceRevision: HOST_REVISION };
+  const normalizedSourceOffset = normalizedSource.indexOf("line: ,") + "line: ".length;
+  const originalGraph = await buildMultiDocumentImportGraph({
+    root: { ...source, kind: "root-current", documentId: documentIdFromHost(rootDocumentId) },
+    declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: documentIdFromHost("file:///piece.nui"),
+      savedSourceFingerprint: savedSourceFingerprintFromHost("piece"),
+      normalizedSource: "nui 1\nexport module Part() {\n  point P = coordinate(x: 2, y: 2)\n}"
+    } }) }
+  });
+  const work = (await buildTerminalReferencePickGraph({ originalGraph, normalizedSourceOffset, declarationContributors: [moduleDeclarationContributor] }))!;
+  expect(work).toBeTruthy();
+  const graph = work.candidateGraph;
+  const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
+  const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+    sourceRevision: graph.rootSource.sourceRevision,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+  });
+  const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision: 9 })!;
+  const request = { type: "referencePickStartRequest" as const, requestId: 2545, documentUri,
+    documentVersion: DOCUMENT_VERSION, normalizedSourceOffset,
+    targetProof: referencePickTargetProofFor(normalizedSource, work.target)! };
+  const evaluated = evaluationFor(compiled);
+  const graphSnapshot = projectReferencePickGraphSnapshot({
+    request, evaluation: evaluated, semantic: {
+      sourceDocumentUri: documentUri, rootDocumentId, documentVersion: DOCUMENT_VERSION, graphRevision: 9,
+      sourceRevision: HOST_REVISION, sourceText: normalizedSource, compiled: work.compiled
+    }, terminal: { candidate: compiled, runtime, evidence: work.evidence }
+  })!;
+  expect(graphSnapshot?.terminalFrame).toBeDefined();
+  const api = createApi();
+  const localCompile = compile(normalizedSource, CANVAS_REVISION, "local");
+  let graphRevision = 9;
+  const context = (): VscodeReferencePickCurrentContext => ({
+    source: { ...source, sourceRevision: CANVAS_REVISION }, compiled: localCompile,
+    evaluation: evaluated, evaluationIsCurrent: false,
+    terminalGraph: { rootDocumentId, graphRevision, sourceRevision: HOST_REVISION, ready: false }
+  });
+  const hook = renderHook(() => useVSCodeReferencePickSession({
+    api, currentContextFor: context,
+    currentReferencePickAuthorityFor: () => ({ documentVersion: DOCUMENT_VERSION, normalizedSource, hostDocumentUri })
+  }));
+  // Round-trip through the same plain payload boundary used by the Webview.
+  dispatch(JSON.parse(JSON.stringify({ ...request, graphSnapshot })));
+  if (identity === "other-authority") {
+    expect(resultMessages(api).at(-1)?.status).toBe("stale");
+    expect(hook.result.current.candidateSnapshot).toBeNull();
+    return;
+  }
+  expect(resultMessages(api).at(-1)?.status).toBe("started");
+  const frame = hook.result.current.candidateSnapshot;
+  const edge = frame?.terminalRuntime?.elements.find(element => element.name === "Edge");
+  expect(edge).toBeTruthy();
+  expect(frame?.evaluation.computedGeometry.has(edge!.id)).toBe(true);
+  graphRevision = 10;
+  hook.rerender();
+  expect(resultMessages(api).at(-1)?.status).toBe("stale");
+  expect(hook.result.current.candidateSnapshot).toBeNull();
+});
+
+it("#2570 mounted Pick interaction confirms only the selected right-hand list item", async () => {
+  const [{ createRustStdioParityClient }, { evaluationPayloadToResult }, { buildEvaluationOptions }] = await Promise.all([
+    import("../../test/evaluationParitySupport"), import("../geometry/evaluationPayload"),
+    import("../geometry/productionEvaluationContext")
+  ]);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const normalizedSource = [
+    "nui 1",
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 20, y: 5)",
+    "point C = coordinate(x: 30, y: 10)",
+    "line Work = polyline(points: [<?>, B, <?>])",
+    "line Dependent = segment(start: Work#start, end: C)"
+  ].join("\n");
+  const source = { normalizedSource, sourceRevision: HOST_REVISION };
+  const compiled = compile(normalizedSource, HOST_REVISION, "structured-pick-hook");
+  const normalizedSourceOffset = normalizedSource.lastIndexOf("<?>");
+  const target = queryDslReferencePickTarget({ source, position: normalizedSourceOffset,
+    semantic: { sourceRevision: HOST_REVISION, compiled } });
+  if (!target) throw new Error("No typed list-item target");
+  const request: VscodeReferencePickStartRequest = {
+    type: "referencePickStartRequest", requestId: 2570, documentUri: DOCUMENT_URI, documentVersion: DOCUMENT_VERSION,
+    normalizedSourceOffset, targetProof: referencePickTargetProofFor(normalizedSource, target)
+  };
+  const projected = projectIncompleteReferencePickCandidate({ source, compiled, request });
+  if (!projected?.document) throw new Error("No dependency-proved candidate projection");
+  try {
+    const evaluation = evaluationPayloadToResult(await rust.evaluate(projected.document.elements,
+      buildEvaluationOptions({ compiledDocument: projected, evaluationLimitIndex: undefined })));
+    expect(evaluation.errors).toEqual([]);
+    expect(projected.document.elements.map(element => element.name)).toEqual(["A", "B", "C"]);
+    const api = createApi();
+    const hook = renderHook(() => useVSCodeReferencePickSession({
+      api,
+      currentContextFor: () => ({ source, compiled, evaluation, evaluationIsCurrent: false }),
+      currentReferencePickAuthorityFor: () => ({ documentVersion: DOCUMENT_VERSION, normalizedSource }),
+      prepareCandidateSnapshot: async () => ({ source, compiled: projected, evaluation })
+    }));
+    try {
+      await act(async () => dispatch(request));
+      const candidate = hook.result.current.session?.candidates.find(item =>
+        item.options.some(option => option.reference.base === "C"));
+      const option = candidate?.options.find(item => item.reference.base === "C");
+      if (!candidate || !option) throw new Error("No actually evaluated right-hand candidate");
+      act(() => hook.result.current.select({ candidateElementId: candidate.elementId, reference: option.reference }));
+      act(() => hook.result.current.confirm());
+      expect(resultMessages(api)).toMatchObject([
+        { status: "started", targetProof: { range: { from: normalizedSourceOffset, to: normalizedSourceOffset + 3 } } },
+        { status: "confirmed", targetProof: { range: { from: normalizedSourceOffset, to: normalizedSourceOffset + 3 } },
+          references: [{ base: "C" }] }
+      ]);
+    } finally {
+      hook.unmount();
+    }
+  } finally {
+    await rust.dispose();
   }
 });

@@ -293,7 +293,7 @@ const constructionSpecs: DslConstructionSpec[] = [
     category: "for",
     construction: "",
     elementType: "forGroup",
-    args: [{ ...positional("variable", "variableName"), required: true }, required("min"), required("max"), required("step"), arg("showGenerated")],
+    args: [{ ...positional("variable", "variableName"), required: true }, required("min"), required("max"), required("step")],
   },
 ];
 

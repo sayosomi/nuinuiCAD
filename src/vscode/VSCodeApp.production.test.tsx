@@ -36,7 +36,7 @@ const source = [
   "  end: B,",
   "  ratio: 0.25,",
   ")",
-  "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+  "for i in range(min: 0, max: 1, step: 1) {",
   "  point Mark = coordinate(x: i * 6, y: 5)",
   "}"
 ].join("\n");

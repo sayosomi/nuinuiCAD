@@ -4,6 +4,7 @@ import sealedSources from "./fixtures/canonical-regression-sources.json";
 import dedicatedExportProjections from "./fixtures/module-export-dedicated-replay-projections.json";
 import activeModuleExportProjections from "./fixtures/module-export-regression-projections.json";
 import sealedScopedStyleSources from "./fixtures/scoped-style-regression-sources.json";
+import generatedVisibilityProjections from "./fixtures/generated-visibility-regression-projections.json";
 
 const fingerprint = (source: string) => createHash("sha256").update(source).digest("hex");
 const sources: Readonly<Record<string, { source: string; sha256: string } | undefined>> = sealedSources;
@@ -33,12 +34,25 @@ export const applyModuleExportProjection = (source: string, projection: ModuleEx
   return active;
 };
 
+const generatedVisibility: Readonly<Record<string, ModuleExportProjection | undefined>> = generatedVisibilityProjections;
+
+const replayGeneratedVisibility = (source: string) => {
+  const projection = generatedVisibility[fingerprint(source)];
+  return { projection, active: projection ? applyModuleExportProjection(source, projection) : source };
+};
+
+/** Apply the #2370 test-only ledger to exact known replay text, not user Source. */
+export const projectGeneratedVisibilityReplaySource = (source: string): string =>
+  replayGeneratedVisibility(source).active;
+
 const dedicatedProjections: Readonly<Record<string, ModuleExportProjection | undefined>> = dedicatedExportProjections;
 
 /** Apply after verifying the caller's independently sealed source or bundle. */
 export const projectDedicatedModuleExportSource = (source: string): string => {
   const projection = dedicatedProjections[fingerprint(source)];
-  return projection ? applyModuleExportProjection(source, projection) : source;
+  return projectGeneratedVisibilityReplaySource(
+    projection ? applyModuleExportProjection(source, projection) : source
+  );
 };
 
 export const projectDedicatedModuleExportBundle = <T extends { source: string; saved?: Record<string, string> }>(
@@ -56,7 +70,9 @@ const replay = (archived: string) => {
   const source = canonical?.source ?? archived;
   if (canonical) expect(fingerprint(source)).toBe(canonical.sha256);
   const projection = projections[key];
-  return { source, projection, active: projection ? applyModuleExportProjection(source, projection) : source };
+  const afterExport = projection ? applyModuleExportProjection(source, projection) : source;
+  const visibility = replayGeneratedVisibility(afterExport);
+  return { source, projection, visibilityProjection: visibility.projection, active: visibility.active };
 };
 
 /** Returns the separately sealed current spelling of an archived regression. */
@@ -68,7 +84,7 @@ export const scopedStyleRegressionSource = (archived: string): string => {
   const canonical = (sealedScopedStyleSources as typeof sources)[fingerprint(archived)];
   if (!canonical) return canonicalRegressionSource(archived);
   expect(fingerprint(canonical.source)).toBe(canonical.sha256);
-  return canonical.source;
+  return projectGeneratedVisibilityReplaySource(canonical.source);
 };
 
 export const canonicalRegressionFiles = (archived: Record<string, string>) => Object.fromEntries(
@@ -80,7 +96,7 @@ export const canonicalRegressionRanges = <T extends { from: number; to: number }
   archived: string,
   ranges: readonly T[]
 ): T[] => {
-  const { source, projection, active } = replay(archived);
+  const { source, projection, visibilityProjection, active } = replay(archived);
   const removed: number[] = [];
   let currentOffset = 0;
   for (let archivedOffset = 0; archivedOffset < archived.length; archivedOffset++) {
@@ -92,15 +108,19 @@ export const canonicalRegressionRanges = <T extends { from: number; to: number }
     }
   }
   expect(currentOffset).toBe(source.length);
+  const through = (offset: number, edits: readonly SourceEdit[], includeInsertion: boolean) => {
+    let result = offset;
+    for (const { from, before, after } of edits) {
+      if (offset < from || (!includeInsertion && offset === from)) break;
+      expect(offset >= from + before.length).toBe(true);
+      result += after.length - before.length;
+    }
+    return result;
+  };
   const project = (offset: number, includeInsertion: boolean) => {
     const canonical = offset - removed.filter(marker => marker < offset).length;
-    let projected = canonical;
-    for (const { from, before, after } of projection?.edits ?? []) {
-      if (canonical < from || (canonical === from && !includeInsertion)) break;
-      expect(canonical >= from + before.length).toBe(true);
-      projected += after.length - before.length;
-    }
-    return projected;
+    const exported = through(canonical, projection?.edits ?? [], includeInsertion);
+    return through(exported, visibilityProjection?.edits ?? [], includeInsertion);
   };
   return ranges.map(range => {
     const from = project(range.from, true);

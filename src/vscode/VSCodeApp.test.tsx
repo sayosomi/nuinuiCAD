@@ -106,7 +106,7 @@ const dragReleaseIntegration = vi.hoisted(() => ({
   draw: vi.fn<(frame: { isCurrentDraw: boolean; isProjectedDraw: boolean; drawablePrimitiveCount: number }) => void>()
 }));
 const evaluationStateControl = vi.hoisted(() => ({ isCurrent: true }));
-const localEvaluationStateControl = vi.hoisted(() => ({ enabled: false }));
+const localEvaluationStateControl = vi.hoisted(() => ({ enabled: false, holdResults: false }));
 const evaluationRevisionCapture = vi.hoisted(() => ({ revisions: [] as number[] }));
 const buildEvaluationOptionsMock = vi.hoisted(() => vi.fn(() => ({})));
 const evaluationTransportCapture = vi.hoisted(() => ({
@@ -172,7 +172,7 @@ vi.mock("../geometry/useEvaluationEngine", async (importOriginal) => {
           evaluationRequestRevision: dragReleaseIntegration.useRealCanvas ? revision : 1,
           mode: "rust",
           source: "rust",
-          status: "ready",
+          status: localEvaluationStateControl.holdResults ? "evaluating" : "ready",
           rustEligible: true,
           isStale: false,
           error: null
@@ -6527,6 +6527,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     dragReleaseIntegration.useRealCanvas = false;
     dragReleaseIntegration.draw.mockClear();
     localEvaluationStateControl.enabled = false;
+    localEvaluationStateControl.holdResults = false;
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     act(() => {
@@ -6536,7 +6537,9 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
   });
 
   it.each([
-    ["root point", "source-first"], ["root point", "predecessor before ACK and Source"],
+    ["root point", "source-first"], ["overlap root point", "#2517 normal pointerup"],
+    ["overlap root point", "#2517 deferred pointerup"], ["overlap root point", "#2517 later explicit selection"],
+    ["overlap root point", "#2517 display off during receipt"], ["overlap root point", "#2517 short overlap click"], ["root point", "predecessor before ACK and Source"],
     ["root point", "predecessor after ACK before Source"], ["point", "ack-first"], ["point", "source-first"],
     ["handle", "ack-first"], ["handle", "source-first"], ["point", "source-first quiet"],
     ["offset", "ack-first quiet"], ["handle", "ack-first quiet"], ["point", "native benchmark"],
@@ -6548,22 +6551,33 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     // Advance the native source quiet window explicitly; do not sleep.
     const flushSourceQuietWindow = async () => { await act(async () => vi.advanceTimersByTimeAsync(200)); };
-    const rootOnly = kind === "root point";
+    const overlapPoint = kind === "overlap root point";
+    const deferredGrip = order === "#2517 deferred pointerup";
+    const laterSelection = order === "#2517 later explicit selection";
+    const shortOverlapClick = order === "#2517 short overlap click";
+    const toggleDraggableTargets = order === "#2517 display off during receipt";
+    const rootOnly = kind === "root point" || overlapPoint;
     const exactReleaseDuringQuiet = order === "source-first quiet" || order === "ack-first quiet";
     const changedDependencyDuringQuiet = order === "changed dependency during quiet";
     localEvaluationStateControl.enabled = rootOnly;
     const baseFixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
     const uri = issue1651RootDocumentUri;
     const initialVersion = issue1651DocumentVersion;
-    const rootSource = rootOnly ? "nui 1\npoint A = coordinate(x: 0, y: 0)" : baseFixture.source;
+    const rootSource = overlapPoint ? "nui 1\npoint A = coordinate(\n  x: 0,\n  y: 0,\n)"
+      : rootOnly ? "nui 1\npoint A = coordinate(x: 0, y: 0)" : baseFixture.source;
     const source = (kind === "offset"
       ? rootSource.replace("point A = coordinate(x: 0, y: 0)", [
         "point Seed = coordinate(x: -60, y: 0)",
         "point A = offset(from: Seed, dx: 60, dy: 0)"
       ].join("\n"))
       : rootSource) +
+      (overlapPoint ? (deferredGrip
+        ? "\npoint Zero = between(start: (22, 0), end: (22, 0), ratio: 0.5)"
+        : "\npoint Zero = between(start: A, end: A, ratio: 0.5)") : "") +
       "\npoint B = coordinate(x: 100, y: 0)" +
-      "\ncurve Bend = bezier(start: A, startAngle: 0, startLength: 25, end: B, endAngle: 0, endLength: 20)";
+      (overlapPoint
+        ? "\ncurve Bend = bezier(start: (35, 25), end: (85, 30), startAngle: 0, startLength: 16, endAngle: 180, endLength: 12)"
+        : "\ncurve Bend = bezier(start: A, startAngle: 0, startLength: 25, end: B, endAngle: 0, endLength: 20)");
     let rootIdentities: ReadonlyMap<number, string> | undefined;
     const publicationFor = async (text: string, documentVersion: number, revision: number, changedDependency = false) => {
       const rootId = documentIdFromHost(uri);
@@ -6673,16 +6687,41 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     viewport.setPointerCapture = vi.fn();
     viewport.releasePointerCapture = vi.fn();
     viewport.hasPointerCapture = vi.fn(() => true);
+    const currentSelectionName = () => {
+      const { selectedElementId } = useCadUiStore.getState();
+      return useCadDocumentStore.getState().elements.find(element => element.id === selectedElementId)?.name;
+    };
+    if (overlapPoint) {
+      act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(true));
+      const a = useCadDocumentStore.getState().elements.find(element => element.name === "A")!;
+      if (deferredGrip) {
+        await act(async () => { expect(selectCanvasElement(a.id, "replace", false)).toBe(true); });
+        localEvaluationStateControl.holdResults = true;
+        view.rerender(<VSCodeAppForTest api={api} />);
+      } else {
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 250, clientY: 200, pointerId: 8 });
+          fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 250, clientY: 200, pointerId: 8 });
+        });
+        const option = viewport.querySelector(`[id="canvas-overlap-candidate-${a.id}"]`);
+        if (!option) throw new Error("Missing movable A overlap candidate");
+        await act(async () => fireEvent.click(option));
+      }
+      expect(currentSelectionName(), "after choosing the exact movable A").toBe("A");
+    }
     const startX = kind === "handle" ? 275 : 250;
     const renderer = kind === "handle" ? canvas.bezierCurveTo : canvas.arc;
     const surroundingX = rootOnly ? 350 : 300;
     expect(renderer.mock.calls.some(([x, y]) => x === startX && y === 200)).toBe(true);
     await act(async () => {
       fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: startX, clientY: 200, pointerId: 1 });
+      if (overlapPoint) expect(currentSelectionName(), "immediately after pointerdown").toBe("A");
       fireEvent.pointerMove(viewport, { buttons: 1, clientX: startX + 15, clientY: 200, pointerId: 1 });
+      if (overlapPoint) expect(currentSelectionName(), "immediately after pointermove").toBe("A");
     });
-    expect(viewport).toHaveClass(kind === "handle" ? "is-bezier-handle-dragging" : "is-point-dragging");
-    expect(renderer.mock.calls.some(([x, y]) => x === startX + 15 && y === 200)).toBe(true);
+    if (deferredGrip) expect(viewport).not.toHaveClass("is-point-dragging");
+    else expect(viewport).toHaveClass(kind === "handle" ? "is-bezier-handle-dragging" : "is-point-dragging");
+    if (!overlapPoint) expect(renderer.mock.calls.some(([x, y]) => x === startX + 15 && y === 200)).toBe(true);
     const clear = () => {
       canvas.arc.mockClear();
       canvas.bezierCurveTo.mockClear();
@@ -6690,6 +6729,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       dragReleaseIntegration.draw.mockClear();
     };
     const assertFrames = (target: number, surrounding: number, authority: "projected" | "formal" | "retained", required = true) => {
+      if (overlapPoint) return;
       const frames = canvas.clearRect.mock.invocationCallOrder;
       if (required) expect(frames.length).toBeGreaterThan(0);
       frames.forEach((frame, index) => {
@@ -6697,7 +6737,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
         const coordinates = renderer.mock.calls.filter((_, i) => within(renderer.mock.invocationCallOrder[i]!));
         const matches = (x: number) => coordinates.some(([px, y]) => px === x && y === 200);
         expect(matches(target)).toBe(true);
-        expect(matches(target === startX ? startX + 22 : startX)).toBe(false);
+        if (!overlapPoint) expect(matches(target === startX ? startX + 22 : startX)).toBe(false);
         expect(canvas.arc.mock.calls.some(([x, y], i) => x === surrounding && y === 200 &&
           within(canvas.arc.mock.invocationCallOrder[i]!))).toBe(true);
         const draws = dragReleaseIntegration.draw.mock.calls.filter((_, i) =>
@@ -6730,6 +6770,12 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       if (nativeCapture) syncSpans = recordNativeReleasePointerUp(fire);
       else fire();
     });
+    if (deferredGrip) {
+      expect(api.postMessage.mock.calls.filter(([msg]) => msg.type === "canvasCommit")).toHaveLength(0);
+      localEvaluationStateControl.holdResults = false;
+      await act(async () => view.rerender(<VSCodeAppForTest api={api} />));
+    }
+    if (overlapPoint) expect(currentSelectionName(), "immediately after pointerup").toBe("A");
     assertFrames(startX + 22, surroundingX, "projected");
     const commits = api.postMessage.mock.calls.map(([msg]) => msg).filter(msg => msg.type === "canvasCommit");
     expect(commits).toHaveLength(1);
@@ -6748,6 +6794,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     expect(commit.graphAuthority).toEqual(rootOnly ? undefined : { rootDocumentId: uri, graphRevision: 41 });
     const updated = useCadDocumentStore.getState().sourceText;
     expect(commit.sourceText).toBe(updated);
+    if (overlapPoint) expect(updated).toBe(source.replace("x: 0,", "x: 22,"));
     const nextVersion = initialVersion + 1;
     const sourceMessage = { type: "commitText", sourceText: updated, documentVersion: nextVersion, hostDocumentUri: uri, reason: "edit" };
     const ack = { type: "canvasCommitResult", operationId: commit.operationId, status: "accepted", documentVersion: nextVersion };
@@ -6770,6 +6817,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     for (const message of stages) {
       clear();
       await send(message);
+      if (overlapPoint) expect(currentSelectionName(), "after native " + (message as { type: string }).type).toBe("A");
       await redrawFrame();
       assertFrames(startX + 22, surroundingX, "projected");
     }
@@ -6785,9 +6833,51 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       const statement = committedStatements.byElementId.get(point.id)!;
       expect(committedStatements.statementIdByStatementIndex?.get(statement.statementIndex))
         .toBe(rootIdentities?.get(statement.statementIndex));
+      if (toggleDraggableTargets) {
+        act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(false));
+      }
       clear();
       await send(await publicationFor(updated, nextVersion, 42));
       await redrawFrame();
+      if (overlapPoint) {
+        expect(currentSelectionName(), "after current formal frame").toBe("A");
+        if (laterSelection) {
+          await act(async () => {
+            fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 350, clientY: 200, pointerId: 10 });
+            fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 350, clientY: 200, pointerId: 10 });
+          });
+          expect(currentSelectionName(), "explicit selection after the receipt").toBe("B");
+          await act(async () => {
+            fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: startX + 22, clientY: 200, pointerId: 9 });
+            expect(currentSelectionName(), "ordinary frontmost selection after leaving A").toBe("Zero");
+            fireEvent.pointerCancel(viewport, { pointerId: 9 });
+          });
+          return;
+        }
+        if (shortOverlapClick) {
+          await act(async () => {
+            fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: startX + 22, clientY: 200, pointerId: 9 });
+            fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: startX + 22, clientY: 200, pointerId: 9 });
+          });
+          const names = useCadDocumentStore.getState().elements
+            .filter(element => element.name === "A" || element.name === "Zero");
+          const menu = viewport.querySelector('[role="listbox"]');
+          expect(menu).not.toBeNull();
+          expect(Array.from(menu!.querySelectorAll('[role="option"]')).map(option => option.id).sort())
+            .toEqual(names.map(element => `canvas-overlap-candidate-${element.id}`).sort());
+          const zero = names.find(element => element.name === "Zero")!;
+          await act(async () => fireEvent.click(menu!.querySelector(`[id="canvas-overlap-candidate-${zero.id}"]`)!));
+          expect(currentSelectionName()).toBe("Zero");
+          expect(api.postMessage.mock.calls.filter(([msg]) => msg.type === "canvasCommit")).toHaveLength(1);
+          return;
+        }
+        if (toggleDraggableTargets) act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(true));
+        await act(async () => {
+          fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: startX + 22, clientY: 200, pointerId: 9 });
+          expect(currentSelectionName(), "on the next grab of the just-dragged A").toBe(toggleDraggableTargets ? "Zero" : "A");
+          fireEvent.pointerCancel(viewport, { pointerId: 9 });
+        });
+      }
       assertFrames(startX + 22, surroundingX, "formal");
       return;
     }

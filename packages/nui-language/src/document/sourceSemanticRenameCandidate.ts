@@ -18,9 +18,30 @@ export const compileSourceSemanticRenameCandidate = (
     ? directConstRelocationCandidateIds(before, source, direct.plan, direct.additionalEdits)
     : before.statementMap?.statementIdByStatementIndex;
   if (direct && (!ids || aliasRename)) return null;
+  const stagedRootScalarReferenceRoles = (before.moduleSemanticAnalysis ?? before.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
+  if (!before.moduleRuntimeContext) return aliasRename ? null : compileDslDocument(source, {
+    assignedStatementIds: ids ?? undefined, stagedRootScalarReferenceRoles
+  });
+  const candidate = prepareSourceSemanticGraphCandidate(source, before, ids ?? undefined, aliasRename);
+  if (!candidate?.context.valid) return null;
+  return compileDslDocument(source, {
+    preparsed: candidate.parsed, sourceRevision: candidate.sourceRevision, assignedStatementIds: ids ?? undefined,
+    moduleRuntimeContext: candidate.context, stagedRootScalarReferenceRoles
+  });
+};
+
+/** Rebind one hypothetical root against the current immutable saved owners.
+ * A planner may inspect the candidate lexical namespace before materialization;
+ * a valid semantic context remains mandatory for executable verification. */
+export const prepareSourceSemanticGraphCandidate = (
+  source: string,
+  before: CompiledDslDocument,
+  ids: ReadonlyMap<number, string> | undefined,
+  aliasRename?: { statementId: string; name: string }
+) => {
   const context = before.moduleRuntimeContext;
   const stagedRootScalarReferenceRoles = (before.moduleSemanticAnalysis ?? before.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles;
-  if (!context) return aliasRename ? null : compileDslDocument(source, { assignedStatementIds: ids ?? undefined, stagedRootScalarReferenceRoles });
+  if (!context) return null;
   const graph = context.graph;
   const root = graph.nodes.get(graph.rootDocumentId);
   const revision = before.spans.sourceMap.sourceRevision;
@@ -65,9 +86,7 @@ export const compileSourceSemanticRenameCandidate = (
       ? imports.find(candidate => candidate.importIdentity.localIdentity === edge.importIdentity.localIdentity)! : edge) };
   const analysis = analyzeMultiDocumentModuleSemantics(nextGraph, { stagedRootScalarReferenceRoles });
   const nextContext = createModuleRuntimeContext(nextGraph, analysis);
-  if (!nextContext.valid) return null;
-  return compileDslDocument(source, { preparsed: artifact.parsed, sourceRevision: snapshot.sourceRevision,
-    assignedStatementIds: ids, moduleRuntimeContext: nextContext, stagedRootScalarReferenceRoles });
+  return { parsed: artifact.parsed, namespace, context: nextContext, sourceRevision: snapshot.sourceRevision, stagedRootScalarReferenceRoles };
 };
 
 /** Assign old IDs to actual reparsed ranges of an exact direct-const split.

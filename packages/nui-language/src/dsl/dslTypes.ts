@@ -103,6 +103,14 @@ export type DslSpan = {
   end: number;
 };
 
+export type DslStructuredReferenceMarker = {
+  index: number;
+  field?: "point" | "lengthReceiver";
+  geometryInterface: "point" | "line" | "path";
+  span: DslSpan;
+  physicalSpan: DslPhysicalSpan;
+};
+
 export type DslAttribute = {
   key: string;
   value: string;
@@ -112,6 +120,16 @@ export type DslAttribute = {
   physicalSpan?: DslPhysicalSpan;
   /** Set only when `value` is empty - see `ScannedArg.rawValueSpan` (dslArgScanner.ts). */
   rawValueSpan?: DslSpan;
+  /** Exact marker leaves of an authored list or knot argument. */
+  structuredReferenceMarkers?: readonly DslStructuredReferenceMarker[];
+  /** Internal binding of an excluded authoring owner, never a formal value. */
+  omitStructuredReferenceMarkersInBinding?: true;
+  /** Authored whole-argument draft marker. Its Source text/value span is unchanged. */
+  unassignedReference?: {
+    kind: "unassignedReference";
+    geometryInterface: "point" | "line" | "path";
+    role: "geometry" | "endpoint";
+  };
 };
 
 export type DslEnclosing = {
@@ -145,6 +163,8 @@ export type DslModuleParameter = {
   /** Canonical source-level type, including the generalized immutable T[] form. */
   valueType: DslValueType | null;
   /** Source-only unresolved nominal record type. Never enters Module runtime in SAY-114. */
+  /** Parameter-only nominal readonly view of a Module's public geometry. */
+  instanceViewReference?: { name: string; nameSpan: DslSpan };
   recordTypeReference?: DslRecordTypeReference | null;
   typeSpan: DslSpan | null;
   choiceOptionSpans: readonly DslSpan[];
@@ -289,6 +309,8 @@ export type DslExtractPart = {
 });
 
 export type DslModuleExportEntry = {
+  /** Internal execution projection only; preserves later authored slot ordinals. */
+  unassignedDraftExcluded?: true;
   /** The authored identifier is shared by the public slot and backing target. */
   shorthand?: true;
   /** Full ordinary const declaration span, excluding the entry delimiter. */
@@ -461,6 +483,8 @@ export type DslStatement =
   | (DslStatementBase & { kind: "blockElse" });
 
 export type ParseDslResult = {
+  /** Exact indexes of declarations with an admitted authored geometry marker. */
+  unassignedReferenceStatementIndexes?: readonly number[];
   statements: DslStatement[];
   diagnostics: DslDiagnostic[];
   sourceRevision: SourceRevision;

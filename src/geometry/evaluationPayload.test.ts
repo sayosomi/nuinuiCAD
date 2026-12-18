@@ -39,8 +39,7 @@ describe("evaluation payload conversion", () => {
         variableName: "i",
         min: 0,
         max: 1,
-        step: 1,
-        showGenerated: false
+        step: 1
       },
       {
         id: "point",

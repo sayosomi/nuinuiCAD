@@ -10,7 +10,7 @@ import {
   referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence, referencePickCandidates
 } from "../model/referencePickCandidates";
 import { indexGeneratedCanvasSelection } from "../model/generatedCanvasSelection";
-import { canvasReferenceCopyLeavesForCandidate } from "./canvasReferenceCopy";
+import { canvasReferenceCopyLeavesForCandidate, canvasModuleDefinitionReferenceCopyLeaf } from "./canvasReferenceCopy";
 import {
   analyzeMultiDocumentModuleSemantics,
   buildMultiDocumentImportGraph,
@@ -50,6 +50,40 @@ const setup = (compiled: CompiledDslDocument) => {
 };
 
 describe("#1761 canonical Canvas reference copy leaves", () => {
+  it("#2540 proves definition-only paths for direct same-file Example geometry", () => {
+    const compiled = compile([
+      "nui 1", "module Face() {", "  group face {", "    group box {",
+      "      point left_top = coordinate(x: 10, y: 12)",
+      "      line lip = segment(start: left_top, end: (13, 12))",
+      "      path edge = from(source: lip)",
+      "      extract Cut(source: lip, parts: [half: start..end])",
+      "    }", "  }", "  export { Public: face::box::lip }", "}",
+      "instance Outside = Face()", "example {", "  instance Preview = Face()", "}"
+    ].join("\n"), true);
+    const namespace = compiled.sourceLexicalNamespace!;
+    const runtimeId = (name: string, instanceName = "Preview") => {
+      const declaration = namespace.allDeclarations.find(item => item.kind === "geometry" && item.name === name)!;
+      const instance = namespace.allDeclarations.find(item => item.kind === "moduleInstance" && item.name === instanceName)!;
+      const match = [...compiled.moduleMaterialization!.originByRuntimeElementId].find(([, info]) =>
+        info.sourceStatementId === declaration.statementId && info.instancePath[0] === instance.statementId);
+      if (!match) throw new Error(`fixture missing ${name} in ${instanceName}`);
+      return { id: match[0], declaration };
+    };
+    for (const name of ["left_top", "edge", "lip"]) {
+      const { id, declaration } = runtimeId(name);
+      const leaf = canvasModuleDefinitionReferenceCopyLeaf(compiled, id);
+      expect(leaf).toMatchObject({ kind: "geometry", sourceText: `face::box::${name}`, moduleDefinitionScope: "Face" });
+      const anchor = namespace.allDeclarations.find(item => item.kind === "group" && item.name === "face")!;
+      const path = language.parseDslReferenceToken(leaf!.sourceText);
+      expect(language.resolveAuthoredSourceGeometryDeclaration(namespace, anchor.statementIndex, path)?.statementId)
+        .toBe(declaration.statementId);
+    }
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("lip", "Outside").id)).toBeNull();
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("half").id)).toBeNull();
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("left_top", "Outside").id)).toBeNull();
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, "unknown")).toBeNull();
+  });
+
   it("keeps canonical text, one leaf per property and no duplicates", () => {
     const { elements, select } = setup(compile([
       "nui 1", "point A = coordinate(x: 0, y: 0)", "group Front {",
@@ -266,7 +300,7 @@ describe("#1797 generated Canvas reference leaves", () => {
     const compiled = compile([
       "nui 1",
       "group Front {",
-      `  for i in range(min: 0, max: ${max}, step: 1, showGenerated: true) {`,
+      `  for i in range(min: 0, max: ${max}, step: 1) {`,
       "    line Seam = segment(start: (i, 0), end: (i, 10))",
       "    point Mark = coordinate(x: i, y: 20)", "  }", "}",
       "point Control = coordinate(x: -2, y: 20)"
@@ -305,7 +339,7 @@ describe("#1797 generated Canvas reference leaves", () => {
   it("#2102 does not give a shadowed generated template the ordinary drawable's name", () => {
     const compiled = compile([
       "nui 1", "point Mark = coordinate(x: 100, y: 100)",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
       "  point Mark = coordinate(x: i, y: 20)", "}"
     ].join("\n"), true);
     const { elements, evaluation } = setup(compiled);
@@ -324,7 +358,7 @@ describe("#1797 generated Canvas reference leaves", () => {
   it("copies the physically located middle occurrence with Browse-compatible canonical leaves", () => {
     const compiled = compile([
       "nui 1",
-      "for i in range(min: 10, max: 30, step: 10, showGenerated: true) {",
+      "for i in range(min: 10, max: 30, step: 10) {",
       "  line Mark = segment(start: (i, 0), end: (i, 10))",
       "}"
     ].join("\n"), true);
@@ -351,8 +385,8 @@ describe("#1797 generated Canvas reference leaves", () => {
   it("copies generated points and curves without guessing geometry names or reindexing nested rows", () => {
     const compiled = compile([
       "nui 1",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
-      "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
+      "  for j in range(min: 0, max: 1, step: 1) {",
       "    point P = coordinate(x: i * 10 + j, y: 5)", "  }",
       "  curve C = bezier(start: (i * 10, 30), end: (i * 10, 40), startAngle: 90, startLength: 3, endAngle: 270, endLength: 3)",
       "}", "line First = segment(start: P[0], end: (0, 0))",

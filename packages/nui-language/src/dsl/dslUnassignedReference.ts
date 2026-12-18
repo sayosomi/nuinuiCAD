@@ -1,0 +1,297 @@
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
+import { createCadElement } from "../model/elementFactory";
+import { dslValueTypeForParameterDefinition, findParameterDefinition } from "../parameters/parameterDefinitions";
+import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
+import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
+import { transformCopyDeclarationArguments } from "./dslExtractParser";
+import { parseBezierKnots } from "./dslBezierKnots";
+import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
+import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
+import type { DslAttribute, DslDiagnostic, DslSpan, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
+
+export const UNASSIGNED_GEOMETRY_REFERENCE_TOKEN = "<?>";
+
+// The ordinary label's optional geometry anchor is a distinct named
+// reference slot. This does not admit textual interpolation or other optional
+// geometry roles, nor a label body owned by a Module or Group.
+const isRootTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
+  !statement.enclosing && !statement.exported && statement.category === "text" &&
+  statement.construction === "label" && statement.type === "text" && key === "anchor";
+
+const ordinaryArgument = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
+  !statement.extractPart && statement.type &&
+    (isGeometryDeclarationCategory(statement.category) || isRootTextAnchor(statement, key))
+    ? constructionFor(statement.category, statement.construction)?.args.find(candidate =>
+        candidate.arg === key && !candidate.positional) : undefined;
+
+export const unassignedReferenceForOrdinaryArgument = (
+  statement: Extract<DslStatement, { kind: "element" }>,
+  attribute: DslAttribute
+): DslAttribute["unassignedReference"] => {
+  if (attribute.value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN || !statement.type) return undefined;
+  const argument = ordinaryArgument(statement, attribute.key);
+  if (!argument || argument.special) return undefined;
+  const template = createCadElement(statement.type, [], { createId: () => "unassigned-reference-parameter-schema" });
+  const parameter = findParameterDefinition(template, argument.parameterKey ?? argument.arg);
+  if (parameter?.kind !== "reference" && parameter?.kind !== "lineReference" &&
+      parameter?.kind !== "lineEndpointReference") return undefined;
+  const parameterType = dslValueTypeForParameterDefinition(parameter);
+  const valueType = isRootTextAnchor(statement, attribute.key) && parameter.kind === "reference" &&
+    parameterType?.kind === "optional" && parameterType.valueType.kind === "point"
+    ? parameterType.valueType : parameterType;
+  if (valueType?.kind !== "point" && valueType?.kind !== "line" && valueType?.kind !== "path") return undefined;
+  return {
+    kind: "unassignedReference",
+    geometryInterface: valueType.kind,
+    role: parameter.kind === "lineEndpointReference" ? "endpoint" : "geometry"
+  };
+};
+
+type StructuredEntry = { entry: DslSpan; point: DslSpan; field?: "point" };
+
+const structuredOperand = (statement: Extract<DslStatement, { kind: "element" }>, attr: DslAttribute) => {
+  if (!statement.type || attr.value[0] !== "[" || attr.value.at(-1) !== "]") return null;
+  const argument = ordinaryArgument(statement, attr.key);
+  if (!argument) return null;
+  if (statement.type === "bezierCurve" && argument.special === "intermediates") {
+    const parsed = parseBezierKnots(attr.value, { start: 0, end: attr.value.length });
+    if (parsed.diagnostics.length) return null;
+    const entries: StructuredEntry[] = [];
+    for (const knot of parsed.knots) {
+      const point = knot.args.find(arg => arg.key === "point");
+      if (!point) return null;
+      entries.push({ entry: knot.span, point: point.valueSpan, field: "point" });
+    }
+    return { geometryInterface: "point" as const, entries };
+  }
+  if (argument.special && argument.special !== "points") return null;
+  const template = createCadElement(statement.type, [], { createId: () => "unassigned-reference-parameter-schema" });
+  const parameter = findParameterDefinition(template, argument.parameterKey ?? argument.arg);
+  if (parameter?.kind !== "pointReferenceList" && parameter?.kind !== "lineReferenceList") return null;
+  const valueType = dslValueTypeForParameterDefinition(parameter);
+  if (valueType?.kind !== "array" ||
+      (valueType.elementType.kind !== "point" && valueType.elementType.kind !== "path" && valueType.elementType.kind !== "line")) return null;
+  const entries: StructuredEntry[] = [];
+  const spans = splitDslTopLevelSpans(attr.value, { start: 1, end: attr.value.length - 1 }, ",");
+  for (const [index, entry] of spans.entries()) {
+    if (entry.start === entry.end) {
+      if (index === spans.length - 1) continue;
+      return null;
+    }
+    entries.push({ entry, point: entry });
+  }
+  return { geometryInterface: valueType.elementType.kind, entries };
+};
+
+export const structuredReferenceMarkersFor = (
+  statement: Extract<DslStatement, { kind: "element" }>, attr: DslAttribute,
+  project: (span: DslSpan) => DslPhysicalSpan | null
+): readonly DslStructuredReferenceMarker[] | undefined => {
+  if (!attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return undefined;
+  if (!statement.enclosing && !statement.exported && !statement.extractPart && statement.type === "text" &&
+      statement.category === "text" && statement.construction === "label" && attr.key === "text") {
+    const scan = scanLabelTextTemplate(attr.value, { start: 0, end: attr.value.length });
+    if (!scan || scan.kind === "error" || scan.concatenated) return undefined;
+    const markers: DslStructuredReferenceMarker[] = [];
+    for (const [index, segment] of scan.segments.entries()) {
+      if (segment.kind !== "hole" || segment.stringOperand) continue;
+      const content = attr.value.slice(segment.contentSpan.start, segment.contentSpan.end);
+      if (content !== `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#length`) continue;
+      const start = attr.valueStart + segment.contentSpan.start;
+      const span = { start, end: start + UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length };
+      const physicalSpan = project(span);
+      if (!physicalSpan || physicalSpan.segments.length !== 1) return undefined;
+      markers.push({ index, field: "lengthReceiver", geometryInterface: "path", span, physicalSpan });
+    }
+    return markers.length ? markers : undefined;
+  }
+  const operand = structuredOperand(statement, attr);
+  if (!operand) return undefined;
+  const markers: DslStructuredReferenceMarker[] = [];
+  for (const [index, entry] of operand.entries.entries()) {
+    if (attr.value.slice(entry.point.start, entry.point.end) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) continue;
+    const span = { start: attr.valueStart + entry.point.start, end: attr.valueStart + entry.point.end };
+    const physicalSpan = project(span);
+    if (!physicalSpan || physicalSpan.segments.length !== 1) return undefined;
+    markers.push({ index, field: entry.field, geometryInterface: operand.geometryInterface, span, physicalSpan });
+  }
+  return markers.length ? markers : undefined;
+};
+
+
+
+type TransformCopyUnassignedSlot = {
+  label: string;
+  logicalSpan: DslSpan;
+  physicalSpan: DslPhysicalSpan;
+  range: { from: number; to: number };
+  geometryInterface: "point" | "path";
+  role: "geometry";
+  structuredSlot?: { index: number; field: "source"; name: string };
+};
+
+const transformCopyPointArgumentNames = transformCopyDeclarationArguments.flatMap(argument =>
+  "type" in argument && argument.type === "point" ? [argument.name] : []);
+const transformCopyPointArgumentKeys = new Set<string>(transformCopyPointArgumentNames);
+
+export const ordinaryTransformCopyHeadFor = (authored: ParseDslResult, index: number) => {
+  const statement = authored.statements[index];
+  if (statement?.kind !== "extract" || statement.declaration !== "transformCopy") return null;
+  let enclosing = statement.enclosing;
+  while (enclosing) {
+    const owner = authored.statements[enclosing.statementIndex];
+    if (owner?.kind !== "group") return null;
+    enclosing = owner.enclosing;
+  }
+  const names = new Set(statement.parts.map(part => part.name));
+  if (!statement.parts.length || names.size !== statement.parts.length ||
+      statement.parts.some(part => part.kind !== "source" || !part.nameSpan) ||
+      transformCopyPointArgumentNames.some(key => statement.attrs.filter(attribute => attribute.key === key).length > 1)) return null;
+  return statement;
+};
+
+/** Only the Source-only copy head owns these point slots and named part values. */
+export const transformCopyUnassignedSlotsFor = (
+  authored: ParseDslResult, index: number
+): TransformCopyUnassignedSlot[] => {
+  const statement = ordinaryTransformCopyHeadFor(authored, index);
+  if (!statement) return [];
+  const targets: TransformCopyUnassignedSlot[] = [];
+  const collect = (label: string, value: string, logicalSpan: TransformCopyUnassignedSlot["logicalSpan"],
+    physicalSpan: DslPhysicalSpan | null | undefined,
+    geometryInterface: TransformCopyUnassignedSlot["geometryInterface"], structuredSlot?: TransformCopyUnassignedSlot["structuredSlot"]) => {
+    if (value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return true;
+    const range = physicalSpan?.segments[0];
+    if (!range || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
+        authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
+    targets.push({ label, logicalSpan, physicalSpan, range, geometryInterface, role: "geometry", ...(structuredSlot ? { structuredSlot } : {}) });
+    return true;
+  };
+  for (const attribute of statement.attrs) {
+    if (!transformCopyPointArgumentKeys.has(attribute.key)) continue;
+    if (!collect(attribute.key, attribute.value, { start: attribute.valueStart, end: attribute.valueEnd },
+      attribute.physicalSpan, "point")) return [];
+  }
+  for (const [ordinal, part] of statement.parts.entries()) {
+    if (part.kind !== "source" || !collect("parts", part.source, part.sourceSpan, part.sourcePhysicalSpan,
+      "path", { index: ordinal, field: "source", name: part.name })) return [];
+  }
+  return targets;
+};
+
+type ExtractUnassignedSlot = Omit<TransformCopyUnassignedSlot, "structuredSlot"> & {
+  structuredSlot?: { index: number; field: "left" | "right"; name: string };
+};
+
+/** Exact named source and interval fields of a file-scope Extract head. The
+ * authoring projection must separately prove generated member ownership. */
+export const extractUnassignedSlotsFor = (authored: ParseDslResult, index: number): ExtractUnassignedSlot[] => {
+  const head = authored.statements[index];
+  if (head?.kind !== "extract" || head.declaration !== "extract" || head.enclosing || !head.parts.length ||
+      head.parts.some(part => part.kind !== "interval" || !part.nameSpan) ||
+      new Set(head.parts.map(part => part.name)).size !== head.parts.length) return [];
+  const source = head.attrs.filter(attribute => attribute.key === "source");
+  if (source.length !== 1) return [];
+  const slots: ExtractUnassignedSlot[] = [];
+  const collect = (label: string, value: string, logicalSpan: DslSpan, physicalSpan: DslPhysicalSpan | null | undefined,
+    geometryInterface: ExtractUnassignedSlot["geometryInterface"], structuredSlot?: ExtractUnassignedSlot["structuredSlot"]) => {
+    if (value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return true;
+    const range = physicalSpan?.segments[0];
+    if (!range || physicalSpan?.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
+        authored.sourceMap.source.slice(range.from,range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
+    slots.push({ label, logicalSpan, physicalSpan, range, geometryInterface, role:"geometry",
+      ...(structuredSlot ? { structuredSlot } : {}) });
+    return true;
+  };
+  const shared = source[0]!;
+  if (!collect("source",shared.value,{start:shared.valueStart,end:shared.valueEnd},shared.physicalSpan,"path")) return [];
+  for (const [ordinal, part] of head.parts.entries()) {
+    if (part.kind !== "interval") return [];
+    if (!collect("parts",part.left,part.leftSpan,part.leftPhysicalSpan,"point",{index:ordinal,field:"left",name:part.name}) ||
+        !collect("parts",part.right,part.rightSpan,part.rightPhysicalSpan,"point",{index:ordinal,field:"right",name:part.name})) return [];
+  }
+  return slots;
+};
+
+export const UNASSIGNED_GEOMETRY_REFERENCE_CODE = "unassigned-geometry-reference";
+
+/**
+ * The declaration/binding pass may see incomplete values, but this is never
+ * an execution artifact. Preserve the parsed current Source for publishing
+ * locations and issue a distinct marker diagnostic from its exact span.
+ */
+export const unassignedReferenceBindingInput = (authored: ParseDslResult) => {
+  if (!authored.unassignedReferenceStatementIndexes?.length) return null;
+  const seeds: number[] = [];
+  const diagnostics: DslDiagnostic[] = [];
+  const statements = [...authored.statements];
+  for (const statementIndex of authored.unassignedReferenceStatementIndexes) {
+    const statement = authored.statements[statementIndex];
+    if (!statement?.attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)) continue;
+    seeds.push(statementIndex);
+    const removedPayload = new Set<string>();
+    const attrs = statement.attrs.flatMap<DslAttribute>(attr => {
+      const markers = attr.structuredReferenceMarkers;
+      if (!markers?.length && !attr.unassignedReference) return [attr];
+      const publish = (logicalSpan: DslSpan, physicalSpan: DslPhysicalSpan | undefined) => diagnostics.push({
+        severity: "error",
+        code: UNASSIGNED_GEOMETRY_REFERENCE_CODE,
+        message: `引数「${attr.key}」の参照が未指定です。`,
+        line: statement.line,
+        column: 1,
+        statementIndex,
+        logicalSpan,
+        physicalSpan,
+        exactSpanOnly: true,
+        presentation: { key: `diagnostic.${UNASSIGNED_GEOMETRY_REFERENCE_CODE}`, parameters: { parameter: attr.key } }
+      });
+      if (!markers?.length) {
+        publish({ start: attr.valueStart, end: attr.valueEnd }, attr.physicalSpan);
+        return [{ ...attr, unassignedReference: undefined, value: "" }];
+      }
+      for (const marker of markers) publish(marker.span, marker.physicalSpan);
+      if (statement.kind !== "element") return [];
+      if (markers.some(marker => marker.field === "lengthReceiver")) { removedPayload.add(attr.key); return []; }
+      const operand = structuredOperand(statement, attr);
+      const hidden = new Set(markers.map(marker => marker.index));
+      const retained = operand?.entries.filter((_, index) => !hidden.has(index)) ?? [];
+      if (markers.some(marker => marker.field)) {
+        // Keep old knot spans visible to the actual numeric/geometry semantic
+        // passes. The transient element omits only marked knot geometry.
+        return [{ ...attr, omitStructuredReferenceMarkersInBinding: true }];
+      }
+      if (!retained.length) {
+        // This is an analysis-only statement with existing authored identity,
+        // never a runtime fallback. Discarding its authored input is performed
+        // after recognizing the whole explicit marker carrier.
+        removedPayload.add(attr.key);
+        return [];
+      }
+      // Leave the original indexes of all retained argument bytes unchanged.
+      const value = attr.value.split("");
+      value.fill(" ", 1, value.length - 1);
+      for (const [index, { entry }] of retained.entries()) {
+        for (let offset = entry.start; offset < entry.end; offset++) value[offset] = attr.value[offset]!;
+        if (index + 1 < retained.length) {
+          const delimiter = attr.value.indexOf(",", entry.end);
+          if (delimiter < entry.end || delimiter >= retained[index + 1]!.entry.start) return [];
+          value[delimiter] = ",";
+        }
+      }
+      return [{ ...attr, value: value.join(""), omitStructuredReferenceMarkersInBinding: true }];
+    });
+    const payloadSpans = removedPayload.size ? Object.fromEntries(
+      Object.entries(statement.payloadSpans).filter(([key]) => !removedPayload.has(key))) : statement.payloadSpans;
+    statements[statementIndex] = { ...statement, attrs, payloadSpans };
+
+  }
+  if (!seeds.length) return null;
+  return {
+    seeds,
+    diagnostics,
+    parsed: { ...authored, unassignedReferenceStatementIndexes: undefined, statements, diagnostics: [
+      ...authored.diagnostics,
+      ...diagnostics.map(diagnostic => ({ ...diagnostic, code: MISSING_ATTRIBUTE_VALUE_CODE }))
+    ] } satisfies ParseDslResult
+  };
+};

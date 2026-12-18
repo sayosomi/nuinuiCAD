@@ -58,7 +58,7 @@ parentheses are also optional for these line breaks:
 - Immediately after the declaration's `=`.
 - Immediately after a binary operator whose left operand is complete.
 - Before a binary operator following a complete expression, only when the new
-  line's leading horizontal whitespace strictly extends the owning declaration
+  line's leading horizontal whitespace matches or extends the owning declaration
   line's exact whitespace prefix. Compare spaces and tabs literally, without
   expanding them to virtual columns; compare with the declaration, not the
   preceding continuation line.
@@ -1825,8 +1825,9 @@ required. The generated values are exactly `min + n * step`, beginning at
 `max` is included only when the sequence reaches it exactly. Thus `min == max`
 produces one iteration, and a step larger than `max - min` still produces one
 iteration at `min`. The canonical source spelling uses the exact spacing
-`range(min: ..., max: ..., step: ...)`; `showGenerated` may remain in the
-statement-for header as a control option and does not change range values.
+`range(min: ..., max: ..., step: ...)`. Statement-for has no separate display
+option; `showGenerated` is not a valid argument. Generated drawables follow
+the ordinary activity, visibility, ancestor, and Layer rules.
 Non-finite operands, descending bounds, non-positive steps, and ranges that
 would generate more than 1000 values are evaluation diagnostics. A loop does
 not create an implicit outer binding. Each drawable declaration in a
@@ -1940,6 +1941,25 @@ default-eligible. An eligible optional scalar such as
 `none`, and uses a supplied number otherwise. Scalar defaults are evaluated in
 the module's parameter context and do not capture values from the module's
 caller.
+
+A Module parameter may instead declare a nominal read-only geometry view as
+`name: instance ModuleName`, including a qualified definition name such as
+`name: instance faceLib::Face`. The argument must resolve to an existing named
+instance in the same caller Source. An ordinary Group may qualify its name
+(`face: Parts::Front`). The instance's Module definition must be the same
+original declaration in the same document as the parameter's type; a
+different definition with identical exports is not compatible. The defining
+documents may be imported and import aliases do not change nominal identity.
+
+Through the view, `face.Edge` names the producer's published geometry slot
+and has its existing `point`, `line`, or `path` interface. It uses the existing
+geometry and derived-point operand rules. Neither private members nor scalar,
+Layer, Record or collection exports are exposed by the view. The view does
+not create or copy an instance, does not allow modification, and cannot be
+stored, returned, forwarded as a view, defaulted, made optional, or wrapped in
+an array. Generated instances and instances in another Source are not
+arguments. Each geometry use follows the same geometry target and instance
+failure-atomicity rules as passing that member explicitly.
 
 The existing Module v1 evaluation-limit atomicity is retained: an instance is
 evaluated as an atomic module operation within its evaluation limit, and a
@@ -2655,6 +2675,27 @@ rules. The result remains an immutable one-dimensional `T[]` with its
 declared element type, and the body is checked by the existing scalar
 expression rules against that result element type. Choice result literals use
 `@option` and must match the declared result choice identity and order.
+
+A value-producing `for` can also take the numeric source
+`range(min: ..., max: ..., step: ...)`. All three named operands are required
+and are evaluated in the surrounding scope, before the immutable numeric
+binder is introduced. The sequence uses the statement loop's ascending,
+bounded enumeration: the first member is `min`; each successive member adds
+`step`, with `max` included only when reached. The operands must be finite,
+`step` must be positive, `max` must not be below `min`, and the sequence is
+limited to 1000 members. The result can be a scalar or choice collection, or
+`point[]`, `line[]`, or `path[]`. It cannot construct nominal record
+collections. This source form is not a standalone range expression.
+
+```text
+const points: point[] = for i in range(min: 0, max: 4, step: 2) {
+  coordinate(x: i * 10, y: 1)
+}
+line span = segment(start: points[0], end: points[2])
+```
+
+The line consumes only the first and third point; the range's middle body
+is not evaluated. Reading the collection length does not evaluate any member.
 
 Value-producing collection `for` does not filter, fold, scan, carry, mutate,
 or accumulate state. Nested arrays are not introduced. Collection-valued `if` and exhaustive choice `match` select exactly one branch or arm lazily before `.length` or indexing delegates to the existing collection runtime; branches may have different cardinalities and unselected dependencies are not evaluated. The value model uses

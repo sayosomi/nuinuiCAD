@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   showErrorMessage: vi.fn(),
   showInformationMessage: vi.fn(),
   showQuickPick: vi.fn(),
+  createQuickPick: vi.fn(),
+  clipboard: vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined),
   applyEdit: vi.fn(),
   writeFile: vi.fn(),
   files: new Map<string, Uint8Array>(),
@@ -99,6 +101,7 @@ vi.mock("vscode", () => {
       withProgress: async (_options: unknown, run: (progress: unknown, token: { isCancellationRequested: boolean }) => Promise<unknown>) =>
         run(undefined, { isCancellationRequested: false }),
       showQuickPick: mocks.showQuickPick,
+      createQuickPick: mocks.createQuickPick,
       onDidChangeActiveTextEditor: () => disposable(),
       onDidChangeTextEditorSelection: () => disposable()
     },
@@ -164,7 +167,7 @@ vi.mock("vscode", () => {
     MarkdownString: class { constructor(readonly value: string) {} },
     Hover: class { constructor(readonly contents: { value: string }, readonly range: Range) {} },
     CompletionItemKind: { Property: 1, Function: 2, Value: 3 },
-    env: { language: "en" },
+    env: { language: "en", clipboard: { writeText: mocks.clipboard } },
     ProgressLocation: { Notification: 15 },
     Location,
     WorkspaceEdit,
@@ -213,6 +216,7 @@ import {
 } from "./multiDocumentHost";
 import { geometryConstConversionCommands, registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
 import { createVscodeModuleMultiDocumentHost } from "./moduleMultiDocumentHost";
+import { registerVscodeShowEvaluationResultFeature, VSCODE_SHOW_EVALUATION_RESULT } from "./showEvaluationResultCommandFeature";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { proveGeometryConstConversion } from "../../src/geometry/geometryConstConversionProof";
@@ -353,9 +357,10 @@ const latestCurrentPublicationFor = (documentUri: string) => {
 
 afterEach(() => {
   mocks.activeEditor = undefined;
-  for (const mock of [mocks.registerCommand, mocks.showErrorMessage, mocks.showInformationMessage, mocks.showQuickPick, mocks.applyEdit, mocks.writeFile]) {
+  for (const mock of [mocks.registerCommand, mocks.showErrorMessage, mocks.showInformationMessage, mocks.showQuickPick, mocks.createQuickPick, mocks.applyEdit, mocks.writeFile]) {
     mock.mockReset();
   }
+  mocks.clipboard.mockClear();
   mocks.textDocuments = [];
   mocks.files.clear();
   mocks.publications = [];
@@ -1556,6 +1561,55 @@ describe("VS Code completion with the active Module host", () => {
       await vi.waitFor(() => expect(current()?.documentVersion).toBe(5));
       expect(await host.isCanvasEvaluationOnlyFor(asTextDocument(recovered))).toBe(false);
       expect(builds).toHaveBeenCalledTimes(0);
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("#2545 uses a fresh Rust frame and rejects changed saved bytes without a watcher event", async () => {
+    const name = "2545-terminal-pick";
+    const text = [
+      "nui 1", `import "./${name}-lib.nui" as parts`, "instance S = parts::Panel()",
+      "line L = segment(start: (0, 0), end: (15, 0))", "path Path = from(source: L)", "point P = coordinate(x: 4, y: 0)",
+      "point R = tangentOffset(line: , base: P, distance: 3)"
+    ].join("\n");
+    const path = `/workspace/${name}-lib.nui`;
+    const saved = (x: number) => `nui 1\nexport module Panel() {\n  point Q = coordinate(x: ${x}, y: 0)\n}\n`;
+    const root = documentFor(`/workspace/${name}.nui`, text);
+    mocks.files.set(path, encoder.encode(saved(2)));
+    mocks.textDocuments = [root];
+    const host = createVscodeModuleMultiDocumentHost();
+    host.start();
+    try {
+      const doc = asTextDocument(root);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(doc)).toMatchObject({ status: "current", owner: "multi-document" }));
+      expect(await host.languageSemanticSnapshotFor(doc)).toBeNull();
+      const recovery = await host.terminalReferencePickGraphFor(doc, text.indexOf("line: ,") + "line: ".length);
+      expect(recovery?.runtime.preparedRustEvaluation.rustEligible).toBe(true);
+      expect(recovery?.semantic.sourceText).toBe(text);
+      expect(await recovery?.verify()).toBe(true);
+      if (!recovery) throw new Error("Expected a private Pick recovery frame");
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      try {
+        const evaluate = async (prepared: typeof recovery.runtime.preparedRustEvaluation) =>
+          evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+        expect(await recovery.verifyCompletion("L", evaluate)).toBe(true);
+        expect(await recovery.verifyCompletion("Path", evaluate)).toBe(true);
+        expect(await recovery.verifyCompletion("NotAValidReference", evaluate)).toBe(false);
+        const input = recovery.runtime.preparedRustEvaluation.input;
+        const evaluated = evaluationPayloadToResult(await rust.evaluateInput(input));
+        expect(evaluated.errors).toEqual([]);
+        const selected = input.elements.filter(element => element.name === "L" || element.name === "Path");
+        expect(selected).toHaveLength(2);
+        for (const element of selected) expect(evaluated.computedGeometry.has(element.id)).toBe(true);
+      } finally {
+        rust.dispose();
+      }
+      expect(await host.languageSemanticSnapshotFor(doc)).toBeNull();
+      mocks.files.set(path, encoder.encode(saved(8)));
+      expect(await recovery?.verify()).toBe(false);
+      expect(recovery?.isCurrent()).toBe(false);
     } finally {
       host.dispose();
     }
@@ -9642,5 +9696,270 @@ it("#2131 native Definition and References use the direct import file identity",
     expect(await pathResults()).toEqual(expectedPaths);
   } finally {
     host.dispose();
+  }
+});
+
+it("#2468 D3 registers the command against published caller roots and rechecks real saved bytes", async () => {
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), "nui-2468-d3-"));
+  const library = "nui 1\nexport module Mark(tag: number, stop: number) {\n  for i in range(min: 0, max: stop, step: 1) {\n    const selected: number = i + tag * 10 + 12\n    point P = coordinate(x: selected, y: tag)\n  }\n}";
+  const extra = "nui 1\nexport module Extra() {\n  point Origin = coordinate(x: 0, y: 0)\n}";
+  for (const [name, contents] of [["parts",library],["a-only",extra],["b-only",extra]]) {
+    const path = join(folder, name + ".nui");
+    writeFileSync(path, contents!);
+    mocks.files.set(path, encoder.encode(contents!));
+  }
+  let partsText = library;
+  const parts = documentFor(join(folder, "parts.nui"), () => partsText);
+  const a = documentFor(join(folder,"a.nui"),[
+    "nui 1",'import "./parts.nui" as lib','import "./a-only.nui" as extra',
+    "instance First = lib::Mark(tag: 0, stop: 11)","instance Second = lib::Mark(tag: 1, stop: 11)"
+  ].join("\n"));
+  const b = documentFor(join(folder,"b.nui"),[
+    "nui 1",'import "./parts.nui" as lib','import "./b-only.nui" as extra',
+    "instance Third = lib::Mark(tag: 2, stop: 1)"
+  ].join("\n"));
+  const unrelated = documentFor(join(folder,"unrelated.nui"),"nui 1\nconst Other: number = 12");
+  const pretendRoot = documentFor(join(folder,"never-published.nui"),a.getText());
+  mocks.textDocuments = [parts, a, b, unrelated];
+  const host = createVscodeModuleMultiDocumentHost();
+  host.start();
+  const filesystem = vi.spyOn(realpathSync, "native");
+  try {
+    await vi.waitFor(() => {
+      for (const root of [a, b]) {
+        const diagnostic = host.diagnosticsStateFor(asTextDocument(root));
+        expect(diagnostic).toMatchObject({status:"current",owner:"multi-document"});
+        if (diagnostic.status !== "current" || diagnostic.owner !== "multi-document") throw new Error("missing published graph");
+        expect(diagnostic.snapshot.graph.diagnostics).toEqual([]);
+        expect(host.captureGraphScalarEvaluation(asTextDocument(root))).not.toBeNull();
+      }
+    });
+    mocks.textDocuments.push(pretendRoot);
+    filesystem.mockClear();
+    const read = vi.spyOn(vscode.workspace.fs,"readFile");
+    read.mockClear();
+    const candidates = host.publishedScalarInspectionRootsForDependency(asTextDocument(parts));
+    expect(candidates?.map(candidate=>candidate.document)).toEqual([a,b]);
+    expect(candidates?.every(candidate=>candidate.artifact.source.kind==="dependency-saved" && candidate.isCurrent())).toBe(true);
+    const {queryDslSavedModuleRangeConstInstances} = await import("@nuinuicad/nui-language");
+    const [aRoot,bRoot] = candidates!;
+    const wanted = {line:3,character:12};
+    const forA = queryDslSavedModuleRangeConstInstances(aRoot!.compiled,aRoot!.artifact,wanted);
+    const forB = queryDslSavedModuleRangeConstInstances(bRoot!.compiled,bRoot!.artifact,wanted);
+    expect(forA?.map(site=>site.expression)).toEqual(["i + tag * 10 + 12","i + tag * 10 + 12"]);
+    expect(forB?.map(site=>site.expression)).toEqual(["i + tag * 10 + 12"]);
+    expect(forA?.every(site=>!forB?.some(other=>other.moduleInstanceId===site.moduleInstanceId))).toBe(true);
+    expect(queryDslSavedModuleRangeConstInstances(aRoot!.compiled,{...aRoot!.artifact},wanted)).toBeNull();
+    expect(filesystem).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    const selected = host.captureGraphScalarEvaluation(candidates![0]!.document);
+    expect(selected?.snapshot).toBe(candidates![0]!.snapshot);
+    rmSync(join(folder,"b-only.nui"));
+    expect(await selected?.verifySaved(()=>true)).toBe(true);
+    expect(await host.captureGraphScalarEvaluation(asTextDocument(b))?.verifySaved(()=>true)).toBe(false);
+    writeFileSync(join(folder, "b-only.nui"), extra);
+    filesystem.mockClear();
+    read.mockClear();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const aOnly = join(folder, "a-only.nui");
+    const bOnly = join(folder, "b-only.nui");
+    const reads = vi.spyOn(host as unknown as { openScalarInspectionFile: typeof promiseFs.open }, "openScalarInspectionFile");
+    const authority = vi.fn((document: vscode.TextDocument) => {
+      const graphAuthority = host.captureGraphScalarEvaluation(document);
+      return graphAuthority ? { host, rootGeneration: graphAuthority.snapshot.rootGeneration,
+        session: graphAuthority.session, graphAuthority } : null;
+    });
+    let invalidateAfterEvaluation = false;
+    const request = vi.fn(async (wire: Parameters<typeof rust.evaluateInput>[0]) => {
+      const result = await rust.evaluateInput(wire);
+      if (invalidateAfterEvaluation) writeFileSync(aOnly, extra.replace("x: 0", "x: 5"));
+      return result;
+    });
+    const get = vi.fn(() => ({ request, dispose: vi.fn() }));
+    type Item = vscode.QuickPickItem & { copy?: string };
+    const disposables = () => ({ dispose: vi.fn() });
+    const pickers: Array<ReturnType<typeof pickerFor>> = [];
+    function pickerFor() {
+      let accept: () => unknown;
+      let hide: () => unknown;
+      let items: readonly Item[] = [];
+      let value = "";
+      const valueListeners = new Set<(value: string) => unknown>();
+      const publications: Array<readonly Item[]> = [];
+      const picker = {
+        get value() { return value; },
+        set value(next: string) {
+          if (next === value) return;
+          value = next;
+          for (const listener of valueListeners) listener(next);
+        },
+        onDidChangeValue(listener: (value: string) => unknown) {
+          valueListeners.add(listener);
+          return { dispose: () => { valueListeners.delete(listener); } };
+        },
+        get items() { return items; },
+        set items(next: readonly Item[]) { items = next; publications.push(next); },
+        publications,
+        selectedItems: [] as readonly Item[],
+        onDidAccept: (listener: () => unknown) => { accept = listener; return disposables(); },
+        onDidHide: (listener: () => unknown) => { hide = listener; return disposables(); },
+        show: vi.fn(),
+        hide: vi.fn(),
+        dispose: vi.fn(),
+        esc: () => hide(),
+        async choose(index: number) {
+          picker.selectedItems = [picker.items[index]!];
+          await accept();
+        }
+      };
+      return picker;
+    }
+    mocks.createQuickPick.mockImplementation(() => {
+      const picker = pickerFor();
+      pickers.push(picker);
+      return picker;
+    });
+    mocks.registerCommand.mockReturnValue(disposables());
+    const editor = { document: parts, selection: { active: wanted } } as unknown as vscode.TextEditor;
+    const feature = registerVscodeShowEvaluationResultFeature({
+      activeSourceEditor: () => editor, authorityFor: authority,
+      publishedRootsForDependency: document => host.publishedScalarInspectionRootsForDependency(document),
+      language: () => "en", rustProcessOwner: { get } as never
+    });
+    try {
+      expect(mocks.registerCommand.mock.lastCall?.[0]).toBe(VSCODE_SHOW_EVALUATION_RESULT);
+      const run = mocks.registerCommand.mock.lastCall?.[1] as () => Promise<void>;
+      const open = () => {
+        const completion = run();
+        const picker = pickers.at(-1)!;
+        expect(picker.items.map(item => item.label)).toEqual(["a.nui", "b.nui"]);
+        return { completion, picker };
+      };
+      const cancelled = open();
+      expect(authority).not.toHaveBeenCalled();
+      expect(reads).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+      cancelled.picker.esc();
+      await cancelled.completion;
+      expect(authority).not.toHaveBeenCalled();
+      expect(reads).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+      expect(filesystem).not.toHaveBeenCalled();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+
+      // A stale saved dependency of B must neither be read nor veto A.
+      writeFileSync(bOnly, extra.replace("x: 0", "x: 7"));
+      const chosen = open();
+      await chosen.picker.choose(0);
+      await chosen.completion;
+      const firstPage = [
+        "12","13","14","15","16","17","18","19","20","21","22","23",
+        "22","23","24","25","26","27","28","29"
+      ];
+      expect(chosen.picker.items.map(item => item.label)).toEqual([...firstPage, "More…"]);
+      expect(authority.mock.calls).toEqual([[a]]);
+      expect(request).toHaveBeenCalledOnce();
+      const partsPath = join(folder, "parts.nui");
+      expect(reads.mock.calls.map(([path]) => path).sort()).toEqual([partsPath, aOnly, partsPath, aOnly].sort());
+      expect(bRoot!.isCurrent()).toBe(true);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      await chosen.picker.choose(20);
+      expect(chosen.picker.items.map(item => item.label)).toEqual([...firstPage, "30", "31", "32", "33"]);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledOnce();
+      await chosen.picker.choose(22);
+      expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("32");
+      expect(request).toHaveBeenCalledOnce();
+      mocks.clipboard.mockClear();
+
+      // The exact same Source caret binds to B only when B is explicitly selected.
+      writeFileSync(bOnly, extra);
+      reads.mockClear();
+      const chosenB = open();
+      await chosenB.picker.choose(1);
+      await chosenB.completion;
+      expect(chosenB.picker.items.map(item => [item.label, item.copy])).toEqual([["32", "32"], ["33", "33"]]);
+      expect(authority.mock.calls).toEqual([[a], [b]]);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(reads.mock.calls.map(([path]) => path).sort()).toEqual([partsPath, bOnly, partsPath, bOnly].sort());
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      chosenB.picker.esc();
+      reads.mockClear();
+      authority.mockClear();
+      request.mockClear();
+
+      const beforeCopy = open();
+      await beforeCopy.picker.choose(0);
+      await beforeCopy.completion;
+      expect(beforeCopy.picker.items[0]?.copy).toBe("12");
+      writeFileSync(aOnly, extra.replace("x: 0", "x: 4"));
+      expect(aRoot!.isCurrent()).toBe(true);
+      await beforeCopy.picker.choose(0);
+      expect(beforeCopy.picker.hide).toHaveBeenCalledOnce();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledOnce();
+      writeFileSync(aOnly, extra);
+
+      const beforeMore = open();
+      await beforeMore.picker.choose(0);
+      await beforeMore.completion;
+      const publicationsBeforeMore = beforeMore.picker.publications.length;
+      writeFileSync(aOnly, extra.replace("x: 0", "x: 3"));
+      await beforeMore.picker.choose(20);
+      expect(beforeMore.picker.hide).toHaveBeenCalledOnce();
+      expect(beforeMore.picker.publications).toHaveLength(publicationsBeforeMore);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledTimes(2);
+      writeFileSync(aOnly, extra);
+
+      invalidateAfterEvaluation = true;
+      const beforePublish = open();
+      await beforePublish.picker.choose(0);
+      await beforePublish.completion;
+      expect(readFileSync(aOnly, "utf8")).toContain("x: 5");
+      expect(aRoot!.isCurrent()).toBe(true);
+      expect(beforePublish.picker.items.map(item => item.label)).toEqual(["Close"]);
+      expect(beforePublish.picker.publications.flat().some(item => item.copy !== undefined)).toBe(false);
+      await beforePublish.picker.choose(0);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      const overlappingChoice = open();
+      mocks.textDocuments = mocks.textDocuments.filter(document => document !== b);
+      for (const close of mocks.closeListeners) close(b);
+      expect(bRoot!.isCurrent()).toBe(false);
+      await overlappingChoice.picker.choose(1);
+      await overlappingChoice.completion;
+      expect(authority.mock.calls).toEqual([[a], [a], [a]]);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+      expect(reads.mock.calls.some(([path]) => path === bOnly)).toBe(false);
+
+      writeFileSync(aOnly, extra);
+      const beforeEdit = run();
+      const editedPicker = pickers.at(-1)!;
+      expect(editedPicker.items.map(item => item.label)).toEqual(["a.nui"]);
+      partsText = library.replace("tag * 10", "tag * 11");
+      parts.version++;
+      parts.isDirty = true;
+      for (const change of mocks.changeListeners) change({ document: parts });
+      await editedPicker.choose(0);
+      await beforeEdit;
+      expect(editedPicker.hide).toHaveBeenCalledOnce();
+      expect(authority.mock.calls).toEqual([[a], [a], [a]]);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } finally {
+      feature.dispose();
+      rust.dispose();
+      reads.mockRestore();
+    }
+    expect(candidates?.every(candidate=>!candidate.isCurrent())).toBe(true);
+    expect(host.publishedScalarInspectionRootsForDependency(asTextDocument(parts))).toBeNull();
+  } finally {
+    filesystem.mockRestore();
+    host.dispose();
+    rmSync(folder,{recursive:true,force:true});
   }
 });

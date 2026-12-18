@@ -268,7 +268,7 @@ const numericLineStartCandidate: ReferencePickCandidate = {
 
 const generatedPickNameSource = [
   "nui 1",
-  "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+  "for i in range(min: 0, max: 2, step: 1) {",
   "  line Mark = segment(start: (i * 30 + 10, i * 18 + 12), end: (i * 30 + 22, i * 18 + 12))",
   "}"
 ].join("\n");

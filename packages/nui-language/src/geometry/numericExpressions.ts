@@ -3,8 +3,9 @@ import { derivedPointLabel } from "../model/pointAnchors";
 import { elementNameTokensForContext, elementQualifiedName } from "../model/elementNames";
 import type { ElementNameContext } from "../model/elementNames";
 import { tokenize } from "./numericExpressionParser";
-import { authoredNumericLiteralParts } from "../dsl/dslNumericLiteralMetadata";
-import { findAuthoredNumericExpressionLiteralSpans } from "./numericExpressionLiteralSpan";
+import {
+  cachedNumericNormalizationRegExp, escapeNumericNormalizationRegExp, lowerAuthoredGeometryNumericWithDeletions, numericMeasurementNamePattern
+} from "./numericExpressionNormalizationInternal";
 import { propertyLabels } from "./numericExpressionProperties";
 import {
   NUMERIC_GEOMETRY_PROPERTY_INPUT_ALIASES,
@@ -45,21 +46,8 @@ export const makeNumericExpression = (expression: string): NumericValue => {
 };
 
 /** Strip only suffixes on complete authored geometry terms. */
-export const lowerAuthoredGeometryNumeric = (source: string): string => {
-  if (source.indexOf("(") < 0 || source.indexOf(":") < 0) return source;
-  const decimal = authoredNumericLiteralParts(source.trim());
-  if (decimal) return decimal.raw;
-  const spans = findAuthoredNumericExpressionLiteralSpans(source);
-  if (!spans) return source;
-  let result = "";
-  let cursor = 0;
-  for (const { metadata } of spans) {
-    if (!metadata) continue;
-    result += source.slice(cursor, metadata.span.start);
-    cursor = metadata.span.end;
-  }
-  return result + source.slice(cursor);
-};
+export const lowerAuthoredGeometryNumeric = (source: string): string =>
+  lowerAuthoredGeometryNumericWithDeletions(source);
 
 /** Converts an authored numeric span to the existing annotation-free runtime input. */
 export const makeAuthoredNumericExpression = (source: string): NumericValue =>
@@ -192,29 +180,11 @@ export const formatNumericExpressionForDisplay = (
     );
 };
 
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-// パターン文字列→コンパイル済みRegExpのプロセス内キャッシュ。normalizeNumericExpressionInput
-// はトークン(要素名・変数名)毎に正規表現を組み立てるため、文書内で繰り返し出現する
-// トークンほど再構築コストが効いてくる。globalフラグ付き正規表現は String.replace が
-// 呼び出し毎に内部でlastIndexを0にリセットしてから走査するため(仕様上の挙動)、
-// 同一RegExpインスタンスを複数回のreplaceに使い回しても副作用は無い(test/execの
-// ような手動lastIndex管理をここでは一切行わない)。
-const regexCache = new Map<string, RegExp>();
-const cachedRegExp = (pattern: string, flags = "g"): RegExp => {
-  const key = `${flags} ${pattern}`;
-  const existing = regexCache.get(key);
-  if (existing) return existing;
-  const regex = new RegExp(pattern, flags);
-  regexCache.set(key, regex);
-  return regex;
-};
-
 type NumericExpressionCurrentElement = Pick<CadElement, "parentGroupId"> &
   Partial<Pick<CadElement, "name">>;
 
 const numericGeometryPropertyAliasPattern = new RegExp(
-  `\\.(${Object.keys(NUMERIC_GEOMETRY_PROPERTY_INPUT_ALIASES).map(escapeRegExp).join("|")})(?=$|[\\s()+*/<>=!&|,])`,
+  `\\.(${Object.keys(NUMERIC_GEOMETRY_PROPERTY_INPUT_ALIASES).map(escapeNumericNormalizationRegExp).join("|")})(?=$|[\\s()+*/<>=!&|,])`,
   "g"
 );
 
@@ -232,15 +202,15 @@ export const normalizeNumericExpressionInput = (
   for (const { token, element } of nameTokens) {
     if (!expression.includes(token)) continue;
     expression = expression.replace(
-      cachedRegExp(`(^|[^@])${escapeRegExp(token)}\\.`),
+      cachedNumericNormalizationRegExp(`(^|[^@])${escapeNumericNormalizationRegExp(token)}\\.`),
       `$1${element.id}.`
     );
     expression = expression.replace(
-      cachedRegExp(`(^|[^@])${escapeRegExp(token)}:(?=\\w)`),
+      cachedNumericNormalizationRegExp(`(^|[^@])${escapeNumericNormalizationRegExp(token)}:(?=\\w)`),
       `$1${element.id}:`
     );
     expression = expression.replace(
-      cachedRegExp(`(^|[(,]\\s*)${escapeRegExp(token)}(?=\\s*[,)])`),
+      numericMeasurementNamePattern(token),
       `$1${element.id}`
     );
   }

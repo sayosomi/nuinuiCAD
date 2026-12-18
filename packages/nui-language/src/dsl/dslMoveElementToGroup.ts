@@ -1,6 +1,7 @@
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { effectiveDrawingModifierRuntimeById } from "../model/elementActivity";
 import type { TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
+import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
 import { reconcileStatements } from "../document/statementReconciler";
 import { applyLineSplices, type LineSplice } from "../document/textPatch";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -19,8 +20,9 @@ import type { OutputLayerReference } from "../model/cadDocumentTypes";
 type OrdinaryGroup = { id: string; name: string; statementIndex: number };
 type PhysicalReplacement = { from: number; to: number; text: string };
 
-/** Group ancestry is accepted only when the entire authored chain is ordinary. */
-const ordinaryGroups = (compiled: CompiledDslDocument, index: number): OrdinaryGroup[] | null => {
+/** Only ordinary Groups, terminating in the actual file root or exact
+ * enclosing Module definition; Example/control-flow never becomes a root. */
+const ordinaryOwner = (compiled: CompiledDslDocument, index: number, allowUnrepairedLexicalCandidate = false) => {
   const groups: OrdinaryGroup[] = [];
   let enclosing = compiled.statements[index]?.enclosing;
   if (enclosing === undefined) return null;
@@ -29,11 +31,23 @@ const ordinaryGroups = (compiled: CompiledDslDocument, index: number): OrdinaryG
     const owner = compiled.statements[statementIndex];
     const id = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex) ??
       compiled.sourceLexicalNamespace?.allDeclarations.find(declaration => declaration.statementIndex === statementIndex && declaration.kind === "group")?.statementId;
-    if (owner?.kind !== "group" || !owner.name || !id || enclosing.branch !== "then") return null;
+    if (!owner?.name || !id || enclosing.branch !== "then") return null;
+    if (owner.kind === "moduleDefinition" && !owner.enclosing) {
+      const context = compiled.moduleRuntimeContext;
+      const definition = compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(id);
+      if (!context || (!allowUnrepairedLexicalCandidate && !context.valid) || definition?.identity?.documentId !== context.rootDocumentId ||
+          definition.statementIndex !== statementIndex || definition.identity.localIdentity !== id) return null;
+      return { groups: groups.reverse(), module: { id, name: owner.name, statementIndex } };
+    }
+    if (owner.kind !== "group") return null;
     groups.push({ id, name: owner.name, statementIndex });
     enclosing = owner.enclosing;
   }
-  return groups.reverse();
+  return { groups: groups.reverse(), module: null };
+};
+const ordinaryGroups = (compiled: CompiledDslDocument, index: number) => {
+  const owner = ordinaryOwner(compiled, index);
+  return owner?.module === null ? owner.groups : null;
 };
 
 const cleanSource = (source: SourceSnapshot, compiled: CompiledDslDocument) =>
@@ -48,6 +62,8 @@ export type MoveElementSource = {
   elementId: string;
   statementIndex: number;
   groups: readonly OrdinaryGroup[];
+  module?: OrdinaryGroup;
+  runtimeElementIds?: readonly string[];
 };
 
 export const queryMoveElementSource = (
@@ -63,11 +79,26 @@ export const queryMoveElementSource = (
     statement.type !== "moduleInstance" && statement.type !== "group"
   );
   if (statementIndex === null) return null;
-  const groups = ordinaryGroups(compiled, statementIndex);
+  const owner = ordinaryOwner(compiled, statementIndex);
   const elementId = compiled.statementMap?.elementIdByStatementIndex.get(statementIndex);
   const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
   const info = compiled.statementMap?.statements[statementIndex];
-  if (!groups || !statementId || !elementId || !info || info.closeBraceLine !== undefined) return null;
+  if (!owner || !statementId || !info || info.closeBraceLine !== undefined) return null;
+  const { groups, module } = owner;
+  if (module) {
+    const entries = moduleRuntimeEntriesForSource(compiled, statementId, module.id);
+    if (!entries.length || entries.some(entry => entry.sourceStatementIndex !== statementIndex)) return null;
+    const parentAuthorId = groups.at(-1)?.id;
+    const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
+    if (entries.some(entry => {
+      const parent = entry.parentGroupId ? origins?.get(entry.parentGroupId) : undefined;
+      return !parent || (parentAuthorId ? parent.kind !== "moduleBody" || parent.sourceStatementId !== parentAuthorId
+        : parent.kind !== "moduleInstance") || JSON.stringify(parent.instancePath) !== JSON.stringify(entry.instancePath);
+    })) return null;
+    return { statementId, elementId: statementId, statementIndex, groups, module,
+      runtimeElementIds: entries.map(entry => entry.runtimeElementId) };
+  }
+  if (!elementId) return null;
   const element = compiled.document?.elements.find(candidate => candidate.id === elementId);
   const groupId = groups.at(-1)?.statementIndex;
   const parentId = groupId === undefined ? undefined : compiled.statementMap?.elementIdByStatementIndex.get(groupId);
@@ -76,20 +107,26 @@ export const queryMoveElementSource = (
   return { statementId, elementId, statementIndex, groups };
 };
 
-export type MoveElementDestination = { id: string | null; path: readonly string[] };
+const moduleRuntimeEntriesForSource = (compiled: CompiledDslDocument, statementId: string, moduleId: string) =>
+  compiled.moduleMaterialization?.executionStatements.filter(entry => entry.origin?.kind === "moduleBody" &&
+    entry.origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
+    entry.origin.moduleDefinitionStatementId === moduleId && entry.sourceStatementId === statementId) ?? [];
+
+export type MoveElementDestination = { id: string | null; path: readonly string[]; moduleBody?: true };
 
 export const queryMoveElementDestinations = (
   compiled: CompiledDslDocument,
   target: MoveElementSource
 ): MoveElementDestination[] => {
   const currentId = target.groups.at(-1)?.id ?? null;
-  const destinations: MoveElementDestination[] = currentId === null ? [] : [{ id: null, path: [] }];
+  const destinations: MoveElementDestination[] = currentId === null ? [] : [{ id: null, path: [],
+    ...(target.module ? { moduleBody: true } : {}) }];
   for (const declaration of compiled.sourceLexicalNamespace?.allDeclarations ?? []) {
     if (declaration.kind !== "group" || declaration.statementId === currentId) continue;
-    const groups = ordinaryGroups(compiled, declaration.statementIndex);
+    const owner = ordinaryOwner(compiled, declaration.statementIndex);
     const info = compiled.statementMap?.statements[declaration.statementIndex];
-    if (!groups || info?.closeBraceLine === undefined) continue;
-    destinations.push({ id: declaration.statementId, path: [...groups.map(group => group.name), declaration.name] });
+    if (!owner || owner.module?.id !== target.module?.id || info?.closeBraceLine === undefined) continue;
+    destinations.push({ id: declaration.statementId, path: [...owner.groups.map(group => group.name), declaration.name] });
   }
   return destinations;
 };
@@ -143,7 +180,10 @@ const projectMove = (
   const insertion = destinationId === null ? outerInfo?.closeBraceLine :
     groupInfo?.closeBraceLine === undefined ? undefined : groupInfo.closeBraceLine - 1;
   if (insertion === undefined || (start <= insertion && insertion <= end)) return null;
-  const destinationIndent = destinationId === null ? "" :
+  const moduleInfo = target.module && map.statements[target.module.statementIndex];
+  const moduleBodyIndent = moduleInfo
+    ? (original[moduleInfo.line - 1]?.match(/^[ \t]*/)?.[0] ?? "") + DSL_INDENT : "";
+  const destinationIndent = destinationId === null ? moduleBodyIndent :
     (original[(groupInfo?.line ?? 0) - 1]?.match(/^[ \t]*/)?.[0] ?? "") + DSL_INDENT;
 
   const oldStarts = lineOffsets(original);
@@ -200,27 +240,31 @@ const projectMove = (
   ].sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
   const normalizedSource = projectedLines.join("\n");
   if (applyLineSplices(source.normalizedSource, splices) !== normalizedSource) return null;
-  const candidateSource = { ...source, normalizedSource };
+  const candidateSource = { ...source, normalizedSource, sourceRevision: source.sourceRevision + (target.module ? 1 : 0) };
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   const parsed = parseDslSnapshot(candidateSource, authoredRoles);
   if (parsed.diagnostics.length || parsed.statements.length !== compiled.statements.length) return null;
 
   // Each candidate physical statement start maps through a carried line to
   // one old statement. Requiring a bijection also rejects structural joins.
-  const oldIndexByLine = new Map<number, number>();
+  const lineOwnerKey = (line: number, statement: CompiledDslDocument["statements"][number]) => {
+    const part = target.module && statement.kind === "element" ? statement.extractPart : undefined;
+    return JSON.stringify([line, part?.declaration ?? null, part?.partIndex ?? null]);
+  };
+  const oldIndexByLine = new Map<string, number>();
   for (const [oldIndex, statement] of compiled.statements.entries()) {
-    const line = statement.documentRange.startLine - 1;
-    if (oldIndexByLine.has(line) || (!ids.has(oldIndex) &&
+    const key = lineOwnerKey(statement.documentRange.startLine - 1, statement);
+    if (oldIndexByLine.has(key) || (!ids.has(oldIndex) &&
         statement.kind !== "version" && statement.kind !== "blockEnd" && statement.kind !== "blockElse" &&
         statement.kind !== "modifierProperty")) return null;
-    oldIndexByLine.set(line, oldIndex);
+    oldIndexByLine.set(key, oldIndex);
   }
   const assigned = new Map<number, string>();
   const newStatementIndexByOld = new Map<number, number>();
   const used = new Set<number>();
   for (const [index, statement] of parsed.statements.entries()) {
     const oldLine = projected[statement.documentRange.startLine - 1]?.oldIndex;
-    const oldIndex = oldLine === undefined ? undefined : oldIndexByLine.get(oldLine);
+    const oldIndex = oldLine === undefined ? undefined : oldIndexByLine.get(lineOwnerKey(oldLine, statement));
     if (oldIndex === undefined || used.has(oldIndex) || statement.kind !== compiled.statements[oldIndex]?.kind) return null;
     used.add(oldIndex);
     const statementId = ids.get(oldIndex);
@@ -229,6 +273,12 @@ const projectMove = (
   }
   for (const [oldIndex, newIndex] of newStatementIndexByOld) {
     if (oldIndex === target.statementIndex) continue;
+    const oldStatement = compiled.statements[oldIndex];
+    const newStatement = parsed.statements[newIndex];
+    const oldPart = oldStatement?.kind === "element" ? oldStatement.extractPart : undefined;
+    const newPart = newStatement?.kind === "element" ? newStatement.extractPart : undefined;
+    if (oldPart ? !newPart || oldPart.declaration !== newPart.declaration || oldPart.partIndex !== newPart.partIndex ||
+        newStatementIndexByOld.get(oldPart.declarationIndex) !== newPart.declarationIndex : newPart !== undefined) return null;
     const oldParent = compiled.statements[oldIndex]!.enclosing;
     const newParent = parsed.statements[newIndex]!.enclosing;
     if (oldParent ? !newParent || newParent.branch !== oldParent.branch ||
@@ -253,11 +303,29 @@ const projectMove = (
     for (const [index, id] of inverse.assignedIds)
       if (ids.get(index) !== id) return null;
   }
-  const candidate = compileDslDocument(normalizedSource, { sourceRevision: source.sourceRevision, assignedStatementIds: assigned, preparsed: parsed, stagedRootScalarReferenceRoles: authoredRoles });
+  const graphCandidate = target.module ? prepareSourceSemanticGraphCandidate(normalizedSource, compiled, assigned) : null;
+  if (target.module && (!graphCandidate || graphCandidate.sourceRevision !== candidateSource.sourceRevision)) return null;
+  if (target.module && !discoveryOnly && !graphCandidate?.context.valid) return null;
+  const candidateCompile = compileDslDocument(normalizedSource, {
+    sourceRevision: candidateSource.sourceRevision, assignedStatementIds: assigned, preparsed: graphCandidate?.parsed ?? parsed,
+    stagedRootScalarReferenceRoles: authoredRoles, ...(graphCandidate ? { moduleRuntimeContext: graphCandidate.context } : {})
+  });
+  const graphRoot = graphCandidate?.context.documentFor(graphCandidate.context.rootDocumentId);
+  // An unrepaired provisional spelling may be invalid. Only inspect the exact
+  // new lexical namespace built from the same saved graph, never its runtime.
+  const candidate = graphCandidate && discoveryOnly && graphRoot ? {
+    ...candidateCompile, document: null, statementMap: graphRoot.statementMap, sourceLexicalNamespace: graphCandidate.namespace,
+    moduleRuntimeContext: graphCandidate.context, moduleSemanticAnalysis: graphRoot.moduleSemanticAnalysis
+  } : candidateCompile;
   if (!discoveryOnly && !cleanSource(candidateSource, candidate)) return null;
   const moved = candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);
-  if (!discoveryOnly && (moved === undefined || candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId ||
-      (ordinaryGroups(candidate, moved)?.at(-1)?.id ?? null) !== destinationId)) return null;
+  if (!discoveryOnly) {
+    if (moved === undefined) return null;
+    const nextOwner = ordinaryOwner(candidate, moved);
+    if (!nextOwner || nextOwner.module?.id !== target.module?.id || (nextOwner.groups.at(-1)?.id ?? null) !== destinationId) return null;
+    if (target.module ? !moduleRuntimeEntriesForSource(candidate, target.statementId, target.module.id).length
+      : candidate.statementMap?.elementIdByStatementIndex.get(moved) !== target.elementId) return null;
+  }
 
   const mapOffset = (offset: number) => {
     const oldIndex = positionLine(oldStarts, offset);
@@ -353,6 +421,15 @@ const pathSites = (compiled: CompiledDslDocument, occurrences: readonly DslSeman
     current.push(ref);
     refsByStatement.set(index, current);
   }
+  const matchesDeclaration = (actual: DslSemanticOccurrence["identity"], target: SourceLexicalDeclaration) => {
+    if (actual.kind === "element") return actual.elementId === compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex);
+    if (actual.kind === "typed") return compiled.bindingAnalysis?.catalog.bindingsById.get(actual.bindingId)?.statementIndex === target.statementIndex;
+    if (actual.kind !== "module" || actual.target.kind !== "moduleSource" ||
+        actual.target.statementId !== target.statementId) return false;
+    const owner = ordinaryOwner(compiled, target.statementIndex);
+    return !!owner?.module && (!actual.target.documentId ||
+      actual.target.documentId === compiled.moduleRuntimeContext?.rootDocumentId);
+  };
   const result = new Map<string, PathSite>();
   for (const ref of refs) {
     // A namespace member followed by another witnessed namespace segment
@@ -372,23 +449,17 @@ const pathSites = (compiled: CompiledDslDocument, occurrences: readonly DslSeman
     const lexical = resolveSourceLexicalPathSegments(namespace, statementIndex, path);
     if (lexical.lookup.kind !== "resolved" || lexical.segments.length !== parsed.segments.length) continue;
     const target = lexical.lookup.declaration;
-    const element = compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex);
-    const actual = ref.identity;
-    // Match real ordinary element or binding identity, not spelling.
-    if (actual.kind === "element" ? actual.elementId !== element :
-      actual.kind === "typed" ? compiled.bindingAnalysis?.catalog.bindingsById.get(actual.bindingId)?.statementIndex !== target.statementIndex :
-      true) continue;
-    if (parsed.segments.some((segment, index) =>
-      !(byFrom.get(segment.start) ?? []).some(candidate =>
-        candidate.to === segment.end && (index + 1 === parsed.segments.length
-          ? occurrenceKey(candidate) === occurrenceKey(ref)
-          : candidate.identity.kind === "element" &&
-            candidate.identity.elementId === compiled.statementMap?.elementIdByStatementIndex.get(lexical.segments[index]!.statementIndex))
-      ))) continue;
-    const witnessed = new Set(parsed.segments.map((segment, index) => JSON.stringify([
-      segment.start, segment.end, index + 1 === parsed.segments.length ? occurrenceKey(ref) :
-        `element:${compiled.statementMap?.elementIdByStatementIndex.get(lexical.segments[index]!.statementIndex)}`
-    ])));
+    if (!matchesDeclaration(ref.identity, target)) continue;
+    const witnessed = new Set<string>();
+    let complete = true;
+    for (const [index, segment] of parsed.segments.entries()) {
+      const matching = (byFrom.get(segment.start) ?? []).filter(candidate => candidate.to === segment.end &&
+        (index + 1 === parsed.segments.length ? occurrenceKey(candidate) === occurrenceKey(ref)
+          : matchesDeclaration(candidate.identity, lexical.segments[index]!)));
+      if (!matching.length) { complete = false; break; }
+      for (const occurrence of matching) witnessed.add(JSON.stringify([segment.start, segment.end, occurrenceKey(occurrence)]));
+    }
+    if (!complete) continue;
     // Some carriers witness both the complete path and its terminal token.
     // Never hide an independent semantic occurrence under a rewritten path.
     witnessed.add(JSON.stringify([from, ref.to, occurrenceKey(ref)]));
@@ -400,22 +471,35 @@ const pathSites = (compiled: CompiledDslDocument, occurrences: readonly DslSeman
   return [...result.values()];
 };
 
-const absolutePathTo = (compiled: CompiledDslDocument, target: SourceLexicalDeclaration): string | null => {
-  const groups = ordinaryGroups(compiled, target.statementIndex);
-  if (!groups) return null;
+const pathTo = (compiled: CompiledDslDocument, useIndex: number, target: SourceLexicalDeclaration, moduleId?: string): string | null => {
+  const owner = ordinaryOwner(compiled, target.statementIndex, Boolean(moduleId));
+  if (!owner || owner.module?.id !== moduleId) return null;
+  const parts = [...owner.groups.map(group => group.name), target.name];
   try {
-    return formatDslReferencePath({ absolute: true, segments: [...groups.map(group => group.name), target.name] });
+    if (!moduleId) return formatDslReferencePath({ absolute: true, segments: parts });
+    const namespace = compiled.sourceLexicalNamespace;
+    if (!namespace || ordinaryOwner(compiled, useIndex, true)?.module?.id !== moduleId) return null;
+    for (let from = parts.length - 1; from >= 0; from -= 1) {
+      const path = { absolute: false, segments: parts.slice(from) };
+      const proof = resolveSourceLexicalPath(namespace, useIndex, path);
+      if (proof.kind === "resolved" && proof.declaration.statementId === target.statementId) return formatDslReferencePath(path);
+    }
   } catch {
     return null;
   }
+  return null;
 };
 
-const graphProof = (compiled: CompiledDslDocument) => {
+const graphProof = (compiled: CompiledDslDocument, materialized: boolean) => {
   const graph = compiled.typedDependencyGraph;
   const ids = compiled.statementMap?.statementIdByStatementIndex;
   if (!graph || !ids || graph.cycles.length) return null;
   const owner = (endpoint: TypedDependencyEndpoint) => {
     const { statementIndex, ...stable } = endpoint;
+    // In a materialized graph the flat runtime endpoints may report zero
+    // (no authored root position). Source ownership and execution identity
+    // are proved separately by moduleMoveRuntimeMatches.
+    if (materialized) return stable.kind === "missing" ? null : stable;
     const statementId = ids.get(statementIndex);
     return statementId ? { statementId, stable } : null;
   };
@@ -429,6 +513,56 @@ const graphProof = (compiled: CompiledDslDocument) => {
     result.push(JSON.stringify([edge.kind, from, to, edge.requiredness, edge.activation]));
   }
   return result.sort();
+};
+
+const moduleMoveRuntimeRefusal = (
+  before: CompiledDslDocument,
+  next: CompiledDslDocument,
+  target: MoveElementSource,
+  destinationId: string | null
+): "module-execution" | "drawing-gate" | null => {
+  const old = before.document, after = next.document, module = target.module;
+  const oldPlan = before.moduleMaterialization, newPlan = next.moduleMaterialization;
+  if (!old || !after || !oldPlan || !newPlan || !module || !target.runtimeElementIds?.length ||
+      oldPlan.rootDocumentId !== newPlan.rootDocumentId || old.elements.length !== after.elements.length || old.elements.some((element, index) =>
+        element.id !== after.elements[index]?.id || element.type !== after.elements[index]?.type)) return "module-execution";
+  const moved = new Set(target.runtimeElementIds);
+  const signature = (table: typeof oldPlan) => table.executionStatements.map(entry => JSON.stringify([
+    entry.runtimeElementId, entry.sourceStatementId, entry.type, entry.instancePath, entry.runtimeInstancePath,
+    entry.conditionalBranch, moved.has(entry.runtimeElementId) ? null : [entry.parentGroupId, entry.sourceBlockChild],
+    table.sourceExecutionPositionByRuntimeElementId.get(entry.runtimeElementId),
+    entry.origin?.sourceIdentity, entry.origin?.moduleDefinitionIdentity, entry.origin?.callerModuleDefinitionIdentity
+  ]));
+  const resultingEntries = moduleRuntimeEntriesForSource(next, target.statementId, module.id);
+  if (resultingEntries.some(entry => {
+    const parent = entry.parentGroupId ? newPlan.originByRuntimeElementId.get(entry.parentGroupId) : undefined;
+    return !parent || (destinationId !== null
+      ? parent.kind !== "moduleBody" || parent.sourceStatementId !== destinationId ||
+        parent.sourceDocumentId !== newPlan.rootDocumentId || parent.moduleDefinitionStatementId !== module.id
+      : parent.kind !== "moduleInstance" || parent.moduleDefinitionStatementId !== module.id) ||
+      JSON.stringify(parent.runtimeInstancePath) !== JSON.stringify(entry.runtimeInstancePath);
+  })) return "module-execution";
+  if (JSON.stringify(signature(oldPlan)) !== JSON.stringify(signature(newPlan)) ||
+      JSON.stringify(oldPlan.instanceBaseGeometrySnapshots) !== JSON.stringify(newPlan.instanceBaseGeometrySnapshots) ||
+      JSON.stringify(resultingEntries.map(entry => entry.runtimeElementId)) !==
+        JSON.stringify(target.runtimeElementIds)) return "module-execution";
+  const beforeStyle = effectiveDrawingModifierRuntimeById(old.elements, old.modifiers);
+  const afterStyle = effectiveDrawingModifierRuntimeById(after.elements, after.modifiers);
+  const presentation = (item: ReturnType<typeof beforeStyle.get>) => {
+    if (!item) return null;
+    const properties = Object.entries(item.resolution);
+    // The supplier Group can change without changing the bound Style.
+    // Conversely, equal present values do not make different declarations
+    // equivalent: changing one Style later must still affect the same figure.
+    if (properties.some(([, property]) => property.winner && !property.winner.modifierSourceIdentity)) return null;
+    return [item.activity, properties.map(([key, property]) =>
+      [key, property.value, property.winner?.modifierSourceIdentity ?? null]), item.scalarSources, item.paintReads];
+  };
+  return target.runtimeElementIds.every(id => {
+    const oldPresentation = presentation(beforeStyle.get(id));
+    const newPresentation = presentation(afterStyle.get(id));
+    return oldPresentation && newPresentation && JSON.stringify(oldPresentation) === JSON.stringify(newPresentation);
+  }) ? null : "drawing-gate";
 };
 
 const inheritedPresentationMatches = (
@@ -634,7 +768,7 @@ const preservesDiagnostics = (
     before.every((key, index) => key === after[index]);
 };
 
-export type MoveElementRefusal = "stale" | "collision" | "source-boundary" | "reference" | "drawing-gate" | "dependent-operation" | "diagnostic";
+export type MoveElementRefusal = "stale" | "collision" | "source-boundary" | "reference" | "drawing-gate" | "module-execution" | "dependent-operation" | "diagnostic";
 
 export const planMoveElementReferenceProof = (
   source: SourceSnapshot,
@@ -646,11 +780,12 @@ export const planMoveElementReferenceProof = (
   const reject = (reason: MoveElementRefusal): null => { onRefusal?.(reason); return null; };
   if (!cleanSource(source, compiled) ||
       compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
-      compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex) !== target.elementId ||
+      (target.module ? ordinaryOwner(compiled, target.statementIndex)?.module?.id !== target.module.id ||
+        !target.runtimeElementIds?.length : compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex) !== target.elementId) ||
       !queryMoveElementDestinations(compiled, target).some(destination => destination.id === destinationId)) return reject("stale");
   // Identical static edges cannot prove the order of an executed root program.
   // The ordinary Source planner deliberately does not simulate ordered execution.
-  if (compiled.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
+  if (!target.module && compiled.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
   const affectedStatements = new Set([target.statementIndex, ...target.groups.map(group => group.statementIndex)]);
   for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
     if (edge.from.statementIndex === target.statementIndex) affectedStatements.add(edge.to.statementIndex);
@@ -664,14 +799,14 @@ export const planMoveElementReferenceProof = (
   const namespaceBefore = compiled.sourceLexicalNamespace;
   const name = compiled.statements[target.statementIndex]?.name;
   const destinationScopeId = destinationIndex === undefined
-    ? namespaceBefore?.scopeIndex.rootScopeId
+    ? target.module ? `module:${target.module.id}` : namespaceBefore?.scopeIndex.rootScopeId
     : [...namespaceBefore?.scopeIndex.scopes.values() ?? []]
       .find(scope => scope.kind === "group" && scope.openingStatementIndex === destinationIndex)?.id;
   if (!destinationScopeId || !name) return reject("source-boundary");
   const destinationDeclarations = namespaceBefore?.declarationsByScopeAndName.get(destinationScopeId)?.get(name) ?? [];
   if (sourceDeclarationsInNamespace(destinationDeclarations).length > 0) return reject("collision");
   if (destinationIndex !== undefined) {
-    for (const index of [destinationIndex, ...(ordinaryGroups(compiled, destinationIndex) ?? []).map(group => group.statementIndex)]) {
+    for (const index of [destinationIndex, ...(ordinaryOwner(compiled, destinationIndex)?.groups ?? []).map(group => group.statementIndex)]) {
       affectedStatements.add(index);
       const id = compiled.statementMap?.elementIdByStatementIndex.get(index);
       if (id) affectedOwners.add(id);
@@ -696,9 +831,23 @@ export const planMoveElementReferenceProof = (
     if (!targetDeclaration) return reject("reference");
     // Do not re-spell inside a nonordinary producer (Module, transform,
     // generated scope, or output); unproved impacted consumers block the plan.
-    if (!ordinaryGroups(compiled, site.statementIndex) ||
-        !["element", "typedDeclaration"].includes(compiled.statements[site.statementIndex]!.kind)) return reject("dependent-operation");
-    const text = absolutePathTo(provisional.candidate, targetDeclaration);
+    const siteStatement = compiled.statements[site.statementIndex];
+    const extractPart = target.module && siteStatement?.kind === "element" ? siteStatement.extractPart : undefined;
+    const authoredUseIndex = extractPart?.declarationIndex ?? site.statementIndex;
+    const use = compiled.statements[authoredUseIndex];
+    const useOwner = ordinaryOwner(compiled, authoredUseIndex);
+    if (!useOwner || useOwner.module?.id !== target.module?.id ||
+        !["element", "typedDeclaration", ...(target.module ? ["extract"] : [])].includes(use?.kind ?? "")) return reject("dependent-operation");
+    if (use?.kind === "extract") {
+      const sourceSpan = use.declaration === "extract" ? use.payloadSpans.source : undefined;
+      const physical = sourceSpan ? exactPhysicalSpan(compiled.spans, use, sourceSpan) : null;
+      const segment = physical?.segments[0];
+      if (physical?.segments.length !== 1 || segment?.from !== site.from || segment.to < site.end)
+        return reject("dependent-operation");
+    }
+    const authoredNewIndex = provisional.newStatementIndexByOld.get(authoredUseIndex);
+    if (authoredNewIndex === undefined) return reject("source-boundary");
+    const text = pathTo(provisional.candidate, authoredNewIndex, targetDeclaration, target.module?.id);
     if (!text) return reject("reference");
     affectedStatements.add(site.statementIndex);
     affectedStatements.add(site.target.statementIndex);
@@ -707,11 +856,15 @@ export const planMoveElementReferenceProof = (
   }
   const projected = projectMove(source, compiled, target, destinationId, edits);
   if (!projected) return reject("reference");
-  if (projected.candidate.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
+  if (!target.module && projected.candidate.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
   const moved = projected.candidate.statementMap?.statementIndexByStatementId?.get(target.statementId);
-  if (moved === undefined || !inheritedPresentationMatches(compiled, projected.candidate, target, moved)) return reject("drawing-gate");
-  const oldGraph = graphProof(compiled);
-  const newGraph = graphProof(projected.candidate);
+  if (moved === undefined) return reject("source-boundary");
+  const runtimeRefusal = target.module
+    ? moduleMoveRuntimeRefusal(compiled, projected.candidate, target, destinationId)
+    : inheritedPresentationMatches(compiled, projected.candidate, target, moved) ? null : "drawing-gate";
+  if (runtimeRefusal) return reject(runtimeRefusal);
+  const oldGraph = graphProof(compiled, Boolean(target.module));
+  const newGraph = graphProof(projected.candidate, Boolean(target.module));
   if (!oldGraph || !newGraph || oldGraph.length !== newGraph.length || oldGraph.some((edge, index) => edge !== newGraph[index])) return reject("dependent-operation");
   if (!preservesOutputOwners(compiled, projected)) return reject("dependent-operation");
   if (!preservesDiagnostics(compiled, projected, affectedStatements)) return reject("diagnostic");

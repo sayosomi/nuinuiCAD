@@ -107,6 +107,95 @@ boundary. Canvas selection can show an editing-only dashed original-source
 helper and existing Bezier handles; these helpers are omitted from output.
 Save/reopen preserves the authored text.
 
+## Unassigned geometry references
+
+In an ordinary drawing declaration at file scope or inside a Group, use
+`<?>` as the complete value of a named argument that takes one geometry
+reference (a point, line, path, or endpoint). For example,
+`point Cross = intersection(line1: <?>, line2: <?>)` leaves both arguments
+to fill in. Select either marker in Source and use Reference Pick to replace
+it with a compatible Canvas reference. You can fill the markers in either
+order; each confirmed pick changes only that argument.
+
+A file-scope `text Note = label(text: "Note", anchor: <?>, size: 3)`
+can leave its anchor point for Reference Pick. A quoted `<?>` remains
+ordinary text. In a file-scope label interpolation such as
+`text Note = label(text: "${<?>#length}", anchor: A, size: 3)`,
+Reference Pick fills only the receiver, leaving `#length` unchanged.
+The receiver must support path length. The anchor and receiver can both
+be unassigned, including in an unnamed label. Fill either first; the label
+does not appear in the current drawing until both are complete.
+
+A marker can also occupy one item of a named geometry-reference list, as in
+`line Edge = polyline(points: [<?>, Corner, <?>])`. In a Bézier construction,
+it can occupy the `point` field of a `knot` while its numeric fields remain
+ordinary values. Reference Pick from a marker replaces only that item or field,
+not the whole list. In an ordinary `transformCopy` declaration, a marker can
+stand for `startPoint`, `endPoint`, or the value of a named part, not the
+part's name. The copy's generated parts and their consumers wait until all
+marked references have been filled.
+
+In a file-scope `extract` declaration, a marker can occupy the common
+`source` or one point boundary in a named interval, as in
+`extract Border(source: <?>, parts: [Upper: start..<?>, Lower: Cut..end])`.
+The source marker holds back every part. Once the source is known, a
+missing boundary holds back only its own part and dependents; the other
+parts retain their original positions in the list.
+
+In a file containing ordinary root points and straight segments with a single
+`extend` stage, `extend <?>(to: <?>)` leaves its target endpoint and destination
+point unassigned. Reference Pick at the first marker offers eligible prior
+segment endpoints. At the `to` marker it offers independent named points,
+including eligible points defined later in the file. Either order works.
+The affected segment and dependent geometry are not shown as current until
+the stage is complete.
+
+For a single ordinary root `move` or `mirrorMove` stage on straight segments,
+a marker may stand in for the target, one target-list item, or either of the
+operation's two named point operands. For example, in
+`move [Guide, <?>](from: <?>, to: Destination)`, a pick fills only its selected
+slot. The other list items keep their order, including repeated targets.
+
+For a single ordinary root `edge [<?>, <?>](index: 0)`, each list item
+must be an endpoint of a different eligible segment. After one endpoint is
+chosen, the other pick excludes both endpoints of that same segment, not
+endpoints of other segments that happen to overlap.
+
+A single `extend` also supports markers inside an ordinary Group. The
+segment and destination point must both belong directly to that same
+Group. References outside it can still be affected by the operation once
+it is complete. A Group in a single ordinary `example` supports the same pick
+constraints. The Example remains excluded from formal output.
+
+A direct numeric declaration such as `const Turn: number = angle(<?>, B)`
+can leave either point argument unassigned in a file or ordinary Group.
+Pick a named point in either order. The unfinished declaration and its
+dependent geometry are held back; an independent drawing can still be edited.
+At the file root an independent Text label's `${<?>#length}` receiver and
+an `angle` point can be picked in either order. Each becomes available when
+its own input is complete; output remains unavailable until both are complete.
+A direct numeric `pathDistance(path: <?>, point1: A, point2: B)` declaration
+also accepts markers in its named path and point arguments. A pick resolves
+only that argument; the final pick is rejected if the points cannot be
+located on the path. These rules do not apply to nested expressions or to
+output. The same direct calls can occupy either the x or the y input of
+an ordinary coordinate point (with a literal in its other input). The point
+and its dependent geometry wait until all its operands are filled; they
+are never drawn at substitute coordinates.
+
+The same marker can be used for required single-geometry arguments in a
+Module call resolved in the same file or through a saved import. It also
+works in the supported single-geometry and structured slots of a same-file
+Module's drawing declaration viewed through a direct Example instance.
+Candidate references belong to that defining Module, not a same-named
+drawing elsewhere in the Example.
+
+A marker means the drawing is incomplete, not that the argument has a default.
+While editing, the Canvas shows only geometry proved independent of the
+unfilled references. An affected Module export is unavailable during editing;
+other proved exports keep their authored slots. The incomplete drawing is not silently exported as
+partial output. The marker is neither a numeric value nor a substitute for a whole list.
+
 ## Typed values
 
 Typed scalar declarations use an explicit type annotation and initializer:

@@ -306,10 +306,11 @@ export const buildLexicalScopeIndex = (
 };
 
 /** Scope chain from `scopeId` up to root (root last). */
-export const scopeChain = (index: LexicalScopeIndex, scopeId: ScopeId): readonly ScopeId[] => {
+export const scopeChain = (index: LexicalScopeIndex, scopeId: ScopeId, spendWork?: (units: number) => boolean): readonly ScopeId[] => {
   const chain: ScopeId[] = [];
   let current: ScopeId | null = scopeId;
   while (current !== null) {
+    if (spendWork && !spendWork(1)) return [];
     chain.push(current);
     current = index.scopes.get(current)?.parentId ?? null;
   }

@@ -62,11 +62,20 @@ const moduleRootCompilationFor = (
   if (!rootNode || !rootNode.valid || rootNode.artifact.source !== graph.rootSource) return null;
 
   const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
-  if ((!analysis.valid && !analysis.isolatedRootTransformCopyDiagnostic) || analysis.graph !== graph || !analysis.analysesByDocument.has(graph.rootDocumentId)) {
+  if (analysis.graph !== graph || !analysis.analysesByDocument.has(graph.rootDocumentId)) {
     return null;
   }
   const context = createModuleRuntimeContext(graph, analysis);
-  if ((!context.valid && !context.isolatedRootTransformCopyDiagnostic) || context.graph !== graph || context.rootDocumentId !== graph.rootDocumentId) return null;
+  if (context.graph !== graph || context.rootDocumentId !== graph.rootDocumentId) return null;
+  if (!context.valid && !context.isolatedRootTransformCopyDiagnostic &&
+      !rootNode.artifact.parsed.statements.some(statement => statement.kind === "moduleInstance"
+        ? statement.arguments.some(argument => argument.value === "<?>")
+        : statement.kind === "extract"
+          ? statement.attrs.some(attribute => attribute.value === "<?>") || statement.parts.some(part => part.kind === "source" ? part.source === "<?>" : part.left === "<?>" || part.right === "<?>")
+          : statement.kind === "transformation" && (statement.construction === "edge" || statement.construction === "extend" || statement.construction === "move" || statement.construction === "mirrorMove")
+            ? statement.targets.some(target => target.source === "<?>") || statement.attrs.some(attr => attr.value === "<?>")
+            : statement.kind === "typedDeclaration" ? /^(?:angle|pathDistance)\s*\(/u.test(statement.initializer) && statement.initializer.includes("<?>")
+              : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")))) return null;
 
   const knots = identityContext?.previous ? knotIdsForRevision(identityContext.previous, graph.rootSource.normalizedSource, rootNode.artifact.parsed.statements, rootNode.artifact.statementIdByStatementIndex, identityContext.restoreKnotHistory) : null;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
@@ -77,7 +86,8 @@ const moduleRootCompilationFor = (
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
     moduleRuntimeContext: context
   });
-  knots?.retain(compiled);
+  if (!context.valid && !context.isolatedRootTransformCopyDiagnostic && !compiled.unassignedReferenceDraft) return null;
+  if (!compiled.unassignedReferenceDraft) knots?.retain(compiled);
   return { rootNode, analysis, compiled };
 };
 
@@ -100,7 +110,8 @@ const exactModuleRootCompile = (stagedRootScalarReferenceRoles?: true): VscodeMu
     if (
       !rootAnalysis ||
       (compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
-        !hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics)) ||
+        !hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics) &&
+        !compiled.unassignedReferenceDraft) ||
       compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
       compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
       compiled.moduleRuntimeContext?.graph !== graph ||

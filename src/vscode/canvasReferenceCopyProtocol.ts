@@ -46,6 +46,8 @@ export type CanvasReferenceCopyIdentity = {
     instancePath: readonly string[];
   };
   localGraph?: { graphRevision: number; sourceRevision: number };
+  /** runtimeElementId is the exact Host-published Example occurrence, not a renderer ID. */
+  localExample?: true;
   graph?: {
     rootDocumentId: string;
     graphRevision: number;
@@ -74,7 +76,11 @@ export type CanvasReferenceCopyBatchMember = {
   graphPrivateTemplateId?: string;
 };
 
+/** A bounded click-local eligibility probe, never a copy invocation. */
+export const MAX_STALE_REFERENCE_COPY_CANDIDATES = 24;
 export type CanvasReferenceCopyFromWebview =
+  | { type: "canvasReferenceCopyStaleCandidates"; generation: number; incarnationId: string; normalizedSource: string;
+      identities: readonly Omit<CanvasReferenceCopyIdentity, "normalizedSource">[] }
   | { type: "canvasReferenceCopyBatchProof"; requestId: number; generation: number; incarnationId: string; members: readonly CanvasReferenceCopyBatchMember[] }
   | { type: "canvasReferenceCopyProof"; generation: number; incarnationId: string; identity: null }
   | {
@@ -94,6 +100,7 @@ export type CanvasReferenceCopyFromWebview =
   | { type: "canvasReferenceCopyCancel"; requestId: number; generation: number };
 
 export type CanvasReferenceCopyToWebview =
+  | { type: "canvasReferenceCopyStaleCandidatesResult"; generation: number; incarnationId: string; eligibleIds: readonly string[] }
   | { type: "canvasReferenceCopyCollectBatch"; requestId: number; generation: number; count: number; incarnationId: string }
   | { type: "canvasReferenceCopyProofResult"; generation: number; leaves: readonly CanvasReferenceCopyLeaf[]; unverified?: true; privateModule?: true }
   | ({ type: "canvasReferenceCopyOpen"; requestId: number; generation: number } & (

@@ -1512,10 +1512,45 @@ const addGeometryArrayConsumerOccurrences = (compiled: CompiledDslDocument, add:
 const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: AddOccurrence) => {
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (!analysis) return;
+  const addProvenFinalPathToken = (statementIndex: number, span: { start: number; end: number }, target: ModuleSemanticTarget) => {
+    const range = physicalRange(compiled, statementIndex, span);
+    const path = range && readDslReferencePathSegments(compiled.spans.sourceMap.source, range.from, range.to);
+    const token = path && path.kind === "valid" ? path.segments.at(-1) : undefined;
+    const identity = semanticIdentityForModuleTarget(compiled, target);
+    if (token && identity) add("reference", token.start, token.end, identity);
+  };
+  for (const definition of analysis.definitions) {
+    const statement = compiled.statements[definition.statementIndex];
+    if (statement?.kind !== "moduleDefinition") continue;
+    for (const parameter of definition.parameters) {
+      const source = statement.parameters[parameter.parameterIndex]?.instanceViewReference;
+      const nominal = parameter.instanceViewType;
+      if (!source || !nominal) continue;
+      addProvenFinalPathToken(definition.statementIndex, source.nameSpan, {
+        kind: "moduleDefinition", statementId: nominal.definitionStatementId,
+        ...(nominal.definitionIdentity?.documentId && nominal.definitionIdentity.documentId !== analysis.documentId
+          ? { documentId: nominal.definitionIdentity.documentId } : {})
+      });
+    }
+  }
   const addGeometry = (statementIndex: number, reference: { span?: { start: number; end: number }; nameSpan?: { start: number; end: number }; elementNameSpan?: { start: number; end: number }; propertySpan?: { start: number; end: number }; target: unknown }) => {
     const nameSpan = reference.nameSpan ?? reference.elementNameSpan;
     if (!nameSpan || !reference.target) return;
     const target = reference.target as ModuleSourceTarget;
+    if (target.kind === "instanceViewMemberProperty") {
+      addGeometry(statementIndex, { nameSpan, target: target.member });
+      return;
+    }
+    if (target.kind === "instanceViewMember") {
+      addPhysicalOccurrence(add, compiled, statementIndex, target.receiverSpan,
+        { kind: "module", target: { kind: "moduleParameter", slot: {
+          definitionStatementId: target.definitionStatementId, parameterIndex: target.parameterIndex
+        } } }, "reference");
+      addPhysicalOccurrence(add, compiled, statementIndex, target.memberSpan,
+        { kind: "module", target: publicSlotTarget(target.sourceSlot, target.producerDefinitionStatementId,
+          target.producerDocumentId === analysis.documentId ? undefined : target.producerDocumentId) }, "reference");
+      return;
+    }
     if (target.kind === "deferredModuleExport" || target.kind === "deferredModuleExportProperty") {
       addDeferredGeometryOccurrences(compiled, add, statementIndex, target, nameSpan);
       return;
@@ -1852,6 +1887,15 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   };
   const addRootScalarReference = (statementIndex: number, reference: ModuleScalarExpressionSemantic["references"][number]) => {
     const target = reference.target;
+    if (target?.kind === "valueForBinder") {
+      addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan, { kind: "typed", bindingId: target.binderId }, "reference");
+      return;
+    }
+    if (target?.kind === "moduleLocal") {
+      addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan,
+        semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId }), "reference");
+      return;
+    }
     if (target?.kind !== "documentBinding") return;
     addPhysicalOccurrence(add, compiled, statementIndex, reference.nameSpan, semanticIdentityForModuleTarget(compiled, {
       kind: "documentBinding",
@@ -1889,6 +1933,14 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
           ? { kind: "typed", bindingId: binding.id }
           : semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: sourceValue.statementId }));
     };
+    if (value.kind === "map" && "type" in value && value.rangeBounds) {
+      for (const bound of [value.rangeBounds.min, value.rangeBounds.max, value.rangeBounds.step]) addScalar(bound);
+      if (value.body) {
+        addModuleGeometryValueExpressionOccurrences(value.body,
+          reference => addGeometry(statementIndex, reference), addScalar);
+      }
+      return;
+    }
     if (value.kind === "literal") {
       for (const member of value.members) {
         // Literals and inline constructors have synthetic value owners, not
@@ -1975,7 +2027,7 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     }
   }
   for (const value of collectionAnalysis?.values ?? []) {
-    if (value.value?.kind === "if" || value.value?.kind === "match") {
+    if (value.value?.kind === "if" || value.value?.kind === "match" || value.value?.kind === "map") {
       addCollectionControlFlowOccurrences(value.statementIndex, value.value);
     }
   }
@@ -2060,6 +2112,11 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
     for (const reference of site.expression.optionalMembers ?? []) addOptionalMember(statementIndex, reference);
   }
   for (const mapped of analysis.rootMappedScalarCollectionBodies?.values() ?? []) {
+    if (mapped.rangeBounds) {
+      for (const bound of [mapped.rangeBounds.min, mapped.rangeBounds.max, mapped.rangeBounds.step]) {
+        addRecordMapScalarExpression(mapped.statementIndex, bound);
+      }
+    }
     for (const reference of mapped.body.references) {
       if (reference.authoredMember) addRootScalarReference(mapped.statementIndex, reference);
     }
@@ -2134,6 +2191,10 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
   for (const instance of analysis.instances) {
     for (const binding of instance.parameterBindings) {
       const value = binding.value;
+      if (value?.kind === "instanceView" && binding.argumentSpan) {
+        addProvenFinalPathToken(instance.statementIndex, binding.argumentSpan,
+          { kind: "moduleInstance", statementId: value.instanceStatementId });
+      }
       if (instance.callee && value?.kind === "scalar" && value.expression.localArgumentOccurrences?.size) {
         for (const ref of collectScalarExpressionReferences(value.expression.ast, { includeCallLocalArguments: true })) {
           if (!ref.callLocalArgument || ref.nestedCallLocalArgument ||

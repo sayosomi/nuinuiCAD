@@ -1,3 +1,4 @@
+import { canvasExampleCopyOccurrenceFor } from "./canvasReferenceCopy";
 /// <reference types="node" />
 
 import { readFileSync } from "node:fs";
@@ -282,7 +283,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const source = [
       "nui 1",
       "point A = coordinate(x: -25, y: 0)",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
       "  point Mark = coordinate(x: i * 24, y: 20)",
       "}",
       "point B = coordinate(x: 30, y: 0)"
@@ -326,7 +327,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
   it("#2102 labels each generated line with its selected Copy Reference root", async () => {
     const source = [
       "nui 1",
-      "for k in range(min: -100, max: 100, step: 100, showGenerated: true) {",
+      "for k in range(min: -100, max: 100, step: 100) {",
       "  line Mark = segment(start: (k, 0), end: (k, 30))",
       "}"
     ].join("\n");
@@ -419,7 +420,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
         'import "./dep.nui" as dep',
         ...(mode === "full" ? ["instance I = dep::Sample()"]
           : ["const settings: dep::Config = dep::Config(width: 20)", "const w: number = settings.width"]),
-        "for k in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+        "for k in range(min: 0, max: 2, step: 1) {",
         `  line Mark = segment(start: (k * 20, 0), end: (k * 20, ${mode === "full" ? "20" : "w"}))`,
         "}"
       ].join("\n");
@@ -427,7 +428,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
         "nui 1",
         "export module Sample() {",
         "  point Anchor = coordinate(x: 55, y: 52)",
-        "  for k in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+        "  for k in range(min: 0, max: 1, step: 1) {",
         "    line Private = segment(start: (0, 50), end: (0, 60))",
         "  }", "}"
       ].join("\n") : "nui 1\nexport record Config(width: number)";
@@ -620,8 +621,8 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const source = [
       "nui 1",
       "point First = coordinate(x: -5, y: 0)",
-      "for i in range(min: 0, max: 1, step: 1, showGenerated: true) {",
-      "  for j in range(min: 0, max: 1, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 1, step: 1) {",
+      "  for j in range(min: 0, max: 1, step: 1) {",
       "    point P = coordinate(x: i * 10 + j, y: 5)",
       "  }",
       "}",
@@ -815,7 +816,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     };
     const layerSource = source.replace("nui 1", "nui 1\nlayer marks")
       .replace("point P = ", "point P in marks = ").replace("i * 10", "i * 12");
-    presentSource(layerSource.replaceAll("showGenerated: true", "showGenerated: false"));
+    presentSource(layerSource.replace(/(point P in marks = coordinate\([^\n]+)(\))/u, "$1, visible: false$2"));
     expect(generatedProof()?.size ?? 0).toBe(0);
     expect(labels().map(label => label.textContent).sort()).toEqual(["First", "Guide", "Last"]);
     const recovered = presentSource(layerSource);
@@ -1772,6 +1773,137 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(useCadUiStore.getState()).toMatchObject(selectionBefore);
   });
 
+  it.each([
+    { pub: false, imported: false, pending: false }, { pub: true, imported: false, pending: false },
+    { pub: true, imported: true, pending: false }, { pub: false, imported: false, pending: true }
+  ])("#2562 confirmed Example overlap owner proof (public $pub; saved import $imported; pending $pending)", async ({ pub, imported, pending }) => {
+    const uri = "file:///root.nui";
+    const rootId = documentIdFromHost(uri);
+    const sourceRevision = 17;
+    const graphRevision = 43;
+    const requestId = 83;
+    const source = [
+      "nui 1", ...(imported ? ['import "./parts.nui" as parts'] : []), "point Subject = coordinate(x: 3, y: 4)",
+      "module Face() {", "  group box {", "    point Subject = coordinate(x: 3, y: 4)", "  }",
+      ...(pub ? ["  export { Public: box::Subject }"] : []),
+      "}", "example {", "  instance Preview = Face()", ...(imported ? ["  instance Other = parts::External()"] : []), "}", ""
+    ].join("\n");
+    useCadDocumentStore.getState().replaceTextDocument(source, {
+      currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true
+    });
+    const doc = useCadDocumentStore.getState();
+    let compiled = doc.doc;
+    let presentation: VscodeMultiDocumentCanvasRuntimePresentation | null = null;
+    if (imported) {
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: rootId, normalizedSource: source, sourceRevision },
+        declarationContributors: [moduleDeclarationContributor],
+        loader: { async loadSavedDependency() {
+          return { status: "loaded", snapshot: {
+            kind: "dependency-saved", documentId: documentIdFromHost("file:///parts.nui"),
+            savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:2562-parts"),
+            normalizedSource: "nui 1\nexport module External() {\n  point ExternalPoint = coordinate(x: 60, y: 4)\n}"
+          } };
+        } }
+      });
+      const root = graph.nodes.get(rootId)!;
+      const current = compileDslDocument(source, {
+        preparsed: root.artifact.parsed, assignedStatementIds: root.artifact.statementIdByStatementIndex,
+        sourceRevision, stagedRootScalarReferenceRoles: true,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+      expect(graph.valid).toBe(true);
+      if (!isLastGoodDslDocument(current)) throw new Error("Expected compiled graph");
+      compiled = current;
+      const snapshot = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision });
+      if (!snapshot) throw new Error("Missing Canvas graph");
+      presentation = canvasRuntimePresentationFor(JSON.parse(JSON.stringify(snapshot)));
+    }
+    if (!compiled) throw new Error("Missing local compiled document");
+    expect(compiled.diagnostics).toEqual([]);
+    const elements = compiled.document.elements;
+    const evaluation = evaluateElementsReference(elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    const owned = elements.find(element => element.name === "Subject" &&
+      compiled.moduleMaterialization?.originByRuntimeElementId.get(element.id)?.kind === "moduleBody");
+    const ordinary = elements.find(element => element.name === "Subject" && element.id !== owned?.id);
+    if (!owned || !ordinary) throw new Error("Missing overlapping same-name authored and materialized points");
+    expect(evaluation.computedGeometry.get(owned.id)).toMatchObject({ kind: "point", x: 3, y: 4 });
+    const localGraphIdentity = { hostDocumentUri: uri, graphRevision, sourceRevision };
+    const hostCompiled = !imported ? compileDslDocument(source, { sourceRevision, stagedRootScalarReferenceRoles: true }) : null;
+    const hostOwned = hostCompiled?.document?.elements.find(element => element.name === "Subject" &&
+      hostCompiled.moduleMaterialization?.originByRuntimeElementId.get(element.id)?.kind === "moduleBody");
+    const hostOwner = hostOwned && hostCompiled && canvasExampleCopyOccurrenceFor(hostCompiled, hostOwned.id);
+    if (!imported && (!hostOwner || hostOwner.runtimeElementId === owned.id)) throw new Error("Missing independent Host occurrence");
+    const copyId = hostOwner?.runtimeElementId ?? owned.id;
+    const post = vi.fn<(message: CanvasReferenceCopyFromWebview) => void>();
+    const canvasRef = createRef<VSCodeDrawingCanvasHandle>();
+    const view = render(<VSCodeDrawingCanvas
+      ref={canvasRef}
+      evaluation={evaluation}
+      evaluationState={evaluationState(evaluation, imported ? graphRevision : doc.compiledDocumentRevision, imported ? graphRevision : doc.compiledDocumentRevision)}
+      canvasFocusRef={createRef<HTMLDivElement>()}
+      documentVersion={5}
+      hostRootDocumentId={uri}
+      feedbackGraphIdentity={localGraphIdentity}
+      verifiedLocalFrameGraphAssociation={hostOwner ? { normalizedSource: source, graphIdentity: localGraphIdentity,
+        localExampleCopyOccurrences: pending ? [] : [hostOwner] } : null}
+      multiDocumentRuntimePresentation={presentation}
+      canvasReferenceCopyEvaluationRequestId={imported ? requestId : null}
+      surfaceFeedbackIncarnationId="canvas-incarnation"
+      postCanonicalSourceText={vi.fn()}
+      postCanvasReferenceCopy={post}
+      isCanvasReferenceCopyAuthorityCurrent={identity => identity.normalizedSource === source}
+      currentReferencePickAuthorityFor={() => null}
+    />);
+    const viewport = view.container.querySelector<HTMLDivElement>(".canvas-viewport")!;
+    const hit = worldToScreen({ x: 3, y: 4 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+    clickRenderedGeometry(viewport, { clientX: hit.x, clientY: hit.y });
+    const rows = [...viewport.querySelectorAll<HTMLButtonElement>(".canvas-overlap-candidate-menu--ordinary button")];
+    const ownedRow = rows.find(row => row.id === `canvas-overlap-candidate-${owned.id}`);
+    expect(rows.some(row => row.id === `canvas-overlap-candidate-${ordinary.id}`)).toBe(true);
+    expect(ownedRow).toBeDefined();
+    const active = rows.find(row => row.getAttribute("aria-selected") === "true")!;
+    if (active !== ownedRow) fireEvent.keyDown(active, { key: "ArrowDown" });
+    expect(ownedRow).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(ownedRow!, { key: "Enter" });
+    expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).toBeNull();
+    expect(useCadUiStore.getState().selectedElementId).toBe(owned.id);
+    if (pending) {
+      fireEvent.contextMenu(viewport, { button: 2, clientX: hit.x, clientY: hit.y });
+      expect(post.mock.calls.some(([message]) => message.type === "canvasReferenceCopyProof" && message.identity)).toBe(false);
+      expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")["nuinuiCAD.canvasCanCopyReference"]).not.toBe(true);
+      return;
+    }
+    await waitFor(() => expect(selectedCopyProofFor(post.mock.calls, copyId)?.identity).toMatchObject({
+      runtimeElementId: copyId, documentVersion: 5, incarnationId: "canvas-incarnation", normalizedSource: source,
+      ...(imported ? { graph: {
+        rootDocumentId: rootId, graphRevision, sourceRevision, evaluationRequestId: requestId,
+        sourceDocumentId: rootId,
+        sourceStatementId: compiled.moduleMaterialization?.originByRuntimeElementId.get(owned.id)?.sourceStatementId
+      } } : { localExample: true, localGraph: { graphRevision, sourceRevision } })
+    }));
+    const proof = selectedCopyProofFor(post.mock.calls, copyId)!;
+    expect(proof.localLeaves ?? []).toEqual([]);
+    expect(proof.localPrivateModule).toBeUndefined();
+    expect(post.mock.calls.some(([message]) => message.type === "canvasReferenceCopyProof" &&
+      message.identity?.runtimeElementId === owned.id)).toBe(imported);
+    const reference = { base: "box::Subject" };
+    const leaf = {
+      key: "Face:Subject", optionKey: "geometry", kind: "geometry", reference,
+      presentation: { kind: "geometry", label: "Subject", reference },
+      sourceText: "box::Subject", moduleDefinitionScope: "Face"
+    } satisfies import("./canvasReferenceCopy").CanvasReferenceCopyLeaf;
+    act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
+      type: "canvasReferenceCopyProofResult", generation: proof.generation, leaves: [leaf]
+    }));
+    fireEvent.contextMenu(viewport, { button: 2, clientX: hit.x, clientY: hit.y });
+    expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")).toMatchObject({
+      "nuinuiCAD.canvasCanCopyReference": true, "nuinuiCAD.canvasReferenceCopyGeneration": proof.generation
+    });
+  });
+
   it("#1761 uses a confirmed local frame for native copy and invalidates A→B→A before clipboard confirmation", async () => {
     useCadDocumentStore.getState().replaceTextDocument(baseline, { currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true });
     const before = useCadDocumentStore.getState();
@@ -1842,7 +1974,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     const source = [
       "nui 1",
       "point Left = coordinate(x: -170, y: 80)",
-      "for i in range(min: 0, max: 2, step: 1, showGenerated: true) {",
+      "for i in range(min: 0, max: 2, step: 1) {",
       "  point Mark = coordinate(x: -140 + i * 140, y: -40)",
       "}",
       "point Right = coordinate(x: 170, y: 80)",

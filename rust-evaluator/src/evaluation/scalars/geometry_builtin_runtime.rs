@@ -261,6 +261,9 @@ pub(crate) fn resolve_geometry_builtin_target_with_mode(
         let mut bound = target.clone();
         bound.geometry_value_binder_id = None;
         match source {
+            GeometryInputTarget::RangeNumber(_) => {
+                return Err(GeometryBuiltinRuntimeError::Unavailable)
+            }
             GeometryInputTarget::Drawable { element_id, .. } => {
                 bound.statement_id = element_id.clone();
                 bound.statement_index = -1.0;
@@ -408,18 +411,24 @@ where
         &ScalarExpressionResolvedGeometryTarget,
     ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError>,
 {
-    validate_geometry_builtin_arguments_with_dynamic_targets(name, arguments, &[], lookup)
+    validate_geometry_builtin_arguments_with_dynamic_targets(
+        name,
+        arguments,
+        &[],
+        |target, _authored| lookup(target),
+    )
 }
 
-pub(crate) fn validate_geometry_builtin_arguments_with_dynamic_targets<F>(
+pub(crate) fn validate_geometry_builtin_arguments_with_dynamic_targets<'node, F>(
     name: BuiltinFunctionName,
-    arguments: &[TypedBuiltinArgument],
+    arguments: &'node [TypedBuiltinArgument],
     dynamic_endpoint_targets: &[Option<GeometryBuiltinRuntimeTarget>],
-    lookup: F,
+    mut lookup: F,
 ) -> Result<Vec<GeometryBuiltinRuntimeTarget>, GeometryBuiltinRuntimeError>
 where
-    F: Fn(
+    F: FnMut(
         &ScalarExpressionResolvedGeometryTarget,
+        &'node ScalarExpressionResolvedGeometryTarget,
     ) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError>,
 {
     if !name.is_geometry() {
@@ -453,7 +462,7 @@ where
                 if *expected_geometry_type == GeometryInterfaceType::Path {
                     lookup_target.geometry_type = GeometryInterfaceType::Path;
                 }
-                let runtime_target = lookup(&lookup_target)?;
+                let runtime_target = lookup(&lookup_target, target)?;
                 match (expected_geometry_type, &runtime_target) {
                     (
                         GeometryInterfaceType::Point,
@@ -499,7 +508,7 @@ where
                 {
                     return Err(GeometryBuiltinRuntimeError::Unavailable);
                 }
-                match lookup(target)? {
+                match lookup(target, target)? {
                     GeometryBuiltinRuntimeTarget::GeometryValuePath { value } => {
                         GeometryBuiltinRuntimeTarget::GeometryValuePath { value }
                     }

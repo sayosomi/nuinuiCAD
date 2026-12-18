@@ -440,7 +440,10 @@ export const applyStatement = (
     nameContext,
     createIntermediateId: createDefaultIntermediateId,
     majorVersion,
-    ...geometryResolvers
+    ...geometryResolvers,
+    omittedBezierPointSpans: statement.attrs.flatMap(attr => attr.omitStructuredReferenceMarkersInBinding
+      ? (attr.structuredReferenceMarkers ?? []).filter(marker => marker.field === "point").map(marker => marker.span)
+      : [])
   });
   diagnostics.push(...result.diagnostics.map((item) =>
     item.logicalSpan && statementIndex !== undefined ? { ...item, statementIndex } : item

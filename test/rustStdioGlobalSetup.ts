@@ -35,8 +35,10 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue2094DynamicVisibleRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2310LayerVisibilityRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2432IterationScopeRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue2556NestedOrderedCarryRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2441BooleanIterationNumericIfRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2442OrderedStringIterationRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/moduleOptionalPointIterationRust.integration.test.ts"),
   resolve(repositoryRoot, "test/numericConstructionInput.integration.test.ts"),
   resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
   resolve(repositoryRoot, "vscode-extension/src/extension.test.ts"),
@@ -48,6 +50,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue1649ConstExtend.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1410HighOrderLineAngleRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleCollectionCarryRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue2585ModuleLocalOptionalRecordRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1412LineAngleInteractionRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1415ScalarMetamorphicRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1417ControlFlowMetamorphicRust.integration.test.ts"),
@@ -59,6 +62,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue1428TargetedStage7Rust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1515PatternEvaluation.integration.test.ts"),
   resolve(repositoryRoot, "src/dsl/moduleMultiDocumentRuntime.integration.test.ts"),
+  resolve(repositoryRoot, "src/dsl/moduleInstanceView.integration.test.ts"),
   resolve(repositoryRoot, "src/dsl/moduleExportShorthand.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1748.integration.test.ts"),
   resolve(repositoryRoot, "src/output/outputCore.issue1780.integration.test.ts"),
@@ -67,6 +71,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "src/output/outputCore.issue2416.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1493ModuleEvaluation.integration.test.ts"),
   resolve(repositoryRoot, "src/model/referencePickCandidateScopes.test.ts"),
+  resolve(repositoryRoot, "src/vscode/referencePickUnassignedDraft.test.ts"),
   resolve(repositoryRoot, "mcp-server/test/documentEvaluation.test.ts")
 ]);
 const fixtureTargetTestFiles = new Set([

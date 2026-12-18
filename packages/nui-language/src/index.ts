@@ -67,6 +67,7 @@ export * from "./scalars/typedExpressionAst";
 export * from "./scalars/typedDeclarationAnalysis";
 export * from "./scalars/typedDependencyGraph";
 export * from "./scalars/scalarProgram";
+export * from "./scalars/rangeValues";
 export { moduleRecordCollectionBinderFieldIdForPath } from "./scalars/moduleScalarRuntime";
 export * from "./nuiDiagnostics";
 export * from "./nuiLanguageSession";
@@ -219,3 +220,7 @@ export { moduleScalarBindingIdFor, moduleParameterScalarBindingIdFor } from "./s
 export { compileDslLayerVisibilityValues } from "./dsl/dslLayerVisibility";
 export { compileDslLayerVisibilityCandidate, planDslLayerVisibilityEdit, planDslLayerVisibilityOperation, readDslLocalPublicLayerResetWitness, resolveDslLocalPublicLayerResetTarget } from "./dsl/dslLayerVisibilityEditQuery";
 export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLayerVisibilitySourceEdit, DslLocalPublicLayerResetWitness } from "./dsl/dslLayerVisibilityEditQuery";
+
+export { rootStageSlotForPick } from "./dsl/dslRootStageUnassignedReference";
+
+export { isUnassignedScalarGeometryName } from "./dsl/dslAngleUnassignedReference";

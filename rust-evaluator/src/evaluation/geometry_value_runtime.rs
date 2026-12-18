@@ -1508,6 +1508,7 @@ fn point_from_input_target(
     stage_path_override: Option<&[String]>,
 ) -> Option<(f64, f64)> {
     match target {
+        GeometryInputTarget::RangeNumber(_) => None,
         GeometryInputTarget::Coordinate { anchor } => anchor
             .get("x")
             .and_then(Value::as_f64)
@@ -1656,6 +1657,7 @@ fn target_geometry(
     if let Some(binder_id) = &target.geometry_value_binder_id {
         let source = state.geometry_value_binders.get(binder_id)?;
         return match source {
+            GeometryInputTarget::RangeNumber(_) => None,
             GeometryInputTarget::Drawable {
                 element_id,
                 stage_path,
@@ -1729,6 +1731,7 @@ fn geometry_input_target_source_identity(
     target: &GeometryInputTarget,
 ) -> Option<GeometryValueSourceIdentity> {
     match target {
+        GeometryInputTarget::RangeNumber(_) => None,
         GeometryInputTarget::Drawable { element_id, .. } => {
             Some(GeometryValueSourceIdentity::Drawable(element_id.clone()))
         }
@@ -2395,6 +2398,10 @@ pub(crate) fn evaluate_geometry_value_coalesce_left_at_path(
     else {
         return None;
     };
+    if optional_geometry_binder_reference(left).is_some() {
+        // Loop-owned presence must not be committed by the document controller.
+        return None;
+    }
     evaluate_geometry_value_node(
         left,
         &entry_view,
@@ -2407,6 +2414,15 @@ pub(crate) fn evaluate_geometry_value_coalesce_left_at_path(
             .computed_geometry_values
             .contains_key(&entry.occurrence),
     )
+}
+
+fn optional_geometry_binder_reference(node: &GeometryValueConstruction) -> Option<&str> {
+    match node {
+        GeometryValueConstruction::Reference {
+            target: GeometryValueProgramTarget::Resolved(target),
+        } => target.geometry_value_binder_id.as_deref(),
+        _ => None,
+    }
 }
 
 fn evaluate_geometry_value_node(
@@ -2457,6 +2473,16 @@ fn evaluate_geometry_value_node(
                 .insert(entry.occurrence.clone(), value);
         }
         GeometryValueConstruction::Coalesce { left, right } => {
+            if let Some(binder_id) = optional_geometry_binder_reference(left) {
+                let branch = if state.explicit_none_geometry_binders.contains(binder_id) {
+                    right
+                } else {
+                    // Missing availability is a failed left read, not none.
+                    left
+                };
+                evaluate_geometry_value_node(branch, entry, resolver, state, source_order);
+                return;
+            }
             evaluate_geometry_value_node(left, entry, resolver, state, source_order);
             if state
                 .computed_geometry_values

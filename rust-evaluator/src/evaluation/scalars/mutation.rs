@@ -11,14 +11,15 @@ use super::super::scalar_expression_runtime::{
 };
 use super::bindings::ScalarDocumentBindingResolver;
 use super::bindings::{
-    record_field_path_matches, result_for_declared_type, result_for_scalar_type,
-    scalar_evaluation_json, select_collection_match_arm, ScalarRecordMapBinderContext,
+    evaluate_collection_range, index_collection_range, record_field_path_matches,
+    result_for_declared_type, result_for_scalar_type, scalar_evaluation_json,
+    select_collection_match_arm, ScalarRecordMapBinderContext,
 };
 use super::expression_evaluator::{evaluate_typed_expression, ScalarEvaluationEnvironment};
 use super::inspection::{InspectionFrame, InspectionSelector};
 use super::mutation_payload::{
     InitialState, ValidatedBindingCatalogOrder, ValidatedBindingVersion,
-    ValidatedBindingVersionKind, ValidatedBindingVersions,
+    ValidatedBindingVersionKind, ValidatedBindingVersions, ValidatedRecordIterationProjection,
 };
 use super::program_payload::{
     ValidatedScalarProgramCollectionMember, ValidatedScalarProgramCollectionValue,
@@ -71,6 +72,7 @@ pub(crate) struct ScalarMutationResolver<'a> {
     loop_conditional_results: Vec<HashMap<String, Option<String>>>,
     frames: Vec<ScopeFrame>,
     collection_carry_snapshots: HashMap<String, CollectionCarrySnapshot>,
+    active_whole_record_iteration_aliases: HashMap<String, String>,
 }
 
 pub(crate) struct DependencyBindingSchedule<'a> {
@@ -111,6 +113,7 @@ impl<'a> ScalarMutationResolver<'a> {
             loop_conditional_results: Vec::new(),
             frames: Vec::new(),
             collection_carry_snapshots: HashMap::new(),
+            active_whole_record_iteration_aliases: HashMap::new(),
         }
     }
     pub(crate) fn with_inspection(mut self, selector: Option<&'a InspectionSelector>) -> Self {
@@ -796,6 +799,13 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> CollectionCarrySnapshot {
+        let value_id = if inherited_snapshots.is_none() {
+            self.active_whole_record_iteration_aliases
+                .get(value_id)
+                .map_or(value_id, String::as_str)
+        } else {
+            value_id
+        };
         let snapshot = match inherited_snapshots {
             Some(redirects) => Self::resolve_collection_carry_snapshot_from(value_id, redirects),
             None => self.resolve_collection_carry_snapshot(value_id),
@@ -972,7 +982,72 @@ impl<'a> ScalarMutationResolver<'a> {
                                 .and_then(Value::as_array)
                                 .is_some_and(Vec::is_empty)
                     })
-                    .and_then(|selector| InspectionFrame::new(selector, expression, state));
+                    .and_then(|selector| {
+                        InspectionFrame::with_escaped_carry_proof(
+                            selector,
+                            expression,
+                            state,
+                            &|binding_id, charge| {
+                                if !charge() {
+                                    return false;
+                                }
+                                let Some(
+                                    crate::evaluation::types::GeometryInputTarget::GeometryValue {
+                                        occurrence,
+                                        ..
+                                    },
+                                ) = state.geometry_value_binders.get(binding_id)
+                                else {
+                                    return false;
+                                };
+                                if occurrence.source_statement_id != binding_id
+                                    || !occurrence.instance_path.is_empty()
+                                    || occurrence.mapped_member_index.is_some()
+                                    || occurrence.runtime_generation.is_some()
+                                    || !state.computed_geometry_values.contains_key(occurrence)
+                                {
+                                    return false;
+                                }
+                                let mut matched = false;
+                                for plan in self.program.immutable_for_groups.values() {
+                                    if !charge() {
+                                        return false;
+                                    }
+                                    for carry in &plan.geometry_carries {
+                                        if !charge() {
+                                            return false;
+                                        }
+                                        if carry.binding_id != binding_id {
+                                            continue;
+                                        }
+                                        if matched {
+                                            return false;
+                                        }
+                                        // Count the complete census, independent of hash iteration
+                                        // order and identical to the TypeScript budget.
+                                        let mut proven_owner = false;
+                                        for owner in
+                                            self.program.for_group_owners_by_element_id.values()
+                                        {
+                                            if !charge() {
+                                                return false;
+                                            }
+                                            if owner.owner_statement_id == plan.owner_statement_id
+                                                && owner.exit_source_order <= version.source_order
+                                            {
+                                                proven_owner = true;
+                                            }
+                                        }
+                                        if !proven_owner {
+                                            return false;
+                                        }
+                                        matched = true;
+                                    }
+                                }
+                                matched
+                            },
+                        )
+                    });
                 if let Some(capture) = capture.as_mut() {
                     self.evaluate_with_inspection(expression, version, state, Some(capture))
                 } else {
@@ -1048,9 +1123,12 @@ impl<'a> ScalarMutationResolver<'a> {
                         collection_traversal_seen: None,
                     };
                     if let Some(capture) = capture.as_deref_mut() {
-                        execution.resume_with_observer(&environment, &mut |node, evaluation| {
-                            capture.observe(node, evaluation);
-                        })
+                        let frame = std::cell::RefCell::new(capture);
+                        execution.resume_with_bounded_nested_observer(
+                            &environment,
+                            &mut |node, evaluation| frame.borrow_mut().observe(node, evaluation),
+                            &|| frame.borrow().remaining_observation_budget(),
+                        )
                     } else {
                         execution.resume(&environment)
                     }
@@ -1073,6 +1151,68 @@ impl<'a> ScalarMutationResolver<'a> {
                 binding_id: Some(binding_id.to_owned()),
                 context: None,
             })
+    }
+
+    // Optional frame members reuse the nominal record-field resolver; only a
+    // validated explicit None descriptor can supply a successful absence.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_iteration_record_field(
+        &self,
+        projection: &ValidatedRecordIterationProjection,
+        index: f64,
+        field: &ValidatedScalarProgramRecordFieldIdentity,
+        state: &EvaluationState,
+        local_bindings: &HashMap<BindingId, ScalarEvaluation>,
+        snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
+    ) -> ScalarEvaluation {
+        let Some(ids) = &projection.optional_member_value_ids else {
+            return self.resolve_record_field_with_bindings(
+                &projection.source_value_id,
+                index,
+                field,
+                state,
+                &mut HashSet::new(),
+                local_bindings,
+                snapshots,
+            );
+        };
+        let member = (index.is_finite() && index >= 0.0 && index.fract() == 0.0)
+            .then(|| ids.get(index as usize))
+            .flatten()
+            .and_then(|id| {
+                self.program
+                    .collection_values
+                    .iter()
+                    .find(|collection| &collection.value_id == id)
+            });
+        match member {
+            Some(member) if matches!(member.value, ValidatedScalarProgramCollectionValue::None) => {
+                ScalarEvaluation::Ok {
+                    r#type: field.r#type.clone(),
+                    value: ScalarValue::None,
+                }
+            }
+            Some(member) => {
+                let mut required_field = field.clone();
+                required_field.r#type = ScalarType::Number;
+                let value = self.resolve_record_field_with_bindings(
+                    &member.value_id,
+                    0.0,
+                    &required_field,
+                    state,
+                    &mut HashSet::new(),
+                    local_bindings,
+                    snapshots,
+                );
+                result_for_declared_type(value, &field.r#type, &member.value_id)
+            }
+            None => ScalarEvaluation::Error {
+                r#type: field.r#type.clone(),
+                issue_code: "evaluation-collection-index-unavailable".to_owned(),
+                binding_id: None,
+                context: None,
+            },
+        }
     }
 
     // The recursive record projection carries scalar locals, snapshot generation,
@@ -1416,6 +1556,24 @@ impl<'a> ScalarMutationResolver<'a> {
         match &value.value {
             ValidatedScalarProgramCollectionValue::None => Ok(Some(false)),
             ValidatedScalarProgramCollectionValue::Literal(_) => Ok(Some(true)),
+            ValidatedScalarProgramCollectionValue::Range {
+                bounds,
+                source_order,
+            } => evaluate_collection_range(
+                bounds,
+                &MutationEnvironment {
+                    resolver: self,
+                    state,
+                    source_order: *source_order,
+                    local_binding_id: None,
+                    local_binding: None,
+                    local_bindings: Some(local_bindings),
+                    record_map_context: None,
+                    collection_carry_snapshots,
+                    collection_traversal_seen: Some(seen),
+                },
+            )
+            .map(|_| Some(true)),
             ValidatedScalarProgramCollectionValue::Alias(target) => self
                 .resolve_collection_presence_with_bindings(
                     target,
@@ -1660,6 +1818,27 @@ impl<'a> ScalarMutationResolver<'a> {
                 ValidatedScalarProgramCollectionValue::Alias(target) => current = target.clone(),
                 ValidatedScalarProgramCollectionValue::Literal(members) => {
                     break members.get(index as usize)
+                }
+                ValidatedScalarProgramCollectionValue::Range {
+                    bounds,
+                    source_order,
+                } => {
+                    return index_collection_range(
+                        bounds,
+                        &MutationEnvironment {
+                            resolver: self,
+                            state,
+                            source_order: *source_order,
+                            local_binding_id: None,
+                            local_binding: None,
+                            local_bindings: Some(local_bindings),
+                            record_map_context: None,
+                            collection_carry_snapshots: carried_collection_snapshots.as_ref(),
+                            collection_traversal_seen: Some(seen),
+                        },
+                        index as usize,
+                        element_type,
+                    );
                 }
                 ValidatedScalarProgramCollectionValue::Map {
                     source_value_id,
@@ -1999,6 +2178,24 @@ impl<'a> ScalarMutationResolver<'a> {
             ValidatedScalarProgramCollectionValue::Literal(members) => {
                 Ok(Some(members.len() as f64))
             }
+            ValidatedScalarProgramCollectionValue::Range {
+                bounds,
+                source_order,
+            } => evaluate_collection_range(
+                bounds,
+                &MutationEnvironment {
+                    resolver: self,
+                    state,
+                    source_order: *source_order,
+                    local_binding_id: None,
+                    local_binding: None,
+                    local_bindings: Some(local_bindings),
+                    record_map_context: None,
+                    collection_carry_snapshots,
+                    collection_traversal_seen: Some(seen),
+                },
+            )
+            .map(|values| Some(values.len() as f64)),
             ValidatedScalarProgramCollectionValue::Map {
                 source_value_id, ..
             } => self.resolve_collection_length_with_bindings(
@@ -2290,6 +2487,35 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
         )
     }
 
+    fn lookup_for_group_geometry_property_observed<'node>(
+        &self,
+        template_element_id: &str,
+        index: &'node super::types::TypedScalarExpression,
+        point_key: Option<&str>,
+        stage_path: Option<&[String]>,
+        property: &str,
+        target_source_order: f64,
+        property_type: &ScalarType,
+        observer: &mut super::expression_evaluator::ExpressionObserver<'node, '_>,
+    ) -> ScalarEvaluation {
+        crate::evaluation::scalar_expression_runtime::lookup_for_group_geometry_property_observed(
+            self.state,
+            self.resolver,
+            ForGroupGeometryPropertyRequest {
+                current_element_ids: None,
+                template_element_id,
+                index: Some(index),
+                point_key,
+                stage_path,
+                property,
+                target_source_order,
+                current_source_order: Some(self.source_order),
+                property_type,
+            },
+            Some(observer),
+        )
+    }
+
     fn lookup_geometry_builtin_target(
         &self,
         target: &super::types::ScalarExpressionResolvedGeometryTarget,
@@ -2303,6 +2529,19 @@ impl ScalarEvaluationEnvironment for MutationEnvironment<'_, '_, '_> {
             self.source_order,
             target,
         )
+    }
+
+    fn lookup_geometry_builtin_target_observed<'node>(
+        &self,
+        target: &super::types::ScalarExpressionResolvedGeometryTarget,
+        index: &'node super::types::TypedScalarExpression,
+        observe: &mut super::expression_evaluator::ExpressionObserver<'node, '_>,
+    ) -> Result<
+        super::geometry_builtin_runtime::GeometryBuiltinRuntimeTarget,
+        super::geometry_builtin_runtime::GeometryBuiltinRuntimeError,
+    > {
+        crate::evaluation::scalar_expression_runtime::resolve_for_group_geometry_builtin_target_observed(
+            self.state, self.resolver, self.source_order, target, index, observe)
     }
 
     fn lookup_geometry_collection_endpoint_target(
@@ -2637,12 +2876,11 @@ impl ScalarDocumentBindingResolver for ScalarMutationResolver<'_> {
             .map(|(id, field)| {
                 (
                     id.clone(),
-                    self.resolve_record_field_with_bindings(
-                        &projection.source_value_id,
+                    self.resolve_iteration_record_field(
+                        projection,
                         index,
                         field,
                         state,
-                        &mut HashSet::new(),
                         &HashMap::new(),
                         None,
                     ),

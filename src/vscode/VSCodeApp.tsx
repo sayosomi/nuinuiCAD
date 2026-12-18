@@ -9,12 +9,13 @@ import type {
 } from "./protocol";
 import { createVscodeSurfaceFeedbackIncarnationId, type VscodeCanvasFrameIdentity } from "./surfaceFeedbackProtocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElementsWithEngine } from "../geometry/evaluationEngineRouting";
 import type { EvaluateDocumentInput } from "../geometry/rustEvaluationInput";
 import { useCanvasOpenPhaseAwareRustTransport } from "./useCanvasOpenPhaseAwareRustTransport";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
-import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluationStateIsCurrentFor, useEvaluationEngine } from "../geometry/useEvaluationEngine";
 import {
   effectiveCompiledDocument,
@@ -296,7 +297,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const previewActive = useCadDocumentStore((state) => state.previewElements !== null);
   const observationSelectionSubject = useCadUiStore((state) => state.selectionSubject);
   const observationReadOnlyElementIds = useCadUiStore(state => state.canvasReadOnlyElementIds);
-  const observationSelectedElementIds = useCadUiStore((state) => state.selectedElementIds);
+  const observationSelectedElementIds = useCadUiStore(useShallow((state) => state.selectedElementIds));
   const canvasSelectionEligibleElementIds = useCadUiStore((state) => state.canvasSelectionEligibleElementIds);
   const commandErrorEvent = useCadUiStore((state) => state.commandErrorEvent);
   const lastPublishedCommandErrorEventIdRef = useRef<number | null>(null);
@@ -482,9 +483,17 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       message: event.message
     });
   }, [api, commandErrorEvent, latestHostDocumentVersion, surfaceFeedbackIncarnationId]);
+  const draftCandidate = currentCompiledDocument.unassignedReferenceDraft?.compiled;
+  const authoringDraft = draftCandidate && isLastGoodDslDocument(draftCandidate) && !previewActive &&
+    draftCandidate.spans.sourceMap.source === normalizedSourceFor(sourceText) &&
+    draftCandidate.spans.sourceMap.sourceRevision === currentSourceRevision ? draftCandidate : undefined;
+  const localEvaluationDocument = authoringDraft ?? evaluationDocument;
+  const localEvaluationElements = authoringDraft?.document.elements ?? elements;
+  const localEvaluationLimit = authoringDraft?.document.evaluationLimitIndex ?? evaluationLimitIndex;
+  const localEvaluationRevision = authoringDraft ? currentSourceRevision : compiledDocumentRevision;
   const evaluationOptions = useMemo(
-    () => buildEvaluationOptions({ compiledDocument: evaluationDocument, evaluationLimitIndex }),
-    [evaluationDocument, evaluationLimitIndex]
+    () => buildEvaluationOptions({ compiledDocument: localEvaluationDocument, evaluationLimitIndex: localEvaluationLimit }),
+    [localEvaluationDocument, localEvaluationLimit]
   );
   const currentHostGraph = useMemo(() => {
     const publication = multiDocumentGraphPublication;
@@ -554,6 +563,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const activeMultiDocumentRuntimeSnapshot = multiDocumentRuntimeSnapshot?.identityOnly
     ? null
     : multiDocumentRuntimeSnapshot;
+  const graphAuthoringDraft = Boolean(activeMultiDocumentRuntimeSnapshot?.unassignedReferenceDraft &&
+    activeMultiDocumentRuntimeSnapshot.evaluationOnly && activeMultiDocumentRuntimeSnapshot.partialEvaluation);
   const localSourceIsCurrentAndValid =
     currentCompiledDocument.document !== null &&
     currentCompiledDocument.statementMap !== null &&
@@ -577,7 +588,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     elements.length === 0 &&
     !currentCompiledDocument.statements.some(statement => statement.kind === "import");
   const localEvaluationIsActive = authoritativeHostSourceIsApplied && !activeMultiDocumentRuntimeSnapshot &&
-    (previewActive || localSourceIsCurrentAndValid || invalidLocalEmptyPlaceholder);
+    (previewActive || localSourceIsCurrentAndValid || invalidLocalEmptyPlaceholder || Boolean(authoringDraft));
   const staleMultiDocumentRuntimeSnapshot = useMemo<VscodeMultiDocumentCanvasRuntimeSnapshot | null>(() => {
     const publication = currentHostGraph;
     const stale = publication?.canvasRuntime;
@@ -774,10 +785,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       }
     : null;
   const localEvaluationState = useEvaluationEngine(
-    elements,
+    localEvaluationElements,
     evaluationOptions,
-    compiledDocumentRevision,
-    activeMultiDocumentRuntimeSnapshot ? undefined : localEvaluationTransport,
+    localEvaluationRevision,
+    activeMultiDocumentRuntimeSnapshot ? undefined : authoringDraft ? rustTransport.transport : localEvaluationTransport,
     localEvaluationIsActive
   );
   useLayoutEffect(() => {
@@ -788,10 +799,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   // incomplete target-pick placeholder) must not paint the prior document's
   // geometry while the matching empty evaluation is pending.
   const localPresentationEvaluationState =
-    elements.length === 0 &&
-    localEvaluationState.isStale &&
-    (localSourceIsCurrentAndValid || invalidLocalEmptyPlaceholder)
-      ? { ...localEvaluationState, evaluation: emptyEvaluationResult(elements, evaluationOptions) }
+    localEvaluationState.isStale && (authoringDraft ||
+      (elements.length === 0 && (localSourceIsCurrentAndValid || invalidLocalEmptyPlaceholder)))
+      ? { ...localEvaluationState, evaluation: emptyEvaluationResult(localEvaluationElements, evaluationOptions) }
       : localEvaluationState;
   const evaluationState = activeMultiDocumentRuntimeSnapshot
     ? multiDocumentRuntimeEvaluationState
@@ -830,6 +840,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         !authoritativeHostSourceSnapshot || !localEvaluationIsCurrent) return null;
     return {
       normalizedSource: authoritativeHostSourceSnapshot.normalizedSource,
+      localExampleCopyOccurrences: currentHostGraph.localExampleCopyOccurrences,
       graphIdentity: {
         hostDocumentUri: currentHostGraph.hostDocumentUri,
         graphRevision: currentHostGraph.graph.revision,
@@ -2837,7 +2848,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         });
         return;
       }
-      if (message.type === "canvasReferenceCopyProofResult" || message.type === "canvasReferenceCopyOpen" ||
+      if (message.type === "canvasReferenceCopyProofResult" || message.type === "canvasReferenceCopyStaleCandidatesResult" ||
+        message.type === "canvasReferenceCopyOpen" ||
         message.type === "canvasReferenceCopyConfirm" || message.type === "canvasReferenceCopyFinish" ||
         message.type === "canvasReferenceCopyCollectBatch") {
         const receive = drawingCanvasRef.current?.receiveCanvasReferenceCopy;
@@ -3949,13 +3961,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           ? rustTransport.retainedErrorGeometryForInput(activeMultiDocumentRuntimeSnapshot.preparedRustEvaluation.input)
           : undefined}
         staleCanvasPresentation={staleCanvasPresentation}
+        authoringDraft={authoringDraft}
         canvasUpdateProgress={canvasUpdateProgress}
         surfaceFeedbackIncarnationId={surfaceFeedbackIncarnationId}
-        canvasUpdateTerminal={currentCompilerFailure || canvasUpdateGraphIsTerminal || settledImportedCanvasUnavailable
+        canvasUpdateTerminal={!authoringDraft && !graphAuthoringDraft && (currentCompilerFailure || canvasUpdateGraphIsTerminal || settledImportedCanvasUnavailable)
           ? "unavailable"
           : null}
-        compilerFailureMessage={currentCompilerFailure?.message ?? null}
-        suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(currentCompilerFailure && !staleCanvasPresentation)}
+        compilerFailureMessage={authoringDraft || graphAuthoringDraft ? null : currentCompilerFailure?.message ?? null}
+        suppressUnverifiedGeometry={!authoritativeHostSourceIsApplied || Boolean(!authoringDraft && !graphAuthoringDraft && currentCompilerFailure && !staleCanvasPresentation)}
         documentVersion={latestHostDocumentVersion}
         currentSelectionGeneration={currentSelectionGeneration}
         emptyCopyDisplay={emptyCopyDisplay}

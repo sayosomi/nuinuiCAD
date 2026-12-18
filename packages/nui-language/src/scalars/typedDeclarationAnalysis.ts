@@ -96,7 +96,7 @@ export type AdditionalScalarInitializer = {
   computedReceiver?: RecordComputedReceiver;
   computedSource?: DslStatement;
   /** Exact Source slice such as a value-for body or construction input, not a synthesized Record field. */
-  sourceAuthoredExpression?: "valueForBody" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault" | "scalarCarry";
+  sourceAuthoredExpression?: "valueForBody" | "valueForBound" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault" | "scalarCarry";
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the
@@ -810,8 +810,10 @@ export const analyzeTypedDeclarations = ({
   nonProgramBindingIds,
   prepareScalarExpression,
   additionalRecordPropertyResolver,
-  additionalRecordValueResolver
+  additionalRecordValueResolver,
+  analysisOnlyMissingInitializerIndex
 }: {
+  analysisOnlyMissingInitializerIndex?: number;
   statements: readonly DslStatement[];
   stableStatementIdByIndex: ReadonlyMap<number, string>;
   reconciledContainers: ReconciledCadContainerInput;
@@ -1108,7 +1110,9 @@ export const analyzeTypedDeclarations = ({
   const diagnosticStatementFor = (binding: Binding) =>
     additionalInitializerByBindingId.get(binding.id)?.computedSource ?? statements[sourceStatementIndexFor(binding)];
   const analyzesInitializer = (bindingId: BindingId, resolutionMode: string | undefined) =>
-    resolutionMode !== "preResolvedOnly" || additionalInitializerByBindingId.has(bindingId);
+    (analysisOnlyMissingInitializerIndex === undefined ||
+      catalog.bindingsById.get(bindingId)?.statementIndex !== analysisOnlyMissingInitializerIndex) &&
+    (resolutionMode !== "preResolvedOnly" || additionalInitializerByBindingId.has(bindingId));
   const isScalarTypedBinding = (binding: Binding): boolean =>
     binding.kind === "typed" && scalarExpressionTypeOfDslValueType(binding.declaredType) !== null;
 

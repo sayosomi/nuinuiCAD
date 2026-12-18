@@ -1,3 +1,7 @@
+import {
+  formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration,
+  type CompiledDslDocument
+} from "@nuinuicad/nui-language";
 import type { ComputedGeometry } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
@@ -20,6 +24,8 @@ export type CanvasReferenceCopyLeaf = {
   reference: CanonicalGeometrySourceReference;
   /** Already canonical Source, not the UI label or the property's evaluated value. */
   sourceText: string;
+  /** Only a Host-proven local definition copy may require this scope. */
+  moduleDefinitionScope?: string;
 } & (
   | { kind: "geometry" | "point" }
   | { kind: "numericProperty"; property: NumericComputedGeometryProperty }
@@ -63,6 +69,107 @@ export const canvasReferenceCopyLeavesForCandidate = (
     }
   }
   return [...leaves.values()];
+};
+
+/**
+ * Definition-only spelling for one exact authored body declaration in its own
+ * Example. Exports govern access from other scopes, not this authoring route.
+ */
+export const canvasModuleDefinitionReferenceCopyLeaf = (
+  compiled: CompiledDslDocument,
+  runtimeElementId: string,
+  expectedGraphRoot?: string
+): CanvasReferenceCopyLeaf | null => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  const rootDocumentId = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
+  if (!namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
+      (expectedGraphRoot !== undefined && rootDocumentId !== expectedGraphRoot) ||
+      (origin.sourceDocumentId ?? null) !== rootDocumentId ||
+      (origin.moduleDefinitionIdentity?.documentId ?? origin.moduleDefinitionDocumentId ?? null) !== rootDocumentId) return null;
+
+  const instance = namespace.allDeclarations.find(item => item.statementId === origin.instancePath[0]);
+  const definition = namespace.declarationsByScope.get(namespace.scopeIndex.rootScopeId)
+    ?.find(item => item.statementId === origin.moduleDefinitionStatementId);
+  const declarationScope = namespace.scopeIndex.scopeOfStatement.get(origin.sourceStatementIndex);
+  const declaration = declarationScope === undefined ? undefined : namespace.declarationsByScope.get(declarationScope)
+    ?.find(item => item.statementId === origin.sourceStatementId && item.statementIndex === origin.sourceStatementIndex);
+  if (instance?.kind !== "moduleInstance" || namespace.scopeIndex.scopes.get(instance.scopeId)?.kind !== "example" ||
+      definition?.kind !== "moduleDefinition" || definition.scopeId !== namespace.scopeIndex.rootScopeId ||
+      declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
+      declaration.statement.extractPart || !moduleGeometryInterfaceTypeOfElement(declaration.statement)) return null;
+
+  const segments = [declaration.name];
+  let anchor = declaration;
+  const moduleScope = `module:${definition.statementId}`;
+  while (anchor.scopeId !== moduleScope) {
+    const scope = namespace.scopeIndex.scopes.get(anchor.scopeId);
+    if (scope?.kind !== "group" || !scope.parentId) return null;
+    const owner = namespace.declarationsByScope.get(scope.parentId)
+      ?.find(item => item.kind === "group" && item.statementIndex === scope.openingStatementIndex);
+    if (!owner || `group:${owner.statementId}` !== anchor.scopeId) return null;
+    segments.unshift(owner.name);
+    anchor = owner;
+  }
+  const path = { absolute: false, segments };
+  if (resolveAuthoredSourceGeometryDeclaration(namespace, anchor.statementIndex, path)?.statementId !== declaration.statementId) return null;
+
+  const base = formatDslReferencePath(path);
+  const reference = { base };
+  if (!isCanonicalReferencePickReference(reference)) return null;
+  const presentation: ReferencePickCandidateOption = { kind: "geometry", label: declaration.name, reference };
+  return {
+    key: JSON.stringify([referencePickReferenceKey(reference), null]),
+    optionKey: referencePickCandidateOptionKey(presentation),
+    kind: "geometry", presentation, reference, sourceText: base, moduleDefinitionScope: definition.name
+  };
+};
+
+/** Host-published correspondence across independently compiled exact Source. */
+export type CanvasExampleCopyOccurrence = {
+  declarationIndex: number;
+  instanceIndex: number;
+  definitionIndex: number;
+  runtimeElementId: string;
+};
+
+export const canvasExampleCopyOccurrenceFor = (
+  compiled: CompiledDslDocument, runtimeElementId: string, expectedGraphRoot?: string
+): CanvasExampleCopyOccurrence | null => {
+  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
+  const ids = compiled.statementMap?.statementIndexByStatementId;
+  const namespace = compiled.sourceLexicalNamespace;
+  const root = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
+  if (!ids || !namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
+      (expectedGraphRoot !== undefined && root !== expectedGraphRoot) ||
+      (origin.sourceDocumentId ?? null) !== root ||
+      (origin.moduleDefinitionIdentity?.documentId ?? origin.moduleDefinitionDocumentId ?? null) !== root) return null;
+  const instanceIndex = ids.get(origin.instancePath[0]!);
+  const definitionIndex = ids.get(origin.moduleDefinitionStatementId);
+  if (instanceIndex === undefined || definitionIndex === undefined ||
+      compiled.statements[instanceIndex]?.kind !== "moduleInstance" ||
+      compiled.statements[definitionIndex]?.kind !== "moduleDefinition") return null;
+  const scopes = namespace.scopeIndex;
+  const example = scopes.scopeOfStatement.get(instanceIndex);
+  if (!example || scopes.scopes.get(example)?.kind !== "example" ||
+      scopes.scopeOfStatement.get(definitionIndex) !== scopes.rootScopeId) return null;
+  const declaration = compiled.statements[origin.sourceStatementIndex];
+  if (declaration?.kind !== "element" || declaration.extractPart ||
+      !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
+  let owner = scopes.scopeOfStatement.get(origin.sourceStatementIndex);
+  while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
+  if (owner !== `module:${origin.moduleDefinitionStatementId}`) return null;
+  return { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId };
+};
+
+export const hostCanvasExampleCopyOccurrenceFor = (
+  compiled: CompiledDslDocument, runtimeElementId: string, publication: readonly CanvasExampleCopyOccurrence[]
+): CanvasExampleCopyOccurrence | null => {
+  const local = canvasExampleCopyOccurrenceFor(compiled, runtimeElementId);
+  if (!local) return null;
+  const matching = publication.filter(occurrence => occurrence.declarationIndex === local.declarationIndex &&
+    occurrence.instanceIndex === local.instanceIndex && occurrence.definitionIndex === local.definitionIndex);
+  return matching.length === 1 ? matching[0]! : null;
 };
 
 /** Body copy currently uses the existing drawable reference candidate families. */

@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import * as ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const repositoryRoot = path.resolve(".");
 const rootSourceRoot = path.join(repositoryRoot, "src");
@@ -78,8 +79,8 @@ const isWithin = (file: string, directory: string): boolean => {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 };
 
-const isForwardingOnlyLanguageCoreShim = (file: string): boolean => {
-  if (!isWithin(file, rootSourceRoot)) return false;
+const isForwardingOnlyLanguageCoreShim = (file: string, sourceRoot = rootSourceRoot): boolean => {
+  if (!isWithin(file, sourceRoot)) return false;
   const sourceFile = ts.createSourceFile(
     file,
     readFileSync(file, "utf8"),
@@ -96,7 +97,11 @@ const isForwardingOnlyLanguageCoreShim = (file: string): boolean => {
   );
 };
 
-const boundaryViolationFor = (importingFile: string, specifier: string): string | undefined => {
+const boundaryViolationFor = (
+  importingFile: string,
+  specifier: string,
+  isForwardingShim: (file: string) => boolean = isForwardingOnlyLanguageCoreShim
+): string | undefined => {
   if (
     specifier.includes("packages/nui-language/src/") ||
     specifier.startsWith("@nuinuicad/nui-language/src/")
@@ -104,18 +109,35 @@ const boundaryViolationFor = (importingFile: string, specifier: string): string 
     return `direct Language Core package-internal import: ${specifier}`;
   }
   const resolved = resolvedModulePath(importingFile, specifier);
-  if (resolved && isForwardingOnlyLanguageCoreShim(resolved)) {
+  if (resolved && isForwardingShim(resolved)) {
     return `forwarding-only Language Core shim: ${specifier} -> ${path.relative(repositoryRoot, resolved)}`;
   }
   return undefined;
 };
 
-const violationsIn = (files: readonly string[]): string[] => files.flatMap((file) =>
-  moduleSpecifiersIn(readFileSync(file, "utf8"), file).flatMap((specifier) => {
-    const violation = boundaryViolationFor(file, specifier);
-    return violation ? [`${path.relative(repositoryRoot, file)}: ${violation}`] : [];
-  })
-);
+const violationsIn = (
+  files: readonly string[],
+  sourceRoot = rootSourceRoot,
+  classifyShim = isForwardingOnlyLanguageCoreShim
+): string[] => {
+  // These source files are stable within one scan, but not across scans.
+  const shimByPath = new Map<string, boolean>();
+  const isForwardingShim = (file: string): boolean => {
+    if (!isWithin(file, sourceRoot)) return false;
+    const cached = shimByPath.get(file);
+    if (cached !== undefined) return cached;
+    const result = classifyShim(file, sourceRoot);
+    shimByPath.set(file, result);
+    return result;
+  };
+
+  return files.flatMap((file) =>
+    moduleSpecifiersIn(readFileSync(file, "utf8"), file).flatMap((specifier) => {
+      const violation = boundaryViolationFor(file, specifier, isForwardingShim);
+      return violation ? [`${path.relative(repositoryRoot, file)}: ${violation}`] : [];
+    })
+  );
+};
 
 describe("Language Core host import boundary", () => {
   it("does not let checked-in repository consumers reach package internals or forwarding shims", () => {
@@ -123,7 +145,44 @@ describe("Language Core host import boundary", () => {
   }, 30000);
 
   it("has no forwarding-only Language Core root shim remaining", () => {
-    expect(sourceFilesUnder(rootSourceRoot).filter(isForwardingOnlyLanguageCoreShim)).toEqual([]);
+    expect(sourceFilesUnder(rootSourceRoot).filter((file) => isForwardingOnlyLanguageCoreShim(file))).toEqual([]);
+  });
+
+  it("classifies each resolved root file once per scan without hiding changed files on rescan", () => {
+    const fixture = mkdtempSync(path.join(tmpdir(), "nui-import-boundary-"));
+    try {
+      const sourceRoot = path.join(fixture, "src");
+      mkdirSync(sourceRoot);
+      const forwarded = path.join(sourceRoot, "forwarded.ts");
+      const runtime = path.join(sourceRoot, "runtime.ts");
+      const first = path.join(fixture, "first.ts");
+      const second = path.join(fixture, "second.ts");
+      const internal = "@nuinuicad/nui-language/src/dsl/dslDocument";
+      writeFileSync(forwarded, 'export * from "../packages/nui-language/src/dsl/dslDocument";');
+      writeFileSync(runtime, "export const current = true;");
+      writeFileSync(first, `import "./src/forwarded";
+import "./src/runtime";
+import "${internal}";`);
+      writeFileSync(second, `void import("./src/forwarded.ts");
+void import("./src/runtime");`);
+
+      const classify = vi.fn(isForwardingOnlyLanguageCoreShim);
+      const relative = (file: string): string => path.relative(repositoryRoot, file);
+      const direct = `${relative(first)}: direct Language Core package-internal import: ${internal}`;
+      expect(violationsIn([first, second], sourceRoot, classify)).toEqual([
+        `${relative(first)}: forwarding-only Language Core shim: ./src/forwarded -> ${relative(forwarded)}`,
+        direct,
+        `${relative(second)}: forwarding-only Language Core shim: ./src/forwarded.ts -> ${relative(forwarded)}`
+      ]);
+      expect(classify.mock.calls).toEqual([[forwarded, sourceRoot], [runtime, sourceRoot]]);
+
+      writeFileSync(forwarded, "export const current = true;");
+      classify.mockClear();
+      expect(violationsIn([first, second], sourceRoot, classify)).toEqual([direct]);
+      expect(classify.mock.calls).toEqual([[forwarded, sourceRoot], [runtime, sourceRoot]]);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
   });
 
   it("rejects direct package-internal reach-through", () => {

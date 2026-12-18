@@ -1,10 +1,5 @@
-//! End-to-end coverage for Task 25, through the full `evaluate_document_input`
-//! pipeline (hand-built JSON fixtures, mirroring
-//! `scalar_program_integration_tests.rs`'s style): `conditionalGroup.condition`
-//! typed boolean expressions and `forGroup.showGenerated` typed boolean
-//! bindings. Focused unit coverage for the payload decoders themselves lives
-//! in `scalars/condition_expression_payload_tests.rs` and
-//! `scalars/control_boolean_payload_tests.rs`.
+//! End-to-end coverage of typed conditional-group expressions and their
+//! interaction with generated occurrences through evaluate_document_input.
 
 use super::*;
 use serde_json::{json, Value};
@@ -12,7 +7,6 @@ use serde_json::{json, Value};
 fn input(
     elements: Vec<Value>,
     scalar_program: Option<Value>,
-    control_boolean_bindings: Option<Value>,
     condition_expressions: Option<Value>,
 ) -> EvaluationInput {
     EvaluationInput {
@@ -29,7 +23,6 @@ fn input(
         scalar_program,
         binding_versions: None,
         property_bindings: None,
-        control_boolean_bindings,
         condition_expressions,
         text_templates: None,
         text_property_bindings: None,
@@ -57,20 +50,6 @@ fn boolean_statement(binding_id: &str, initializer: Value) -> Value {
         "scopeId": "root",
         "sourceOrder": 0,
         "declaration": {"bindingKind": "const", "declaredType": {"kind": "boolean"}, "initializer": initializer}
-    })
-}
-
-fn number_literal(value: f64) -> Value {
-    json!({ "kind": "numberLiteral", "span": {"start": 0, "end": 1}, "value": value, "type": {"kind": "number"} })
-}
-
-fn number_statement(binding_id: &str, initializer: Value) -> Value {
-    json!({
-        "kind": "declare",
-        "bindingId": binding_id,
-        "scopeId": "root",
-        "sourceOrder": 0,
-        "declaration": {"bindingKind": "const", "declaredType": {"kind": "number"}, "initializer": initializer}
     })
 }
 
@@ -125,17 +104,10 @@ fn branch_point(id: &str, parent_id: &str, branch: &str) -> Value {
     })
 }
 
-fn control_boolean_binding_entry(element_id: &str, parameter_key: &str, binding_id: &str) -> Value {
-    json!({
-        "elementId": element_id, "parameterKey": parameter_key, "bindingId": binding_id,
-        "expectedType": {"kind": "boolean"}
-    })
-}
-
-fn for_group(id: &str, count: f64, show_generated_literal: bool) -> Value {
+fn for_group(id: &str, count: f64) -> Value {
     json!({
         "id": id, "name": id, "type": "forGroup", "activity": "visible",
-        "variableName": "i", "min": 0, "max": count - 1.0, "step": 1.0, "showGenerated": show_generated_literal
+        "variableName": "i", "min": 0, "max": count - 1.0, "step": 1.0
     })
 }
 
@@ -148,7 +120,6 @@ fn boolean_literal_condition_selects_the_then_branch() {
             branch_point("else-point", "if", "else"),
         ],
         Some(program(vec![])),
-        None,
         Some(json!([condition_expression_entry(
             "if",
             boolean_literal(true)
@@ -179,7 +150,6 @@ fn bare_boolean_binding_reference_condition_selects_the_correct_branch() {
             "binding:flag",
             boolean_literal(false),
         )])),
-        None,
         Some(json!([condition_expression_entry(
             "if",
             boolean_reference("binding:flag")
@@ -210,7 +180,6 @@ fn a_poisoned_typed_condition_disables_both_branches() {
             branch_point("else-point", "if", "else"),
         ],
         Some(program(vec![])),
-        None,
         Some(json!([condition_expression_entry(
             "if",
             boolean_reference("binding:missing")
@@ -240,7 +209,6 @@ fn a_plain_legacy_numeric_condition_with_no_condition_expressions_is_unaffected(
         ],
         None,
         None,
-        None,
     ));
 
     assert!(result.errors.is_empty());
@@ -263,7 +231,6 @@ fn evaluates_a_resolved_geometry_property_condition_against_prior_geometry() {
             branch_point("else-point", "if", "else"),
         ],
         Some(program(vec![])),
-        None,
         Some(json!([condition_expression_entry(
             "if",
             geometry_length_positive_expression("ab", 2)
@@ -282,99 +249,40 @@ fn evaluates_a_resolved_geometry_property_condition_against_prior_geometry() {
 }
 
 #[test]
-fn show_generated_literal_false_never_affects_iteration_count_or_rows() {
-    let result = evaluate_document_input(input(
-        vec![point("a", 0.0, 0.0), for_group("loop", 3.0, false)],
-        None,
-        None,
-        None,
-    ));
-
-    assert!(result.errors.is_empty());
-    assert_eq!(
-        result.for_group_effective_show_generated_ids,
-        Vec::<String>::new()
-    );
-}
-
-#[test]
-fn show_generated_bound_true_is_reflected_without_affecting_rows() {
-    let result = evaluate_document_input(input(
-        vec![point("a", 0.0, 0.0), for_group("loop", 3.0, false)],
-        Some(program(vec![boolean_statement(
-            "binding:show",
-            boolean_literal(true),
-        )])),
-        Some(json!([control_boolean_binding_entry(
-            "loop",
-            "showGenerated",
-            "binding:show"
-        )])),
-        None,
-    ));
-
-    assert!(result.errors.is_empty());
-    assert_eq!(result.for_group_effective_show_generated_ids, vec!["loop"]);
-}
-
-#[test]
-fn show_generated_bound_false_keeps_generated_geometry_but_removes_it_from_the_draw_mask() {
-    let template = json!({
-        "id": "copy", "name": "copy", "type": "freePoint", "activity": "visible",
-        "parentGroupId": "loop", "x": 10, "y": 0
-    });
-    let result = evaluate_document_input(input(
-        vec![for_group("loop", 2.0, true), template],
-        Some(program(vec![boolean_statement(
-            "binding:show",
-            boolean_literal(false),
-        )])),
-        Some(json!([control_boolean_binding_entry(
-            "loop",
-            "showGenerated",
-            "binding:show"
-        )])),
-        None,
-    ));
-
-    assert!(result.errors.is_empty());
-    assert_eq!(result.for_group_generated_rows.len(), 2);
-    assert!(result
-        .computed_geometry
+fn generated_visibility_follows_the_authored_drawable_gate_without_affecting_rows() {
+    let evaluate = |visible: bool| {
+        let mut member = point("mark", 10.0, 20.0);
+        member["parentGroupId"] = json!("loop");
+        member["visible"] = json!(visible);
+        evaluate_document_input(input(vec![for_group("loop", 3.0), member], None, None))
+    };
+    let shown = evaluate(true);
+    let hidden = evaluate(false);
+    assert!(shown.errors.is_empty());
+    assert!(hidden.errors.is_empty());
+    assert_eq!(shown.for_group_generated_rows.len(), 3);
+    assert_eq!(hidden.for_group_generated_rows.len(), 3);
+    for (ordinal, (visible, invisible)) in shown
+        .for_group_generated_rows
         .iter()
-        .any(|geometry| geometry["elementId"] == json!("copy@loop:0")));
-    assert!(!result
-        .effective_visible_element_ids
-        .iter()
-        .any(|id| id == "copy@loop:0"));
-    assert!(result.for_group_effective_show_generated_ids.is_empty());
-}
-
-#[test]
-fn show_generated_bound_to_a_wrong_runtime_type_fails_closed_to_hidden() {
-    // The payload's own `expectedType: boolean` passes decode-time
-    // validation (it matches showGenerated's canonical type), but the
-    // *actual* declared statement this bindingId resolves to is a number -
-    // exercising the runtime (not decode-time) fail-closed path.
-    let result = evaluate_document_input(input(
-        vec![point("a", 0.0, 0.0), for_group("loop", 3.0, true)],
-        Some(program(vec![number_statement(
-            "binding:show",
-            number_literal(1.0),
-        )])),
-        Some(json!([control_boolean_binding_entry(
-            "loop",
-            "showGenerated",
-            "binding:show"
-        )])),
-        None,
-    ));
-
-    assert!(result.errors.is_empty());
-    assert_eq!(
-        result.for_group_effective_show_generated_ids,
-        Vec::<String>::new()
-    );
+        .zip(&hidden.for_group_generated_rows)
+        .enumerate()
+    {
+        let id = &visible.generated_element_id;
+        assert_eq!(visible.iteration_index, ordinal);
+        assert_eq!(&invisible.generated_element_id, id);
+        assert!(shown.effective_visible_element_ids.contains(id));
+        assert!(!hidden.effective_visible_element_ids.contains(id));
+        let geometry = |result: &EvaluationPayload| {
+            result
+                .computed_geometry
+                .iter()
+                .find(|geometry| geometry["elementId"] == json!(id))
+                .cloned()
+        };
+        assert!(geometry(&shown).is_some());
+        assert_eq!(geometry(&shown), geometry(&hidden));
+    }
 }
 
 #[test]
@@ -386,7 +294,7 @@ fn a_typed_condition_inside_a_for_group_template_resolves_the_same_branch_on_eve
         "startPoint": {"mode": "reference", "pointId": "a"},
         "endPoint": {"mode": "reference", "pointId": "b"}
     });
-    let for_group_el = for_group("loop", 3.0, false);
+    let for_group_el = for_group("loop", 3.0);
     let if_el = json!({
         "id": "if", "name": "if", "type": "conditionalGroup", "parentGroupId": "loop",
         "activity": "visible", "condition": 0.0, "expanded": true, "elseExpanded": true
@@ -420,7 +328,6 @@ fn a_typed_condition_inside_a_for_group_template_resolves_the_same_branch_on_eve
             "binding:flag",
             boolean_literal(true),
         )])),
-        None,
         Some(json!([condition_expression_entry(
             "if",
             boolean_reference("binding:flag")

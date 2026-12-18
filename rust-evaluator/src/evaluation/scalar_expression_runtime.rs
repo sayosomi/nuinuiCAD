@@ -6,11 +6,11 @@
 use super::numeric_expression::computed_reference_value;
 use super::numeric_expression::parameter_value;
 use super::scalars::{
-    evaluate_typed_expression, ScalarDocumentBindingResolver, ScalarEvaluation,
-    ScalarEvaluationEnvironment, ScalarExpressionOptionalMemberReceiver,
-    ScalarExpressionResolvedGeometryProperty, ScalarExpressionResolvedGeometryTarget,
-    ScalarExpressionResolvedOptionalMemberTarget, ScalarType, ScalarValue, TypedBuiltinArgument,
-    TypedScalarExpression,
+    evaluate_typed_expression, evaluate_typed_expression_internal, ExpressionObserver,
+    ScalarDocumentBindingResolver, ScalarEvaluation, ScalarEvaluationEnvironment,
+    ScalarExpressionOptionalMemberReceiver, ScalarExpressionResolvedGeometryProperty,
+    ScalarExpressionResolvedGeometryTarget, ScalarExpressionResolvedOptionalMemberTarget,
+    ScalarType, ScalarValue, TypedBuiltinArgument, TypedScalarExpression,
 };
 use super::scalars::{GeometryBuiltinRuntimeError, GeometryBuiltinRuntimeTarget};
 use super::types::{
@@ -41,10 +41,10 @@ pub(super) fn text_scalar_environment<'a>(
     }
 }
 
-pub(crate) struct ForGroupGeometryPropertyRequest<'a> {
+pub(crate) struct ForGroupGeometryPropertyRequest<'a, 'node> {
     pub(crate) current_element_ids: Option<&'a HashMap<String, String>>,
     pub(crate) template_element_id: &'a str,
-    pub(crate) index: Option<&'a TypedScalarExpression>,
+    pub(crate) index: Option<&'node TypedScalarExpression>,
     pub(crate) point_key: Option<&'a str>,
     pub(crate) stage_path: Option<&'a [String]>,
     pub(crate) property: &'a str,
@@ -70,6 +70,26 @@ pub(crate) fn for_group_occurrence_element_id(
     target_source_order: f64,
     current_source_order: Option<f64>,
 ) -> Result<String, String> {
+    for_group_occurrence_element_id_observed(
+        state,
+        resolver,
+        template_element_id,
+        index,
+        target_source_order,
+        current_source_order,
+        None,
+    )
+}
+
+fn for_group_occurrence_element_id_observed<'node>(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    template_element_id: &str,
+    index: Option<&'node TypedScalarExpression>,
+    target_source_order: f64,
+    current_source_order: Option<f64>,
+    observer: Option<&mut ExpressionObserver<'node, '_>>,
+) -> Result<String, String> {
     if current_source_order.is_some_and(|source_order| target_source_order >= source_order) {
         return Err("evaluation-collection-index-unavailable".to_owned());
     }
@@ -84,6 +104,7 @@ pub(crate) fn for_group_occurrence_element_id(
         template_element_id,
         index,
         current_source_order,
+        observer,
     )?;
     if !state
         .computed_geometry
@@ -94,12 +115,13 @@ pub(crate) fn for_group_occurrence_element_id(
     Ok(row.generated_element_id.clone())
 }
 
-fn for_group_occurrence_row<'a>(
+fn for_group_occurrence_row<'a, 'node>(
     state: &'a EvaluationState,
     resolver: &dyn ScalarDocumentBindingResolver,
     template_element_id: &str,
-    index: Option<&TypedScalarExpression>,
+    index: Option<&'node TypedScalarExpression>,
     current_source_order: Option<f64>,
+    observer: Option<&mut ExpressionObserver<'node, '_>>,
 ) -> Result<&'a super::types::ForGroupGeneratedRow, String> {
     let rows = state
         .for_group_generated_rows
@@ -107,8 +129,20 @@ fn for_group_occurrence_row<'a>(
         .filter(|row| row.template_element_id == template_element_id)
         .collect::<Vec<_>>();
     let ordinal = if let Some(index) = index {
-        let evaluation =
-            evaluate_document_typed_expression(index, resolver, state, current_source_order);
+        let evaluation = if let Some(observer) = observer {
+            evaluate_typed_expression_internal(
+                index,
+                &ResolverEnvironment {
+                    resolver,
+                    state,
+                    current_source_order,
+                    geometry_element_ids: None,
+                },
+                Some(observer),
+            )
+        } else {
+            evaluate_document_typed_expression(index, resolver, state, current_source_order)
+        };
         match evaluation {
             ScalarEvaluation::Ok {
                 value: ScalarValue::Number(value),
@@ -139,7 +173,16 @@ fn for_group_occurrence_row<'a>(
 pub(crate) fn lookup_for_group_geometry_property(
     state: &EvaluationState,
     resolver: &dyn ScalarDocumentBindingResolver,
-    request: ForGroupGeometryPropertyRequest<'_>,
+    request: ForGroupGeometryPropertyRequest<'_, '_>,
+) -> ScalarEvaluation {
+    lookup_for_group_geometry_property_observed(state, resolver, request, None)
+}
+
+pub(crate) fn lookup_for_group_geometry_property_observed<'node>(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    request: ForGroupGeometryPropertyRequest<'_, 'node>,
+    observer: Option<&mut ExpressionObserver<'node, '_>>,
 ) -> ScalarEvaluation {
     if request
         .property
@@ -151,6 +194,7 @@ pub(crate) fn lookup_for_group_geometry_property(
             request.template_element_id,
             request.index,
             request.current_source_order,
+            None,
         )
         .and_then(|row| {
             state
@@ -174,13 +218,14 @@ pub(crate) fn lookup_for_group_geometry_property(
     let generated_id = if let Some(id) = current_id {
         id.clone()
     } else {
-        match for_group_occurrence_element_id(
+        match for_group_occurrence_element_id_observed(
             state,
             resolver,
             request.template_element_id,
             request.index,
             request.target_source_order,
             request.current_source_order,
+            observer,
         ) {
             Ok(id) => id,
             Err(issue_code) => {
@@ -240,6 +285,25 @@ pub(crate) fn resolve_for_group_geometry_builtin_target(
         current_source_order,
         target,
         geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::StrictBuiltinArgument,
+        None,
+    )
+}
+
+pub(crate) fn resolve_for_group_geometry_builtin_target_observed<'node>(
+    state: &EvaluationState,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    current_source_order: f64,
+    target: &ScalarExpressionResolvedGeometryTarget,
+    index: &'node TypedScalarExpression,
+    observer: &mut ExpressionObserver<'node, '_>,
+) -> Result<GeometryBuiltinRuntimeTarget, GeometryBuiltinRuntimeError> {
+    resolve_for_group_geometry_target_with_mode(
+        state,
+        resolver,
+        current_source_order,
+        target,
+        geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::StrictBuiltinArgument,
+        Some((index, observer)),
     )
 }
 
@@ -256,15 +320,20 @@ pub(crate) fn resolve_for_group_geometry_carry_target(
         current_source_order,
         target,
         geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode::ImmutableCarryValue,
+        None,
     )
 }
 
-fn resolve_for_group_geometry_target_with_mode(
+fn resolve_for_group_geometry_target_with_mode<'node>(
     state: &EvaluationState,
     resolver: &dyn ScalarDocumentBindingResolver,
     current_source_order: f64,
     target: &super::scalars::ScalarExpressionResolvedGeometryTarget,
     mode: geometry_builtin_runtime::GeometryBuiltinTargetResolutionMode,
+    observed_index: Option<(
+        &'node TypedScalarExpression,
+        &mut ExpressionObserver<'node, '_>,
+    )>,
 ) -> Result<super::scalars::GeometryBuiltinRuntimeTarget, super::scalars::GeometryBuiltinRuntimeError>
 {
     let resolve_target = match mode {
@@ -276,16 +345,28 @@ fn resolve_for_group_geometry_target_with_mode(
         }
     };
     if let Some(template_element_id) = target.for_group_template_element_id.as_deref() {
-        let generated_id = for_group_occurrence_element_id(
-            state,
-            resolver,
-            template_element_id,
-            target.for_group_index.as_deref(),
-            target
-                .for_group_target_source_order
-                .unwrap_or(target.statement_index),
-            Some(current_source_order),
-        )
+        let order = target
+            .for_group_target_source_order
+            .unwrap_or(target.statement_index);
+        let generated_id = match observed_index {
+            Some((index, observe)) => for_group_occurrence_element_id_observed(
+                state,
+                resolver,
+                template_element_id,
+                Some(index),
+                order,
+                Some(current_source_order),
+                Some(observe),
+            ),
+            None => for_group_occurrence_element_id(
+                state,
+                resolver,
+                template_element_id,
+                target.for_group_index.as_deref(),
+                order,
+                Some(current_source_order),
+            ),
+        }
         .map_err(|issue_code| match issue_code.as_str() {
             "evaluation-collection-index-invalid" => {
                 super::scalars::GeometryBuiltinRuntimeError::CollectionIndexInvalid
@@ -306,8 +387,9 @@ fn resolve_for_group_geometry_target_with_mode(
     resolve_target(state, current_source_order, target)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum GeometryCollectionLengthLookup {
+    Error(String),
     Unavailable,
     Absent,
     Present(f64),
@@ -329,6 +411,25 @@ fn geometry_collection_length_for_node(
             ..
         } => lookup_geometry_collection_optional_length(state, resolver, collection_value_id, seen),
         GeometryInputCollectionNode::GeometryValueMap { source, .. } => match source {
+            super::types::GeometryInputCollectionSource::Scalar {
+                value_id,
+                captured_members,
+            } => {
+                if let Some(values) = captured_members {
+                    return GeometryCollectionLengthLookup::Present(values.len() as f64);
+                }
+                match resolver.resolve_collection_length_evaluation(
+                    value_id,
+                    state,
+                    &mut HashSet::new(),
+                ) {
+                    Ok(Some(length)) => GeometryCollectionLengthLookup::Present(length),
+                    Err(ScalarEvaluation::Error { issue_code, .. }) => {
+                        GeometryCollectionLengthLookup::Error(issue_code)
+                    }
+                    _ => GeometryCollectionLengthLookup::Unavailable,
+                }
+            }
             super::types::GeometryInputCollectionSource::Value(value_id) => {
                 lookup_geometry_collection_optional_length(state, resolver, value_id, seen)
             }
@@ -390,7 +491,8 @@ fn geometry_collection_length_for_node(
             left_branch,
             right_branch,
         } => match geometry_collection_length_for_node(left_branch, resolver, state, seen) {
-            present @ GeometryCollectionLengthLookup::Present(_) => present,
+            resolved @ (GeometryCollectionLengthLookup::Present(_)
+            | GeometryCollectionLengthLookup::Error(_)) => resolved,
             GeometryCollectionLengthLookup::Absent
             | GeometryCollectionLengthLookup::Unavailable => {
                 geometry_collection_length_for_node(right_branch, resolver, state, seen)
@@ -420,10 +522,21 @@ pub(crate) fn lookup_geometry_collection_node_length(
     resolver: &dyn ScalarDocumentBindingResolver,
     state: &EvaluationState,
 ) -> Option<f64> {
+    lookup_geometry_collection_node_length_result(node, resolver, state)
+        .ok()
+        .flatten()
+}
+
+pub(crate) fn lookup_geometry_collection_node_length_result(
+    node: &GeometryInputCollectionNode,
+    resolver: &dyn ScalarDocumentBindingResolver,
+    state: &EvaluationState,
+) -> Result<Option<f64>, String> {
     match geometry_collection_length_for_node(node, resolver, state, &mut HashSet::new()) {
-        GeometryCollectionLengthLookup::Present(length) => Some(length),
+        GeometryCollectionLengthLookup::Present(length) => Ok(Some(length)),
+        GeometryCollectionLengthLookup::Error(issue_code) => Err(issue_code),
         GeometryCollectionLengthLookup::Absent | GeometryCollectionLengthLookup::Unavailable => {
-            None
+            Ok(None)
         }
     }
 }
@@ -453,9 +566,11 @@ pub(crate) fn resolve_geometry_collection_endpoint_target(
         .get(collection_value_id)
         .cloned()
         .ok_or(GeometryBuiltinRuntimeError::CollectionIndexUnavailable)?;
-    let length = lookup_geometry_collection_node_length(node.as_ref(), resolver, state)
-        .ok_or(GeometryBuiltinRuntimeError::CollectionIndexUnavailable)?;
-    if index >= length {
+    // When cardinality is unavailable, let the selected source resolve so a
+    // structured range error survives instead of becoming "index unavailable".
+    if lookup_geometry_collection_node_length(node.as_ref(), resolver, state)
+        .is_some_and(|length| index >= length)
+    {
         return Err(GeometryBuiltinRuntimeError::CollectionIndexInvalid);
     }
     let member = resolve_geometry_collection_endpoint_member(
@@ -587,7 +702,9 @@ pub(crate) fn lookup_geometry_collection_presence(
     match lookup_geometry_collection_optional_length(state, resolver, collection_value_id, seen) {
         GeometryCollectionLengthLookup::Absent => Some(false),
         GeometryCollectionLengthLookup::Present(_) => Some(true),
-        GeometryCollectionLengthLookup::Unavailable => None,
+        GeometryCollectionLengthLookup::Unavailable | GeometryCollectionLengthLookup::Error(_) => {
+            None
+        }
     }
 }
 
@@ -599,9 +716,9 @@ pub(crate) fn lookup_geometry_collection_length(
 ) -> Option<f64> {
     match lookup_geometry_collection_optional_length(state, resolver, collection_value_id, seen) {
         GeometryCollectionLengthLookup::Present(length) => Some(length),
-        GeometryCollectionLengthLookup::Absent | GeometryCollectionLengthLookup::Unavailable => {
-            None
-        }
+        GeometryCollectionLengthLookup::Absent
+        | GeometryCollectionLengthLookup::Unavailable
+        | GeometryCollectionLengthLookup::Error(_) => None,
     }
 }
 
@@ -651,6 +768,7 @@ pub(crate) fn lookup_geometry_value_binder_property(
         return unavailable_geometry_property(property_type);
     };
     match source {
+        GeometryInputTarget::RangeNumber(_) => unavailable_geometry_property(property_type),
         GeometryInputTarget::Drawable { element_id, .. } => lookup_geometry_property(
             state,
             element_id,
@@ -1178,6 +1296,7 @@ fn optional_geometry_target_present(
             return Ok(false);
         };
         return match source {
+            GeometryInputTarget::RangeNumber(_) => Ok(false),
             GeometryInputTarget::Drawable { element_id, .. } => {
                 let mut bound = target.clone();
                 bound.geometry_value_binder_id = None;
@@ -1235,6 +1354,14 @@ impl ScalarEvaluationEnvironment for ResolverEnvironment<'_> {
         self.resolver.defer_geometry_materialization(demand);
     }
     fn lookup_binding(&self, binding_id: &str) -> ScalarEvaluation {
+        if let Some(GeometryInputTarget::RangeNumber(value)) =
+            self.state.geometry_value_binders.get(binding_id)
+        {
+            return ScalarEvaluation::Ok {
+                r#type: ScalarType::Number,
+                value: ScalarValue::Number(*value),
+            };
+        }
         self.resolver.resolve_binding(binding_id, self.state)
     }
 
