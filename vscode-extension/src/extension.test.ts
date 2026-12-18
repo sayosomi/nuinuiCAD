@@ -27711,6 +27711,109 @@ describe("#2570 S2b2 registered mutation contract", () => {
     }
   });
 
+  it("#2626 reopens the saved unambiguous slot and preserves exact homonymous owners", async () => {
+    const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2626-reopen-")));
+    const root = join(folder, "root.nui");
+    const library = join(folder, "library.nui");
+    const source = [
+      "nui 1", 'import "./library.nui" as lib', "export module Ear() {",
+      "  group first {", "    group shape {",
+      "      line A = segment(start: (0, 0), end: (10, 0))",
+      "      point Dest = coordinate(x: 28, y: 0)",
+      "      extend A#end(to: <?>)", "    }", "  }",
+      "  group other {", "    group shape {",
+      "      line A = segment(start: (100, 0), end: (110, 0))",
+      "      reverse A()",
+      "    }", "  }", "}",
+      "example {", "  instance Demo = Ear()", "  instance Witness = lib::Ear()", "}"
+    ].join("\n");
+    const dependency = [
+      "nui 1", "export module Ear() {", "  group shape {",
+      "    line A = segment(start: (200, 0), end: (210, 0))",
+      "    point Dest = coordinate(x: 228, y: 0)",
+      "    reverse A()", "  }", "}"
+    ].join("\n");
+    let oldHost: ReturnType<typeof createVscodeModuleMultiDocumentHost> | undefined;
+    let oldDocument: TestDocument | undefined;
+    try {
+      await writeFile(library, dependency);
+      await writeFile(root, source);
+      await setupNative(source, "concrete-edge", "<?>", async ({ doc, host, proof }) => {
+        oldHost = host;
+        oldDocument = doc;
+        expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).not.toBeNull();
+      }, root);
+      const savedSource = await readFile(root, "utf8");
+      expect(savedSource).toBe(source);
+      await setupNative(savedSource, "concrete-edge", "<?>", async ({ run, replies, proof, doc, host, emit, patches, rust }) => {
+        expect(host).not.toBe(oldHost);
+        expect(doc).not.toBe(oldDocument);
+        expect(doc.uri.toString()).toBe(oldDocument!.uri.toString());
+        const native = doc as unknown as vscode.TextDocument;
+        const authoring = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
+        const draft = authoring?.compiled.unassignedReferenceDraft;
+        if (!draft?.moduleExtendTo || !isLastGoodDslDocument(draft.compiled)) throw new Error("Missing reopened saved draft");
+        const targetOwner = draft.moduleExtendTo.targetOwnerStatementId;
+        const lines = async (compiled: LastGoodDslDocument) => {
+          const result = evaluationPayloadToResult(await rust.evaluate(
+            compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })
+          ));
+          expect(result.errors).toEqual([]);
+          return compiled.document.elements.filter(element => element.name === "A").map(element => {
+            const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(element.id);
+            const geometry = result.computedGeometry.get(element.id);
+            if (geometry?.kind !== "line" || origin?.kind !== "moduleBody" || !origin.sourceDocumentId) {
+              throw new Error("Missing exact homonymous runtime owner");
+            }
+            return {
+              owner: origin.sourceStatementId, instance: origin.instancePath,
+              document: origin.sourceDocumentId, visible: element.visible,
+              start: geometry.start, end: geometry.end
+            };
+          });
+        };
+        const before = await lines(draft.compiled);
+        expect(before).toHaveLength(3);
+        const exact = before.find(row => row.owner === targetOwner && row.document === native.uri.toString());
+        const sibling = before.find(row => row.owner !== targetOwner && row.document === native.uri.toString());
+        const imported = before.find(row => row.document.endsWith("/library.nui"));
+        expect(exact).toMatchObject({ visible: false });
+        expect(sibling).toMatchObject({ start: { x: 110, y: 0 }, end: { x: 100, y: 0 } });
+        expect(imported).toMatchObject({ start: { x: 210, y: 0 }, end: { x: 200, y: 0 } });
+        expect(sibling?.instance).toEqual(exact?.instance);
+        expect(imported?.instance).not.toEqual(exact?.instance);
+
+        await run();
+        const started = await vi.waitFor(() => {
+          const request = replies().findLast(message => message.type === "referencePickStartRequest");
+          if (!request?.graphSnapshot) throw new Error("No bound Pick in reopened saved document");
+          expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>" });
+          return request.graphSnapshot.result;
+        });
+        expect(started.candidateReferences).toEqual([{ base: "Dest" }]);
+        await emit(started);
+        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "Dest" }] });
+        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "Dest" }]));
+        const next = savedSource.slice(0, proof.from) + "Dest" + savedSource.slice(proof.to);
+        expect(doc.getText()).toBe(next);
+        const completed = await vi.waitFor(async () => {
+          const value = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source !== next) throw new Error("No current completed reopen");
+          return value;
+        });
+        const after = await lines(completed);
+        expect(after).toHaveLength(3);
+        expect(after).toContainEqual(expect.objectContaining({ owner: exact!.owner, document: exact!.document,
+          end: expect.objectContaining({ x: 28, y: 0 }) }));
+        expect(after.find(row => row.owner === sibling!.owner && row.document === sibling!.document)).toEqual(sibling);
+        expect(after.find(row => row.owner === imported!.owner && row.document === imported!.document)).toEqual(imported);
+        expect(await readFile(library, "utf8")).toBe(dependency);
+      }, root);
+    } finally {
+      await rm(folder, { force: true, recursive: true });
+    }
+  });
+
   it.each([
    ["move [A, B](from: LaterB, to: Later)","to","Later","AfterB",38,0],
    ["mirrorMove B(axis1: LaterB, axis2: Later)","axis2","Later","AfterB",7.737556561085974,3.6651583710407243],
