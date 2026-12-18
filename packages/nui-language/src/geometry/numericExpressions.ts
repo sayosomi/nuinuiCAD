@@ -218,6 +218,65 @@ const numericGeometryPropertyAliasPattern = new RegExp(
   "g"
 );
 
+const numericMeasurementNamePattern = (token: string) =>
+  cachedRegExp(`(^|[(,]\\s*)${escapeRegExp(token)}(?=\\s*[,)])`);
+
+/** Reproduce only the normalizer's positional measurement replacements at
+ * already-resolved source occurrences. Never infer a reference from output
+ * text: foreign transforms or mismatched committed output have no projection. */
+export const legacyNumericMeasurementProjection = (
+  source: string,
+  normalized: string,
+  occurrences: readonly { start: number; end: number; token: string; elementId: string }[]
+): ((span: { start: number; end: number }) => { start: number; end: number } | null) | null => {
+  if (!occurrences.length || source !== source.trim() || lowerAuthoredGeometryNumeric(source) !== source) return null;
+  const ordered = [...occurrences].sort((a, b) => a.start - b.start);
+  const byToken = new Map<string, typeof ordered>();
+  let previousEnd = 0;
+  for (const occurrence of ordered) {
+    const { start, end, token, elementId } = occurrence;
+    if (start < previousEnd || start >= end || end > source.length || !elementId ||
+        source.slice(start, end) !== token) return null;
+    const prior = byToken.get(token);
+    if (prior && prior[0]!.elementId !== elementId) return null;
+    if (prior) prior.push(occurrence);
+    else byToken.set(token, [occurrence]);
+    previousEnd = end;
+  }
+
+  let expression = source;
+  const applied: { start: number; end: number; shift: number }[] = [];
+  for (const [token, expected] of [...byToken].sort(([left], [right]) => right.length - left.length)) {
+    const edits: typeof applied = [];
+    let cursor = 0;
+    let mismatched = false;
+    expression = expression.replace(numericMeasurementNamePattern(token), (match: string, prefix: string, index: number) => {
+      const occurrence = expected[cursor++];
+      if (!occurrence) {
+        mismatched = true;
+        return match;
+      }
+      const { start, end, elementId } = occurrence;
+      const shift = applied.reduce((sum, edit) => edit.end <= start ? sum + edit.shift : sum, 0);
+      if (index + prefix.length !== start + shift) {
+        mismatched = true;
+        return match;
+      }
+      edits.push({ start, end, shift: elementId.length - token.length });
+      return prefix + elementId;
+    });
+    if (mismatched || cursor !== expected.length) return null;
+    applied.push(...edits);
+  }
+  if (expression !== normalized) return null;
+  return ({ start, end }) => {
+    if (start < 0 || start >= end || end > source.length ||
+        applied.some(edit => edit.start < end && start < edit.end)) return null;
+    const shift = applied.reduce((sum, edit) => edit.end <= start ? sum + edit.shift : sum, 0);
+    return { start: start + shift, end: end + shift };
+  };
+};
+
 export const normalizeNumericExpressionInput = (
   input: string,
   elements: CadElement[],
@@ -240,7 +299,7 @@ export const normalizeNumericExpressionInput = (
       `$1${element.id}:`
     );
     expression = expression.replace(
-      cachedRegExp(`(^|[(,]\\s*)${escapeRegExp(token)}(?=\\s*[,)])`),
+      numericMeasurementNamePattern(token),
       `$1${element.id}`
     );
   }
