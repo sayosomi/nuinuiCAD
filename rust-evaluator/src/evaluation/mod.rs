@@ -44,6 +44,7 @@ mod for_group_generic_runtime;
 mod for_group_generic_runtime_tests;
 #[cfg(test)]
 mod for_group_tests;
+mod generated_legacy_range_inspection;
 mod geometry_value_kernels;
 mod geometry_value_runtime;
 #[cfg(test)]
@@ -3721,6 +3722,16 @@ fn evaluate_document_input_with_scalar_program(
     let mut inspected_literal_coordinate = None;
     let mut inspected_legacy_coordinate = None;
     let legacy_root_scope = input.module_materialization.is_none();
+    let generated_legacy_selector = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| {
+            input.evaluation_limit_index.is_none()
+                && input.module_materialization.is_none()
+                && binding_versions.is_none()
+        })
+        .and_then(generated_legacy_range_inspection::GeneratedLegacySelector::parse);
+    let mut duplicate_generated_legacy_owner = false;
     let mut duplicate_legacy_owner = false;
     let mut coordinate_attempts = 0u8;
     let evaluation_limit_index = input
@@ -3733,16 +3744,19 @@ fn evaluate_document_input_with_scalar_program(
     let mut element_index_by_id = HashMap::<ElementId, usize>::new();
     for (index, element) in input.elements.iter().enumerate() {
         if let Some(id) = element_id(element) {
-            if element_index_by_id.insert(id, index).is_some()
-                && drawable_inspection_selector
-                    .as_ref()
-                    .is_some_and(|selector| {
-                        selector.is_legacy()
-                            && element.get("id").and_then(Value::as_str)
-                                == Some(selector.element_id.as_str())
-                    })
-            {
-                duplicate_legacy_owner = true;
+            if element_index_by_id.insert(id, index).is_some() {
+                let id = element["id"].as_str();
+                duplicate_legacy_owner |=
+                    drawable_inspection_selector
+                        .as_ref()
+                        .is_some_and(|selector| {
+                            selector.is_legacy() && id == Some(selector.element_id.as_str())
+                        });
+                duplicate_generated_legacy_owner |=
+                    generated_legacy_selector.as_ref().is_some_and(|selector| {
+                        id == Some(selector.owner_element_id.as_str())
+                            || id == Some(selector.template_element_id.as_str())
+                    });
             }
         }
     }
@@ -3786,6 +3800,7 @@ fn evaluate_document_input_with_scalar_program(
         .as_ref()
         .and_then(|value| value.get("dependencyPlans"))
         .cloned();
+    let mut generated_statement_matches = (0u8, 0u8);
     let source_statement_indices = input
         .source_statement_indices
         .as_ref()
@@ -3794,8 +3809,18 @@ fn evaluate_document_input_with_scalar_program(
             entries
                 .iter()
                 .filter_map(|entry| {
+                    let element_id = entry.get("elementId")?.as_str()?;
+                    if let Some(selector) = generated_legacy_selector.as_ref() {
+                        if element_id == selector.owner_element_id {
+                            generated_statement_matches.0 =
+                                generated_statement_matches.0.saturating_add(1);
+                        } else if element_id == selector.template_element_id {
+                            generated_statement_matches.1 =
+                                generated_statement_matches.1.saturating_add(1);
+                        }
+                    }
                     Some((
-                        entry.get("elementId")?.as_str()?.to_owned(),
+                        element_id.to_owned(),
                         entry.get("statementIndex")?.as_u64()? as usize,
                     ))
                 })
@@ -3824,6 +3849,22 @@ fn evaluate_document_input_with_scalar_program(
         .enumerate()
         .filter_map(|(index, element)| element_id(element).map(|id| (id, index)))
         .collect();
+    let generated_terminal = generated_legacy_selector
+        .filter(|selector| {
+            !duplicate_generated_legacy_owner
+                && generated_statement_matches == (1, 1)
+                && selector.admits(&input.elements, &elements_by_id, &source_statement_indices)
+        })
+        .and_then(|selector| {
+            let mut terminal = local_loop_inspection::LocalLoopInspection::parse(
+                &selector.binder_packet(),
+                false,
+            )?;
+            terminal.generated_legacy = Some(
+                generated_legacy_range_inspection::GeneratedLegacyRangeInspection::new(selector)?,
+            );
+            Some(terminal)
+        });
     let local_loop_inspection = input
         .inspection_selector
         .as_ref()
@@ -3868,6 +3909,8 @@ fn evaluate_document_input_with_scalar_program(
                 ))
             .then_some(inspection)
         });
+    let local_loop_inspection = generated_terminal.or(local_loop_inspection);
+
     let mut module_loop_inspection_batch = input
         .inspection_selector
         .as_ref()
@@ -6961,6 +7004,11 @@ fn evaluate_document_input_with_scalar_program(
         &state.computed_geometry_values,
     );
 
+    let generated_legacy_range_inspection_result = state
+        .local_loop_inspection
+        .as_ref()
+        .and_then(|request| request.generated_legacy_result(&state));
+
     EvaluationPayload {
         computed_geometry,
         mirror_copy_previews: state
@@ -7010,6 +7058,7 @@ fn evaluate_document_input_with_scalar_program(
         computed_scalar_bindings,
         computed_scalar_binding_versions,
         inspection_result,
+        generated_legacy_range_inspection_result,
         module_loop_inspection_batch_result: module_loop_inspection_batch
             .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result),
         local_loop_inspection_result: state

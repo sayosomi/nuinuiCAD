@@ -410,6 +410,8 @@ pub struct EvaluationPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) local_loop_inspection_result: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) generated_legacy_range_inspection_result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) module_loop_inspection_batch_result: Option<Value>,
     /// Source-ordered runtime history for every executed or poisoned binding
     /// version, when binding-version evaluation is present.

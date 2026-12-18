@@ -583,6 +583,8 @@ impl InspectionLimits {
 
 pub(crate) struct LocalLoopInspection {
     selector: Value,
+    pub(super) generated_legacy:
+        Option<super::generated_legacy_range_inspection::GeneratedLegacyRangeInspection>,
     limits: InspectionLimits,
     owner: String,
     module_instance: Option<String>,
@@ -843,6 +845,7 @@ impl LocalLoopInspection {
         )?;
         Some(Self {
             selector: selector.clone(),
+            generated_legacy: None,
             limits,
             owner: owner.to_owned(),
             module_instance: module_instance.map(str::to_owned),
@@ -1762,8 +1765,45 @@ impl LocalLoopInspection {
         }
     }
 
+    pub(super) fn begin_generated_frame(
+        &mut self,
+        owner: &str,
+        binding: &str,
+        ordinal: usize,
+        binder: f64,
+        errors: usize,
+    ) {
+        let budget = self.valid
+            && !self.truncated
+            && !self.finished
+            && self.remaining_nodes > 0
+            && self.rows.len() < self.limits.rows
+            && self
+                .invocation
+                .is_some_and(|(route, count)| route == Route::Generic && ordinal < count)
+            && ordinal == self.seen;
+        if let Some(request) = &mut self.generated_legacy {
+            request.begin_frame(owner, binding, ordinal, binder, errors, budget);
+        }
+    }
+
+    pub(super) fn retire_generated_frame(&mut self, errors: usize) {
+        if let Some(request) = &mut self.generated_legacy {
+            request.retire(self.valid.then(|| self.rows.last()).flatten(), errors);
+        }
+    }
+
+    pub(super) fn generated_legacy_result(&self, state: &super::EvaluationState) -> Option<Value> {
+        if !self.valid || !self.finished {
+            return None;
+        }
+        self.generated_legacy
+            .as_ref()?
+            .result(state, self.truncated)
+    }
+
     pub(super) fn result(self) -> Option<Value> {
-        (self.valid && self.finished).then(|| json!({
+        (self.valid && self.finished && self.generated_legacy.is_none()).then(|| json!({
             "selector": self.selector, "status": if self.truncated { "truncated" } else { "complete" },
             "unreached": self.unreached, "failed": self.failed, "nodeCount": self.limits.nodes-self.remaining_nodes, "rows": self.rows
         }))

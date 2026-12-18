@@ -145,6 +145,17 @@ impl<'a> GenericForGroupRuntime<'a> {
             .remove(&iteration_binding_id);
         let ancestor_record_field_count = self.record_fields.len();
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
+            if observing == local_loop_inspection::Observation::Selected {
+                if let Some(request) = state.local_loop_inspection.as_mut() {
+                    request.begin_generated_frame(
+                        &template_for_group_id,
+                        &iteration_binding_id,
+                        iteration_index,
+                        variable_value,
+                        state.errors.len() + state.geometry_value_errors.len(),
+                    );
+                }
+            }
             if geometry_members.is_explicit_none(iteration_index) {
                 state
                     .explicit_none_geometry_binders
@@ -275,6 +286,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                             )
                         },
                     );
+                    request.retire_generated_frame(
+                        state.errors.len() + state.geometry_value_errors.len(),
+                    );
                 }
             } else if observing == local_loop_inspection::Observation::Parent {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
@@ -324,6 +338,28 @@ impl<'a> GenericForGroupRuntime<'a> {
         let Some(generated_id) = element_id(&generated_element) else {
             return;
         };
+        let selected_legacy = state
+            .local_loop_inspection
+            .as_mut()
+            .and_then(|request| request.generated_legacy.as_mut())
+            .and_then(|request| {
+                request.attempt(
+                    &template_id,
+                    &generated_element,
+                    &generated_id,
+                    occurrence_path,
+                    state.elements_by_id.contains_key(&generated_id),
+                )
+            })
+            .filter(|_| {
+                mutation_resolver.is_none()
+                    && !self.entries_by_element_id.contains_key(&template_id)
+                    && !state.geometry_input_targets.contains_key(&template_id)
+                    && !state.computed_geometry.contains_key(&generated_id)
+            });
+        let tracked_legacy_id = selected_legacy.as_ref().map(|_| generated_id.clone());
+        let mut legacy_projection = None;
+        let mut legacy_observation = None;
         if let (Some(admissions), Some(loop_id)) = (self.visibility_admissions.as_mut(), loop_id) {
             admissions.push(GeneratedVisibilityAdmission {
                 id: generated_id.clone(),
@@ -390,19 +426,64 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .as_ref()
                 .map(|p| p as &dyn ScalarDocumentBindingResolver)
                 .unwrap_or(ordinary);
-            match apply_numeric_bindings_in_frame(
-                &generated_element,
-                Some(entries),
-                resolver,
-                self.source_statement_indices.get(&template_id).copied(),
-                state,
-                Some(ancestor_element_id_map),
-            ) {
+            let outcome = if let Some((selector, actual_id)) = selected_legacy
+                .as_ref()
+                .zip(tracked_legacy_id.as_deref())
+                .filter(|(selector, _)| {
+                    selector.admits_entries(entries)
+                        && state
+                            .local_loop_inspection
+                            .as_mut()
+                            .and_then(|request| request.generated_legacy.as_mut())
+                            .is_some_and(|request| request.allows_splice())
+                }) {
+                apply_numeric_bindings_for_legacy_observation(
+                    &generated_element,
+                    Some(entries),
+                    resolver,
+                    self.source_statement_indices.get(&template_id).copied(),
+                    state,
+                    Some(ancestor_element_id_map),
+                    selector.splice_selection(actual_id),
+                )
+                .map(|(element, projection)| {
+                    legacy_projection = projection;
+                    element
+                })
+            } else {
+                apply_numeric_bindings_in_frame(
+                    &generated_element,
+                    Some(entries),
+                    resolver,
+                    self.source_statement_indices.get(&template_id).copied(),
+                    state,
+                    Some(ancestor_element_id_map),
+                )
+            };
+            match outcome {
                 Ok(materialized) => generated_element = materialized,
                 Err(errors) => {
                     state.errors.extend(errors);
                     return;
                 }
+            }
+        }
+        if let Some(selector) = selected_legacy
+            .as_ref()
+            .filter(|_| legacy_projection.is_some())
+        {
+            let actual_expression_bytes = generated_element[&selector.parameter_key]["expression"]
+                .as_str()
+                .map(str::len);
+            if !state
+                .local_loop_inspection
+                .as_mut()
+                .and_then(|request| request.generated_legacy.as_mut())
+                .is_some_and(|request| {
+                    actual_expression_bytes.is_some_and(|bytes| request.allows_parser(bytes))
+                })
+            {
+                legacy_projection = None;
             }
         }
         let generated_index = state.elements_by_id[&generated_id];
@@ -550,7 +631,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     Err(error) => state.errors.push(error),
                 }
             }
-            _ => evaluate_element_by_type(
+            _ => evaluate_element_by_type_with_numeric_observer(
                 generated_id,
                 generated_element,
                 local_variables,
@@ -565,8 +646,37 @@ impl<'a> GenericForGroupRuntime<'a> {
                     by_element_id: self.text_templates_by_element_id,
                     scalar_binding_resolver: active_resolver,
                 },
-                state,
+                (
+                    state,
+                    None,
+                    selected_legacy
+                        .as_ref()
+                        .zip(legacy_projection.as_ref())
+                        .map(|(selector, projection)| {
+                            (
+                                selector.parameter_key.as_str(),
+                                projection.parser_selection(),
+                                &mut legacy_observation,
+                            )
+                        }),
+                ),
             ),
+        }
+        if let (Some(observation), Some(projection), Some(id)) = (
+            legacy_observation,
+            legacy_projection,
+            tracked_legacy_id.as_deref(),
+        ) {
+            if let (Some(span), Some(geometry), Some(request)) = (
+                projection.project_consumed_to_normalized(observation.consumed),
+                state.computed_geometry.get(id),
+                state
+                    .local_loop_inspection
+                    .as_mut()
+                    .and_then(|request| request.generated_legacy.as_mut()),
+            ) {
+                request.record(id, span, observation.value, geometry);
+            }
         }
         execute_transformation_recipes_through(
             self.transformation_recipes,

@@ -44,6 +44,21 @@ impl ValidatedNumericBinding {
         self.parameter_key == key
     }
 
+    pub(super) fn matches_legacy_binder(
+        &self,
+        owner: &str,
+        expression: &str,
+        binder: &str,
+    ) -> bool {
+        self.element_id == owner
+            && self.expression == expression
+            && self.typed_expression.is_none()
+            && self
+                .references
+                .iter()
+                .any(|reference| reference.binding_id == binder)
+    }
+
     /// This decoded builtin can consult drawable stages but cannot read a
     /// scalar binding, directly or through a computed collection operand.
     pub(crate) fn is_binding_free_direct_path_distance(&self) -> bool {
