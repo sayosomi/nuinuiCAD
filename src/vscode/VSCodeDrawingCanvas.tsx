@@ -1,3 +1,5 @@
+import { ImmutableLineRevealOverlay } from "./ImmutableLineRevealOverlay";
+import type { ComputedGeometryValueLine } from "../geometry/evaluationTypes";
 import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import { readDslLocalPublicLayerResetWitness, type DslLayerVisibilityOperation,
   type DslLocalPublicLayerResetWitness } from "@nuinuicad/nui-language";
@@ -144,6 +146,7 @@ export type CanvasDragReleaseHostStatus = {
 };
 
 type VSCodeDrawingCanvasProps = {
+  immutableLineReveal?: ComputedGeometryValueLine | null;
   imageResources?: VscodeCanvasImageResources;
   evaluation: EvaluationResult;
   evaluationState?: EvaluationEngineState;
@@ -258,6 +261,7 @@ export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
 export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeDrawingCanvasProps>(
   function VSCodeDrawingCanvas({
     imageResources = EMPTY_IMAGE_RESOURCES,
+    immutableLineReveal,
     evaluation,
     evaluationState,
     onProductionDrawCompleted,
@@ -2916,6 +2920,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
+          {immutableLineReveal ? <ImmutableLineRevealOverlay line={immutableLineReveal} size={viewportSize} viewport={canvasViewport} /> : null}
           {staleCopyStatus ? (
             <div aria-hidden="true" data-stale-reference-copy-indicator="true" style={{
               position: "absolute", inset: 0, pointerEvents: "none",
@@ -3091,7 +3096,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasModalMode,
       commitGeometryCommand,
       compilerEditingBlocked,
-      canvasTheme, staleCopyStatus,
+      canvasTheme, staleCopyStatus, immutableLineReveal,
       canvasGridSettings,
       dragPreviewScheduler,
       evaluationState,

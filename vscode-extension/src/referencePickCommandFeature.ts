@@ -13,6 +13,7 @@ import * as vscode from "vscode";
 import {
   projectDslRevealRuntimeStatementOwner,
   projectDslRevealRuntimeTarget,
+  projectDslRevealImmutableLine,
   queryDslCanvasRevealSourceTarget,
   sourceOwnerForRuntimeElementId,
   type CompiledDslDocument,
@@ -545,7 +546,10 @@ const revealFromCurrentGraphPublication = (
   const ownerCandidates = id !== null ? [id] : isModuleBodyOwnerAt(compiled, ownerIndex, state.normalizedSourceOffset)
     ? rootModuleBodyIdsAt(authority, ownerIndex)
     : [];
-  if (ownerCandidates.length === 0) return null;
+  const immutableLine = projectDslRevealImmutableLine({
+    target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime
+  });
+  if (ownerCandidates.length === 0 && immutableLine === undefined) return null;
 
   let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: ownerCandidates };
   if (sourceTarget.kind === "semantic") {
@@ -570,6 +574,7 @@ const revealFromCurrentGraphPublication = (
       candidates: directRootTarget ? candidates.map(candidate =>
         candidate !== null && (candidate === expectedDirectId || expectedBodyIds?.has(candidate)) ? candidate : null) : candidates,
       ownerCandidates,
+      ...(immutableLine === undefined ? {} : { immutableLine }),
       unresolvedCause: !destination || !["resolved", "deferred"].includes(reference.resolution)
         ? canvasRevealSemanticResolutionCause(sourceTarget.semantic, compiled)
         : "unresolved"
