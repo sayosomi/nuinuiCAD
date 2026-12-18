@@ -82,7 +82,7 @@ import { sourceReferenceText } from "../model/moduleSemanticCandidateBoundary";
 import type { RibbonPosition } from "../components/commandRibbonFloatingGeometry";
 import type { CommandRibbonPresentationActionItem } from "../components/CommandRibbonView";
 import { LEGACY_CANVAS_THEME, type CanvasTheme } from "../components/canvasTheme";
-import { staleCopyCanvasAppearance } from "./vscodeCanvasTheme";
+import { staleCopyStatusColors } from "./vscodeCanvasTheme";
 import {
   DEFAULT_CANVAS_GRID_SETTINGS,
   type CanvasGridSettings
@@ -1397,11 +1397,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const copyFrameCurrent = copySurfaceCurrent && copyEligible;
     const staleCopyFrame = stalePresentationIsCurrent && !suppressUnverifiedGeometry &&
       canvasPresentation.renderEvaluation === evaluation && canvasPresentation.hasCoherentSnapshot && !canvasModalMode && postCanvasReferenceCopy ? staleCanvasReferenceCopyFrame : null;
-    const staleCopyAppearance = useMemo(
-      () => staleCopyFrame ? staleCopyCanvasAppearance(canvasTheme) : null,
+    const staleCopyStatus = useMemo(
+      () => staleCopyFrame ? staleCopyStatusColors(canvasTheme) : null,
       [canvasTheme, staleCopyFrame]
     );
-    const presentedCanvasTheme = staleCopyAppearance?.theme ?? canvasTheme;
     const [staleCopySubject, setStaleCopySubject] = useState<{
       frame: NonNullable<typeof staleCopyFrame>;
       elementId: string;
@@ -2513,7 +2512,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       runtimeElementIds: runtimeOnlyElementIds,
       evaluationLimitIndex: canvasPresentation.evaluationLimitIndex,
       compiledDocumentRevision: presentationCompiledDocumentRevision,
-      canvasTheme: presentedCanvasTheme,
+      canvasTheme,
       canvasGridSettings,
       canvasModalMode,
       presentation: canvasPresentationAdapter,
@@ -2909,10 +2908,10 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
-          {staleCopyAppearance ? (
-            <div aria-hidden="true" data-stale-reference-copy-backdrop="true" style={{
+          {staleCopyStatus ? (
+            <div aria-hidden="true" data-stale-reference-copy-indicator="true" style={{
               position: "absolute", inset: 0, pointerEvents: "none",
-              boxShadow: `inset 0 0 0 3px ${staleCopyAppearance.edge}`
+              boxShadow: `inset 0 0 0 5px ${staleCopyStatus.edge}`
             }} />
           ) : null}
           {staleCopyChoices && staleCopyFrame ? (
@@ -2958,12 +2957,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
               }}
             />
           ) : null}
-          {staleCopyAppearance || staleCopyHighlight || staleCopyRefused ? (
+          {staleCopyStatus || staleCopyHighlight || staleCopyRefused ? (
             <div role="status" data-stale-reference-copy-selection={staleCopyHighlight ?? undefined}
               data-stale-reference-copy-refused={staleCopyRefused ? true : undefined} style={{
               position: "absolute", bottom: 8, left: "50%", transform: "translateX(-50%)",
-              padding: "4px 8px", borderRadius: 4, pointerEvents: "none", zIndex: 2,
-              background: "var(--vscode-editor-background, Canvas)", color: "var(--vscode-editor-foreground, CanvasText)"
+              boxSizing: "border-box", width: "max-content", maxWidth: "calc(100% - 24px)",
+              padding: "8px 14px", borderRadius: 4, fontWeight: 600, textAlign: "center", pointerEvents: "none", zIndex: 2,
+              background: staleCopyStatus?.edge ?? "var(--vscode-editor-background, Canvas)",
+              color: staleCopyStatus?.text ?? "var(--vscode-editor-foreground, CanvasText)"
             }}>
               {staleCopyRefused
                 ? canvasPresentationAdapter.text("canvas.staleReferenceCopy.refused", document.documentElement.lang.startsWith("ja")
@@ -3082,7 +3083,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasModalMode,
       commitGeometryCommand,
       compilerEditingBlocked,
-      canvasTheme, presentedCanvasTheme, staleCopyAppearance,
+      canvasTheme, staleCopyStatus,
       canvasGridSettings,
       dragPreviewScheduler,
       evaluationState,

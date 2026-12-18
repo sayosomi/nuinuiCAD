@@ -5,7 +5,7 @@ import {
   contrastRatio,
   parseCssColor,
   resolveVSCodeCanvasTheme,
-  staleCopyCanvasAppearance
+  staleCopyStatusColors
 } from "./vscodeCanvasTheme";
 
 const stylesFor = (values: Record<string, string>) => ({
@@ -368,28 +368,21 @@ describe("resolveVSCodeCanvasTheme", () => {
   });
 });
 
-describe("stale reference-copy backdrop", () => {
+describe("stale reference-copy indicator colors", () => {
   it.each([
-    ["#fefefe", "#333333", "#963a05"],
-    ["#1e1e1e", "#e8e8e8", "#ffb43b"]
-  ])("changes a normal %s background without recoloring its geometry", (background, foreground, warning) => {
+    ["#ffffff", "#111111", "#000000"],
+    ["#1e1e1e", "#e8e8e8", "#ffb43b"],
+    ["#eeeeee", "#eeeeee", "#eeeeee"],
+    ["#101010", "#101010", "#101010"]
+  ])("keeps the warning edge and text discernible against theme %s", (background, foreground, warning) => {
     const normal = resolveVSCodeCanvasTheme(stylesFor({
       "--vscode-editor-background": background,
       "--vscode-editor-foreground": foreground,
       "--vscode-editorWarning-foreground": warning
     }));
-    const stale = staleCopyCanvasAppearance(normal);
-    expect(stale.theme.background).not.toBe(normal.background);
-    expect(stale.theme).toEqual({ ...normal, background: stale.theme.background, selectionOutline: stale.theme.selectionOutline });
-    expect(contrastFor(stale.theme.selectionOutline, stale.theme.background)).toBeGreaterThanOrEqual(3);
-    expect(contrastFor(foreground, stale.theme.background)).toBeGreaterThanOrEqual(4.5);
-    expect(contrastFor(stale.edge, stale.theme.background)).toBeGreaterThanOrEqual(3);
+    const marker = staleCopyStatusColors(normal);
+    expect(contrastFor(marker.edge, background)).toBeGreaterThanOrEqual(3);
+    expect(contrastFor(marker.text, marker.edge)).toBeGreaterThanOrEqual(4.5);
     expect(normal.background).toBe(background);
-  });
-
-  it("keeps a legible boundary when the warning seed cannot tint the backdrop", () => {
-    const normal = { ...LEGACY_CANVAS_THEME, warning: LEGACY_CANVAS_THEME.background };
-    const stale = staleCopyCanvasAppearance(normal);
-    expect(contrastFor(stale.edge, stale.theme.background)).toBeGreaterThanOrEqual(3);
   });
 });
