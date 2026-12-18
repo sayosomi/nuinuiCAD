@@ -4480,9 +4480,12 @@ const sameSelectedLegacySelector = (
   candidate.targetPath.length === 0 && sameSpan(candidate.rootSpan, expected.rootSpan) &&
   sameSpan(candidate.targetSpan, expected.targetSpan);
 
-const admitsRootLegacyCoordinateInspection = (compiled: CompiledDslDocument, id: string) => {
+const admitsRootLegacyCoordinateInspection = (
+  compiled: CompiledDslDocument, id: string, key?: LegacyCoordinateKey
+) => {
   const index = compiled.statementMap?.byElementId.get(id)?.statementIndex;
-  if (index === undefined || compiled.moduleRuntimeContext) return false;
+  if (index === undefined || compiled.moduleRuntimeContext ||
+      key !== undefined && compiled.numericBindings?.has(propertyBindingOccurrenceKey(index, key))) return false;
   const statement = compiled.statements[index];
   const element = compiled.sourceElementsByStatementIndex.get(index);
   return statement?.kind === "element" && statement.enclosing === null &&
@@ -4506,7 +4509,7 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
     const source = selectLegacyCoordinateAdditiveTargetAtCaret(compiled, {
       sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
     }, id, site.local, site.offset);
-    if (!source) continue;
+    if (!source || !admitsRootLegacyCoordinateInspection(compiled, id, source.key)) continue;
     if (hit) return null;
     hit = source;
   }
@@ -4519,7 +4522,7 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
 export const isCurrentSelectedLegacyNumericInspectionSelector = (
   compiled: CompiledDslDocument, selector: SelectedLegacyNumericInspectionSelector
 ): boolean => {
-  if (!admitsRootLegacyCoordinateInspection(compiled, selector.elementId)) return false;
+  if (!admitsRootLegacyCoordinateInspection(compiled, selector.elementId, selector.parameterKey)) return false;
   const map = compiled.spans.sourceMap;
   const snapshot = { sourceRevision: map.sourceRevision, normalizedSource: map.source };
   const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, selector.elementId, selector.parameterKey);
@@ -4540,7 +4543,7 @@ export const readDslSelectedLegacyNumericInspectionRow = (
   compiled: CompiledDslDocument, target: DslSelectedLegacyNumericEvaluationTarget,
   result: ScalarInspectionResult | SelectedLegacyNumericInspectionResult | undefined
 ) => {
-  if (!admitsRootLegacyCoordinateInspection(compiled, target.source.elementId)) return null;
+  if (!admitsRootLegacyCoordinateInspection(compiled, target.source.elementId, target.source.key)) return null;
   const expected = legacyAdditiveSelector(compiled, target.source);
   if (result?.status !== "ok" || result.selector.ownerKind !== "drawableLegacyNumeric" || !sameSelectedLegacySelector(target.selector, expected) ||
       !sameSelectedLegacySelector(result.selector, expected) ||

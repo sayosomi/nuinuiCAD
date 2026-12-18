@@ -4,7 +4,7 @@ import { compileCanonicalText, regenerateCanonicalFromModel } from "../document/
 import { traceSelectedNumericMeasurementNames } from "../geometry/numericExpressions";
 import { proveSelectedLegacyPointCoordinate } from "./dslSelectedLegacyNumericProvenance";
 import {
-  queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow,
+  isCurrentSelectedLegacyNumericInspectionSelector, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow,
   type SelectedLegacyNumericInspectionResult
 } from "./dslEvaluationResultQuery";
 
@@ -112,4 +112,18 @@ it("does not authorize an existing typed or literal operand through the legacy q
   const { doc } = compile("nui 1\nconst n: number = 2\n" + row);
   expect(queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 2, character: row.indexOf("+") })).toBeNull();
   expect(queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 2, character: row.lastIndexOf("2") })).toBeNull();
+});
+
+it("#2152 leaves the lower source proof intact but refuses to dispatch for an unselected runtime occurrence", () => {
+  const row = "  point P = coordinate(x: offset + i, y: 0)";
+  const { doc, snapshot, point } = compile([
+    "nui 1", "const offset: number = 8", "for i in range(min: 0, max: 1, step: 1) {", row, "}"
+  ].join("\n"));
+  const proof = proveSelectedLegacyPointCoordinate(doc, snapshot, point.id, "x");
+  expect(proof?.normalized).toBe("offset + i");
+  expect(queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 3, character: row.indexOf("+") })).toBeNull();
+  expect(isCurrentSelectedLegacyNumericInspectionSelector(doc, {
+    ownerKind: "drawableLegacyNumeric", mode: "ordinary", elementId: point.id, parameterKey: "x",
+    rootSpan: { start: 0, end: 10 }, targetSpan: { start: 7, end: 8 }, targetPath: []
+  })).toBe(false);
 });
