@@ -3129,7 +3129,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  const missingCaretCases = ["hidden", "visible", "missing", "same-name", "read-only", "becomes-read-only", "rejected", "interposed", "duplicate", "ja", "ja-rejected", "stale-caret", "disposed", "provisional", "provisional-in-flight"] as const;
+  const missingCaretCases = ["hidden", "hidden-other-canvas", "visible", "missing", "same-name", "read-only", "becomes-read-only", "rejected", "interposed", "duplicate", "ja", "ja-rejected", "stale-caret", "disposed", "provisional", "provisional-in-flight"] as const;
   type RegisteredCanvasCase = {
     name: string;
     imported: boolean;
@@ -3165,7 +3165,10 @@ describe("VS Code production document lifecycle", () => {
     { name: "#2161 multiple Canvas selections and held native Snapshot", snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1716 exact aliased Canvas Snapshot", aliasRoot: true, snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     ...missingCaretCases.map(snapshotMissingCaret => ({
-      name: `#1716 hands off when only another Source has a caret (${snapshotMissingCaret})`, snapshotMissingCaret,
+      name: snapshotMissingCaret.startsWith("hidden")
+        ? `#2619 first Snapshot right-click (${snapshotMissingCaret === "hidden" ? "Source focused" : "another Canvas focused"})`
+        : `#1716 hands off when only another Source has a caret (${snapshotMissingCaret})`,
+      snapshotMissingCaret,
       snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true,
       identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"],
     })),
@@ -4171,8 +4174,47 @@ describe("VS Code production document lifecycle", () => {
               if (snapshotMissingCaret === "becomes-read-only") mocks.historyFilesystemWritable = false;
               return editor;
             });
+            const captureSnapshotMenu = async (activeCanvasTab: boolean) => {
+              const cursor = pointer(5, -20);
+              await act(async () => {
+                fireEvent.contextMenu(viewport, { button: 2, clientX: cursor.x, clientY: cursor.y });
+                await Promise.all([...pending]);
+              });
+              const menu = JSON.parse(viewport.dataset.vscodeContext!) as Record<string, unknown>;
+              expect(menu).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasHasSelection": true });
+              const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")).contributes as {
+                commands: { command: string; enablement: string }[];
+                menus: { "webview/context": { command: string; when: string; group: string }[] };
+              };
+              const menuRows = manifest.menus["webview/context"].filter(item => item.group === "1_modification@9");
+              expect(menuRows).toHaveLength(1);
+              const [row] = menuRows;
+              const keys = {
+                webviewId: "nuinuiCAD.canvas",
+                webviewSection: menu.webviewSection,
+                nuinuiCAD: {
+                  activeCanvasTab,
+                  ...Object.fromEntries(Object.entries(menu).filter(([name]) => name.startsWith("nuinuiCAD."))
+                    .map(([name, value]) => [name.slice("nuinuiCAD.".length), value])),
+                },
+              };
+              expect(runInNewContext(row!.when, keys)).toBe(true);
+              const command = manifest.commands.find(item => item.command === row!.command)!;
+              expect(runInNewContext(command.enablement, keys)).toBe(true);
+              const context = { ...menu, webview: "nuinuiCAD.canvas" };
+              const invoke = (menuContext: unknown = context) => act(async () => {
+                await commandHandlerFor(row!.command)!(menuContext);
+                await Promise.all([...pending]);
+              });
+              return { context, invoke };
+            };
             try {
-              await invokeSnapshot();
+              if (snapshotMissingCaret.startsWith("hidden")) {
+                const { invoke } = await captureSnapshotMenu(true);
+                await invoke();
+              } else {
+                await invokeSnapshot();
+              }
               if (snapshotMissingCaret === "disposed") {
                 expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(1);
                 const closed = enforceNativePanelLifetime(snapshotPanel);
@@ -4231,7 +4273,7 @@ describe("VS Code production document lifecycle", () => {
               if (snapshotMissingCaret === "provisional") {
                 expect(viewport.querySelector(".canvas-overlap-candidate-menu--ordinary")).not.toBeNull();
               }
-              if (snapshotMissingCaret === "hidden") {
+              if (snapshotMissingCaret.startsWith("hidden")) {
                 const returnToCanvas = () => {
                   snapshotPanel.active = true;
                   mocks.activeTabInput = canvasTab.input;
@@ -4244,14 +4286,65 @@ describe("VS Code production document lifecycle", () => {
                 expect(toView.slice(startView).filter(message =>
                   message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot")).toHaveLength(0);
                 expect(toHost.slice(startHost).filter(message => message.type === "canvasCommit")).toHaveLength(0);
-                // Only a new explicit editor event plus a new Canvas invocation
-                // may proceed to the ordinary exact Source insertion.
+                expect(snapshotPanel.active).toBe(false);
+                expect(mocks.activeTabInput).toBe(sourceTab.input);
+                expect(latestContextValueFor("nuinuiCAD.activeCanvasTab")).toBe(false);
+                // An inactive Canvas with no explicit caret neither edits nor opens another handoff.
+                const beforeCaret = await captureSnapshotMenu(false);
+                await beforeCaret.invoke();
+                expect(mocks.showTextDocument.mock.calls.slice(beforeShows)).toHaveLength(2);
+                // Set the caret, then produce a fresh menu without moving native focus to this Canvas.
                 editor.selection.active.line = startCursor;
                 editor.selection.active.character = 0;
                 for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, kind: 1 });
-                returnToCanvas();
+                const { context: nativeMenu, invoke: invokeMenu } = await captureSnapshotMenu(false);
                 holdSnapshotCommit = true;
-                await invokeSnapshot();
+                let otherPanel: TestPanel | undefined;
+                const otherSnapshots = () => otherPanel?.webview.postMessage.mock.calls.filter(([message]) =>
+                  message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot");
+                if (snapshotMissingCaret === "hidden-other-canvas") {
+                  other.languageId = "nui";
+                  mocks.activeTextEditor = otherEditor;
+                  mocks.activeTabInput = otherTab.input;
+                  sourceGroup.activeTab = otherTab;
+                  commandHandlerFor("nuinuiCAD.openCanvas")!();
+                  otherPanel = mocks.panels.at(-1)!;
+                  expect(otherPanel).not.toBe(snapshotPanel);
+                  mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+                  const otherCanvasTab = { input: mocks.activeTabInput };
+                  const otherGroup = { viewColumn: 3, tabs: [otherCanvasTab], activeTab: otherCanvasTab };
+                  mocks.tabGroupsForDefinition = [...mocks.tabGroupsForDefinition!, otherGroup];
+                  mocks.historyActiveGroupOverride = otherGroup;
+                  mocks.visibleTextEditors = [editor, otherEditor];
+                  expect(otherPanel.active).toBe(true);
+                  expect(otherPanel.visible).toBe(true);
+                  expect(snapshotPanel.visible).toBe(true);
+                  await act(async () => {
+                    emitTabsChange();
+                    emitPanelViewState(otherPanel!);
+                    await messageHandlerFor(otherPanel!)({ type: "webviewReady" });
+                    await messageHandlerFor(otherPanel!)({ type: "webviewAuthoritativeDocumentReady", documentVersion: other.version });
+                    for (const listener of mocks.selectionChangeListeners) listener({ textEditor: otherEditor, kind: 1 });
+                    await publishSingleNativeDefinitionSelection(otherPanel!, other, "point-b", 13);
+                    await Promise.all([...pending]);
+                  });
+                  await invokeSnapshot();
+                  expect(otherSnapshots()).toHaveLength(1); // Palette still targets this other Canvas.
+                }
+                await invokeMenu({ ...nativeMenu, webview: "nuinuiCAD.outputPreview" });
+                await invokeMenu({ ...nativeMenu, "nuinuiCAD.canvasSnapshotDocument": other.uri.toString() });
+                await invokeMenu({ ...nativeMenu, "nuinuiCAD.canvasSnapshotIncarnation": "retired-renderer" });
+                await invokeMenu({ ...nativeMenu, "nuinuiCAD.canvasSnapshotGeneration": -1 });
+                await invokeMenu({ ...nativeMenu, "nuinuiCAD.canvasSnapshotEvaluationRequestRevision": -1 });
+                mocks.historyFilesystemWritable = false;
+                await invokeMenu(nativeMenu);
+                mocks.historyFilesystemWritable = true;
+                expect(toView.slice(startView).filter(message =>
+                  message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot")).toHaveLength(0);
+                if (otherPanel) expect(otherSnapshots()).toHaveLength(1);
+                await invokeMenu(nativeMenu);
+                if (otherPanel) expect(otherSnapshots()).toHaveLength(1);
+                expect(snapshotPanel.active).toBe(false);
                 expect(toView.slice(startView).filter(message =>
                   message.type === "canvasCommand" && message.commandId === "duplicateAsSnapshot")).toHaveLength(1);
                 const commit = toHost.slice(startHost).filter(message => message.type === "canvasCommit");
@@ -4283,6 +4376,9 @@ describe("VS Code production document lifecycle", () => {
                 expect(document.getText()).toBe(source.slice(0, offset) + insertedText + source.slice(offset));
                 expect(document.version).toBe(2);
                 expect(other.getText()).toBe(otherSource);
+                await invokeMenu(nativeMenu);
+                expect(editor.edit).toHaveBeenCalledTimes(1);
+                expect(otherEditor.edit).not.toHaveBeenCalled();
               }
             } finally {
               mocks.historyActiveGroupOverride = undefined;

@@ -59,7 +59,8 @@ const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.selectParentGroup", canvasSelectionEnablement],
   ["nuinuiCAD.selectInstance", `${canvasWhen} && nuinuiCAD.canvasCanSelectInstance`],
   ["nuinuiCAD.exportCurrentOutput", "nuinuiCAD.outputPreviewExportAvailable"],
-  ["nuinuiCAD.duplicateAsSnapshot", duplicateSnapshotEnablement]
+  ["nuinuiCAD.duplicateAsSnapshot", duplicateSnapshotEnablement],
+  ["nuinuiCAD.webview.duplicateAsSnapshot", "nuinuiCAD.canvasSnapshotReady"]
 ]);
 
 const expectedPaletteScope = new Map<string, string>([
@@ -88,6 +89,7 @@ const expectedPaletteScope = new Map<string, string>([
   ["nuinuiCAD.selectInstance", canvasWhen],
   ["nuinuiCAD.exportCurrentOutput", outputPreviewWhen],
   ["nuinuiCAD.duplicateAsSnapshot", activeCanvasTabWhen],
+  ["nuinuiCAD.webview.duplicateAsSnapshot", "false"],
   ["nuinuiCAD.createFreePointAtPointer", coordinatePointCreationPaletteWhen]
 ]);
 

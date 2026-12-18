@@ -6423,12 +6423,7 @@ export const activate = (
     }
   });
 
-  const executeCanvasCommand = (commandId: VscodeCanvasCommandId): void => {
-    const session = canvasSessionForCommand();
-    if (!session) {
-      void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas", extensionDisplayLanguage()));
-      return;
-    }
+  const executeCanvasCommandForSession = (session: DocumentSession, commandId: VscodeCanvasCommandId): void => {
     if (commandId === "duplicateAsSnapshot") {
       if (activeSnapshotSourceHandoffs.has(session)) return;
       const observation = ordinaryDefinitionObservation(session);
@@ -6502,6 +6497,42 @@ export const activate = (
       return;
     }
     void session.panel.webview.postMessage({ type: "canvasCommand", commandId } satisfies ExtensionToVscodeMessage);
+  };
+
+  const executeCanvasCommand = (commandId: VscodeCanvasCommandId): void => {
+    const session = canvasSessionForCommand();
+    if (!session) {
+      void vscode.window.showErrorMessage(canvasPresentationTextFor("canvas.noActiveCanvas", extensionDisplayLanguage()));
+      return;
+    }
+    executeCanvasCommandForSession(session, commandId);
+  };
+
+  const duplicateAsSnapshotFromCanvasMenu = (context?: unknown): void => {
+    if (typeof context !== "object" || context === null || !vscode.window.state.focused) return;
+    const captured = context as Record<string, unknown>;
+    const documentUri = captured["nuinuiCAD.canvasSnapshotDocument"];
+    const incarnationId = captured["nuinuiCAD.canvasSnapshotIncarnation"];
+    if (captured.webview !== nuiCanvasViewType || captured.webviewSection !== "element" ||
+        captured["nuinuiCAD.canvasSnapshotReady"] !== true ||
+        typeof documentUri !== "string" || !documentUri || typeof incarnationId !== "string" || !incarnationId) return;
+    const matching = sessions.valuesForSurface("canvas").filter(candidate =>
+      candidate.panel.visible && candidate.hostDocumentUri === documentUri &&
+      surfaceFeedbackDiagnostics.isConfirmedIncarnation(candidate.surfaceFeedbackSession, incarnationId));
+    if (matching.length !== 1) return;
+    const [session] = matching;
+    if (!session || session.document.version !== captured["nuinuiCAD.canvasSnapshotDocumentVersion"]) return;
+    const observation = ordinaryDefinitionObservation(session);
+    if (!observation?.nativeSelection ||
+        observation.nativeSelection.generation !== captured["nuinuiCAD.canvasSnapshotGeneration"] ||
+        observation.compiledDocumentRevision !== captured["nuinuiCAD.canvasSnapshotCompiledRevision"] ||
+        observation.evaluationRequestRevision !== captured["nuinuiCAD.canvasSnapshotEvaluationRequestRevision"]) return;
+    // Existing handoff requires an active Canvas and owns its exact tab checks.
+    // Never refocus Source from an inactive context or fall back to another Canvas.
+    const position = sourceAuthoringPositionFeature.explicitEditorPositionFor(session.document);
+    if (!position && (!session.panel.active || canvasSessionForCommand() !== session)) return;
+    if (position && vscode.workspace.fs.isWritableFileSystem?.(session.document.uri.scheme) === false) return;
+    executeCanvasCommandForSession(session, "duplicateAsSnapshot");
   };
 
   const goToSourceDefinition = (context?: unknown, shortcutProbeId?: number): void => {
@@ -6993,6 +7024,7 @@ export const activate = (
     toggleCanvasGridSnapCommand,
     canvasGridCommandFeature,
     ...canvasCommandDisposables,
+    vscode.commands.registerCommand("nuinuiCAD.webview.duplicateAsSnapshot", duplicateAsSnapshotFromCanvasMenu),
     webviewContextCommandAliases,
     closeDocumentListener,
     disposeAllSessions,
