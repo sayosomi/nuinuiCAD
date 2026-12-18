@@ -342,6 +342,7 @@ export const createScalarInspectionCapture = (
     elementId: string;
     argumentSlot?: number;
     carryBindingId?: string;
+    generated?: boolean;
   }
 ): ScalarInspectionCapture => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
@@ -426,7 +427,7 @@ export const createScalarInspectionCapture = (
       const boundedGeneratedProperty = boundedGeneratedRoot && root.kind === "geometryProperty";
       let mappedPropertyCount = 0;
       const proveDrawable = root.type?.kind === "number" && !boundedGeneratedProperty ? runtimeDrawableProof(elements) : undefined;
-      const proveGenerated = allowOptional && (!limits || boundedGeneratedRoot) && selector.mode === "ordered"
+      const proveGenerated = graphLine?.generated ? (id: string) => id === graphLine.elementId && chargeProof() : allowOptional && (!limits || boundedGeneratedRoot) && selector.mode === "ordered"
         ? runtimeGeneratedTemplateProof(elements, chargeProof) : undefined;
       while (pending.length) {
         const node = pending.pop()!;

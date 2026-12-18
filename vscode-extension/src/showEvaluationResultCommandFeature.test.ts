@@ -2790,6 +2790,109 @@ it("#2160 graph import selects the exact caller's mapped member and refuses a si
   }
 });
 
+it("#2160 keeps caller-qualified Module generated geometry exports distinct through real Rust", async () => {
+  const provider = [
+    "nui 1", "export module Pattern(n: number) {",
+    "  for i in range(min: 2, max: 4, step: 2) {",
+    "    line H = segment(start: (0, i * 10), end: (n + 10 * i, i * 10))", "  }",
+    "  const Early: line = H[0]", "  const Late: line = H[0 + 1]",
+    "  export { First: Early, Second: Late }", "}"
+  ].join("\n");
+  const lines = [
+    "nui 1", 'import "./parts.nui" as lib', "instance A = lib::Pattern(n: 10)", "instance B = lib::Pattern(n: 20)",
+    "const A0: number = A.First#length", "const A1: number = A.Second#length",
+    "const B0: number = B.First#length", "const B1: number = B.Second#length",
+    "instance Off(enabled: false) = lib::Pattern(n: 30)",
+    "const Unavailable: number = Off.Second#length",
+    "instance Failed = lib::Pattern(n: 1 / 0)",
+    "const Broken: number = Failed.Second#length"
+  ];
+  const harness = await graphSetup(lines.join("\n"), { language: "en",
+    sources: new Map([["file:///tmp/parts.nui", provider]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  let actual: EvaluationPayload | undefined;
+  harness.request.mockImplementation(async input => (actual = await rust.evaluateInput(input)));
+  try {
+    for (const [caseIndex, expected] of [30, 50, 40, 60].entries()) {
+      const line = caseIndex + 4;
+      const character = caseIndex % 2 === 0 ? lines[line]!.indexOf(".") + 2 : lines[line]!.indexOf("#length") + 2;
+      const caret = { line, character };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphLineRead?.selection.kind).toBe("generatedProperty");
+      expect(target?.selector?.targetPath).toEqual([]);
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const reference = evaluateElementsReference(compiled!.document.elements, {
+        ...options, inspectionSelector: target?.selector, graphLineInspection: target?.graphLineRead
+      });
+      expect(readDslEvaluationResult(target!, reference)).toEqual({ kind: "number", value: expected });
+      await harness.run();
+      expect(harness.request).toHaveBeenCalledTimes(caseIndex + 1);
+      expect(actual?.inspectionResult).toEqual(reference.inspectionResult);
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items[0]?.label).toMatch(new RegExp(`^${expected}( ?mm)?$`));
+      picker.select(0);
+      picker.accept();
+      await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenLastCalledWith(String(expected)));
+    }
+    const selected = harness.request.mock.calls[1]![0];
+    const sibling = harness.request.mock.calls[3]![0];
+    const primaryProof = selected.moduleMaterialization?.selectedGraphLineProof;
+    const siblingProof = sibling.moduleMaterialization?.selectedGraphLineProof;
+    if (!primaryProof || !siblingProof) throw new Error("Missing actual selected Graph proofs");
+    const normalMaterialization = { ...selected.moduleMaterialization! };
+    delete normalMaterialization.selectedGraphLineProof;
+    const { inspectionResult: captured, ...selectedGeometry } = await rust.evaluateInput(selected);
+    expect(captured?.status).toBe("ok");
+    expect(await rust.evaluateInput({ ...selected, inspectionSelector: undefined,
+      moduleMaterialization: normalMaterialization })).toEqual(selectedGeometry);
+    const wrongSibling = await rust.evaluateInput({ ...selected, moduleMaterialization: {
+      ...selected.moduleMaterialization!,
+      selectedGraphLineProof: { ...siblingProof, bindingId: primaryProof.bindingId,
+        sourceOrder: primaryProof.sourceOrder, instanceIds: primaryProof.instanceIds }
+    } });
+    expect(wrongSibling.inspectionResult).toMatchObject({ status: "unavailable" });
+
+    const selectProperty = (line: number) => {
+      harness.fixture.editor.selection.active = { line, character: lines[line]!.indexOf("#length") + 2 };
+    };
+    harness.request.mockImplementationOnce(async input => {
+      const payload = await rust.evaluateInput(input);
+      const proof = input.moduleMaterialization?.selectedGraphLineProof;
+      expect(payload.inspectionResult?.status).toBe("ok");
+      return { ...payload, forGroupGeneratedRows: payload.forGroupGeneratedRows?.map(row =>
+        row.templateElementId === proof?.elementId && row.iterationIndex === 1
+          ? { ...row, occurrencePath: [{ templateForGroupId: row.forGroupId, iterationIndex: 0 }] }
+          : row) };
+    });
+    selectProperty(5);
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    selectProperty(9);
+    await harness.run();
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    const beforeFailure = harness.request.mock.calls.length;
+    selectProperty(11);
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(beforeFailure + 1);
+    expect(actual?.errors.length).toBeGreaterThan(0);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+    const previousAttempts = harness.request.mock.calls.length;
+    harness.retire();
+    selectProperty(5);
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(previousAttempts);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+  } finally {
+    await rust.dispose();
+  }
+});
+
 it("#2160 graph generated line requires its actually observed ordinal and exact published path", async () => {
   const lines = [
     "nui 1", 'import "./parts.nui" as lib', "instance Imported = lib::Piece()",

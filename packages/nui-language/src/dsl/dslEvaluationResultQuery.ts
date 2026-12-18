@@ -3910,7 +3910,10 @@ export const queryDslEvaluationResult = (
     const initializer = owner.statement.payloadSpans.initializer;
     if (!root || !initializer || initializer.end - initializer.start > maxInspectionBytes) return null;
     if (runtime && root.span.start >= initializer.start && root.span.end <= initializer.end) {
-      const proofToken = root.kind === "geometryProperty" && root.property === "length" ? root.propertySpan
+      const proofToken = root.kind === "geometryProperty" && root.property === "length" ?
+        root.forGroupOccurrenceTemplateElementId &&
+          classifyDslCaretHit(caretSpan(root.elementNameSpan), local, logical.logicalText.length) !== "none"
+          ? root.elementNameSpan : root.propertySpan
         : root.kind === "call" && root.name === "distance" ? root.nameSpan : undefined;
       if (proofToken && classifyDslCaretHit(caretSpan(proofToken), local, logical.logicalText.length) !== "none") {
         // A builtin operand authorizes its enclosing scalar call; selecting the
@@ -4917,7 +4920,8 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
   if (graphLine) {
     const capture = result.inspectionResult;
     const echo = capture?.selector;
-    const row = capture?.status === "ok" && capture.nodes.length === 1 ? capture.nodes[0] : undefined;
+    const generated = graphLine.selection.kind === "generatedProperty" ? graphLine.selection : undefined;
+    const row = capture?.status === "ok" && (generated || capture.nodes.length === 1) ? capture.nodes[0] : undefined;
     if (!selector || selector.graphLineCallerId !== graphLine.callerInstanceId ||
         selector.bindingId !== graphLine.bindingId || selector.sourceOrder !== graphLine.sourceOrder ||
         !target.selectedModuleInstanceIds || !sameRuntimePath(target.selectedModuleInstanceIds, graphLine.selectedModuleInstanceIds) ||
@@ -4932,6 +4936,25 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
         !row || row.path.length || !sameSpan(row.span, selector.targetSpan) || row.value.kind !== "number" ||
         !Number.isFinite(row.value.value) || capture.ownerRoot.kind !== "number" ||
         !Object.is(capture.ownerRoot.value, row.value.value)) return null;
+    if (generated) {
+      const index = capture.nodes[1];
+      if (selector.mode !== "ordered" || !index || index.path.length !== 1 || index.path[0]?.role !== "index" ||
+          !sameSpan(index.span, generated.indexSpan) || index.value.kind !== "number" ||
+          !Number.isSafeInteger(index.value.value) || index.value.value < 0) return null;
+      const ordinal = index.value.value;
+      const rows = result.forGroupGeneratedRows;
+      if (!rows || rows.length > maxInspectionNodes) return null;
+      let actual: string | undefined;
+      for (const occurrence of rows) {
+        if (occurrence.templateElementId !== graphLine.elementId || occurrence.iterationIndex !== ordinal) continue;
+        if (actual !== undefined || occurrence.forGroupId !== generated.loopId || occurrence.occurrencePath.length !== 1 ||
+            occurrence.occurrencePath[0]?.templateForGroupId !== generated.loopId ||
+            occurrence.occurrencePath[0]?.iterationIndex !== ordinal) return null;
+        actual = occurrence.generatedElementId;
+      }
+      const geometry = actual === undefined ? undefined : result.computedGeometry?.get(actual);
+      if (geometry?.kind !== "line" || !Object.is(geometry.length, row.value.value)) return null;
+    }
   } else if (selector?.graphLineCallerId) return null;
   const ordered = selector?.mode === "ordered" || target.requiresExecutionOrdering;
   const read = (binding: BindingProof, allowHistoryOnly: boolean) => {

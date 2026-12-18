@@ -719,6 +719,9 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (!value) return setReason(text.noValue);
     if (target.value.graphLineRead) {
       const read = target.value.graphLineRead;
+      if (read.selection.kind === "generatedProperty" && value.kind === "number") {
+        return setResults([successRowForLength(value.value, "line", locale, target.value.expression)]);
+      }
       return setResults([successRowForSelectedInspection({ expression: target.value.expression, value,
         ...(read.selection.kind === "property" ? { lengthPresentation: { kind: "drawable", elementId: read.elementId } } : {})
       }, evaluated.evaluation, locale)]);

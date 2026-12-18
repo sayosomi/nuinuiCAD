@@ -740,6 +740,7 @@ export const evaluateElements = (
       elementId: graphLine.elementId,
       argumentSlot: graphLine.selection.kind === "builtinArgument" ? graphLine.selection.slot : undefined,
       carryBindingId: graphCarry?.carryBindingId,
+      generated: graphLine.selection.kind === "generatedProperty",
       acceptsFrame: root => inspectionSelector.ownerKind === undefined &&
         graphLine.callerInstanceId === inspectionSelector.graphLineCallerId && graphLine.bindingId === inspectionSelector.bindingId &&
         graphLine.sourceOrder === inspectionSelector.sourceOrder &&

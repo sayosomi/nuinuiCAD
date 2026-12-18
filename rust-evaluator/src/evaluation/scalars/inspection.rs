@@ -156,6 +156,9 @@ enum GraphLineBacking {
 )]
 enum GraphLineSelection {
     Property,
+    GeneratedProperty {
+        loop_id: String,
+    },
     BuiltinArgument {
         slot: usize,
     },
@@ -178,6 +181,13 @@ impl SelectedGraphLineProof {
                     ..
                 },
             ) => element_id == &self.element_id && property == "length",
+            (GraphLineSelection::GeneratedProperty { .. }, _) => {
+                self.backing == GraphLineBacking::Module
+                    && self.instance_ids.len() == 1
+                    && generated_geometry_property_index(root)
+                        .is_some_and(|(template, _)| template == self.element_id)
+                    && matches!(root, Node::GeometryProperty { property, .. } if property == "length")
+            }
             (
                 GraphLineSelection::BuiltinArgument { slot },
                 Node::Call {
@@ -238,6 +248,19 @@ impl SelectedGraphLineProof {
             lookup(&self.element_id).filter(|element| element_type(element) == Some(backing_type))
         else {
             return false;
+        };
+        let backing = if let GraphLineSelection::GeneratedProperty { loop_id } = &self.selection {
+            if backing.get("parentGroupId").and_then(Value::as_str) != Some(loop_id.as_str()) {
+                return false;
+            }
+            let Some(owner) =
+                lookup(loop_id).filter(|element| element_type(element) == Some("forGroup"))
+            else {
+                return false;
+            };
+            owner
+        } else {
+            backing
         };
         // Keep the compiler-proven caller chain separate from the backing.
         // Ordinary groups may intervene, but no unmatched conditional, loop,
@@ -1103,7 +1126,27 @@ impl InspectionSelector {
         } else {
             0
         };
-        if 4096 + identity_bytes.saturating_add(carry_bytes).saturating_mul(6) > MAX_BYTES {
+        let generated_bytes = if let Some(selection) = raw.get("selection").filter(|selection| {
+            selection.get("kind").and_then(Value::as_str) == Some("generatedProperty")
+        }) {
+            let Some(loop_id) = selection
+                .get("loopId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= MAX_BYTES)
+            else {
+                return;
+            };
+            loop_id.len()
+        } else {
+            0
+        };
+        if 4096
+            + identity_bytes
+                .saturating_add(carry_bytes)
+                .saturating_add(generated_bytes)
+                .saturating_mul(6)
+            > MAX_BYTES
+        {
             return;
         }
         self.graph_line_proof = SelectedGraphLineProof::deserialize(raw)
@@ -2424,6 +2467,13 @@ impl InspectionFrame {
         } else {
             InspectionLane::Ordered
         };
+        let scoped_generated = selector.graph_line_proof.as_ref().and_then(|proof| {
+            matches!(
+                proof.selection,
+                GraphLineSelection::GeneratedProperty { .. }
+            )
+            .then_some(proof.element_id.as_str())
+        });
         Self::with_address(
             selector.root_span,
             &selector.target_path,
@@ -2432,6 +2482,7 @@ impl InspectionFrame {
             |id| scoped_backing == Some(id) || prove_drawable(id),
             prove_carry,
             generated_state,
+            scoped_generated,
             lane,
             MAX_NODES,
             None,
@@ -2456,6 +2507,7 @@ impl InspectionFrame {
             drawable_provenance(state),
             None,
             None,
+            None,
             InspectionLane::Drawable,
             MAX_NODES,
             None,
@@ -2475,6 +2527,7 @@ impl InspectionFrame {
             selector.target_span,
             root,
             |_| false,
+            None,
             None,
             None,
             InspectionLane::Transformation,
@@ -2514,6 +2567,7 @@ impl InspectionFrame {
             drawable_provenance(state),
             None,
             generated_state,
+            None,
             lane,
             budget.nodes,
             Some(budget),
@@ -2529,6 +2583,7 @@ impl InspectionFrame {
         mut prove_drawable: impl FnMut(&str) -> bool,
         prove_carry: Option<&CarryProvenanceProof<'_>>,
         generated_state: Option<&EvaluationState>,
+        scoped_generated: Option<&str>,
         lane: InspectionLane,
         node_budget: usize,
         budget: Option<&OccurrenceBudget<'_>>,
@@ -2571,9 +2626,13 @@ impl InspectionFrame {
         // The budgeted caller only passes generated state for a directly
         // selected generated property or borrowed index; no additional carrier is admitted.
         let bounded_borrow = budget.is_some() && generated_state.is_some();
-        let mut prove_generated = generated_state
-            .filter(|_| allow_optional)
-            .map(|state| generated_template_provenance(state, charge_proof));
+        let mut prove_generated = generated_state.filter(|_| allow_optional).map(|state| {
+            let mut ordinary = generated_template_provenance(state, charge_proof);
+            move |id: &str| match scoped_generated {
+                Some(template) => template == id && charge_proof(),
+                None => ordinary(id),
+            }
+        });
         let allow_indexed_property = budget.is_none()
             && matches!(
                 lane,

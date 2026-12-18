@@ -17,6 +17,7 @@ const sameIdentity = (a: QualifiedIdentity | undefined, b: QualifiedIdentity | u
 
 type Selection =
   | { kind: "property"; span: DslSpan }
+  | { kind: "generatedProperty"; span: DslSpan; loopId: string; indexSpan: DslSpan }
   | { kind: "builtinArgument"; span: DslSpan; slot: number }
   | { kind: "carryProperty"; span: DslSpan; carryBindingId: string; ownerStatementId: string; nextElementId: string };
 
@@ -82,7 +83,13 @@ export const proveGraphLineRead = (
 
   let source;
   let elementId: string;
-  if (selection.kind === "property" && plainLength(node) && node.elementId) {
+  const generated = selection.kind === "property" && node.kind === "geometryProperty" && node.property === "length" &&
+    node.type?.kind === "number" && node.elementId === null && node.forGroupOccurrenceTemplateElementId &&
+    node.forGroupOccurrenceIndex?.type?.kind === "number" && Number.isFinite(node.targetSourceOrder) &&
+    !node.collectionValueId && !node.geometryCollectionPropertyArgument && !node.geometryValueOccurrence &&
+    !node.geometryValueBinderId && !node.geometryCarryBindingId && !node.forGroupInputBindingId &&
+    !node.forGroupOccurrencePointKey && finalStage(node.stagePath) ? node : undefined;
+  if (selection.kind === "property" && node.kind === "geometryProperty" && (generated || plainLength(node))) {
     const sites = site.geometryProperties;
     if (sites.length !== 1) return null;
     const property = sites[0]!;
@@ -90,9 +97,10 @@ export const proveGraphLineRead = (
         property.target.property !== node.property || property.property !== node.property ||
         property.geometryName !== node.elementName || !sameSpan(property.span, node.span) ||
         !sameSpan(property.elementNameSpan, node.elementNameSpan) || !sameSpan(property.propertySpan, node.propertySpan) ||
-        !sameSpan(selection.span, node.propertySpan) || !sameSpan(property.target.referenceSpan, node.span)) return null;
+        !(sameSpan(selection.span, node.propertySpan) || generated && sameSpan(selection.span, node.elementNameSpan)) ||
+        !sameSpan(property.target.referenceSpan, node.span)) return null;
     source = property.target;
-    elementId = node.elementId;
+    elementId = generated?.forGroupOccurrenceTemplateElementId ?? node.elementId!;
   } else if (selection.kind === "builtinArgument" && node.kind === "call" && node.name === "distance" &&
       node.target?.kind === "builtin" && node.target.name === node.name && site.ast.kind === "call" &&
       site.ast.name === node.name && sameSpan(site.ast.nameSpan, node.nameSpan) &&
@@ -123,6 +131,34 @@ export const proveGraphLineRead = (
   if (!entry || entry.elementId !== elementId || !finalStage(entry.stagePath) ||
       !sameIdentity(entry.exported.exportedIdentity, source.exportedIdentity) ||
       !sameIdentity(entry.exported.ownerModuleDefinitionIdentity, caller.definition.identity)) return null;
+
+  if (generated) {
+    if (!entry.generated || !sameRuntimePath(entry.generated.indexPath, caller.path) ||
+        !sameRuntimePath(entry.generated.templateOwnerPath, caller.path) ||
+        compiled.bindingVersions?.requiresExecutionOrdering !== true) return null;
+    const templateOrigin = materialization.originByRuntimeElementId.get(elementId);
+    const templateIdentity = materialization.runtimeIdentityByElementId.get(elementId);
+    const loopId = entry.generated.loopId;
+    const loopOrigin = loopId ? materialization.originByRuntimeElementId.get(loopId) : undefined;
+    const loopIdentity = materialization.runtimeIdentityByElementId.get(loopId);
+    const loopStatement = loopOrigin?.sourceDocumentId
+      ? runtime.graph.nodes.get(loopOrigin.sourceDocumentId)?.artifact.parsed.statements[loopOrigin.sourceStatementIndex] : undefined;
+    if (loopStatement?.kind !== "element" || loopStatement.type !== "forGroup" ||
+        templateOrigin?.kind !== "moduleBody" || loopOrigin?.kind !== "moduleBody" ||
+        !templateOrigin.sourceIdentity || !loopOrigin.sourceIdentity ||
+        !sameRuntimePath(templateOrigin.runtimeInstancePath, caller.path) ||
+        !sameRuntimePath(loopOrigin.runtimeInstancePath, caller.path) ||
+        !sameIdentity(templateOrigin.moduleDefinitionIdentity, caller.definition.identity) ||
+        !sameIdentity(loopOrigin.moduleDefinitionIdentity, caller.definition.identity) ||
+        templateIdentity?.kind !== "moduleBody" ||
+        !sameRuntimePath(templateIdentity.path, [...caller.path, templateOrigin.sourceStatementId]) ||
+        loopIdentity?.kind !== "moduleBody" ||
+        !sameRuntimePath(loopIdentity.path, [...caller.path, loopOrigin.sourceStatementId])) return null;
+    return makeReceipt(materialization, generated, {
+      kind: "generatedProperty", span: selection.span, loopId, indexSpan: generated.forGroupOccurrenceIndex!.span
+    }, { elementId, callerInstanceId: caller.id, ids: [caller.id], backingSource: templateOrigin.sourceIdentity, backing: "module" }, version);
+  }
+  if (entry.generated) return null;
 
   const origin = materialization.originByRuntimeElementId.get(elementId);
   const path = origin?.runtimeInstancePath;
