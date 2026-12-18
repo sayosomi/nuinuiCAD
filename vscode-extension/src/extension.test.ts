@@ -26788,6 +26788,82 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  it("#2623 accepts a valid disabled point and a preview-only mirror in the released Module closure", async () => {
+    const draft = moduleCopy(complete
+      .replace("Top: A", "Top: <?>")
+      .replace("point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)",
+        "point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0, enabled:false)\n" +
+        "line Preview = mirrorCopy(axis1: From, axis2: To, baseLines: [Copy.Top])"));
+    await setupNative(draft, "Top", "<?>", async ({ run, replies, emit, patches, proof, rust }) => {
+      await run();
+      const started = await vi.waitFor(() => {
+        const result = replies().findLast(reply => reply.type === "referencePickStartRequest")?.graphSnapshot?.result;
+        if (!result) throw new Error("No registered final slot with ordinary dependent drawables");
+        return result;
+      });
+      await emit(started);
+      let completedRuntime = false;
+      mocks.evaluateRust = async input => {
+        const result = await rust.evaluateInput(input);
+        const disabled = input.elements.find(element => element.name === "AfterCopy");
+        const preview = input.elements.find(element => element.name === "Preview");
+        if (!disabled || !preview) return result;
+        completedRuntime = true;
+        expect(result.errors).toEqual([]);
+        expect(result.evaluatedElementIds).toEqual(expect.arrayContaining([disabled.id, preview.id]));
+        expect(result.effectiveEnabledElementIds).not.toContain(disabled.id);
+        expect(result.computedGeometry.some(item => item.elementId === disabled.id || item.elementId === preview.id)).toBe(false);
+        expect(result.mirrorCopyPreviews?.some(item => item.elementId === preview.id)).toBe(true);
+        return result;
+      };
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+      expect(completedRuntime).toBe(true);
+    });
+  });
+
+  it.each(["geometry", "observation"] as const)(
+    "#2623 refuses a completed Module copy when Rust omits its released drawable's %s",
+    async missing => {
+      const source = moduleCopy(complete.replace("Top: A", "Top: <?>"));
+      await setupNative(source, "Top", "<?>", async ({ run, replies, doc, emit, patches, rust }) => {
+        await run();
+        const started = await vi.waitFor(() => {
+          const result = replies().findLast(reply => reply.type === "referencePickStartRequest")?.graphSnapshot?.result;
+          if (!result) throw new Error("No registered final Module copy slot");
+          return result;
+        });
+        expect(started.candidateReferences).toContainEqual({ base: "A" });
+        await emit(started);
+        let incompleteFinal = false;
+        mocks.evaluateRust = async input => {
+          const result = await rust.evaluateInput(input);
+          const consumer = input.elements.find(element => element.name === "AfterCopy");
+          if (!consumer) return result;
+          const generated = input.elements.filter(element => element.name === "Top" || element.name === "Bottom");
+          expect(generated).toHaveLength(2);
+          expect(generated.every(element => result.computedGeometry.some(shape => shape.elementId === element.id))).toBe(true);
+          expect(result.errors).toEqual([]);
+          expect(result.effectiveEnabledElementIds).toContain(consumer.id);
+          expect(result.evaluatedElementIds).toContain(consumer.id);
+          expect(result.computedGeometry.find(shape => shape.elementId === consumer.id)).toMatchObject({ kind: "point", x: 25, y: 0 });
+          incompleteFinal = true;
+          return {
+            ...result,
+            ...(missing === "geometry"
+              ? { computedGeometry: result.computedGeometry.filter(shape => shape.elementId !== consumer.id) }
+              : { evaluatedElementIds: result.evaluatedElementIds.filter(id => id !== consumer.id) })
+          };
+        };
+        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+        await vi.waitFor(() => expect(patches.length + mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0));
+        expect(incompleteFinal).toBe(true);
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(source);
+      });
+    }
+  );
+
   it.each(["file", "Module"] as const)("rechecks the saved dependency after final Copy evaluation in %s, before editing", async mode => {
     const source = complete.replace("Top: A", "Top: <?>");
     const initial = mode === "Module" ? moduleCopy(source) : source;
