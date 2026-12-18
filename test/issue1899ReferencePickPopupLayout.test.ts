@@ -584,6 +584,8 @@ for i in range(min: 0, max: 2, step: 1) {
   line Mark = segment(start: (120, -105), end: (140, -105))
 }
 line Probe = offset(sources: [Front::Seam], distance: 3, side: @left, closed: false, suppressTrimWarnings: false)
+// Keep the hovered layout probe independent of the operand under edit.
+line PickTarget = offset(sources: [Front::Seam], distance: 8, side: @left, closed: false, suppressTrimWarnings: false, visible: false)
 `;
 
 const compileCombinedFixture = () => {
@@ -604,15 +606,15 @@ const compileCombinedFixture = () => {
     evaluation
   });
   const browseCandidates = referencePickCandidates({ compiled, evaluation, target: null });
-  const targetOffset = combinedSource.indexOf("Front::Seam", combinedSource.indexOf("line Probe")) + 2;
+  const targetOffset = combinedSource.indexOf("Front::Seam", combinedSource.indexOf("line PickTarget")) + 2;
   const target = queryDslReferencePickTarget({
     source,
     position: targetOffset,
     semantic: { sourceRevision, sourceText: combinedSource, compiled }
   });
-  if (!target) throw new Error("combined fixture Probe does not have a Reference Pick target");
+  if (!target) throw new Error("combined fixture PickTarget does not have a Reference Pick target");
   const targetProof = referencePickTargetProofFor(combinedSource, target);
-  if (!targetProof) throw new Error("combined fixture Probe target does not produce a valid proof");
+  if (!targetProof) throw new Error("combined fixture PickTarget does not produce a valid proof");
   const documentUri = "file:///issue1899-combined.nui";
   const startSession = (requestId: number, mode: "browse" | "target-bound") => {
     const request = {
