@@ -1324,13 +1324,15 @@ describe("VS Code extension manifest keybindings", () => {
         command: "nuinuiCAD.explainEmptyCanvasDefinitionShortcut",
         key: "f12",
         mac: "f12",
-        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyDefinition && !nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.canvasCanDefineGeneratedSelection && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus && !inputFocus && !terminalFocus"
+        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyDefinition && !nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasCanExplainMultiDefinition && !nuinuiCAD.canvasCanDefineGeneratedSelection && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainMissingDefinition && !nuinuiCAD.webviewEditableFocus && !inputFocus && !terminalFocus",
+        args: { canvasDefinitionShortcut: true }
       },
       {
         command: "nuinuiCAD.goToSourceDefinition",
         key: "f12",
         mac: "f12",
-        when: canvasDefinitionKeybindingWhen
+        when: canvasDefinitionKeybindingWhen,
+        args: { canvasDefinitionShortcut: true }
       }
     ];
     const newBindingCommands = expectedNewBindings.map(({ command }) => command);

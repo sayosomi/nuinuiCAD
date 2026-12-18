@@ -1860,7 +1860,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }> | null>([]);
   useEffect(() => {
     const recordKey = (event: KeyboardEvent) => {
-      if (event.key !== "F12" || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== "F12" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const keys = nativeDefinitionKeys.current;
       if (!keys) return;
       if (keys.length >= 8) {
@@ -1871,8 +1871,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const state = useCadUiStore.getState();
       const id = state.selectedElementId;
       const version = latestHostDocumentVersionRef.current;
-      if (canvasFocusRef.current !== document.activeElement) return;
-      const eligible = state.selectionSubject.kind === "elements" && state.selectedElementIds.length === 1;
+      const eligible = !event.repeat && canvasFocusRef.current === document.activeElement &&
+        state.selectionSubject.kind === "elements" && state.selectedElementIds.length === 1;
       keys.push({
         at: event.timeStamp >= 1e12 ? event.timeStamp : performance.timeOrigin + event.timeStamp,
         documentVersion: version, runtimeElementId: eligible ? id : null,
@@ -3124,6 +3124,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
               : pending.range.from === message.localRange?.from && pending.range.to === message.localRange?.to) &&
             currentGeneratedDefinitionProof(message.generation) !== null
         });
+      } else if (message.type === "canvasSourceDefinitionShortcutRetire") {
+        const keys = nativeDefinitionKeys.current;
+        const key = keys?.[0];
+        // Normal F12 (including a native refusal) owns one receipt, even
+        // when it produces no navigation request. Menus never retire a key.
+        if (key && key.at <= message.invokedAt) keys?.shift();
       } else if (message.type === "canvasSourceDefinitionShortcutProbe") {
         nativeDefinitionShortcutProbe.current = null;
         const state = useCadUiStore.getState();
@@ -3152,14 +3158,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           (nativeDefinitionShortcutProbe.current === message.shortcutProbeId && document.hasFocus() &&
             canvasFocusRef.current === document.activeElement);
         if (message.shortcutProbeId !== undefined) nativeDefinitionShortcutProbe.current = null;
-        else {
-          const keys = nativeDefinitionKeys.current;
-          // The normal native binding already confirmed this exact selection.
-          // Retire only its own receipt rather than eating a later key.
-          const first = keys?.[0];
-          if (first?.selectionGeneration === message.selectionGeneration &&
-              first?.runtimeElementId === message.selectedRuntimeElementId) keys?.shift();
-        }
         lastGeneratedDefinitionRequest.current = null;
         const expectedDocumentVersion = latestHostDocumentVersionRef.current;
         const generatedGeneration = message.generatedGeneration;

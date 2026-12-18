@@ -6652,22 +6652,42 @@ export const activate = (
     goToSourceDefinition(undefined, ticket.probeId);
   };
 
+  const canvasDefinitionShortcutSession = (): DocumentSession | undefined => {
+    const active = canvasSessionForCommand();
+    const visible = sessions.valuesForSurface("canvas").filter(session => session.panel.visible);
+    // A key can arrive before the Workbench's active editor update reaches
+    // the extension. Only the visible Canvas paired with that Source qualifies.
+    return active?.panel.active ? active : visible.length === 1 && visible[0] === lastActiveCanvasSession &&
+      vscode.window.activeTextEditor?.document === visible[0]?.document ? visible[0] : undefined;
+  };
+
+  const retireCanvasDefinitionShortcut = (
+    session = canvasDefinitionShortcutSession(), invokedAt = performance.timeOrigin + performance.now()
+  ): void => {
+    pendingDefinitionShortcut = null;
+    if (!session?.webviewReady) return;
+    void session.panel.webview.postMessage({ type: "canvasSourceDefinitionShortcutRetire", invokedAt } satisfies ExtensionToVscodeMessage);
+  };
+
+  const isCanvasDefinitionShortcut = (context: unknown): boolean =>
+    typeof context === "object" && context !== null && "canvasDefinitionShortcut" in context &&
+    context.canvasDefinitionShortcut === true;
+
   const goToSourceDefinitionFromCanvasShortcut = (): void => {
     const invokedAt = performance.timeOrigin + performance.now();
     pendingDefinitionShortcut = null;
-    const active = canvasSessionForCommand();
-    if (active?.panel.active && (active.generatedSelection || canvasRefusalGateFor(active, "overlap") !== undefined ||
-        canvasMissingDefinitionFor(active) || (ordinaryDefinitionObservation(active)?.nativeSelection?.count ?? 0) > 1)) {
+    const session = canvasDefinitionShortcutSession();
+    if (session?.panel.active && (session.generatedSelection || canvasRefusalGateFor(session, "overlap") !== undefined ||
+        canvasMissingDefinitionFor(session) || (ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1)) {
+      retireCanvasDefinitionShortcut(session, invokedAt);
       goToSourceDefinition();
       return;
     }
-    const visible = sessions.valuesForSurface("canvas").filter(session => session.panel.visible);
-    // The Workbench can route a key before its active editor update reaches
-    // the extension. Only the one visible Canvas paired with that same Source
-    // can accept a probe while the two surfaces are exchanging focus.
-    const session = active?.panel.active ? active : visible.length === 1 && visible[0] === lastActiveCanvasSession &&
-      vscode.window.activeTextEditor?.document === visible[0]?.document ? visible[0] : undefined;
-    if (!session?.webviewReady || session.authoritativeDocumentVersion !== session.document.version) return;
+    if (!session?.webviewReady) return;
+    if (session.authoritativeDocumentVersion !== session.document.version) {
+      retireCanvasDefinitionShortcut(session, invokedAt);
+      return;
+    }
     const probeId = ++definitionShortcutProbeSequence;
     const documentVersion = session.document.version;
     pendingDefinitionShortcut = { session, probeId, documentVersion };
@@ -6860,7 +6880,8 @@ export const activate = (
   );
   const explainEmptyCanvasDefinitionShortcutCommand = vscode.commands.registerCommand(
     "nuinuiCAD.explainEmptyCanvasDefinitionShortcut", (context?: unknown) => {
-      if (context !== undefined) return;
+      if (isCanvasDefinitionShortcut(context)) retireCanvasDefinitionShortcut();
+      else if (context !== undefined) return;
       const session = canvasSessionForCommand();
       if (!session || canvasRefusalGateFor(session, "overlap") !== undefined ||
           canvasMissingDefinitionFor(session) || currentNativeGeneratedSelection(session)?.canDefine) return;
@@ -6868,8 +6889,12 @@ export const activate = (
     }
   );
   const goToSourceDefinitionCommand = vscode.commands.registerCommand(
-    "nuinuiCAD.goToSourceDefinition",
-    goToSourceDefinition
+    "nuinuiCAD.goToSourceDefinition", (context?: unknown) => {
+      if (isCanvasDefinitionShortcut(context)) {
+        retireCanvasDefinitionShortcut();
+        goToSourceDefinition();
+      } else goToSourceDefinition(context);
+    }
   );
   const goToSourceDefinitionShortcutCommand = vscode.commands.registerCommand(
     "nuinuiCAD.goToSourceDefinitionFromCanvasShortcut", goToSourceDefinitionFromCanvasShortcut

@@ -520,6 +520,7 @@ export type ExtensionToVscodeMessage =
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
   | { type: "canvasSourceDefinitionShortcutProbe"; probeId: number; documentVersion: number; invokedAt: number }
+  | { type: "canvasSourceDefinitionShortcutRetire"; invokedAt: number }
   | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string; shortcutProbeId?: number }
   | CanvasGeneratedDefinitionConfirm
   | VscodeCanvasNavigationRequest

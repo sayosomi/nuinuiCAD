@@ -3659,7 +3659,7 @@ describe("VS Code production document lifecycle", () => {
       const definitionManifest = (multiCopyProbe || emptyCopyProbe)
         ? (JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
           contributes: {
-            keybindings: { command: string; key: string; mac: string; when: string }[];
+            keybindings: { command: string; key: string; mac: string; when: string; args?: object }[];
             commands: { command: string; enablement?: string }[];
             menus: Record<string, { command: string }[]>;
           };
@@ -3873,7 +3873,8 @@ describe("VS Code production document lifecycle", () => {
           expect(resolvedF12(true, f12Context("nuinuiCAD.canvas", false, true))).toEqual([]);
           const beforeDefinitionWork = counts();
           const beforeDefinitionQuery = queried();
-          await invokeDefinition(resolvedF12(true)[0]!);
+          const resolved = resolvedF12(true)[0]!;
+          await invokeDefinition(resolved, definitionManifest!.keybindings.find(item => item.command === resolved)?.args);
           const ack = [...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked")!;
           expect(ack).toMatchObject({ current: true, requestId: definitionCheck("multi-definition-selection").requestId });
           await handle(ack);
@@ -4565,7 +4566,8 @@ describe("VS Code production document lifecycle", () => {
         const showEmptyDefinitionNotice = async (expected: string) => {
           const before = effects();
           const notices = mocks.showErrorMessage.mock.calls.length;
-          await invokeDefinition(resolvedF12(true)[0]!);
+          const resolved = resolvedF12(true)[0]!;
+          await invokeDefinition(resolved, definitionManifest!.keybindings.find(item => item.command === resolved)?.args);
           const ack = [...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked")!;
           expect(ack).toMatchObject({ current: true, requestId: definitionCheck("no-definition-selection").requestId });
           await handle(ack);
@@ -28966,6 +28968,26 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         return commandHandlerFor("nuinuiCAD.goToSourceDefinitionFromCanvasShortcut")!();
       };
       try {
+        // The ordinary empty-selection binding may show a refusal but it
+        // has no navigation request. Its physical key must not be consumed
+        // by the following fallback (both in the same renderer focus epoch).
+        const nativeBindings = JSON.parse(await readFile("vscode-extension/package.json", "utf8"))
+          .contributes.keybindings as Array<{ command: string; args?: object }>;
+        const emptyNativeId = "nuinuiCAD.explainEmptyCanvasDefinitionShortcut";
+        const emptyBinding = nativeBindings.find(row => row.command === emptyNativeId);
+        expect(emptyBinding?.args).toEqual({ canvasDefinitionShortcut: true });
+        await click(140, -50);
+        expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+        const beforeEmpty = requests().length;
+        await act(async () => {
+          fireEvent.keyDown(viewport, { key: "F12", code: "F12" });
+          await commandHandlerFor(emptyNativeId)!(emptyBinding?.args);
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(() => expect(toView).toContainEqual(expect.objectContaining({
+          type: "canvasOperationRefusalCheck", reason: "no-definition-selection"
+        })));
+        expect(requests()).toHaveLength(beforeEmpty);
         // After jumping to B, the Workbench routes a Canvas F12 before the
         // active-tab acknowledgement has arrived on the Extension Host.
         await act(async () => { hostTab(false); await Promise.all([...pending]); });
@@ -29153,6 +29175,33 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       await expectReveal("Right");
       await click(-30);
       await expectReveal("Preview");
+      // Pass the renderer's actual element menu context to the same
+      // registered command used by Workbench. The pointer route must not
+      // retire a keyboard receipt and must land at each caller.
+      for (const [name, y] of [["A", 65], ["B", 10]] as const) {
+        await click(-80, y);
+        const p = worldToScreen({ x: -80, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        fireEvent.contextMenu(viewport, { button: 2, clientX: p.x, clientY: p.y });
+        const menu = JSON.parse(viewport.dataset.vscodeContext!);
+        expect(menu.webviewSection).toBe("element");
+        expect(menu["nuinuiCAD.canvasOrdinaryDefinitionGeneration"]).toBeTypeOf("number");
+        const retirements = () => toView.filter(message => message.type === "canvasSourceDefinitionShortcutRetire").length;
+        const beforeMenu = requests().length;
+        const beforeRetire = retirements();
+        editor.revealRange.mockClear();
+        await act(async () => {
+          await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!(menu);
+          await Promise.all([...pending]);
+        });
+        const prefix = `instance ${name} = lib::`;
+        const start = doc.getText().indexOf(prefix) + prefix.length;
+        await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledWith(
+          expect.objectContaining({ start: doc.positionAt(start), end: doc.positionAt(start + "Neighbor".length) }),
+          expect.anything()
+        ));
+        expect(requests()).toHaveLength(beforeMenu + 1);
+        expect(retirements()).toBe(beforeRetire);
+      }
       const external = await expectExternal("B", 10);
       // A disk edit without a root edit can leave a still-visible selection
       // while invalidating its saved dependency authority.
