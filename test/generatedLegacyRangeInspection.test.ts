@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { queryDslGeneratedLegacyRangeTarget, readSelectedLegacyCoordinateArithmeticExcerpt } from "@nuinuicad/nui-language";
+import { queryDslGeneratedLegacyRangeTarget, prepareSelectedGeneratedLegacyCoordinateExcerpt } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { generatedLegacyRangeSelectorFor, type GeneratedLegacyRangeInspection } from "../src/geometry/generatedLegacyRangeInspection";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -47,9 +47,9 @@ it.each(["generic", "ordered"] as const)("#2152 retires the selected generated t
         expect(results[0]!.rows.map(({ ordinal, binder, coordinate, value, generatedElementId, span }) => ({
           ordinal, binder, coordinate, value,
           actual: evaluated.forGroupGeneratedRows?.find(row => row.generatedElementId === generatedElementId)?.templateElementId,
-          excerpt: readSelectedLegacyCoordinateArithmeticExcerpt(doc, {
+          excerpt: prepareSelectedGeneratedLegacyCoordinateExcerpt(doc, {
             sourceRevision: map.sourceRevision, normalizedSource: map.source
-          }, target.source, span)?.expression
+          }, target.source)?.(span)?.expression
         }))).toEqual([
           { ordinal: 0, binder: 0, coordinate: -8, value: -12, actual: target.source.elementId, excerpt: "offset + i" },
           { ordinal: 1, binder: 1, coordinate: -7, value: -11, actual: target.source.elementId, excerpt: "offset + i" }

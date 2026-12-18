@@ -1,3 +1,4 @@
+import { selectGeneratedLegacyCoordinateTargetAtCaret, type SelectedGeneratedLegacyCoordinateTarget } from "./dslSelectedLegacyNumericProvenance";
 import { isNumericArithmeticOperator } from "../geometry/numericExpressionParser";
 import {
   selectLegacyCoordinateArithmeticTargetAtCaret, type LegacyCoordinateKey, proveSelectedLegacyPointCoordinate, readSelectedLegacyCoordinateArithmeticExcerpt,
@@ -4546,7 +4547,7 @@ export type DslGeneratedLegacyRangeTarget = {
   scopeId: string;
   iterationBindingId: string;
   templateStatementId: string;
-  source: SelectedLegacyCoordinateArithmeticTarget & { key: "x" | "y" };
+  source: SelectedGeneratedLegacyCoordinateTarget;
 };
 
 export const queryDslGeneratedLegacyRangeTarget = (
@@ -4613,7 +4614,7 @@ export const queryDslGeneratedLegacyRangeTarget = (
     }
     if (!orderedOwner) return null;
   }
-  const source = selectLegacyCoordinateArithmeticTargetAtCaret(compiled, {
+  const source = selectGeneratedLegacyCoordinateTargetAtCaret(compiled, {
     sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
   }, template.id, site.local, site.offset);
   if (!source || (source.key !== "x" && source.key !== "y")) return null;

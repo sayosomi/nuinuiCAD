@@ -3169,6 +3169,36 @@ it("#2152 displays one real ordered generated operator only for a scheduler-owne
     picker.accept();
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("-11");
 
+    for (const [name, column, expected] of [
+      ["offset", point.indexOf("offset"), ["-12", "-12"]],
+      ["i", point.indexOf("+ i") + 2, ["0", "1"]]
+    ] as const) {
+      request.mockClear();
+      fixture.editor.selection.active = { line: 7, character: column };
+      await run();
+      expect(request).toHaveBeenCalledOnce();
+      const sent = request.mock.lastCall?.[0].inspectionSelector;
+      expect(sent).toMatchObject({ mode: "generatedLegacyRange", selector: {
+        executionMode: "ordered", referenceBindingId: expect.any(String), referenceSpan: expect.any(Object)
+      } });
+      if (sent?.mode !== "generatedLegacyRange") throw Error("expected one generated request");
+      expect(sent.selector).not.toHaveProperty("operatorSpan");
+      const rawPicker = pickers.at(-1)!;
+      expect(rawPicker.items).toEqual(expected.map((raw, ordinal) => ({
+        label: raw, description: "= " + name, detail: `Iteration ${ordinal + 1} (${ordinal})`, copy: raw
+      })));
+      rawPicker.select(1);
+      rawPicker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(expected[1]);
+    }
+
+    request.mockClear();
+    request.mockRejectedValueOnce(new Error("native request failed"));
+    fixture.editor.selection.active = { line: 7, character: point.indexOf("offset") };
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(pickers.at(-1)!.items).toEqual([{ label: "Close", detail: expect.stringMatching(/no current evaluated value/i) }]);
+
     const unsupported = setup([...others, point, "}"].join("\n"), "en", true, true, true);
     unsupported.fixture.editor.selection.active = { line: 6, character: point.indexOf("+") };
     await unsupported.run();

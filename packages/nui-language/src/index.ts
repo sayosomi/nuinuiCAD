@@ -227,3 +227,5 @@ export { isUnassignedScalarGeometryName } from "./dsl/dslAngleUnassignedReferenc
 
 export { isLegacyCoordinateKey, legacyBezierCoordinate, legacyPolylineCoordinate, type LegacyCoordinateKey, prepareSelectedLegacyCoordinateArithmeticExcerpt, readSelectedLegacyCoordinateArithmeticExcerpt, selectLegacyCoordinateArithmeticTarget, type SelectedLegacyCoordinateArithmeticTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
 export { createSelectedNumericSpanProjection } from "./geometry/selectedNumericSpanProjection";
+
+export { prepareSelectedGeneratedLegacyCoordinateExcerpt, type SelectedGeneratedLegacyCoordinateTarget, type SelectedLegacyCoordinateReferenceTarget } from "./dsl/dslSelectedLegacyNumericProvenance";

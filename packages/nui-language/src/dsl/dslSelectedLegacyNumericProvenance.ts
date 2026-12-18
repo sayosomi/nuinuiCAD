@@ -6,6 +6,7 @@ import { getParameterValue } from "../parameters/parameterAccess";
 import type { CadElement, NumericValue } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalSpanForLogicalRange, type SourceSnapshot } from "./logicalStatementSourceMap";
+import type { CompiledNumericBinding } from "../scalars/numericBindingCompiler";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import {
   isNumericExpression, traceSelectedNumericMeasurementNames, type ProvenNumericMeasurementName
@@ -157,7 +158,7 @@ export const proveSelectedLegacyPointCoordinate = (
     names.sort((a, b) => a.start - b.start);
   }
   const trace = traceSelectedNumericMeasurementNames(authored, value.expression, names);
-  return trace && { key, sourceSpan, authored, normalized: value.expression, ...trace };
+  return trace && { key, sourceSpan, authored, normalized: value.expression, binding, ...trace };
 };
 
 export type SelectedLegacyCoordinateArithmeticTarget = {
@@ -248,3 +249,79 @@ export const readSelectedLegacyCoordinateArithmeticExcerpt = (
   target: SelectedLegacyCoordinateArithmeticTarget,
   normalizedReductionSpan: { start: number; end: number }
 ) => prepareSelectedLegacyCoordinateArithmeticExcerpt(compiled, snapshot, target)?.(normalizedReductionSpan) ?? null;
+
+
+export type SelectedLegacyCoordinateReferenceTarget = Omit<SelectedLegacyCoordinateArithmeticTarget, "operator" | "operatorSpan"> & {
+  referenceSpan: DslSpan;
+  referenceBindingId: string;
+};
+
+export type SelectedGeneratedLegacyCoordinateTarget =
+  (SelectedLegacyCoordinateArithmeticTarget | SelectedLegacyCoordinateReferenceTarget) & { key: "x" | "y" };
+
+const referenceTargetFromProof = (
+  compiled: CompiledDslDocument,
+  proof: NonNullable<ReturnType<typeof proveSelectedLegacyPointCoordinate>>,
+  snapshot: SourceSnapshot,
+  elementId: string,
+  sourceOffset: number
+): SelectedLegacyCoordinateReferenceTarget | null => {
+  if (!Number.isSafeInteger(sourceOffset) || sourceOffset < proof.sourceSpan.from ||
+      sourceOffset >= proof.sourceSpan.to || proof.binding?.typedExpression || !proof.binding ||
+      proof.binding.references.length > 20_000) return null;
+  let selected: CompiledNumericBinding["references"][number] | undefined;
+  for (const reference of proof.binding.references) {
+    const physical = reference.physicalNameSpan;
+    // Count all overlaps at the caret first. A bad overlapping occurrence
+    // cannot be hidden by a valid one that happens to match the same name.
+    if (!physical?.segments.some(segment => segment.from <= sourceOffset && sourceOffset < segment.to)) continue;
+    if (selected) return null;
+    selected = reference;
+  }
+  if (!selected?.name || !selected.bindingId || selected.expressionStart === null || selected.expressionEnd === null ||
+      selected.physicalNameSpan?.sourceRevision !== snapshot.sourceRevision ||
+      selected.physicalNameSpan.segments.length !== 1) return null;
+  const binding = compiled.bindingAnalysis?.catalog.bindingsById.get(selected.bindingId);
+  if (!binding || binding.name !== selected.name || binding.declaredType?.kind !== "number") return null;
+  const physical = selected.physicalNameSpan.segments[0]!;
+  const local = { start: physical.from - proof.sourceSpan.from, end: physical.to - proof.sourceSpan.from };
+  if (local.start < 0 || local.end > proof.authored.length ||
+      proof.authored.slice(local.start, local.end) !== selected.name) return null;
+  const referenceSpan = proof.project(local);
+  if (!referenceSpan || referenceSpan.start !== selected.expressionStart || referenceSpan.end !== selected.expressionEnd ||
+      proof.normalized.slice(referenceSpan.start, referenceSpan.end) !== selected.name) return null;
+  // Two actual splice entries cannot claim the same proffered normalized slot.
+  if (proof.binding.references.some(reference => reference !== selected &&
+      reference.expressionStart !== null && reference.expressionEnd !== null &&
+      reference.expressionStart < referenceSpan.end && reference.expressionEnd > referenceSpan.start)) return null;
+  return { elementId, key: proof.key, sourceRevision: snapshot.sourceRevision, sourceOffset,
+    expression: proof.normalized, referenceSpan, referenceBindingId: selected.bindingId };
+};
+
+/** One selected direct generated point axis; legacy only, no resolver replay. */
+export const selectGeneratedLegacyCoordinateTargetAtCaret = (
+  compiled: CompiledDslDocument, snapshot: SourceSnapshot, elementId: string, logicalOffset: number, physicalOffset: number
+): SelectedGeneratedLegacyCoordinateTarget | null => {
+  const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, elementId, undefined, logicalOffset);
+  if (!proof || (proof.key !== "x" && proof.key !== "y")) return null;
+  const selection = targetFromProof(proof, snapshot, elementId, proof.key, physicalOffset) ??
+    referenceTargetFromProof(compiled, proof, snapshot, elementId, physicalOffset);
+  return selection && { ...selection, key: proof.key };
+};
+
+export const prepareSelectedGeneratedLegacyCoordinateExcerpt = (
+  compiled: CompiledDslDocument, snapshot: SourceSnapshot, target: SelectedGeneratedLegacyCoordinateTarget
+) => {
+  if (!("referenceSpan" in target)) return prepareSelectedLegacyCoordinateArithmeticExcerpt(compiled, snapshot, target);
+  if (target.sourceRevision !== snapshot.sourceRevision) return null;
+  const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, target.elementId, target.key);
+  const current = proof && referenceTargetFromProof(compiled, proof, snapshot, target.elementId, target.sourceOffset);
+  if (!proof || !current || current.expression !== target.expression || current.referenceBindingId !== target.referenceBindingId ||
+      current.referenceSpan.start !== target.referenceSpan.start || current.referenceSpan.end !== target.referenceSpan.end) return null;
+  const original = proof.reverseProject(current.referenceSpan);
+  if (!original) return null;
+  return (span: DslSpan) => span.start === current.referenceSpan.start && span.end === current.referenceSpan.end ? {
+    expression: proof.authored.slice(original.start, original.end),
+    sourceSpan: { from: proof.sourceSpan.from + original.start, to: proof.sourceSpan.from + original.end }
+  } : null;
+};

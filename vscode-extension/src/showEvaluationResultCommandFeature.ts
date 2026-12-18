@@ -1,4 +1,4 @@
-import { queryDslGeneratedLegacyRangeTarget, prepareSelectedLegacyCoordinateArithmeticExcerpt } from "@nuinuicad/nui-language";
+import { queryDslGeneratedLegacyRangeTarget, prepareSelectedGeneratedLegacyCoordinateExcerpt } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
 import { isSavedModuleRangeConstCaret, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
@@ -621,7 +621,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (target.kind === "generatedLegacyRange") {
       const result = evaluated.evaluation.generatedLegacyRangeInspectionResult;
       if (!result || !sameGeneratedLegacyRangeSelector(generatedSelector, result.selector)) return setReason(text.noValue);
-      const excerptFor = prepareSelectedLegacyCoordinateArithmeticExcerpt(semantic, {
+      const excerptFor = prepareSelectedGeneratedLegacyCoordinateExcerpt(semantic, {
         sourceRevision: proof.semantic.sourceRevision, normalizedSource: proof.semantic.sourceText
       }, target.value.source);
       if (!excerptFor) return setReason(text.noValue);

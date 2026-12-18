@@ -35,8 +35,10 @@ export type GeneratedLegacyRangeSelector = Omit<DslGeneratedLegacyRangeTarget, "
   templateStatementIndex: number;
   parameterKey: "x" | "y";
   normalizedExpression: string;
-  operatorSpan: GeneratedLegacyRangeRow["span"];
-};
+} & (
+  | { operatorSpan: GeneratedLegacyRangeRow["span"] }
+  | { referenceSpan: GeneratedLegacyRangeRow["span"]; referenceBindingId: string }
+);
 
 export type GeneratedLegacyRangeResult = {
   selector: GeneratedLegacyRangeSelector;
@@ -57,8 +59,10 @@ const span = (value: unknown): value is GeneratedLegacyRangeRow["span"] =>
   record(value, ["start", "end"]) && integer(value.start) && integer(value.end) && value.start < value.end;
 
 export const parseGeneratedLegacyRangeSelector = (value: unknown): GeneratedLegacyRangeSelector | undefined => {
-  if (!record(value, ["executionMode", "ownerElementId", "ownerStatementId", "ownerStatementIndex", "scopeId", "iterationBindingId",
-    "templateElementId", "templateStatementId", "templateStatementIndex", "parameterKey", "normalizedExpression", "operatorSpan"]) ||
+  const common = ["executionMode", "ownerElementId", "ownerStatementId", "ownerStatementIndex", "scopeId", "iterationBindingId",
+    "templateElementId", "templateStatementId", "templateStatementIndex", "parameterKey", "normalizedExpression"];
+  const reference = value !== null && typeof value === "object" && Object.hasOwn(value, "referenceSpan");
+  if (!record(value, reference ? [...common, "referenceSpan", "referenceBindingId"] : [...common, "operatorSpan"]) ||
       (value.executionMode !== "generic" && value.executionMode !== "ordered") ||
       !id(value.ownerElementId) || !id(value.ownerStatementId) || !id(value.templateElementId) ||
       !id(value.templateStatementId) || value.ownerElementId === value.templateElementId ||
@@ -68,10 +72,13 @@ export const parseGeneratedLegacyRangeSelector = (value: unknown): GeneratedLega
       value.ownerStatementIndex >= value.templateStatementIndex ||
       (value.parameterKey !== "x" && value.parameterKey !== "y") ||
       typeof value.normalizedExpression !== "string" || value.normalizedExpression.length > maxBytes ||
-      !span(value.operatorSpan) || value.operatorSpan.start < 1 || value.operatorSpan.end !== value.operatorSpan.start + 1 ||
-      value.operatorSpan.end >= value.normalizedExpression.length ||
-      !isNumericArithmeticOperator(value.normalizedExpression.slice(value.operatorSpan.start, value.operatorSpan.end)) ||
       bytes.encode(JSON.stringify(value)).length > maxBytes) return undefined;
+  if (reference) {
+    if (!id(value.referenceBindingId) || !span(value.referenceSpan) ||
+        value.referenceSpan.end > value.normalizedExpression.length) return undefined;
+  } else if (!span(value.operatorSpan) || value.operatorSpan.start < 1 || value.operatorSpan.end !== value.operatorSpan.start + 1 ||
+      value.operatorSpan.end >= value.normalizedExpression.length ||
+      !isNumericArithmeticOperator(value.normalizedExpression.slice(value.operatorSpan.start, value.operatorSpan.end))) return undefined;
   return value as GeneratedLegacyRangeSelector;
 };
 
@@ -83,7 +90,10 @@ export const sameGeneratedLegacyRangeSelector = (
   a.templateElementId === b.templateElementId && a.templateStatementId === b.templateStatementId &&
   a.templateStatementIndex === b.templateStatementIndex && a.parameterKey === b.parameterKey &&
   a.normalizedExpression === b.normalizedExpression &&
-  a.operatorSpan.start === b.operatorSpan.start && a.operatorSpan.end === b.operatorSpan.end;
+  ("referenceSpan" in a
+    ? "referenceSpan" in b && a.referenceBindingId === b.referenceBindingId &&
+      a.referenceSpan.start === b.referenceSpan.start && a.referenceSpan.end === b.referenceSpan.end
+    : "operatorSpan" in b && a.operatorSpan.start === b.operatorSpan.start && a.operatorSpan.end === b.operatorSpan.end);
 
 export const parseGeneratedLegacyRangeResult = (value: unknown): GeneratedLegacyRangeResult | undefined => {
   if (!record(value, ["selector", "status", "rows"]) ||
@@ -97,8 +107,10 @@ export const parseGeneratedLegacyRangeResult = (value: unknown): GeneratedLegacy
     if (!record(row, ["generatedElementId", "ordinal", "binder", "coordinate", "value", "span"]) || !id(row.generatedElementId) ||
       !integer(row.ordinal) || row.ordinal <= previous || seen.has(row.generatedElementId) ||
       !finite(row.binder) || !finite(row.coordinate) || !finite(row.value) || !span(row.span) ||
-      row.span.start >= selector.operatorSpan.start || row.span.end <= selector.operatorSpan.end ||
-      row.span.end > selector.normalizedExpression.length) return undefined;
+      ("referenceSpan" in selector
+        ? row.span.start !== selector.referenceSpan.start || row.span.end !== selector.referenceSpan.end
+        : row.span.start >= selector.operatorSpan.start || row.span.end <= selector.operatorSpan.end ||
+          row.span.end > selector.normalizedExpression.length)) return undefined;
     previous = row.ordinal;
     seen.add(row.generatedElementId);
   }
@@ -123,6 +135,9 @@ export const generatedLegacyRangeSelectorFor = (
     executionMode: target.executionMode, ownerElementId: target.ownerElementId, ownerStatementId: target.ownerStatementId, ownerStatementIndex,
     scopeId: target.scopeId, iterationBindingId: target.iterationBindingId,
     templateElementId: target.source.elementId, templateStatementId: target.templateStatementId, templateStatementIndex,
-    parameterKey: target.source.key, normalizedExpression: target.source.expression, operatorSpan: target.source.operatorSpan
+    parameterKey: target.source.key, normalizedExpression: target.source.expression,
+    ...("referenceSpan" in target.source
+      ? { referenceSpan: target.source.referenceSpan, referenceBindingId: target.source.referenceBindingId }
+      : { operatorSpan: target.source.operatorSpan })
   });
 };
