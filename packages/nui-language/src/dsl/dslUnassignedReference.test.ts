@@ -255,11 +255,17 @@ it.each([
   expect(candidate.unassignedReferenceDraft?.rootStagePhase).toBeUndefined();
 });
 
-describe("#2570 root Text anchor marker", () => {
+describe("#2570 and #2628 Text anchor marker", () => {
   it("recognizes only the exact named geometry value, not literal Text", () => {
     const source = fixture + 'text Note = label(text: "literal <?>", anchor: <?>, size: 3)';
     expect(marked(source)).toEqual([{name:"Note",key:"anchor",text:token,physical:[token],
       kind:"unassignedReference",geometryInterface:"point",role:"geometry"}]);
+  });
+
+  it("registers nested file Group anchor markers without treating literal bytes as a slot", () => {
+    const source = fixture + 'group Outer {\n  group Inner {\n    text Note = label(text: "literal <?>", anchor: <?>, size: 3)\n  }\n}';
+    expect(marked(source)).toEqual([{ name: "Note", key: "anchor", text: token, physical: [token],
+      kind: "unassignedReference", geometryInterface: "point", role: "geometry" }]);
   });
 
   it.each([
@@ -268,7 +274,6 @@ describe("#2570 root Text anchor marker", () => {
     'text Note = label(text: "literal <?>", anchor: "<?>" , size: 3)',
     'text Note = label(text: "${<?>#length}", anchor: (0,0), size: 3)',
     'text Note = label(text: "sample", anchor: (0,0), size: <?>)',
-    'group G {\n  text Note = label(text: "sample", anchor: <?>, size: 3)\n}',
     'module M() {\n  text Note = label(text: "sample", anchor: <?>, size: 3)\n}'
   ])("does not widen Text or an unrelated optional slot: %s", statement => {
     expect(marked(fixture+statement)).toEqual([]);
@@ -291,6 +296,18 @@ describe("#2570 Text interpolation length receiver", () => {
       const filled = input.slice(0,span!.from)+"L"+input.slice(span!.to);
       expect(refs(filled).map(marker=>marker.index)).toEqual([markers[1-index]!.index]);
     }
+  });
+
+  it("keeps the physical receiver range in a nested Group and leaves Module marking to graph ownership", () => {
+    const label = 'text T = label(text: "literal <?> ${<?>#length}", anchor: A, size: 3)';
+    const input = fixture + `group Outer {\n  group Inner {\n    ${label}\n  }\n}`;
+    const markers = refs(input);
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toMatchObject({ field: "lengthReceiver", geometryInterface: "path" });
+    expect(markers[0]?.physicalSpan.segments).toEqual([{
+      from: input.indexOf("${<?>#length}") + 2, to: input.indexOf("${<?>#length}") + 5
+    }]);
+    expect(refs(fixture + `module M() {\n  group G {\n    ${label}\n  }\n}`)).toEqual([]);
   });
 
   it.each(["literal <?>", "${<?>}", "${<?>#x}", "${<?>#length + 1}"])("does not admit %s", raw => {
