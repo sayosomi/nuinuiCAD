@@ -24,6 +24,9 @@ import { geometryError } from "./evaluationContext";
 import { numericLiteralForExpression } from "@nuinuicad/nui-language";
 import type { ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { runtimeIssueMessage } from "../scalars/runtimeIssueMessages";
+import {
+  traceSelectedLegacySplices, type MaterializedLegacyArithmeticOperator, type SelectedLegacySpliceRequest
+} from "./numericSelectedLegacySplice";
 
 export type NumericBindingRuntimeEntry = {
   elementId: ElementId;
@@ -149,7 +152,7 @@ type NumericBindingOptionalMemberResolveFn = (
 ) => ScalarEvaluation;
 
 export type NumericMaterializationResult =
-  | { ok: true; element: CadElement }
+  | { ok: true; element: CadElement; legacyArithmeticOperator?: MaterializedLegacyArithmeticOperator }
   | { ok: false; errors: DependencyError[] };
 
 const mappingFailure = (element: CadElement, parameterKey: string) =>
@@ -184,7 +187,7 @@ const evaluationFailure = (
   };
 };
 
-export const materializeNumericBindingElement = (
+const materializeNumericBindingElementCore = (
   element: CadElement,
   entries: readonly NumericBindingRuntimeEntry[] | undefined,
   resolveBinding: NumericBindingResolveFn,
@@ -199,7 +202,8 @@ export const materializeNumericBindingElement = (
   inspection?: {
     frame: (entry: NumericBindingRuntimeEntry, node: TypedScalarExpression) => ScalarInspectionFrame | undefined;
     applied: (frame: ScalarInspectionFrame, value: ScalarEvaluation) => void;
-  }
+  },
+  recoverableFailure?: (partiallyMaterialized: CadElement) => void
 ): NumericMaterializationResult => {
   if (!entries?.length) return { ok: true, element };
   let materialized = element;
@@ -259,5 +263,93 @@ export const materializeNumericBindingElement = (
     if (entryFailed) continue;
     materialized = setParameterValue(materialized, entry.parameterKey, { kind: "expression", expression });
   }
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, element: materialized };
+  if (errors.length > 0) {
+    recoverableFailure?.(materialized);
+    return { ok: false, errors };
+  }
+  return { ok: true, element: materialized };
+};
+
+// The public ordinary entry point is the core itself, not a wrapper. The
+// continuation is private and is invoked only after a recoverable failed walk.
+type NumericMaterializationArguments = Parameters<typeof materializeNumericBindingElementCore> extends
+  [...infer Ordinary, ((partiallyMaterialized: CadElement) => void)?] ? Ordinary : never;
+export const materializeNumericBindingElement: (
+  ...args: NumericMaterializationArguments
+) => NumericMaterializationResult = materializeNumericBindingElementCore;
+
+/** Only the selected renderer calls this. Use the unchanged ordinary walk
+ * around the one authorized legacy splice in the original encounter order. */
+export const materializeSelectedLegacyNumericBindingElement = (
+  request: SelectedLegacySpliceRequest, ...args: NumericMaterializationArguments
+): NumericMaterializationResult => {
+  const [element, entries, resolveBinding, resolveGeometryProperty, resolveGeometryTarget,
+    resolveOptionalMember, elements, collectionLookup, canonicalSourceElement, serviceGeometryDemand, inspection] = args;
+  const { target } = request;
+  if (!entries?.length || request.runtimeElementId !== element.id || request.sourceRevision !== target.sourceRevision ||
+      (canonicalSourceElement ?? element).id !== target.elementId) return materializeNumericBindingElement(...args);
+  const selectedIndex = entries.findIndex(entry => entry.parameterKey === target.key);
+  const entry = entries[selectedIndex];
+  if (!entry || entry.typedExpression || entry.elementId !== target.elementId || entry.expression !== target.expression ||
+      entries.findIndex((candidate, index) => index > selectedIndex && candidate.parameterKey === target.key) !== -1) {
+    return materializeNumericBindingElement(...args);
+  }
+  const spliceTrace = traceSelectedLegacySplices(target);
+  if (!spliceTrace) return materializeNumericBindingElement(...args);
+  const runOrdinary = (input: CadElement, subset: readonly NumericBindingRuntimeEntry[],
+    recover?: (partial: CadElement) => void) =>
+    materializeNumericBindingElementCore(input, subset, resolveBinding, resolveGeometryProperty, resolveGeometryTarget,
+      resolveOptionalMember, elements, collectionLookup, canonicalSourceElement, serviceGeometryDemand, inspection, recover);
+
+  let partial: CadElement | undefined;
+  const before = runOrdinary(element, entries.slice(0, selectedIndex), value => { partial = value; });
+  // A mapping failure stops the ordinary walk immediately. A recoverable
+  // operand failure above still permits evaluating later sidecars, but can
+  // never publish the resulting observation.
+  if (!before.ok && !partial) return before;
+  const errors = before.ok ? [] : before.errors.slice();
+  let materialized = before.ok ? before.element : partial!;
+  const value = getParameterValue(materialized, entry.parameterKey) as NumericValue | undefined;
+  if (!value || !isNumericExpression(value) || value.expression !== entry.expression) {
+    return { ok: false, errors: [...errors, mappingFailure(materialized, entry.parameterKey)] };
+  }
+  let expression = value.expression;
+  let failed = false;
+  for (const reference of [...entry.references].reverse()) {
+    const evaluation = resolveBinding(reference.bindingId);
+    const evaluatedValue = evaluation.status === "ok" ? evaluation.value : null;
+    if (evaluation.status !== "ok" || evaluation.type.kind !== "number" || evaluatedValue?.kind !== "number" || !Number.isFinite(evaluatedValue.value)) {
+      errors.push(evaluationFailure(materialized, entry, evaluation, elements));
+      failed = true;
+      break;
+    }
+    if (expression.slice(reference.expressionStart, reference.expressionEnd) !== reference.name) {
+      return { ok: false, errors: [...errors, mappingFailure(materialized, entry.parameterKey)] };
+    }
+    const literal = numericLiteralForExpression(evaluatedValue.value);
+    if (literal === null) {
+      errors.push(evaluationFailure(materialized, entry, evaluation, elements));
+      failed = true;
+      break;
+    }
+    expression = `${expression.slice(0, reference.expressionStart)}${literal}${expression.slice(reference.expressionEnd)}`;
+    spliceTrace.applied(reference.expressionStart, reference.expressionEnd, literal.length,
+      reference.bindingId, evaluatedValue.value, literal);
+  }
+
+  let legacyArithmeticOperator: MaterializedLegacyArithmeticOperator | undefined;
+  if (!failed) {
+    materialized = setParameterValue(materialized, entry.parameterKey, { kind: "expression", expression });
+    const projected = spliceTrace.finish(expression);
+    const applied = projected && getParameterValue(materialized, entry.parameterKey) as NumericValue | undefined;
+    if (projected && applied && isNumericExpression(applied) && applied.expression === expression) {
+      legacyArithmeticOperator = { runtimeElementId: element.id, key: target.key, expression, ...projected };
+    }
+  }
+  const after = runOrdinary(materialized, entries.slice(selectedIndex + 1));
+  if (!after.ok) return { ok: false, errors: [...errors, ...after.errors] };
+  if (errors.length) return { ok: false, errors };
+  return legacyArithmeticOperator
+    ? { ...after, legacyArithmeticOperator }
+    : after;
 };

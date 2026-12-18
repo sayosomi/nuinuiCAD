@@ -224,3 +224,8 @@ export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLaye
 export { rootStageSlotForPick } from "./dsl/dslRootStageUnassignedReference";
 
 export { isUnassignedScalarGeometryName } from "./dsl/dslAngleUnassignedReference";
+
+export { isLegacyCoordinateKey, legacyBezierCoordinate, legacyPolylineCoordinate, type LegacyCoordinateKey, prepareSelectedLegacyCoordinateArithmeticExcerpt, readSelectedLegacyCoordinateArithmeticExcerpt, selectLegacyCoordinateArithmeticTarget, type SelectedLegacyCoordinateArithmeticTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
+export { createSelectedNumericSpanProjection } from "./geometry/selectedNumericSpanProjection";
+
+export { prepareSelectedGeneratedLegacyCoordinateExcerpt, type SelectedGeneratedLegacyCoordinateTarget, type SelectedLegacyCoordinateReferenceTarget } from "./dsl/dslSelectedLegacyNumericProvenance";

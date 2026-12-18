@@ -1,13 +1,18 @@
-import { parseModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
+import { isNumericArithmeticOperator, legacyBezierCoordinate } from "@nuinuicad/nui-language";
+import {
+  generatedLegacyRangeTerminalSelector, generatedLegacyRowForPayload, type GeneratedLegacyRangeInspection, type GeneratedLegacyRangeRow, type GeneratedLegacyRangeSelector
+} from "./generatedLegacyRangeInspection";
+import type { MaterializedLegacyArithmeticOperator } from "./numericSelectedLegacySplice";
+import { parseModuleLoopInspectionBatchSelector, sameLocalLoopInspectionSelector } from "../scalars/localLoopInspectionPayload";
 import { moduleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import { createModuleLoopInspectionBatchCapture } from "../scalars/localLoopInspectionBatch";
 import type { ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
 import { optionalIterationMemberAt } from "./optionalIterationMembers";
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
-import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
-import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
-import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
+import { acceptsDrawableNumericInspectionKey, getParameterValue, legacyPolylineCoordinate } from "@nuinuicad/nui-language";
+import type { ScalarInspectionSelector, StatementInfo } from "@nuinuicad/nui-language";
+import { createScalarInspectionCapture, isScalarInspectionSelector, parseScalarInspectionResult, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
 import type {
   CadElement,
@@ -76,6 +81,7 @@ import {
 import {
   groupNumericBindingRuntimeEntriesByElement,
   materializeNumericBindingElement,
+  materializeSelectedLegacyNumericBindingElement,
   type NumericBindingRuntimeEntry,
   type TransformationNumericBindingRuntimeEntry
 } from "./numericBindingRuntime";
@@ -129,6 +135,8 @@ export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
   inspectionSelector?: ScalarInspectionSelector;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
+  generatedLegacyRangeInspection?: GeneratedLegacyRangeInspection;
+  generatedLegacyRangeSelector?: GeneratedLegacyRangeSelector;
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   /** Compiler-resolved dependency-first element order. */
   evaluationOrder?: readonly ElementId[];
@@ -151,7 +159,7 @@ export type EvaluateElementsOptions = {
   /** Task 30 graph; Task 31 consumes it only when it contains a linear set. */
   bindingVersions?: BindingVersionGraph;
   /** Existing compiled element ID -> source statement mapping; never inferred from element order. */
-  statementInfoByElementId?: ReadonlyMap<ElementId, { statementIndex: number }>;
+  statementInfoByElementId?: ReadonlyMap<ElementId, Pick<StatementInfo, "statementIndex"> & Partial<Pick<StatementInfo, "enclosing" | "sourceRevision">>>;
   /** Task 5 runtime-only source execution positions for materialized module elements. */
   sourceExecutionPositionByElementId?: ReadonlyMap<ElementId, number>;
   /** Inner scalar execution order for materialized module occurrences. */
@@ -696,7 +704,8 @@ export const evaluateElements = (
     );
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
-  const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
+  const legacySelector = inspectionSelector?.ownerKind === "drawableLegacyNumeric" ? inspectionSelector : undefined;
+  const inspection = inspectionSelector && !legacySelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
     inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder, charge) => {
       if (!charge()) return false;
       const value = geometryCarryValues.get(bindingId);
@@ -721,8 +730,62 @@ export const evaluateElements = (
       }
       return matched;
     } : undefined) : undefined;
+  let legacyAttempts = 0;
+  let legacyTerminal: { geometry: ComputedGeometry; value: number; span: { start: number; end: number }; coordinate: number } | undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
-  const localLoopRequest = options.localLoopInspectionSelector;
+  const generatedRequest = options.generatedLegacyRangeInspection;
+  const generatedTarget = generatedRequest?.target;
+  const generatedTemplate = generatedTarget && elementsById.get(generatedTarget.source.elementId);
+  const generatedOwner = generatedTarget && elementsById.get(generatedTarget.ownerElementId);
+  const generatedOwnerInfo = generatedOwner && options.statementInfoByElementId?.get(generatedOwner.id);
+  const generatedTemplateInfo = generatedTemplate && options.statementInfoByElementId?.get(generatedTemplate.id);
+  const generatedOrderedOwner = generatedOwner && options.forGroupMutationOwnerByElementId?.get(generatedOwner.id);
+  const admittedGenerated = generatedTarget && !inspectionSelector && !options.localLoopInspectionSelector &&
+    !options.moduleLoopInspectionBatchSelector && !options.moduleMaterialization &&
+    generatedTarget.executionMode === (linearMutationEnabled ? "ordered" : "generic") &&
+    (generatedTarget.executionMode === "generic" || generatedOrderedOwner?.ownerStatementId === generatedTarget.ownerStatementId &&
+      generatedOrderedOwner.scopeId === generatedTarget.scopeId &&
+      (!generatedOrderedOwner.iterationBindingId || generatedOrderedOwner.iterationBindingId === generatedTarget.iterationBindingId)) &&
+    options.evaluationLimitIndex === undefined && generatedOwner?.type === "forGroup" &&
+    !generatedOwner.parentGroupId && !generatedOwner.iterationSource &&
+    generatedTemplate?.type === "freePoint" && generatedTemplate.parentGroupId === generatedOwner.id &&
+    generatedOwnerInfo?.enclosing === null && generatedTemplateInfo?.enclosing?.statementIndex === generatedOwnerInfo.statementIndex &&
+    generatedOwnerInfo.sourceRevision === generatedTarget.source.sourceRevision &&
+    generatedTemplateInfo.sourceRevision === generatedTarget.source.sourceRevision &&
+    options.statementIdByStatementIndex?.get(generatedOwnerInfo.statementIndex) === generatedTarget.ownerStatementId &&
+    options.statementIdByStatementIndex?.get(generatedTemplateInfo.statementIndex) === generatedTarget.templateStatementId
+    ? generatedTarget : undefined;
+  const generatedReceipts = admittedGenerated ? new Map<number, GeneratedLegacyRangeRow & { geometry: ComputedGeometry }>() : undefined;
+  let generatedReceiptBytes = 0;
+  let generatedReceiptTruncated = false;
+  let generatedWorkRemaining = 20_000;
+  const generatedEncoder = admittedGenerated ? new TextEncoder() : undefined;
+  const spendGeneratedInspectionWork = generatedEncoder ? (expression: string) => {
+    if (generatedReceiptTruncated) return false;
+    // Each recorded token consumes at least one UTF-8 byte; cap the
+    // combined selected splice/parser work without replaying tokenization.
+    generatedWorkRemaining -= generatedEncoder.encode(expression).length;
+    if (generatedWorkRemaining >= 0) return true;
+    generatedReceiptTruncated = true;
+    return false;
+  } : undefined;
+  // Ordinary entry points remain the original functions. Only the exact
+  // selected drawable temporarily installs the two observation adapters.
+  let materializeRuntimeNumeric = materializeNumericBindingElement;
+  let evaluateRuntimeDrawable = evaluateElement;
+  let generatedFrame: { elementId: string; ordinal: number; binder: number } | undefined;
+  let pendingGenerated: (GeneratedLegacyRangeRow & { geometry: ComputedGeometry }) | undefined;
+  const retainGeneratedReceipt = (ordinal: number, expectedErrorCount: number | undefined) => {
+    if (pendingGenerated?.ordinal === ordinal && errors.length === expectedErrorCount && !generatedReceiptTruncated) {
+      const row = generatedLegacyRowForPayload(pendingGenerated);
+      generatedReceiptBytes += generatedEncoder!.encode(JSON.stringify(row)).length + 1;
+      if (generatedReceiptBytes > 1_048_576) generatedReceiptTruncated = true;
+      else generatedReceipts?.set(ordinal, pendingGenerated);
+    }
+    pendingGenerated = undefined;
+  };
+  const localLoopRequest = options.localLoopInspectionSelector ??
+    (admittedGenerated ? generatedLegacyRangeTerminalSelector(admittedGenerated) : undefined);
   const requestedBatch = !localLoopRequest && !inspectionSelector && options.evaluationLimitIndex === undefined &&
     options.moduleMaterialization && instanceSnapshots.length <= 256
     ? parseModuleLoopInspectionBatchSelector(options.moduleLoopInspectionBatchSelector) : undefined;
@@ -2726,7 +2789,7 @@ export const evaluateElements = (
         }
         return lookupBinding(bindingId);
       };
-      const materialized = materializeNumericBindingElement(
+      const materialized = materializeRuntimeNumeric(
         element,
         numericEntriesForElement,
         numericLookupBinding,
@@ -3551,6 +3614,72 @@ export const evaluateElements = (
         } else if (!observed) capture.retire(ordinal, binder, witness, { kind: "unreached" });
         else capture.retire(ordinal, binder, witness, observed.status === "ok" ? { kind: "budget" } : { kind: "failed" });
       };
+      // Bind generated inspection only for the admitted owner. Otherwise the
+      // scheduler and iteration body call the original evaluator directly.
+      const observeGeneratedDrawable = admittedGenerated?.ownerElementId === element.id
+        ? (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>):
+          typeof evaluateRuntimeElement => (drawable, template, bindings, ids, path) => {
+          const step = path?.length === 1 ? path[0] : undefined;
+          const binder = bindings?.at(-1);
+          const selected = admittedGenerated && !generatedReceiptTruncated && template?.id === admittedGenerated.source.elementId &&
+            step?.templateForGroupId === sourceForGroup.id && binder?.bindingId === iterationBindingId &&
+            !generatedFrame && capture.budgetForNext() &&
+            drawable.id === forGroupGeneratedElementId({
+              forGroupId: element.id, templateElementId: template.id, iterationIndex: step.iterationIndex
+            });
+          if (!selected) return evaluateRuntimeElement(drawable, template, bindings, ids, path);
+          const target = admittedGenerated!.source;
+          const frame = { elementId: drawable.id, ordinal: step.iterationIndex, binder: binder.value };
+          generatedFrame = frame;
+          let splice: MaterializedLegacyArithmeticOperator | undefined;
+          const ordinaryMaterialize = materializeRuntimeNumeric;
+          const ordinaryEvaluate = evaluateRuntimeDrawable;
+          materializeRuntimeNumeric = (...args) => {
+            const [runtime, entries, , , , , , , source] = args;
+            if (runtime.id !== frame.elementId || source?.id !== target.elementId ||
+                !entries?.some(entry => entry.parameterKey === target.key && entry.references.length && !entry.typedExpression) ||
+                !spendGeneratedInspectionWork?.(target.expression)) return ordinaryMaterialize(...args);
+            const result = materializeSelectedLegacyNumericBindingElement(
+              { target, sourceRevision: target.sourceRevision, runtimeElementId: frame.elementId }, ...args
+            );
+            if (result.ok) splice = result.legacyArithmeticOperator;
+            return result;
+          };
+          evaluateRuntimeDrawable = (runtime, context, registries) => {
+            if (runtime.id !== frame.elementId || runtime.type !== "freePoint" || !splice ||
+                splice.runtimeElementId !== runtime.id || splice.key !== target.key) {
+              return ordinaryEvaluate(runtime, context, registries);
+            }
+            const operand = runtime[target.key];
+            if (typeof operand !== "object" || operand.resolvedReferences?.length ||
+                operand.expression !== splice.expression || !spendGeneratedInspectionWork?.(splice.expression)) {
+              return ordinaryEvaluate(runtime, context, registries);
+            }
+            const observed = splice;
+            return ordinaryEvaluate(runtime, { ...context, observeLegacyPointCoordinate: {
+              key: target.key,
+              operator: observed.operatorSpan,
+              ...(observed.rawValue !== undefined ? { consumedOperand: true as const } : {}),
+              applied: (reduction, coordinate) => {
+                const geometry = computedGeometry.get(runtime.id);
+                if (observed.rawValue !== undefined && !Object.is(reduction.value, observed.rawValue)) return;
+                const span = observed.projectConsumedToNormalized(reduction.span);
+                if (!pendingGenerated && span && geometry?.kind === "point" &&
+                    Object.is(geometry[target.key], coordinate)) pendingGenerated = {
+                  generatedElementId: frame.elementId, ordinal: frame.ordinal,
+                  binder: frame.binder, coordinate, value: reduction.value, span, geometry
+                };
+              }
+            } }, registries);
+          };
+          try {
+            evaluateRuntimeElement(drawable, template, bindings, ids, path);
+          } finally {
+            evaluateRuntimeDrawable = ordinaryEvaluate;
+            materializeRuntimeNumeric = ordinaryMaterialize;
+            generatedFrame = undefined;
+          }
+        } : undefined;
       if (linearMutationResolver && mutationOwner) {
         if (!options.statementInfoByElementId) {
           throw new Error("evaluateElements: forGroup mutation requires compiled generated statement mapping");
@@ -3575,6 +3704,34 @@ export const evaluateElements = (
         let childAncestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = ancestorOccurrencePath;
         const frameInputs = frameInputIdsByOwner.get(mutationOwner.ownerStatementId);
         const localLoopCapture = beginLocalLoopCapture("ordered");
+        const collectOrderedGenerated = admittedGenerated?.executionMode === "ordered" &&
+          admittedGenerated.ownerElementId === element.id && mutationOwner.ownerStatementId === admittedGenerated.ownerStatementId &&
+          mutationOwner.scopeId === admittedGenerated.scopeId && iterationBindingId === admittedGenerated.iterationBindingId &&
+          !immutableForGroupPlan?.carries.length && !immutableForGroupPlan?.geometryCarries?.length &&
+          !immutableForGroupPlan?.geometryCollectionCarries?.length;
+        let generatedErrorsBeforeIteration: number | undefined;
+        const evaluateGeneratedDrawable = collectOrderedGenerated && localLoopCapture && observeGeneratedDrawable
+          ? observeGeneratedDrawable(localLoopCapture) : evaluateRuntimeElement;
+        const startIteration = (iterationIndex: number) => {
+            installIterationRecord(iterationIndex);
+            if (hasGeometryMembers()) {
+              installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
+            }
+            for (const entry of geometryValueProgram) {
+              if (!entry.frameOwnerIds?.includes(mutationOwner.ownerStatementId)) continue;
+              const key = geometryValueOccurrenceKey(entry.occurrence);
+              computedGeometryValues.delete(key);
+              attemptedGeometryMapOccurrences.delete(key);
+              for (let index = geometryValueErrors.length - 1; index >= 0; index -= 1) {
+                if (geometryValueOccurrenceKey(geometryValueErrors[index]!.occurrence) === key) geometryValueErrors.splice(index, 1);
+              }
+            }
+        };
+        const startGeneratedIteration = collectOrderedGenerated ? (iterationIndex: number) => {
+          generatedErrorsBeforeIteration = errors.length;
+          pendingGenerated = undefined;
+          startIteration(iterationIndex);
+        } : startIteration;
         let observedExit = -1;
         let observedDeclaration: { iteration: number; value: ScalarEvaluation } | undefined;
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
@@ -3695,6 +3852,7 @@ export const evaluateElements = (
                 localLoopCapture.finish("aborted");
                 return;
               }
+              if (collectOrderedGenerated) retainGeneratedReceipt(context.iterationIndex, generatedErrorsBeforeIteration);
               const witness = { route: "ordered", terminal: "committed" } as const;
               const member = memberFor(prepared);
               const position = context.iterationValue;
@@ -3725,21 +3883,7 @@ export const evaluateElements = (
               expressionProbe = undefined;
             }
           } : {}),
-          onIterationStart: (iterationIndex) => {
-            installIterationRecord(iterationIndex);
-            if (hasGeometryMembers()) {
-              installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
-            }
-            for (const entry of geometryValueProgram) {
-              if (!entry.frameOwnerIds?.includes(mutationOwner.ownerStatementId)) continue;
-              const key = geometryValueOccurrenceKey(entry.occurrence);
-              computedGeometryValues.delete(key);
-              attemptedGeometryMapOccurrences.delete(key);
-              for (let index = geometryValueErrors.length - 1; index >= 0; index -= 1) {
-                if (geometryValueOccurrenceKey(geometryValueErrors[index]!.occurrence) === key) geometryValueErrors.splice(index, 1);
-              }
-            }
-          },
+          onIterationStart: startGeneratedIteration,
         ...(frameInputs || immutableForGroupPlan?.geometryCarries?.length || immutableForGroupPlan?.geometryCollectionCarries?.length ? {
           onIterationComplete: (frame, context, incomingBindings) => {
               if (frameInputs) {
@@ -3801,7 +3945,7 @@ export const evaluateElements = (
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, element);
           withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
-            evaluateRuntimeElement(
+            evaluateGeneratedDrawable(
               generatedElement,
               templateElement,
               childAncestorIterationVariables,
@@ -3846,6 +3990,18 @@ export const evaluateElements = (
         ? new Set(forGroupElement.iterationRecordProjection.fields.filter((field) => field.type.kind === "number").map((field) => field.bindingId))
         : undefined;
       const localLoopCapture = beginLocalLoopCapture("generic");
+      const collectGenerated = admittedGenerated?.ownerElementId === element.id &&
+        admittedGenerated.iterationBindingId === iterationBindingId && localLoopCapture;
+      const evaluateGeneratedDrawable = collectGenerated && observeGeneratedDrawable
+        ? observeGeneratedDrawable(collectGenerated) : evaluateRuntimeElement;
+      const evaluateGeneratedIteration: typeof withGeometryBinder = collectGenerated ? (id, member, run, explicitNone) => {
+        const iterationErrors = errors.length;
+        const result = withGeometryBinder(id, member, run, explicitNone);
+        // Receipt is still provisional: final publication joins the collector's
+        // actual retired row with the surviving point.
+        retainGeneratedReceipt(pendingGenerated?.ordinal ?? -1, iterationErrors);
+        return result;
+      } : withGeometryBinder;
       for (const [iterationIndex, variableValue] of iterationValues.entries()) {
         const { generatedElements, rows, templateElementIdByGeneratedId, iterationVariable, occurrencePath } = expandForGroupIteration({
           elements,
@@ -3888,7 +4044,7 @@ export const evaluateElements = (
         let checkedGeometryMember = false;
         withIterationRecord(() => {
           installIterationRecord(iterationIndex);
-          withGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), () => {
+          evaluateGeneratedIteration(iterationBindingId, geometryMemberAt(iterationIndex), () => {
             for (const generatedElement of generatedElements) {
               const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
               if (!templateElementId || !ownedTemplateIds.has(templateElementId)) continue;
@@ -3898,7 +4054,7 @@ export const evaluateElements = (
               if (templateElement) {
                 pushGeneratedVisibilityState(generatedElement, templateElement, element);
               }
-              evaluateRuntimeElement(
+              evaluateGeneratedDrawable(
                 generatedElement,
                 templateElement,
                 childAncestorIterationVariables,
@@ -4021,7 +4177,7 @@ export const evaluateElements = (
 
     const mutationTargetIds = geometryMutationTargetIds(elementToEvaluate);
     const errorCountBeforeElementEvaluation = errors.length;
-    evaluateElement(elementToEvaluate, {
+    evaluateRuntimeDrawable(elementToEvaluate, {
       computedGeometry,
       resolveGeometrySnapshot: selectedTransformationGeometry,
       computedGeometryValues,
@@ -5014,6 +5170,94 @@ export const evaluateElements = (
   if (geometryValueProgram.length > 0 && !linearMutationOrderingActive && !hasGeometryPropertyTimeline) {
     reorderPendingElements(pendingElements);
   }
+  // Only a selected request installs this dispatcher. The ordinary scheduler
+  // calls the same worker directly; its drawable evaluation carries no root
+  // legacy selector, source-value read, receipt state, or context spread.
+  const legacyRoot = legacySelector && elementsById.get(legacySelector.elementId);
+  const selectedRoot = legacyRoot && !legacyRoot.parentGroupId &&
+    legacySelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
+    (legacyRoot.type === "freePoint" ||
+      (legacyRoot.type === "line" || legacyRoot.type === "polyline" || legacyRoot.type === "bezierCurve") && !linearMutationEnabled) &&
+    !numericBindingEntriesByElementId?.get(legacyRoot.id)?.some(entry => entry.parameterKey === legacySelector.parameterKey)
+    ? legacySelector : undefined;
+  const evaluateScheduledElement = selectedRoot && legacyRoot ? (element: CadElement) => {
+    if (element.id !== legacyRoot.id) return evaluateRuntimeElement(element);
+    if (++legacyAttempts !== 1 || element !== legacyRoot) return evaluateRuntimeElement(element);
+    const selected = selectedRoot;
+    const legacyRaw = getParameterValue(element, selected.parameterKey) as NumericValue | undefined;
+    const ordinaryEvaluate = evaluateRuntimeDrawable;
+    let receipt: typeof legacyTerminal;
+    evaluateRuntimeDrawable = (runtime, context, registries) => {
+      if (runtime.id !== element.id) return ordinaryEvaluate(runtime, context, registries);
+      const previous = computedGeometry.get(runtime.id);
+      const errorCount = errors.length;
+      const legacyOperand = getParameterValue(runtime, selected.parameterKey) as NumericValue | undefined;
+      const legacyOperator = typeof legacyOperand === "object" && typeof legacyRaw === "object" &&
+        legacyOperand.expression === legacyRaw.expression && !legacyRaw.resolvedReferences?.length && !legacyOperand.resolvedReferences?.length &&
+        legacyOperand.expression.length === selected.rootSpan.end &&
+        (selected.consumedOperand ? /^[0-9.(]/.test(legacyOperand.expression[selected.targetSpan.start] ?? "") :
+          isNumericArithmeticOperator(legacyOperand.expression.slice(selected.targetSpan.start, selected.targetSpan.end)))
+        ? selected : undefined;
+      if (!legacyOperator) return ordinaryEvaluate(runtime, context, registries);
+      ordinaryEvaluate(runtime, {
+        ...context,
+        observeLegacyPointCoordinate: {
+          key: legacyOperator.parameterKey,
+          operator: legacyOperator.targetSpan,
+          ...(legacyOperator.consumedOperand ? { consumedOperand: true as const } : {}),
+          applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => {
+            const geometry = computedGeometry.get(runtime.id);
+            const key = legacyOperator.parameterKey;
+            const polylineSlot = geometry?.kind === "polyline" ? legacyPolylineCoordinate(key) : undefined;
+            const polylinePoint = geometry?.kind === "polyline" && polylineSlot
+              ? (polylineSlot.index === 0 ? geometry.segments[0]?.start : geometry.segments[polylineSlot.index - 1]?.end)
+              : undefined;
+            const knot = geometry?.kind === "bezierCurve" ? legacyBezierCoordinate(key) : undefined;
+            let committedKnotValue: number | undefined;
+            if (geometry?.kind === "bezierCurve" && knot) {
+              const indices = geometry.intermediateSlotIds?.flatMap((id, index) => id === knot.id ? [index] : []) ?? [];
+              if (indices.length === 1) {
+                const index = indices[0]!;
+                const handles: unknown = "intermediateHandleParameters" in geometry &&
+                  Array.isArray(geometry.intermediateHandleParameters) ? geometry.intermediateHandleParameters[index] : undefined;
+                if (handles && typeof handles === "object" && "slotId" in handles && handles.slotId === knot.id) {
+                  if (knot.field === "point:x" || knot.field === "point:y") {
+                    const before = geometry.segments[index]?.end;
+                    const after = geometry.segments[index + 1]?.start;
+                    const anchorId = `${runtime.id}:intermediate:${knot.id}`;
+                    const axis = knot.field === "point:x" ? "x" : "y";
+                    if (before?.elementId === anchorId && after?.elementId === anchorId &&
+                      Object.is(before[axis], after[axis])) committedKnotValue = before[axis];
+                  } else {
+                    const handleValue: unknown = Reflect.get(handles, knot.field);
+                    if (typeof handleValue === "number" && Number.isFinite(handleValue)) committedKnotValue = handleValue;
+                  }
+                }
+              }
+            }
+            const committedCoordinate = geometry?.kind === "point" && (key === "x" || key === "y") ? geometry[key] :
+              geometry?.kind === "line" && key === "startPoint:x" ? geometry.start.x :
+              geometry?.kind === "line" && key === "startPoint:y" ? geometry.start.y :
+              geometry?.kind === "line" && key === "endPoint:x" ? geometry.end.x :
+              geometry?.kind === "line" && key === "endPoint:y" ? geometry.end.y :
+              polylinePoint && polylineSlot ? polylinePoint[polylineSlot.axis] : committedKnotValue;
+            if (geometry && Object.is(committedCoordinate, coordinate)) {
+              receipt = { geometry, coordinate, ...reduction };
+            }
+          }
+        }
+      }, registries);
+      if (receipt && receipt.geometry !== previous && errors.length === errorCount) {
+        legacyTerminal = receipt;
+      }
+    };
+    try {
+      evaluateRuntimeElement(element);
+    } finally {
+      evaluateRuntimeDrawable = ordinaryEvaluate;
+    }
+  } : evaluateRuntimeElement;
+
   let evaluationPosition = 0;
   while (pendingElements.length > 0) {
     let element: CadElement;
@@ -5047,7 +5291,7 @@ export const evaluateElements = (
     // the owner's geometry. Statement positions are integer indexes, so the
     // half-step excludes the current declaration itself.
     evaluateReadyTransformationRecipes();
-    evaluateRuntimeElement(element);
+    evaluateScheduledElement(element);
     evaluateReadyTransformationRecipes();
   }
 
@@ -5112,8 +5356,34 @@ export const evaluateElements = (
     ))
     : undefined;
 
+  if (generatedRequest && admittedGenerated && generatedReceipts && localLoopInspectionResult) {
+    const terminal = localLoopInspectionResult;
+    if (sameLocalLoopInspectionSelector(terminal.selector, generatedLegacyRangeTerminalSelector(admittedGenerated))) {
+      const rows = terminal.rows.flatMap(row => {
+        const receipt = generatedReceipts.get(row.ordinal);
+        const terminalMatches = admittedGenerated.executionMode === "ordered"
+          ? row.route === "ordered" && row.terminal === "committed"
+          : row.route === "generic" && row.terminal === "retired";
+        if (!terminalMatches || !receipt ||
+            receipt.binder !== row.binder || computedGeometry.get(receipt.generatedElementId) !== receipt.geometry) return [];
+        return [generatedLegacyRowForPayload(receipt)];
+      });
+      generatedRequest.complete({ target: admittedGenerated, rows,
+        status: generatedReceiptTruncated ? "truncated" : terminal.status });
+    }
+  }
+
   let inspectionResult;
-  if (inspection && transformationInspection) {
+  if (legacySelector) {
+    const terminal = legacyTerminal;
+    inspectionResult = legacyAttempts === 1 && terminal &&
+      computedGeometry.get(legacySelector.elementId) === terminal.geometry
+      ? parseScalarInspectionResult({ selector: legacySelector, status: "ok",
+          ownerRoot: { kind: "number", value: terminal.coordinate },
+          nodes: [{ path: [], span: terminal.span, value: { kind: "number", value: terminal.value } }] })
+      : undefined;
+    inspectionResult ??= { selector: legacySelector, status: "unavailable", reason: "not-provable" } as const;
+  } else if (inspection && transformationInspection) {
     const committed = committedTransformationInspection;
     const survived = committed && committed.targets.every(target => isLineLikeGeometry(computedGeometry.get(target.ownerId))) &&
       committed.checkpoints.every(({ key, geometry }) => transformationStageGeometry.get(key) === geometry);
@@ -5307,7 +5577,7 @@ export const evaluateElements = (
     ...(moduleParameterOccurrences.size ? { moduleParameterOccurrences } : {}),
     ...(inspectionResult ? { inspectionResult } : {}),
     ...(moduleLoopInspectionBatchResult ? { moduleLoopInspectionBatchResult } : {}),
-    ...(localLoopInspectionResult && (!localLoopRequest?.ancestor || nestedParentInvocations === 1)
+    ...(!admittedGenerated && localLoopInspectionResult && (!localLoopRequest?.ancestor || nestedParentInvocations === 1)
       ? { localLoopInspectionResult } : {}),
     ...(publishedComputedScalarBindings ? { computedScalarBindings: publishedComputedScalarBindings } : {}),
     ...(publishedComputedScalarBindingVersions ? { computedScalarBindingVersions: publishedComputedScalarBindingVersions } : {})

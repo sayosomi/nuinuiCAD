@@ -1,3 +1,10 @@
+import { legacyConsumedAddress } from "./dslSelectedLegacyNumericProvenance";
+import { selectGeneratedLegacyCoordinateTargetAtCaret, type SelectedGeneratedLegacyCoordinateTarget } from "./dslSelectedLegacyNumericProvenance";
+import { isNumericArithmeticOperator } from "../geometry/numericExpressionParser";
+import {
+  selectLegacyCoordinateArithmeticTargetAtCaret, type LegacyCoordinateKey, proveSelectedLegacyPointCoordinate, readSelectedLegacyCoordinateArithmeticExcerpt,
+  type SelectedLegacyCoordinateArithmeticTarget
+} from "./dslSelectedLegacyNumericProvenance";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
@@ -88,7 +95,7 @@ export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspe
 };
 
 export type ScalarInspectionSelector = DeclarationScalarInspectionSelector | DrawableNumericInspectionSelector |
-  DrawableNumericLiteralInspectionSelector | TransformationNumericInspectionSelector;
+  DrawableNumericLiteralInspectionSelector | SelectedLegacyNumericInspectionSelector | TransformationNumericInspectionSelector;
 
 export type ScalarInspectionNode = {
   path: readonly ScalarInspectionRole[];
@@ -4426,6 +4433,249 @@ export const queryDslDrawableNumericLiteralEvaluationResult = (
 ): DslDrawableNumericLiteralResultTarget | null => {
   const hit = drawableNumericTargetAt(compiled, caret);
   return hit?.kind === "literal" ? hit.target : null;
+};
+
+/** Non-AST legacy address. Spans are normalized expression offsets. */
+export type SelectedLegacyNumericInspectionSelector = {
+  ownerKind: "drawableLegacyNumeric";
+  mode: "ordinary" | "ordered";
+  elementId: string;
+  parameterKey: LegacyCoordinateKey;
+  rootSpan: DslSpan;
+  targetSpan: DslSpan;
+  targetPath: readonly [];
+  consumedOperand?: true;
+};
+export type DslSelectedLegacyNumericEvaluationTarget = {
+  selector: SelectedLegacyNumericInspectionSelector;
+  source: SelectedLegacyCoordinateArithmeticTarget | LegacyConsumedSource;
+};
+export type SelectedLegacyNumericInspectionResult = {
+  selector: SelectedLegacyNumericInspectionSelector;
+} & (
+  | { status: "unavailable" }
+  | {
+    status: "ok";
+    ownerRoot: { kind: "number"; value: number };
+    nodes: readonly {
+      path: readonly [];
+      span: DslSpan;
+      value: { kind: "number"; value: number };
+    }[];
+  }
+);
+
+type LegacyConsumedSource = Omit<SelectedLegacyCoordinateArithmeticTarget, "operator" | "operatorSpan"> & {
+  consumedSpan: DslSpan;
+};
+
+const legacyArithmeticSelector = (
+  compiled: CompiledDslDocument, source: DslSelectedLegacyNumericEvaluationTarget["source"]
+): SelectedLegacyNumericInspectionSelector => ({
+  ownerKind: "drawableLegacyNumeric",
+  mode: compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary",
+  elementId: source.elementId,
+  parameterKey: source.key,
+  rootSpan: { start: 0, end: source.expression.length },
+  ...("consumedSpan" in source ? { targetSpan: source.consumedSpan, consumedOperand: true } : { targetSpan: source.operatorSpan }),
+  targetPath: []
+});
+
+const sameSelectedLegacySelector = (
+  candidate: SelectedLegacyNumericInspectionSelector, expected: SelectedLegacyNumericInspectionSelector
+) => candidate.ownerKind === expected.ownerKind && candidate.mode === expected.mode &&
+  candidate.consumedOperand === expected.consumedOperand &&
+  candidate.elementId === expected.elementId && candidate.parameterKey === expected.parameterKey &&
+  candidate.targetPath.length === 0 && sameSpan(candidate.rootSpan, expected.rootSpan) &&
+  sameSpan(candidate.targetSpan, expected.targetSpan);
+
+const admitsRootLegacyCoordinateInspection = (
+  compiled: CompiledDslDocument, id: string, key?: LegacyCoordinateKey
+) => {
+  const index = compiled.statementMap?.byElementId.get(id)?.statementIndex;
+  if (index === undefined || compiled.moduleRuntimeContext ||
+      key !== undefined && compiled.numericBindings?.has(propertyBindingOccurrenceKey(index, key))) return false;
+  const statement = compiled.statements[index];
+  const element = compiled.sourceElementsByStatementIndex.get(index);
+  return statement?.kind === "element" && statement.enclosing === null &&
+    element?.id === id && !element.parentGroupId &&
+    (element.type === "freePoint" ||
+      (element.type === "line" || element.type === "polyline" || element.type === "bezierCurve") && !compiled.bindingVersions?.requiresExecutionOrdering);
+};
+
+/** Internal selected-source query. The caller must check existing typed and
+ * literal results first. This lane also refuses typed/literal operands itself. */
+export const queryDslSelectedLegacyNumericEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslSelectedLegacyNumericEvaluationTarget | null => {
+  let work = maxInspectionBytes;
+  const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
+  if (!site || !compiled.statementMap) return null;
+  let hit: DslSelectedLegacyNumericEvaluationTarget["source"] | undefined;
+  for (let index = site.start; index < site.end; index++) {
+    const id = compiled.statementMap.elementIdByStatementIndex.get(index);
+    if (!id || !admitsRootLegacyCoordinateInspection(compiled, id)) continue;
+    const snapshot = { sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source };
+    let source: DslSelectedLegacyNumericEvaluationTarget["source"] | null =
+      selectLegacyCoordinateArithmeticTargetAtCaret(compiled, snapshot, id, site.local, site.offset);
+    if (!source) {
+      const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, id, undefined, site.local);
+      if (proof && !proof.binding && proof.authored === proof.normalized) {
+        const consumedSpan = legacyConsumedAddress(proof.normalized, site.offset - proof.sourceSpan.from);
+        if (consumedSpan) source = { elementId: id, key: proof.key, sourceRevision: snapshot.sourceRevision,
+          sourceOffset: site.offset, expression: proof.normalized, consumedSpan };
+      }
+    }
+    if (!source || !admitsRootLegacyCoordinateInspection(compiled, id, source.key)) continue;
+    if (hit) return null;
+    hit = source;
+  }
+  const source = hit ?? null;
+  return source && { source, selector: legacyArithmeticSelector(compiled, source) };
+};
+
+/** Re-prove only the selected compiled root slot before the Host prepares an
+ * inspection. The wire interval is never accepted as authored authority. */
+export const isCurrentSelectedLegacyNumericInspectionSelector = (
+  compiled: CompiledDslDocument, selector: SelectedLegacyNumericInspectionSelector
+): boolean => {
+  if (!admitsRootLegacyCoordinateInspection(compiled, selector.elementId, selector.parameterKey)) return false;
+  const map = compiled.spans.sourceMap;
+  const snapshot = { sourceRevision: map.sourceRevision, normalizedSource: map.source };
+  const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, selector.elementId, selector.parameterKey);
+  if (!proof || !selector.consumedOperand && selector.targetSpan.end !== selector.targetSpan.start + 1 ||
+      selector.rootSpan.start !== 0 || selector.rootSpan.end !== proof.normalized.length ||
+      selector.mode !== (compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary") ||
+      selector.targetPath.length !== 0) return false;
+  if (selector.consumedOperand) {
+    const span = !proof.binding && proof.authored === proof.normalized
+      ? legacyConsumedAddress(proof.normalized, selector.targetSpan.start) : null;
+    return !!span && sameSpan(span, selector.targetSpan);
+  }
+  const span = proof.reverseProject(selector.targetSpan);
+  if (!span || span.end !== span.start + 1) return false;
+  const operator = proof.authored.slice(span.start, span.end);
+  return isNumericArithmeticOperator(operator) &&
+    proof.normalized.slice(selector.targetSpan.start, selector.targetSpan.end) === operator;
+};
+
+/** Internal generic-only target; not admitted by the Host or transport. */
+export type DslGeneratedLegacyRangeTarget = {
+  executionMode: "generic" | "ordered";
+  ownerStatementId: string;
+  ownerElementId: string;
+  scopeId: string;
+  iterationBindingId: string;
+  templateStatementId: string;
+  source: SelectedGeneratedLegacyCoordinateTarget;
+};
+
+export const queryDslGeneratedLegacyRangeTarget = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslGeneratedLegacyRangeTarget | null => {
+  let work = maxInspectionBytes;
+  const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
+  const { statementMap, bindingVersions, bindingAnalysis } = compiled;
+  if (!site || site.end - site.start !== 1 || !statementMap || !bindingVersions || !bindingAnalysis ||
+      compiled.moduleRuntimeContext) return null;
+  const statement = compiled.statements[site.start];
+  if (statement?.kind !== "element" || statement.type !== "freePoint" || !statement.enclosing) return null;
+  const opening = statement.enclosing.statementIndex;
+  const header = compiled.statements[opening];
+  if (header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
+      !header.opensBlock || header.enclosing || header.forCarries?.length || header.forSource !== undefined) return null;
+  const ownerStatementId = statementMap.statementIdByStatementIndex?.get(opening);
+  const ownerElementId = statementMap.elementIdByStatementIndex.get(opening);
+  const templateStatementId = statementMap.statementIdByStatementIndex?.get(site.start);
+  const template = compiled.sourceElementsByStatementIndex.get(site.start);
+  const loop = compiled.sourceElementsByStatementIndex.get(opening);
+  if (!ownerStatementId || !ownerElementId || !templateStatementId || template?.type !== "freePoint" ||
+      template.parentGroupId !== ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId ||
+      loop.parentGroupId || loop.iterationSource !== undefined ||
+      statementMap.byElementId.get(template.id)?.statementIndex !== site.start ||
+      statementMap.byElementId.get(ownerElementId)?.statementIndex !== opening ||
+      statementMap.statementIndexByStatementId?.get(ownerStatementId) !== opening ||
+      statementMap.statementIndexByStatementId?.get(templateStatementId) !== site.start) return null;
+  const catalog = bindingAnalysis.catalog;
+  const scopeId = `for:${ownerStatementId}`;
+  const iterationBindingId = `binding:iteration:${ownerStatementId}`;
+  const scope = catalog.scopeIndex.scopes.get(scopeId);
+  const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
+  const binder = catalog.bindingsById.get(iterationBindingId);
+  if (scope?.kind !== "forGroup" || scope.parentId !== catalog.scopeIndex.rootScopeId ||
+      scope.openingStatementIndex !== opening || scope.exitStatementIndex === undefined ||
+      site.start >= scope.exitStatementIndex || slot?.statementIndex !== opening || !slot.nameSpan ||
+      binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId ||
+      binder.declaredType?.kind !== "number" || binder.name !== slot.name ||
+      !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
+  if (bindingVersions.requiresExecutionOrdering) {
+    // Global ordering does not imply this loop has an ordered scheduler Exit.
+    let remaining = maxInspectionNodes;
+    let orderedOwner = false;
+    for (const bindings of catalog.bindingsByEffectiveScopeAndName.get(scopeId)?.values() ?? []) {
+      for (const candidate of bindings) {
+        if (--remaining < 0) return null;
+        if (candidate.kind !== "typed" ||
+            compiled.statements[candidate.statementIndex]?.enclosing?.statementIndex !== opening) continue;
+        for (const id of bindingVersions.versionIdsByBindingId.get(candidate.id) ?? []) {
+          if (--remaining < 0) return null;
+          const version = bindingVersions.versionsById.get(id);
+          const owner = version?.control.ownerChain[0];
+          if (version?.scopeId === scopeId && version.control.ownerChain.length === 1 &&
+              owner?.kind === "forGroup" && owner.ownerStatementId === ownerStatementId && owner.scopeId === scopeId &&
+              (!owner.iterationBindingId || owner.iterationBindingId === iterationBindingId)) {
+            orderedOwner = true;
+            break;
+          }
+        }
+        if (orderedOwner) break;
+      }
+      if (orderedOwner) break;
+    }
+    if (!orderedOwner) return null;
+  }
+  const source = selectGeneratedLegacyCoordinateTargetAtCaret(compiled, {
+    sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
+  }, template.id, site.local, site.offset);
+  if (!source || (source.key !== "x" && source.key !== "y")) return null;
+  const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(site.start, source.key));
+  if (!binding || binding.typedExpression || binding.expression !== source.expression ||
+      !binding.references.some(reference => reference.bindingId === iterationBindingId && reference.physicalNameSpan)) return null;
+  return { executionMode: bindingVersions.requiresExecutionOrdering ? "ordered" : "generic",
+    ownerStatementId, ownerElementId, scopeId, iterationBindingId, templateStatementId, source: { ...source, key: source.key } };
+};
+
+/** Reads a terminal result only. Root is the final coordinate; the returned
+ * row is the actual consumed child and need not equal that final value. */
+export const readDslSelectedLegacyNumericInspectionRow = (
+  compiled: CompiledDslDocument, target: DslSelectedLegacyNumericEvaluationTarget,
+  result: ScalarInspectionResult | SelectedLegacyNumericInspectionResult | undefined
+) => {
+  if (!admitsRootLegacyCoordinateInspection(compiled, target.source.elementId, target.source.key)) return null;
+  const expected = legacyArithmeticSelector(compiled, target.source);
+  if (result?.status !== "ok" || result.selector.ownerKind !== "drawableLegacyNumeric" || !sameSelectedLegacySelector(target.selector, expected) ||
+      !sameSelectedLegacySelector(result.selector, expected) ||
+      result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) ||
+      result.nodes.length !== 1) return null;
+  const node = result.nodes[0]!;
+  if (node.path.length !== 0 || node.value.kind !== "number" || !Number.isFinite(node.value.value)) return null;
+  const map = compiled.spans.sourceMap;
+  if ("consumedSpan" in target.source) {
+    const proof = proveSelectedLegacyPointCoordinate(compiled, {
+      sourceRevision: map.sourceRevision, normalizedSource: map.source
+    }, target.source.elementId, target.source.key);
+    if (!proof || target.source.sourceRevision !== map.sourceRevision || proof.normalized !== target.source.expression ||
+        !sameSpan(node.span, target.source.consumedSpan) || !isCurrentSelectedLegacyNumericInspectionSelector(compiled, expected)) return null;
+    const span = proof.reverseProject(node.span);
+    if (!span || target.source.sourceOffset < proof.sourceSpan.from + span.start ||
+        target.source.sourceOffset >= proof.sourceSpan.from + span.end) return null;
+    return { expression: proof.authored.slice(span.start, span.end), value: node.value,
+      sourceSpan: { from: proof.sourceSpan.from + span.start, to: proof.sourceSpan.from + span.end } };
+  }
+  const excerpt = readSelectedLegacyCoordinateArithmeticExcerpt(compiled, {
+    sourceRevision: map.sourceRevision, normalizedSource: map.source
+  }, target.source, node.span);
+  return excerpt && { ...excerpt, value: node.value };
 };
 
 const exactNumericLiteralSelector = (

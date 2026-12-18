@@ -1,5 +1,6 @@
 use serde_json::Value;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use super::errors::numeric_error;
 use super::point_anchor::{point_from_geometry, point_from_value, resolve_derived_point};
@@ -14,8 +15,61 @@ pub(crate) fn numeric_value(
     local_variables: &HashMap<String, f64>,
     local_variable_names: &HashMap<String, String>,
 ) -> Result<f64, NumericEvalError> {
+    numeric_value_internal::<false>(
+        value,
+        state,
+        element,
+        local_variables,
+        local_variable_names,
+        None,
+    )
+    .map(|(value, _)| value)
+}
+
+/// Exact UTF-8 byte ranges in the expression actually passed to this parser.
+/// An operator range selects the reduction performed by that token, not its
+/// right operand. Consumed ranges cover complete nodes, excluding outer space.
+pub(crate) enum LegacyNumericSelection {
+    Consumed(Range<usize>),
+    Operator(Range<usize>),
+}
+
+/// One concrete reduction from this invocation's actual parser input.
+#[derive(Debug, PartialEq)]
+pub(crate) struct LegacyNumericObservation {
+    pub(crate) value: f64,
+    pub(crate) consumed: Range<usize>,
+}
+
+pub(crate) fn numeric_value_with_observation(
+    value: &Value,
+    state: &EvaluationState,
+    element: &Value,
+    local_variables: &HashMap<String, f64>,
+    local_variable_names: &HashMap<String, String>,
+    selection: LegacyNumericSelection,
+) -> Result<(f64, Option<LegacyNumericObservation>), NumericEvalError> {
+    numeric_value_internal::<true>(
+        value,
+        state,
+        element,
+        local_variables,
+        local_variable_names,
+        Some(selection),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn numeric_value_internal<const OBSERVE: bool>(
+    value: &Value,
+    state: &EvaluationState,
+    element: &Value,
+    local_variables: &HashMap<String, f64>,
+    local_variable_names: &HashMap<String, String>,
+    selection: Option<LegacyNumericSelection>,
+) -> Result<(f64, Option<LegacyNumericObservation>), NumericEvalError> {
     if let Some(number) = value.as_f64() {
-        return Ok(number);
+        return Ok((number, None));
     }
     let expression = value
         .get("expression")
@@ -25,11 +79,19 @@ pub(crate) fn numeric_value(
             dependency_name: Some(element_name(element)),
             message: "数値が必要です。".to_owned(),
         })?;
-    let tokens = tokenize(expression).map_err(|message| NumericEvalError {
-        dependency_id: expression.to_owned(),
-        dependency_name: None,
-        message,
-    })?;
+    let mut observation = if OBSERVE {
+        selection.and_then(|selection| Observation::new(expression, selection))
+    } else {
+        None
+    };
+    let tokens =
+        tokenize_internal::<OBSERVE>(expression, observation.as_mut()).map_err(|message| {
+            NumericEvalError {
+                dependency_id: expression.to_owned(),
+                dependency_name: None,
+                message,
+            }
+        })?;
     let resolved_references = value
         .get("resolvedReferences")
         .and_then(Value::as_array)
@@ -56,7 +118,7 @@ pub(crate) fn numeric_value(
                 })
                 .collect::<Vec<_>>()
         });
-    Parser::new(
+    let mut parser = Parser::<OBSERVE>::new(
         expression,
         tokens,
         state,
@@ -64,8 +126,15 @@ pub(crate) fn numeric_value(
         local_variables,
         local_variable_names,
         resolved_references,
-    )
-    .parse()
+        observation,
+    );
+    let value = parser.parse()?;
+    let observed = if OBSERVE && value.is_finite() {
+        parser.observation.and_then(Observation::result)
+    } else {
+        None
+    };
+    Ok((value, observed))
 }
 
 pub(crate) fn evaluate_numeric_or_push(
@@ -85,6 +154,134 @@ pub(crate) fn evaluate_numeric_or_push(
 }
 
 pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
+    tokenize_internal::<false>(expression, None)
+}
+
+const MAX_OBSERVATION_BYTES: usize = 1_048_576;
+const MAX_OBSERVATION_TOKENS: usize = 20_000;
+
+struct Observation {
+    selection: LegacyNumericSelection,
+    token_count: usize,
+    matched_start: Option<usize>,
+    matched_end: Option<usize>,
+    char_end: usize,
+    byte_end: usize,
+    operator_token_spans: Option<Vec<Range<usize>>>,
+    captured: Option<LegacyNumericObservation>,
+    invalid: bool,
+}
+
+impl Observation {
+    fn new(expression: &str, selection: LegacyNumericSelection) -> Option<Self> {
+        let range = match &selection {
+            LegacyNumericSelection::Consumed(range) | LegacyNumericSelection::Operator(range) => {
+                range
+            }
+        };
+        if expression.len() > MAX_OBSERVATION_BYTES
+            || range.start >= range.end
+            || !expression.is_char_boundary(range.start)
+            || !expression.is_char_boundary(range.end)
+        {
+            return None;
+        }
+        Some(Self {
+            operator_token_spans: matches!(selection, LegacyNumericSelection::Operator(_))
+                .then(Vec::new),
+            selection,
+            token_count: 0,
+            matched_start: None,
+            matched_end: None,
+            char_end: 0,
+            byte_end: 0,
+            captured: None,
+            invalid: false,
+        })
+    }
+
+    fn token(&mut self, chars: &[char], start: usize, end: usize) {
+        if self.invalid {
+            return;
+        }
+        if self.token_count == MAX_OBSERVATION_TOKENS {
+            self.invalid = true;
+            return;
+        }
+        let byte_start = self.byte_end
+            + chars[self.char_end..start]
+                .iter()
+                .map(|ch| ch.len_utf8())
+                .sum::<usize>();
+        self.byte_end = byte_start
+            + chars[start..end]
+                .iter()
+                .map(|ch| ch.len_utf8())
+                .sum::<usize>();
+        self.char_end = end;
+        // An operator's reduction can start and end at other tokens. Only
+        // that opt-in selection needs their offsets from this tokenize pass.
+        if let Some(spans) = &mut self.operator_token_spans {
+            spans.push(byte_start..self.byte_end);
+        }
+        let range = match &self.selection {
+            LegacyNumericSelection::Consumed(range) | LegacyNumericSelection::Operator(range) => {
+                range
+            }
+        };
+        if byte_start == range.start {
+            self.matched_start = Some(self.token_count);
+        }
+        self.token_count += 1;
+        if self.byte_end == range.end {
+            self.matched_end = Some(self.token_count);
+        }
+    }
+
+    fn reduction(&mut self, start: usize, end: usize, operator: Option<usize>, value: f64) {
+        if self.invalid {
+            return;
+        }
+        let matches = match &self.selection {
+            LegacyNumericSelection::Consumed(_) => {
+                self.matched_start == Some(start) && self.matched_end == Some(end)
+            }
+            LegacyNumericSelection::Operator(_) => operator.is_some_and(|index| {
+                self.matched_start == Some(index) && self.matched_end == Some(index + 1)
+            }),
+        };
+        if matches {
+            if self.captured.is_some() || !value.is_finite() {
+                self.invalid = true;
+            } else {
+                let consumed = match &self.selection {
+                    LegacyNumericSelection::Consumed(range) => Some(range.clone()),
+                    LegacyNumericSelection::Operator(_) => self
+                        .operator_token_spans
+                        .as_ref()
+                        .and_then(|spans| spans.get(start).zip(spans.get(end.checked_sub(1)?)))
+                        .map(|(first, last)| first.start..last.end),
+                };
+                self.captured =
+                    consumed.map(|consumed| LegacyNumericObservation { value, consumed });
+                self.invalid = self.captured.is_none();
+            }
+        }
+    }
+
+    fn result(self) -> Option<LegacyNumericObservation> {
+        if self.invalid {
+            None
+        } else {
+            self.captured
+        }
+    }
+}
+
+fn tokenize_internal<const OBSERVE: bool>(
+    expression: &str,
+    mut observation: Option<&mut Observation>,
+) -> Result<Vec<Token>, String> {
     let chars = expression.chars().collect::<Vec<_>>();
     let mut tokens = Vec::new();
     let mut index = 0;
@@ -95,25 +292,36 @@ pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
             index += 1;
             continue;
         }
+        let token_start = index;
+        macro_rules! emit {
+            ($token:expr) => {{
+                tokens.push($token);
+                if OBSERVE {
+                    if let Some(obs) = observation.as_deref_mut() {
+                        obs.token(&chars, token_start, index);
+                    }
+                }
+            }};
+        }
         match ch {
             '(' => {
-                tokens.push(Token::LeftParen);
                 index += 1;
+                emit!(Token::LeftParen);
                 continue;
             }
             ')' => {
-                tokens.push(Token::RightParen);
                 index += 1;
+                emit!(Token::RightParen);
                 continue;
             }
             ',' => {
-                tokens.push(Token::Comma);
                 index += 1;
+                emit!(Token::Comma);
                 continue;
             }
             '+' | '-' | '*' | '/' => {
-                tokens.push(Token::Operator(ch));
                 index += 1;
+                emit!(Token::Operator(ch));
                 continue;
             }
             _ => {}
@@ -125,9 +333,14 @@ pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
                     index += 2;
                     [ch, ch].iter().collect::<String>()
                 }
-                _ => return Err(format!("式を解釈できません: {}", &expression[index..])),
+                _ => {
+                    return Err(format!(
+                        "式を解釈できません: {}",
+                        chars[index..].iter().collect::<String>()
+                    ))
+                }
             };
-            tokens.push(Token::LogicalOperator(operator));
+            emit!(Token::LogicalOperator(operator));
             continue;
         }
         if matches!(ch, '>' | '<' | '=' | '!') {
@@ -141,9 +354,14 @@ pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
                     index += 1;
                     ch.to_string()
                 }
-                _ => return Err(format!("式を解釈できません: {}", &expression[index..])),
+                _ => {
+                    return Err(format!(
+                        "式を解釈できません: {}",
+                        chars[index..].iter().collect::<String>()
+                    ))
+                }
             };
-            tokens.push(Token::ComparisonOperator(operator));
+            emit!(Token::ComparisonOperator(operator));
             continue;
         }
 
@@ -166,7 +384,7 @@ pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
             let value = text
                 .parse::<f64>()
                 .map_err(|_| format!("数値を解釈できません: {text}"))?;
-            tokens.push(Token::Number(value));
+            emit!(Token::Number(value));
             continue;
         }
 
@@ -188,7 +406,7 @@ pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
             {
                 index += 1;
             }
-            tokens.push(Token::LocalVariable(chars[start..index].iter().collect()));
+            emit!(Token::LocalVariable(chars[start..index].iter().collect()));
             continue;
         }
 
@@ -203,14 +421,14 @@ pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
             while index < chars.len() && !is_expression_delimiter(chars[index]) {
                 index += 1;
             }
-            tokens.push(Token::Reference {
+            emit!(Token::Reference {
                 element_id: first,
                 property: chars[property_start..index].iter().collect(),
             });
             continue;
         }
         if first == "pi" {
-            tokens.push(Token::Number(std::f64::consts::PI));
+            emit!(Token::Number(std::f64::consts::PI));
             continue;
         }
         if index < chars.len()
@@ -226,13 +444,16 @@ pub(crate) fn tokenize(expression: &str) -> Result<Vec<Token>, String> {
                 "点線距離" => "lineDistance",
                 _ => first.as_str(),
             };
-            tokens.push(Token::Function(name.to_owned()));
+            emit!(Token::Function(name.to_owned()));
             continue;
         }
         if first.is_empty() {
-            return Err(format!("式を解釈できません: {}", &expression[index..]));
+            return Err(format!(
+                "式を解釈できません: {}",
+                chars[index..].iter().collect::<String>()
+            ));
         }
-        tokens.push(Token::Element(first));
+        emit!(Token::Element(first));
     }
 
     Ok(tokens)
@@ -586,7 +807,7 @@ pub(crate) fn parameter_value<'a>(element: &'a Value, key: &str) -> Option<&'a V
     element.get(key)
 }
 
-struct Parser<'a> {
+struct Parser<'a, const OBSERVE: bool> {
     expression: &'a str,
     tokens: Vec<Token>,
     index: usize,
@@ -596,6 +817,7 @@ struct Parser<'a> {
     local_variable_names: &'a HashMap<String, String>,
     resolved_references: Option<Vec<ResolvedNumericReference>>,
     resolved_reference_index: usize,
+    observation: Option<Observation>,
 }
 
 #[derive(Clone)]
@@ -605,7 +827,8 @@ struct ResolvedNumericReference {
     stage_path: Option<Vec<String>>,
 }
 
-impl<'a> Parser<'a> {
+impl<'a, const OBSERVE: bool> Parser<'a, OBSERVE> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         expression: &'a str,
         tokens: Vec<Token>,
@@ -614,6 +837,7 @@ impl<'a> Parser<'a> {
         local_variables: &'a HashMap<String, f64>,
         local_variable_names: &'a HashMap<String, String>,
         resolved_references: Option<Vec<ResolvedNumericReference>>,
+        observation: Option<Observation>,
     ) -> Self {
         Self {
             expression,
@@ -625,6 +849,7 @@ impl<'a> Parser<'a> {
             local_variable_names,
             resolved_references,
             resolved_reference_index: 0,
+            observation,
         }
     }
 
@@ -637,8 +862,10 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_logical_or(&mut self) -> Result<f64, NumericEvalError> {
+        let start = self.index;
         let mut value = self.parse_logical_and()?;
         while self.peek_logical_operator("||") {
+            let operator_index = self.index;
             self.consume_logical_operator()?;
             let right = self.parse_logical_and()?;
             value = if value != 0.0 || right != 0.0 {
@@ -646,13 +873,16 @@ impl<'a> Parser<'a> {
             } else {
                 0.0
             };
+            self.observe(start, Some(operator_index), value);
         }
         Ok(value)
     }
 
     fn parse_logical_and(&mut self) -> Result<f64, NumericEvalError> {
+        let start = self.index;
         let mut value = self.parse_comparison()?;
         while self.peek_logical_operator("&&") {
+            let operator_index = self.index;
             self.consume_logical_operator()?;
             let right = self.parse_comparison()?;
             value = if value != 0.0 && right != 0.0 {
@@ -660,12 +890,15 @@ impl<'a> Parser<'a> {
             } else {
                 0.0
             };
+            self.observe(start, Some(operator_index), value);
         }
         Ok(value)
     }
 
     fn parse_comparison(&mut self) -> Result<f64, NumericEvalError> {
+        let start = self.index;
         let left = self.parse_expression()?;
+        let operator_index = self.index;
         let Some(operator) = self.consume_comparison_operator_if_present() else {
             return Ok(left);
         };
@@ -679,12 +912,16 @@ impl<'a> Parser<'a> {
             "==" => left == right,
             _ => return Err(self.simple_error("未対応の比較演算子です。")),
         };
-        Ok(if result { 1.0 } else { 0.0 })
+        let value = if result { 1.0 } else { 0.0 };
+        self.observe(start, Some(operator_index), value);
+        Ok(value)
     }
 
     fn parse_expression(&mut self) -> Result<f64, NumericEvalError> {
+        let start = self.index;
         let mut value = self.parse_term()?;
         while self.peek_operator('+') || self.peek_operator('-') {
+            let operator_index = self.index;
             let operator = self.consume_operator()?;
             let right = self.parse_term()?;
             value = if operator == '+' {
@@ -692,13 +929,16 @@ impl<'a> Parser<'a> {
             } else {
                 value - right
             };
+            self.observe(start, Some(operator_index), value);
         }
         Ok(value)
     }
 
     fn parse_term(&mut self) -> Result<f64, NumericEvalError> {
+        let start = self.index;
         let mut value = self.parse_factor()?;
         while self.peek_operator('*') || self.peek_operator('/') {
+            let operator_index = self.index;
             let operator = self.consume_operator()?;
             let right = self.parse_factor()?;
             if operator == '/' && right == 0.0 {
@@ -709,15 +949,18 @@ impl<'a> Parser<'a> {
             } else {
                 value / right
             };
+            self.observe(start, Some(operator_index), value);
         }
         Ok(value)
     }
 
     fn parse_factor(&mut self) -> Result<f64, NumericEvalError> {
+        let start = self.index;
         let Some(token) = self.consume() else {
             return Err(self.simple_error("式が途中で終わっています。"));
         };
-        match token {
+        let operator = (OBSERVE && matches!(token, Token::Operator('+' | '-'))).then_some(start);
+        let value = match token {
             Token::Number(value) => Ok(value),
             Token::Reference {
                 element_id,
@@ -757,6 +1000,17 @@ impl<'a> Parser<'a> {
                 Ok(value)
             }
             _ => Err(self.simple_error("数値、参照、または括弧が必要です。")),
+        }?;
+        self.observe(start, operator, value);
+        Ok(value)
+    }
+
+    #[inline]
+    fn observe(&mut self, start: usize, operator: Option<usize>, value: f64) {
+        if OBSERVE {
+            if let Some(observation) = &mut self.observation {
+                observation.reduction(start, self.index, operator, value);
+            }
         }
     }
 
@@ -1059,8 +1313,248 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::computed_reference_value;
+    use super::*;
     use serde_json::json;
+    use std::collections::HashSet;
+
+    fn empty_evaluation_state() -> EvaluationState {
+        EvaluationState {
+            local_loop_inspection: None,
+            effective_style: Default::default(),
+            elements: Vec::new(),
+            elements_by_id: HashMap::new(),
+            drawing_modifiers: Value::Null,
+            group_states: HashMap::new(),
+            computed_geometry: HashMap::new(),
+            mirror_copy_previews: HashMap::new(),
+            mirror_copy_preview_order: Vec::new(),
+            base_transformation_geometry: HashMap::new(),
+            transformation_stage_geometry: HashMap::new(),
+            completed_transformation_recipe_indices: HashSet::new(),
+            completed_transformation_targets: HashMap::new(),
+            transformation_dependency_plans: None,
+            computed_geometry_order: Vec::new(),
+            computed_geometry_values: HashMap::new(),
+            lazy_geometry_value_programs: HashMap::new(),
+            geometry_input_targets: HashMap::new(),
+            geometry_collection_nodes: HashMap::new(),
+            optional_geometry_iteration_sources: Default::default(),
+            explicit_none_geometry_binders: std::collections::HashSet::new(),
+            geometry_value_binders: HashMap::new(),
+            generated_input_values: Default::default(),
+            for_group_generated_rows: Vec::new(),
+            for_group_expected_occurrence_count_by_template_id: HashMap::new(),
+            pre_mutation_geometry: HashMap::new(),
+            geometry_mutation_executions: Vec::new(),
+            condition_evaluation_traces: Vec::new(),
+            instance_base_geometry: HashMap::new(),
+            errors: Vec::new(),
+            geometry_value_errors: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn evaluate(
+        expression: &str,
+        selection: LegacyNumericSelection,
+    ) -> Result<(f64, Option<LegacyNumericObservation>), NumericEvalError> {
+        numeric_value_with_observation(
+            &json!({ "expression": expression }),
+            &empty_evaluation_state(),
+            &Value::Null,
+            &HashMap::from([("縫い".to_owned(), 2.0)]),
+            &HashMap::new(),
+            selection,
+        )
+    }
+
+    fn observation(value: f64, consumed: Range<usize>) -> Option<LegacyNumericObservation> {
+        Some(LegacyNumericObservation { value, consumed })
+    }
+
+    #[test]
+    fn observes_exact_left_associative_reductions_in_utf8_bytes() {
+        use LegacyNumericSelection::{Consumed, Operator};
+        let expression = "@縫い + 3\r\n + 4";
+        assert_eq!(
+            evaluate(expression, Operator(8..9)).unwrap(),
+            (9.0, observation(5.0, 0..11))
+        );
+        assert_eq!(
+            evaluate(expression, Operator(14..15)).unwrap(),
+            (9.0, observation(9.0, 0..17))
+        );
+        assert_eq!(
+            evaluate(expression, Consumed(0..11)).unwrap(),
+            (9.0, observation(5.0, 0..11))
+        );
+        assert_eq!(
+            evaluate(expression, Consumed(0..17)).unwrap(),
+            (9.0, observation(9.0, 0..17))
+        );
+        for wrong in [
+            Operator(4..5),
+            Operator(9..10),
+            Consumed(0..12),
+            Consumed(2..11),
+        ] {
+            assert_eq!(evaluate(expression, wrong).unwrap(), (9.0, None));
+        }
+    }
+
+    #[test]
+    fn keeps_parentheses_function_and_unary_reductions_distinct() {
+        use LegacyNumericSelection::{Consumed, Operator};
+        let expression = "-sqrt((2 + 7)) * 4";
+        for (selection, expected, range) in [
+            (Consumed(0..18), -12.0, 0..18),
+            (Consumed(6..13), 9.0, 6..13),
+            (Consumed(7..12), 9.0, 7..12),
+            (Consumed(1..14), 3.0, 1..14),
+            (Operator(0..1), -3.0, 0..14),
+            (Operator(9..10), 9.0, 7..12),
+        ] {
+            assert_eq!(
+                evaluate(expression, selection).unwrap(),
+                (-12.0, observation(expected, range))
+            );
+        }
+    }
+
+    #[test]
+    fn later_legacy_failure_never_returns_an_earlier_observation() {
+        use LegacyNumericSelection::Operator;
+        for source in ["2 + 3 + 1 / 0", "2 + 3 4", "2 + 3 || @missing", "@縫い + &"] {
+            assert!(evaluate(source, Operator(2..3)).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn disabled_tokenizer_and_parser_do_not_collect_spans_or_values() {
+        use LegacyNumericSelection::Operator;
+        let expression = "2 + 3 + 4";
+        let mut obs = Observation::new(expression, Operator(2..3)).unwrap();
+        let tokens = tokenize_internal::<false>(expression, Some(&mut obs)).unwrap();
+        assert_eq!(obs.token_count, 0);
+        assert_eq!(obs.operator_token_spans.as_ref().unwrap().capacity(), 0);
+        assert!(obs.matched_start.is_none());
+        assert!(obs.matched_end.is_none());
+        let state = empty_evaluation_state();
+        let names = HashMap::new();
+        let variables = HashMap::new();
+        let mut parser = Parser::<false>::new(
+            expression,
+            tokens,
+            &state,
+            &Value::Null,
+            &variables,
+            &names,
+            None,
+            Some(obs),
+        );
+        assert_eq!(parser.parse().unwrap(), 9.0);
+        assert!(parser.observation.unwrap().captured.is_none());
+    }
+
+    #[test]
+    fn observation_budget_does_not_change_evaluation() {
+        use LegacyNumericSelection::Operator;
+        let source = "1+".repeat(MAX_OBSERVATION_TOKENS / 2) + "1";
+        assert_eq!(evaluate(&source, Operator(1..2)).unwrap(), (10_001.0, None));
+        let source = "1+2".to_owned() + &" ".repeat(MAX_OBSERVATION_BYTES);
+        assert_eq!(evaluate(&source, Operator(1..2)).unwrap(), (3.0, None));
+    }
+
+    #[test]
+    fn free_point_observes_only_the_chosen_axis_even_when_roots_are_equal() {
+        use super::super::point_evaluators::{
+            evaluate_free_point, evaluate_free_point_with_legacy_observation, FreePointAxis,
+        };
+        let element = json!({
+            "id": "p",
+            "name": "P",
+            "x": { "expression": "2+3+4" },
+            "y": { "expression": "1+6+2" },
+        });
+        let variables = (HashMap::new(), HashMap::new());
+        let mut ordinary = empty_evaluation_state();
+        evaluate_free_point(&element, &variables, &mut ordinary, None);
+        for (axis, expected) in [(FreePointAxis::X, 5.0), (FreePointAxis::Y, 7.0)] {
+            let mut observed = empty_evaluation_state();
+            assert_eq!(
+                evaluate_free_point_with_legacy_observation(
+                    &element,
+                    &variables,
+                    &mut observed,
+                    axis,
+                    LegacyNumericSelection::Operator(1..2),
+                ),
+                observation(expected, 0..3),
+            );
+            let mut root_state = empty_evaluation_state();
+            assert_eq!(
+                evaluate_free_point_with_legacy_observation(
+                    &element,
+                    &variables,
+                    &mut root_state,
+                    axis,
+                    LegacyNumericSelection::Operator(3..4),
+                ),
+                observation(9.0, 0..5),
+            );
+            assert_eq!(observed.computed_geometry, ordinary.computed_geometry);
+            assert_eq!(observed.computed_geometry["p"]["x"].as_f64(), Some(9.0));
+            assert_eq!(observed.computed_geometry["p"]["y"].as_f64(), Some(9.0));
+            assert!(observed.errors.is_empty());
+        }
+        // A selector that matches only the other slot must not redirect.
+        let element = json!({
+            "id": "p", "x": { "expression": "2+3" }, "y": { "expression": " 2+3" },
+        });
+        let mut observed = empty_evaluation_state();
+        assert_eq!(
+            evaluate_free_point_with_legacy_observation(
+                &element,
+                &variables,
+                &mut observed,
+                FreePointAxis::Y,
+                LegacyNumericSelection::Consumed(0..3),
+            ),
+            None,
+        );
+        assert_eq!(observed.computed_geometry["p"]["y"].as_f64(), Some(5.0));
+    }
+
+    #[test]
+    fn free_point_discards_observation_if_this_invocation_does_not_commit() {
+        use super::super::point_evaluators::{
+            evaluate_free_point_with_legacy_observation, FreePointAxis,
+        };
+        let variables = (HashMap::new(), HashMap::new());
+        for (axis, x, y) in [
+            (FreePointAxis::X, "2+3", "1/0"),
+            (FreePointAxis::Y, "1/0", "2+3"),
+        ] {
+            let point = json!({
+                "id": "p", "x": { "expression": x }, "y": { "expression": y },
+            });
+            let mut state = empty_evaluation_state();
+            let previous = json!({ "kind": "point", "x": -1, "y": -2 });
+            state.computed_geometry.insert("p".into(), previous.clone());
+            assert_eq!(
+                evaluate_free_point_with_legacy_observation(
+                    &point,
+                    &variables,
+                    &mut state,
+                    axis,
+                    LegacyNumericSelection::Consumed(0..3),
+                ),
+                None,
+            );
+            assert_eq!(state.computed_geometry.get("p"), Some(&previous));
+            assert_eq!(state.errors.len(), 1);
+        }
+    }
 
     #[test]
     fn exposes_canonical_endpoint_and_radial_angles() {
