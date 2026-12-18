@@ -8455,6 +8455,10 @@ describe("VS Code production document lifecycle", () => {
         emitDocumentChange(doc);
       });
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
+      const backdrop = () => mounted!.container.querySelector("[data-stale-reference-copy-backdrop]");
+      const normalBackground = viewport.style.getPropertyValue("--canvas-background");
+      expect(normalBackground).not.toBe("");
+      expect(backdrop()).toBeNull();
       await changeSource(broken);
       await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
         type: "rustEvaluationResponse", staleIncarnationId: expect.any(String)
@@ -8462,6 +8466,9 @@ describe("VS Code production document lifecycle", () => {
       const oldPublication = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
         message.status === "current" && message.canvasRuntime?.staleForCurrent);
       if (oldPublication?.type !== "multiDocumentGraphPublication" || oldPublication.status !== "current") throw Error("missing stale frame");
+      await vi.waitFor(() => expect(backdrop()).not.toBeNull());
+      expect(viewport.style.getPropertyValue("--canvas-background")).not.toBe(normalBackground);
+      expect(mounted!.container.querySelector('[role="status"]')?.textContent).toMatch(/Unverified/i);
       const oldElements = oldPublication.canvasRuntime!.preparedRustEvaluation.input.elements;
       const visible = oldElements.find(element => element.name === "Visible")!.id;
       const tip = oldElements.find(element => element.name === "Tip")!.id;
@@ -8530,6 +8537,7 @@ describe("VS Code production document lifecycle", () => {
       viewport.focus();
       await act(async () => { fireEvent.keyDown(viewport, { key: "Escape" }); });
       expect(cue()).toBeNull();
+      expect(backdrop()).not.toBeNull();
       await click(10, 20);
       await assertSelection(tip, "after selecting the imported point");
       await open();
@@ -8608,6 +8616,8 @@ describe("VS Code production document lifecycle", () => {
       await changeSource(source);
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
       expect(cue()).toBeNull();
+      expect(backdrop()).toBeNull();
+      expect(viewport.style.getPropertyValue("--canvas-background")).toBe(normalBackground);
       expect(useCadUiStore.getState().selectedElementIds).toEqual(before.selectedElementIds);
       expect(requests.some(message => message.type === "canvasCommit" || message.type === "canvasHistoryRequest")).toBe(false);
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
@@ -10343,6 +10353,7 @@ describe("VS Code production document lifecycle", () => {
           message.retainedErrorGeometry?.some(element => element.elementId === dependentId))).toBe(true));
         await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
         expect((JSON.stringify(await hover("Dependent")) ?? "").replaceAll(String.fromCharCode(92), "")).not.toContain("128.06 mm");
+        expect(mounted!.container.querySelector("[data-stale-reference-copy-backdrop]")).toBeNull();
         expect(errors).toEqual([]);
         return;
       }

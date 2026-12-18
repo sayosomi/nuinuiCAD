@@ -4,7 +4,8 @@ import {
   compositeCssColorOver,
   contrastRatio,
   parseCssColor,
-  resolveVSCodeCanvasTheme
+  resolveVSCodeCanvasTheme,
+  staleCopyCanvasAppearance
 } from "./vscodeCanvasTheme";
 
 const stylesFor = (values: Record<string, string>) => ({
@@ -364,5 +365,31 @@ describe("resolveVSCodeCanvasTheme", () => {
     expect(theme.pickCandidate).toBe("var(--unknown-color)");
     expect(theme.bezierHandleLine).toBe("color(display-p3 0 0 0)");
     expect(theme.minorGrid).toBe("not-a-color");
+  });
+});
+
+describe("stale reference-copy backdrop", () => {
+  it.each([
+    ["#fefefe", "#333333", "#963a05"],
+    ["#1e1e1e", "#e8e8e8", "#ffb43b"]
+  ])("changes a normal %s background without recoloring its geometry", (background, foreground, warning) => {
+    const normal = resolveVSCodeCanvasTheme(stylesFor({
+      "--vscode-editor-background": background,
+      "--vscode-editor-foreground": foreground,
+      "--vscode-editorWarning-foreground": warning
+    }));
+    const stale = staleCopyCanvasAppearance(normal);
+    expect(stale.theme.background).not.toBe(normal.background);
+    expect(stale.theme).toEqual({ ...normal, background: stale.theme.background, selectionOutline: stale.theme.selectionOutline });
+    expect(contrastFor(stale.theme.selectionOutline, stale.theme.background)).toBeGreaterThanOrEqual(3);
+    expect(contrastFor(foreground, stale.theme.background)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastFor(stale.edge, stale.theme.background)).toBeGreaterThanOrEqual(3);
+    expect(normal.background).toBe(background);
+  });
+
+  it("keeps a legible boundary when the warning seed cannot tint the backdrop", () => {
+    const normal = { ...LEGACY_CANVAS_THEME, warning: LEGACY_CANVAS_THEME.background };
+    const stale = staleCopyCanvasAppearance(normal);
+    expect(contrastFor(stale.edge, stale.theme.background)).toBeGreaterThanOrEqual(3);
   });
 });

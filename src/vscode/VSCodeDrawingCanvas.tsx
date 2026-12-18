@@ -82,6 +82,7 @@ import { sourceReferenceText } from "../model/moduleSemanticCandidateBoundary";
 import type { RibbonPosition } from "../components/commandRibbonFloatingGeometry";
 import type { CommandRibbonPresentationActionItem } from "../components/CommandRibbonView";
 import { LEGACY_CANVAS_THEME, type CanvasTheme } from "../components/canvasTheme";
+import { staleCopyCanvasAppearance } from "./vscodeCanvasTheme";
 import {
   DEFAULT_CANVAS_GRID_SETTINGS,
   type CanvasGridSettings
@@ -1396,6 +1397,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const copyFrameCurrent = copySurfaceCurrent && copyEligible;
     const staleCopyFrame = stalePresentationIsCurrent && !suppressUnverifiedGeometry &&
       canvasPresentation.renderEvaluation === evaluation && canvasPresentation.hasCoherentSnapshot && !canvasModalMode && postCanvasReferenceCopy ? staleCanvasReferenceCopyFrame : null;
+    const staleCopyAppearance = useMemo(
+      () => staleCopyFrame ? staleCopyCanvasAppearance(canvasTheme) : null,
+      [canvasTheme, staleCopyFrame]
+    );
+    const presentedCanvasTheme = staleCopyAppearance?.theme ?? canvasTheme;
     const [staleCopySubject, setStaleCopySubject] = useState<{
       frame: NonNullable<typeof staleCopyFrame>;
       elementId: string;
@@ -2507,7 +2513,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       runtimeElementIds: runtimeOnlyElementIds,
       evaluationLimitIndex: canvasPresentation.evaluationLimitIndex,
       compiledDocumentRevision: presentationCompiledDocumentRevision,
-      canvasTheme,
+      canvasTheme: presentedCanvasTheme,
       canvasGridSettings,
       canvasModalMode,
       presentation: canvasPresentationAdapter,
@@ -2903,6 +2909,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ) : undefined,
       renderHostOverlay: (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <>
+          {staleCopyAppearance ? (
+            <div aria-hidden="true" data-stale-reference-copy-backdrop="true" style={{
+              position: "absolute", inset: 0, pointerEvents: "none",
+              boxShadow: `inset 0 0 0 3px ${staleCopyAppearance.edge}`
+            }} />
+          ) : null}
           {staleCopyChoices && staleCopyFrame ? (
             <CanvasOverlapCandidateMenu
               anchor={staleCopyChoices.anchor}
@@ -2946,7 +2958,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
               }}
             />
           ) : null}
-          {staleCopyHighlight || staleCopyRefused ? (
+          {staleCopyAppearance || staleCopyHighlight || staleCopyRefused ? (
             <div role="status" data-stale-reference-copy-selection={staleCopyHighlight ?? undefined}
               data-stale-reference-copy-refused={staleCopyRefused ? true : undefined} style={{
               position: "absolute", bottom: 8, left: "50%", transform: "translateX(-50%)",
@@ -3070,7 +3082,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasModalMode,
       commitGeometryCommand,
       compilerEditingBlocked,
-      canvasTheme,
+      canvasTheme, presentedCanvasTheme, staleCopyAppearance,
       canvasGridSettings,
       dragPreviewScheduler,
       evaluationState,

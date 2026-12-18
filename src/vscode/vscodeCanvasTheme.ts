@@ -593,5 +593,45 @@ export const resolveVSCodeCanvasTheme = (styles: CssVariableSource): CanvasTheme
   };
 };
 
+// Only the stale-copy host uses this presentation. Do not recolor geometry
+// or change its evaluation/interaction; keep the normal theme intact.
+export const staleCopyCanvasAppearance = (theme: CanvasTheme): { theme: CanvasTheme; edge: string } => {
+  const background = parseCssColor(theme.background);
+  const warning = parseCssColor(theme.warning);
+  let backdrop = theme.background;
+  if (background?.alpha === 1 && warning) {
+    const colors = [
+      [theme.foreground, 4.5], [theme.accent, 3], [theme.error, 3], [theme.selection, 3]
+    ] as const;
+    const guards = colors.flatMap(([value, minimum]) => {
+      const color = parseCssColor(value);
+      return color ? [{ color, required: Math.min(minimum, contrastAgainst(color, background)) }] : [];
+    });
+    const warningSeed = compositeCssColorOver(warning, background);
+    // A dark warning wash keeps the already limited contrast headroom of
+    // dark themes instead of pushing the background toward a bright warning.
+    const black = { ...background, red: 0, green: 0, blue: 0 };
+    const darkSeed = mixRgb(black, warningSeed, 0.12);
+    const dark = backgroundIsDark(background);
+    const seed = dark ? darkSeed : warningSeed;
+    for (const strength of dark ? [0.7, 0.55, 0.4, 0.25, 0.1] : [0.24, 0.2, 0.16, 0.12, 0.08]) {
+      const candidate = mixRgb(background, seed, strength);
+      if (guards.every(({ color, required }) => contrastAgainst(color, candidate) + 1e-8 >= required)) {
+        backdrop = formatAdjustedColor(candidate);
+        break;
+      }
+    }
+  }
+
+  return {
+    theme: backdrop === theme.background ? theme : {
+      ...theme,
+      background: backdrop,
+      selectionOutline: strengthenContrast(theme.selectionOutline, theme.foreground, backdrop, 3)
+    },
+    edge: strengthenContrast(theme.warning, theme.foreground, backdrop, 3)
+  };
+};
+
 export const readVSCodeCanvasTheme = (): CanvasTheme =>
   resolveVSCodeCanvasTheme(window.getComputedStyle(document.documentElement));
