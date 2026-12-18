@@ -96,6 +96,25 @@ export const proveGraphLineRead = (
   const origin = materialization.originByRuntimeElementId.get(elementId);
   const path = origin?.runtimeInstancePath;
   const backingIdentity = materialization.runtimeIdentityByElementId.get(elementId);
+  const receipt = (backingSource: QualifiedIdentity, ids: readonly string[]) => ({
+    node, elementId, callerInstanceId: caller.id, selectedModuleInstanceIds: ids,
+    backingSource, stagePath: ["final"] as const
+  });
+  // A forwarded parameter can point back into the root. Its geometry does not
+  // inherit the caller's identity, enabled state, or terminal outcome.
+  if (!origin && !backingIdentity && entry.exported.backingTarget) {
+    const info = map.byElementId.get(elementId);
+    if (!info || info.kind !== "element" || info.enclosing !== null || info.sourceRevision !== root.sourceRevision ||
+        map.statements[info.statementIndex] !== info || map.elementIdByStatementIndex.get(info.statementIndex) !== elementId ||
+        materialization.elementIdBySourceStatementIndex.get(info.statementIndex) !== elementId) return null;
+    const sourceId = map.statementIdByStatementIndex?.get(info.statementIndex);
+    const rootArtifact = runtime.graph.nodes.get(root.documentId)?.artifact;
+    const element = compiled.sourceElementsByStatementIndex.get(info.statementIndex);
+    if (!sourceId || rootArtifact?.statementIdByStatementIndex.get(info.statementIndex) !== sourceId ||
+        map.statementIndexByStatementId?.get(sourceId) !== info.statementIndex ||
+        compiled.statements[info.statementIndex]?.kind !== "element" || element?.type !== "line" || element.id !== elementId) return null;
+    return receipt({ documentId: root.documentId, localIdentity: sourceId }, [caller.id]);
+  }
   if (origin?.kind !== "moduleBody" || !path || path.length < caller.path.length || path.length > 256 ||
       !sameRuntimePath(path.slice(0, caller.path.length), caller.path) ||
       backingIdentity?.kind !== "moduleBody" ||
@@ -117,5 +136,6 @@ export const proveGraphLineRead = (
     parentDefinition = owner.moduleDefinitionIdentity;
   }
   if (!sameIdentity(origin.moduleDefinitionIdentity, parentDefinition)) return null;
-  return { node, elementId, callerInstanceId: caller.id, selectedModuleInstanceIds: ids };
+  if (!origin.sourceIdentity) return null;
+  return receipt(origin.sourceIdentity, ids);
 };
