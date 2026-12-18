@@ -32,7 +32,7 @@ const activeCanvasTabWhen = "nuinuiCAD.activeCanvasTab";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
 const sourceOrCanvasWhen = `(${sourceWhen}) || ${canvasWhen}`;
 const canvasSelectionEnablement = `${canvasWhen} && nuinuiCAD.canvasHasSelection`;
-const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection`;
+const duplicateSnapshotEnablement = `${activeCanvasTabWhen} && nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasSelectionReadOnly`;
 
 const expectedCommandEnablement = new Map<string, string>([
   ["nuinuiCAD.inlineModuleInstance", `(${sourceWhen} && !editorReadonly && nuinuiCAD.inlineModuleSourceTarget) || (${canvasWhen} && nuinuiCAD.inlineModuleCanvasTarget)`],
@@ -262,6 +262,12 @@ describe("VS Code contextual Command Palette enablement", () => {
         context: { activeWebviewPanelId: undefined, nuinuiCAD: { activeCanvasTab: true, canvasHasSelection: true } },
         visible: true,
         enabled: true
+      },
+      {
+        name: "active Canvas tab with a read-only selection",
+        context: { activeWebviewPanelId: undefined, nuinuiCAD: { activeCanvasTab: true, canvasHasSelection: true, canvasSelectionReadOnly: true } },
+        visible: true,
+        enabled: false
       },
       {
         name: "active Canvas tab without selection",

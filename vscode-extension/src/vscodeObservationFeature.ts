@@ -9,6 +9,7 @@ import {
 } from "./vscodeObservationState";
 
 export const VSCODE_CANVAS_HAS_SELECTION_CONTEXT_KEY = "nuinuiCAD.canvasHasSelection";
+const VSCODE_CANVAS_SELECTION_READ_ONLY_CONTEXT_KEY = "nuinuiCAD.canvasSelectionReadOnly";
 export const VSCODE_CANVAS_HAS_MULTIPLE_SELECTION_CONTEXT_KEY = "nuinuiCAD.canvasHasMultipleSelection";
 export const VSCODE_CANVAS_CAN_SELECT_INSTANCE_CONTEXT_KEY = "nuinuiCAD.canvasCanSelectInstance";
 export const VSCODE_CANVAS_HAS_COORDINATE_POINT_CONVERSION_TARGET_CONTEXT_KEY =
@@ -70,6 +71,7 @@ export const registerVscodeObservationFeature = (
     const activeCanvas = activeDocument?.activeSurface === "canvas";
     const hasSelection = activeCanvas && (activeDocument?.canvas?.selectedElementIds.length ?? 0) > 0 &&
       activeDocument?.canvas?.nativeSelection?.containsGenerated !== true;
+    const readOnly = activeCanvas && activeDocument?.canvas?.nativeSelection?.containsReadOnlyOrdinary === true;
     const hasMultipleSelection = activeCanvas && (activeDocument?.canvas?.nativeSelection?.count ?? 0) > 1;
     const canSelectInstance = activeCanvas &&
       activeDocument?.canvas?.canvasCanSelectInstance === true;
@@ -82,6 +84,11 @@ export const registerVscodeObservationFeature = (
           "setContext",
           VSCODE_CANVAS_HAS_SELECTION_CONTEXT_KEY,
           hasSelection
+        ),
+        vscode.commands.executeCommand(
+          "setContext",
+          VSCODE_CANVAS_SELECTION_READ_ONLY_CONTEXT_KEY,
+          readOnly
         ),
         vscode.commands.executeCommand(
           "setContext",

@@ -230,7 +230,7 @@ const sourceOrCanvasPaletteWhen = "(editorLangId == nui && resourceScheme == fil
 const sourceOrOutputPreviewPaletteWhen = "(editorLangId == nui && resourceScheme == file && resourceExtname == .nui) || activeWebviewPanelId == 'nuinuiCAD.outputPreview'";
 const canvasPaletteWhen = "activeWebviewPanelId == 'nuinuiCAD.canvas'";
 const activeCanvasTabPaletteWhen = "nuinuiCAD.activeCanvasTab";
-const duplicateSnapshotEnablement = "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection";
+const duplicateSnapshotEnablement = "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasSelectionReadOnly";
 const coordinatePointCreationPaletteWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive";
 const sourceKeybindingWhen = `editorTextFocus && ${sourcePaletteWhen}`;
 const canvasKeybindingWhen = `${canvasPaletteWhen}`;
@@ -252,6 +252,7 @@ const canvasBlankWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'b
 const coordinatePointCreationCanvasBlankWhen = `${canvasBlankWhen} && nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive`;
 const coordinatePointCreationKeybindingWhen = "nuinuiCAD.canvasCoordinatePointCreationAvailable && !nuinuiCAD.canvasCoordinatePointCreationActive && !inputFocus && !nuinuiCAD.webviewEditableFocus";
 const canvasElementWhen = "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection";
+const duplicateSnapshotCanvasContextWhen = `${canvasElementWhen} && !nuinuiCAD.canvasSelectionReadOnly`;
 
 async function readManifest(): Promise<ExtensionManifest> {
   return JSON.parse(await readFile(manifestPath, "utf8")) as ExtensionManifest;
@@ -345,8 +346,6 @@ describe("VS Code extension manifest command contributions", () => {
     ];
     const retiredSubmenus = ["nuinuiCAD.sourceBake", "nuinuiCAD.webview.bake"];
     const snapshotId = "nuinuiCAD.duplicateAsSnapshot";
-    const snapshotCanvasContextWhen =
-      "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection";
 
     expect(commands.filter(({ command }) => retiredCommandIds.includes(command))).toEqual([]);
     expect(keybindings.filter(({ command }) => retiredCommandIds.includes(command))).toEqual([]);
@@ -395,7 +394,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: snapshotId, when: activeCanvasTabPaletteWhen }
     ]);
     expect((menus?.["webview/context"] ?? []).filter(({ command }) => command === snapshotId)).toEqual([
-      { command: snapshotId, when: snapshotCanvasContextWhen, group: "1_modification@9" }
+      { command: snapshotId, when: duplicateSnapshotCanvasContextWhen, group: "1_modification@9" }
     ]);
     expect(keybindings.some(({ command }) => command === snapshotId)).toBe(false);
   });
@@ -964,7 +963,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.goToSourceDefinition", when: `webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && ${canvasDefinitionWhen}`, group: "1_modification@4" },
       { command: "nuinuiCAD.inlineModuleInstance", when: inlineModuleCanvasContextWhen, group: "1_modification@7" },
       { command: "nuinuiCAD.extractModule", when: extractModuleCanvasContextWhen, group: "1_modification@8" },
-      { command: "nuinuiCAD.duplicateAsSnapshot", when: canvasElementWhen, group: "1_modification@9" },
+      { command: "nuinuiCAD.duplicateAsSnapshot", when: duplicateSnapshotCanvasContextWhen, group: "1_modification@9" },
       { command: "nuinuiCAD.webview.showCanvasDraggableTargets",
         when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && !nuinuiCAD.showCanvasDraggableTargets", group: "2_view@4" },
       { command: "nuinuiCAD.webview.hideCanvasDraggableTargets",

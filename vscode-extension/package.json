@@ -569,7 +569,7 @@
         },
         {
           "command": "nuinuiCAD.duplicateAsSnapshot",
-          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection",
+          "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasSelectionReadOnly",
           "group": "1_modification@9"
         },
         {
@@ -1046,7 +1046,7 @@
         "title": "%command.duplicateAsSnapshot.title%",
         "shortTitle": "%command.duplicateAsSnapshot.shortTitle%",
         "category": "nuinuiCAD",
-        "enablement": "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection"
+        "enablement": "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasSelectionReadOnly"
       },
       {
         "command": "nuinuiCAD.createFreePointAtPointer",

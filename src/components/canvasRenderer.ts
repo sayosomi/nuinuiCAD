@@ -541,20 +541,35 @@ export const renderCanvasGeometry = ({
           ctx.beginPath();
           traceCanvasSegments(ctx, size, viewport, group.segments);
           if (fill) paintCanvasFill(ctx, fill, canvasTheme);
-          if (!group.stroke) continue;
-          const shouldStroke = applyGeometryStroke({
-            ctx,
-            elementId: ownerElementId,
-            resolvedStroke: group.stroke,
-            defaultColor: canvasTheme.foreground,
-            isSelected: false,
-            isPrimarySelected: false,
-            isPointPickActive: false,
-            isNumericReferencePickActive: false,
-            isLinePickActive: false,
-            canvasTheme
+          if (!group.stroke || !(group.stroke.widthPx > 0)) continue;
+          const selected = selectedElementIdSet.has(ownerElementId);
+          const primary = selectedElementId === ownerElementId;
+          const stroke = (emphasis: boolean) => {
+            const shouldStroke = applyGeometryStroke({
+              ctx,
+              elementId: ownerElementId,
+              resolvedStroke: group.stroke,
+              defaultColor: canvasTheme.foreground,
+              isSelected: emphasis && selected,
+              isPrimarySelected: emphasis && primary,
+              isPointPickActive: false,
+              isNumericReferencePickActive: false,
+              isLinePickActive: false,
+              canvasTheme
+            });
+            if (shouldStroke) ctx.stroke();
+          };
+          stroke(false);
+          if (selected || primary) finalOutlines.push(() => {
+            ctx.save();
+            try {
+              ctx.beginPath();
+              traceCanvasSegments(ctx, size, viewport, group.segments);
+              stroke(true);
+            } finally {
+              ctx.restore();
+            }
           });
-          if (shouldStroke) ctx.stroke();
         }
       }
     } finally {
