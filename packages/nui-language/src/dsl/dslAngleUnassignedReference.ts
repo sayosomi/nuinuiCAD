@@ -1,10 +1,10 @@
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import { analyzeTypedDeclarations } from "../scalars/typedDeclarationAnalysis";
-import { BUILTIN_FUNCTIONS } from "../scalars/builtinFunctions";
 import { compileNumericBindings } from "../scalars/numericBindingCompiler";
 import { parsePropertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
-import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
+import { isUnassignedScalarGeometryName, scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
+export { isUnassignedScalarGeometryName } from "./dslScalarGeometryUnassignedCall";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
 import type { ParseDslResult } from "./dslTypes";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
@@ -18,7 +18,6 @@ import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedRe
 
 const simpleScalar = /^[+\-*/().\s\p{ID_Continue}]+$/u;
 const plainGeometryOperand = /^(?:[\p{ID_Start}_][\p{ID_Continue}]*(?:#(?:start|end))?|\(\s*[-+]?\d+(?:\.\d+)?\s*,\s*[-+]?\d+(?:\.\d+)?\s*\))$/u;
-export const isUnassignedScalarGeometryName = (value: string) => /^[\p{ID_Start}_][\p{ID_Continue}]*$/u.test(value);
 
 export const projectScalarGeometryUnassignedReference = (
   authored: ParseDslResult, options: CompileDslDocumentOptions, base: CompiledDslDocument,
@@ -39,27 +38,12 @@ export const projectScalarGeometryUnassignedReference = (
   if (declarations.length !== 1) return;
   const { item, index } = declarations[0]!;
   const initial = item.payloadSpans?.initializer;
-  const open = /^(angle|pathDistance)\s*\(/u.exec(item.initializer);
+  const operands = scanUnassignedScalarGeometryCall(item.initializer);
   const logical = authored.sourceMap.statements.find(s => s.range.from === item.documentRange?.from);
-  if (!initial || !open || !logical) return;
-  const close = matchingDslDelimiter(item.initializer, open[0].length - 1);
-  if (close !== item.initializer.length - 1) return;
-  const { args, errors } = scanCallArgs(item.initializer, { start: open[0].length, end: close });
-  const builtin = open[1] === "pathDistance" ? "pathDistance" : "angle";
-  const signatures = BUILTIN_FUNCTIONS.get(builtin)?.signatures;
-  const signature = signatures?.[0];
-  if (errors.length || signatures?.length !== 1 || !signature || args.length !== signature.parameters.length) return;
+  if (!initial || !operands || !logical) return;
   const slots: GraphUnassignedReferenceTarget[] = [];
   const retainedOperands = new Set<number>();
-  const seen = new Set<number>();
-  for (const [indexInSource, arg] of args.entries()) {
-    const ordinal = signature.callingStyle === "named"
-      ? signature.parameters.findIndex(parameter => parameter.name === arg.key)
-      : arg.key === null ? indexInSource : -1;
-    if (ordinal < 0 || seen.has(ordinal) || arg.optionalSpan) return;
-    seen.add(ordinal);
-    const geometryInterface = signature.parameters[ordinal]?.type;
-    if (geometryInterface !== "point" && geometryInterface !== "path") return;
+  for (const { arg, ordinal, geometryInterface } of operands) {
     if (arg.value !== marker) {
       if (!isUnassignedScalarGeometryName(arg.value)) return;
       const reference = parseDslSourceReference(arg.value);
