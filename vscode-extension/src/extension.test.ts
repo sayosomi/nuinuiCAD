@@ -28687,7 +28687,18 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
     const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
     expect(viewport).toBeTruthy();
     Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+    const expectCurrentFrame = () => {
+      const publication = toView.findLast(message => message.type === "multiDocumentGraphPublication");
+      expect(publication).toMatchObject({ status: "current", documentVersion: doc.version, graph: { valid: true } });
+      const frame = toHost.findLast(message => message.type === "canvasFrameDrawn");
+      expect(frame).toMatchObject({
+        documentVersion: doc.version,
+        graphIdentity: { graphRevision: publication?.type === "multiDocumentGraphPublication" ? publication.graph?.revision : undefined }
+      });
+      expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.disabled).toBe(false);
+    };
     const owner = await vi.waitFor(() => {
+      expectCurrentFrame();
       for (const message of [...toView].reverse()) {
         if (message.type !== "rustEvaluationResponse") continue;
         const payload = message.payload as EvaluationPayload;
@@ -28733,7 +28744,9 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
     const expectReveal = async (name: string) => {
       editor.revealRange.mockClear();
       await f12();
-      const at = source.indexOf(`line ${name} =`) + "line ".length;
+      const declaration = doc.getText().indexOf(`line ${name} =`);
+      expect(declaration).toBeGreaterThanOrEqual(0);
+      const at = declaration + "line ".length;
       await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledWith(
         expect.objectContaining({ start: doc.positionAt(at), end: doc.positionAt(at + name.length) }),
         expect.anything()
@@ -28842,8 +28855,23 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
       expect(editor.revealRange).not.toHaveBeenCalled();
       expect(toView.filter(message => message.type === "canvasSourceDefinitionRequest")).toHaveLength(requestCount);
       expect(doc.getText()).toBe(edited);
+      const rightId = await vi.waitFor(() => {
+        // Source-ready and cleared selection precede the fresh evaluated draw.
+        // A retained old frame still rejects clicks until the current result.
+        expectCurrentFrame();
+        const eligible = useCadUiStore.getState().canvasSelectionEligibleElementIds;
+        for (const message of toView.toReversed()) {
+          if (message.type !== "rustEvaluationResponse") continue;
+          const right = (message.payload as EvaluationPayload).computedGeometry.find(geometry =>
+            geometry.kind === "line" && geometry.name === "Right" && eligible?.has(geometry.elementId));
+          if (right) return right.elementId;
+        }
+        throw new Error("Current Right line is not selectable");
+      });
 
       await click(30);
+      await vi.waitFor(() => expect(toHost.findLast(message => message.type === "canvasObservationPublication"))
+        .toMatchObject({ snapshot: { selectedElementIds: [rightId] } }));
       await expectReveal("Right");
     }
     expect(errors).toEqual([]);
