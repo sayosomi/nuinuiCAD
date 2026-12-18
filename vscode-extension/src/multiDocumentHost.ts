@@ -1,5 +1,5 @@
 import { isUnassignedScalarGeometryName } from "@nuinuicad/nui-language";
-import { rootStageSlotForPick } from "../../src/vscode/referencePickDraftExecution";
+import { rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -24,6 +24,7 @@ import {
   planDslRenameEditsResult,
   queryDslRenameTarget,
   queryDslReferencePickTarget,
+  sourceOwnerForRuntimeElementId,
   transformationStageKey,
   type DslRenameRejection,
   type DslRenameSnapshot
@@ -2098,6 +2099,23 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
     if (!isLastGoodDslDocument(execution)) return false;
     const previouslyExcluded = compiled.unassignedReferenceDraft.excludedStatementIds;
+    const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
+      slot.range.from === edit.range.from && slot.range.to === edit.range.to);
+    const exampleInstances = openingSlot?.exampleInstanceIds ? new Set(openingSlot.exampleInstanceIds) : undefined;
+    const releasedModuleOwners = new Map<string, { id: ElementId; activeExample: boolean }[]>();
+    if (exampleInstances?.size) {
+      for (const [id, origin] of execution.moduleMaterialization?.originByRuntimeElementId ?? []) {
+        if (origin.kind !== "moduleBody" || origin.sourceDocumentId !== next.rootDocumentId ||
+            !previouslyExcluded.has(origin.sourceStatementId)) continue;
+        const owner = sourceOwnerForRuntimeElementId(execution, id);
+        if (owner?.kind !== "moduleBody" || owner.source?.kind !== "root-current" ||
+            owner.sourceDocumentId !== next.rootDocumentId || owner.source.sourceRevision !== next.rootSource.sourceRevision ||
+            owner.sourceStatementId !== origin.sourceStatementId) return false;
+        const entries = releasedModuleOwners.get(owner.sourceStatementId) ?? [];
+        entries.push({ id, activeExample: referencePickDraftExampleOccurrenceMatches(execution, id, exampleInstances) });
+        releasedModuleOwners.set(owner.sourceStatementId, entries);
+      }
+    }
     const releasedIds = new Set<string>();
     const releasedElements = new Set<ElementId>();
     const completedPartElements: ElementId[] = [];
@@ -2114,13 +2132,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       releasedIds.add(id);
       const elementId = execution.statementMap.elementIdByStatementIndex.get(index);
       if (elementId) releasedElements.add(elementId);
+      const moduleOwners = releasedModuleOwners.get(id) ?? [];
+      for (const owner of moduleOwners) releasedElements.add(owner.id);
       if (lengthLabelIds.has(id)) {
         if (!elementId || statement.kind !== "element" || statement.type !== "text") return false;
         completedLengthLabels.push(elementId);
       }
       if (statement.kind === "element" && (statement.extractPart?.declaration === "transformCopy" || statement.extractPart?.declaration === "extract")) {
-        if (!elementId) return false;
-        completedPartElements.push(elementId);
+        if (elementId) {
+          completedPartElements.push(elementId);
+        } else {
+          if (!moduleOwners.length ||
+              execution.statementMap.statementIdByStatementIndex?.get(statement.extractPart.declarationIndex) === target.sourceAnchor.statementId &&
+              !moduleOwners.some(owner => owner.activeExample)) return false;
+          completedPartElements.push(...moduleOwners.map(owner => owner.id));
+        }
       }
     }
     const stagePhase = !remaining.length ? compiled.unassignedReferenceDraft.rootStagePhase : undefined;
