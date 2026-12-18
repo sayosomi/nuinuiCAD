@@ -28654,7 +28654,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   const source = (fitMirror ? [
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
-    "line Upper = segment(start: (30, 55), end: (35, 55))",
+    "line Upper = segment(start: (30, 55), end: (75, 55))",
     "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right, Upper])"
   ] : !moduleExample ? [
     "nui 1",
@@ -28797,7 +28797,9 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         const fitted = useCadUiStore.getState().canvasViewport;
         expect(fitted.panX).toBeCloseTo(0);
         expect(fitted.panY).toBeCloseTo(32.5 * fitted.zoom);
-        expect(fitted.zoom).toBeCloseTo((500 - 64) / 80);
+        // Both reflected groups must contribute; without Upper, minX would
+        // be -40 instead of -75 even though the original Upper is visible.
+        expect(fitted.zoom).toBeCloseTo((500 - 64) / 150);
       });
       expect(useCadUiStore.getState().selectedElementIds).toEqual(selectBefore);
       expect(editor.edit).not.toHaveBeenCalled();

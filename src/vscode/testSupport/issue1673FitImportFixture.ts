@@ -33,14 +33,14 @@ export module Mark() {
 }
 `;
 
-export const buildIssue1673FitImportFixture = async () => {
+export const buildIssue1673FitImportFixture = async (rootSource = issue1673FitRootSource) => {
   const rootDocumentId = documentIdFromHost(issue1673FitRootDocumentUri);
   const libraryDocumentId = documentIdFromHost(issue1673FitLibraryDocumentUri);
   const graph = await buildMultiDocumentImportGraph({
     root: {
       kind: "root-current",
       documentId: rootDocumentId,
-      normalizedSource: issue1673FitRootSource,
+      normalizedSource: rootSource,
       sourceRevision: issue1673FitSourceRevision
     },
     loader: {
@@ -65,7 +65,7 @@ export const buildIssue1673FitImportFixture = async () => {
   );
   const rootNode = graph.nodes.get(rootDocumentId);
   if (!rootNode) throw new Error("missing Issue 1673 root graph node");
-  const compiled = compileDslDocument(issue1673FitRootSource, {
+  const compiled = compileDslDocument(rootSource, {
     preparsed: rootNode.artifact.parsed,
     sourceRevision: issue1673FitSourceRevision,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
