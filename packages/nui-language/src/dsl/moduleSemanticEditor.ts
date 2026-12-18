@@ -695,6 +695,14 @@ const addGeometryReference = (
   add: (statementIndex: number, span: DslSpan | null | undefined, target: ModuleSemanticTarget, declaration?: boolean) => void,
   addSourceTarget: (statementIndex: number, target: ModuleSourceTarget | ModuleRecordSourceTarget | null, span: DslSpan | null | undefined) => void
 ) => {
+  if (reference.target?.kind === "instanceViewMember") {
+    const view = reference.target;
+    add(statementIndex, view.receiverSpan, { kind: "moduleParameter", slot: {
+      definitionStatementId: view.definitionStatementId, parameterIndex: view.parameterIndex
+    } });
+    add(statementIndex, view.memberSpan, publicSlotTarget(view.sourceSlot, view.producerDefinitionStatementId, view.producerDocumentId));
+    return;
+  }
   if (reference.target?.kind === "deferredModuleExport") {
     const analysis = compiled.moduleSemanticAnalysis;
     if (!analysis) return;

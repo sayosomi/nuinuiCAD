@@ -331,6 +331,8 @@ const moduleExportOperandKey = (target: ModuleGeometrySourceTarget, ownerId: Sta
     selector.ast, selector.references.map(reference => reference.target), selector.geometryProperties.map(property => property.target)
   ];
   const path = target.kind === "parameter" ? [target.definitionStatementId, target.parameterIndex]
+    : target.kind === "instanceViewMember" ? [target.definitionStatementId, target.parameterIndex,
+      target.producerDocumentId, target.producerDefinitionStatementId, target.sourceSlot.blockStatementId, target.sourceSlot.entryIndex]
     : target.kind === "deferredModuleExport" ? [target.instanceIdentity ?? target.instanceStatementId, target.exportedIdentity ?? target.exportName]
     : target.kind === "forGroupOccurrence" ? [target.identity ?? target.statementId, scalarSelector(target.index)]
     : target.kind === "collectionIndex" ? [target.collectionValueId, scalarSelector(target.index)]
@@ -982,12 +984,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const callee = parameter && instanceViewDefinitionByParameter.get(parameter);
     if (!parameter || !callee) return null;
     const external = callee.definition?.exports.find(item => item.name === name);
-    const slot = external?.sourceSlot ?? (!callee.definition
-      ? boundExportTableFor(callee.definitionStatementIndex)?.slots.find(item => item.name === name && item.layerKeywordSpan === undefined)
-      : undefined);
-    const local = !callee.definition && slot ? statements[slot.targetStatementIndex] : undefined;
+    const table = !callee.definition ? boundExportTableFor(callee.definitionStatementIndex) : undefined;
+    const slot = external?.sourceSlot ?? table?.slots.find(item => item.name === name && item.layerKeywordSpan === undefined);
+    const operand = table?.operands.find(item => item.sourceSlot === slot);
+    const local = !callee.definition && !operand && slot ? statements[slot.targetStatementIndex] : undefined;
     const localCategory = local?.kind === "element" && isGeometryDeclarationCategory(local.category) ? local.category : null;
     const interfaceType = external?.kind === "geometry" ? external.interfaceType
+      : operand ? operand.interfaceType
       : localCategory && local?.kind === "element" ? moduleGeometryInterfaceTypeOfElement(local)
       : local?.kind === "typedDeclaration" && isDslGeometryValueType(local.valueType) ? local.valueType.kind : null;
     if (!slot || !interfaceType) return { invalid: true };
@@ -3532,7 +3535,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           return rejectAccessor(`公開 geometry「${name}」の型が一致しません。`);
         }
         referenceNameSpan = memberSpan;
-        return semantic({ ...target, ...(pointKey ? { pointKey } : {}) }, "resolved", null, derivedRole);
+        return semantic({ ...target, ...(pointKey ? { pointKey } : {}) }, "resolved", null, derivedRole,
+          options.captureProvenInterface ? { kind: pointKey ? "point" : interfaceType } : undefined);
       }
     }
     const memberExport = authoredMember?.kind === "member"
@@ -8038,7 +8042,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ? sourceNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(target.collectionValueId) ??
         sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(target.collectionValueId)
       : undefined;
-    const parameterOwner = target?.kind === "parameter" && definition.statementId === target.definitionStatementId &&
+    const parameterOwner = (target?.kind === "parameter" || target?.kind === "instanceViewMember") &&
+      definition.statementId === target.definitionStatementId &&
       definition.parameters.some(item => item.parameterIndex === target.parameterIndex) ? definition : undefined;
     // This is the parameter's authored defining Module, not a standalone
     // geometry declaration; the backing target still carries the real slot.

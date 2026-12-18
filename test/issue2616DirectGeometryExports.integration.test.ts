@@ -423,3 +423,51 @@ it("preserves disjoint Layer names and distinct generated selections in one comp
   expect(duplicate.diagnostics.some(row=>row.code==="module-export-target-duplicate")).toBe(true);
   expect(duplicate.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries).toEqual([]);
 });
+
+it("exports distinct public members of an instance parameter with the ordinary per-instance read", async () => {
+  const { queryDslDefinition } = await import("@nuinuicad/nui-language");
+  const source = [
+    "nui 1", "module Child(N: number) {",
+    " point P = coordinate(x: N, y: 4)",
+    " line L = segment(start: (0, 0), end: (N, 9))",
+    " export { P, Q: L#end }", "}",
+    "module Reads(Via: instance Child) {",
+    " point StartRead = offset(from: Via.P, dx: 0, dy: 0)",
+    " point EndRead = offset(from: Via.Q, dx: 0, dy: 0)",
+    " export { Start: Via.P, End: Via.Q, StartRead, EndRead }", "}",
+    "instance A = Child(N: 3)", "instance B = Child(N: 20)",
+    "instance X = Reads(Via: A)", "instance Y = Reads(Via: B)",
+    ...["X","Y"].flatMap(instance=>["Start","End","StartRead","EndRead"].map(name=>
+      "point "+instance+name+" = offset(from: "+instance+"."+name+", dx: 0, dy: 0)"))
+  ].join("\n");
+  const current = fixtureFromSource(source,true);
+  const compiled = current.compiled!.currentCompiled;
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const definition = compiled.moduleSemanticAnalysis?.definitions.find(row=>row.name==="Reads");
+  expect(definition?.exports.find(row=>row.name==="Start")).toMatchObject({
+    kind:"geometry",interfaceType:"point",backingTarget:{kind:"instanceViewMember",definitionStatementId:definition?.statementId,parameterIndex:0,exportName:"P"}
+  });
+  const rhs = source.indexOf("Via.P",source.indexOf("export { Start"));
+  const parameter = source.indexOf("Via: instance");
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  expect(queryDslDefinition({source:{normalizedSource:source,sourceRevision},semantic:{compiled,sourceRevision},
+    position:rhs+1})?.declarationRange).toEqual({from:parameter,to:parameter+"Via".length});
+  const member = source.indexOf("P, Q");
+  expect(queryDslDefinition({source:{normalizedSource:source,sourceRevision},semantic:{compiled,sourceRevision},
+    position:rhs+4})?.declarationRange).toEqual({from:member,to:member+1});
+  const options = optionsFor(current);
+  const client = createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath")});
+  try {
+    for (const payload of [evaluateElementsReferencePayload(current.elements,options),await client.evaluate(current.elements,options)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const point = (name: string) => result.computedGeometry.get(current.elements.find(item=>item.name===name)!.id);
+      for (const [name,x,y] of [["XStart",3,4],["XEnd",3,9],["YStart",20,4],["YEnd",20,9]] as const) {
+        expect(point(name)).toMatchObject({kind:"point",x,y});
+        expect(point(name+"Read")).toMatchObject({kind:"point",x,y});
+      }
+    }
+  } finally {
+    await client.dispose();
+  }
+});
