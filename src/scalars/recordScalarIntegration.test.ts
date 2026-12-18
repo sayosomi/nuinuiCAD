@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { emptyDocument } from "@nuinuicad/nui-language";
-import { propertyBindingOccurrenceKey, recordScalarBindingIdFor } from "@nuinuicad/nui-language";
+import { physicalSpanForLogicalRange, propertyBindingOccurrenceKey, queryDslEvaluationResult, recordComputedReceiverKeyFor,
+  recordDefaultKeyFor, recordScalarBindingIdFor, recordScalarBindingIdForPath } from "@nuinuicad/nui-language";
 import { evaluateScalarProgram } from "./declarationEvaluator";
 import { buildRecordImport } from "../../test/issue1439Support";
 
@@ -432,4 +433,157 @@ it("#2154 emits one initializer dependency for each authored required Record fie
     expect.soft(refs, `${name} initializer occurrences`).toEqual(expected);
     expect.soft(edges, `${name} dependency graph occurrences`).toEqual(expected);
   }
+});
+
+describe("#2170 definition-site census evidence", () => {
+  it("keeps authored default and symbolic self separate from equal-valued actual slots", () => {
+    const lines = ["nui 1", "record Config(amount: number = 12) {",
+      "  const doubled: number = self.amount * 2", "}", "record Other(amount: number)",
+      "const first: Config = Config()", "const same: Config = Config()", "const alias: Config = first",
+      "const changed: Config = Config(amount: 15)", "const different: Other = Other(amount: 12)"];
+    const source = lines.join("\n");
+    const doc = compileCanonical(source, true);
+    const statementId = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(statementIndexNamed(doc, name))!;
+    const nominal = statementId("Config");
+    const amount = { recordStatementId: nominal, fieldIndex: 0 };
+    const doubled = { recordStatementId: nominal, fieldIndex: 1 };
+    const templates = doc.recordDefinitionScalarTemplates!;
+    const defaultTemplate = templates.get(recordDefaultKeyFor(nominal, 0))!;
+    const symbolic = recordComputedReceiverKeyFor(nominal);
+    const symbolicAmount = recordScalarBindingIdForPath(symbolic, [amount]);
+    const computedTemplate = templates.get(recordScalarBindingIdForPath(symbolic, [doubled]))!;
+    expect(defaultTemplate.initializer).toMatchObject({ kind: "numberLiteral", value: 12 });
+    expect(computedTemplate.initializer).toMatchObject({ kind: "binary", operator: "*",
+      left: { kind: "reference", bindingId: symbolicAmount, name: "self.amount" }, right: { kind: "numberLiteral", value: 2 } });
+    const sourceMap = doc.spans.sourceMap;
+    for (const [row, span, expected] of [
+      [1, defaultTemplate.initializer!.span, "12"],
+      [2, computedTemplate.initializer!.span, "self.amount * 2"]
+    ] as const) {
+      const logical = sourceMap.statements.find(item => item.range.startLine === row + 1)!;
+      const target = physicalSpanForLogicalRange(sourceMap, logical, span);
+      expect(target?.segments).toHaveLength(1);
+      const physical = target!.segments[0]!;
+      expect(source.slice(physical.from, physical.to)).toBe(expected);
+      expect(queryDslEvaluationResult(doc, { line: row, character: lines[row]!.indexOf(expected) })).toBeNull();
+    }
+
+    const slots = doc.bindingAnalysis!.catalog;
+    const ordinary = evaluateScalarProgram(doc.scalarProgram!);
+    const runtimes = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!.rootRecordValuesByStatementId;
+    const amountIds = new Set<string>();
+    for (const [name, expected] of [["first", 12], ["same", 12], ["changed", 15]] as const) {
+      const owner = statementId(name);
+      expect(runtimes.get(owner)).toMatchObject({ target: { kind: "recordValue", statementId: owner, typeIdentity: nominal },
+        valueExpression: { kind: "constructor" } });
+      const amountId = recordScalarBindingIdForPath(owner, [amount]);
+      const doubleId = recordScalarBindingIdForPath(owner, [doubled]);
+      amountIds.add(amountId);
+      expect(slots.bindingsById.get(amountId)).toMatchObject({ statementIndex: statementIndexNamed(doc, name), resolutionMode: "preResolvedOnly" });
+      const calc = doc.scalarProgram!.statements.find(entry => entry.bindingId === doubleId);
+      expect(calc).toMatchObject({ declaration: { initializer: { kind: "binary", left: { kind: "reference", bindingId: amountId } } } });
+      expect(ordinary.resultsByBindingId.get(amountId)).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
+      expect(ordinary.resultsByBindingId.get(doubleId)).toMatchObject({ status: "ok", value: { kind: "number", value: expected * 2 } });
+    }
+    expect(amountIds.size).toBe(3);
+    expect(slots.bindingsById.has(symbolicAmount)).toBe(false);
+    const alias = runtimes.get(statementId("alias"));
+    expect(alias?.value.constructor).toBeNull();
+    expect(alias?.value.reference).toMatchObject({ name: "first", targetTypeIdentity: nominal });
+    expect(alias?.target).toMatchObject({ kind: "recordValue", statementId: statementId("alias"), typeIdentity: nominal });
+    expect(alias?.valueExpression).toMatchObject({ kind: "reference" });
+    expect(slots.bindingsById.has(recordScalarBindingIdForPath(statementId("alias"), [amount]))).toBe(false);
+    expect(runtimes.get(statementId("different"))?.target).toMatchObject({ typeIdentity: statementId("Other") });
+  });
+
+  it("keeps the physical inline computed and multiline default with their own definitions", () => {
+    const source = [
+      "nui 1",
+      "record Config(",
+      "  amount: number = max(",
+      "    5, 12",
+      "  )",
+      ") { const doubled: number = self.amount * 2 }",
+      "record Other(amount: number = 12) { const doubled: number = self.amount * 2 }",
+      "const first: Config = Config()",
+      "const other: Other = Other()"
+    ].join("\n");
+    const doc = compileCanonical(source, true);
+    const idNamed = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(statementIndexNamed(doc, name))!;
+    const sourceMap = doc.spans.sourceMap;
+    const compiledTemplates = doc.recordDefinitionScalarTemplates!;
+    const values = evaluateScalarProgram(doc.scalarProgram!).resultsByBindingId;
+    for (const [type, owner, row] of [["Config", "first", 2], ["Other", "other", 7]] as const) {
+      const nominal = idNamed(type);
+      const amountPath = [{ recordStatementId: nominal, fieldIndex: 0 }];
+      const doubledPath = [{ recordStatementId: nominal, fieldIndex: 1 }];
+      const symbolic = recordComputedReceiverKeyFor(nominal);
+      const computed = compiledTemplates.get(recordScalarBindingIdForPath(symbolic, doubledPath))?.initializer;
+      expect(computed).toMatchObject({ kind: "binary", left: {
+        kind: "reference", bindingId: recordScalarBindingIdForPath(symbolic, amountPath)
+      } });
+      const logical = sourceMap.statements.find(item => item.range.startLine === row)!;
+      const computedSegments = physicalSpanForLogicalRange(sourceMap, logical, computed!.span)!.segments;
+      expect(computedSegments.map(segment => source.slice(segment.from, segment.to))).toEqual(["self.amount * 2"]);
+      const defaultInitializer = compiledTemplates.get(recordDefaultKeyFor(nominal, 0))?.initializer;
+      const fragments = physicalSpanForLogicalRange(sourceMap, logical, defaultInitializer!.span)!.segments
+        .map(segment => source.slice(segment.from, segment.to).trim());
+      expect(fragments).toEqual(type === "Config" ? ["max(", "5, 12", ")"] : ["12"]);
+      expect(values.get(recordScalarBindingIdForPath(idNamed(owner), amountPath))).toMatchObject({ status: "ok", value: { value: 12 } });
+      expect(values.get(recordScalarBindingIdForPath(idNamed(owner), doubledPath))).toMatchObject({ status: "ok", value: { value: 24 } });
+    }
+  });
+
+  it("keeps definition-site dependency edges and exact typed tokens on different owners", () => {
+    const source = [
+      "nui 1", "const seed: number = 5",
+      "record Config(amount: number = seed + 7) { const doubled: number = self.amount * 2 }",
+      "const first: Config = Config()"
+    ].join("\n");
+    const doc = compileCanonical(source, true);
+    const id = (name: string) => doc.statementMap!.statementIdByStatementIndex!.get(statementIndexNamed(doc, name))!;
+    const nominal = id("Config");
+    const amount = recordScalarBindingIdForPath(id("first"), [{ recordStatementId: nominal, fieldIndex: 0 }]);
+    const doubled = recordScalarBindingIdForPath(id("first"), [{ recordStatementId: nominal, fieldIndex: 1 }]);
+    const seed = doc.bindingAnalysis!.catalog.bindings.find(binding => binding.name === "seed")!.id;
+    const edges = doc.bindingAnalysis!.graph.edgesByFromBindingId;
+    expect(edges.get(amount)).toContainEqual(expect.objectContaining({
+      toBindingId: seed, reference: expect.objectContaining({ span: null, name: "seed" })
+    }));
+    const program = doc.scalarProgram!;
+    const sourceMap = doc.spans.sourceMap;
+    const definition = sourceMap.statements.find(statement => statement.range.startLine === 3)!;
+    for (const [slot, dependency, spelling] of [[amount, seed, "seed"], [doubled, amount, "self.amount"]] as const) {
+      const entry = program.statements.find(statement => statement.bindingId === slot);
+      const expression = entry?.declaration?.initializer;
+      if (expression?.kind !== "binary" || expression.left.kind !== "reference") {
+        throw new Error("missing typed reference on actual constructor slot");
+      }
+      const reference = expression.left;
+      expect(reference.bindingId).toBe(dependency);
+      const token = physicalSpanForLogicalRange(sourceMap, definition, reference.span);
+      expect(token?.segments).toHaveLength(1);
+      expect(source.slice(token!.segments[0]!.from, token!.segments[0]!.to)).toBe(spelling);
+    }
+    const actual = evaluateScalarProgram(program).resultsByBindingId;
+    expect(actual.get(amount)).toMatchObject({ status: "ok", value: { value: 12 } });
+    expect(actual.get(doubled)).toMatchObject({ status: "ok", value: { value: 24 } });
+  });
+
+  it.each([0, 1, 256, 257])("preserves nominal header cardinality at the %s boundary", count => {
+    const source = ["nui 1", "record Config(amount: number = 12)", "record Other(amount: number)",
+      ...Array.from({ length: count }, (_, i) => `const config${i}: Config = Config()`),
+      ...Array.from({ length: count === 1 ? 260 : 1 }, (_, i) => `const other${i}: Other = Other(amount: 12)`)
+    ].join("\n");
+    const doc = compileCanonical(source, true);
+    const nominal = doc.statementMap!.statementIdByStatementIndex!.get(statementIndexNamed(doc, "Config"))!;
+    const runtimes = (doc.moduleSemanticAnalysis ?? doc.sourceSemanticAnalysis)!.rootRecordValuesByStatementId;
+    const owners = [...runtimes.values()].filter(row =>
+      row.value.typeIdentity === nominal && row.target?.kind === "recordValue" &&
+      row.target.statementId === row.value.statementId && row.value.constructor !== null);
+    expect(owners.map(row => row.value.name)).toEqual(Array.from({ length: count }, (_, i) => `config${i}`));
+    expect(new Set(owners.map(row => row.value.statementId)).size).toBe(count);
+    // Counts are observed carrier metadata, not a measurement of a later bounded query.
+    expect(queryDslEvaluationResult(doc, { line: 1, character: "record Config(amount: number = ".length })).toBeNull();
+  });
 });
