@@ -174,7 +174,8 @@ use line_copy_move_evaluator::{
 use line_division_point_evaluator::evaluate_line_division_point;
 use line_evaluators::{
     evaluate_angle_length_line, evaluate_arc_line, evaluate_line,
-    evaluate_line_with_legacy_observation, evaluate_polyline, evaluate_three_point_arc_line,
+    evaluate_line_with_legacy_observation, evaluate_polyline,
+    evaluate_polyline_with_legacy_observation, evaluate_three_point_arc_line,
 };
 use line_geometry_input::{
     decode_geometry_collection_nodes, decode_geometry_input_targets,
@@ -1975,11 +1976,11 @@ fn evaluate_element_by_type(
 }
 
 type LegacyCoordinateObserver<'a> = (
-    &'static str,
+    &'a str,
     LegacyNumericSelection,
     &'a mut Option<LegacyNumericObservation>,
 );
-type LiteralNumericObserver<'a> = (&'static str, &'a mut Option<f64>);
+type LiteralNumericObserver<'a> = (&'a str, &'a mut Option<f64>);
 
 fn observe_literal_numeric((key, observed): LiteralNumericObserver<'_>, slots: &[(&str, f64)]) {
     *observed = slots
@@ -2097,7 +2098,19 @@ fn evaluate_element_by_type_with_numeric_observer(
                 evaluate_line(&element, &local_variables, state);
             }
         }
-        Some("polyline") => evaluate_polyline(&element, &local_variables, state),
+        Some("polyline") => {
+            if let Some((key, selection, observed)) = legacy_observer {
+                *observed = evaluate_polyline_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    key,
+                    selection,
+                );
+            } else {
+                evaluate_polyline(&element, &local_variables, state);
+            }
+        }
         Some("angleLengthLine") => evaluate_angle_length_line(&element, &local_variables, state),
         Some("commonTangentLine") => evaluate_common_tangent_line(&element, state),
         Some("arcLine") => evaluate_arc_line(&element, &local_variables, state),

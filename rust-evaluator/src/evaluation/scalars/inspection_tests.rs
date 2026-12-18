@@ -861,3 +861,122 @@ fn drawable_legacy_root_segment_observes_exact_committed_anchor_axes() {
         }))
     );
 }
+
+#[test]
+fn drawable_legacy_root_polyline_observes_exact_vertex_through_committed_zero_length_edges() {
+    use crate::evaluation::evaluate_document;
+    let expr = |source| json!({"kind":"expression","expression":source});
+    let mut polyline = json!({
+        "id":"p","name":"Polyline","type":"polyline","activity":"visible","closed":true,
+        "points":[
+            {"mode":"coordinate","x":expr("2 + 3 + 4"),"y":expr("1 + 6 + 2")},
+            {"mode":"coordinate","x":expr("4 + 4 + 1"),"y":expr("3 + 5 + 1")},
+            {"mode":"coordinate","x":expr("1 + 7 + 1"),"y":expr("3 + 4 + 8")}
+        ]
+    });
+    let selector = |key, operator| {
+        json!({
+            "ownerKind":"drawableLegacyNumeric","mode":"ordinary","elementId":"p","parameterKey":key,
+            "rootSpan":{"start":0,"end":9},"targetSpan":{"start":operator,"end":operator+1},"targetPath":[]
+        })
+    };
+    let evaluate = |request| evaluate_document(serde_json::from_value(request).unwrap()).unwrap();
+    for closed in [true, false] {
+        polyline["closed"] = json!(closed);
+        let baseline = evaluate(json!({"elements":[polyline.clone()]}));
+        assert!(baseline.errors.is_empty());
+        assert_eq!(
+            baseline.computed_geometry[0]["segments"][0]["length"].as_f64(),
+            Some(0.0)
+        );
+        for (key, operator, root, child, end) in [
+            ("points:0:x", 2, 9.0, 5.0, 5),
+            ("points:0:y", 2, 9.0, 7.0, 5),
+            ("points:1:x", 2, 9.0, 8.0, 5),
+            ("points:1:y", 6, 9.0, 9.0, 9),
+            ("points:2:x", 2, 9.0, 8.0, 5),
+            ("points:2:y", 2, 15.0, 7.0, 5),
+        ] {
+            let address = selector(key, operator);
+            let result =
+                evaluate(json!({"elements":[polyline.clone()],"inspectionSelector":address}));
+            assert!(result.errors.is_empty());
+            assert_eq!(result.computed_geometry, baseline.computed_geometry);
+            assert_eq!(
+                result.inspection_result,
+                Some(json!({
+                    "selector":address,"status":"ok","ownerRoot":{"kind":"number","value":root},
+                    "nodes":[{"path":[],"span":{"start":0,"end":end},"value":{"kind":"number","value":child}}]
+                }))
+            );
+        }
+    }
+    for key in [
+        "points:00:x",
+        "points:+1:x",
+        "points:-1:x",
+        "points:1:z",
+        "points:20000:y",
+        "points:1:x:0",
+    ] {
+        let result =
+            evaluate(json!({"elements":[polyline.clone()],"inspectionSelector":selector(key,2)}));
+        assert!(result.inspection_result.is_none(), "{key}");
+    }
+    let missing = selector("points:3:x", 2);
+    let result = evaluate(json!({"elements":[polyline.clone()],"inspectionSelector":missing}));
+    assert_eq!(
+        result.inspection_result,
+        Some(json!({
+            "selector":missing,"status":"unavailable","reason":"not-provable"
+        }))
+    );
+    let mut ordered = selector("points:0:x", 2);
+    ordered["mode"] = json!("ordered");
+    let result = evaluate(json!({
+        "elements":[polyline.clone()],"inspectionSelector":ordered,
+        "bindingVersions":{"versions":[],"elementSourceOrders":[{"elementId":"p","sourceOrder":0}]}
+    }));
+    assert_eq!(
+        result.inspection_result,
+        Some(json!({
+            "selector":ordered,"status":"unavailable","reason":"not-provable"
+        }))
+    );
+    for kind in ["drawableNumeric", "drawableNumericLiteral"] {
+        let mut typed = selector("points:0:x", 2);
+        typed["ownerKind"] = json!(kind);
+        assert!(
+            evaluate(json!({"elements":[polyline.clone()],"inspectionSelector":typed}))
+                .inspection_result
+                .is_none()
+        );
+    }
+    let target = selector("points:0:x", 2);
+    for (path, bad, committed) in [
+        ("/points/0/x", json!(9), true),
+        ("/points/0/x", expr(" 2 +3+4  "), true),
+        ("/points/0/y", expr("1/0"), false),
+        ("/points/2/y", expr("1/0"), false),
+    ] {
+        let mut variant = polyline.clone();
+        *variant.pointer_mut(path).unwrap() = bad;
+        let actual = evaluate(json!({"elements":[variant],"inspectionSelector":target}));
+        assert_eq!(!actual.computed_geometry.is_empty(), committed, "{path}");
+        assert_eq!(
+            actual.inspection_result,
+            Some(json!({
+                "selector":target,"status":"unavailable","reason":"not-provable"
+            }))
+        );
+    }
+    let duplicate = evaluate(json!({
+        "elements":[polyline.clone(),polyline],"inspectionSelector":target
+    }));
+    assert_eq!(
+        duplicate.inspection_result,
+        Some(json!({
+            "selector":target,"status":"unavailable","reason":"not-provable"
+        }))
+    );
+}

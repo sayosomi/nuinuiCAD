@@ -397,20 +397,31 @@ enum DrawableNumericKey {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum DrawableNumericParameterKey {
+    Fixed(DrawableNumericKey),
+    Polyline(String),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct DrawableNumericInspectionSelector {
     owner_kind: DrawableNumericOwnerKind,
     pub(crate) mode: InspectionMode,
     pub(crate) element_id: String,
-    parameter_key: DrawableNumericKey,
+    parameter_key: DrawableNumericParameterKey,
     root_span: Span,
     target_path: Vec<Role>,
     target_span: Span,
 }
 
 impl DrawableNumericInspectionSelector {
-    pub(crate) fn parameter_key(&self) -> &'static str {
-        match self.parameter_key {
+    pub(crate) fn parameter_key(&self) -> &str {
+        let key = match &self.parameter_key {
+            DrawableNumericParameterKey::Fixed(key) => key,
+            DrawableNumericParameterKey::Polyline(key) => return key,
+        };
+        match key {
             DrawableNumericKey::X => "x",
             DrawableNumericKey::Y => "y",
             DrawableNumericKey::AngleDeg => "angleDeg",
@@ -438,7 +449,13 @@ impl DrawableNumericInspectionSelector {
         }
         let key = self.parameter_key();
         let slot = if let Some((anchor, axis)) = key.split_once(':') {
-            let anchor = element.get(anchor)?;
+            let (anchor, axis) = if let Some((ordinal, axis)) =
+                super::super::line_evaluators::legacy_polyline_slot(key)
+            {
+                (element.get("points")?.as_array()?.get(ordinal)?, axis)
+            } else {
+                (element.get(anchor)?, axis)
+            };
             if anchor.get("mode").and_then(Value::as_str) != Some("coordinate") {
                 return None;
             }
@@ -459,6 +476,11 @@ impl DrawableNumericInspectionSelector {
 
     pub(crate) fn legacy_terminal_value(&self, geometry: &Value) -> Option<f64> {
         let key = self.parameter_key();
+        if let Some((index, axis)) = super::super::line_evaluators::legacy_polyline_slot(key) {
+            return super::super::line_evaluators::committed_polyline_coordinate(
+                geometry, index, axis,
+            );
+        }
         if let Some((anchor, axis)) = key.split_once(':') {
             // A successful selected operand is provisional until both actual
             // endpoints of the committed segment have finite coordinates.
@@ -525,6 +547,12 @@ impl DrawableNumericInspectionSelector {
             }
             return match (element_type(element)?, key) {
                 ("freePoint", "x" | "y") => Some("point"),
+                ("polyline", key)
+                    if self.mode == InspectionMode::Ordinary
+                        && super::super::line_evaluators::legacy_polyline_slot(key).is_some() =>
+                {
+                    Some("polyline")
+                }
                 ("line", "startPoint:x" | "startPoint:y" | "endPoint:x" | "endPoint:y")
                     if self.mode == InspectionMode::Ordinary =>
                 {
@@ -561,6 +589,9 @@ impl DrawableNumericInspectionSelector {
         if id.is_empty() || id.len() > MAX_BYTES {
             return None;
         }
+        if fields.get("parameterKey")?.as_str()?.len() > 32 {
+            return None;
+        }
         let route = fields.get("targetPath")?.as_array()?;
         if route.len() >= MAX_NODES {
             return None;
@@ -579,6 +610,13 @@ impl DrawableNumericInspectionSelector {
         let selector = Self::deserialize(input).ok()?;
         if selector.root_span.end as u64 > MAX_SAFE_INTEGER
             || !selector.root_span.contains(selector.target_span)
+            || match &selector.parameter_key {
+                DrawableNumericParameterKey::Fixed(_) => false,
+                DrawableNumericParameterKey::Polyline(key) => {
+                    !selector.is_legacy()
+                        || super::super::line_evaluators::legacy_polyline_slot(key).is_none()
+                }
+            }
             || !selector.is_legacy() && selector.parameter_key().contains(':')
             || selector.is_literal()
                 && (selector.root_span.start != 0
@@ -590,7 +628,10 @@ impl DrawableNumericInspectionSelector {
                     || !matches!(
                         selector.parameter_key(),
                         "x" | "y" | "startPoint:x" | "startPoint:y" | "endPoint:x" | "endPoint:y"
+                    ) && super::super::line_evaluators::legacy_polyline_slot(
+                        selector.parameter_key(),
                     )
+                    .is_none()
                     || selector.target_span.end - selector.target_span.start != 1
                     || selector.root_span.start == selector.target_span.start
                     || selector.root_span.end == selector.target_span.end)

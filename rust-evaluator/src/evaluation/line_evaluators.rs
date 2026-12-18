@@ -40,7 +40,7 @@ pub(crate) fn evaluate_line_with_legacy_observation(
     element: &Value,
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
-    key: &'static str,
+    key: &str,
     selection: LegacyNumericSelection,
 ) -> Option<LegacyNumericObservation> {
     let (selected_anchor, selected_axis) = match key {
@@ -53,8 +53,7 @@ pub(crate) fn evaluate_line_with_legacy_observation(
             return None;
         }
     };
-    let mut selection = Some(selection);
-    let mut capture = None;
+    let mut observer = LegacyAnchorObservation::new(selected_axis, selection);
     evaluate_segment(element, state, |name, anchor, state| {
         if name != selected_anchor {
             return point_anchor_or_error(
@@ -66,13 +65,41 @@ pub(crate) fn evaluate_line_with_legacy_observation(
                 &local_variables.1,
             );
         }
+        observer.resolve(element, anchor, name, local_variables, state)
+    })?;
+    observer.captured.map(|(_, observation)| observation)
+}
+
+struct LegacyAnchorObservation<'a> {
+    selected_axis: &'a str,
+    selection: Option<LegacyNumericSelection>,
+    captured: Option<(f64, LegacyNumericObservation)>,
+}
+
+impl<'a> LegacyAnchorObservation<'a> {
+    fn new(selected_axis: &'a str, selection: LegacyNumericSelection) -> Self {
+        Self {
+            selected_axis,
+            selection: Some(selection),
+            captured: None,
+        }
+    }
+
+    fn resolve(
+        &mut self,
+        element: &Value,
+        anchor: &Value,
+        name: &str,
+        local_variables: &(HashMap<String, f64>, HashMap<String, String>),
+        state: &mut EvaluationState,
+    ) -> Option<Point> {
         point_anchor_or_error_with_coordinate_evaluator(
             element,
             anchor,
             name,
             state,
             |axis, value, state| {
-                if axis != selected_axis {
+                if axis != self.selected_axis {
                     return evaluate_numeric_or_push(
                         value,
                         state,
@@ -87,10 +114,10 @@ pub(crate) fn evaluate_line_with_legacy_observation(
                     element,
                     &local_variables.0,
                     &local_variables.1,
-                    selection.take()?,
+                    self.selection.take()?,
                 ) {
                     Ok((number, observation)) => {
-                        capture = observation;
+                        self.captured = observation.map(|observed| (number, observed));
                         Some(number)
                     }
                     Err(error) => {
@@ -100,8 +127,7 @@ pub(crate) fn evaluate_line_with_legacy_observation(
                 }
             },
         )
-    })?;
-    capture
+    }
 }
 
 #[inline]
@@ -148,9 +174,116 @@ pub(crate) fn evaluate_polyline(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
 ) {
-    let Some(anchors) = element.get("points").and_then(Value::as_array) else {
-        return;
+    evaluate_polyline_vertices(element, state, |_, anchor, name, state| {
+        point_anchor_or_error(
+            element,
+            anchor,
+            name,
+            state,
+            &local_variables.0,
+            &local_variables.1,
+        )
+    });
+}
+
+/// Explicit address for a direct authored coordinate vertex, never a
+/// geometry-derived or synthesized member. The cap mirrors Source admission.
+pub(crate) fn legacy_polyline_slot(key: &str) -> Option<(usize, &str)> {
+    let (ordinal, axis) = key.strip_prefix("points:")?.split_once(':')?;
+    if !matches!(axis, "x" | "y")
+        || ordinal.is_empty()
+        || ordinal.len() > 5
+        || ordinal.starts_with('0') && ordinal.len() != 1
+        || !ordinal.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let index = ordinal.parse().ok()?;
+    (index < 20_000).then_some((index, axis))
+}
+
+/// Geometry preserves every authored adjacent segment, even zero-length
+/// edges. Resolve the ordinal from those exact positions, never by matching
+/// equal coordinate values or by enumerating the nonzero tangent segments.
+pub(crate) fn committed_polyline_coordinate(
+    geometry: &Value,
+    index: usize,
+    axis: &str,
+) -> Option<f64> {
+    let segments = geometry.get("segments")?.as_array()?;
+    let endpoint = if index == 0 {
+        let point = segments.first()?.get("start")?;
+        if geometry.get("start")? != point {
+            return None;
+        }
+        point
+    } else {
+        let preceding = segments.get(index - 1)?.get("end")?;
+        if let Some(next) = segments.get(index) {
+            if next.get("start")? != preceding {
+                return None;
+            }
+        } else if !geometry.get("closed")?.as_bool()? && geometry.get("end")? != preceding {
+            return None;
+        }
+        preceding
     };
+    let id = geometry.get("elementId")?.as_str()?;
+    let expected_id = format!("{id}:point{}", index + 1);
+    if endpoint.get("elementId")?.as_str()? != expected_id {
+        return None;
+    }
+    endpoint
+        .get(axis)?
+        .as_f64()
+        .filter(|value| value.is_finite())
+}
+
+pub(crate) fn evaluate_polyline_with_legacy_observation(
+    element: &Value,
+    local_variables: &(HashMap<String, f64>, HashMap<String, String>),
+    state: &mut EvaluationState,
+    key: &str,
+    selection: LegacyNumericSelection,
+) -> Option<LegacyNumericObservation> {
+    let Some((selected_index, selected_axis)) = legacy_polyline_slot(key) else {
+        evaluate_polyline(element, local_variables, state);
+        return None;
+    };
+    let mut observer = LegacyAnchorObservation::new(selected_axis, selection);
+    let mut all_finite = true;
+    let id = evaluate_polyline_vertices(element, state, |index, anchor, name, state| {
+        let point = if index == selected_index {
+            observer.resolve(element, anchor, name, local_variables, state)
+        } else {
+            point_anchor_or_error(
+                element,
+                anchor,
+                name,
+                state,
+                &local_variables.0,
+                &local_variables.1,
+            )
+        }?;
+        all_finite &= point.x.is_finite() && point.y.is_finite();
+        Some(point)
+    })?;
+    let (root, observed) = observer.captured?;
+    let actual = committed_polyline_coordinate(
+        state.computed_geometry.get(&id)?,
+        selected_index,
+        selected_axis,
+    )?;
+    (all_finite && actual.to_bits() == root.to_bits()).then_some(observed)
+}
+
+#[inline]
+fn evaluate_polyline_vertices(
+    element: &Value,
+    state: &mut EvaluationState,
+    mut resolve: impl FnMut(usize, &Value, &str, &mut EvaluationState) -> Option<Point>,
+) -> Option<String> {
+    let anchors = element.get("points").and_then(Value::as_array)?;
     let closed = element
         .get("closed")
         .and_then(Value::as_bool)
@@ -165,26 +298,13 @@ pub(crate) fn evaluate_polyline(
                 minimum
             ),
         ));
-        return;
+        return None;
     }
-
     let points = anchors
         .iter()
         .enumerate()
-        .map(|(index, anchor)| {
-            point_anchor_or_error(
-                element,
-                anchor,
-                &format!("point{}", index + 1),
-                state,
-                &local_variables.0,
-                &local_variables.1,
-            )
-        })
-        .collect::<Option<Vec<_>>>();
-    let Some(points) = points else {
-        return;
-    };
+        .map(|(index, anchor)| resolve(index, anchor, &format!("point{}", index + 1), state))
+        .collect::<Option<Vec<_>>>()?;
 
     let mut segments = Vec::new();
     for pair in points.windows(2) {
@@ -263,6 +383,7 @@ pub(crate) fn evaluate_polyline(
             "endTangentAngleDeg": end_tangent
         }),
     );
+    Some(id)
 }
 
 pub(crate) fn evaluate_angle_length_line(
