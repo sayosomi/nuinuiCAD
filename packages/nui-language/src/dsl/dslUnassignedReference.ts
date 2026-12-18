@@ -134,15 +134,24 @@ const transformCopyPointArgumentNames = transformCopyDeclarationArguments.flatMa
   "type" in argument && argument.type === "point" ? [argument.name] : []);
 const transformCopyPointArgumentKeys = new Set<string>(transformCopyPointArgumentNames);
 
-export const ordinaryTransformCopyHeadFor = (authored: ParseDslResult, index: number) => {
-  const statement = authored.statements[index];
-  if (statement?.kind !== "extract" || statement.declaration !== "transformCopy") return null;
+/** The lexical publishing scope shared by ordinary and generated authored slots. */
+export const authoredReferenceSlotOwnerFor = (authored: ParseDslResult, statement: DslStatement) => {
   let enclosing = statement.enclosing;
   while (enclosing) {
     const owner = authored.statements[enclosing.statementIndex];
+    if (owner?.kind === "moduleDefinition" && !owner.enclosing) {
+      return { kind: "module" as const, definitionIndex: enclosing.statementIndex };
+    }
     if (owner?.kind !== "group") return null;
     enclosing = owner.enclosing;
   }
+  return { kind: "file" as const };
+};
+
+export const transformCopyHeadFor = (authored: ParseDslResult, index: number) => {
+  const statement = authored.statements[index];
+  if (statement?.kind !== "extract" || statement.declaration !== "transformCopy" ||
+      !authoredReferenceSlotOwnerFor(authored, statement)) return null;
   const names = new Set(statement.parts.map(part => part.name));
   if (!statement.parts.length || names.size !== statement.parts.length ||
       statement.parts.some(part => part.kind !== "source" || !part.nameSpan) ||
@@ -154,7 +163,7 @@ export const ordinaryTransformCopyHeadFor = (authored: ParseDslResult, index: nu
 export const transformCopyUnassignedSlotsFor = (
   authored: ParseDslResult, index: number
 ): TransformCopyUnassignedSlot[] => {
-  const statement = ordinaryTransformCopyHeadFor(authored, index);
+  const statement = transformCopyHeadFor(authored, index);
   if (!statement) return [];
   const targets: TransformCopyUnassignedSlot[] = [];
   const collect = (label: string, value: string, logicalSpan: TransformCopyUnassignedSlot["logicalSpan"],

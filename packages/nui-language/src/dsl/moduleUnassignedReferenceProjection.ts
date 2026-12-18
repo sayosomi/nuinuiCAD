@@ -1,4 +1,4 @@
-import { extractUnassignedSlotsFor, ordinaryTransformCopyHeadFor } from "./dslUnassignedReference";
+import { extractUnassignedSlotsFor, transformCopyHeadFor } from "./dslUnassignedReference";
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
@@ -85,7 +85,7 @@ export const projectGraphUnassignedReferenceDraft = (
       publishedMembers.set(declarationIndex, entries);
     }
     for (const [index, members] of publishedMembers) {
-      const owner = ordinaryTransformCopyHeadFor(authored, index);
+      const owner = transformCopyHeadFor(authored, index);
       const id = oldIds.get(index);
       if (!id || !owner || members.length !== owner.parts.length ||
           new Set(members.map(member => member.ordinal)).size !== members.length ||

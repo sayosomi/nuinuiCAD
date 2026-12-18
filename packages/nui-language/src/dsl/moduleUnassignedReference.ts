@@ -5,7 +5,7 @@ import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import type { DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
-import { extractUnassignedSlotsFor, structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
+import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
 
 export type GraphUnassignedReferenceTarget = {
   label: string;
@@ -135,12 +135,9 @@ export const resolveExampleModuleUnassignedReferences = (
 const exampleInstancesForBodyStatement = (
   authored: ParseDslResult, root: ModuleRuntimeDocument, statement: DslStatement, statementId: string, expectedDefinitionId?: string
 ) => {
-  let owner = statement.enclosing;
-  while (owner && authored.statements[owner.statementIndex]?.kind === "group") {
-    owner = authored.statements[owner.statementIndex]?.enclosing;
-  }
-  if (!owner || authored.statements[owner.statementIndex]?.kind !== "moduleDefinition") return [];
-  const ownerId = root.statementIdByStatementIndex.get(owner.statementIndex);
+  const scope = authoredReferenceSlotOwnerFor(authored, statement);
+  if (scope?.kind !== "module") return [];
+  const ownerId = root.statementIdByStatementIndex.get(scope.definitionIndex);
   if (expectedDefinitionId && expectedDefinitionId !== ownerId) return [];
   const definition = ownerId && root.moduleSemanticAnalysis.definitionsByStatementId.get(ownerId);
   if (!definition || definition.identity?.documentId !== root.documentId ||
@@ -218,8 +215,16 @@ const resolveExtractHeadUnassignedReferences = (
       context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
       root.statements[index] !== authored.statements[index] || !root.statementIdByStatementIndex.has(index)) return [];
   const head = authored.statements[index];
-  return head?.kind === "extract" && head.declaration === "extract"
-    ? extractUnassignedSlotsFor(authored, index) : transformCopyUnassignedSlotsFor(authored, index);
+  if (head?.kind !== "extract") return [];
+  if (head.declaration === "extract") return extractUnassignedSlotsFor(authored, index);
+  const slots = transformCopyUnassignedSlotsFor(authored, index);
+  if (!slots.length) return [];
+  const scope = authoredReferenceSlotOwnerFor(authored, head);
+  if (scope?.kind === "file") return slots;
+  const ownerId = root.statementIdByStatementIndex.get(index);
+  if (scope?.kind !== "module" || !ownerId) return [];
+  const exampleInstanceIds = exampleInstancesForBodyStatement(authored, root, head, ownerId);
+  return exampleInstanceIds.length === 1 ? slots.map(slot => ({ ...slot, exampleInstanceIds })) : [];
 };
 
 export const resolveGraphUnassignedReferences = (

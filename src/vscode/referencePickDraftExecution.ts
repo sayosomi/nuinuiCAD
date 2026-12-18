@@ -17,3 +17,22 @@ export const referencePickDraftExecutionFor = (compiled: CompiledDslDocument, ta
   }
   return slot.phase === "stageHeader" ? draft.rootStagePhase.headerCandidate : draft.compiled;
 };
+
+
+/** An editor-only draft occurrence is the direct Example call of this authored file, never an unrelated materialization. */
+export const referencePickDraftExampleOccurrenceMatches = (
+  compiled: CompiledDslDocument | undefined,
+  elementId: string,
+  exampleInstanceIds: ReadonlySet<string>
+): boolean => {
+  const context = compiled?.moduleRuntimeContext;
+  const origin = compiled?.moduleMaterialization?.originByRuntimeElementId.get(elementId);
+  if (!context?.valid || origin?.kind !== "moduleBody" || origin.sourceDocumentId !== context.rootDocumentId ||
+      origin.instancePath.length !== 1) return false;
+  const id = origin.instancePath[0]!;
+  if (!exampleInstanceIds.has(id)) return false;
+  return origin.runtimeInstancePath
+    ? origin.runtimeInstancePath.length === 1 &&
+      origin.runtimeInstancePath[0] === context.runtimePathComponent(context.rootDocumentId, id)
+    : !context.qualifiesRuntimePaths;
+};
