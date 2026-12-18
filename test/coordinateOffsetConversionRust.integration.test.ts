@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterAll, beforeAll, expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, planCoordinateOffsetConversion, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, planCoordinateOffsetConversion, planXyOffsetToPolar, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -616,4 +616,48 @@ it("keeps the ordinary root literal proof in a current saved graph with unrelate
   const raw = live.compiled.spans.sourceMap.source, caret = raw.indexOf("Target");
   expect(planCoordinateOffsetConversion({ normalizedSource: raw, sourceRevision: live.compiled.spans.sourceMap.sourceRevision },
     live.compiled, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+});
+
+it("#2640 preserves base movement, downstream curve, and exact authored IDs in TS and Rust", async () => {
+  const sourceFor = (baseX: number) => [
+    "nui 1", `point B = coordinate(x: ${baseX}, y: 7)`,
+    "point Target = offset(from: B, dx: -3, dy: -4)",
+    "point End = coordinate(x: 25, y: 15)",
+    "curve C = bezier(start: Target, end: End, startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)"
+  ].join("\n");
+  let movedPolarSource: string | undefined;
+  for (const baseX of [2, 12]) {
+    const source = sourceFor(baseX);
+    const compiled = compileFreshCanonicalText(source, true);
+    if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
+    const caret = source.indexOf("point Target") + 6;
+    const result = planXyOffsetToPolar({ normalizedSource: source, sourceRevision: compiled.doc.spans.sourceMap.sourceRevision },
+      compiled.doc, caret, caret);
+    if (result.status !== "planned") throw Error(JSON.stringify(result));
+    const { plan } = result;
+    expect(await proveCoordinateOffsetConversion(plan, input => rust.evaluateInput(input), () => true)).toBe("proven");
+    expect(plan.candidate.spans.sourceMap.source).toContain("polar(from: B, angle: 233.13010235415598, distance: 5)");
+    if (movedPolarSource) expect(plan.candidate.spans.sourceMap.source).toBe(movedPolarSource);
+    else movedPolarSource = plan.candidate.spans.sourceMap.source.replace("x: 2,", "x: 12,");
+    expect(plan.candidate.statementMap.statementIdByStatementIndex).toEqual(plan.before.statementMap.statementIdByStatementIndex);
+    for (const doc of [plan.before, plan.candidate]) {
+      const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: undefined });
+      const prepared = prepareRustEvaluation(doc.document.elements, options);
+      expect(prepared.rustEligible).toBe(true);
+      const target = doc.document.elements.find(element => element.name === "Target")!;
+      const curve = doc.document.elements.find(element => element.name === "C")!;
+      for (const result of [evaluateElements(doc.document.elements, options), await evaluatePreparedRust(prepared, rust.evaluateInput)]) {
+        expect(result?.errors).toEqual([]);
+        const p = result?.computedGeometry.get(target.id);
+        const c = result?.computedGeometry.get(curve.id);
+        expect(p?.kind).toBe("point");
+        expect(c?.kind).toBe("bezierCurve");
+        if (p?.kind !== "point" || c?.kind !== "bezierCurve") throw Error("Missing computed geometry");
+        expect(p.x).toBeCloseTo(baseX - 3, 12);
+        expect(p.y).toBeCloseTo(3, 12);
+        expect(c.startPointId).toBe(target.id);
+        expect(c.segments[0]?.start.x).toBeCloseTo(baseX - 3, 12);
+      }
+    }
+  }
 });

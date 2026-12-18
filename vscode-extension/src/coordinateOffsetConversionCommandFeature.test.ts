@@ -5,7 +5,7 @@ import { registerVscodeCoordinateOffsetConversionFeature, VSCODE_CONVERT_POINT_T
 
 const mock = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
-  info: vi.fn(), prove: vi.fn(),
+  info: vi.fn(), prove: vi.fn(), progress: { isCancellationRequested: false },
   selection: undefined as ((event: { textEditor: unknown }) => void) | undefined
 }));
 vi.mock("../../src/geometry/coordinateOffsetConversionProof", () => ({ proveCoordinateOffsetConversion: mock.prove }));
@@ -17,7 +17,7 @@ vi.mock("vscode", () => ({
   } },
   window: {
     showInformationMessage: mock.info,
-    withProgress: (_: unknown, call: (event: unknown, token: unknown) => Promise<unknown>) => call({}, { isCancellationRequested: false }),
+    withProgress: (_: unknown, call: (event: unknown, token: unknown) => Promise<unknown>) => call({}, mock.progress),
     onDidChangeActiveTextEditor: () => ({ dispose() {} }),
     onDidChangeTextEditorSelection: (listener: typeof mock.selection) => { mock.selection = listener; return { dispose() {} }; }
   },
@@ -56,6 +56,7 @@ const setup = (body: string) => {
 };
 beforeEach(() => {
   mock.commands.clear();
+  mock.progress.isCancellationRequested = false;
   mock.info.mockReset();
   mock.prove.mockReset().mockResolvedValue("proven");
 });
@@ -102,6 +103,20 @@ it("does not apply a previously proved edit after saved dependencies change", as
   expect(await feature.sourceToOffset(editor, () => true)).toBe("rejected");
   expect(mock.prove).toHaveBeenCalledTimes(1);
   expect(savedDependenciesAreCurrent).toHaveBeenCalledTimes(2);
+  expect(edit).not.toHaveBeenCalled();
+  expect(read()).toBe(before);
+});
+
+it("#2640 does not write a proved candidate after progress cancellation", async () => {
+  const { editor, edit, feature, read } = setup("offset(from: Base, dx: 3, dy: 4)");
+  const before = read();
+  mock.prove.mockImplementation(async () => {
+    mock.progress.isCancellationRequested = true;
+    return "proven";
+  });
+  expect(await feature.sourceToPolar(editor, () => true)).toBe("rejected");
+  expect(mock.prove).toHaveBeenCalledOnce();
+  expect(mock.info).not.toHaveBeenCalled();
   expect(edit).not.toHaveBeenCalled();
   expect(read()).toBe(before);
 });

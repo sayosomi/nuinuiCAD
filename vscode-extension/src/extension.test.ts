@@ -31459,3 +31459,92 @@ it("#2608 Shorten Reference changes only the receiver of a generated Module part
     }
   }
 });
+
+it.each([
+  { name: "root/palette", scope: "root", dx: "3", dy: "4", angle: "53.13010235415598", distance: "5" },
+  { name: "Group/refactor", scope: "group", dx: "-3", dy: "4", angle: "126.86989764584402", distance: "5" },
+  { name: "Module Example and same-file public point", scope: "same", dx: "3", dy: "-4", angle: "306.86989764584405", distance: "5" },
+  { name: "saved imported public point and zero", scope: "saved", dx: "0", dy: "0", angle: "0", distance: "0" },
+  { name: "symbolic deltas", scope: "same", dx: "D", dy: "4", reject: "symbolic" },
+  { name: "overflowing distance", scope: "root", dx: "1.7e308", dy: "1.7e308", reject: "overflow" },
+  { name: "stale Refactor caret ticket", scope: "same", dx: "3", dy: "4", reject: "stale" },
+  { name: "changed saved dependency", scope: "saved", dx: "3", dy: "4", reject: "saved" }
+])("#2640 registered Source direct conversion: $name", async ({ scope, dx, dy, angle, distance, reject }) => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-polar-")));
+  const path = join(folder, "root.nui");
+  const library = ["nui 1", "export module Anchors() {", "point Anchor = coordinate(x: 2, y: 7)", "export { Anchor: Anchor }", "}"];
+  const nested = scope === "same" || scope === "saved";
+  const base = "point B = " + (nested ? "from(source: I.Anchor)" : "coordinate(x: 2, y: 7)");
+  const point = ["point P = offset(", "  from: B, // keep the same base",
+    "  dx: " + dx + ", // first delta", "  dy: " + dy + ",", ")"];
+  const downstream = [
+    "point End = coordinate(x: 12, y: 15)", "line L = segment(start: P, end: End)",
+    "curve C = bezier(start: P, end: End, startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)"
+  ];
+  const body = [...(nested ? [`instance I = ${scope === "saved" ? "lib::" : ""}Anchors()`] : []), base, ...point, ...downstream];
+  const source = [
+    "nui 1",
+    ...(scope === "same" ? library.slice(1) : scope === "saved" ? ['import "./anchor.nui" as lib'] : []),
+    ...(nested ? [reject === "symbolic" ? "export module Target(D: number) {" : "export module Target() {"] : []),
+    ...(scope !== "root" ? ["group G {", ...body.map(line => "  " + line), "}"] : body),
+    ...(nested ? ["}", "example {", reject === "symbolic" ? "instance Example = Target(D: 3)" : "instance Example = Target()", "}"] : [])
+  ].join("\n");
+  const doc = documentFor(path, `file://${path}`, source);
+  doc.languageId = "nui";
+  const raw = doc.getText;
+  doc.getText = (range?: vscode.Range) => range
+    ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+  const editor = editorFor(doc);
+  const caret = doc.positionAt(source.indexOf("point P =") + 6);
+  editor.selection = { start: caret, end: caret, anchor: caret, active: caret };
+  editor.selections = [editor.selection];
+  let context: ReturnType<typeof setup> | undefined;
+  const rust = createRustStdioParityClient(process.cwd());
+  try {
+    await writeFile(path, source);
+    if (scope === "saved") await writeFile(join(folder, "anchor.nui"), library.join("\n"));
+    mocks.evaluateRust = input => rust.evaluateInput(input);
+    context = setupAuthoredNativeGraph(editor, doc);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = doc as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", documentVersion: 1 }));
+    const snapshot = await host.languageSemanticSnapshotFor(native);
+    expect(snapshot?.compiled.diagnostics).toEqual([]);
+    const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const actions = await provider.provideCodeActions(native, undefined as never, {
+      diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: vscode.CodeActionKind.RefactorRewrite
+    }, { isCancellationRequested: false } as vscode.CancellationToken);
+    const commands = actions?.flatMap(item => "command" in item && typeof item.command === "object" ? [item.command.command] : []);
+    const command = "nuinuiCAD.convertPointToAngleDistanceOffset";
+    if (reject === "symbolic" || reject === "overflow") expect(commands).not.toContain(command);
+    else expect(commands).toContain(command);
+    const action = actions?.find(item => "command" in item && typeof item.command === "object" &&
+      item.command.command === "nuinuiCAD.convertPointToAngleDistanceOffset") as vscode.CodeAction;
+    if (reject === "stale") {
+      const next = doc.positionAt(source.indexOf("point End") + 6);
+      editor.selection = { start: next, end: next, anchor: next, active: next };
+      editor.selections = [editor.selection];
+    }
+    if (reject === "saved") await writeFile(join(folder, "anchor.nui"), library.join("\n").replace("x: 2", "x: 9"));
+    const invoke = commandHandlerFor(command)!;
+    await invoke(...(scope === "root" || !action ? [] : action.command!.arguments ?? []));
+    expect(mocks.showQuickPick).not.toHaveBeenCalled();
+    if (reject) {
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(mocks.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining(
+        reject === "symbolic" || reject === "overflow" ? "finite numeric literals" : "Source or dependencies"
+      ));
+    } else {
+      expect(mocks.showInformationMessage.mock.calls).toEqual([]);
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+      const rewritten = editor.editBuilder.replace.mock.calls.reduceRight((text, [range, replacement]) =>
+        text.slice(0, doc.offsetAt(range.start)) + replacement + text.slice(doc.offsetAt(range.end)), source);
+      expect(rewritten).toBe(source.replace("P = offset", "P = polar")
+        .replace("dx: " + dx, "angle: " + angle).replace("dy: " + dy, "distance: " + distance));
+    }
+
+  } finally {
+    try { for (const subscription of context?.subscriptions ?? []) subscription.dispose(); }
+    finally { rust.dispose(); await rm(folder, { recursive: true, force: true }); }
+  }
+});

@@ -1,3 +1,4 @@
+import type { GeometryConstConversionTicket } from "./geometryConstConversionCommandFeature";
 import * as vscode from "vscode";
 import {
   applyCoordinatePointConversionPlan,
@@ -68,6 +69,8 @@ type ModuleSourceAuthority = {
 
 export type CoordinatePointConversionFeatureHost = {
   readModuleSourceAuthority?: (document: vscode.TextDocument) => ModuleSourceAuthority | null;
+  sourceToPolar?: (editor: vscode.TextEditor, isCurrent: () => boolean, ticket?: GeometryConstConversionTicket) =>
+    Promise<"applied" | "not-relative-coordinate" | "rejected">;
   sourceToOffset?: (editor: vscode.TextEditor, isCurrent: () => boolean) =>
     Promise<"applied" | "not-relative-coordinate" | "rejected">;
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
@@ -403,6 +406,7 @@ const sourceTargetResolutionFor = async (
 export const registerVscodeCoordinatePointConversionFeature = ({
   sourceToOffset,
   readModuleSourceAuthority,
+  sourceToPolar,
   languageAnalysisSessionFor,
   rustProcessOwner,
   ensureCanvas,
@@ -1097,7 +1101,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     }
   };
 
-  const convertFromSource = async (mode: "xy" | "angle-distance"): Promise<void> => {
+  const convertFromSource = async (mode: "xy" | "angle-distance", ticket?: GeometryConstConversionTicket): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
     if (!isSupportedSourceEditor(editor)) return;
     const document = editor.document;
@@ -1128,10 +1132,11 @@ export const registerVscodeCoordinatePointConversionFeature = ({
           return;
         }
       }
-      if (mode === "xy" && sourceToOffset) {
-        // The legacy picker is only valid for a positively identified
-        // absolute coordinate. Do not make that existing route depend on
-        // the extra authority used by dependency-preserving direct edits.
+      const directConversion = mode === "xy" ? sourceToOffset : sourceToPolar;
+      if (ticket && !directConversion) return;
+      if (directConversion) {
+        // A proven absolute point keeps the established picker. A direct
+        // Source Refactor ticket must never fall through to that picker.
         const raw = document.getText();
         if (session.getSource() !== raw) session.replaceSource(raw);
         const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: session.getSourceRevision() };
@@ -1139,9 +1144,9 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         const position = normalizedOffsetFromRaw(raw, document.offsetAt(caret));
         const absolute = !!snapshot && sourceCoordinateRefactorsAt(snapshot.compiled, source, position).absolute;
         if (!stillCurrent() || document.getText() !== raw) return;
-        if (!absolute) {
-          const direct = await sourceToOffset(editor, stillCurrent);
-          if (direct !== "not-relative-coordinate" || !stillCurrent()) return;
+        if (ticket || !absolute) {
+          const direct = await directConversion(editor, stillCurrent, ticket);
+          if (ticket || direct !== "not-relative-coordinate" || !stillCurrent()) return;
         }
       }
       resolution = await sourceTargetResolutionFor(
@@ -1183,7 +1188,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         convertFromCanvas("xy");
       } else return convertFromSource("xy");
     }),
-    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, () => {
+    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, (ticket?: GeometryConstConversionTicket) => {
+      if (ticket) return convertFromSource("angle-distance", ticket);
       if (activeCanvasEndpoint()) {
         sourceInteractionEpoch += 1;
         pendingSource = null;

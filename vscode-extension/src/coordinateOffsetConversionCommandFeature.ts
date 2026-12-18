@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { planCoordinateOffsetConversion, type CompiledDslDocument, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
+import { planCoordinateOffsetConversion, planXyOffsetToPolar, type CompiledDslDocument, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
 import { proveCoordinateOffsetConversion } from "../../src/geometry/coordinateOffsetConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { conversionTicketFor, type GeometryConstConversionTicket } from "./geometryConstConversionCommandFeature";
@@ -31,7 +31,7 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
   let epoch = 0;
   let disposed = false;
   const execute = async (
-    direction: CoordinateOffsetDirection, editor: vscode.TextEditor | undefined, outerCurrent: () => boolean,
+    direction: CoordinateOffsetDirection | "to-polar", editor: vscode.TextEditor | undefined, outerCurrent: () => boolean,
     ticket?: GeometryConstConversionTicket
   ): Promise<Disposition> => {
     const request = ++epoch;
@@ -42,15 +42,19 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
     const raw = document.getText();
     const captured = conversionTicketFor(editor);
     const anchor = document.offsetAt(editor.selection.anchor);
-    const inform = (reason: "stale" | "cannot-prove" | "rust") => {
+    const inform = (reason: "stale" | "cannot-prove" | "rust" | "polar-input" | "polar-proof") => {
       if (epoch !== request || disposed) return;
       const message = ja ? {
         stale: "現在のソースまたは依存ファイルを確認できません。もう一度お試しください。",
         "cannot-prove": "基準点と数式への依存を保ったまま変換できません。ソースは変更していません。",
+        "polar-input": "角度・距離に直接変換するには、dx と dy を有限な数値リテラルにしてください。",
+        "polar-proof": "基準点と変換後の形状の一致を確認できません。ソースは変更していません。",
         rust: "Rustで変換前後を検証できません。ソースは変更していません。"
       } : {
         stale: "Cannot verify the current Source or dependencies. Please try again.",
         "cannot-prove": "Cannot safely convert while preserving the base point and expression dependencies. Source was not changed.",
+        "polar-input": "Direct angle/distance conversion requires finite numeric literals for dx and dy.",
+        "polar-proof": "Cannot verify the same base point and geometry after conversion. Source was not changed.",
         rust: "Rust verification is unavailable. Source was not changed."
       };
       void vscode.window.showInformationMessage(message[reason]);
@@ -68,17 +72,21 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
       editor.selections.length === 1 && document.offsetAt(editor.selection.active) === captured.caret &&
       document.offsetAt(editor.selection.anchor) === anchor && authority.isCurrent();
     if (!current()) { inform("stale"); return "rejected"; }
-    const proposal = planCoordinateOffsetConversion({
-      normalizedSource: normalizedSourceFor(raw), sourceRevision: authority.sourceRevision
-    }, authority.compiled, normalizedOffsetFromRaw(raw, captured.caret), normalizedOffsetFromRaw(raw, anchor), direction);
+    const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority.sourceRevision };
+    const caret = normalizedOffsetFromRaw(raw, captured.caret);
+    const selectionAnchor = normalizedOffsetFromRaw(raw, anchor);
+    const proposal = direction === "to-polar"
+      ? planXyOffsetToPolar(source, authority.compiled, caret, selectionAnchor)
+      : planCoordinateOffsetConversion(source, authority.compiled, caret, selectionAnchor, direction);
+    const proofFailure = direction === "to-polar" ? "polar-proof" : "cannot-prove";
     if (proposal.status === "not-relative-coordinate") return current() ? proposal.status : "rejected";
     if (proposal.status !== "planned") {
-      inform(proposal.reason === "stale" ? "stale" : "cannot-prove");
+      inform(proposal.reason === "stale" ? "stale" : direction === "to-polar" && proposal.reason === "unsupported" ? "polar-input" : proofFailure);
       return "rejected";
     }
     return vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification, cancellable: true,
-      title: direction === "to-coordinate" ? coordinateOffsetConversionTitle(language) : ja ? "XYオフセット…" : "XY Offset…"
+      title: direction === "to-coordinate" ? coordinateOffsetConversionTitle(language) : direction === "to-polar" ? ja ? "角度・距離に変換…" : "Converting to angle and distance…" : ja ? "XYオフセット…" : "XY Offset…"
     }, async (_progress, token) => {
       const active = () => !token.isCancellationRequested && current();
       const saved = async () => {
@@ -91,7 +99,7 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
       };
       if (!await saved()) return fail("stale");
       const proof = await proveCoordinateOffsetConversion(proposal.plan, host.transport, active);
-      if (proof !== "proven") return fail(proof === "stale" ? "stale" : proof === "rust-unavailable" ? "rust" : "cannot-prove");
+      if (proof !== "proven") return fail(proof === "stale" ? "stale" : proof === "rust-unavailable" ? "rust" : proofFailure);
       if (!await saved()) return fail("stale");
       const rangeFor = createVscodeRangeForNormalized(document, raw);
       const replacements = proposal.plan.edits.map(edit => ({ edit, range: rangeFor(edit) }));
@@ -117,6 +125,8 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
   return {
     sourceToOffset: (editor: vscode.TextEditor, stillCurrent: () => boolean) =>
       execute("to-offset", editor, stillCurrent),
+    sourceToPolar: (editor: vscode.TextEditor, stillCurrent: () => boolean, ticket?: GeometryConstConversionTicket) =>
+      execute("to-polar", editor, stillCurrent, ticket),
     dispose: () => { disposed = true; epoch += 1; reverse.dispose(); activeEditor.dispose(); selection.dispose(); }
   };
 };
