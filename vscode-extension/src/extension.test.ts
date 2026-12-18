@@ -27561,3 +27561,176 @@ describe("#2570 S2b2 registered mutation contract", () => {
       panel?.dispose(); host.dispose(); reg.dispose(); await rust.dispose(); await rm(folder,{recursive:true,force:true});
     }
   });
+
+  it.each(["complete", "boundary", "source", "linked-boundaries", "off-path", "source-first", "boundary-first"] as const)("#2570 Extract obligation %s registered Pick", async variant => {
+    const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-extract-2570-")));
+    const rootPath = join(folder, "root.nui"), libPath = join(folder, "lib.nui");
+    const mixed=variant==="source-first"||variant==="boundary-first";
+    const sourceHole=mixed||variant==="source";
+    const boundaryHole=mixed||variant==="boundary"||variant==="linked-boundaries"||variant==="off-path";
+    const src = [
+      "nui 1", 'import "./lib.nui" as lib', "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
+      "line L = segment(start:A,end:B)", "point Cut = coordinate(x:20,y:0)", "point Off = coordinate(x:20,y:10)",
+      `extract E(source: ${sourceHole ? "<?>" : "L"}, parts:[Top: start..${boundaryHole ? "<?>" : "Cut"}, Bottom: ${variant === "linked-boundaries" ? "<?>" : "Cut"}..end])`,
+      "point Upper = offset(from:E.Top#end,dx:1,dy:2)", "point Lower = offset(from:E.Bottom#start,dx:2,dy:3)",
+      "point Independent = coordinate(x:5,y:31)", "instance Unrelated = lib::Keep()", ""
+    ].join("\n");
+    const reg = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(reg, true);
+    const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, src);
+      await writeFile(libPath, "nui 1\nexport module Keep() {\n point Saved = coordinate(x:89,y:91)\n}\n");
+      const doc = documentFor(rootPath, `file://${rootPath}`, src); doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const from = variant === "complete" ? src.indexOf("..Cut") + 2 : variant === "boundary-first"
+        ? src.lastIndexOf("<?>") : src.indexOf("<?>");
+      const a = doc.positionAt(from), b = doc.positionAt(from + 3);
+      Object.assign(editor.selection, {anchor:a, active:b, start:a, end:b, isEmpty:false});
+      if (variant === "linked-boundaries") {
+        const last = src.lastIndexOf("<?>");
+        const c = doc.positionAt(last), d = doc.positionAt(last+3);
+        editor.selections = [editor.selection, {anchor:c,active:d,start:c,end:d,isEmpty:false} as TestEditor["selection"]];
+      }
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => {reg.start(); host.start();},
+        (context, focus) => {context.subscriptions.push(reg); activate(context, focus, reg);});
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const edits: {from:number;to:number;replacement:string}[]=[];
+      editor.edit.mockImplementation(async(callback,options)=>{
+        expect(options).toEqual({undoStopBefore:true,undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range,replacement]=editor.editBuilder.replace.mock.calls[0]!;
+        const from=doc.offsetAt(range.start),to=doc.offsetAt(range.end);
+        edits.push({from,to,replacement});
+        doc.setSourceText(doc.getText().slice(0,from)+replacement+doc.getText().slice(to));doc.version++;emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const handle = messageHandlerFor(canvas);
+      const listeners = new Set<(value:unknown)=>unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener=>{listeners.add(listener);return {dispose:()=>listeners.delete(listener)};});
+      const emit=async(value:unknown)=>{for(const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(value)));};
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([value]) => value as ExtensionToVscodeMessage);
+      await handle({type:"webviewReady"});
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument).status).toBe("current"));
+      await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
+      const semantic = variant === "complete"
+        ? await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument)
+        : await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, from + 3);
+      const compiled = semantic?.compiled;
+      const expected = variant === "complete" ? compiled : compiled?.unassignedReferenceDraft?.compiled;
+      const pick = async (from: number, value: string, kind: "path" | "point", prior?: number) => {
+        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+        return vi.waitFor(() => {
+          const candidate=messages().findLast(item=>item.type==="referencePickStartRequest");
+          if (!candidate?.graphSnapshot || candidate.requestId===prior) throw new Error("No exact current Extract authority");
+          expect(candidate.targetProof).toMatchObject({expectedGeometryInterface:kind,oldText:value,range:{from,to:from+value.length}});
+          return candidate;
+        });
+      };
+      if(!expected||!isLastGoodDslDocument(expected))throw new Error("Missing current Extract draft");
+      const snapshotNames=expected.document.elements.map(element=>element.name);
+      expect(snapshotNames).toEqual(expect.arrayContaining(["Independent","Saved"]));
+      expect(snapshotNames.includes("Top")).toBe(variant==="complete");
+      expect(snapshotNames.includes("Upper")).toBe(variant==="complete");
+      const bottomPresent=variant==="complete"||variant==="boundary"||variant==="off-path";
+      expect(snapshotNames.includes("Bottom")).toBe(bottomPresent);
+      expect(snapshotNames.includes("Lower")).toBe(bottomPresent);
+      const evaluate=async (candidate:typeof expected)=>{
+        const evaluation=evaluationPayloadToResult(await rust.evaluate(candidate.document.elements,
+          buildEvaluationOptions({compiledDocument:candidate,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);
+        return evaluation;
+      };
+      await evaluate(expected);
+      const bottom=expected.statements.findIndex(item=>item.kind==="element"&&item.extractPart&&item.name==="Bottom");
+      const bottomStatement=expected.statements[bottom];
+      if(bottomPresent)expect(bottomStatement?.kind==="element"&&bottomStatement.extractPart?.partIndex).toBe(1);
+      const retainedBottomId=expected.statementMap.elementIdByStatementIndex.get(bottom);
+      if(variant==="complete"){
+        await pick(from,"Cut","point");
+        return;
+      }
+      const formal=compileDslDocument(src,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true});
+      expect(formal.document).toBeNull();
+      if(bottomPresent){
+        const {resolveSourceLexicalPath}=await import("@nuinuicad/nui-language");
+        const scope=expected.sourceLexicalNamespace!;
+        const index=expected.statements.findIndex(item=>item.name==="Independent");
+        expect(resolveSourceLexicalPath(scope,index,{absolute:false,segments:["E","Top"]}).kind).not.toBe("resolved");
+        expect(resolveSourceLexicalPath(scope,index,{absolute:false,segments:["E","Bottom"]}).kind).toBe("resolved");
+      }
+      const firstPath=variant==="source"||variant==="source-first";
+      const first = await pick(from,"<?>",firstPath?"path":"point");
+      const wanted=firstPath?"L":variant==="off-path"?"Off":"Cut";
+      const started=first.graphSnapshot!.result;
+      expect(started.candidateReferences).toContainEqual({base:wanted});
+      expect(started.candidateReferences.some(item=>item.base==="E.Top")).toBe(false);
+      await emit(started);
+      if(variant==="off-path"){
+        let actualRustRefusal=false;
+        mocks.evaluateRust=async input=>{
+          const result=await rust.evaluateInput(input);
+          actualRustRefusal ||= result.errors.length>0;
+          return result;
+        };
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:wanted}]});
+        await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length+edits.length).toBeGreaterThan(0));
+        expect(actualRustRefusal).toBe(true);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(src);
+        return;
+      }
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:wanted}]});
+      await vi.waitFor(()=>expect(edits).toEqual([{from,to:from+3,replacement:wanted}]));
+      expect(doc.getText()).toBe(src.slice(0,from)+wanted+src.slice(from+3));
+      if(variant==="linked-boundaries"){
+        expect(doc.getText()).toContain("Bottom: <?>..end");
+        const remaining=doc.getText().indexOf("<?>");
+        const next=await vi.waitFor(async()=>{
+          const candidate=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,remaining);
+          const draft=candidate?.compiled.unassignedReferenceDraft?.compiled;
+          if(!draft||!isLastGoodDslDocument(draft))throw new Error("Remaining linked cell no longer has current authoring Canvas");
+          return draft;
+        });
+        expect(next.document.elements.map(item=>item.name)).toContain("Top");
+        expect(next.document.elements.map(item=>item.name)).not.toContain("Bottom");
+        await evaluate(next);
+        return;
+      }
+      if(mixed){
+        const text=doc.getText();
+        const secondFrom=text.indexOf("<?>");
+        const anchor=doc.positionAt(secondFrom),active=doc.positionAt(secondFrom+3);
+        Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});
+        editor.selections=[editor.selection];
+        await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
+        const next=await pick(secondFrom,"<?>",firstPath?"point":"path",first.requestId);
+        const secondWanted=firstPath?"Cut":"L";
+        const secondResult=next.graphSnapshot!.result;
+        expect(secondResult.candidateReferences).toContainEqual({base:secondWanted});
+        await emit(secondResult);
+        await emit({...secondResult,status:"confirmed",resultKind:"geometry",references:[{base:secondWanted}]});
+        await vi.waitFor(()=>expect(edits[1]).toEqual({from:secondFrom,to:secondFrom+3,replacement:secondWanted}));
+        expect(doc.getText()).toBe(text.slice(0,secondFrom)+secondWanted+text.slice(secondFrom+3));
+      }
+      const complete=await vi.waitFor(async()=>{
+        const candidate=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!candidate||!isLastGoodDslDocument(candidate))throw new Error("Exact completed Extract is not current");
+        return candidate;
+      });
+      const final=await evaluate(complete);
+      for(const [name,x,y] of [["Upper",21,2],["Lower",22,3]] as const){
+        const id=complete.document.elements.find(element=>element.name===name)!.id;
+        expect(final.computedGeometry.get(id)).toMatchObject({kind:"point",x,y});
+      }
+      if(retainedBottomId)expect(complete.document.elements.find(element=>element.name==="Bottom")?.id).toBe(retainedBottomId);
+    } finally {
+      panel?.dispose(); host.dispose(); reg.dispose(); await rust.dispose(); await rm(folder,{recursive:true,force:true});
+    }
+  });

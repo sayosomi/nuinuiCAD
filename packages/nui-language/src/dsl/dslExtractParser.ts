@@ -83,7 +83,7 @@ export const parseDslExtract = (source: string, declaration: "extract" | "transf
       const leftSpan = trim(source, colon + 1, separator), rightSpan = trim(source, separator + 2, span.end);
       const left = source.slice(leftSpan.start, leftSpan.end), right = source.slice(rightSpan.start, rightSpan.end);
       for (const [value, boundSpan] of [[left, leftSpan], [right, rightSpan]] as const) {
-        if (value === "start" || value === "end" || parseDslSourceReference(value).kind === "valid") continue;
+        if (value === "<?>" || value === "start" || value === "end" || parseDslSourceReference(value).kind === "valid") continue;
         const endpoint = parseDslAuthoredGeometryOperandReference(value);
         if (endpoint?.property === "start" || endpoint?.property === "end") continue;
         report("extract-point-boundary-required", boundSpan, "境界は start / end または明示的な点参照で指定してください。");

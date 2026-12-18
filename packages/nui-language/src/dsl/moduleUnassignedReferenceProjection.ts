@@ -1,4 +1,4 @@
-import { ordinaryTransformCopyHeadFor } from "./dslUnassignedReference";
+import { extractUnassignedSlotsFor, ordinaryTransformCopyHeadFor } from "./dslUnassignedReference";
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
@@ -51,6 +51,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const oldIds = root.statementIdByStatementIndex;
   const seeds = new Set<string>();
   const copySeeds = new Set<number>();
+  const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number }[] = [];
   for (const [index, statement] of authored.statements.entries()) {
@@ -59,8 +60,15 @@ export const projectGraphUnassignedReferenceDraft = (
     if (markers.length) {
       const id = oldIds.get(index);
       if (!id) return;
-      seeds.add(id);
-      if (statement.kind === "extract" && statement.declaration === "transformCopy") copySeeds.add(index);
+      if (statement.kind === "extract" && statement.declaration === "extract") {
+        const exact = extractUnassignedSlotsFor(authored, index);
+        if (!exact.length || exact.length !== markers.length) return;
+        extractSeeds.set(index, exact);
+        if (exact.some(marker => marker.label === "source")) seeds.add(id);
+      } else {
+        seeds.add(id);
+        if (statement.kind === "extract" && statement.declaration === "transformCopy") copySeeds.add(index);
+      }
       markerRanges.push(...markers.map(marker => marker.range));
     }
   }
@@ -88,6 +96,38 @@ export const projectGraphUnassignedReferenceDraft = (
       copyOwners.set(index, { id, members: ids });
     }
     if ([...copySeeds].some(index => !copyOwners.has(index))) return;
+  }
+  const extractMembers = new Set<string>();
+  const extractOwners = new Map<number, {id: string; members: readonly string[]}>();
+  if (extractSeeds.size) {
+    const publishedMembersByOwner = new Map<number, Map<number, { id: string; name: string }>>();
+    for (const [index, statement] of authored.statements.entries()) {
+      if (statement.kind !== "element" || statement.extractPart?.declaration !== "extract") continue;
+      const {declarationIndex,partIndex} = statement.extractPart;
+      if (!extractSeeds.has(declarationIndex)) continue;
+      const id = oldIds.get(index);
+      if (!id || extractMembers.has(id)) return;
+      const members = publishedMembersByOwner.get(declarationIndex) ?? new Map<number, { id: string; name: string }>();
+      if (members.has(partIndex)) return;
+      members.set(partIndex, {id,name:statement.name});
+      publishedMembersByOwner.set(declarationIndex, members);
+      extractMembers.add(id);
+    }
+    for (const [index, markers] of extractSeeds) {
+      const head = authored.statements[index];
+      const members = publishedMembersByOwner.get(index);
+      const id = oldIds.get(index);
+      if (head?.kind !== "extract" || head.declaration !== "extract" || !id ||
+          !members || members.size !== head.parts.length) return;
+      for (const [ordinal, part] of head.parts.entries()) if (members.get(ordinal)?.name !== part.name) return;
+      for (const marker of markers) {
+        if (!marker.structuredSlot) continue;
+        const member = members.get(marker.structuredSlot.index);
+        if (!member || member.name !== marker.structuredSlot.name) return;
+        seeds.add(member.id);
+      }
+      extractOwners.set(index, { id, members: [...members.values()].map(member => member.id) });
+    }
   }
   if (!seeds.size || authored.unassignedReferenceStatementIndexes?.some(index => {
     const id = oldIds.get(index);
@@ -126,6 +166,8 @@ export const projectGraphUnassignedReferenceDraft = (
     }
   }
 
+  for (const {id,members} of extractOwners.values()) for (const member of members) link(id,member);
+
   const excluded = seeds;
   const queue = [...seeds];
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
@@ -143,8 +185,8 @@ export const projectGraphUnassignedReferenceDraft = (
     const index = indexById.get(id);
     const statement = index === undefined ? undefined : authored.statements[index];
     if (!statement || statement.opensBlock || (statement.kind !== "moduleInstance" &&
-      !((statement.kind === "element" && !statement.exported && (!statement.extractPart || copyMembers.has(id))) ||
-        (statement.kind === "extract" && index !== undefined && copyOwners.get(index)?.id === id) ||
+      !((statement.kind === "element" && !statement.exported && (!statement.extractPart || copyMembers.has(id) || extractMembers.has(id))) ||
+        (statement.kind === "extract" && index !== undefined && (copyOwners.get(index)?.id === id || extractOwners.get(index)?.id === id)) ||
         (statement.kind === "typedDeclaration" && !statement.exported)))) return;
   }
   const retained = projectUnassignedAuthoredStatements(authored, oldIds, excluded);

@@ -1115,6 +1115,13 @@ stand for `startPoint`, `endPoint`, or the value of a named part, not the
 part's name. The copy's generated parts and their consumers wait until all
 marked references have been filled.
 
+In a file-scope `extract` declaration, a marker can occupy the common
+`source` or one point boundary in a named interval, as in
+`extract Border(source: <?>, parts: [Upper: start..<?>, Lower: Cut..end])`.
+The source marker holds back every part. Once the source is known, a
+missing boundary holds back only its own part and dependents; the other
+parts retain their original positions in the list.
+
 In a file containing ordinary root points and straight segments with a single
 `extend` stage, `extend <?>(to: <?>)` leaves its target endpoint and destination
 point unassigned. Reference Pick at the first marker offers eligible prior
