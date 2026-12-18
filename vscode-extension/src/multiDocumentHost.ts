@@ -21,6 +21,8 @@ import * as vscode from "vscode";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { DslDiagnostic, DslDiagnosticPresentation } from "@nuinuicad/nui-language";
 import {
+  elementTypesWithoutOwnDrawableGeometry,
+  isContainerElementType,
   planDslRenameEditsResult,
   queryDslRenameTarget,
   queryDslReferencePickTarget,
@@ -2102,6 +2104,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
       slot.range.from === edit.range.from && slot.range.to === edit.range.to);
     const exampleInstances = openingSlot?.exampleInstanceIds ? new Set(openingSlot.exampleInstanceIds) : undefined;
+    const copyHead = compiled.statements[target.sourceAnchor.statementIndex];
+    const moduleCopy = Boolean(exampleInstances?.size && copyHead?.kind === "extract" && copyHead.declaration === "transformCopy");
+    const moduleCopyDefinition = moduleCopy
+      ? compiled.moduleSemanticAnalysis?.definitions.find(definition =>
+          definition.bodyStatementIds.includes(target.sourceAnchor.statementId))
+      : undefined;
+    if (moduleCopy && !moduleCopyDefinition) return false;
+    const directModuleCopyMembers = moduleCopyDefinition && new Set(moduleCopyDefinition.bodyStatementIds);
     const releasedModuleOwners = new Map<string, { id: ElementId; activeExample: boolean }[]>();
     if (exampleInstances?.size) {
       for (const [id, origin] of execution.moduleMaterialization?.originByRuntimeElementId ?? []) {
@@ -2120,6 +2130,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const releasedElements = new Set<ElementId>();
     const completedPartElements: ElementId[] = [];
     const completedLengthLabels: ElementId[] = [];
+    const releasedDrawables = new Map<ElementId, "geometry" | "mirror-preview">();
     const lengthLabelIds = new Set([...(compiled.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) => {
       const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
       return id && slots.some(slot => slot.structuredSlot?.field === "lengthReceiver" || slot.textMeasurementAnchor) ? [id] : [];
@@ -2134,6 +2145,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
+      if (directModuleCopyMembers && statement.kind === "element" && statement.type !== null &&
+          !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
+        // The affected authored drawable must have an exact execution owner.
+        // Within the admitting definition its current Example must occur;
+        // a coincident runtime ID from another occurrence is not enough.
+        if (!(elementId || moduleOwners.length) ||
+            directModuleCopyMembers.has(id) && !moduleOwners.some(owner => owner.activeExample)) return false;
+        const publication = statement.type === "symmetricCopyLine" ? "mirror-preview" : "geometry";
+        if (elementId) releasedDrawables.set(elementId, publication);
+        for (const owner of moduleOwners) releasedDrawables.set(owner.id, publication);
+      }
       if (lengthLabelIds.has(id)) {
         if (!elementId || statement.kind !== "element" || statement.type !== "text") return false;
         completedLengthLabels.push(elementId);
@@ -2196,7 +2218,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       pendingScalarGeometry !== completed.unassignedReferenceDraft?.missingScalarGeometryBindingId
       ? pendingScalarGeometry : undefined;
     const completingCoordinate = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId : undefined;
-    if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingScalarGeometry && !completingCoordinate) return true;
+    if (!completedPartElements.length && !completedLengthLabels.length && !releasedDrawables.size &&
+        !stagePhase && !completingScalarGeometry && !completingCoordinate) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2265,6 +2288,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !evaluated.geometryValueErrors?.some(error => releasedIds.has(error.occurrence.sourceStatementId)) &&
         completedLengthLabels.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.get(id)?.kind === "text")) &&
         completedPartElements.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.has(id))) &&
+        [...releasedDrawables].every(([id, publication]) => observed.has(id) && (!enabled.has(id) ||
+          (publication === "mirror-preview" ? evaluated.mirrorCopyPreviews?.has(id) : evaluated.computedGeometry.has(id)))) &&
         exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact());
     } catch {
       return false;
