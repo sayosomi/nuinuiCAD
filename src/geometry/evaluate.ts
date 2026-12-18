@@ -2704,11 +2704,11 @@ export const evaluateElements = (
     // Only an exact root with an unmaterialized legacy operand is admitted.
     // Generated and same-slot sidecars need independent carrier/frame evidence.
     const legacySelected = legacySelector?.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
-      legacySelector.elementId === element.id && element.type === "freePoint" &&
+      legacySelector.elementId === element.id && (element.type === "freePoint" || element.type === "line") &&
       !element.parentGroupId && !sourceElement && !ancestorOccurrencePath.length && ++legacyAttempts === 1 &&
       !numericEntriesForElement?.some(entry => entry.parameterKey === legacySelector.parameterKey)
       ? legacySelector : undefined;
-    const legacyRaw = legacySelected && element.type === "freePoint" ? element[legacySelected.parameterKey] : undefined;
+    const legacyRaw = legacySelected ? getParameterValue(element, legacySelected.parameterKey) as NumericValue | undefined : undefined;
     const rawLiteralSlot = selectedCoordinate?.ownerKind === "drawableNumericLiteral"
       ? getParameterValue(element, selectedCoordinate.parameterKey) : undefined;
     const canObserveLiteral = selectedCoordinate?.ownerKind === "drawableNumericLiteral" &&
@@ -3972,7 +3972,7 @@ export const evaluateElements = (
 
     const mutationTargetIds = geometryMutationTargetIds(elementToEvaluate);
     const errorCountBeforeElementEvaluation = errors.length;
-    const legacyOperand = legacySelected && elementToEvaluate.type === "freePoint" ? elementToEvaluate[legacySelected.parameterKey] : undefined;
+    const legacyOperand = legacySelected ? getParameterValue(elementToEvaluate, legacySelected.parameterKey) as NumericValue | undefined : undefined;
     const legacyOperator = typeof legacyOperand === "object" && typeof legacyRaw === "object" && legacySelected &&
       legacyOperand.expression === legacyRaw.expression && !legacyRaw.resolvedReferences?.length && !legacyOperand.resolvedReferences?.length &&
       legacyOperand.expression.length === legacySelected.rootSpan.end &&
@@ -3993,7 +3993,13 @@ export const evaluateElements = (
         operator: legacyOperator.targetSpan,
         applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => {
           const geometry = computedGeometry.get(elementToEvaluate.id);
-          if (geometry?.kind === "point" && Object.is(geometry[legacyOperator.parameterKey], coordinate)) {
+          const key = legacyOperator.parameterKey;
+          const committedCoordinate = geometry?.kind === "point" && (key === "x" || key === "y") ? geometry[key] :
+            geometry?.kind === "line" && key === "startPoint:x" ? geometry.start.x :
+            geometry?.kind === "line" && key === "startPoint:y" ? geometry.start.y :
+            geometry?.kind === "line" && key === "endPoint:x" ? geometry.end.x :
+            geometry?.kind === "line" && key === "endPoint:y" ? geometry.end.y : undefined;
+          if (geometry && Object.is(committedCoordinate, coordinate)) {
             legacyTerminal = { geometry, coordinate, ...reduction };
           }
         }

@@ -163,7 +163,8 @@ export const getPointAnchorOrError = (
   localVariableNames?: Map<string, string>,
   disabledByGroupId?: Map<ElementId, ElementId>,
   elements?: CadElement[],
-  computedGeometryValues?: ReadonlyMap<GeometryValueOccurrenceKey, ComputedGeometryValueEntry>
+  computedGeometryValues?: ReadonlyMap<GeometryValueOccurrenceKey, ComputedGeometryValueEntry>,
+  observation?: SelectedNumericObservation & { axis: "x" | "y" }
 ) => {
   if (anchor.mode === "reference") {
     return getComputedPointOrError(
@@ -222,7 +223,9 @@ export const getPointAnchorOrError = (
     localVariables,
     localVariableNames,
     disabledByGroupId,
-    elements
+    elements,
+    computedGeometryValues,
+    observation?.axis === "x" ? observation : undefined
   );
   const y = numericError(
     element,
@@ -233,7 +236,9 @@ export const getPointAnchorOrError = (
     localVariables,
     localVariableNames,
     disabledByGroupId,
-    elements
+    elements,
+    computedGeometryValues,
+    observation?.axis === "y" ? observation : undefined
   );
   if (x === undefined || y === undefined) return undefined;
 

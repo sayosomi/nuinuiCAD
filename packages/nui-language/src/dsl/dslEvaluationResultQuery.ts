@@ -1,5 +1,5 @@
 import {
-  proveSelectedLegacyPointCoordinate, readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget,
+  legacyCoordinateSourceSlots, type LegacyCoordinateKey, proveSelectedLegacyPointCoordinate, readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget,
   type SelectedLegacyPointAdditiveTarget
 } from "./dslSelectedLegacyNumericProvenance";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
@@ -4437,7 +4437,7 @@ export type SelectedLegacyNumericInspectionSelector = {
   ownerKind: "drawableLegacyNumeric";
   mode: "ordinary" | "ordered";
   elementId: string;
-  parameterKey: "x" | "y";
+  parameterKey: LegacyCoordinateKey;
   rootSpan: DslSpan;
   targetSpan: DslSpan;
   targetPath: readonly [];
@@ -4480,6 +4480,15 @@ const sameSelectedLegacySelector = (
   candidate.targetPath.length === 0 && sameSpan(candidate.rootSpan, expected.rootSpan) &&
   sameSpan(candidate.targetSpan, expected.targetSpan);
 
+const admitsRootLegacyCoordinateInspection = (compiled: CompiledDslDocument, id: string) => {
+  const index = compiled.statementMap?.byElementId.get(id)?.statementIndex;
+  if (index === undefined || compiled.moduleRuntimeContext) return false;
+  const statement = compiled.statements[index];
+  const element = compiled.sourceElementsByStatementIndex.get(index);
+  return statement?.kind === "element" && statement.enclosing === null &&
+    element?.id === id && !element.parentGroupId && (element.type === "freePoint" || element.type === "line");
+};
+
 /** Internal selected-source query. The caller must check existing typed and
  * literal results first. This lane also refuses typed/literal operands itself. */
 export const queryDslSelectedLegacyNumericEvaluationResult = (
@@ -4488,30 +4497,30 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
   let work = maxInspectionBytes;
   const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
   if (!site || !compiled.statementMap) return null;
-  let hit: { key: "x" | "y"; id: string } | undefined;
+  let hit: { key: LegacyCoordinateKey; id: string } | undefined;
   for (let index = site.start; index < site.end; index++) {
     const statement = compiled.statements[index];
-    if (statement?.kind !== "element" || statement.type !== "freePoint") continue;
-    for (const key of ["x", "y"] as const) {
-      const span = statement.payloadSpans[key];
+    if (statement?.kind !== "element" || !statement.type) continue;
+    for (const { key, span } of legacyCoordinateSourceSlots(site.logical.logicalText, statement.type, statement.payloadSpans)) {
       if (!span || site.local < span.start || site.local >= span.end) continue;
       const id = compiled.statementMap.elementIdByStatementIndex.get(index);
       if (hit || !id) return null;
       hit = { key, id };
     }
   }
-  if (!hit) return null;
+  if (!hit || !admitsRootLegacyCoordinateInspection(compiled, hit.id)) return null;
   const source = selectLegacyPointAdditiveTarget(compiled, {
     sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
   }, hit.id, hit.key, site.offset);
   return source && { source, selector: legacyAdditiveSelector(compiled, source) };
 };
 
-/** Re-prove only the selected compiled slot before the host prepares an
+/** Re-prove only the selected compiled root slot before the Host prepares an
  * inspection. The wire interval is never accepted as authored authority. */
 export const isCurrentSelectedLegacyNumericInspectionSelector = (
   compiled: CompiledDslDocument, selector: SelectedLegacyNumericInspectionSelector
 ): boolean => {
+  if (!admitsRootLegacyCoordinateInspection(compiled, selector.elementId)) return false;
   const map = compiled.spans.sourceMap;
   const snapshot = { sourceRevision: map.sourceRevision, normalizedSource: map.source };
   const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, selector.elementId, selector.parameterKey);
@@ -4521,9 +4530,9 @@ export const isCurrentSelectedLegacyNumericInspectionSelector = (
       selector.targetPath.length !== 0) return false;
   const span = proof.reverseProject(selector.targetSpan);
   if (!span || span.end !== span.start + 1) return false;
-  const authoredOperator = proof.authored.slice(span.start, span.end);
-  return (authoredOperator === "+" || authoredOperator === "-") &&
-    proof.normalized.slice(selector.targetSpan.start, selector.targetSpan.end) === authoredOperator;
+  const operator = proof.authored.slice(span.start, span.end);
+  return (operator === "+" || operator === "-") &&
+    proof.normalized.slice(selector.targetSpan.start, selector.targetSpan.end) === operator;
 };
 
 /** Reads a terminal result only. Root is the final coordinate; the returned
@@ -4532,6 +4541,7 @@ export const readDslSelectedLegacyNumericInspectionRow = (
   compiled: CompiledDslDocument, target: DslSelectedLegacyNumericEvaluationTarget,
   result: ScalarInspectionResult | SelectedLegacyNumericInspectionResult | undefined
 ) => {
+  if (!admitsRootLegacyCoordinateInspection(compiled, target.source.elementId)) return null;
   const expected = legacyAdditiveSelector(compiled, target.source);
   if (result?.status !== "ok" || result.selector.ownerKind !== "drawableLegacyNumeric" || !sameSelectedLegacySelector(target.selector, expected) ||
       !sameSelectedLegacySelector(result.selector, expected) ||

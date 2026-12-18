@@ -2,7 +2,7 @@ import type {
   CadElement, ScalarEvaluation, ScalarInspectionNode, ScalarInspectionResult, ScalarInspectionRole,
   ScalarExpressionResolvedGeometryTarget, ScalarInspectionSelector, ScalarValue, TypedScalarExpression
 } from "@nuinuicad/nui-language";
-import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
+import { canInspectOrdinaryGeometryCall, canInspectOrdinaryGeometryProperty, isCanonicalTransformationInspectionSlot, isDrawableNumericInspectionKey, isLegacyCoordinateKey, isInspectionCollectionLength, isLocalOptionalInspectionAddress, isPrimitiveOptionalInspectionWitness, isPrimitiveInspectionCollectionIndex, sameTransformationInspectionAddress, isStaticDrawableNumericInspectionNode, isStaticTransformationNumericInspectionNode, isTransformationInspectionTargetCount, scalarExpressionTypesEqual, scalarValueMatchesType } from "@nuinuicad/nui-language";
 
 import type { GeometryBuiltinTargetLookupResult } from "./expressionEvaluator";
 
@@ -115,11 +115,11 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
     }
   } else if (drawable) {
     if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" && wire.ownerKind !== "drawableLegacyNumeric" || typeof wire.elementId !== "string" || !wire.elementId ||
-        !isDrawableNumericInspectionKey(wire.parameterKey)) return false;
+        !(wire.ownerKind === "drawableLegacyNumeric" ? isLegacyCoordinateKey(wire.parameterKey) : isDrawableNumericInspectionKey(wire.parameterKey))) return false;
     if (wire.ownerKind === "drawableNumericLiteral" &&
         (wire.rootSpan.start !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan) || wire.targetPath.length)) return false;
     if (wire.ownerKind === "drawableLegacyNumeric" &&
-        (wire.parameterKey !== "x" && wire.parameterKey !== "y" || wire.rootSpan.start !== 0 ||
+        (wire.rootSpan.start !== 0 ||
           wire.targetSpan.end !== wire.targetSpan.start + 1 || wire.targetPath.length)) return false;
   } else if (typeof wire.bindingId !== "string" || !wire.bindingId || !natural(wire.sourceOrder) ||
       wire.mode === "ordinary" && Object.hasOwn(wire, "statementId") ||

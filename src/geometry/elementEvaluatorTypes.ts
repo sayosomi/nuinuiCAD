@@ -1,3 +1,4 @@
+import type { LegacyCoordinateKey } from "@nuinuicad/nui-language";
 import type {
   CadElement,
   ComputedGeometry,
@@ -30,7 +31,7 @@ export type ElementEvaluationContext = {
   observeLiteralNumericParameter?: { key: DrawableNumericInspectionKey; applied: (value: number) => void };
   /** Exact materialized expression interval for one attempted legacy coordinate. */
   observeLegacyPointCoordinate?: {
-    key: "x" | "y";
+    key: LegacyCoordinateKey;
     operator: Readonly<{ start: number; end: number }>;
     applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => void;
   };

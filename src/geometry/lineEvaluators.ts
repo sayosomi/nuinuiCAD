@@ -24,6 +24,17 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
 
   switch (element.type) {
       case "line": {
+        const selected = context.observeLegacyPointCoordinate;
+        const key = selected?.key;
+        const axis = selected ? (key === "startPoint:x" || key === "endPoint:x" ? "x"
+          : key === "startPoint:y" || key === "endPoint:y" ? "y" : undefined) : undefined;
+        const anchor = selected ? (key === "startPoint:x" || key === "startPoint:y" ? "start"
+          : key === "endPoint:x" || key === "endPoint:y" ? "end" : undefined) : undefined;
+        let reduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
+        const observation: Parameters<typeof getPointAnchorOrError>[11] = selected && axis ? {
+          axis, operator: selected.operator,
+          record: (value: NonNullable<typeof reduction>) => { reduction = value; }
+        } : undefined;
         const start = getPointAnchorOrError(
           element,
           element.startPoint,
@@ -35,7 +46,8 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           localVariableNames,
           disabledByGroupId,
           undefined,
-          computedGeometryValues
+          computedGeometryValues,
+          anchor === "start" ? observation : undefined
         );
         const end = getPointAnchorOrError(
           element,
@@ -48,7 +60,8 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           localVariableNames,
           disabledByGroupId,
           undefined,
-          computedGeometryValues
+          computedGeometryValues,
+          anchor === "end" ? observation : undefined
         );
         if (!start || !end) {
           break;
@@ -64,6 +77,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           start: { kind: "point", elementId: start.elementId, name: start.name, x: start.x, y: start.y },
           end: { kind: "point", elementId: end.elementId, name: end.name, x: end.x, y: end.y }
         });
+        if (selected && reduction && axis && anchor) selected.applied(reduction, (anchor === "start" ? start : end)[axis]);
         break;
       }
       case "polyline": {

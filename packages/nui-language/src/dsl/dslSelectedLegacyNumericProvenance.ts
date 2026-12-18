@@ -1,9 +1,34 @@
+import { coordinateComponent } from "./dslParameterSpanScanner";
+import type { DslSpan } from "./dslTypes";
+import { getParameterValue } from "../parameters/parameterAccess";
+import type { NumericValue } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalSpanForLogicalRange, type SourceSnapshot } from "./logicalStatementSourceMap";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import {
   isNumericExpression, traceSelectedNumericMeasurementNames, type ProvenNumericMeasurementName
 } from "../geometry/numericExpressions";
+
+export type LegacyCoordinateKey = "x" | "y" | `${"startPoint" | "endPoint"}:${"x" | "y"}`;
+export const isLegacyCoordinateKey = (value: unknown): value is LegacyCoordinateKey =>
+  value === "x" || value === "y" || value === "startPoint:x" || value === "startPoint:y" ||
+  value === "endPoint:x" || value === "endPoint:y";
+
+export const legacyCoordinateSourceSlots = (
+  logical: string, type: string, payload: Readonly<Record<string, DslSpan>>
+): readonly { key: LegacyCoordinateKey; span: DslSpan }[] => {
+  if (type === "freePoint") return (["x", "y"] as const).flatMap(key =>
+    payload[key] ? [{ key, span: payload[key] }] : []);
+  if (type !== "line" || logical.length > 1024 * 1024) return [];
+  return (["start", "end"] as const).flatMap(anchor => {
+    const outer = payload[anchor];
+    if (!outer) return [];
+    return (["x", "y"] as const).flatMap(axis => {
+      const span = coordinateComponent(logical, outer, axis);
+      return span ? [{ key: `${anchor}Point:${axis}` as const, span }] : [];
+    });
+  });
+};
 
 const maxSelectedExpressionBytes = 1024 * 1024;
 const maxMeasurementNames = 64;
@@ -13,7 +38,7 @@ export const proveSelectedLegacyPointCoordinate = (
   compiled: CompiledDslDocument,
   snapshot: SourceSnapshot,
   elementId: string,
-  key: "x" | "y"
+  key: LegacyCoordinateKey
 ) => {
   const map = compiled.spans.sourceMap;
   if (!compiled.document || compiled.moduleRuntimeContext || compiled.materializedNumericBindings?.length ||
@@ -24,14 +49,15 @@ export const proveSelectedLegacyPointCoordinate = (
   const index = owner.statementIndex;
   const statement = compiled.statements[index];
   const element = compiled.sourceElementsByStatementIndex.get(index);
-  if (statement?.kind !== "element" || statement.type !== "freePoint" ||
-      statement.sourceRevision !== snapshot.sourceRevision || element?.type !== "freePoint" ||
+  if (statement?.kind !== "element" || !element || statement.type !== element.type ||
+      (element.type !== "freePoint" && element.type !== "line") || statement.sourceRevision !== snapshot.sourceRevision ||
       element.id !== elementId || compiled.statementMap.elementIdByStatementIndex.get(index) !== elementId) return null;
-  const value = element[key];
+  const value = getParameterValue(element, key) as NumericValue | undefined;
   const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(index, key));
-  if (!isNumericExpression(value) || binding?.typedExpression || (binding && binding.expression !== value.expression)) return null;
+  if (value === undefined || !isNumericExpression(value) || binding?.typedExpression || (binding && binding.expression !== value.expression)) return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  const valueSpan = statement.payloadSpans[key];
+  const valueSpan = logical && legacyCoordinateSourceSlots(logical.logicalText, element.type, statement.payloadSpans)
+    .find(slot => slot.key === key)?.span;
   if (!logical || !valueSpan || valueSpan.start < 0 || valueSpan.start >= valueSpan.end ||
       valueSpan.end > logical.logicalText.length || valueSpan.end - valueSpan.start > maxSelectedExpressionBytes ||
       value.expression.length > maxSelectedExpressionBytes) return null;
@@ -73,7 +99,7 @@ export const proveSelectedLegacyPointCoordinate = (
 
 export type SelectedLegacyPointAdditiveTarget = {
   elementId: string;
-  key: "x" | "y";
+  key: LegacyCoordinateKey;
   sourceRevision: SourceSnapshot["sourceRevision"];
   sourceOffset: number;
   expression: string;
@@ -89,7 +115,7 @@ export const selectLegacyPointAdditiveTarget = (
   compiled: CompiledDslDocument,
   snapshot: SourceSnapshot,
   elementId: string,
-  key: "x" | "y",
+  key: LegacyCoordinateKey,
   sourceOffset: number
 ): SelectedLegacyPointAdditiveTarget | null => {
   const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, elementId, key);
@@ -101,7 +127,7 @@ const targetFromProof = (
   proof: NonNullable<ReturnType<typeof proveSelectedLegacyPointCoordinate>>,
   snapshot: SourceSnapshot,
   elementId: string,
-  key: "x" | "y",
+  key: LegacyCoordinateKey,
   sourceOffset: number
 ): SelectedLegacyPointAdditiveTarget | null => {
   if (!Number.isSafeInteger(sourceOffset) ||

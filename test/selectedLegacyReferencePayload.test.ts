@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow } from "@nuinuicad/nui-language";
+import { isCurrentSelectedLegacyNumericInspectionSelector, queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 
@@ -46,7 +46,7 @@ it("#2152 does not admit a compiler-typed root in either mode or a legacy point 
     expect(!!options.numericBindingEntries?.find(entry => entry.elementId === element.id &&
       entry.parameterKey === "x")?.typedExpression).toBe(typed);
     const target = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: prefix.length + 1, character: point.indexOf("+") });
-    if (typed) expect(target).toBeNull();
+    expect(target).toBeNull();
     const { inspectionResult, ...actual } = evaluateElementsReferencePayload(fixture.elements, {
       ...options,
       inspectionSelector: target?.selector ?? {
@@ -57,5 +57,31 @@ it("#2152 does not admit a compiler-typed root in either mode or a legacy point 
     });
     expect(actual).toEqual(evaluateElementsReferencePayload(fixture.elements, options));
     expect(inspectionResult).toMatchObject({ status: "unavailable" });
+  }
+});
+
+it("#2152 observes the exact ordinary segment anchor axis in the existing evaluation", () => {
+  for (const failed of [false, true]) {
+    const line = `line P = segment(start: (2 + 3 + 4, 2 + 3 + 4), end: (2 + 3 + 4, ${failed ? "2 / 0" : "15"}))`;
+    const fixture = fixtureFromSource("nui 1\n// 縫い代🧵\n" + line, true);
+    const doc = fixture.compiled!.doc;
+    const options = optionsFor(fixture);
+    expect(options.numericBindingEntries ?? []).toEqual([]);
+    const plus = Array.from(line.matchAll(/\+/g), match => match.index);
+    for (const [column, key, value] of [
+      [plus[0]!, "startPoint:x", 5], [plus[3]!, "startPoint:y", 9], [plus[4]!, "endPoint:x", 5]
+    ] as const) {
+      const target = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 2, character: column })!;
+      expect(target.selector.parameterKey).toBe(key);
+      expect(isCurrentSelectedLegacyNumericInspectionSelector(doc, target.selector)).toBe(true);
+      const { inspectionResult, ...normal } = evaluateElementsReferencePayload(fixture.elements, {
+        ...options, inspectionSelector: target.selector
+      });
+      expect(normal).toEqual(evaluateElementsReferencePayload(fixture.elements, options));
+      if (failed) expect(inspectionResult).toMatchObject({ status: "unavailable" });
+      else expect(readDslSelectedLegacyNumericInspectionRow(doc, target, inspectionResult)).toMatchObject({
+        expression: value === 5 ? "2 + 3" : "2 + 3 + 4", value: { kind: "number", value }
+      });
+    }
   }
 });
