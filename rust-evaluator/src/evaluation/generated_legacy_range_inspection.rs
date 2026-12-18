@@ -91,7 +91,8 @@ impl GeneratedLegacySelector {
                     .encode_utf16()
                     .skip(span.start);
                 let operator = units.next()?;
-                (matches!(operator, 43 | 45) && units.next().is_some()).then_some(selector)
+                (matches!(operator, 42 | 43 | 45 | 47) && units.next().is_some())
+                    .then_some(selector)
             }
             (None, Some(_), Some(_)) => {
                 let span = selector.reference_span.as_ref()?;
@@ -213,7 +214,15 @@ impl GeneratedLegacySelector {
 
     fn admits_result_span(&self, span: &Range<usize>) -> bool {
         if let Some(operator) = &self.operator_span {
-            span.start < operator.start && operator.end < span.end
+            operator.end < span.end
+                && (span.start < operator.start
+                    || span.start == operator.start
+                        && matches!(
+                            self.normalized_expression
+                                .encode_utf16()
+                                .nth(operator.start),
+                            Some(43 | 45)
+                        ))
         } else {
             self.reference_span
                 .as_ref()

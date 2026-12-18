@@ -109,7 +109,9 @@ export const parseGeneratedLegacyRangeResult = (value: unknown): GeneratedLegacy
       !finite(row.binder) || !finite(row.coordinate) || !finite(row.value) || !span(row.span) ||
       ("referenceSpan" in selector
         ? row.span.start !== selector.referenceSpan.start || row.span.end !== selector.referenceSpan.end
-        : row.span.start >= selector.operatorSpan.start || row.span.end <= selector.operatorSpan.end ||
+        : row.span.start > selector.operatorSpan.start || row.span.end <= selector.operatorSpan.end ||
+          (row.span.start === selector.operatorSpan.start &&
+            !"+-".includes(selector.normalizedExpression[selector.operatorSpan.start]!)) ||
           row.span.end > selector.normalizedExpression.length)) return undefined;
     previous = row.ordinal;
     seen.add(row.generatedElementId);

@@ -68,7 +68,9 @@ export const traceSelectedLegacySplices = (target: SelectedLegacySpliceRequest["
           const projected = projection.reverseProject(span);
           return projected?.start === normalizedSpan.start && projected.end === normalizedSpan.end ? projected : null;
         }
-        return span.start < start && span.end > end ? projection.reverseProject(span) : null;
+        const startsAtUnary = span.start === start && "operator" in target &&
+          (target.operator === "+" || target.operator === "-");
+        return (span.start < start || startsAtUnary) && span.end > end ? projection.reverseProject(span) : null;
       };
       return { operatorSpan: { start, end }, ...(raw ? { rawValue: raw.value } : {}), projectConsumedToNormalized };
     }
