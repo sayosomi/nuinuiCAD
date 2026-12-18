@@ -75,6 +75,7 @@ const instructionFor = (session: VscodeReferencePickCanvasSession): string => {
     const count = session.draft.draftReferences.length;
     return `${session.target.expectedGeometryInterface === "point" ? "点" : "線"}を仮選択中（${count}件）。Canvas上で追加できます。`;
   }
+  if (session.target.copySource) return "Canvasで点または線を選択";
   return session.target.expectedGeometryInterface === "point"
     ? "Canvasで点を選択"
     : "Canvasで線を選択";

@@ -9147,8 +9147,11 @@ export const compileModuleScalarRuntime = ({
                     const scale = value.construction.scale ? lowerGeometryValueScalar(value.construction.scale, context) : null;
                     const angleDeg = value.construction.angleDeg ? lowerGeometryValueScalar(value.construction.angleDeg, context) : null;
                     const mirrorX = value.construction.mirrorX ? lowerGeometryValueScalar(value.construction.mirrorX, context) : null;
-                    const source = lowerGeometryValuePath(value.construction.source, context, executionPosition);
-                    return startPoint && endPoint !== undefined && scale && angleDeg && mirrorX && source
+                    const operand = value.construction.source;
+                    const source = operand.expectedGeometryKind === "point"
+                      ? lowerGeometryValuePoint(operand, context, executionPosition)
+                      : lowerGeometryValuePath(operand, context, executionPosition);
+                    return startPoint && endPoint !== undefined && scale && angleDeg && mirrorX && source?.kind === "target"
                       ? { kind: "transformCopy" as const, startPoint, endPoint, scale, angleDeg, mirrorX, source }
                       : null;
                   })()

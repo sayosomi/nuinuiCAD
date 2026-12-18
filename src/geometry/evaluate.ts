@@ -114,7 +114,7 @@ import type {
 import { arcGeometryKernel, bezierBulgePointGeometryKernel, bezierExtremePointGeometryKernel, bezierGeometryKernel, commonTangentGeometryKernel, coordinateGeometryKernel, divisionPointGeometryKernel, offsetLineGeometryValueKernel, offsetPointGeometryKernel, polarLineGeometryKernel, polarPointGeometryKernel, polylineGeometryKernel, segmentGeometryKernel, tangentOffsetPointGeometryKernel, throughArcGeometryKernel, type StructuralPoint } from "./geometryValueKernels";
 import { buildOffsetLineGeometry } from "./offsetPaths";
 import { isFillEligibleClosedPath, isLineLikeGeometry, isLineLikeGeometryInput, pointAtDistanceFromEndpoint } from "./linePaths";
-import { copyPathGeometry } from "./copyPathGeometry";
+import { copyPathGeometry, transformPoint } from "./copyPathGeometry";
 import { sourceSegmentsForGeometry } from "./offsetSourceSegments";
 import { joinedPathGeometryValueKernel } from "./joinedPathGeometryValue";
 import { findLineIntersections, isSelfIntersectingClosedPath } from "./lineIntersections";
@@ -2420,7 +2420,7 @@ export const evaluateElements = (
       }
       value = result;
     } else if (entry.construction.kind === "transformCopy") {
-      if (entry.declaredInterfaceType !== "path") {
+      if (entry.declaredInterfaceType !== "path" && entry.declaredInterfaceType !== "point") {
         appendGeometryValueError(entry, "Geometry value construction is incompatible with its declared interface type.");
         return;
       }
@@ -2440,20 +2440,18 @@ export const evaluateElements = (
         return;
       }
       const geometry = resolveGeometryValueProgramTarget(entry.construction.source.target, sourceOrder);
-      if (!geometry || geometry.kind === "unavailable" || !isLineLikeGeometryInput(geometry)) {
-        appendGeometryValueError(entry, "transformCopy member source is unavailable or non-line-like.");
+      const transform = { kind: "transform" as const, startPoint, endPoint, scale, angleDeg, mirrorX };
+      if (entry.declaredInterfaceType === "point" && geometry?.kind === "point") {
+        const point = transformPoint(geometry, transform);
+        if (point) value = { kind: "point", ...point };
+      } else if (entry.declaredInterfaceType === "path" && geometry && geometry.kind !== "unavailable" && isLineLikeGeometryInput(geometry)) {
+        value = copyPathGeometry(sourceSegmentsForGeometry(geometry), transform,
+          "closed" in geometry && geometry.closed === true) ?? undefined;
+        if (!value) appendGeometryValueError(entry, "transformCopy geometry value construction produced no transformed segments.");
+      } else {
+        appendGeometryValueError(entry, "transformCopy member source is unavailable or invalid.");
         return;
       }
-      const sourceSegments = sourceSegmentsForGeometry(geometry);
-      value = copyPathGeometry(sourceSegments, {
-        kind: "transform",
-        startPoint,
-        endPoint,
-        scale,
-        angleDeg,
-        mirrorX
-      }, "closed" in geometry && geometry.closed === true) ?? undefined;
-      if (!value) appendGeometryValueError(entry, "transformCopy geometry value construction produced no transformed segments.");
     } else if (entry.construction.kind === "mirrorCopy") {
       appendGeometryValueError(entry, "mirrorCopy is a display-only preview and cannot produce a path value.");
       return;

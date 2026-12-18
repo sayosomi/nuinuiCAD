@@ -1,5 +1,5 @@
 import { matchingDslDelimiter, MISSING_ATTRIBUTE_VALUE_CODE, scanCallArgs } from "./dslArgScanner";
-import { parseDslExtract, extractMemberStatements } from "./dslExtractParser";
+import { classifyCopyMembers, parseDslExtract, extractMemberStatements } from "./dslExtractParser";
 import { parseDslRecordDefinitionStatement } from "./dslRecordParser";
 import type {
   DslAttribute,
@@ -1781,6 +1781,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
   for (const statement of statements) if (statement.kind === "element" && statement.extractPart) {
     statement.enclosing = { statementIndex: statement.extractPart.declarationIndex, branch: "then" };
   }
+  classifyCopyMembers(statements);
   finalizeModifierStatements(statements, diagnostics);
   reportDuplicateNames(statements, diagnostics);
   return {

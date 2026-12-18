@@ -334,12 +334,13 @@ transformCopy Copied(
   startPoint: (0, 0),
   endPoint: (100, 50),
   angleDeg: 90,
-  parts: [shoulder: Shoulder, side: Side],
+  parts: [shoulder: Shoulder, apex: Apex],
 )
 ```
 
-`Copied.shoulder` and `Copied.side` are separate drawable paths. Each
-source keeps its direction, primitives and closedness. The common transform
+`Copied.shoulder` is a path and `Copied.apex` is a point. Both are independently
+drawable. Use the point directly, for example as a segment endpoint. A list
+containing only points is also valid. Each path source keeps its direction, primitives and closedness. The common transform
 translates, optionally reflects about the destination vertical, scales, and
 then rotates. Omit `endPoint` to transform about `startPoint` without a
 translation. Scale defaults to `1` and must be positive. The angle defaults

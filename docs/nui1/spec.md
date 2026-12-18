@@ -1136,12 +1136,13 @@ the final argument has a trailing comma. A single-line call is parseable, but
 the Source Editor's canonical formatter emits the stable multi-line shape for a
 multi-argument call.
 
-### Named transformed path copies
+### Named transformed point and path copies
 
 `transformCopy` declares a source-only owner for independently drawable,
-named path parts. The required `startPoint` is a point reference or coordinate, and
+named point or path parts. The required `startPoint` is a point reference or coordinate, and
 `parts` is a nonempty list of unique named members. Each member takes one
-line-like reference or typed path value in the declaration's lexical scope.
+point reference, line-like reference or typed path value in the declaration's lexical scope.
+Point and path members may be mixed or used alone.
 The same source may be copied under distinct member names.
 
 ```nui
@@ -1149,7 +1150,7 @@ transformCopy Copied(
   startPoint: (0, 0),
   endPoint: (100, 50),
   angleDeg: 90,
-  parts: [shoulder: Shoulder, side: Side],
+  parts: [shoulder: Shoulder, apex: Apex],
 )
 ```
 
@@ -1160,12 +1161,14 @@ evaluated `startPoint` and the translation is zero. An explicit invalid
 endpoint remains an error. Scale must be finite and positive and defaults to
 `1`. The angle defaults to `0`, and `mirrorX` defaults to `false`.
 
-Each source retains its own directed segment sequence, exact line, arc and
+A point member such as `Copied.apex` is a drawable point usable wherever a point
+reference is required. It receives the same transform as a path vertex.
+Each path source retains its own directed segment sequence, exact line, arc and
 Bezier primitives, and closedness. Part order has no effect on geometry.
 The parts remain independent even if their sources touch. The declaration head
 allocates no drawable, Group or path value. Reference a member as
 `Copied.shoulder`. Use ordinary path consumers or transformations on
-individual members, and use explicit `join` when a single continuous path is
+individual path members, and use explicit `join` when a single continuous path is
 needed. Module exports can materialize a member with `path ... = from(...)`.
 
 Each copy captures the source's transformation prefix at the declaration.
