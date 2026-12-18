@@ -1054,15 +1054,36 @@ impl<'a> ScalarMutationResolver<'a> {
                                         // Count the complete census, independent of hash iteration
                                         // order and identical to the TypeScript budget.
                                         let mut proven_owner = false;
-                                        for owner in
-                                            self.program.for_group_owners_by_element_id.values()
+                                        for (element_id, owner) in
+                                            &self.program.for_group_owners_by_element_id
                                         {
                                             if !charge() {
                                                 return false;
                                             }
-                                            if owner.owner_statement_id == plan.owner_statement_id
-                                                && owner.exit_source_order <= version.source_order
+                                            if owner.owner_statement_id != plan.owner_statement_id {
+                                                continue;
+                                            }
+                                            if let Some((element, statement, _, next, Some(template))) =
+                                                selected_graph_carry
                                             {
+                                                // The selected generated witness has already proved a
+                                                // completed retirement at the direct canonical row.
+                                                // Module structural scope exit can follow this immediate
+                                                // consumer's scalar position; it is not the carry's
+                                                // commit position. Require the exact named owner and
+                                                // direct next on its own schedule, not a later frame.
+                                                proven_owner |= element_id == element
+                                                    && owner.owner_statement_id == statement
+                                                    && owner.module_execution_owner
+                                                    && carry.next_source_order <= version.source_order
+                                                    && matches!(
+                                                        &carry.next,
+                                                        super::mutation_payload::ValidatedImmutableGeometryCarryTargetPlan::Target(target)
+                                                        if target.statement_id == next
+                                                            && target.for_group_template_element_id.as_deref() == Some(template)
+                                                            && target.for_group_index.is_none()
+                                                    );
+                                            } else if owner.exit_source_order <= version.source_order {
                                                 proven_owner = true;
                                             }
                                         }

@@ -407,11 +407,13 @@ impl ScalarMutationResolver<'_> {
             .values()
             .find(|owner| owner.owner_statement_id == owner_statement_id)
             .map(|owner| owner.iteration_binding_id.clone());
+        // Only selected generated retirement sets this receipt; the
+        // ordinary next-value collection retains its original shape.
+        let mut selected_generated_occurrence = false;
         let geometry_next_values = plan
             .geometry_carries
             .iter()
             .map(|carry| {
-                let mut selected_generated_occurrence = false;
                 let selected_plan = self.select_geometry_carry_target(
                     &carry.next,
                     &snapshot_resolver,
@@ -547,11 +549,11 @@ impl ScalarMutationResolver<'_> {
                     }
                     None => Err(super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeError::InvalidArgument),
                 };
-                (carry, selected_target, resolved, selected_generated_occurrence)
+                (carry, selected_target, resolved)
             })
             .collect::<Vec<_>>();
         let mut selected_next = None;
-        for (carry, selected_target, resolved, selected_generated_occurrence) in geometry_next_values {
+        for (carry, selected_target, resolved) in geometry_next_values {
             if OBSERVE_GRAPH_CARRY {
                 if let Some((binding, next, generated)) = graph_carry {
                     if binding == carry.binding_id {
