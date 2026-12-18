@@ -1,3 +1,7 @@
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
+import { parseDslSourceReference } from "./dslReferenceTokens";
+import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import type { DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
@@ -12,8 +16,10 @@ export type GraphUnassignedReferenceTarget = {
   range: { from: number; to: number };
   phase?: "stageHeader" | "stagePoint";
   stageOrdinal?: number;
-  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right"; name?: string };
+  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver"; name?: string };
   exampleInstanceIds?: readonly string[];
+  /** This anchor belongs to a Text measurement and releases it only after Rust validation. */
+  textMeasurementAnchor?: true;
 };
 
 /**
@@ -158,6 +164,37 @@ const resolveOrdinaryGraphUnassignedReferences = (
       context.graph.rootSource.sourceRevision !== authored.sourceRevision ||
       context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
       statement?.kind !== "element" || root.statements[index] !== statement) return [];
+  const lengthAttribute = statement.attrs.find(attribute =>
+    attribute.structuredReferenceMarkers?.some(marker => marker.field === "lengthReceiver"));
+  const anchor = !statement.enclosing && !statement.exported && !statement.extractPart &&
+    statement.type === "text" && statement.construction === "label"
+    ? statement.attrs.find(attribute => attribute.key === "anchor" && attribute.unassignedReference?.geometryInterface === "point")
+    : undefined;
+  const text = lengthAttribute ?? (anchor && statement.attrs.find(attribute => attribute.key === "text"));
+  const provedMeasurement = () => {
+    if (!text) return false;
+    const scan = scanLabelTextTemplate(text.value, { start: 0, end: text.value.length });
+    if (!scan || scan.kind === "error" || scan.concatenated) return false;
+    let count = 0;
+    for (const segment of scan.segments) {
+      if (segment.kind !== "hole") continue;
+      count++;
+      const content = text.value.slice(segment.contentSpan.start, segment.contentSpan.end);
+      if (content === `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#length`) continue;
+      const suffix = "#length";
+      if (!content.endsWith(suffix)) return false;
+      const parsed = parseDslSourceReference(content.slice(0, -suffix.length));
+      if (parsed.kind !== "valid" || parsed.reference.property !== null ||
+          parsed.reference.occurrenceIndex !== null || parsed.reference.path.absolute ||
+          parsed.reference.path.segments.length !== 1) return false;
+      const lookup = resolveSourceLexicalPath(root.sourceLexicalNamespace, index, parsed.reference.path);
+      if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
+          !isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(authored.statements[lookup.declaration.statementIndex]), "path")) return false;
+    }
+    return count > 0;
+  };
+  const measured = provedMeasurement();
+  if (lengthAttribute && (!measured || statement.attrs.some(attribute => attribute.unassignedReference && attribute !== anchor))) return [];
   return statement.attrs.flatMap(attribute => {
     if (attribute.structuredReferenceMarkers?.length)
       return structuredGraphTargets(authored, attribute.key, attribute.structuredReferenceMarkers);
@@ -167,7 +204,8 @@ const resolveOrdinaryGraphUnassignedReferences = (
     if (!marker || !physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
         !range || authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
     return [{ label: attribute.key, logicalSpan: { start: attribute.valueStart, end: attribute.valueEnd },
-      physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range }];
+      physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range,
+      ...(measured && attribute === anchor ? { textMeasurementAnchor: true as const } : {}) }];
   });
 };
 

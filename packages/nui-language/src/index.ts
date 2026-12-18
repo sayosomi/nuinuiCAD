@@ -222,3 +222,5 @@ export { compileDslLayerVisibilityCandidate, planDslLayerVisibilityEdit, planDsl
 export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLayerVisibilitySourceEdit, DslLocalPublicLayerResetWitness } from "./dsl/dslLayerVisibilityEditQuery";
 
 export { rootStageSlotForPick } from "./dsl/dslRootStageUnassignedReference";
+
+export { isUnassignedScalarGeometryName } from "./dsl/dslAngleUnassignedReference";

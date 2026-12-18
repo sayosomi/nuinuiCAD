@@ -106,6 +106,7 @@ import {
   type UnassignedReferenceDraft
 } from "./dslUnassignedReferenceProjection";
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
+import { projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
@@ -393,6 +394,7 @@ export type CompiledDslDocument = {
 };
 
 export type CompileDslDocumentOptions = {
+  skipScalarGeometryUnassignedDraft?: true;
   assignedIntermediateIds?: ReadonlyMap<number, readonly string[]>;
   /** Internal slice gate for #2320 root scalar declarations; remove at cutover. */
   stagedRootScalarReferenceRoles?: true;
@@ -1207,6 +1209,42 @@ export const compileDslDocument = (
       diagnostics: phase.slots.map(slot => rootStageUnassignedDiagnostic(slot, rootStage.statementIndex,
         authored.statements[rootStage.statementIndex]!.line))
     };
+  }
+  const markedCoordinate = authored.statements.findIndex(item => {
+    if (item.kind !== "element" || item.construction !== "coordinate" || !item.attrs.some(attr =>
+      (attr.key === "x" || attr.key === "y") && /^(?:angle|pathDistance)\s*\(/u.test(attr.value) &&
+      attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return false;
+    for (let parent = item.enclosing; parent;) {
+      const owner = authored.statements[parent.statementIndex];
+      if (parent.branch !== "then" || owner?.kind !== "group") return false;
+      parent = owner.enclosing;
+    }
+    return true;
+  });
+  if (!options.skipScalarGeometryUnassignedDraft && (markedCoordinate >= 0 ||
+      options.sourcePurpose !== "formal-output" && authored.statements.some(item => item.kind === "typedDeclaration" &&
+        /^(?:angle|pathDistance)\s*\(/u.test(item.initializer) && item.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)))) {
+    const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: undefined,
+      skipScalarGeometryUnassignedDraft: true });
+    const draft = projectScalarGeometryUnassignedReference(authored, options, base,
+      (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed }));
+    if (draft) return {
+      ...base,
+      document: null,
+      statementMap: buildStatementMap(authored.statements, sourceLines.length,
+        new Map([...base.sourceElementsByStatementIndex].map(([index, element]) => [index, element.id])),
+        undefined, undefined, draft.ids),
+      moduleSemanticAnalysis: options.moduleRuntimeContext?.documentFor(options.moduleRuntimeContext.rootDocumentId)?.moduleSemanticAnalysis,
+      moduleRuntimeContext: options.moduleRuntimeContext,
+      graphUnassignedReferenceTargets: draft.targets,
+      unassignedReferenceDraft: draft.draft,
+      diagnostics: [...draft.targets].flatMap(([index, slots]) =>
+        slots.map(slot => rootStageUnassignedDiagnostic(slot, index, authored.statements[index]!.line)))
+    };
+    if (markedCoordinate >= 0) return { ...base, document: null, diagnostics: [...base.diagnostics, {
+      code: UNASSIGNED_GEOMETRY_REFERENCE_CODE, severity: "error", line: authored.statements[markedCoordinate]!.line,
+      column: 1, statementIndex: markedCoordinate, message: "座標式の幾何参照が未指定です。"
+    }] };
   }
   const extractHeadMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? (() => {
     // The draft projection keeps the Extract head and its original ordinals.

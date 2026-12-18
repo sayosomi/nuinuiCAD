@@ -1,3 +1,4 @@
+import { isUnassignedScalarGeometryName } from "@nuinuicad/nui-language";
 import { rootStageSlotForPick } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
@@ -2039,7 +2040,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const targets = compiled?.graphUnassignedReferenceTargets;
     const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
     if (!targets || !compiled.unassignedReferenceDraft || !artifact || !document.getText() ||
-        artifact.source !== graph.rootSource || !edit.replacement) return false;
+        artifact.source !== graph.rootSource || !edit.replacement ||
+        (compiled.unassignedReferenceDraft.missingScalarGeometryBindingId || compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId) &&
+        !isUnassignedScalarGeometryName(edit.replacement)) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
@@ -2060,7 +2063,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase, slot.stageOrdinal,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textMeasurementAnchor,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2075,6 +2078,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const releasedIds = new Set<string>();
     const releasedElements = new Set<ElementId>();
     const completedPartElements: ElementId[] = [];
+    const completedLengthLabels: ElementId[] = [];
+    const lengthLabelIds = new Set([...(compiled.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) => {
+      const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      return id && slots.some(slot => slot.structuredSlot?.field === "lengthReceiver" || slot.textMeasurementAnchor) ? [id] : [];
+    }));
     for (const id of previouslyExcluded) {
       const index = execution.statementMap.statementIndexByStatementId?.get(id);
       if (index === undefined) continue;
@@ -2083,6 +2091,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       releasedIds.add(id);
       const elementId = execution.statementMap.elementIdByStatementIndex.get(index);
       if (elementId) releasedElements.add(elementId);
+      if (lengthLabelIds.has(id)) {
+        if (!elementId || statement.kind !== "element" || statement.type !== "text") return false;
+        completedLengthLabels.push(elementId);
+      }
       if (statement.kind === "element" && (statement.extractPart?.declaration === "transformCopy" || statement.extractPart?.declaration === "extract")) {
         if (!elementId) return false;
         completedPartElements.push(elementId);
@@ -2101,10 +2113,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         : operation?.kind === "mirrorMove" ? [operation.axisPoint1, operation.axisPoint2] : [];
     if (stagePhase) {
       const authored = recipe && execution.statements[recipe.sourceStatementIndex];
+      const completedGroupIndex = authored?.enclosing?.statementIndex;
+      const completedGroupId = completedGroupIndex === undefined ? undefined
+        : execution.statementMap.statementIdByStatementIndex?.get(completedGroupIndex);
+      let exampleAncestor = authored?.enclosing;
+      while (exampleAncestor && execution.statements[exampleAncestor.statementIndex]?.kind === "group") {
+        exampleAncestor = execution.statements[exampleAncestor.statementIndex]?.enclosing;
+      }
+      const exampleIndex = exampleAncestor?.statementIndex;
+      const completedExampleId = exampleIndex === undefined || execution.statements[exampleIndex]?.kind !== "example"
+        ? undefined : execution.statementMap.statementIdByStatementIndex?.get(exampleIndex);
       const isExtend = stagePhase.construction === "extend";
       const isEdge = stagePhase.construction === "edge";
       const selectsEndpoint = isExtend || isEdge;
-      if (recipes.length !== 1 || recipe?.sourceStatementId !== stagePhase.ownerStatementId ||
+      if ((completedGroupIndex !== undefined && !completedGroupId) ||
+          completedGroupId !== stagePhase.directGroupStatementId || completedExampleId !== stagePhase.exampleStatementId || recipes.length !== 1 || recipe?.sourceStatementId !== stagePhase.ownerStatementId ||
           recipe.construction !== stagePhase.construction || operation?.kind !== stagePhase.construction ||
           !recipe.enabled || !recipe.stageName || authored?.kind !== "transformation" ||
           !recipe.targets.length || recipe.targets.length !== authored.targets.length ||
@@ -2119,7 +2142,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
-    if (!completedPartElements.length && !stagePhase) return true;
+    const pendingScalarGeometry = compiled.unassignedReferenceDraft.missingScalarGeometryBindingId;
+    const completingScalarGeometry = pendingScalarGeometry &&
+      pendingScalarGeometry !== completed.unassignedReferenceDraft?.missingScalarGeometryBindingId
+      ? pendingScalarGeometry : undefined;
+    const completingCoordinate = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId : undefined;
+    if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingScalarGeometry && !completingCoordinate) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2169,12 +2197,24 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           }
         }
       }
+      if (completingScalarGeometry) {
+        const scalar = evaluated.computedScalarBindings?.get(completingScalarGeometry);
+        if (evaluated.errors.length || evaluated.geometryValueErrors?.length ||
+            scalar?.status !== "ok" || scalar.value.kind !== "number" || !Number.isFinite(scalar.value.value)) return false;
+      }
       const enabled = evaluated.effectiveEnabledElementIds;
       const observed = evaluated.evaluatedElementIds;
+      if (completingCoordinate) {
+        const point = evaluated.computedGeometry.get(completingCoordinate);
+        if (point?.kind !== "point" || !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+            !observed || !enabled || [...releasedElements].some(id => !observed.has(id) ||
+              enabled.has(id) && !evaluated.computedGeometry.has(id))) return false;
+      }
       const exact = () => current.isCurrent() && valid();
       return Boolean(enabled && observed &&
         !evaluated.errors.some(error => releasedElements.has(error.elementId)) &&
         !evaluated.geometryValueErrors?.some(error => releasedIds.has(error.occurrence.sourceStatementId)) &&
+        completedLengthLabels.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.get(id)?.kind === "text")) &&
         completedPartElements.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.has(id))) &&
         exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact());
     } catch {

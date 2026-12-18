@@ -74,7 +74,8 @@ const moduleRootCompilationFor = (
           ? statement.attrs.some(attribute => attribute.value === "<?>") || statement.parts.some(part => part.kind === "source" ? part.source === "<?>" : part.left === "<?>" || part.right === "<?>")
           : statement.kind === "transformation" && (statement.construction === "edge" || statement.construction === "extend" || statement.construction === "move" || statement.construction === "mirrorMove")
             ? statement.targets.some(target => target.source === "<?>") || statement.attrs.some(attr => attr.value === "<?>")
-            : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")))) return null;
+            : statement.kind === "typedDeclaration" ? /^(?:angle|pathDistance)\s*\(/u.test(statement.initializer) && statement.initializer.includes("<?>")
+              : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")))) return null;
 
   const knots = identityContext?.previous ? knotIdsForRevision(identityContext.previous, graph.rootSource.normalizedSource, rootNode.artifact.parsed.statements, rootNode.artifact.statementIdByStatementIndex, identityContext.restoreKnotHistory) : null;
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {

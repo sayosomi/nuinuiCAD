@@ -275,6 +275,29 @@ describe("#2570 root Text anchor marker", () => {
   });
 });
 
+describe("#2570 Text interpolation length receiver", () => {
+  const refs = (text: string) => parseDsl(text).statements.flatMap(s => s.attrs.flatMap(a => a.structuredReferenceMarkers ?? []));
+  it("uses stable interpolation positions and exact receiver bytes", () => {
+    const input = fixture + 'text T = label(text: "literal <?> / ${<?>#length} / ${<?>#length}", anchor: A, size: 3)';
+    const markers = refs(input);
+    expect(markers).toHaveLength(2);
+    for (const marker of markers) {
+      expect(marker).toMatchObject({ field: "lengthReceiver", geometryInterface: "path" });
+      const [span] = marker.physicalSpan.segments;
+      expect(input.slice(span!.from, span!.to + 7)).toBe("<?>#length");
+    }
+    for (const index of [0,1]) {
+      const [span] = markers[index]!.physicalSpan.segments;
+      const filled = input.slice(0,span!.from)+"L"+input.slice(span!.to);
+      expect(refs(filled).map(marker=>marker.index)).toEqual([markers[1-index]!.index]);
+    }
+  });
+
+  it.each(["literal <?>", "${<?>}", "${<?>#x}", "${<?>#length + 1}"])("does not admit %s", raw => {
+    expect(refs(fixture + `text T = label(text: "${raw}", anchor: A, size: 3)`)).toEqual([]);
+  });
+});
+
 describe("#2570 Extract head markers", () => {
   it("keeps exact original part ordinals and maps only range fields to intentional holes", async () => {
     const { extractUnassignedSlotsFor } = await import("./dslUnassignedReference");
@@ -308,5 +331,110 @@ describe("#2570 Extract head markers", () => {
     const parsed = parseDsl(fixture+statement);
     const index = parsed.statements.findIndex(item=>item.kind==="extract");
     expect(extractUnassignedSlotsFor(parsed,index)).toEqual([]);
+  });
+});
+
+describe("#2570 direct angle authoring carrier", () => {
+  const source = (expression: string, consumer = "point Read = coordinate(x:V+1,y:0)") =>
+    ["nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
+      "line L = segment(start:A,end:B)", `const V: number = ${expression}`, consumer,
+      "point Keep = coordinate(x:25,y:80)"].join("\n");
+
+  it.each(["angle(<?>, B)", "angle(A, <?>)", "angle(<?>, <?>)"])("admits only intended point cells: %s", async expression => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const { compileDslDocument } = await import("./dslDocument");
+    const text = source(expression);
+    const current = compileFreshCanonicalText(text, true).currentCompiled;
+    expect(current.document).toBeNull();
+    const draft = current.unassignedReferenceDraft?.compiled;
+    expect(draft?.document?.elements.map(element => element.name)).toEqual(["A","B","L","Keep"]);
+    expect([...current.graphUnassignedReferenceTargets!.values()].flat().every(slot =>
+      text.slice(slot.range.from, slot.range.to) === "<?>" && slot.geometryInterface === "point")).toBe(true);
+    expect(compileDslDocument(text,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true})
+      .unassignedReferenceDraft).toBeUndefined();
+  });
+
+  it.each([
+    "angle(<?>, Missing)", "angle(<?>, L)", 'angle("<?>", B)', "angle(<?>, B) + 1",
+    "angle(A,<?>#length)", "angle(<?> + A,B)", "angle(<?>,)", "pathDistance(path:L,point1:<?>,point3:B)"
+  ])("refuses unproved operands or sibling bindings: %s", async expression => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    expect(compileFreshCanonicalText(source(expression), true).currentCompiled.unassignedReferenceDraft).toBeUndefined();
+  });
+
+  it("refuses a retained angle operand that depends on the unfinished binding", async () => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    expect(compileFreshCanonicalText(source("angle(<?>, Read)"), true).currentCompiled.unassignedReferenceDraft).toBeUndefined();
+  });
+
+  it("refuses unproven consumers rather than removing a visible declaration", async () => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const text = source("angle(<?>, B)", 'text Read = label(text: "value", anchor:A, size:V)');
+    expect(compileFreshCanonicalText(text, true).currentCompiled.unassignedReferenceDraft).toBeUndefined();
+  });
+});
+
+describe("#2570 direct pathDistance authoring carrier", () => {
+  const prelude = ["nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
+    "line L = segment(start:A,end:B)"];
+  it("uses canonical named roles and exact spans regardless of source order", async () => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const source = [...prelude, "const Reading: number = pathDistance(point2:<?>,path:<?>,point1:<?>)"].join("\n");
+    const draft = compileFreshCanonicalText(source,true).currentCompiled;
+    const cells = [...draft.graphUnassignedReferenceTargets!.values()].flat();
+    expect(cells.map(cell => [cell.label,cell.geometryInterface,cell.structuredSlot?.index,
+      source.slice(cell.range.from,cell.range.to)])).toEqual([
+      ["point2","point",2,"<?>"],["path","path",0,"<?>"],["point1","point",1,"<?>"]
+    ]);
+  });
+  it.each([
+    "const Reading: number = pathDistance(point1:A,path:A,point2:<?>)",
+    "const Reading: number = pathDistance(point1:L,path:<?>,point2:B)",
+    "const Reading: number = pathDistance(point1:Missing,path:<?>,point2:B)",
+    "const Reading: number = pathDistance(point1:A,point1:B,path:<?>)",
+    "const Reading: number = pathDistance(point1:A,point2:B,unused:<?>)",
+    "const Reading: number = pathDistance(L,A,<?>)",
+    "const Reading: number = pathDistance(point1:A,path:L,point2:<?>#end)",
+    "const Reading: number = pathDistance(point1:A,path:L,point2:<?>) + 1",
+    "example {\n const Reading: number = pathDistance(point1:A,path:L,point2:<?>)\n}",
+    "module M() {\n const Reading: number = pathDistance(point1:A,path:L,point2:<?>)\n}"
+  ])("does not authorize invalid or unproved path carrier: %s", async body => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const draft = compileFreshCanonicalText([...prelude,body].join("\n"),true).currentCompiled;
+    expect(draft.unassignedReferenceDraft).toBeUndefined();
+    expect(draft.graphUnassignedReferenceTargets).toBeUndefined();
+  });
+});
+
+describe("#2570 coordinate direct scalar geometry cells", () => {
+  const source = (line: string) => ["nui 1", "point A = coordinate(x:0,y:0)",
+    "point B = coordinate(x:40,y:0)", "line L = segment(start:A,end:B)", line].join("\n");
+  it.each([
+    "point Pending = coordinate(x:angle(<?>,B),y:5)",
+    "point Pending = coordinate(x:5,y:pathDistance(point1:A,path:<?>,point2:B))"
+  ])("holds the authored point out of formal Output: %s", async line => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const { compileDslDocument } = await import("./dslDocument");
+    const text = source(line);
+    const current = compileFreshCanonicalText(text,true).currentCompiled;
+    expect(current.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A","B","L"]);
+    const output = compileDslDocument(text,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true});
+    expect(output.document).toBeNull();
+    expect(output.unassignedReferenceDraft).toBeUndefined();
+  });
+
+  it.each([
+    "point Pending = coordinate(x:angle(<?>, B), y:angle(A, <?>))",
+    "point Pending = coordinate(x:angle(<?>, B)+1, y:5)",
+    "point Pending = coordinate(x:angle(<?>, Missing), y:5)",
+    "point Pending = coordinate(x:angle(<?>, L), y:5)",
+    "point Pending = coordinate(x:angle(<?>, Pending), y:5)",
+    "point Pending = offset(from:A,dx:angle(<?>, B),dy:5)",
+    "example {\n point Pending = coordinate(x:angle(<?>, B),y:5)\n}"
+  ])("does not authorize unsupported coordinate scope or shape: %s", async line => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const compiled = compileFreshCanonicalText(source(line),true).currentCompiled;
+    expect(compiled.unassignedReferenceDraft).toBeUndefined();
+    expect(compiled.graphUnassignedReferenceTargets).toBeUndefined();
   });
 });
