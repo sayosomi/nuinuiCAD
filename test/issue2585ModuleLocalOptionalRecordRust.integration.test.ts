@@ -135,15 +135,61 @@ describe("#2585 Module-local optional Record whole evaluation", () => {
       value.valueId === authority.sourceValueId && value.kind === "literal"
         ? { ...value, members: [...value.members].reverse() } : value);
     const missingMember = values.filter(value => value.valueId !== firstValueId);
-    for (const collectionValues of [reversedSource, missingMember]) {
+    for (const [collectionValues, failedOrdinals] of [
+      [reversedSource, [0, 1, 2]], [missingMember, [0]]
+    ] as const) {
       await expect(rust!.evaluateInput({ ...wire, bindingVersions: { ...wire.bindingVersions!, collectionValues } }))
         .rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
       const ts = evaluateElementsReferencePayload(fixture.elements, {
         ...options, scalarProgram: { ...options.scalarProgram!, collectionValues }
       });
-      expect(ts.computedGeometry.find(point => point.kind === "point" && point.x === 83 && point.y === 89)).toBeUndefined();
-      expect(ts.errors.some(error => error.elementName === "[item=0] Mark")).toBe(true);
+      const rows = ts.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Mark")) ?? [];
+      expect(rows).toHaveLength(3);
+      expect(rows.flatMap((row, ordinal) =>
+        ts.errors.some(error => error.elementId === row.generatedElementId) ? [ordinal] : []
+      )).toEqual(failedOrdinals);
+      for (const ordinal of failedOrdinals) {
+        expect(ts.computedGeometry.some(point => point.elementId === rows[ordinal]?.generatedElementId)).toBe(false);
+      }
     }
+  });
+
+  it("rejects swapped present/none descriptor slots without modifying the ordinal scaffold", async () => {
+    const { fixture, options, wire } = await evaluate(program(loop("generic", whole)));
+    const [original] = wire.bindingVersions!.moduleLocalOptionalRecordIterations!;
+    const [first, middle, last] = original!.memberValueIds;
+    const descriptors = [{ ...original!, memberValueIds: [middle!, first!, last!] }];
+    await expect(rust!.evaluateInput({
+      ...wire, bindingVersions: { ...wire.bindingVersions!, moduleLocalOptionalRecordIterations: descriptors }
+    })).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
+    const ts = evaluateElementsReferencePayload(fixture.elements, {
+      ...options, bindingVersions: { ...options.bindingVersions!, moduleLocalOptionalRecordIterations: descriptors }
+    });
+    const rows = ts.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Mark")) ?? [];
+    expect(rows).toHaveLength(3);
+    expect(rows.map(row => ts.errors.some(error => error.elementId === row.generatedElementId))).toEqual([true, true, false]);
+    expect(rows.slice(0, 2).some(row => ts.computedGeometry.some(point => point.elementId === row.generatedElementId))).toBe(false);
+  });
+
+  it("rejects descriptor members from another instance of the same Module", async () => {
+    const source = program(loop("own-carry", whole), ["instance A = Scan(y: 17)", "instance B = Scan(y: 43)"])
+      .replace("module Scan()", "module Scan(y: number)")
+      .replace("Inner(y: 1)", "Inner(y: y)")
+      .replace("Inner(y: 2)", "Inner(y: y + 1)");
+    const { fixture, options, wire } = await evaluate(source);
+    const [a, b] = wire.bindingVersions!.moduleLocalOptionalRecordIterations!;
+    const descriptors = [{ ...a!, memberValueIds: b!.memberValueIds }, b!];
+    await expect(rust!.evaluateInput({
+      ...wire, bindingVersions: { ...wire.bindingVersions!, moduleLocalOptionalRecordIterations: descriptors }
+    })).rejects.toThrow(/scalar-payload-invalid-control-owner: .*does not match its compiled owner or members/);
+    const ts = evaluateElementsReferencePayload(fixture.elements, {
+      ...options, bindingVersions: { ...options.bindingVersions!, moduleLocalOptionalRecordIterations: descriptors }
+    });
+    const rows = ts.forGroupGeneratedRows?.filter(row => row.elementName.endsWith(" Mark")) ?? [];
+    expect(rows).toHaveLength(6);
+    expect(rows.map(row => ts.errors.some(error => error.elementId === row.generatedElementId)))
+      .toEqual([true, true, true, false, false, false]);
+    expect(rows.slice(0, 3).some(row => ts.computedGeometry.some(point => point.elementId === row.generatedElementId))).toBe(false);
   });
 
   it("rejects a descriptor detached from its source order", async () => {

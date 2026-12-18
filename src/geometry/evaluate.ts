@@ -88,6 +88,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -3023,8 +3024,15 @@ export const evaluateElements = (
         `binding:iteration:${(sourceElement ?? element).id}`;
 
       const wholeRecord = options.bindingVersions?.moduleLocalOptionalRecordIterations?.find(authority => {
+        const origin = options.moduleMaterialization?.originByRuntimeElementId.get(sourceForGroup.id);
+        const instancePath = origin?.runtimeInstancePath ?? origin?.instancePath;
         const sourcePositions = options.scalarProgram?.collectionValues?.find(value => value.valueId === authority.sourceValueId);
-        return authority.elementId === sourceForGroup.id && sourceForGroup.id === element.id &&
+        return origin?.kind === "moduleBody" && instancePath?.length === 1 &&
+          authority.instancePath.length === 1 && authority.instancePath[0] === instancePath[0] &&
+          authority.authoredLoopId === origin.sourceStatementId && authority.definitionId === origin.moduleDefinitionStatementId &&
+          authority.sourceValueId === moduleCollectionValueIdFor(instancePath, authority.sourceStatementId) &&
+          authority.aliasValueId === recordValueCollectionIdFor(instancePath, authority.aliasStatementId) &&
+          authority.elementId === sourceForGroup.id && sourceForGroup.id === element.id &&
           authority.ownerId === moduleMutationOwner?.ownerStatementId && authority.iterationBindingId === iterationBindingId &&
           authority.sourceValueId === forGroupElement.iterationSourceValueId &&
           authority.source === forGroupElement.iterationSource && authority.sourceOrder === forGroupElement.iterationSourceOrder &&
@@ -3037,10 +3045,27 @@ export const evaluateElements = (
             position.kind === "literal" && position.type.kind === "number" &&
             position.value.kind === "number" && position.value.value === ordinal);
       });
+      const wholeRecordMembers = wholeRecord && (() => {
+        const nodes = new Map(options.scalarProgram?.collectionValues?.map(node => [node.valueId, node]));
+        return wholeRecord.memberValueIds.map((memberId, ordinal) => {
+          const statementId = inlineRecordCollectionMemberId(wholeRecord.sourceStatementId, 0, ordinal);
+          if (memberId !== recordValueCollectionIdFor(wholeRecord.instancePath, statementId)) return undefined;
+          const member = nodes.get(memberId);
+          const seedId = `${memberId}:constructor-seed`;
+          const seed = nodes.get(seedId);
+          if (member?.kind === "none") return seed === undefined ? memberId : undefined;
+          if (member?.kind !== "recordMap" || member.sourceValueId !== seedId ||
+              member.sourceTypeIdentity !== wholeRecord.typeIdentity || member.resultTypeIdentity !== wholeRecord.typeIdentity ||
+              member.binderFields.length !== 0 || seed?.kind !== "literal" || seed.members.length !== 1) return undefined;
+          const record = seed.members[0];
+          return record?.kind === "record" && record.typeIdentity === wholeRecord.typeIdentity &&
+            record.fields.length === 0 ? memberId : undefined;
+        });
+      })();
       const installIterationRecord = (ordinal: number): void => {
         if (!wholeRecord) return;
-        const member = wholeRecord.memberValueIds[ordinal];
         activeIterationRecordValues.delete(wholeRecord.aliasValueId);
+        const member = wholeRecordMembers?.[ordinal];
         if (member !== undefined) activeIterationRecordValues.set(wholeRecord.aliasValueId, member);
       };
       const withIterationRecord = <T>(run: () => T): T => {
