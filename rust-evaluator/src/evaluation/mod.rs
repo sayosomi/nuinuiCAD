@@ -3732,6 +3732,35 @@ fn evaluate_document_input_with_scalar_program(
     input: EvaluationInput,
     decoded: DecodedScalarPayloads,
 ) -> EvaluationPayload {
+    let inspection_selector = input
+        .inspection_selector
+        .as_ref()
+        .and_then(InspectionSelector::parse)
+        .map(|mut selector| {
+            selector.bind_graph_line_proof(
+                input
+                    .module_materialization
+                    .as_ref()
+                    .and_then(|module| module.selected_graph_line_proof.as_ref()),
+            );
+            selector
+        });
+    if inspection_selector
+        .as_ref()
+        .and_then(InspectionSelector::graph_carry_witness)
+        .is_some()
+    {
+        evaluate_document_input_with_graph_carry::<true>(input, decoded, inspection_selector)
+    } else {
+        evaluate_document_input_with_graph_carry::<false>(input, decoded, inspection_selector)
+    }
+}
+
+fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
+    input: EvaluationInput,
+    decoded: DecodedScalarPayloads,
+    inspection_selector: Option<InspectionSelector>,
+) -> EvaluationPayload {
     let DecodedScalarPayloads {
         scalar_program,
         binding_versions,
@@ -3747,19 +3776,6 @@ fn evaluate_document_input_with_scalar_program(
         optional_geometry_iteration_sources,
         conditional_dependency_graph,
     } = decoded;
-    let inspection_selector = input
-        .inspection_selector
-        .as_ref()
-        .and_then(InspectionSelector::parse)
-        .map(|mut selector| {
-            selector.bind_graph_line_proof(
-                input
-                    .module_materialization
-                    .as_ref()
-                    .and_then(|module| module.selected_graph_line_proof.as_ref()),
-            );
-            selector
-        });
     let drawable_inspection_selector = input
         .inspection_selector
         .as_ref()
@@ -6028,7 +6044,7 @@ fn evaluate_document_input_with_scalar_program(
                     }
                 }
                 let outcome = runtime
-                    .run(
+                    .run::<GRAPH_REQUEST>(
                         resolver,
                         &mut environment,
                         &element,
@@ -6088,7 +6104,7 @@ fn evaluate_document_input_with_scalar_program(
                 &mut condition_inactive_ids,
                 generated_visibility_admissions.as_mut(),
             );
-            generic_runtime.run(
+            generic_runtime.run::<GRAPH_REQUEST>(
                 &mut scalar_mutation_resolver,
                 &element,
                 &element,

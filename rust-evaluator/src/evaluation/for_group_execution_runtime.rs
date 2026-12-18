@@ -93,7 +93,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn run(
+    pub(super) fn run<const GRAPH_REQUEST: bool>(
         &mut self,
         resolver: &mut ScalarMutationResolver<'_>,
         environment: &mut ForGroupExecutionEnvironment<scalars::ScalarEvaluation>,
@@ -125,7 +125,24 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         })
             });
         if generated {
-            self.run_owner::<true>(
+            self.run_owner::<GRAPH_REQUEST, true, false>(
+                resolver,
+                environment,
+                template_for_group,
+                instance_for_group,
+                prepared_iterations,
+                ancestor_iteration_variables,
+                ancestor_element_id_map,
+                ancestor_occurrence_path,
+                state,
+            )
+        } else if GRAPH_REQUEST
+            && template_for_group
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|owner| resolver.observes_graph_carry_owner(owner))
+        {
+            self.run_owner::<GRAPH_REQUEST, false, true>(
                 resolver,
                 environment,
                 template_for_group,
@@ -137,7 +154,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 state,
             )
         } else {
-            self.run_owner::<false>(
+            self.run_owner::<GRAPH_REQUEST, false, false>(
                 resolver,
                 environment,
                 template_for_group,
@@ -152,7 +169,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_owner<const GENERATED: bool>(
+    fn run_owner<const GRAPH_REQUEST: bool, const GENERATED: bool, const GRAPH_CARRY: bool>(
         &mut self,
         resolver: &mut ScalarMutationResolver<'_>,
         environment: &mut ForGroupExecutionEnvironment<scalars::ScalarEvaluation>,
@@ -264,7 +281,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             .is_some_and(|id| self.effective_visible_element_ids.contains(id));
         let input_binding_ids =
             resolver.generated_input_binding_ids_for_group(&template_for_group_id);
-        let execution = resolver.run_for_group::<GENERATED, _>(
+        let execution = resolver.run_for_group::<GENERATED, GRAPH_CARRY, _>(
             &template_for_group_id,
             environment,
             prepared_iterations,
@@ -330,7 +347,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         }
                     }
                 }
-                let outcome = self.run_generated_statement::<GENERATED>(
+                let outcome = self.run_generated_statement::<GRAPH_REQUEST, GENERATED>(
                     resolver,
                     environment,
                     template_element_id,
@@ -383,7 +400,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_generated_statement<const GENERATED: bool>(
+    fn run_generated_statement<const GRAPH_REQUEST: bool, const GENERATED: bool>(
         &mut self,
         resolver: &mut ScalarMutationResolver<'_>,
         environment: &mut ForGroupExecutionEnvironment<scalars::ScalarEvaluation>,
@@ -619,7 +636,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             };
             let mut child_ancestor_iteration_variables = ancestor_iteration_variables.to_vec();
             child_ancestor_iteration_variables.push(current_iteration_variable.clone());
-            return self.run(
+            return self.run::<GRAPH_REQUEST>(
                 resolver,
                 environment,
                 template_for_group,

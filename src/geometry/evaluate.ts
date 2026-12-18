@@ -3359,7 +3359,27 @@ export const evaluateElements = (
         }
         for (const [valueId, node] of nextNodes) geometryCollectionNodesByValueId.set(valueId, node);
       };
-      const commitGeometryCarries = (incomingBindings: ReadonlyMap<BindingId, ScalarEvaluation> = new Map()) => {
+      // Only the selected owner consults its canonical plan. Within that plan,
+      // the resolver call must identify one exact next row; never infer from
+      // equal values or use the seed's storage key as a receipt.
+      const selectedCarryRow = tracksGraphCarry && immutableForGroupPlan?.geometryCarries?.find(
+        carry => carry.bindingId === graphCarry.carryBindingId
+      );
+      const selectedCarryOrder = selectedCarryRow && immutableForGroupPlan?.geometryCarries?.filter(
+        carry => carry.nextSourceOrder === selectedCarryRow.nextSourceOrder
+      ).length === 1 ? selectedCarryRow.nextSourceOrder : undefined;
+      const resolveCarryNext: typeof resolveGeometryTargetForEvaluation =
+        tracksGraphCarry && selectedCarryOrder !== undefined
+          ? (target, order, binding, snapshot) => {
+            const next = resolveGeometryTargetForEvaluation(target, order, binding, snapshot);
+            if (order === selectedCarryOrder) {
+              selectedNextCommitted = !!next && next.kind !== "unavailable" &&
+                target.statementId === graphCarry.nextElementId;
+            }
+            return next;
+          }
+          : resolveGeometryTargetForEvaluation;
+      const commitGeometryCarriesNormally = (incomingBindings: ReadonlyMap<BindingId, ScalarEvaluation> = new Map()) => {
         if (!immutableForGroupPlan?.geometryCarries?.length) return;
         const snapshot = new Map(geometryCarryValues);
         const nextValues = new Map<BindingId, GeometryBuiltinTargetLookupResult>();
@@ -3409,11 +3429,8 @@ export const evaluateElements = (
             }
           }
           const next = resolvedTarget
-            ? resolveGeometryTargetForEvaluation(resolvedTarget, carry.nextSourceOrder, lookupBinding, snapshot)
+            ? resolveCarryNext(resolvedTarget, carry.nextSourceOrder, lookupBinding, snapshot)
             : undefined;
-          if (tracksGraphCarry && carry.bindingId === graphCarry.carryBindingId) {
-            selectedNextCommitted = !!next && next.kind !== "unavailable" && resolvedTarget?.statementId === graphCarry.nextElementId;
-          }
           if (next && next.kind !== "unavailable") nextValues.set(carry.bindingId, next);
           else if (hasGeometryMembers() &&
             resolvedTarget?.kind === "geometryValueForBinder" &&
@@ -3435,6 +3452,12 @@ export const evaluateElements = (
         }
         for (const [bindingId, value] of nextValues) geometryCarryValues.set(bindingId, value);
       };
+      const commitGeometryCarries: typeof commitGeometryCarriesNormally = tracksGraphCarry
+        ? incoming => {
+          selectedNextCommitted = false;
+          return commitGeometryCarriesNormally(incoming);
+        }
+        : commitGeometryCarriesNormally;
       initializeGeometryCarries();
       initializeGeometryCollectionCarries();
       const batchMember = batchByLoop?.get(sourceForGroup.id);

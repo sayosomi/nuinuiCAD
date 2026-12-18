@@ -609,7 +609,9 @@ impl ScalarMutationResolver<'_> {
             }
         }
         if OBSERVE_GRAPH_CARRY {
-            if let (Some(next), Some(witness)) = (selected_next, self.graph_carry_inspection.as_mut()) {
+            if let (Some(next), Some(witness)) =
+                (selected_next, self.graph_carry_inspection.as_mut())
+            {
                 witness.next_committed = next;
             }
         }
@@ -760,8 +762,17 @@ impl ScalarMutationResolver<'_> {
         Ok(())
     }
 
+    pub(crate) fn observes_graph_carry_owner(&self, element_id: &str) -> bool {
+        self.inspection_selector
+            .and_then(|selector| selector.graph_carry_witness())
+            .is_some_and(|(element, statement, _, _)| {
+                element == element_id
+                    && self.for_group_owner_statement_id(element_id) == Some(statement)
+            })
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run_for_group<const GENERATED: bool, F>(
+    pub(crate) fn run_for_group<const GENERATED: bool, const GRAPH_CARRY: bool, F>(
         &mut self,
         element_id: &str,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
@@ -860,20 +871,23 @@ impl ScalarMutationResolver<'_> {
                 let snapshots = std::sync::Arc::new(self.collection_carry_snapshots.clone());
                 (projection, bindings, snapshots)
             });
-        let graph_carry = self
-            .inspection_selector
-            .and_then(|selector| selector.graph_carry_witness())
-            .filter(|(element, statement, _, _)| {
-                *element == element_id && *statement == owner.owner_statement_id
-            })
-            .map(|(_, _, binding, next)| (binding, next));
-        if graph_carry.is_some() {
-            if let Some(witness) = self.graph_carry_inspection.as_mut() {
+        let graph_carry = if GRAPH_CARRY {
+            let selected = self
+                .inspection_selector
+                .and_then(|selector| selector.graph_carry_witness())
+                .filter(|(element, statement, _, _)| {
+                    *element == element_id && *statement == owner.owner_statement_id
+                })
+                .map(|(_, _, binding, next)| (binding, next));
+            if let (Some(_), Some(witness)) = (selected, self.graph_carry_inspection.as_mut()) {
                 witness.invocations = witness.invocations.saturating_add(1);
                 witness.next_committed = false;
                 witness.retired = false;
             }
-        }
+            selected
+        } else {
+            None
+        };
         self.seed_for_group_carries(
             &owner.owner_statement_id,
             environment,
@@ -1066,15 +1080,13 @@ impl ScalarMutationResolver<'_> {
                 )?;
             }
             if matches!(context.statement, ForGroupExecutionStatement::Exit { .. }) {
-                if graph_carry.is_some() {
-                    self.commit_for_group_carries::<true>(
-                        &owner.owner_statement_id, element_id, graph_carry, environment, state,
-                    )?;
-                } else {
-                    self.commit_for_group_carries::<false>(
-                        &owner.owner_statement_id, element_id, None, environment, state,
-                    )?;
-                }
+                self.commit_for_group_carries::<GRAPH_CARRY>(
+                    &owner.owner_statement_id,
+                    element_id,
+                    graph_carry,
+                    environment,
+                    state,
+                )?;
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     let projected_field = request
                         .record_field_binding()
@@ -1115,8 +1127,8 @@ impl ScalarMutationResolver<'_> {
                 .remove(&alias.alias_value_id);
         }
         self.pop_loop_conditional_results();
-        if graph_carry.is_some() {
-            if let Some(witness) = self.graph_carry_inspection.as_mut() {
+        if GRAPH_CARRY {
+            if let (Some(_), Some(witness)) = (graph_carry, self.graph_carry_inspection.as_mut()) {
                 witness.retired = matches!(&outcome, Ok(ForGroupExecutionRunOutcome::Completed))
                     && witness.next_committed;
             }
