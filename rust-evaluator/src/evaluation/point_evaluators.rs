@@ -2,12 +2,14 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use super::division_placement::{decode_division_placement, DivisionPlacementKind};
-use super::errors::geometry_error;
+use super::errors::{geometry_error, numeric_error};
 use super::geometry_value_kernels::{
     coordinate_geometry_kernel, division_point_geometry_kernel, polar_point_geometry_kernel,
     StructuralPoint,
 };
-use super::numeric_expression::evaluate_numeric_or_push;
+use super::numeric_expression::{
+    evaluate_numeric_or_push, numeric_value_with_observation, LegacyNumericSelection,
+};
 use super::point_anchor::{
     computed_point, get_computed_point_or_error, point_anchor_for_element, point_anchor_or_error,
 };
@@ -20,23 +22,93 @@ pub(crate) fn evaluate_free_point(
     state: &mut EvaluationState,
     literal_observer: Option<LiteralNumericObserver<'_>>,
 ) {
-    let x = evaluate_numeric_or_push(
+    let coordinates = evaluate_free_point_coordinates(element, state, |_, value, state| {
+        evaluate_numeric_or_push(
+            value,
+            state,
+            element,
+            &local_variables.0,
+            &local_variables.1,
+        )
+    });
+    if let (Some(observer), Some((x, y))) = (literal_observer, coordinates) {
+        observe_literal_numeric(observer, &[("x", x), ("y", y)]);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FreePointAxis {
+    X,
+    Y,
+}
+
+/// The caller must have selected a canonical legacy slot on this exact
+/// invocation. The parser byte selection is already materialized for that
+/// slot; this function never redirects a miss to the other axis.
+pub(crate) fn evaluate_free_point_with_legacy_observation(
+    element: &Value,
+    local_variables: &(HashMap<String, f64>, HashMap<String, String>),
+    state: &mut EvaluationState,
+    axis: FreePointAxis,
+    selection: LegacyNumericSelection,
+) -> Option<f64> {
+    let mut selection = Some(selection);
+    let mut captured = None;
+    let (x, y) = evaluate_free_point_coordinates(element, state, |actual_axis, value, state| {
+        if actual_axis != axis {
+            return evaluate_numeric_or_push(
+                value,
+                state,
+                element,
+                &local_variables.0,
+                &local_variables.1,
+            );
+        }
+        match numeric_value_with_observation(
+            value,
+            state,
+            element,
+            &local_variables.0,
+            &local_variables.1,
+            selection.take()?,
+        ) {
+            Ok((number, observation)) => {
+                captured = observation;
+                Some(number)
+            }
+            Err(error) => {
+                numeric_error(state, element, error);
+                None
+            }
+        }
+    })?;
+    // Keep ordinary geometry/diagnostic behavior even if a number cannot
+    // become a finite coordinate in committed geometry.
+    if x.is_finite() && y.is_finite() {
+        captured
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn evaluate_free_point_coordinates(
+    element: &Value,
+    state: &mut EvaluationState,
+    mut evaluate: impl FnMut(FreePointAxis, &Value, &mut EvaluationState) -> Option<f64>,
+) -> Option<(f64, f64)> {
+    // Evaluate both slots even if x fails, as in the ordinary path.
+    let x = evaluate(
+        FreePointAxis::X,
         element.get("x").unwrap_or(&Value::Null),
         state,
-        element,
-        &local_variables.0,
-        &local_variables.1,
     );
-    let y = evaluate_numeric_or_push(
+    let y = evaluate(
+        FreePointAxis::Y,
         element.get("y").unwrap_or(&Value::Null),
         state,
-        element,
-        &local_variables.0,
-        &local_variables.1,
     );
-    let (Some(x), Some(y)) = (x, y) else {
-        return;
-    };
+    let (x, y) = (x?, y?);
     let id = element_id(element).unwrap_or_default();
     let point = coordinate_geometry_kernel(x, y);
     insert_geometry(
@@ -44,9 +116,7 @@ pub(crate) fn evaluate_free_point(
         id.clone(),
         computed_point(id, element_name(element), point.x, point.y),
     );
-    if let Some(observer) = literal_observer {
-        observe_literal_numeric(observer, &[("x", x), ("y", y)]);
-    }
+    Some((x, y))
 }
 
 pub(crate) fn evaluate_offset_point(

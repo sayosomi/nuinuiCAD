@@ -1437,6 +1437,86 @@ mod tests {
     }
 
     #[test]
+    fn free_point_observes_only_the_chosen_axis_even_when_roots_are_equal() {
+        use super::super::point_evaluators::{
+            evaluate_free_point, evaluate_free_point_with_legacy_observation, FreePointAxis,
+        };
+        let element = json!({
+            "id": "p",
+            "name": "P",
+            "x": { "expression": "2+3+4" },
+            "y": { "expression": "1+6+2" },
+        });
+        let variables = (HashMap::new(), HashMap::new());
+        let mut ordinary = empty_evaluation_state();
+        evaluate_free_point(&element, &variables, &mut ordinary, None);
+        for (axis, expected) in [(FreePointAxis::X, 5.0), (FreePointAxis::Y, 7.0)] {
+            let mut observed = empty_evaluation_state();
+            assert_eq!(
+                evaluate_free_point_with_legacy_observation(
+                    &element,
+                    &variables,
+                    &mut observed,
+                    axis,
+                    LegacyNumericSelection::Operator(1..2),
+                ),
+                Some(expected),
+            );
+            assert_eq!(observed.computed_geometry, ordinary.computed_geometry);
+            assert_eq!(observed.computed_geometry["p"]["x"].as_f64(), Some(9.0));
+            assert_eq!(observed.computed_geometry["p"]["y"].as_f64(), Some(9.0));
+            assert!(observed.errors.is_empty());
+        }
+        // A selector that matches only the other slot must not redirect.
+        let element = json!({
+            "id": "p", "x": { "expression": "2+3" }, "y": { "expression": " 2+3" },
+        });
+        let mut observed = empty_evaluation_state();
+        assert_eq!(
+            evaluate_free_point_with_legacy_observation(
+                &element,
+                &variables,
+                &mut observed,
+                FreePointAxis::Y,
+                LegacyNumericSelection::Consumed(0..3),
+            ),
+            None,
+        );
+        assert_eq!(observed.computed_geometry["p"]["y"].as_f64(), Some(5.0));
+    }
+
+    #[test]
+    fn free_point_discards_observation_if_this_invocation_does_not_commit() {
+        use super::super::point_evaluators::{
+            evaluate_free_point_with_legacy_observation, FreePointAxis,
+        };
+        let variables = (HashMap::new(), HashMap::new());
+        for (axis, x, y) in [
+            (FreePointAxis::X, "2+3", "1/0"),
+            (FreePointAxis::Y, "1/0", "2+3"),
+        ] {
+            let point = json!({
+                "id": "p", "x": { "expression": x }, "y": { "expression": y },
+            });
+            let mut state = empty_evaluation_state();
+            let previous = json!({ "kind": "point", "x": -1, "y": -2 });
+            state.computed_geometry.insert("p".into(), previous.clone());
+            assert_eq!(
+                evaluate_free_point_with_legacy_observation(
+                    &point,
+                    &variables,
+                    &mut state,
+                    axis,
+                    LegacyNumericSelection::Consumed(0..3),
+                ),
+                None,
+            );
+            assert_eq!(state.computed_geometry.get("p"), Some(&previous));
+            assert_eq!(state.errors.len(), 1);
+        }
+    }
+
+    #[test]
     fn exposes_canonical_endpoint_and_radial_angles() {
         let line = json!({
             "kind": "line",
