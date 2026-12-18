@@ -2107,14 +2107,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
       slot.range.from === edit.range.from && slot.range.to === edit.range.to);
     const exampleInstances = openingSlot?.exampleInstanceIds ? new Set(openingSlot.exampleInstanceIds) : undefined;
-    const copyHead = compiled.statements[target.sourceAnchor.statementIndex];
-    const moduleCopy = Boolean(exampleInstances?.size && copyHead?.kind === "extract" && copyHead.declaration === "transformCopy");
-    const moduleCopyDefinition = moduleCopy
+    const generatedHead = compiled.statements[target.sourceAnchor.statementIndex];
+    const proveReleasedDrawables = generatedHead?.kind === "extract" &&
+      (generatedHead.declaration === "extract" || Boolean(exampleInstances?.size));
+    const requiresAdmittingDefinition = proveReleasedDrawables && Boolean(exampleInstances?.size);
+    const admittingDefinition = requiresAdmittingDefinition
       ? compiled.moduleSemanticAnalysis?.definitions.find(definition =>
           definition.bodyStatementIds.includes(target.sourceAnchor.statementId))
       : undefined;
-    if (moduleCopy && !moduleCopyDefinition) return false;
-    const directModuleCopyMembers = moduleCopyDefinition && new Set(moduleCopyDefinition.bodyStatementIds);
+    if (requiresAdmittingDefinition && !admittingDefinition) return false;
+    const admittingBody = admittingDefinition && new Set(admittingDefinition.bodyStatementIds);
     const releasedModuleOwners = new Map<string, { id: ElementId; activeExample: boolean }[]>();
     if (exampleInstances?.size) {
       for (const [id, origin] of execution.moduleMaterialization?.originByRuntimeElementId ?? []) {
@@ -2148,13 +2150,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
-      if (directModuleCopyMembers && statement.kind === "element" && statement.type !== null &&
+      if (proveReleasedDrawables && statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
         // Within the admitting definition its current Example must occur;
         // a coincident runtime ID from another occurrence is not enough.
         if (!(elementId || moduleOwners.length) ||
-            directModuleCopyMembers.has(id) && !moduleOwners.some(owner => owner.activeExample)) return false;
+            admittingBody?.has(id) && !moduleOwners.some(owner => owner.activeExample)) return false;
         const publication = statement.type === "symmetricCopyLine" ? "mirror-preview" : "geometry";
         if (elementId) releasedDrawables.set(elementId, publication);
         for (const owner of moduleOwners) releasedDrawables.set(owner.id, publication);

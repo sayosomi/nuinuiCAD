@@ -323,9 +323,24 @@ describe("#2570 Extract head markers", () => {
   });
 
   it.each([
+    "group Outer {\n group Inner {\n extract E(source: <?>, parts:[Top: start..<?>, Later: P..end])\n }\n}",
+    "module Face() {\n group Inner {\n extract E(source: <?>, parts:[Top: start..<?>, Later: P..end])\n }\n}"
+  ])("recognizes exact authored Extract slots inside a supported owner: %s", async statement => {
+    const { extractUnassignedSlotsFor } = await import("./dslUnassignedReference");
+    const parsed = parseDsl(fixture + statement);
+    const index = parsed.statements.findIndex(item => item.kind === "extract");
+    expect(extractUnassignedSlotsFor(parsed, index).map(slot => [
+      slot.geometryInterface, slot.structuredSlot, parsed.sourceMap.source.slice(slot.range.from, slot.range.to)
+    ])).toEqual([
+      ["path", undefined, token],
+      ["point", { index: 0, field: "right", name: "Top" }, token]
+    ]);
+  });
+
+  it.each([
     'extract E(source: "<?>" , parts:[Top: start..end])',
     'extract E(source: L, parts:[Top: start.."<?>"])',
-    'group G {\n extract E(source: <?>, parts:[Top: start..end])\n}'
+    'example {\n extract E(source: <?>, parts:[Top: start..end])\n}'
   ])("does not promise unsupported Extract marker syntax: %s", async statement => {
     const { extractUnassignedSlotsFor } = await import("./dslUnassignedReference");
     const parsed = parseDsl(fixture+statement);

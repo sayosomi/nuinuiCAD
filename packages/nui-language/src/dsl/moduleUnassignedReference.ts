@@ -216,8 +216,8 @@ const resolveExtractHeadUnassignedReferences = (
       root.statements[index] !== authored.statements[index] || !root.statementIdByStatementIndex.has(index)) return [];
   const head = authored.statements[index];
   if (head?.kind !== "extract") return [];
-  if (head.declaration === "extract") return extractUnassignedSlotsFor(authored, index);
-  const slots = transformCopyUnassignedSlotsFor(authored, index);
+  const slots = head.declaration === "extract"
+    ? extractUnassignedSlotsFor(authored, index) : transformCopyUnassignedSlotsFor(authored, index);
   if (!slots.length) return [];
   const scope = authoredReferenceSlotOwnerFor(authored, head);
   if (scope?.kind === "file") return slots;
