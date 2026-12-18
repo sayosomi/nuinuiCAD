@@ -2169,6 +2169,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             elements: pickElements
           }) : ({
             elements: canvasPresentation.elements,
+            includeMirrorPreviews: canvasPresentation.hasCoherentSnapshot && !canvasPresentation.isPinned &&
+              evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, presentationCompiledDocumentRevision),
             canvasLayerPresentation
           })
         } : {}),
@@ -2178,7 +2180,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         focusCanvas: () => canvasFocusRef.current?.focus()
       });
       canvasFocusRef.current?.focus();
-    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, evaluation, referencePickCandidateSnapshot, referencePickLayerPresentation, referencePickSession]);
+    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, evaluation, presentationCompiledDocumentRevision, referencePickCandidateSnapshot, referencePickLayerPresentation, referencePickSession]);
 
     const executeRibbonCommand = useCallback((item: CommandRibbonPresentationActionItem) => {
       const currentUiState = useCadUiStore.getState();

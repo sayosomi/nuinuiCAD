@@ -12,7 +12,7 @@ import type {
   ElementId
 } from "../types/geometry";
 import type { MirrorCopyPreview } from "../geometry/evaluationTypes";
-import { visibleMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
+import { mirrorCopyPreviewFill, mirrorCopyPreviewHasStroke, visibleMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import {
   canvasThemeColorForRole,
   LEGACY_CANVAS_THEME,
@@ -356,9 +356,6 @@ export const renderCanvasGeometry = ({
   const mirrorGroups = Array.from(mirrorCopyPreviews ?? [], ([ownerElementId, preview]) => ({
     ownerElementId, groups: visibleMirrorCopyPreviewGroups(ownerElementId, preview, visibleElementIds)
   }));
-  const mirrorFill = (group: MirrorCopyPreview["groups"][number]) =>
-    showCanvasFills && group.closed && group.fill && group.fill.opacity > 0 && group.fill.opacity <= 1
-      ? group.fill : null;
   const finalOutlines: Array<() => void> = [];
   const drawGeometryPath = (elementId: ElementId, trace: () => void, mayFill = false) => {
     const isSelected = selectedElementIdSet.has(elementId);
@@ -528,11 +525,11 @@ export const renderCanvasGeometry = ({
     try {
       for (const { ownerElementId, groups } of items) {
         for (const group of groups) {
-          const fill = mirrorFill(group);
+          const fill = mirrorCopyPreviewFill(group, showCanvasFills);
           ctx.beginPath();
           traceCanvasSegments(ctx, size, viewport, group.segments);
           if (fill) paintCanvasFill(ctx, fill, canvasTheme);
-          if (!group.stroke || !(group.stroke.widthPx > 0)) continue;
+          if (!mirrorCopyPreviewHasStroke(group)) continue;
           const selected = selectedElementIdSet.has(ownerElementId);
           const primary = selectedElementId === ownerElementId;
           const stroke = (emphasis: boolean) => {

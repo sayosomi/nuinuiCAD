@@ -28643,14 +28643,20 @@ it.each([
   }
 });
 
-it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
   const reverseReveal = kind === "#2596 root reveal";
+  const fitMirror = kind === "#2597 Fit";
   const externalOccurrences = kind === "#2598 external occurrences";
   const moduleExample = kind === "same-file Module Example" || externalOccurrences;
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2558-host-canvas-")));
   const root = join(folder, "root.nui");
   const lib = join(folder, "lib.nui");
-  const source = (!moduleExample ? [
+  const source = (fitMirror ? [
+    "nui 1",
+    "line Right = segment(start: (20, 10), end: (40, 10))",
+    "line Upper = segment(start: (30, 55), end: (35, 55))",
+    "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right, Upper])"
+  ] : !moduleExample ? [
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
     "line OverlapSource = segment(start: (20, 45), end: (40, 45))",
@@ -28777,6 +28783,28 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
             rust: m.canvasRuntime.preparedRustEvaluation?.rustEligible } } : m.status)
       }));
     }, { timeout: 3000 });
+    if (fitMirror) {
+      const selectBefore = useCadUiStore.getState().selectedElementIds;
+      await act(async () => {
+        panel!.active = true;
+        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        emitPanelViewState(panel!);
+        viewport.focus();
+        await commandHandlerFor("nuinuiCAD.fitDrawing")!();
+        await Promise.all([...pending]);
+      });
+      await vi.waitFor(() => {
+        const fitted = useCadUiStore.getState().canvasViewport;
+        expect(fitted.panX).toBeCloseTo(0);
+        expect(fitted.panY).toBeCloseTo(32.5 * fitted.zoom);
+        expect(fitted.zoom).toBeCloseTo((500 - 64) / 80);
+      });
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(selectBefore);
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(source);
+      expect(errors).toEqual([]);
+      return;
+    }
     if (reverseReveal) {
       const revealAt = async (offset: number) => {
         editor.selection.active = doc.positionAt(offset);

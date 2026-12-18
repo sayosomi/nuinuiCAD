@@ -1,5 +1,5 @@
 import type { CadElement, ElementId, EvaluationResult } from "../types/geometry";
-import type { MirrorCopyPreview } from "./evaluationTypes";
+import type { MirrorCopyPreview, MirrorCopyPreviewGroup } from "./evaluationTypes";
 
 export const visibleMirrorCopyPreviewGroups = (
   ownerElementId: ElementId,
@@ -10,6 +10,13 @@ export const visibleMirrorCopyPreviewGroups = (
   : preview.groups.filter(group =>
       (!group.sourceElementId || visibleElementIds.has(group.sourceElementId)) && group.segments.length > 0
     );
+
+export const mirrorCopyPreviewFill = (group: MirrorCopyPreviewGroup, showCanvasFills: boolean) =>
+  showCanvasFills && group.closed && group.fill && group.fill.opacity > 0 && group.fill.opacity <= 1
+    ? group.fill : null;
+
+export const mirrorCopyPreviewHasStroke = (group: MirrorCopyPreviewGroup): boolean =>
+  Boolean(group.stroke && group.stroke.widthPx > 0);
 
 /** Navigation consumes render data without giving it an ordinary geometry identity. */
 export const navigableMirrorCopyPreviewGroups = (
