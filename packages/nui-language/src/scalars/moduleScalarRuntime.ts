@@ -7721,6 +7721,28 @@ export const compileModuleScalarRuntime = ({
     }
     if (lowered.kind === "binder") return lowered;
     if (lowered.kind === "forGroupOccurrence") {
+      const exportedIdentity = target.kind === "deferredModuleExportProperty" ? target.exportedIdentity : undefined;
+      if (target.kind === "deferredModuleExportProperty" && exportedIdentity && moduleRuntimeContext &&
+          target.instanceIdentity?.documentId === moduleRuntimeContext.rootDocumentId &&
+          exportedIdentity.documentId !== moduleRuntimeContext.rootDocumentId) {
+        const origin = moduleMaterialization.originByRuntimeElementId.get(lowered.templateElementId);
+        const caller = moduleRuntimeContext.instanceFor(target.instanceIdentity);
+        const callee = caller?.callee?.definitionIdentity;
+        if (caller && caller.callerModuleDefinitionStatementId === null && callee?.documentId === exportedIdentity.documentId &&
+            origin?.kind === "moduleBody" && origin.sourceDocumentId === callee.documentId &&
+            origin.moduleDefinitionIdentity?.documentId === callee.documentId &&
+            origin.moduleDefinitionIdentity.localIdentity === callee.localIdentity) {
+          const callerPath = moduleRuntimeContext.runtimePathForInstance([], caller);
+          const runtimePath = origin.runtimeInstancePath;
+          if (callerPath.length !== runtimePath?.length ||
+              callerPath.some((part, index) => part !== runtimePath[index])) return undefined;
+          // Lowering supplies a definition-local template statement index.
+          // For the already resolved caller/template use its materialized event
+          // position, not a lookup into the root's unrelated authored indices.
+          const order = elementOrderById.get(lowered.templateElementId);
+          return order === undefined ? undefined : { ...lowered, targetSourceOrder: order };
+        }
+      }
       return {
         ...lowered,
         targetSourceOrder: lowered.targetSourceOrder >= 0
