@@ -227,10 +227,9 @@ for the standard snippet syntax and file locations.
 A `const` initializer or `next` expression can continue without parentheses
 after `=` or a binary operator. These two forms require no additional
 indentation. A new line starting with a binary operator continues a completed
-expression only when its indentation is deeper than the owning declaration:
-it must begin with that declaration's exact spaces/tabs prefix and contain at
-least one additional horizontal whitespace character. Tabs are not converted
-to columns, and the previous continuation line is not the indentation baseline.
+expression when its indentation matches or extends the owning declaration's
+exact spaces/tabs prefix. Tabs are not converted to columns, and the previous
+continuation line is not the indentation baseline.
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -256,8 +255,8 @@ Ordinary trailing `//`, ordinary comment-only lines, and closed `/* ... */`
 comments are preserved and can occur between continued fragments. An empty
 line or `///` documentation comment ends bare continuation. An unfinished RHS
 is diagnosed without swallowing the next declaration, unknown statement, or
-structural boundary. A leading operator at the declaration's own indentation
-is an independent invalid statement, not continuation. Existing multiline
+structural boundary. A leading operator with a shorter or different indentation
+prefix does not continue a completed expression. Existing multiline
 calls/lists and `if`/`match`/`for` value-flow rules remain unchanged. Diagnostics,
 completion replacements and source edits refer to real physical source
 positions; folding stops at the expression's last physical line.

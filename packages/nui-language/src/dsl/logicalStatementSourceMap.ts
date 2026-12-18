@@ -326,7 +326,7 @@ const completeExpression = (text: string, authoredRoles?: true) =>
 
 /** Uses expression tokens, including word boundaries, rather than matching
  * operator-looking text inside literals, references, or comments. */
-const bareContinuation = (rhs: string, candidate: string, deeper: boolean, authoredRoles?: true): boolean => {
+const bareContinuation = (rhs: string, candidate: string, matchesDeclarationPrefix: boolean, authoredRoles?: true): boolean => {
   const current = tokenizeScalarExpression(rhs, { start: 0, end: rhs.length }, { rolePostfix: authoredRoles });
   if (current.error) return false;
   const last = current.tokens.at(-1);
@@ -344,7 +344,7 @@ const bareContinuation = (rhs: string, candidate: string, deeper: boolean, autho
       second?.kind === "literal" || second?.kind === "reference" || second?.kind === "geometryProperty" ||
       ((second || next.error) && isUnsafeDslContinuationFragment(candidate))
     ))) return false;
-  if (!operandExpected) return deeper && binaryToken(first) && next.tokens.length > 1 &&
+  if (!operandExpected) return matchesDeclarationPrefix && binaryToken(first) && next.tokens.length > 1 &&
     next.error === null;
   // Never pull an independent statement, assignment, or structural fragment
   // into an unfinished RHS. Value-control-flow headers use the existing path.
@@ -524,7 +524,7 @@ export const createLogicalStatementSourceMap = (snapshot: SourceSnapshot, author
       const continuesBare = !valueControlFlowContinuation && !activatesValueControlFlowOnNextLine &&
         nesting.unmatchedOpeners.length === 0 && rhs !== null && !!bareLine?.codeText.trim() &&
         !bareLine.comments.some(comment => comment.kind === "line" && comment.text.startsWith("///")) &&
-        bareContinuation(rhs, bareLine.codeText.trim(), continuationIndent.startsWith(declarationIndent) && continuationIndent.length > declarationIndent.length, authoredRoles);
+        bareContinuation(rhs, bareLine.codeText.trim(), continuationIndent.startsWith(declarationIndent), authoredRoles);
       if (continuesBare) {
         if (line.unterminatedQuote) physicalNewlineInString ??= { line: cursor + 1, offset: lineEnd };
         for (let skipped = cursor; skipped < bareNext; skipped += 1) continuationLines.push(skipped + 1);

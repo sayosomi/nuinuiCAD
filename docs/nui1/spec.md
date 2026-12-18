@@ -58,7 +58,7 @@ parentheses are also optional for these line breaks:
 - Immediately after the declaration's `=`.
 - Immediately after a binary operator whose left operand is complete.
 - Before a binary operator following a complete expression, only when the new
-  line's leading horizontal whitespace strictly extends the owning declaration
+  line's leading horizontal whitespace matches or extends the owning declaration
   line's exact whitespace prefix. Compare spaces and tabs literally, without
   expanding them to virtual columns; compare with the declaration, not the
   preceding continuation line.

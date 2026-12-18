@@ -53,6 +53,40 @@ describe("#1535 closed 188-cell conformance matrix", () => {
       }
     }
   });
+  it.each([
+    ["const with ordinary comment", [
+      "nui 1", "const result: number =", "  5", "// continue", "- 3", "const intact: number = 20"
+    ].join("\n")],
+    ["ordered carry next with CRLF", [
+      "nui 1", "for i in range(min: 0, max: 0, step: 1) carry state: number = 0 {",
+      "  next state = 5", "  - 3", "}", "const result: number = state", "const intact: number = 20"
+    ].join("\r\n")],
+    ["word operator with existing precedence", [
+      "nui 1", "const a: boolean = true", "const b: boolean = false",
+      "const result: boolean = a", "or b and false", "const intact: number = 20"
+    ].join("\n")]
+  ])("evaluates the #2560 same-prefix %s through both engines", async (name, source) => {
+    const compiled = compile(source);
+    expect(compiled.status).toBe("valid");
+    expect(compiled.diagnostics).toEqual([]);
+    const elements = compiled.doc.document.elements;
+    const options = optionsFor({ compiled, elements });
+    const reference = evaluateElementsReferencePayload(elements, options);
+    const production = await rust.evaluate(elements, options);
+    expect(normalizeParityPayload(production)).toEqual(normalizeParityPayload(reference));
+    const result = evaluationPayloadToResult(production);
+    expect(result.errors).toEqual([]);
+    for (const [binding, value] of [["result", name.startsWith("word") ? true : 2], ["intact", 20]] as const) {
+      const id = compiled.doc.bindingAnalysis!.catalog.bindings.find(entry => entry.name === binding)!.id;
+      expect(result.computedScalarBindings?.get(id)).toMatchObject({ status: "ok", value: { value } });
+    }
+    if (name.startsWith("ordered")) {
+      const statements = compiled.currentCompiled.statements;
+      expect(statements.find(statement => statement.kind === "next")?.enclosing).not.toBeNull();
+      expect(statements.find(statement => statement.kind === "typedDeclaration" && statement.name === "intact")?.enclosing).toBeNull();
+    }
+  });
+
   it("accepts the nearby source-preserving rename controls", () => {
     for (const source of [renameSource, renamedSource]) expect(compile(source).diagnostics).toEqual([]);
   });
