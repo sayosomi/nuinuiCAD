@@ -2850,6 +2850,88 @@ it("#2160 graph generated line requires its actually observed ordinal and exact 
   }
 });
 
+it.each([
+  { seed: "Curve25", after: "Curve40", ticks: "[1]", next: "after", expected: "40" },
+  { seed: "Curve40", after: "Curve25", ticks: "[1]", next: "after", expected: "25" },
+  { seed: "Curve25", after: "Curve40", ticks: "[]", next: "after", expected: null },
+  { seed: "Curve25", after: "Curve40", ticks: "[1]", next: "Off", expected: null }
+])("#2160 nested Graph carry shows only an actually retired next ($seed → $next, $ticks)",
+  async ({ seed, after, ticks, next, expected }) => {
+    const declaration = "  const Measured: number = Edge#startAngleDeg";
+    const lines = [
+      "nui 1", 'import "./parts.nui" as lib',
+      "curve Curve25 = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+      "curve Curve40 = bezier(start: (0, 0), end: (20, 5), startAngle: 40, startLength: 12, endAngle: 145, endLength: 8)",
+      "module Inner(seed: path, after: path) {",
+      "  curve Off = bezier(start: (0, 0), end: (20, 5), startAngle: 55, startLength: 12, endAngle: 145, endLength: 8, enabled: false)",
+      `  const ticks: number[] = ${ticks}`,
+      "  for i in ticks carry Edge: path = seed {", `    next Edge = ${next}`, "  }",
+      declaration, "}",
+      "module Wrapper(seed: path, after: path) {", "  instance Child = Inner(seed: seed, after: after)", "}",
+      `instance Selected = Wrapper(seed: ${seed}, after: ${after})`
+    ];
+    const harness = await graphSetup(lines.join("\n"), { language: "en", sources: new Map([["file:///tmp/parts.nui",
+      "nui 1\nexport module Piece() {\n  point P = coordinate(x: 0, y: 0)\n}"]]) });
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    let actual: EvaluationPayload | undefined;
+    harness.request.mockImplementation(async input => {
+      actual = await rust.evaluateInput(input);
+      return actual;
+    });
+    try {
+      const caret = { line: 10, character: declaration.indexOf("startAngleDeg") + 1 };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphLineRead?.selection.kind).toBe("carryProperty");
+      expect(target?.selectedModuleInstanceIds).toHaveLength(2);
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const reference = evaluateElementsReference(compiled!.document.elements, {
+        ...options, inspectionSelector: target?.selector, graphLineInspection: target?.graphLineRead
+      });
+      expect(readDslEvaluationResult(target!, reference)).toEqual(expected ? { kind: "number", value: Number(expected) } : null);
+      if (ticks === "[]") {
+        // This control has a legal ordinary seed value; it is not evidence of
+        // any next commit, and must never become the selected value.
+        expect(reference.computedScalarBindings?.get(target!.owner.bindingId)).toMatchObject({ status: "ok", value: { kind: "number", value: 25 } });
+      }
+      await harness.run();
+      expect(harness.request).toHaveBeenCalledTimes(1);
+      expect(actual?.inspectionResult).toEqual(reference.inspectionResult);
+      if (next === "Off") expect(actual?.errors.some(error => error.message.includes("carry next geometry"))).toBe(true);
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items.map(row => row.label)).toEqual([expected ?? "Close"]);
+      if (expected) {
+        picker.select(0);
+        picker.accept();
+        await vi.waitFor(() => expect(mocks.clipboard.mock.calls).toEqual([[expected]]));
+        const proof = target?.graphLineRead?.selection;
+        if (proof?.kind !== "carryProperty") throw new Error("Missing compiled carry proof");
+        const seeded = compiled!.bindingVersions?.immutableForGroups?.get(proof.ownerStatementId)
+          ?.geometryCarries?.[0]?.initializerTarget.statementId;
+        expect(seeded).toBeTruthy();
+        const wire = harness.request.mock.calls[0]![0];
+        const projected = wire.moduleMaterialization?.selectedGraphLineProof;
+        if (!projected || projected.selection.kind !== "carryProperty") throw new Error("Missing selected carry projection");
+        const { inspectionResult, ...normal } = actual!;
+        expect(inspectionResult?.status).toBe("ok");
+        const wrongRetirement = await rust.evaluateInput({
+          ...wire, moduleMaterialization: { ...wire.moduleMaterialization!, selectedGraphLineProof: {
+            ...projected, selection: { ...projected.selection, nextElementId: seeded! }
+          } }
+        });
+        const { inspectionResult: refused, ...wrongNormal } = wrongRetirement;
+        expect(refused).toMatchObject({ status: "unavailable" });
+        expect(wrongNormal).toEqual(normal);
+      } else expect(mocks.clipboard).not.toHaveBeenCalled();
+    } finally {
+      await rust.dispose();
+    }
+  }
+);
+
 it.each([false, true])("#2381 reads the defining saved Slot through import/re-export (forwarded=%s)", async forwarded => {
   const root = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
     "const Probe: number = Pattern.SeamAllowance"].join("\n");

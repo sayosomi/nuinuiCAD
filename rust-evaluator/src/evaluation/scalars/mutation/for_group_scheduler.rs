@@ -508,7 +508,26 @@ impl ScalarMutationResolver<'_> {
                 (carry, selected_target, resolved)
             })
             .collect::<Vec<_>>();
+        let mut selected_next = None;
         for (carry, selected_target, resolved) in geometry_next_values {
+            if let Some((element, owner, binding, next)) = self
+                .inspection_selector
+                .and_then(|selector| selector.graph_carry_witness())
+            {
+                if element == owner_element_id
+                    && owner == owner_statement_id
+                    && binding == carry.binding_id
+                {
+                    // Only this real next installation can attest to the
+                    // value; the seed emits the same storage key.
+                    selected_next = Some(
+                        resolved.is_ok()
+                            && selected_target
+                                .as_ref()
+                                .is_some_and(|target| target.statement_id == next),
+                    );
+                }
+            }
             match resolved {
                 Ok(value) => {
                     self.install_geometry_carry_value(
@@ -590,6 +609,9 @@ impl ScalarMutationResolver<'_> {
                 error.missing_dependency_name = Some(carry.binding_id.clone().into());
                 state.errors.push(error);
             }
+        }
+        if let (Some(next), Some(witness)) = (selected_next, self.graph_carry_inspection.as_mut()) {
+            witness.next_committed = next;
         }
         Ok(())
     }
@@ -838,6 +860,19 @@ impl ScalarMutationResolver<'_> {
                 let snapshots = std::sync::Arc::new(self.collection_carry_snapshots.clone());
                 (projection, bindings, snapshots)
             });
+        let tracks_graph_carry = self
+            .inspection_selector
+            .and_then(|selector| selector.graph_carry_witness())
+            .is_some_and(|(element, statement, _, _)| {
+                element == element_id && statement == owner.owner_statement_id
+            });
+        if tracks_graph_carry {
+            if let Some(witness) = self.graph_carry_inspection.as_mut() {
+                witness.invocations = witness.invocations.saturating_add(1);
+                witness.next_committed = false;
+                witness.retired = false;
+            }
+        }
         self.seed_for_group_carries(
             &owner.owner_statement_id,
             environment,
@@ -1028,6 +1063,12 @@ impl ScalarMutationResolver<'_> {
             }
         }
         self.pop_loop_conditional_results();
+        if tracks_graph_carry {
+            if let Some(witness) = self.graph_carry_inspection.as_mut() {
+                witness.retired = matches!(&outcome, Ok(ForGroupExecutionRunOutcome::Completed))
+                    && witness.next_committed;
+            }
+        }
         outcome
     }
 

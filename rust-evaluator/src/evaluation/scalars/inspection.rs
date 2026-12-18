@@ -147,17 +147,29 @@ enum GraphLineBacking {
     Module,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(tag = "kind", deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    deny_unknown_fields,
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 enum GraphLineSelection {
     Property,
-    BuiltinArgument { slot: usize },
+    BuiltinArgument {
+        slot: usize,
+    },
+    CarryProperty {
+        carry_binding_id: String,
+        owner_statement_id: String,
+        next_element_id: String,
+    },
 }
 
 impl SelectedGraphLineProof {
     fn admits_exact_runtime_read(&self, root: &Node, state: &EvaluationState) -> bool {
         let mut prove_ordinary = drawable_provenance(state);
-        let matched = match (self.selection, root) {
+        let matched = match (&self.selection, root) {
             (
                 GraphLineSelection::Property,
                 Node::GeometryProperty {
@@ -173,11 +185,37 @@ impl SelectedGraphLineProof {
                     target: TypedScalarCallTarget::Builtin(BuiltinFunctionName::Distance),
                     ..
                 },
-            ) if args.len() == 2 && slot < 2 => {
-                matches!(&args[slot], TypedBuiltinArgument::GeometryReference { target: Some(target), .. }
+            ) if args.len() == 2 && *slot < 2 => {
+                matches!(&args[*slot], TypedBuiltinArgument::GeometryReference { target: Some(target), .. }
                     if target.statement_id == self.element_id && matches!(target.point_key.as_deref(), Some("start" | "end")))
                     && matches!(&args[1-slot], TypedBuiltinArgument::GeometryReference { target: Some(target), .. }
                         if prove_ordinary(&target.statement_id))
+            }
+            (
+                GraphLineSelection::CarryProperty {
+                    carry_binding_id, ..
+                },
+                Node::GeometryProperty {
+                    element_id,
+                    property,
+                    geometry_value_binder_id,
+                    geometry_value_point_key,
+                    geometry_value_occurrence,
+                    geometry_collection_property_argument,
+                    for_group_template_element_id,
+                    stage_path,
+                    ..
+                },
+            ) => {
+                self.backing == GraphLineBacking::Module
+                    && element_id.is_empty()
+                    && property == "startAngleDeg"
+                    && geometry_value_binder_id.as_deref() == Some(carry_binding_id)
+                    && geometry_value_point_key.is_none()
+                    && geometry_value_occurrence.is_none()
+                    && geometry_collection_property_argument.is_none()
+                    && for_group_template_element_id.is_none()
+                    && stage_path.is_none()
             }
             _ => false,
         };
@@ -191,8 +229,13 @@ impl SelectedGraphLineProof {
                 .get(id)
                 .and_then(|index| state.elements.get(*index))
         };
+        let backing_type = if matches!(&self.selection, GraphLineSelection::CarryProperty { .. }) {
+            "forGroup"
+        } else {
+            "line"
+        };
         let Some(backing) =
-            lookup(&self.element_id).filter(|element| element_type(element) == Some("line"))
+            lookup(&self.element_id).filter(|element| element_type(element) == Some(backing_type))
         else {
             return false;
         };
@@ -839,7 +882,26 @@ impl InspectionSelector {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .len();
-        if 4096 + identity_bytes.saturating_mul(6) > MAX_BYTES {
+        let carry_bytes = if let Some(selection) = raw.get("selection").filter(|selection| {
+            selection.get("kind").and_then(Value::as_str) == Some("carryProperty")
+        }) {
+            let Some(parts) = ["carryBindingId", "ownerStatementId", "nextElementId"]
+                .iter()
+                .try_fold(0_usize, |bytes, key| {
+                    selection
+                        .get(key)?
+                        .as_str()
+                        .filter(|id| !id.is_empty() && id.len() <= MAX_BYTES)
+                        .and_then(|id| bytes.checked_add(id.len()))
+                })
+            else {
+                return;
+            };
+            parts
+        } else {
+            0
+        };
+        if 4096 + identity_bytes.saturating_add(carry_bytes).saturating_mul(6) > MAX_BYTES {
             return;
         }
         self.graph_line_proof = SelectedGraphLineProof::deserialize(raw)
@@ -847,6 +909,25 @@ impl InspectionSelector {
             .filter(|proof| {
                 proof.binding_id == self.binding_id && proof.source_order == self.source_order
             });
+    }
+
+    pub(crate) fn graph_carry_witness(&self) -> Option<(&str, &str, &str, &str)> {
+        let proof = self.graph_line_proof.as_ref()?;
+        if let GraphLineSelection::CarryProperty {
+            carry_binding_id,
+            owner_statement_id,
+            next_element_id,
+        } = &proof.selection
+        {
+            Some((
+                &proof.element_id,
+                owner_statement_id,
+                carry_binding_id,
+                next_element_id,
+            ))
+        } else {
+            None
+        }
     }
 
     pub(crate) fn graph_line_terminals_are_proven(
@@ -2130,11 +2211,12 @@ impl InspectionFrame {
         };
         let lane = if selector.mode == InspectionMode::Ordinary {
             InspectionLane::Ordinary
-        } else if selector.version_id.as_deref() == selector.statement_id.as_deref()
-            && selector
-                .statement_id
-                .as_deref()
-                .is_some_and(|id| selector.binding_id.strip_prefix("binding:") == Some(id))
+        } else if selector.graph_carry_witness().is_some()
+            || selector.version_id.as_deref() == selector.statement_id.as_deref()
+                && selector
+                    .statement_id
+                    .as_deref()
+                    .is_some_and(|id| selector.binding_id.strip_prefix("binding:") == Some(id))
         {
             InspectionLane::OrderedLocal
         } else {

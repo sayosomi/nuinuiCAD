@@ -694,6 +694,9 @@ export const evaluateElements = (
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
   const graphLine = inspectionSelector?.ownerKind === undefined && inspectionSelector?.graphLineCallerId
     ? options.graphLineInspection : undefined;
+  const graphCarry = graphLine?.selection.kind === "carryProperty" ? graphLine.selection : undefined;
+  let graphCarryRuns = 0;
+  let graphCarryRetired = false;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
     inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder, charge) => {
       if (!charge()) return false;
@@ -721,9 +724,11 @@ export const evaluateElements = (
     } : undefined, graphLine && {
       elementId: graphLine.elementId,
       argumentSlot: graphLine.selection.kind === "builtinArgument" ? graphLine.selection.slot : undefined,
+      carryBindingId: graphCarry?.carryBindingId,
       acceptsFrame: root => inspectionSelector.ownerKind === undefined &&
         graphLine.callerInstanceId === inspectionSelector.graphLineCallerId && graphLine.bindingId === inspectionSelector.bindingId &&
         graphLine.sourceOrder === inspectionSelector.sourceOrder &&
+        (!graphCarry || graphCarryRetired && graphCarryRuns === 1 && geometryCarryValues.has(graphCarry.carryBindingId)) &&
         graphLine.acceptsExactFrame(options.moduleMaterialization, root)
     }) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
@@ -3030,6 +3035,14 @@ export const evaluateElements = (
       const immutableForGroupPlan = options.bindingVersions?.immutableForGroups?.get(
         mutationOwner?.ownerStatementId ?? (sourceElement ?? element).id
       );
+      const tracksGraphCarry = graphCarry && graphLine?.elementId === element.id && !sourceElement &&
+        mutationOwner?.ownerStatementId === graphCarry.ownerStatementId &&
+        immutableForGroupPlan?.ownerStatementId === graphCarry.ownerStatementId;
+      let selectedNextCommitted = false;
+      if (tracksGraphCarry) {
+        graphCarryRuns++;
+        graphCarryRetired = false;
+      }
       const selectGeometryCarryTarget = (
         plan: import("@nuinuicad/nui-language").ImmutableGeometryCarryTargetPlan,
         sourceOrder: number,
@@ -3279,6 +3292,9 @@ export const evaluateElements = (
           const next = resolvedTarget
             ? resolveGeometryTargetForEvaluation(resolvedTarget, carry.nextSourceOrder, lookupBinding, snapshot)
             : undefined;
+          if (tracksGraphCarry && carry.bindingId === graphCarry.carryBindingId) {
+            selectedNextCommitted = !!next && next.kind !== "unavailable" && resolvedTarget?.statementId === graphCarry.nextElementId;
+          }
           if (next && next.kind !== "unavailable") nextValues.set(carry.bindingId, next);
           else if (hasGeometryMembers() &&
             resolvedTarget?.kind === "geometryValueForBinder" &&
@@ -3772,6 +3788,7 @@ export const evaluateElements = (
           ? withGeometryBinder(iterationBindingId, undefined, runOrderedForGroup)
           : runOrderedForGroup();
         const completion = outcome === "completed" ? "complete" : "aborted";
+        if (tracksGraphCarry) graphCarryRetired = completion === "complete" && selectedNextCommitted;
         if (observeLocalRange && conditionRequest) {
           conditionFrame = undefined;
           conditionReceipt = undefined;
@@ -5073,9 +5090,10 @@ export const evaluateElements = (
     inspectionResult = inspection.result(publishedDrawableInspection);
   } else if (inspection && inspectionSelector?.ownerKind === undefined && inspectionSelector) {
     const binding = publishedComputedScalarBindings?.get(inspectionSelector.bindingId);
-    const terminalsProven = !graphLine || graphLine.selectedModuleInstanceIds.every(instanceId =>
-      instanceBaseGeometry.has(instanceId) && evaluatedElementIds.has(instanceId) &&
-      effectiveEnabledIds.has(instanceId) && !conditionInactiveElementIds.has(instanceId));
+    const terminalsProven = !graphLine || (!graphCarry || graphCarryRetired && graphCarryRuns === 1) &&
+      graphLine.selectedModuleInstanceIds.every(instanceId =>
+        instanceBaseGeometry.has(instanceId) && evaluatedElementIds.has(instanceId) &&
+        effectiveEnabledIds.has(instanceId) && !conditionInactiveElementIds.has(instanceId));
     if (inspectionSelector.mode === "ordinary") {
       inspectionResult = inspection.result(terminalsProven && !linearMutationEnabled ? binding : undefined);
     } else {

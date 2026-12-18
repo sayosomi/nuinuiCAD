@@ -6,7 +6,8 @@ import type { ModuleDefinitionSemantic } from "./moduleSemanticTypes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { proveModuleInstance, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import type { DslSpan } from "./dslTypes";
-import { materializedRuntimeElementId } from "./moduleMaterialization";
+import { materializedRuntimeElementId, moduleOwnerIdFor } from "./moduleMaterialization";
+import { moduleCarryBindingIdFor } from "./moduleGeometryRuntimeLowering";
 
 const sameSpan = (a: DslSpan, b: DslSpan) => a.start === b.start && a.end === b.end;
 const finalStage = (path: readonly string[] | undefined) => !path || sameRuntimePath(path, ["final"]);
@@ -16,7 +17,8 @@ const sameIdentity = (a: QualifiedIdentity | undefined, b: QualifiedIdentity | u
 
 type Selection =
   | { kind: "property"; span: DslSpan }
-  | { kind: "builtinArgument"; span: DslSpan; slot: number };
+  | { kind: "builtinArgument"; span: DslSpan; slot: number }
+  | { kind: "carryProperty"; span: DslSpan; carryBindingId: string; ownerStatementId: string; nextElementId: string };
 
 const graphReadAuthority = (compiled: CompiledDslDocument) => {
   const runtime = compiled.moduleRuntimeContext;
@@ -398,4 +400,76 @@ export const proveGraphRootGeneratedLineRead = (
       loopStatement.type !== "forGroup" || !loopStatement.payloadSpans.min || !loopStatement.payloadSpans.max ||
       !loopStatement.payloadSpans.step || loopStatement.forCarries?.length) return null;
   return { node, index, brackets: authored.occurrenceRange, templateId, loopId: loop.id };
+};
+
+
+/** Exact Graph-local final carry consumer. This establishes the plan and
+ * actual Module owner, not successful retirement (observed by each engine). */
+export const proveGraphDefinitionCarryRead = (
+  compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic, statementId: string,
+  node: TypedScalarExpression, selected: { path: readonly string[]; ids: readonly string[] }
+) => {
+  const authority = graphReadAuthority(compiled);
+  if (!authority || node.kind !== "geometryProperty" || node.type?.kind !== "number" ||
+      node.elementId !== null || node.property !== "startAngleDeg" || !node.geometryCarryBindingId ||
+      node.geometryCarryPointKey !== undefined || node.geometryValueOccurrence || node.geometryValueBinderId ||
+      node.collectionValueId !== undefined || node.geometryCollectionPropertyArgument ||
+      node.forGroupOccurrenceTemplateElementId || node.stagePath !== undefined) return null;
+  const { runtime, materialization, root, map } = authority;
+  const rootDoc = runtime.documentFor(root.documentId);
+  const index = map.statementIndexByStatementId?.get(statementId);
+  const planCost = definition.localScalars.length + (definition.immutableCarries?.length ?? 0) + selected.ids.length;
+  if (!rootDoc || !selected.ids.length || selected.ids.length !== selected.path.length || planCost >= 20_000 ||
+      definition.identity?.documentId !== root.documentId || definition.identity.localIdentity !== definition.statementId ||
+      rootDoc.moduleSemanticAnalysis.definitionsByStatementId.get(definition.statementId) !== definition ||
+      rootDoc.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId ||
+      index === undefined || rootDoc.statementIdByStatementIndex.get(index) !== statementId ||
+      map.statementIdByStatementIndex?.get(index) !== statementId) return null;
+  const ast = definition.localScalars.find(local => local.statementId === statementId && local.statementIndex === index)?.initializer;
+  const property = ast?.geometryProperties.length === 1 ? ast.geometryProperties[0] : undefined;
+  const target = property?.target;
+  if (!ast || property?.resolution !== "resolved" || target?.kind !== "geometryCarry" || target.geometryKind !== "path" ||
+      target.bindingId !== bindingIdForStableStatementId(target.statementId) ||
+      target.pointKey !== undefined || target.property !== node.property || property.property !== node.property ||
+      !sameSpan(ast.ast.span, node.span) || !sameSpan(property.span, node.span) ||
+      !sameSpan(property.propertySpan, node.propertySpan) || !sameSpan(property.elementNameSpan, node.elementNameSpan)) return null;
+  const carry = definition.immutableCarries?.find(entry => `${entry.bindingId}:${entry.name}` === target.bindingId &&
+    entry.statementIndex === target.statementIndex);
+  const owner = carry && compiled.statements[carry.statementIndex];
+  if (!carry || carry.valueType.kind !== "path" || carry.statementIndex >= index ||
+      rootDoc.statementIdByStatementIndex.get(carry.statementIndex) !== carry.statementId ||
+      owner?.kind !== "element" || owner.type !== "forGroup" || !owner.forCarries?.[carry.carryIndex] ||
+      owner.forCarries[carry.carryIndex]!.name !== carry.name) return null;
+  const elementId = materializedRuntimeElementId("moduleBody", [...selected.path, carry.statementId]);
+  const origin = materialization.originByRuntimeElementId.get(elementId);
+  const identity = materialization.runtimeIdentityByElementId.get(elementId);
+  const execution = compiled.moduleForGroupExecutionOwnerByElementId?.get(elementId);
+  const ownerStatementId = moduleOwnerIdFor(selected.path, carry.statementId);
+  const carryBindingId = moduleCarryBindingIdFor(selected.path, target.bindingId);
+  const plan = compiled.bindingVersions?.immutableForGroups?.get(ownerStatementId);
+  if (origin?.kind !== "moduleBody" || identity?.kind !== "moduleBody" ||
+      origin.sourceStatementIndex !== carry.statementIndex || origin.sourceStatementId !== carry.statementId ||
+      !sameIdentity(origin.moduleDefinitionIdentity, definition.identity) ||
+      !sameIdentity(origin.sourceIdentity, { documentId: root.documentId, localIdentity: carry.statementId }) ||
+      !sameRuntimePath(origin.runtimeInstancePath, selected.path) || !sameRuntimePath(identity.path, [...selected.path, carry.statementId]) ||
+      !execution || execution.elementId !== elementId || execution.ownerStatementId !== ownerStatementId ||
+      !plan || plan.ownerStatementId !== ownerStatementId || execution.scopeId !== plan.executionOwner?.scopeId ||
+      execution.exitSourceOrder !== plan.executionOwner.exitSourceOrder || execution.iterationBindingId !== plan.executionOwner.iterationBindingId ||
+      plan.geometryCarries?.length !== 1 || plan.geometryCarries[0]?.bindingId !== carryBindingId ||
+      node.geometryCarryBindingId !== carryBindingId) return null;
+  const lowered = plan.geometryCarries[0]!;
+  const next = lowered.nextTarget;
+  // The first route is one directly lowered next path, never a different
+  // binder, construction, conditional arm, or collection guess.
+  if (lowered.declaredType.kind !== "path" || (next.kind !== undefined && next.kind !== "drawable") ||
+      !next.statementId || next.geometryType !== "path" || next.pointKey !== undefined || !finalStage(next.stagePath)) return null;
+  const versionId = moduleScalarDeclarationVersionIdFor(selected.path, definition.statementId, statementId);
+  const version = compiled.bindingVersions?.versionsById.get(versionId);
+  if (version?.kind !== "declare" || version.initializer !== node || version.id !== versionId ||
+      version.bindingId !== moduleScalarBindingIdFor(selected.path, definition.statementId, statementId) ||
+      version.control.kind !== "linear" || version.control.ownerChain.length || version.initialState.kind === "poisoned" ||
+      version.sourceOrder < lowered.nextSourceOrder) return null;
+  return makeReceipt(materialization, node, {
+    kind: "carryProperty", span: node.propertySpan, carryBindingId, ownerStatementId, nextElementId: next.statementId
+  }, { elementId, callerInstanceId: selected.ids[0]!, ids: selected.ids, backingSource: origin.sourceIdentity!, backing: "module" }, version);
 };

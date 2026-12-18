@@ -335,6 +335,7 @@ export const createScalarInspectionCapture = (
     acceptsFrame: (root: TypedScalarExpression) => boolean;
     elementId: string;
     argumentSlot?: number;
+    carryBindingId?: string;
   }
 ): ScalarInspectionCapture => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
@@ -409,8 +410,10 @@ export const createScalarInspectionCapture = (
         }
         return true;
       };
-      const proveCarry = allowOptional && !limits && publishedEscapedCarry && selector.mode === "ordered"
-        ? (bindingId: string) => publishedEscapedCarry(bindingId, selector.sourceOrder, chargeProof) : undefined;
+      const proveCarry = graphLine?.carryBindingId
+        ? (bindingId: string) => bindingId === graphLine.carryBindingId
+        : allowOptional && !limits && publishedEscapedCarry && selector.mode === "ordered"
+          ? (bindingId: string) => publishedEscapedCarry(bindingId, selector.sourceOrder, chargeProof) : undefined;
       const generatedIndices = new Map<ScalarExpressionResolvedGeometryTarget, TypedScalarExpression>();
       const pending = [root];
       const boundedGeneratedRoot = limits?.borrowedGeometryRoot === root;

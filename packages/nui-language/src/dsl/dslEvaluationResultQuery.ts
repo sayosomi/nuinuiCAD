@@ -1,4 +1,4 @@
-import { proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
+import { proveGraphDefinitionCarryRead, proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
@@ -3013,10 +3013,13 @@ const queryModuleLocal = (compiled: CompiledDslDocument, site: NonNullable<Retur
     moduleScalarDeclarationVersionIdFor(selected.path, definition.statementId, statementId), type, statementIndex);
   if (!binding || binding.initializer.span.start < initializer.start || binding.initializer.span.end > initializer.end) return null;
   const rootNode = binding.initializer;
-  if (runtime && rootNode.kind === "geometryProperty" && rootNode.property === "length") {
+  if (runtime && rootNode.kind === "geometryProperty" &&
+      (rootNode.property === "length" || rootNode.geometryCarryBindingId !== undefined)) {
     const proofToken = declarationHit ? statement.nameSpan : rootNode.propertySpan;
     if (classifyDslCaretHit(caretSpan(proofToken), local, logical.logicalText.length) !== "none") {
-      const graphLineRead = proveGraphDefinitionLineRead(compiled, definition, statementId, rootNode, selected);
+      const graphLineRead = rootNode.geometryCarryBindingId === undefined
+        ? proveGraphDefinitionLineRead(compiled, definition, statementId, rootNode, selected)
+        : proveGraphDefinitionCarryRead(compiled, definition, statementId, rootNode, selected);
       const physical = graphLineRead && physicalSpanForLogicalRange(map, logical, proofToken);
       const token = physical && physical.segments.length === 1 ? physical.segments[0] : undefined;
       if (!graphLineRead || !token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;

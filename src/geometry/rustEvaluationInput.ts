@@ -25,7 +25,8 @@ type SelectedGraphLineProof = {
   elementId: string;
   instanceIds: readonly string[];
   backing: "root" | "module";
-  selection: { kind: "property" } | { kind: "builtinArgument"; slot: number };
+  selection: { kind: "property" } | { kind: "builtinArgument"; slot: number } |
+    { kind: "carryProperty"; carryBindingId: string; ownerStatementId: string; nextElementId: string };
 };
 
 const rustGeometryInputTarget = (target: GeometryInputTarget): GeometryInputTarget => {
@@ -131,7 +132,9 @@ export const buildRustEvaluationInput = (
     ? { bindingId: graph.bindingId, sourceOrder: graph.sourceOrder, elementId: graph.elementId,
       instanceIds: graph.selectedModuleInstanceIds, backing: graph.backing,
       selection: graph.selection.kind === "property" ? { kind: "property" }
-        : { kind: "builtinArgument", slot: graph.selection.slot } }
+        : graph.selection.kind === "builtinArgument" ? { kind: "builtinArgument", slot: graph.selection.slot }
+          : { kind: "carryProperty", carryBindingId: graph.selection.carryBindingId,
+            ownerStatementId: graph.selection.ownerStatementId, nextElementId: graph.selection.nextElementId } }
     : undefined;
   return {
     elements,

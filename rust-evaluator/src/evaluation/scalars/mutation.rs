@@ -63,6 +63,7 @@ pub(crate) struct ScalarMutationResolver<'a> {
     program: &'a ValidatedBindingVersions,
     inspection_selector: Option<&'a InspectionSelector>,
     inspection: Option<InspectionFrame>,
+    graph_carry_inspection: Option<GraphCarryInspection>,
     current: HashMap<BindingId, ScalarEvaluation>,
     next_version_index: usize,
     pending_dependency_versions: Vec<usize>,
@@ -72,6 +73,13 @@ pub(crate) struct ScalarMutationResolver<'a> {
     loop_conditional_results: Vec<HashMap<String, Option<String>>>,
     frames: Vec<ScopeFrame>,
     collection_carry_snapshots: HashMap<String, CollectionCarrySnapshot>,
+}
+
+#[derive(Default)]
+struct GraphCarryInspection {
+    invocations: u8,
+    next_committed: bool,
+    retired: bool,
 }
 
 pub(crate) struct DependencyBindingSchedule<'a> {
@@ -101,6 +109,7 @@ impl<'a> ScalarMutationResolver<'a> {
             program,
             inspection_selector: None,
             inspection: None,
+            graph_carry_inspection: None,
             geometry_requests: Default::default(),
             geometry_collection_generation_by_owner: HashMap::new(),
             current: HashMap::new(),
@@ -116,13 +125,23 @@ impl<'a> ScalarMutationResolver<'a> {
     }
     pub(crate) fn with_inspection(mut self, selector: Option<&'a InspectionSelector>) -> Self {
         self.inspection_selector = selector;
+        self.graph_carry_inspection = selector
+            .and_then(InspectionSelector::graph_carry_witness)
+            .map(|_| GraphCarryInspection::default());
         self
     }
 
     pub(crate) fn inspected_owner(&self, evaluation: &Value) -> Option<Value> {
-        self.inspection
-            .as_ref()?
-            .result(self.inspection_selector?, evaluation)
+        let selector = self.inspection_selector?;
+        if selector.graph_carry_witness().is_some()
+            && !self
+                .graph_carry_inspection
+                .as_ref()
+                .is_some_and(|proof| proof.invocations == 1 && proof.retired)
+        {
+            return None;
+        }
+        self.inspection.as_ref()?.result(selector, evaluation)
     }
 
     pub(crate) fn advance_before_statement(
@@ -979,6 +998,15 @@ impl<'a> ScalarMutationResolver<'a> {
                             expression,
                             state,
                             &|binding_id, charge| {
+                                let selected_graph_carry = selector.graph_carry_witness();
+                                if selected_graph_carry.is_some_and(|(_, _, expected, _)| {
+                                    binding_id != expected
+                                        || !self.graph_carry_inspection.as_ref().is_some_and(
+                                            |proof| proof.invocations == 1 && proof.retired,
+                                        )
+                                }) {
+                                    return false;
+                                }
                                 if !charge() {
                                     return false;
                                 }
