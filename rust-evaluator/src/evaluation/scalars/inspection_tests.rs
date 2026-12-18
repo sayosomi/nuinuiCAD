@@ -615,3 +615,150 @@ fn optional_coalesce_selected_right_needs_exact_enclosing_witness() {
     let foreign = InspectionSelector::parse(&foreign).unwrap();
     assert!(InspectionFrame::with_drawable_proof(&foreign, &root, |_| true).is_none());
 }
+
+#[test]
+fn drawable_legacy_ordinary_and_ordered_addresses_observe_actual_free_point_commit() {
+    use crate::evaluation::evaluate_document;
+    let element = json!({
+        "id":"p", "name":"Point", "type":"freePoint", "activity":"visible",
+        "x":{"kind":"expression","expression":"2 + 3 + 4"},
+        "y":{"kind":"expression","expression":"1 + 6 + 2"},
+    });
+    let evaluate = |request| evaluate_document(serde_json::from_value(request).unwrap()).unwrap();
+    for mode in ["ordinary", "ordered"] {
+        let mut request = json!({"elements":[element.clone()]});
+        if mode == "ordered" {
+            request["bindingVersions"] = json!({
+                "versions": [], "elementSourceOrders": [{"elementId":"p", "sourceOrder":0}]
+            });
+        }
+        let baseline = evaluate(request.clone());
+        assert_eq!(baseline.computed_geometry[0]["x"].as_f64(), Some(9.0));
+        assert_eq!(baseline.computed_geometry[0]["y"].as_f64(), Some(9.0));
+        for (axis, operator, value, end) in [("x", 2, 5.0, 5), ("y", 2, 7.0, 5), ("x", 6, 9.0, 9)] {
+            let selector = json!({
+                "ownerKind":"drawableLegacyNumeric","mode":mode,"elementId":"p","parameterKey":axis,
+                "rootSpan":{"start":0,"end":9},
+                "targetSpan":{"start":operator,"end":operator+1},"targetPath":[]
+            });
+            request["inspectionSelector"] = selector.clone();
+            let result = evaluate(request.clone());
+            assert_eq!(result.computed_geometry, baseline.computed_geometry);
+            assert!(result.errors.is_empty());
+            assert_eq!(
+                result.inspection_result,
+                Some(json!({
+                    "selector":selector, "status":"ok", "ownerRoot":{"kind":"number","value":9.0},
+                    "nodes":[{"path":[],"span":{"start":0,"end":end},"value":{"kind":"number","value":value}}]
+                }))
+            );
+        }
+    }
+}
+
+#[test]
+fn drawable_legacy_address_fails_closed_on_stale_wrong_or_uncommitted_slots() {
+    use crate::evaluation::evaluate_document;
+    let element = json!({
+        "id":"p", "name":"Point", "type":"freePoint", "activity":"visible",
+        "x":{"kind":"expression","expression":"2 + 3 + 4"}, "y":9,
+    });
+    let selector = json!({
+        "ownerKind":"drawableLegacyNumeric","mode":"ordinary","elementId":"p","parameterKey":"x",
+        "rootSpan":{"start":0,"end":9},"targetSpan":{"start":2,"end":3},"targetPath":[]
+    });
+    let evaluate = |elements, selector| {
+        evaluate_document(
+            serde_json::from_value(json!({
+                "elements":elements, "inspectionSelector":selector,
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    for (field, bad) in [
+        ("rootSpan", json!({"start":0,"end":10})),
+        ("targetSpan", json!({"start":3,"end":4})),
+        ("mode", json!("ordered")),
+        ("parameterKey", json!("y")),
+        ("elementId", json!("other")),
+    ] {
+        let mut wrong = selector.clone();
+        wrong[field] = bad;
+        assert_eq!(
+            evaluate(vec![element.clone()], wrong.clone()).inspection_result,
+            Some(json!({"selector":wrong,"status":"unavailable","reason":"not-provable"})),
+        );
+    }
+    let mut broken = element.clone();
+    broken["y"] = json!({"kind":"expression","expression":"1/0"});
+    let result = evaluate(vec![broken], selector.clone());
+    assert!(result.computed_geometry.is_empty());
+    assert_eq!(result.errors.len(), 1);
+    assert_eq!(
+        result.inspection_result,
+        Some(json!({"selector":selector,"status":"unavailable","reason":"not-provable"})),
+    );
+    let result = evaluate(vec![element.clone(), element], selector.clone());
+    assert_eq!(
+        result.inspection_result,
+        Some(json!({"selector":selector,"status":"unavailable","reason":"not-provable"})),
+    );
+    let mut malformed = selector;
+    malformed["targetPath"] = json!([{"role":"left"}]);
+    assert!(evaluate(Vec::<Value>::new(), malformed)
+        .inspection_result
+        .is_none());
+}
+
+#[test]
+fn drawable_legacy_dispatch_uses_only_the_actual_legacy_sidecar() {
+    use crate::evaluation::evaluate_document;
+    let expression = "2 + n + 4";
+    let selector = json!({
+        "ownerKind":"drawableLegacyNumeric","mode":"ordered","elementId":"p","parameterKey":"x",
+        "rootSpan":{"start":0,"end":9},"targetSpan":{"start":2,"end":3},"targetPath":[]
+    });
+    let mut request = json!({
+        "inspectionSelector": selector,
+        "elements":[{"id":"p","name":"P","type":"freePoint","activity":"visible",
+            "x":{"kind":"expression","expression":expression},"y":0}],
+        "bindingVersions": {
+            "versions": [{
+                "versionId":"version:n","statementId":"version:n","kind":"declare",
+                "bindingId":"binding:n","bindingKind":"const","declaredType":{"kind":"number"},
+                "sourceOrder":0,"scopeId":"scope:root",
+                "control":{"scopeId":"scope:root","ownerChain":[],"kind":"linear"},
+                "initialState":{"kind":"uncomputed"},
+                "initializer":{"kind":"numberLiteral","span":{"start":0,"end":1},"value":5,"type":{"kind":"number"}}
+            }],
+            "elementSourceOrders":[{"elementId":"p","sourceOrder":1}]
+        },
+        "scalarExpressionPayload":{"numericBindings":[{
+            "elementId":"p","parameterKey":"x","expression":expression,
+            "references":[{"bindingId":"binding:n","name":"n","expressionStart":4,"expressionEnd":5}]
+        }]}
+    });
+    let evaluate = |request| evaluate_document(serde_json::from_value(request).unwrap()).unwrap();
+    let actual = evaluate(request.clone());
+    assert!(actual.errors.is_empty(), "{:?}", actual.errors);
+    assert_eq!(actual.computed_geometry[0]["x"].as_f64(), Some(11.0));
+    assert_eq!(
+        actual.inspection_result,
+        Some(json!({
+            "selector":selector,"status":"ok","ownerRoot":{"kind":"number","value":11.0},
+            "nodes":[{"path":[],"span":{"start":0,"end":5},"value":{"kind":"number","value":7.0}}]
+        }))
+    );
+    request["scalarExpressionPayload"]["numericBindings"][0]["typedExpression"] = json!({
+        "kind":"numberLiteral","span":{"start":0,"end":9},"value":11,"type":{"kind":"number"}
+    });
+    let typed = evaluate(request);
+    assert_eq!(typed.computed_geometry, actual.computed_geometry);
+    assert_eq!(
+        typed.inspection_result,
+        Some(json!({
+            "selector":selector,"status":"unavailable","reason":"not-provable"
+        }))
+    );
+}

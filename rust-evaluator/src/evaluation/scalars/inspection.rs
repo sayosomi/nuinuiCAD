@@ -369,8 +369,12 @@ fn transformation_selector_bound(
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum DrawableNumericOwnerKind {
-    DrawableNumeric,
-    DrawableNumericLiteral,
+    #[serde(rename = "drawableNumeric")]
+    Typed,
+    #[serde(rename = "drawableNumericLiteral")]
+    Literal,
+    #[serde(rename = "drawableLegacyNumeric")]
+    Legacy,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -409,10 +413,58 @@ impl DrawableNumericInspectionSelector {
     }
 
     pub(crate) fn is_literal(&self) -> bool {
-        matches!(
-            self.owner_kind,
-            DrawableNumericOwnerKind::DrawableNumericLiteral
-        )
+        matches!(self.owner_kind, DrawableNumericOwnerKind::Literal)
+    }
+
+    pub(crate) fn is_legacy(&self) -> bool {
+        matches!(self.owner_kind, DrawableNumericOwnerKind::Legacy)
+    }
+
+    pub(crate) fn legacy_expression<'a>(&self, element: &'a Value) -> Option<&'a str> {
+        if !self.is_legacy() || self.terminal_kind(element).is_none() {
+            return None;
+        }
+        let slot = element.get(self.parameter_key())?;
+        let expression = slot.get("expression")?.as_str()?;
+        if slot.get("kind").and_then(Value::as_str) != Some("expression")
+            || expression.len() > MAX_BYTES
+            || self.root_span.end != expression.encode_utf16().count()
+        {
+            return None;
+        }
+        let operator = expression.encode_utf16().nth(self.target_span.start)?;
+        matches!(operator, 43 | 45 | 42 | 47).then_some(expression)
+    }
+
+    pub(crate) fn legacy_operator_range(&self) -> std::ops::Range<usize> {
+        self.target_span.start..self.target_span.end
+    }
+
+    pub(crate) fn legacy_result(
+        &self,
+        owner_root: f64,
+        consumed: std::ops::Range<usize>,
+        child: f64,
+    ) -> Option<Value> {
+        let span = Span {
+            start: consumed.start,
+            end: consumed.end,
+        };
+        if !self.is_legacy()
+            || !owner_root.is_finite()
+            || !child.is_finite()
+            || !self.root_span.contains(span)
+            || span.start >= self.target_span.start
+            || self.target_span.end >= span.end
+            || self.bound()?.checked_add(256)? > MAX_BYTES
+        {
+            return None;
+        }
+        let result = json!({
+            "selector": self, "status":"ok", "ownerRoot":{"kind":"number","value":owner_root},
+            "nodes":[{"path":[],"span":span,"value":{"kind":"number","value":child}}]
+        });
+        (serde_json::to_vec(&result).ok()?.len() <= MAX_BYTES).then_some(result)
     }
 
     pub(crate) fn owner_is_ordinary(&self, state: &EvaluationState) -> bool {
@@ -421,6 +473,12 @@ impl DrawableNumericInspectionSelector {
 
     pub(crate) fn terminal_kind(&self, element: &Value) -> Option<&'static str> {
         let key = self.parameter_key();
+        if self.is_legacy() {
+            return (element_type(element) == Some("freePoint")
+                && matches!(key, "x" | "y")
+                && element.get("parentGroupId").map_or(true, Value::is_null))
+            .then_some("point");
+        }
         match (element_type(element)?, key) {
             ("freePoint", "x" | "y") | ("polarOffsetPoint", "angleDeg" | "distance") => {
                 Some("point")
@@ -440,7 +498,7 @@ impl DrawableNumericInspectionSelector {
         if fields.len() != 7
             || !matches!(
                 fields.get("ownerKind")?.as_str()?,
-                "drawableNumeric" | "drawableNumericLiteral"
+                "drawableNumeric" | "drawableNumericLiteral" | "drawableLegacyNumeric"
             )
         {
             return None;
@@ -471,6 +529,13 @@ impl DrawableNumericInspectionSelector {
                 && (selector.root_span.start != 0
                     || selector.root_span != selector.target_span
                     || !selector.target_path.is_empty())
+            || selector.is_legacy()
+                && (selector.root_span.start != 0
+                    || !selector.target_path.is_empty()
+                    || !matches!(selector.parameter_key(), "x" | "y")
+                    || selector.target_span.end - selector.target_span.start != 1
+                    || selector.root_span.start == selector.target_span.start
+                    || selector.root_span.end == selector.target_span.end)
             || selector.bound()? > MAX_BYTES
         {
             return None;
@@ -492,6 +557,8 @@ impl DrawableNumericInspectionSelector {
                 "ownerKind",
                 string_bound(if self.is_literal() {
                     "drawableNumericLiteral"
+                } else if self.is_legacy() {
+                    "drawableLegacyNumeric"
                 } else {
                     "drawableNumeric"
                 })?,

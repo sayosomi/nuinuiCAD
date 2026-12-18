@@ -1109,6 +1109,7 @@ pub(crate) fn apply_numeric_bindings_at_recipe_position(
 
 /// Identity is supplied by the caller for one already selected frame/slot.
 /// The authored sidecar owner and actual runtime element can differ in a loop.
+#[derive(Clone)]
 pub(crate) struct LegacyNumericBindingSelection<'a> {
     pub(crate) element_id: &'a str,
     pub(crate) binding_owner_id: &'a str,
@@ -1120,8 +1121,18 @@ pub(crate) struct LegacyNumericBindingSelection<'a> {
 
 #[derive(Clone, Copy)]
 pub(crate) enum LegacyNumericBindingSelectionKind {
+    // The current wire selector admits only operators. Whole-node selection
+    // is exercised by the materialization tests but is not exposed yet.
+    #[allow(dead_code)]
     Consumed,
     Operator,
+}
+
+pub(crate) fn legacy_projection_without_bindings<'a>(
+    element: &Value,
+    selection: LegacyNumericBindingSelection<'a>,
+) -> Option<LegacyNumericBindingProjection<'a>> {
+    LegacySpliceProjection::new(element, selection)?.finish(element)
 }
 
 pub(crate) fn apply_numeric_bindings_for_legacy_observation<'a>(
