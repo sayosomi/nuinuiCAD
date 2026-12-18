@@ -3094,7 +3094,7 @@ it("#2152 reuses one real Rust attempt for each provable singleton and copies th
   const lines = [
     "nui 1", "// 縫い代🧵",
     "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 3)",
-    "const offset: number = -12", "for i in range(min: 0, max: 0, step: 1) {",
+    "const offset: number = -12", "for i in range(min: 0, max: 1, step: 2) {",
     "  point P = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
     "  point Q = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
     "}"
@@ -3136,8 +3136,8 @@ it("#2152 reuses one real Rust attempt for each provable singleton and copies th
     expect(request).toHaveBeenCalledTimes(3);
     expect(mocks.clipboard).toHaveBeenCalledTimes(2);
 
-    for (const bounds of ["min: 0, max: 1, step: 1", "min: 0, max: offset + 12, step: 1"]) {
-      const ambiguousLines = lines.map(line => line.replace("min: 0, max: 0, step: 1", bounds));
+    for (const bounds of ["min: 0, max: 1, step: 1", "min: 1, max: 0, step: 2", "min: 0, max: offset + 12, step: 1"]) {
+      const ambiguousLines = lines.map(line => line.replace("min: 0, max: 1, step: 2", bounds));
       const ambiguous = setup(ambiguousLines.join("\r\n"), "en", true, true, true);
       ambiguous.fixture.editor.selection.active = { line: 6, character: lines[6]!.indexOf("+ offset") };
       await ambiguous.run();
@@ -3177,7 +3177,7 @@ it("#2152 displays one real ordered generated operator only for a scheduler-owne
   const point = "  point P = coordinate(x: offset + i + 4, y: 0)";
   const others = ["nui 1", "const offset: number = -12",
     "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
-    "  next unrelated = unrelated + 1", "}", "for i in range(min: 0, max: 0, step: 1) {"];
+    "  next unrelated = unrelated + 1", "}", "for i in range(min: 0, max: 1, step: 2) {"];
   try {
     const { fixture, run, request, pickers } = setup([...others, "  const localWitness: number = i", point, "}"].join("\n"),
       "en", true, true, true);

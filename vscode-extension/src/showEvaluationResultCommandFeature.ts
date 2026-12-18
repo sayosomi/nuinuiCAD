@@ -586,7 +586,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const generatedOwner = requestedGenerated && semantic.sourceElementsByStatementIndex.get(requestedGenerated.ownerStatementIndex);
     const singletonBinder = requestedGenerated && generatedOwner?.type === "forGroup" &&
       generatedOwner.id === requestedGenerated.ownerElementId && !generatedOwner.iterationSource &&
-      typeof generatedOwner.min === "number" && generatedOwner.min === generatedOwner.max && Number.isFinite(generatedOwner.min) &&
+      typeof generatedOwner.min === "number" && Number.isFinite(generatedOwner.min) &&
+      typeof generatedOwner.max === "number" && Number.isFinite(generatedOwner.max) && generatedOwner.min <= generatedOwner.max &&
       typeof generatedOwner.step === "number" && Number.isFinite(generatedOwner.step) &&
       generatedOwner.step > 0 && generatedOwner.min + generatedOwner.step > generatedOwner.max &&
       !["min", "max", "step"].some(key => semantic.numericBindings?.has(
