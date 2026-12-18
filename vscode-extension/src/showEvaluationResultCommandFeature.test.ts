@@ -5140,10 +5140,9 @@ it.each([false,true])("#2160 registered Source proves only the last committed di
           ...proof, selection: { ...proof.selection, generatedNextTemplateId: proof.elementId }
         } }
       });
-      const { inspectionResult: refused, ...ordinary } = wrong;
-      const { inspectionResult: _selectedResult, ...selectedOrdinary } = selectedRust!;
+      const refused = wrong.inspectionResult;
       expect(refused?.status).toBe("unavailable");
-      expect(ordinary).toEqual(selectedOrdinary);
+      expect(wrong).toEqual({ ...selectedRust!, inspectionResult: refused });
     }
   }finally{await rust.dispose();}
 });
