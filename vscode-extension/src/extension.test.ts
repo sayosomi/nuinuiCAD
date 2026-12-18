@@ -27240,6 +27240,72 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
 });
 
 
+it("#2607 registered Module endpoint Pick omits the extract that depends on its own curve", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2607-")));
+  const root = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const operand = "Closed::Seed.Part#start";
+  const source = [
+    "nui 1", 'import "./library.nui" as lib', "instance External = lib::Public()",
+    "module Draft() {", "group Piece {",
+    "line Safe = segment(start: (0, 0), end: (20, 0))",
+    "group Closed {", "transformCopy Seed(startPoint: (0,2), parts: [Part: Safe])", "}",
+    "curve Outline = bezier(", "  start: " + operand + ",", "  end: (20, 10),", "  startAngle: 10, startLength: 2, endAngle: 0, endLength: 2", ")",
+    "extract Cut(source: Outline, parts: [Top: start..end])",
+    "group Sibling {", "extract Cut(source: Safe, parts: [Top: start..end])", "}",
+    "}", "}", "example {", "instance Demo = Draft()", "}"
+  ].join("\n");
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const host = createVscodeModuleMultiDocumentHost(registry, true);
+  const rust = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+  });
+  let panel: TestPanel | undefined;
+  try {
+    await writeFile(root, source);
+    await writeFile(library, "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n");
+    const doc = documentFor(root, `file://${root}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const at = doc.positionAt(source.indexOf(operand) + 2);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    mocks.evaluateRust = rust.evaluateInput;
+    setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+      (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+    const canvas = panel = openPanelFor(editor);
+    canvas.webview.postMessage.mockResolvedValue(true);
+    const receive = messageHandlerFor(canvas);
+    await receive({ type: "webviewReady" });
+    const native = doc as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", owner: "multi-document" }));
+    await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+    await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+    const request = await vi.waitFor(() => {
+      const messages = canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      const start = messages.findLast(message => message.type === "referencePickStartRequest");
+      if (!start || start.mode !== "target-bound") throw new Error("Missing registered point Pick");
+      return start;
+    });
+    expect(request.graphSnapshot, "registered Host must publish the actual saved Graph Pick snapshot").toBeDefined();
+    const started = request.graphSnapshot!.result;
+    if (started.status !== "started") throw new Error("Point Pick failed: " + started.status);
+    expect(started.candidateReferences).toContainEqual(expect.objectContaining({
+      authoredMember: { receiver: expect.stringMatching(/Sibling::Cut$/), name: "Top" }, pointKey: "start"
+    }));
+    expect(started.candidateReferences.some(ref => ref.authoredMember?.name === "Top" &&
+      !ref.authoredMember.receiver.includes("Sibling"))).toBe(false);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(doc.getText()).toBe(source);
+  } finally {
+    panel?.dispose();
+    host.dispose();
+    registry.dispose();
+    await rust.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 describe("#2570 S2b2 registered mutation contract", () => {
   const body = (operation: string) => [
     "nui 1", "line A = segment(start:(0,0),end:(10,0))",
@@ -27273,7 +27339,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const editor = editorFor(doc);
       const operation=raw.split("\n").find(line=>/^(?:move|mirrorMove|edge)\s/.test(line))!;
       const operationFrom=raw.indexOf(operation);
-      const from=operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
+      const from=key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
       const to = from + value.length;
       const anchor = doc.positionAt(from), active = doc.positionAt(to);
       Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
@@ -27543,6 +27609,63 @@ describe("#2570 S2b2 registered mutation contract", () => {
         if(result?.kind!=="point")throw new Error("Missing production Rust dependent");
         expect(result.x).toBeCloseTo(wantX);expect(result.y).toBeCloseTo(wantY);
       }
+    });
+  });
+
+  it.each([["root", 0], ["module", 1]] as const)("#2609 starts and commits concrete multiline %s Edge endpoint %i", async (mode, ordinal) => {
+    const old = ordinal === 0 ? "Outer::Seam::A#end" : "Seam::B#start";
+    const replacement = ordinal === 0 ? "C" : "D";
+    const endpoint = ordinal === 0 ? "end" : "start";
+    const sibling = ordinal === 0 ? "B" : "A";
+    const source = [
+      "nui 1", ...(mode === "module" ? ["module Draft() {"] : []),
+      "group Outer {", "group Seam {",
+      "line A = segment(start: (0,0),end: (10,0))",
+      "line B = segment(start: (8,-2),end: (8,6))",
+      "line C = segment(start: (0,2),end: (10,2))",
+      "line D = segment(start: (6,-2),end: (6,6))",
+      "edge [", "  Outer::Seam::A#end, // preserve", "  Seam::B#start", "](index: 0)",
+      "point After = offset(from: " + (ordinal === 0 ? "C" : "A") + "#end, dx: 0, dy: 0)",
+      "}", "}", ...(mode === "module" ? ["}", "example {", "instance Demo = Draft()", "}"] : [])
+    ].join("\n");
+    await setupNative(source, "concrete-edge", old, async ({ run, replies, proof, doc, host, emit, patches, rust }) => {
+      await run();
+      const request = await vi.waitFor(() => {
+        const next = replies().findLast(item => item.type === "referencePickStartRequest");
+        if (!next || next.mode !== "target-bound") throw new Error("Expected a current endpoint Pick frame: " +
+          JSON.stringify({ mode: next?.mode, targetProof: next?.targetProof, warnings: mocks.showWarningMessage.mock.calls }));
+        return next;
+      });
+      expect(request.targetProof).toMatchObject({ range: proof, oldText: old, role: "endpoint", multiplicity: "single" });
+      const before = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+      if (!before || !isLastGoodDslDocument(before)) throw new Error("Expected the current concrete Edge snapshot");
+      const beforeEvaluation = evaluationPayloadToResult(await rust.evaluate(before.document.elements,
+        buildEvaluationOptions({ compiledDocument: before, evaluationLimitIndex: undefined })));
+      const started = startVscodeReferencePickCanvasSession({
+        request, authoritativeDocumentUri: doc.uri.toString(), authoritativeDocumentVersion: doc.version,
+        source: { normalizedSource: before.spans.sourceMap.source, sourceRevision: before.spans.sourceMap.sourceRevision },
+        compiled: before, evaluation: beforeEvaluation, evaluationIsCurrent: true
+      }).result;
+      if (started.status !== "started") throw new Error("Concrete Edge Canvas session: " + started.status);
+      expect(started.candidateReferences.some(ref => ref.base.split("::").at(-1) === sibling)).toBe(false);
+      const selected = started.candidateReferences.find(ref => ref.base.split("::").at(-1) === replacement && ref.pointKey === endpoint);
+      expect(selected).toBeDefined();
+      await emit(started);
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [selected] });
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: selected!.base + "#" + endpoint }]));
+      expect(doc.getText()).toBe(source.replace(old, selected!.base + "#" + endpoint));
+      const compiled = await vi.waitFor(async () => {
+        const value = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if (!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source !== doc.getText()) {
+          throw new Error("Expected the edited exact Edge snapshot");
+        }
+        return value;
+      });
+      const evaluation = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+      expect(evaluation.errors).toEqual([]);
+      const after = compiled.document.elements.find(element => element.name === "After")!;
+      expect(evaluation.computedGeometry.get(after.id)).toMatchObject({ kind: "point", x: ordinal === 0 ? 8 : 6, y: ordinal === 0 ? 2 : 0 });
     });
   });
 
@@ -28747,14 +28870,18 @@ it.each([
   }
 });
 
-it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit", "#2615 root const", "#2615 Module Example const", "#2615 saved external const"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit",
+  "#2611 nested Module reveal", "#2611 ambiguous Module reveal",
+  "#2615 root const", "#2615 Module Example const", "#2615 saved external const"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
   const revealConst = kind.startsWith("#2615");
   const externalConst = kind === "#2615 saved external const";
   const exampleConst = kind === "#2615 Module Example const";
-  const reverseReveal = kind === "#2596 root reveal";
+  const moduleReverseReveal = kind === "#2611 nested Module reveal";
+  const ambiguousModuleReveal = kind === "#2611 ambiguous Module reveal";
+  const reverseReveal = kind === "#2596 root reveal" || moduleReverseReveal || ambiguousModuleReveal;
   const fitMirror = kind === "#2597 Fit";
   const externalOccurrences = kind === "#2598 external occurrences";
-  const moduleExample = kind === "same-file Module Example" || externalOccurrences;
+  const moduleExample = kind === "same-file Module Example" || externalOccurrences || moduleReverseReveal || ambiguousModuleReveal;
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2558-host-canvas-")));
   const root = join(folder, "root.nui");
   const lib = join(folder, "lib.nui");
@@ -28774,6 +28901,24 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     "line Right = segment(start: (20, 10), end: (40, 10))",
     "line Upper = segment(start: (30, 55), end: (75, 55))",
     "line Preview = mirrorCopy(axis1: (0, 0), axis2: (30, 30), baseLines: [Right, Upper])"
+  ] : moduleReverseReveal || ambiguousModuleReveal ? [
+    "nui 1", 'import "./lib.nui" as lib', "module Face() {",
+    "  layer Stitch", "  layer Hide(visible: false)",
+    "  point AxisStart = coordinate(x: 0, y: 0)",
+    "  point AxisEnd = coordinate(x: 0, y: 30)",
+    "  group Piece {", "    group Seam in Stitch {",
+    "      line Right = segment(start: (20, 10), end: (40, 10))",
+    "      line Upper = segment(start: (20, 45), end: (40, 45))",
+    "      line Preview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right, Upper])",
+    "      line HiddenMirror in Hide = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right])",
+    "    }",
+    "    group Other {",
+    "      line Near = segment(start: (10, 80), end: (20, 80))",
+    "      line Preview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Near])",
+    "    }",
+    "  }", "}", "example {", "  instance Own = Face()",
+    ...(ambiguousModuleReveal ? ["  instance Second = Face()"] : []),
+    "  instance External = lib::Neighbor(dy: 10)", "}"
   ] : !moduleExample ? [
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
@@ -28785,7 +28930,20 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       : "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
     ...(reverseReveal ? [
       "layer Hide(visible: false)",
-      "line HiddenMirror in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])"
+      "layer Inlet(visible: false)",
+      "layer Alternate(visible: false)",
+      "line HiddenSource in Inlet = segment(start: (30, 80), end: (55, 80))",
+      "line AlternateSource in Alternate = segment(start: (40, 95), end: (55, 95))",
+      "line HiddenMirror in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
+      "line FromHiddenSource = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource])",
+      "line Inactive in Hide = segment(start: (5, 33), end: (10, 33), enabled: false)",
+      "line Unshown in Hide = segment(start: (5, 36), end: (10, 36), visible: false)",
+      "line BothHidden in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource])",
+      "line Alternative in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource, AlternateSource])",
+      "group HiddenGroup {",
+      "  layer Inlet(visible: false)",
+      "  line Inner in Inlet = segment(start: (10, 120), end: (35, 120))",
+      "}",
     ] : [])
   ] : [
     "nui 1", 'import "./lib.nui" as lib', "module Face() {",
@@ -28926,7 +29084,10 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(centre.y).toBeCloseTo(200, 5);
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
       expect(overlay()).toBeNull();
-      await revealAt(offset);
+      const fromLabel = await revealAt(source.indexOf("line1: ") + 1);
+      if (externalConst || exampleConst) {
+        expect("runtimeProjection" in fromLabel ? fromLabel.runtimeProjection : undefined).toMatchObject({ immutableLine: line?.occurrence });
+      }
       await vi.waitFor(() => expect(overlay()).not.toBeNull());
       const staleRequest = { ...request, requestId: request.requestId + 9000, documentVersion: request.documentVersion - 1 };
       await act(async () => {
@@ -29019,6 +29180,14 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           return result;
         });
       };
+      if (ambiguousModuleReveal) {
+        const before = useCadUiStore.getState().selectedElementIds;
+        expect(await revealAt(source.indexOf("line Preview") + "line ".length))
+          .toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+        expect(useCadUiStore.getState().selectedElementIds).toEqual(before);
+        expect(editor.edit).not.toHaveBeenCalled();
+        return;
+      }
       expect(await revealAt(source.indexOf("line Preview") + "line ".length)).toMatchObject({ status: "resolved" });
       const earlierRequest = toView.findLast(message => message.type === "canvasNavigationRequest");
       if (earlierRequest?.type !== "canvasNavigationRequest") throw Error("Missing original mirror reveal request");
@@ -29037,12 +29206,35 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(await revealAt(source.lastIndexOf("[Right]") + 2)).toMatchObject({ status: "resolved" });
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
       const beforeFailure = useCadUiStore.getState().canvasViewport;
-      expect(await revealAt(source.indexOf("line HiddenMirror") + "line ".length))
-        .toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      const failure = (name: string, kind = "line") => revealAt(source.indexOf(`${kind} ${name}`) + kind.length + 1);
+      const labels = async (name: string, kind?: string) => {
+        const result = await failure(name, kind);
+        expect(result).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+        return result.status === "failed" ? result.hiddenLayers?.map(layer => layer.label) : undefined;
+      };
+      if (moduleReverseReveal) {
+        expect(await labels("HiddenMirror")).toEqual([expect.stringMatching(/Hide$/)]);
+      } else {
+        expect(await labels("HiddenMirror")).toEqual(["Hide"]);
+        expect(mocks.showErrorMessage).toHaveBeenLastCalledWith(
+          "The geometry is hidden by the following layer settings: “Hide”. Turn on “Hide” to reveal it."
+        );
+        expect(await labels("HiddenSource")).toEqual(["Inlet"]);
+        expect(await labels("FromHiddenSource")).toEqual(["Inlet"]);
+        expect(await labels("BothHidden")).toEqual(["Hide", "Inlet"]);
+        const alternative = await labels("Alternative");
+        expect(alternative).toHaveLength(2);
+        expect(alternative?.[0]).toBe("Hide");
+        expect(["Inlet", "Alternate"]).toContain(alternative?.[1]);
+        expect(await labels("HiddenGroup", "group")).toEqual(["Group HiddenGroup / Inlet"]);
+        expect(await labels("Inactive")).toBeUndefined();
+        expect(await labels("Unshown")).toBeUndefined();
+      }
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
       expect(useCadUiStore.getState().canvasViewport).toEqual(beforeFailure);
       expect(doc.getText()).toBe(source);
-      const edited = source.replace("baseLines: [Right, OverlapSource]", "baseLines: [Right]");
+      const edited = source.replace(moduleReverseReveal ? "baseLines: [Right, Upper]" : "baseLines: [Right, OverlapSource]", "baseLines: [Right]")
+        .replace("layer Hide(visible: false)", "layer Hide(visible: true)");
       await act(async () => {
         doc.setSourceText(edited);
         doc.version += 1;
@@ -29061,7 +29253,9 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       })));
       expect(useCadUiStore.getState().selectedElementIds).toEqual(atVersionTwo.selectedElementIds);
       expect(useCadUiStore.getState().canvasViewport).toEqual(atVersionTwo.canvasViewport);
+      expect(await revealAt(edited.indexOf("line HiddenMirror") + "line ".length)).toMatchObject({ status: "resolved" });
       expect(doc.getText()).toBe(edited);
+      expect(editor.edit).not.toHaveBeenCalled();
       expect(errors).toEqual([]);
       return;
     }
@@ -29585,5 +29779,194 @@ it("#2608 Shorten Reference changes only the receiver of a generated Module part
     } finally {
       await rm(folder, { recursive: true, force: true });
     }
+  }
+});
+
+it.each(["saved external", "same file only"] as const)(
+  "#2614 Reveal resolves named arguments and both export sides with %s Module geometry",
+  async fixture => {
+  const external = fixture === "saved external";
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2614-host-")));
+  const root = join(folder, "root.nui");
+  const library = [
+    "nui 1",
+    "export module Lines(dy: number) {",
+    "  group Outline {",
+    "    line Horizontal = segment(start: (0, dy), end: (60, dy))",
+    "  }",
+    "  export { Top: Outline::Horizontal }",
+    "}"
+  ].join("\n");
+  const source = [
+    "nui 1",
+    ...(external ? ['import "./lib.nui" as lib'] : []),
+    "group Root {",
+    "  line RootHorizontal = segment(start: (0, 0), end: (60, 0))",
+    "  line RootVertical = segment(start: (30, -10), end: (30, 30))",
+    "  point RootCross = intersection(line1: RootHorizontal, line2: RootVertical)",
+    "}",
+    "module Panel() {",
+    ...(external ? ["  instance Remote = lib::Lines(dy: 10)", "  instance RemoteOther = lib::Lines(dy: 15)"] : []),
+    "  group Outline {",
+    "    line Horizontal = segment(start: (0, 20), end: (60, 20))",
+    "    line Vertical = segment(start: (40, -1), end: (40, 30))",
+    `    point Cross = intersection(line1: ${external ? "Remote.Top" : "Horizontal"}, line2: Vertical)`,
+    "  }",
+    "  const Width: number = 60",
+    "  export { Top: Outline::Horizontal, Size: Width }",
+    "}",
+    "example {",
+    "  instance A = Panel()",
+    "}",
+  ].join("\n");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const graph = createVscodeModuleMultiDocumentHost(registry, true);
+  const previousApi = vscodeWebviewApi();
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const context = new Proxy({}, {
+    get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+    set: () => true
+  }) as CanvasRenderingContext2D;
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context);
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  let mounted: ReturnType<typeof render> | undefined;
+  let panel: TestPanel | undefined;
+  const errors: unknown[] = [];
+  const pending = new Set<Promise<void>>();
+  try {
+    await writeFile(root, source);
+    await writeFile(join(folder, "lib.nui"), library);
+    const doc = documentFor(root, `file://${root}`, source);
+    const editor = editorFor(doc);
+    doc.languageId = "nui";
+    mocks.evaluateRust = vi.fn(native.evaluateInput);
+    copyTestReferenceRoles.staged = true;
+    setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
+      ctx.subscriptions.push(registry);
+      activate(ctx, focus, registry);
+    });
+    panel = openPanelFor(editor);
+    const handle = messageHandlerFor(panel);
+    const toView: ExtensionToVscodeMessage[] = [];
+    const toHost: VscodeToExtensionMessage[] = [];
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      toView.push(message);
+      const data = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      toHost.push(message);
+      const request = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
+      pending.add(request);
+      void request.then(() => pending.delete(request));
+    } };
+    setVscodeWebviewApi(api);
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+      "../../src/vscode/VSCodeApp.tsx?issue2614-real-canvas"
+    );
+    mounted = render(createElement(VSCodeApp, { api }));
+    const expectCurrentFrame = () => {
+      const publication = toView.findLast(message => message.type === "multiDocumentGraphPublication");
+      expect(publication).toMatchObject({
+        status: "current", documentVersion: doc.version, graph: { valid: true },
+        ...(external ? { canvasRuntime: { preparedRustEvaluation: { rustEligible: true } } } : {})
+      });
+      expect(toHost.findLast(message => message.type === "canvasFrameDrawn")).toMatchObject({
+        documentVersion: doc.version,
+        ...(external ? { graphIdentity: { graphRevision: publication?.type === "multiDocumentGraphPublication" ? publication.graph?.revision : undefined } } : {})
+      });
+    };
+    await vi.waitFor(expectCurrentFrame, { timeout: 4000 });
+    const revealAt = async (fragment: string, inside: number, text = source) => {
+      editor.selection.active = doc.positionAt(text.indexOf(fragment) + inside);
+      const start = toView.length;
+      await act(async () => {
+        commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+        await Promise.all([...pending]);
+      });
+      const request = await vi.waitFor(() => {
+        const recorded = toView.slice(start).find(message => message.type === "canvasNavigationRequest");
+        if (recorded?.type !== "canvasNavigationRequest") throw Error(`No registered Reveal request for ${fragment}@${inside}: ${JSON.stringify(mocks.showErrorMessage.mock.calls)}; ${JSON.stringify(errors.map(String))}`);
+        return recorded;
+      });
+      const result = await vi.waitFor(() => {
+        const recorded = toHost.find(message => message.type === "canvasNavigationResult" &&
+          message.requestId === request.requestId && message.status !== "focused");
+        if (recorded?.type !== "canvasNavigationResult") throw Error("No Canvas Reveal result");
+        return recorded;
+      });
+      return { request, result, selected: useCadUiStore.getState().selectedElementIds };
+    };
+    const runtimeRows = toView.findLast(message => message.type === "rustEvaluationResponse");
+    if (runtimeRows?.type !== "rustEvaluationResponse") throw Error("Native evaluation missing");
+    const evaluation = evaluationPayloadToResult(runtimeRows.payload as EvaluationPayload);
+    for (const [fragment, right, expectedStartY] of [
+      ["line1: RootHorizontal", 8, 0],
+      [external ? "line1: Remote.Top" : "line1: Horizontal", 8, external ? 10 : 20],
+      ["line2: Vertical", 8, -1],
+      ["Top: Outline::Horizontal", 7, 20],
+    ] as const) {
+      const left = await revealAt(fragment, 1);
+      const value = await revealAt(fragment, right);
+      expect(left.result).toMatchObject({ status: "resolved", degradations: [] });
+      expect(value.result).toMatchObject({ status: "resolved", degradations: [] });
+      expect(left.selected).toHaveLength(1);
+      expect(left.selected).toEqual(value.selected);
+      expect(evaluation.computedGeometry.get(left.selected[0]!)).toMatchObject({ kind: "line", start: { y: expectedStartY } });
+    }
+    const old = await revealAt("Top: Outline::Horizontal", 0);
+    const nonGeometryStart = toView.length;
+    const errorStart = mocks.showErrorMessage.mock.calls.length;
+    await act(async () => {
+      editor.selection.active = doc.positionAt(source.indexOf("Size: Width") + 1);
+      commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+      await Promise.all([...pending]);
+    });
+    await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(errorStart));
+    expect(toView.slice(nonGeometryStart).some(message => message.type === "canvasNavigationRequest")).toBe(false);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual(old.selected);
+    const changed = source.replace("instance A = Panel()", "instance A = Panel()\n  instance B = Panel()");
+    await act(async () => {
+      doc.setSourceText(changed);
+      doc.version += 1;
+      emitDocumentChange(doc);
+      await Promise.all([...pending]);
+    });
+    await vi.waitFor(expectCurrentFrame, { timeout: 4000 });
+    const before = useCadUiStore.getState().selectedElementIds;
+    const ambiguous = await revealAt("Top: Outline::Horizontal", 1, changed);
+    expect(ambiguous.result).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+    expect(ambiguous.selected).toEqual(before);
+    const count = toHost.length;
+    await act(async () => {
+      await (panel!.webview.postMessage as (message: unknown) => Promise<boolean>)(old.request);
+    });
+    await vi.waitFor(() => expect(toHost.slice(count)).toContainEqual(expect.objectContaining({
+      type: "canvasNavigationResult", requestId: old.request.requestId, status: "failed", reason: "source-mismatch"
+    })));
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+  } finally {
+    await act(async () => { mounted?.unmount(); await Promise.all([...pending]); });
+    panel?.dispose();
+    setVscodeWebviewApi(previousApi);
+    getContext.mockRestore();
+    width.mockRestore();
+    height.mockRestore();
+    bounds.mockRestore();
+    await native.dispose();
+    graph.dispose();
+    registry.dispose();
+    await rm(folder, { recursive: true, force: true });
   }
 });

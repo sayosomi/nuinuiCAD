@@ -520,6 +520,18 @@ const publishedGraphRevealAvailable = (authority: CurrentGraphRevealAuthority, p
   if (!statement || statement.sourceRevision !== root.sourceRevision) return false;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   if (logical === undefined || position > logical.range.to) return false;
+  if (statement.kind === "moduleExportBlock") {
+    const definitionId = statement.enclosing &&
+      authority.statementMap.statementIdByStatementIndex?.get(statement.enclosing.statementIndex);
+    const definition = definitionId ? compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(definitionId) : undefined;
+    return definition?.exports.some(entry => {
+      if (entry.kind !== "geometry" || compiled.statements[entry.exportedStatementIndex]?.kind !== "element" ||
+          entry.sourceSlot?.blockStatementIndex !== index) return false;
+      return [entry.sourceSlot.namePhysicalSpan, entry.sourceSlot.targetPhysicalSpan].some(span =>
+        span?.sourceRevision === root.sourceRevision && span.segments.some(segment =>
+          segment.from <= position && position <= segment.to));
+    }) ?? false;
+  }
   return ordinaryGraphRuntimeIdAt(authority, index) !== null ||
     (isModuleBodyOwnerAt(compiled, index, position) && hasRootModuleBodyAt(authority, index));
 };
@@ -538,6 +550,36 @@ const revealFromCurrentGraphPublication = (
   });
   if (target.status !== "resolved") return null;
   const sourceTarget = target.target;
+  const immutableLine = projectDslRevealImmutableLine({
+    target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime
+  });
+  if (sourceTarget.kind === "semantic" && sourceTarget.semantic.kind === "geometry-reference" &&
+      sourceTarget.semantic.exactOccurrence) {
+    const projection = projectDslRevealRuntimeTarget({
+      target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime,
+      elements: authority.elements
+    });
+    const candidate = projection.candidates.length === 1 ? projection.candidates[0] : null;
+    const owner = candidate && sourceOwnerForRuntimeElementId({
+      statementMap: authority.statementMap,
+      moduleMaterialization: compiled.moduleMaterialization,
+      moduleRuntimeContext: compiled.moduleRuntimeContext
+    }, candidate);
+    return {
+      status: "resolved",
+      value: {
+        target: sourceTarget, documentVersion: document.version,
+        normalizedSourceOffset: state.normalizedSourceOffset, sourceRevision: root.sourceRevision,
+        graphRevision,
+        runtimeProjection: {
+          candidates: [owner ? candidate : null],
+          ownerCandidates: [],
+          ...(immutableLine === undefined ? {} : { immutableLine }),
+          unresolvedCause: "unresolved"
+        }
+      }
+    };
+  }
   const ownerIndex = sourceTarget.kind === "statement-owner"
     ? sourceTarget.sourceStatementIndex
     : sourceTarget.ownerSourceStatementIndex;
@@ -546,9 +588,6 @@ const revealFromCurrentGraphPublication = (
   const ownerCandidates = id !== null ? [id] : isModuleBodyOwnerAt(compiled, ownerIndex, state.normalizedSourceOffset)
     ? rootModuleBodyIdsAt(authority, ownerIndex)
     : [];
-  const immutableLine = projectDslRevealImmutableLine({
-    target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime
-  });
   if (ownerCandidates.length === 0 && immutableLine === undefined) return null;
 
   let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: ownerCandidates };
@@ -642,6 +681,37 @@ export const revealInCanvasSourceTargetForEditor = async (
       compiled: graphSemantic.compiled,
       position: capturedOffset
     });
+    if (graphTarget.status === "resolved" && graphTarget.target.kind === "semantic" &&
+        graphTarget.target.semantic.kind === "geometry-reference" &&
+        (graphTarget.target.semantic.exactOccurrence || graphTarget.target.semantic.pairedArgumentValue)) {
+      const semantic = graphTarget.target.semantic;
+      // A local-only presentation can re-resolve the caret against current Canvas.
+      // Never use it as a substitute for an absent external presentation proof.
+      const hasExternalOccurrences = graphSemantic.compiled.moduleMaterialization?.executionStatements.some(({ origin }) =>
+        (origin?.sourceDocumentId !== undefined && String(origin.sourceDocumentId) !== graphSemantic.rootDocumentId) ||
+        (origin?.moduleDefinitionDocumentId !== undefined &&
+          String(origin.moduleDefinitionDocumentId) !== graphSemantic.rootDocumentId)
+      );
+      if (!hasExternalOccurrences && local.status === "resolved" && local.value.target.kind === "semantic" &&
+          local.value.target.semantic.kind === "geometry-reference") {
+        if (semantic.exactOccurrence && local.value.target.semantic.exactOccurrence === semantic.exactOccurrence) return local;
+        if (semantic.pairedArgumentValue && local.value.target.semantic.pairedArgumentValue) {
+          // Keep the old value target and fallback semantics. A fresh, uniquely
+          // resolved target is the only new local route for the paired value.
+          const { candidates } = projectDslRevealRuntimeTarget({
+            target: graphTarget.target,
+            compiled: graphSemantic.compiled,
+            moduleGeometryRuntime: graphSemantic.compiled.moduleGeometryRuntime,
+            elements: graphSemantic.compiled.document?.elements ?? []
+          });
+          if ((candidates.length === 1 && candidates[0]) || projectDslRevealImmutableLine({
+            target: graphTarget.target, compiled: graphSemantic.compiled,
+            moduleGeometryRuntime: graphSemantic.compiled.moduleGeometryRuntime
+          })) return local;
+        }
+      }
+      if (semantic.exactOccurrence) return { status: "failed", reason: "source-mismatch" };
+    }
     if (graphTarget.status === "resolved" &&
         graphTargetIsInModuleBodyAt(graphSemantic.compiled, graphTarget.target, capturedOffset)) {
       // This owner requires the exact published graph, not an apparent foreign

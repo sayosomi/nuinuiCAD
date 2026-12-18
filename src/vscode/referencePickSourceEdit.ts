@@ -1,8 +1,10 @@
+import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
 import { rootStageSlotForPick } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslReferencePickTarget,
+  concreteEdgeOperandOrdinalAtPickTarget,
   compileDslDocument,
   createLogicalStatementSourceMap,
   parseDslSourceReferenceAt,
@@ -292,8 +294,10 @@ export const planVscodeReferencePickSourceEdit = ({
   const authoredSeeds = stageSlot?.phase === "stageHeader" ? [] : referencePickSeedReferences(targetProof, authoredRoles);
   const sourceKey = authoredRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
   const candidateKeys = new Set(allowedCandidateReferences.map(sourceKey));
+  const concreteEdgeOperand = !stageSlot && concreteEdgeOperandOrdinalAtPickTarget(compiled, target) !== null;
   if (target.syntax === "transformationTarget" && (!authoredSeeds || authoredSeeds.some(reference =>
-    !candidateKeys.has(sourceKey(reference))
+    !candidateKeys.has(sourceKey(reference)) && (!concreteEdgeOperand ||
+      !candidateReferenceForSeed(reference, allowedCandidateReferences, compiled, target))
   ))) return null;
   const allowed = new Map<string, CanonicalGeometrySourceReference>();
   if (target.syntax !== "transformationTarget" && target.multiplicity === "multiple") {
@@ -350,7 +354,7 @@ export const planVscodeReferencePickSourceEdit = ({
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(isMultilineList || terminalHole || stageSlot || literalDraftMarker ? { preserveWhitespace: true } : {})
+    ...(isMultilineList || terminalHole || stageSlot || literalDraftMarker || concreteEdgeOperand ? { preserveWhitespace: true } : {})
   };
 };
 

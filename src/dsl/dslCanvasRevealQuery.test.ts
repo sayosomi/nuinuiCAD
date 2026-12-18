@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
-import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
+import { projectDslRevealRuntimeTarget, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 
 const compileWithIds = (source: string, sourceRevision = 11): CompiledDslDocument => {
   const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision }, true);
@@ -391,4 +391,86 @@ describe("queryDslCanvasRevealSourceTarget", () => {
       position: changed.indexOf("point B")
     })).toEqual({ status: "failed", reason: "source-mismatch" });
   });
+});
+
+it("projects exact named geometry operands and both drawable export sides within authored groups", () => {
+  const source = [
+    "nui 1",
+    "group Root {",
+    "  line RootHorizontal = segment(start: (0, 0), end: (60, 0))",
+    "  line RootVertical = segment(start: (30, -10), end: (30, 10))",
+    "  point RootCross = intersection(line1: RootHorizontal, line2: RootVertical)",
+    "}",
+    "module Panel() {",
+    "  group Outline {",
+    "    line Horizontal = segment(start: (0, 0), end: (60, 0))",
+    "    line Vertical = segment(start: (30, -10), end: (30, 10))",
+    "    point Cross = intersection(line1: Horizontal, line2: Vertical)",
+    "  }",
+    "  const Width: number = 60",
+    "  export { Top: Outline::Horizontal, Size: Width }",
+    "}",
+    "example {",
+    "  instance A = Panel()",
+    "}",
+  ].join("\n");
+  const compiled = compileWithIds(source);
+  const elements = compiled.document?.elements ?? [];
+  const revealAt = (fragment: string, offset: number, doc = compiled, text = source) => {
+    const result = queryDslCanvasRevealSourceTarget({
+      compiled: doc, source: { normalizedSource: text, sourceRevision: 11 },
+      position: text.lastIndexOf(fragment) + offset
+    });
+    return result.status === "resolved" ? projectDslRevealRuntimeTarget({
+      target: result.target, compiled: doc, moduleGeometryRuntime: doc.moduleGeometryRuntime,
+      elements: doc.document?.elements ?? []
+    }) : null;
+  };
+  for (const [fragment, valueOffset, targetName] of [
+    ["line1: RootHorizontal", 8, "RootHorizontal"],
+    ["line2: RootVertical", 8, "RootVertical"],
+    ["line1: Horizontal", 8, "Horizontal"],
+    ["line2: Vertical", 8, "Vertical"],
+    ["Top: Outline::Horizontal", 8, "Horizontal"],
+  ] as const) {
+    const label = revealAt(fragment, 1);
+    const value = revealAt(fragment, valueOffset);
+    expect(label?.ownerCandidates, fragment).toEqual([]);
+    expect(label?.candidates).toEqual(value?.candidates);
+    expect(label?.candidates.map(id => elements.find(element => element.id === id)?.name)).toEqual([targetName]);
+  }
+  expect(revealAt("Size: Width", 1)).toBeNull();
+  expect(queryAt(source, "point Cross", 7)).toMatchObject({ status: "resolved", target: { kind: "statement-owner" } });
+  const ambiguous = source.replace("instance A = Panel()", "instance A = Panel()\n  instance B = Panel()");
+  const duplicate = compileWithIds(ambiguous);
+  for (const label of ["Top: Outline::Horizontal", "line1: Horizontal"]) {
+    expect(revealAt(label, 1, duplicate, ambiguous)).toEqual({ candidates: [null], ownerCandidates: [] });
+  }
+});
+
+it("uses the resolved named Module binding, without promoting scalar and shorthand arguments to exact labels", () => {
+  const source = [
+    "nui 1",
+    "module Use(Guide: line, Width: number) {",
+    "  point P = onLine(from: Guide#start, distance: Width)",
+    "}",
+    "line Horizontal = segment(start: (0, 0), end: (60, 0))",
+    "instance A = Use(Guide: Horizontal, Width: 20)",
+    "line Guide = segment(start: (0, 10), end: (60, 10))",
+    "instance B = Use(Guide, Width: 21)",
+  ].join("\n");
+  const label = queryAt(source, "Guide: Horizontal");
+  const value = queryAt(source, "Guide: Horizontal", 8);
+  expect(label).toMatchObject({ status: "resolved", target: { kind: "semantic", semantic: {
+    kind: "geometry-reference", exactOccurrence: "argument-label", reference: { target: { kind: "sourceGeometry" } }
+  } } });
+  if (label.status !== "resolved" || label.target.kind !== "semantic" ||
+      value.status !== "resolved" || value.target.kind !== "semantic") throw Error("Expected both typed hits");
+  expect(label.target.semantic.reference.target).toEqual(value.target.semantic.reference.target);
+  expect(queryAt(source, "Width: 20")).toMatchObject({ status: "resolved", target: { kind: "statement-owner" } });
+  const shorthand = queryAt(source, "Guide, Width");
+  expect(shorthand).toMatchObject({ status: "resolved", target: { kind: "semantic", semantic: { kind: "geometry-reference" } } });
+  if (shorthand.status === "resolved" && shorthand.target.kind === "semantic") {
+    expect(shorthand.target.semantic).not.toHaveProperty("exactOccurrence");
+  }
 });

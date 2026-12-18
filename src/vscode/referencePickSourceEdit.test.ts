@@ -593,3 +593,40 @@ it("#2570 a visible marker without current draft authority cannot be filled", ()
     }
   }
 });
+
+it.each(["root", "module"] as const)("#2609 changes only the selected multiline %s edge operand", mode => {
+  const first = "Outer::Seam::A#end";
+  const source = [
+    "nui 1", ...(mode === "module" ? ["module Draft() {"] : []),
+    "group Outer {", "group Seam {",
+    "line A = segment(start: (0, 0), end: (10, 0))",
+    "line B = segment(start: (8, -2), end: (8, 6))",
+    "line C = segment(start: (0, 2), end: (10, 2))",
+    "edge [", "  " + first + ", // keep", "  B#start", "](index: 0)",
+    "}", "}", ...(mode === "module" ? ["}", "example {", "instance Demo = Draft()", "}"] : [])
+  ].join("\n");
+  const { compiled, proof, position } = fixture(source, first, 2, true);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("expected current Edge fixture");
+  const snapshot = { normalizedSource: source, sourceRevision: REVISION };
+  const target = queryDslReferencePickTarget({ source: snapshot, position,
+    semantic: { sourceRevision: REVISION, compiled } })!;
+  const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+  }));
+  const candidates = referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true })
+    .flatMap(x => x.options.map(o => o.reference));
+  const chosen = candidates.find(x => x.base.split("::").at(-1) === "C" && x.pointKey === "end");
+  expect(chosen).toBeDefined();
+  const plan = planVscodeReferencePickSourceEdit({ source: snapshot, compiled, normalizedSourceOffset: position,
+    targetProof: proof, references: [chosen!], allowedCandidateReferences: candidates });
+  expect(plan?.range).toEqual({ from: source.indexOf(first), to: source.indexOf(first) + first.length });
+  const rewritten = source.slice(0, plan!.range.from) + plan!.replacement + source.slice(plan!.range.to);
+  expect(rewritten).toBe(source.replace(first, chosen!.base + "#end"));
+  const after = compile(rewritten, REVISION + 1, true);
+  expect(after.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(after)) throw new Error("expected valid rewritten Edge");
+  const result = evaluateElementsReference(after.document.elements, buildEvaluationOptions({
+    compiledDocument: after, evaluationLimitIndex: after.document.evaluationLimitIndex
+  }));
+  expect([...result.errors]).toEqual([]);
+});
