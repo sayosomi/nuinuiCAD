@@ -29461,3 +29461,52 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     await rm(folder, { recursive: true, force: true });
   }
 }, 15_000);
+
+it("#2608 Shorten Reference changes only the receiver of a generated Module part", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2608-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const prefix = "Outer::Closed::Copy";
+  const tail = ".Part#start";
+  const source = [
+    "nui 1", 'import "./library.nui" as lib', "instance External = lib::Public()",
+    "module Draft() {", "group Outer {",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+    "line Base = segment(start: A, end: B)", "group Closed {",
+    "transformCopy Copy(startPoint: A, endPoint: B, parts: [Part: Base])", "}",
+    "curve Probe = bezier(start: " + prefix + tail + ", end: A, startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
+    "}", "export { Probe: Outer::Probe }", "}", "instance Cut = Draft()"
+  ].join("\n");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(library, "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n");
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const from = source.indexOf(prefix + tail);
+    const at = doc.positionAt(from + prefix.length + 2);
+    const editor = editorFor(doc);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = doc as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: "multi-document", documentVersion: doc.version
+    }));
+    await commandHandlerFor("nuinuiCAD.shortenReference")!();
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: doc.positionAt(from), end: doc.positionAt(from + prefix.length) }, "Closed::Copy"
+    );
+  } finally {
+    try {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+});
