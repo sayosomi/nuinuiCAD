@@ -43,7 +43,10 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
     localVariables: { localVariableValues, localVariableNames }
     , computedGeometryValues
   } = context;
-  const evaluateNumber = (value: Parameters<typeof numericError>[1]) =>
+  const evaluateNumber = (
+    value: Parameters<typeof numericError>[1],
+    observation?: Parameters<typeof numericError>[10]
+  ) =>
     numericError(
       element,
       value,
@@ -54,7 +57,8 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
       localVariableNames,
       disabledByGroupId,
       elements,
-      computedGeometryValues
+      computedGeometryValues,
+      observation
     );
   const evaluatePointAnchor = (anchor: Parameters<typeof getPointAnchorOrError>[1], key: string) =>
     getPointAnchorOrError(
@@ -73,8 +77,14 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
 
   switch (element.type) {
       case "freePoint": {
-        const x = evaluateNumber(element.x);
-        const y = evaluateNumber(element.y);
+        const selected = context.observeLegacyPointCoordinate;
+        let selectedReduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
+        const observation = selected ? {
+          operator: selected.operator,
+          record: (reduction: NonNullable<typeof selectedReduction>) => { selectedReduction = reduction; }
+        } : undefined;
+        const x = evaluateNumber(element.x, selected?.key === "x" ? observation : undefined);
+        const y = evaluateNumber(element.y, selected?.key === "y" ? observation : undefined);
         if (x === undefined || y === undefined) break;
 
         const structural = coordinateGeometryKernel(x, y);
@@ -84,6 +94,9 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
           name: element.name,
           ...structural
         });
+        // A successful reduction in one operand is provisional until both
+        // coordinates were read and this invocation installed its point.
+        if (selected && selectedReduction) selected.applied(selectedReduction, selected.key === "x" ? x : y);
         const observer = context.observeLiteralNumericParameter;
         if (observer?.key === "x") observer.applied(x);
         if (observer?.key === "y") observer.applied(y);

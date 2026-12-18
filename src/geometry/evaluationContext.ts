@@ -102,6 +102,11 @@ export const getComputedPointOrError = (
   return point;
 };
 
+type SelectedNumericObservation = {
+  operator: Readonly<{ start: number; end: number }>;
+  record: (reduction: { span: { start: number; end: number }; value: number }) => void;
+};
+
 export const numericError = (
   element: CadElement,
   value: NumericValue,
@@ -112,7 +117,8 @@ export const numericError = (
   localVariableNames?: Map<string, string>,
   disabledByGroupId?: Map<ElementId, ElementId>,
   elements?: CadElement[],
-  computedGeometryValues?: ReadonlyMap<GeometryValueOccurrenceKey, ComputedGeometryValueEntry>
+  computedGeometryValues?: ReadonlyMap<GeometryValueOccurrenceKey, ComputedGeometryValueEntry>,
+  observation?: SelectedNumericObservation
 ) => {
   void computedGeometryValues;
   const result = evaluateNumericValue({
@@ -122,9 +128,13 @@ export const numericError = (
     localVariables,
     localVariableNames,
     currentElement: element,
-    elements
+    elements,
+    ...(observation ? { selectedAdditiveOperator: observation.operator } : undefined)
   });
-  if (result.value !== undefined) return result.value;
+  if (result.value !== undefined) {
+    if (observation && result.additiveReduction) observation.record(result.additiveReduction);
+    return result.value;
+  }
 
   if (result.error) {
     const disabledGroupId = disabledByGroupId?.get(result.error.dependencyId);

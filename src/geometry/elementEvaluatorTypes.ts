@@ -28,6 +28,12 @@ export type ElementEvaluationContext = {
   /** Only a selected declarative invocation observes the atomic kernel write. */
   observeTransformationCommit?: (element: CadElement) => void;
   observeLiteralNumericParameter?: { key: DrawableNumericInspectionKey; applied: (value: number) => void };
+  /** Exact materialized expression interval for one attempted legacy coordinate. */
+  observeLegacyPointCoordinate?: {
+    key: "x" | "y";
+    operator: Readonly<{ start: number; end: number }>;
+    applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => void;
+  };
   resolveGeometrySnapshot?: (
     elementId: ElementId,
     stagePath?: readonly string[]
