@@ -2534,7 +2534,7 @@ const compileDslDocumentInternal = (
             recipes: compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? []
           });
           const property = stage.propertyPath.join(".");
-          if (!numericGeometryPropertySupportedByStaticTarget({ kind: "family", family: "genericPath" }, property)) return null;
+          if (!numericGeometryPropertySupportedByStaticTarget({ kind: "family", family: lookup.declaration.statement.category === "point" ? "point" : "genericPath" }, property)) return null;
           return {
             elementId, property, stagePath: stage.stagePath, targetSourceOrder,
             type: { kind: "number" as const }

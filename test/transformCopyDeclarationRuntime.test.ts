@@ -559,3 +559,99 @@ move C.${part}(from: (0, 0), to: (0, 4))`;
     }
   );
 });
+
+describe("#2645 point members", () => {
+  const source = `nui 1
+point Apex = coordinate(x: 10, y: 20)
+line Shoulder = segment(start: Apex, end: (30, 20))
+transformCopy Copied(startPoint: (0, 0), endPoint: (100, 50), angleDeg: 90, parts: [shoulder: Shoulder, apex: Apex])
+line Guide = segment(start: Copied.apex, end: (100, 100))`;
+
+  it("shares the path transform and materializes an independent point", () => {
+    const mixed = evaluate(source);
+    expectEndpoints(mixed, "shoulder", [80, 60, 80, 80]);
+    expectEndpoints(mixed, "Guide", [80, 60, 100, 100]);
+    const apex = mixed.fixture.elements.find(item => item.name === "apex")!;
+    expect(mixed.result.computedGeometry.get(apex.id)).toMatchObject({ kind: "point", x: 80, y: 60 });
+    const reflected = evaluate(source.replace("parts:", "mirrorX: true, scale: 2, parts:"));
+    expectEndpoints(reflected, "Guide", [60, 30, 100, 100]);
+    expectEndpoints(reflected, "shoulder", [60, 30, 60, -10]);
+  });
+
+  it("keeps copied points out of path-only arguments", () => {
+    const bad = compileFreshCanonicalText(source + "\npath Wrong = from(source: Copied.apex)", true);
+    expect(bad.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", line: 6 }));
+  });
+
+  it("resolves a forward point copy through another named member", () => {
+    const chain = source.replace("apex: Apex", "apex: Other.p") +
+      "\ntransformCopy Other(startPoint: (0, 0), parts: [p: Apex, alias: Apex])";
+    expectEndpoints(evaluate(chain), "Guide", [80, 60, 100, 100]);
+  });
+
+  it("offers point and path declarations at a member source", () => {
+    const compiled = evaluate(source).fixture.compiled!.doc;
+    const sourceRevision = compiled.sourceRevision;
+    const completion = queryDslCompletion({
+      source: { normalizedSource: source, sourceRevision },
+      position: source.indexOf("apex: Apex") + "apex: ".length,
+      semantic: { compiled, sourceRevision }
+    });
+    expect(completion?.candidates.map(candidate => candidate.label)).toEqual(expect.arrayContaining(["Apex", "Shoulder"]));
+  });
+
+  it.each(operandContexts)("resolves copied points inside %s", (scope, wrap) => {
+    const [header, point, line, copy, guide] = source.split("\n");
+    const input = scope === "for/if"
+      ? [header, point, line, wrap(copy)].join("\n")
+      : [header, wrap([point, line, copy, guide].join("\n"))].join("\n");
+    const evaluated = evaluate(input);
+    expectOperandGeometry(evaluated);
+    expect([...evaluated.result.computedGeometry.values()]).toContainEqual(
+      expect.objectContaining({ kind: "point", x: 80, y: 60 }));
+  });
+
+  it("copies an endpoint as a point", () => {
+    expectEndpoints(evaluate(source.replace("apex: Apex", "apex: Shoulder#end")), "Guide", [80, 80, 100, 100]);
+  });
+
+  it("isolates a missing sibling while preserving the point", () => {
+    const mixed = evaluate(source.replace("shoulder: Shoulder", "shoulder: Missing"));
+    expectEndpoints(mixed, "Guide", [80, 60, 100, 100]);
+    expect(mixed.fixture.compiled!.diagnostics).toContainEqual(expect.objectContaining({
+      isolatedExtractPart: expect.objectContaining({ boundary: "source" })
+    }));
+  });
+
+  it("copies a public Module point", () => {
+    const evaluated = evaluate(`nui 1
+module Shape() {
+  point Apex = coordinate(x: 10, y: 20)
+  export { Tip: Apex }
+}
+instance One = Shape()
+transformCopy C(startPoint: (0, 0), endPoint: (5, 5), parts: [p: One.Tip])
+line Guide = segment(start: C.p, end: (0, 0))`);
+    expectEndpoints(evaluated, "Guide", [15, 25, 0, 0]);
+  });
+
+  it("copies a Module point argument", () => {
+    const evaluated = evaluate(`nui 1
+point Origin = coordinate(x: 10, y: 20)
+module Shape(Apex: point) {
+  transformCopy C(startPoint: (0, 0), endPoint: (5, 5), parts: [p: Apex])
+  line Guide = segment(start: C.p, end: (0, 0))
+}
+instance One = Shape(Apex: Origin)`);
+    expectOperandGeometry(evaluated);
+    expect([...evaluated.result.computedGeometry.values()]).toContainEqual(
+      expect.objectContaining({ kind: "point", x: 15, y: 25 }));
+  });
+
+  it("tracks source edits with only point members", () => {
+    const points = source.replace("shoulder: Shoulder, ", "");
+    const initial = evaluate(points);
+    expectEndpoints(initial, "Guide", [80, 60, 100, 100]);
+    expectEndpoints(evaluate(points.replace("x: 10", "x: 15"), initial.fixture), "Guide", [80, 65, 100, 100]);
+  });
+});

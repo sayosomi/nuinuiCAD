@@ -801,3 +801,22 @@ it.each(["root", "module"] as const)("#2607 keeps legal endpoint choices and dro
     !ref.authoredMember.receiver.includes("Sibling"))).toBe(true);
   if (mode === "root") expect(get(null).some(ref => ref.authoredMember?.name === "Top")).toBe(true);
 });
+
+it("offers points and paths for transformCopy parts but only points for the pivot", () => {
+  const source = [
+    "nui 1",
+    "point Apex = coordinate(x: 2, y: 3)",
+    "line Edge = segment(start: (0, 0), end: (17, 0))",
+    "transformCopy C(startPoint: Apex, parts: [Part: Edge])"
+  ].join("\n");
+  const compiled = compileSource(source, true);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected a compiled document");
+  const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: undefined
+  }));
+  const labels = (fragment: string) => referencePickCandidates({
+    compiled, evaluation, target: targetAt(source, compiled, fragment, fragment.split(":")[0] + ": "), stagedAuthoredMembers: true
+  }).flatMap(candidate => candidate.options.map(option => referencePickAuthoredText(option.reference, undefined, true)));
+  expect(labels("Part: Edge")).toEqual(expect.arrayContaining(["Apex", "Edge"]));
+  expect(labels("startPoint: Apex")).not.toContain("Edge");
+});

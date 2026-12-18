@@ -609,7 +609,7 @@ const parameterOptionsFor = ({
         const properties = numericPropertiesForHit(numeric, subgeometry, staticTarget);
         if (properties.length) add({ kind: "numericProperty", label: point.label, reference, subgeometry, properties, point: point.point });
       }
-    } else if (target.expectedGeometryInterface === "point") {
+    } else if (target.expectedGeometryInterface === "point" || (target.copySource && binding.geometryType === "point")) {
       for (const point of points) {
         const pointKey = point.anchor.mode === "derived" ? point.anchor.pointKey : undefined;
         if (binding.pointKey && binding.pointKey !== pointKey) continue;
@@ -1141,7 +1141,7 @@ export const referencePickCandidates = ({
         (reference.pointKey || reference.authoredMember || reference.occurrenceIndex !== undefined ||
           !isUnassignedScalarGeometryName(reference.base) ||
           (target.expectedGeometryInterface === "point" ? geometry.kind !== "point" : geometry.kind === "point"))) continue;
-    if (target?.expectedGeometryInterface === "point" && target.role !== "numericPropertyBase") {
+    if ((target?.expectedGeometryInterface === "point" || (target?.copySource && geometry.kind === "point")) && target.role !== "numericPropertyBase") {
       const pointOptions = selectablePointsForGeometry(geometry, elementsById)
         .filter((point) =>
           target.role !== "endpoint" ||

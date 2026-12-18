@@ -66,7 +66,7 @@ export const signatureHelpTranslationCatalog = {
   "signatureHelp.construction.line.polar": { en: "Creates a line from an angle and length.", ja: "角度と長さから線を作成します。" },
   "signatureHelp.construction.line.offset": { en: "Creates an offset line.", ja: "オフセット線を作成します。" },
   "signatureHelp.construction.line.split": { en: "Splits a line at a point.", ja: "点で線を分割します。" },
-  "signatureHelp.construction.line.transformCopy": { en: "Creates a transformed copy of lines.", ja: "線を変換したコピーを作成します。" },
+  "signatureHelp.construction.line.transformCopy": { en: "Copies points and paths with a shared transform.", ja: "点やパスに同じ変換を適用してコピーします。" },
   "signatureHelp.construction.line.mirrorCopy": { en: "Creates a mirrored copy of lines.", ja: "線を反転したコピーを作成します。" },
   "signatureHelp.construction.mutation.edge": { en: "Builds an edge from two line endpoints.", ja: "2つの線の端点からエッジを作成します。" },
   "signatureHelp.construction.mutation.extend": { en: "Extends or trims a line to a point.", ja: "点まで線を延長または短縮します。" },
