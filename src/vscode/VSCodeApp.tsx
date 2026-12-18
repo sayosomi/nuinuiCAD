@@ -1860,7 +1860,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }> | null>([]);
   useEffect(() => {
     const recordKey = (event: KeyboardEvent) => {
-      if (event.key !== "F12" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== "F12" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          isEditableFocusTarget(document.activeElement) ||
+          (event.target instanceof Element && isEditableFocusTarget(event.target))) return;
       const keys = nativeDefinitionKeys.current;
       if (!keys) return;
       if (keys.length >= 8) {

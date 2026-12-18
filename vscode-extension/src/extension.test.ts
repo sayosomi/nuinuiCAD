@@ -28988,6 +28988,20 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           type: "canvasOperationRefusalCheck", reason: "no-definition-selection"
         })));
         expect(requests()).toHaveLength(beforeEmpty);
+        // VS Code does not dispatch any Canvas F12 when a webview input
+        // has focus. That unhandled key cannot take a place in the FIFO.
+        const selector = viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')!;
+        const blur = vi.fn();
+        window.addEventListener("blur", blur);
+        try {
+          await act(async () => {
+            selector.focus();
+            expect(document.activeElement).toBe(selector);
+            fireEvent.keyDown(selector, { key: "F12", code: "F12" });
+            await Promise.all([...pending]);
+          });
+          expect(blur).not.toHaveBeenCalled();
+        } finally { window.removeEventListener("blur", blur); }
         // After jumping to B, the Workbench routes a Canvas F12 before the
         // active-tab acknowledgement has arrived on the Extension Host.
         await act(async () => { hostTab(false); await Promise.all([...pending]); });
