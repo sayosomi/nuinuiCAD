@@ -96,6 +96,7 @@ export type BindingVersionGraph = {
    * retired let/set mutation model. */
   immutableForGroups?: ReadonlyMap<string, ImmutableForGroupPlan>;
   /** Compiler-resolved caller edges for direct required Record field reads in Module loops. */
+  moduleLocalOptionalRecordIterations?: readonly ModuleLocalOptionalRecordIteration[];
   moduleRecordIterationAuthority?: readonly ModuleRecordIterationAuthority[];
   moduleRequiredRecordCallerAuthority?: readonly ModuleRequiredRecordCallerAuthority[];
   moduleOptionalRecordCallerAuthority?: readonly ModuleOptionalRecordCallerAuthority[];
@@ -122,6 +123,25 @@ export type ModuleOptionalRecordCallerAuthority = {
   sourceValueId: string;
   typeIdentity: string;
   members: readonly { kind: "named" | "inline" | "none"; valueId: string }[];
+};
+
+/** Internal compiler authority for one direct typed whole-Record alias. */
+export type ModuleLocalOptionalRecordIteration = {
+  elementId: string;
+  ownerId: string;
+  iterationBindingId: string;
+  instancePath: readonly string[];
+  definitionId: string;
+  authoredLoopId: string;
+  sourceStatementId: string;
+  sourceValueId: string;
+  source: string;
+  sourceOrder: number;
+  aliasStatementId: string;
+  aliasValueId: string;
+  typeIdentity: string;
+  /** Every member refers to its exact compiled constructor or explicit none. */
+  memberValueIds: readonly string[];
 };
 
 export type ModuleRecordIterationAuthority = {

@@ -72,6 +72,7 @@ pub(crate) struct ScalarMutationResolver<'a> {
     loop_conditional_results: Vec<HashMap<String, Option<String>>>,
     frames: Vec<ScopeFrame>,
     collection_carry_snapshots: HashMap<String, CollectionCarrySnapshot>,
+    active_whole_record_iteration_aliases: HashMap<String, String>,
 }
 
 pub(crate) struct DependencyBindingSchedule<'a> {
@@ -112,6 +113,7 @@ impl<'a> ScalarMutationResolver<'a> {
             loop_conditional_results: Vec::new(),
             frames: Vec::new(),
             collection_carry_snapshots: HashMap::new(),
+            active_whole_record_iteration_aliases: HashMap::new(),
         }
     }
     pub(crate) fn with_inspection(mut self, selector: Option<&'a InspectionSelector>) -> Self {
@@ -797,6 +799,13 @@ impl<'a> ScalarMutationResolver<'a> {
         local_bindings: &HashMap<BindingId, ScalarEvaluation>,
         inherited_snapshots: Option<&Arc<HashMap<String, CollectionCarrySnapshot>>>,
     ) -> CollectionCarrySnapshot {
+        let value_id = if inherited_snapshots.is_none() {
+            self.active_whole_record_iteration_aliases
+                .get(value_id)
+                .map_or(value_id, String::as_str)
+        } else {
+            value_id
+        };
         let snapshot = match inherited_snapshots {
             Some(redirects) => Self::resolve_collection_carry_snapshot_from(value_id, redirects),
             None => self.resolve_collection_carry_snapshot(value_id),
