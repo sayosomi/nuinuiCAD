@@ -70,3 +70,34 @@ export const proveSelectedLegacyPointCoordinate = (
   const trace = traceSelectedNumericMeasurementNames(authored, value.expression, names);
   return trace && { sourceSpan, authored, normalized: value.expression, project: trace.project };
 };
+
+export type SelectedLegacyPointAdditiveTarget = {
+  elementId: string;
+  key: "x" | "y";
+  sourceRevision: SourceSnapshot["sourceRevision"];
+  expression: string;
+  operator: "+" | "-";
+  operatorSpan: { start: number; end: number };
+};
+
+/** Resolves an exact normalized-source caret inside the already selected coordinate.
+ * Unary +/- candidates are deliberately not classified here: only the actual
+ * runtime binary reduction may admit a value for the interval.
+ */
+export const selectLegacyPointAdditiveTarget = (
+  compiled: CompiledDslDocument,
+  snapshot: SourceSnapshot,
+  elementId: string,
+  key: "x" | "y",
+  sourceOffset: number
+): SelectedLegacyPointAdditiveTarget | null => {
+  const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, elementId, key);
+  if (!proof || !Number.isSafeInteger(sourceOffset) ||
+      sourceOffset < proof.sourceSpan.from || sourceOffset >= proof.sourceSpan.to) return null;
+  const local = sourceOffset - proof.sourceSpan.from;
+  const operator = proof.authored[local];
+  if (operator !== "+" && operator !== "-") return null;
+  const operatorSpan = proof.project({ start: local, end: local + 1 });
+  if (!operatorSpan || proof.normalized.slice(operatorSpan.start, operatorSpan.end) !== operator) return null;
+  return { elementId, key, sourceRevision: snapshot.sourceRevision, expression: proof.normalized, operator, operatorSpan };
+};

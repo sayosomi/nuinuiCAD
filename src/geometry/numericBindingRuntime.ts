@@ -24,6 +24,9 @@ import { geometryError } from "./evaluationContext";
 import { numericLiteralForExpression } from "@nuinuicad/nui-language";
 import type { ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { runtimeIssueMessage } from "../scalars/runtimeIssueMessages";
+import {
+  traceSelectedLegacySplices, type MaterializedLegacyAdditiveOperator, type SelectedLegacySpliceRequest
+} from "./numericSelectedLegacySplice";
 
 export type NumericBindingRuntimeEntry = {
   elementId: ElementId;
@@ -149,7 +152,7 @@ type NumericBindingOptionalMemberResolveFn = (
 ) => ScalarEvaluation;
 
 export type NumericMaterializationResult =
-  | { ok: true; element: CadElement }
+  | { ok: true; element: CadElement; legacyAdditiveOperator?: MaterializedLegacyAdditiveOperator }
   | { ok: false; errors: DependencyError[] };
 
 const mappingFailure = (element: CadElement, parameterKey: string) =>
@@ -199,12 +202,26 @@ export const materializeNumericBindingElement = (
   inspection?: {
     frame: (entry: NumericBindingRuntimeEntry, node: TypedScalarExpression) => ScalarInspectionFrame | undefined;
     applied: (frame: ScalarInspectionFrame, value: ScalarEvaluation) => void;
-  }
+  },
+  selectedLegacySplice?: SelectedLegacySpliceRequest
 ): NumericMaterializationResult => {
   if (!entries?.length) return { ok: true, element };
   let materialized = element;
   const errors: DependencyError[] = [];
+  const selectedTarget = selectedLegacySplice?.runtimeElementId === element.id &&
+    selectedLegacySplice.sourceRevision === selectedLegacySplice.target.sourceRevision &&
+    (canonicalSourceElement ?? element).id === selectedLegacySplice.target.elementId
+    ? selectedLegacySplice.target : undefined;
+  let selectedEntrySeen = false;
+  let legacyAdditiveOperator: MaterializedLegacyAdditiveOperator | undefined;
   for (const entry of entries) {
+    const selectedSlot = selectedTarget && entry.parameterKey === selectedTarget.key;
+    const selectedEntry = selectedSlot && !selectedEntrySeen &&
+      entry.elementId === selectedTarget.elementId && entry.expression === selectedTarget.expression;
+    if (selectedSlot) {
+      selectedEntrySeen = true;
+      legacyAdditiveOperator = undefined;
+    }
     let entryFailed = false;
     // Generated clones may remap normalized geometry tokens. Validate typed
     // sidecars against their canonical source template; resolved operands use
@@ -236,6 +253,7 @@ export const materializeNumericBindingElement = (
       continue;
     }
     let expression = value.expression;
+    const spliceTrace = selectedEntry && selectedTarget ? traceSelectedLegacySplices(selectedTarget) : undefined;
     for (const reference of [...entry.references].reverse()) {
       const evaluation = resolveBinding(reference.bindingId);
       const evaluatedValue = evaluation.status === "ok" ? evaluation.value : null;
@@ -255,9 +273,20 @@ export const materializeNumericBindingElement = (
         break;
       }
       expression = `${expression.slice(0, reference.expressionStart)}${literal}${expression.slice(reference.expressionEnd)}`;
+      spliceTrace?.applied(reference.expressionStart, reference.expressionEnd, literal.length);
     }
     if (entryFailed) continue;
     materialized = setParameterValue(materialized, entry.parameterKey, { kind: "expression", expression });
+    const operatorSpan = spliceTrace?.finish(expression);
+    if (operatorSpan && selectedTarget) {
+      const applied = getParameterValue(materialized, entry.parameterKey) as NumericValue | undefined;
+      if (applied && isNumericExpression(applied) && applied.expression === expression) {
+        legacyAdditiveOperator = { runtimeElementId: element.id, key: selectedTarget.key, expression, operatorSpan };
+      }
+    }
   }
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, element: materialized };
+  if (errors.length > 0) return { ok: false, errors };
+  return legacyAdditiveOperator
+    ? { ok: true, element: materialized, legacyAdditiveOperator }
+    : { ok: true, element: materialized };
 };
