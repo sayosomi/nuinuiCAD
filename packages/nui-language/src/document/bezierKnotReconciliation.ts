@@ -66,13 +66,14 @@ export const reconcileBezierKnotIds = (
 
 type KnotSnapshot = ReadonlyMap<string, readonly string[]>;
 const history = new WeakMap<CompiledDslDocument, Map<string, KnotSnapshot | null>>();
-const snapshot = (document: CompiledDslDocument): KnotSnapshot => {
+const snapshot = (document: CompiledDslDocument, requireExactOwner = false): KnotSnapshot => {
   const result = new Map<string, readonly string[]>();
   const ambiguous = new Set<string>();
   for (const element of document.document?.elements ?? []) {
     if (element.type !== "bezierCurve") continue;
     const owner = document.statementMap ? sourceOwnerForRuntimeElementId({ ...document, statementMap: document.statementMap }, element.id) : null;
-    if (owner?.sourceDocumentId && owner.sourceDocumentId !== document.moduleRuntimeContext?.rootDocumentId) continue;
+    if ((requireExactOwner && !owner) ||
+        (owner?.sourceDocumentId && owner.sourceDocumentId !== document.moduleRuntimeContext?.rootDocumentId)) continue;
     const id = owner?.sourceStatementId ?? element.id;
     const ids = element.intermediatePoints.map(knot => knot.id);
     if (result.has(id) && JSON.stringify(result.get(id)) !== JSON.stringify(ids)) ambiguous.add(id);
@@ -80,6 +81,41 @@ const snapshot = (document: CompiledDslDocument): KnotSnapshot => {
   }
   for (const id of ambiguous) result.delete(id);
   return result;
+};
+
+/** Counterfactual point rewrites may carry IDs only for untouched authored
+ * curves. Unlike interactive reconciliation this never matches edited or
+ * moved knots, assigns fresh IDs, or touches the native undo history. */
+export const untouchedBezierKnotIdsForCandidate = (
+  previous: CompiledDslDocument,
+  source: string,
+  statements: readonly DslStatement[],
+  statementIds: ReadonlyMap<number, string>,
+  translateUntouchedRange: (from: number, to: number) => { from: number; to: number } | null
+): ReadonlyMap<number, readonly string[]> => {
+  const assigned = new Map<number, readonly string[]>();
+  const existing = snapshot(previous, true);
+  const oldSource = previous.spans.sourceMap.source;
+  const oldIds = previous.statementMap?.statementIdByStatementIndex;
+  for (const [index, id] of statementIds) {
+    if (oldIds?.get(index) !== id) continue;
+    const prior = previous.statements[index];
+    const next = statements[index];
+    if (prior?.kind !== "element" || prior.type !== "bezierCurve" ||
+        next?.kind !== "element" || next.type !== "bezierCurve") continue;
+    const mapped = translateUntouchedRange(prior.documentRange.from, prior.documentRange.to);
+    if (!mapped || mapped.from !== next.documentRange.from || mapped.to !== next.documentRange.to ||
+        oldSource.slice(prior.documentRange.from, prior.documentRange.to) !==
+        source.slice(next.documentRange.from, next.documentRange.to)) continue;
+    const knots = fieldsFor(prior).map(fields => JSON.stringify(fields));
+    const candidates = fieldsFor(next).map(fields => JSON.stringify(fields));
+    const ids = existing.get(id);
+    if (!ids?.length || ids.length !== knots.length || new Set(ids).size !== ids.length ||
+        new Set(knots).size !== knots.length || candidates.length !== knots.length ||
+        knots.some((fields, knotIndex) => fields !== candidates[knotIndex])) continue;
+    assigned.set(index, ids);
+  }
+  return assigned;
 };
 
 /** Bounded session-only revision history restores identity for native Source Undo/Redo. Nothing is persisted. */

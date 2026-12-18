@@ -1,5 +1,6 @@
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
-import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
+import { untouchedBezierKnotIdsForCandidate } from "../document/bezierKnotReconciliation";
+import { compileSourceSemanticRenameCandidate, prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
 import type { ScalarExpressionAst } from "../scalars/expressionAst";
 import { parseScalarExpression } from "../scalars/expressionParser";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
@@ -8,6 +9,7 @@ import { parseDslCallStatement } from "./dslCallParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
+import { parseDslSnapshot } from "./dslParser";
 import { moduleSourceTargetForDeferredGeometry } from "./moduleSemanticEditor";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
@@ -735,10 +737,19 @@ export const planCoordinateOffsetConversion = (
   if (!edits) return reject("proof");
   const nextSource = rewrite(source.normalizedSource, edits);
   const ids = compiled.statementMap.statementIdByStatementIndex;
-  const next = compiled.moduleRuntimeContext ? compileSourceSemanticRenameCandidate(nextSource, compiled) :
-    compileDslDocument(nextSource, { sourceRevision: source.sourceRevision + 1, assignedStatementIds: ids,
-      stagedRootScalarReferenceRoles: referenceRoles(compiled) });
-  if (!isLastGood(next) || next.statements.length !== compiled.statements.length || !ids ||
+  if (!ids) return reject("proof");
+  const graph = compiled.moduleRuntimeContext ? prepareSourceSemanticGraphCandidate(nextSource, compiled, ids) : null;
+  if (compiled.moduleRuntimeContext && !graph?.context.valid) return reject("proof");
+  const sourceRevision = graph?.sourceRevision ?? source.sourceRevision + 1;
+  const stagedRootScalarReferenceRoles = referenceRoles(compiled);
+  const preparsed = graph?.parsed ?? parseDslSnapshot({ normalizedSource: nextSource, sourceRevision }, stagedRootScalarReferenceRoles);
+  const next = compileDslDocument(nextSource, {
+    sourceRevision, preparsed, stagedRootScalarReferenceRoles, assignedStatementIds: ids,
+    assignedIntermediateIds: untouchedBezierKnotIdsForCandidate(compiled, nextSource, preparsed.statements, ids, (from, to) =>
+      projectRange(from, to, edits)),
+    ...(graph ? { moduleRuntimeContext: graph.context } : {})
+  });
+  if (!isLastGood(next) || next.statements.length !== compiled.statements.length ||
       [...ids].some(([i, id]) => next.statementMap.statementIdByStatementIndex?.get(i) !== id)) return reject("proof");
   const otherCall = functionCall(next, index);
   const other = otherCall && matchingPoint(otherCall);
