@@ -52,7 +52,7 @@ export type NuiRuntimeEvaluationRequest = {
   session: NuiLanguageSession;
   graphAuthority?: VscodeGraphScalarEvaluationAuthority;
   inspectionSelector?: ScalarInspectionSelector;
-  graphLineCaret?: { line: number; character: number };
+  graphSelectedCaret?: { line: number; character: number };
   localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector };
   moduleLoopInspection?: {caret: {line: number; character: number}; selector: ModuleLoopInspectionBatchSelector;
     external?: {artifact: MultiDocumentSourceArtifact; isCurrent: () => boolean} };
@@ -72,6 +72,7 @@ type CapturedDocument = {
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
   graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
+  graphMappedInspection?: true;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   selectedModuleInstanceIds?: readonly string[];
@@ -108,6 +109,7 @@ export const sameSelectedModuleInstances = (left?: readonly string[], right?: re
 const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): boolean =>
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
   left.allowRustFallback === right.allowRustFallback &&
+  left.graphMappedInspection === right.graphMappedInspection &&
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector) &&
   sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector) &&
@@ -270,14 +272,21 @@ export class NuiRuntimeEvaluationService {
     const requested = request.inspectionSelector;
     const graphLineCallerId = requested?.ownerKind === undefined ? requested?.graphLineCallerId : undefined;
     let graphLineInspection: CapturedDocument["graphLineInspection"];
-    if (request.graphLineCaret || graphLineCallerId) {
-      if (!graph || !request.graphLineCaret || !graphLineCallerId || !selected) return undefined;
+    let graphMappedInspection: true | undefined;
+    if (request.graphSelectedCaret || graphLineCallerId) {
+      if (!graph || !request.graphSelectedCaret) return undefined;
       // Re-select just this Source role from the captured compiler artifact.
       // Runtime input never accepts a caller-provided alias/backing receipt.
-      const canonical = queryDslEvaluationResult(compiled, request.graphLineCaret);
-      if (!canonical?.graphLineRead || !sameScalarInspectionSelector(requested, canonical.selector) ||
-          !sameSelectedModuleInstances(selected, canonical.graphLineRead.selectedModuleInstanceIds)) return undefined;
-      graphLineInspection = canonical.graphLineRead;
+      const canonical = queryDslEvaluationResult(compiled, request.graphSelectedCaret);
+      if (!canonical?.selector || !sameScalarInspectionSelector(requested, canonical.selector)) return undefined;
+      if (canonical.graphLineRead) {
+        if (!graphLineCallerId || !selected ||
+            !sameSelectedModuleInstances(selected, canonical.graphLineRead.selectedModuleInstanceIds)) return undefined;
+        graphLineInspection = canonical.graphLineRead;
+      } else {
+        if (!canonical.graphMappedRead || graphLineCallerId || selected) return undefined;
+        graphMappedInspection = true;
+      }
     }
 
     return {
@@ -296,6 +305,7 @@ export class NuiRuntimeEvaluationService {
       allowRustFallback: !graph && request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
       ...(graphLineInspection ? { graphLineInspection } : {}),
+      ...(graphMappedInspection ? { graphMappedInspection } : {}),
       ...(localLoopInspectionSelector ? { localLoopInspectionSelector } : {}),
       ...(moduleLoopInspectionBatchSelector ? {moduleLoopInspectionBatchSelector} : {}),
       ...(selected ? { selectedModuleInstanceIds: [...selected] } : {})
@@ -346,7 +356,7 @@ export class NuiRuntimeEvaluationService {
         !evaluation.conditionInactiveElementIds?.has(id)));
 
     if (!prepared.rustEligible) {
-      if (captured.graphLineInspection) return undefined;
+      if (captured.graphLineInspection || captured.graphMappedInspection) return undefined;
       const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
       if (selector && !transformation && selector.mode !== mode) return undefined;
       const evaluation = evaluateElementsReference(elements, options);

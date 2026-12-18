@@ -2649,6 +2649,65 @@ it.each([
   }
 });
 
+it("#2160 graph-owned mapped point selects the actual member and its index through Rust", async () => {
+  const lines = [
+    "nui 1", 'import "./parts.nui" as lib', "instance Imported = lib::Piece()",
+    "const points: point[] = [(1, 2), (3, 4)]",
+    "const mapped: point[] = for item in points { coordinate(x: item#x + 10, y: item#y) }",
+    "const Second: number = mapped[1]#x",
+    "const First: number = mapped[0]#x"
+  ];
+  const source = lines.join("\n");
+  const harness = await graphSetup(source, { language: "en", sources: new Map([["file:///tmp/parts.nui",
+    "nui 1\nexport module Piece() {\n  point P = coordinate(x: 0, y: 0)\n}"]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  try {
+    let copies = 0;
+    for (const [line, hint, inside, member, expected] of [
+      [5, "mapped", 1, 1, "13"], [5, "[", 0, 1, "13"], [5, "]", 0, 1, "13"],
+      [5, "[", 1, 1, "1"],
+      [5, "#x", 1, 1, "13"], [6, "#x", 1, 0, "11"]
+    ] as const) {
+      const caret = { line, character: lines[line]!.indexOf(hint) + inside };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphMappedRead?.occurrence).toMatchObject({ mappedMemberIndex: member, instancePath: [] });
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const evaluated = evaluateElementsReference(compiled!.document.elements, { ...options, inspectionSelector: target?.selector });
+      expect(readDslEvaluationResult(target!, evaluated)).toEqual({ kind: "number", value: member === 1 ? 13 : 11 });
+      await harness.run();
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items.map(row => row.label)).toEqual([expected]);
+      picker.select(0);
+      picker.accept();
+      copies++;
+      await vi.waitFor(() => {
+        expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+      });
+    }
+    expect(harness.request).toHaveBeenCalledTimes(6);
+    harness.request.mockImplementationOnce(async input => {
+      const payload = await rust.evaluateInput(input);
+      return {
+        ...payload,
+        computedGeometryValues: payload.computedGeometryValues?.filter(entry => entry.occurrence.mappedMemberIndex !== 1)
+      };
+    });
+    harness.fixture.editor.selection.active = { line: 5, character: lines[5]!.indexOf("#x") + 1 };
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(7);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+  } finally {
+    await rust.dispose();
+  }
+});
+
 it.each([false, true])("#2381 reads the defining saved Slot through import/re-export (forwarded=%s)", async forwarded => {
   const root = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
     "const Probe: number = Pattern.SeamAllowance"].join("\n");

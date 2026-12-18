@@ -260,7 +260,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector },
     moduleLoopInspection?: NonNullable<Parameters<ReturnType<typeof createNuiRuntimeEvaluationService>["evaluateCurrent"]>[0]["moduleLoopInspection"]>,
     externalDocument?: vscode.TextDocument,
-    graphLineCaret?: { line: number; character: number }
+    graphSelectedCaret?: { line: number; character: number }
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
@@ -291,7 +291,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(graph ? { graphAuthority: graph } : {}),
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
         ...(selector ? { inspectionSelector: selector } : {}),
-        ...(graphLineCaret ? { graphLineCaret } : {}),
+        ...(graphSelectedCaret ? { graphSelectedCaret } : {}),
         ...(localLoopInspection ? { localLoopInspection } : {}),
         ...(moduleLoopInspection ? { moduleLoopInspection } : {}),
         ...(selectedModuleInstanceIds ? { selectedModuleInstanceIds } : {})
@@ -598,7 +598,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       loop ? { caret, selector: loop } : undefined,
       batch ? { caret, selector: batch,
         ...(selectedRoot ? {external:{artifact:selectedRoot.artifact,isCurrent:selectedRoot.isCurrent}} : {}) } : undefined,
-      selectedRoot ? document : undefined, declaration?.graphLineRead ? caret : undefined);
+      selectedRoot ? document : undefined, declaration?.graphLineRead || declaration?.graphMappedRead ? caret : undefined);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();

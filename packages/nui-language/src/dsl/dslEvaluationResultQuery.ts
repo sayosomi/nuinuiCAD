@@ -1,4 +1,4 @@
-import { proveGraphDefinitionLineRead, proveGraphLineRead } from "./dslGraphGeometrySourceProof";
+import { proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
@@ -11,7 +11,7 @@ import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVers
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
 import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTypes";
-import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
+import { geometryValueOccurrenceKey, type GeometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
   sourceNamespaceScopeIdForDeclaration } from "./sourceLexicalNamespaceIndex";
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
@@ -120,6 +120,7 @@ export type DslEvaluationResultTarget = {
   owner: BindingProof;
   /** Compiler-proven Graph selection; not a runtime selector or publication. */
   graphLineRead?: NonNullable<ReturnType<typeof proveGraphLineRead>>;
+  graphMappedRead?: NonNullable<ReturnType<typeof proveGraphRootMappedPointRead>>;
   reference?: BindingProof;
   selectedModuleInstanceIds?: readonly string[];
   moduleExport?: BindingProof;
@@ -286,6 +287,13 @@ type CollectionInspectionProof = ((node: TypedScalarExpression) => boolean) & {
   indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) =>
     { index: TypedScalarExpression; brackets: DslSpan } | undefined;
 };
+const mappedCollectionRead = (receipt: NonNullable<DslEvaluationResultTarget["graphMappedRead"]>): CollectionInspectionProof =>
+  Object.assign(() => false, {
+    indexedCall: () => false, escapedCarryCall: () => false, generatedCall: () => false,
+    generatedProperty: () => undefined, escapedCarryProperty: () => false,
+    indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) => node === receipt.node
+      ? { index: receipt.index, brackets: receipt.brackets } : undefined
+  });
 const validCollectionLength = (length: number | null | undefined) =>
   length == null || Number.isSafeInteger(length) && length >= 0;
 
@@ -3868,6 +3876,7 @@ export const queryDslEvaluationResult = (
   let selector: DeclarationScalarInspectionSelector | undefined;
   let authored: DslEvaluationResultTarget["authored"];
   let requiresPublicBinding: true | undefined;
+  let graphMappedRead: DslEvaluationResultTarget["graphMappedRead"];
   let moduleExport: ReturnType<typeof proveModuleExport> = null;
   const requiresExecutionOrdering = bindingVersions.requiresExecutionOrdering === true;
   if (classifyDslCaretHit(caretSpan(owner.nameSpan), local, logical.logicalText.length) === "none") {
@@ -3907,6 +3916,8 @@ export const queryDslEvaluationResult = (
         }
       }
     }
+    graphMappedRead = runtime ? proveGraphRootMappedPointRead(compiled, owner.proof.statementId, root) ?? undefined : undefined;
+    if (graphMappedRead) requiresPublicBinding = true;
     const semanticReferences = compiled.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(owner.proof.statementId)
       ?.expression.references;
     const refsBySpan = new Map<string, ModuleScalarReference | null>();
@@ -3918,6 +3929,7 @@ export const queryDslEvaluationResult = (
     const moduleReferenceAt = (node: Extract<TypedScalarExpression, { kind: "reference" }>) =>
       refsBySpan.get(`${node.nameSpan.start}:${node.nameSpan.end}`);
     const admitsGraphNode = (node: TypedScalarExpression): boolean => {
+      if (graphMappedRead?.node === node || graphMappedRead?.index === node) return true;
       if (node.kind === "geometryProperty" || node.kind === "call" && node.args.some(arg => arg.kind !== "scalar")) {
         return false;
       }
@@ -3940,7 +3952,7 @@ export const queryDslEvaluationResult = (
     const selected = selectionForInitializer(compiled, logical.logicalText, initializer, root, local,
       !runtime && owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined,
       false, runtime ? admitsGraphNode : undefined, moduleReferenceAt,
-      sourceCollectionInspectionProof(compiled, owner.proof.statementId),
+      graphMappedRead ? mappedCollectionRead(graphMappedRead) : sourceCollectionInspectionProof(compiled, owner.proof.statementId),
       optional ? node => {
         if (!optional(node)) return false;
         requiresPublicBinding = true;
@@ -3991,6 +4003,7 @@ export const queryDslEvaluationResult = (
   if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
   return {
     owner: owner.proof, reference, token, expression,
+    ...(graphMappedRead ? { graphMappedRead } : {}),
     requiresExecutionOrdering, ...(requiresPublicBinding ? { requiresPublicBinding } :
       selector && isLocalOptionalInspectionAddress(selector) ? { [legacyLocalHistory]: true } : {}),
     ...(selector && authored ? { selector, authored } : {}),
@@ -4521,6 +4534,9 @@ type RuntimeScalarResults = {
   effectiveEnabledElementIds?: ReadonlySet<string>;
   conditionInactiveElementIds?: ReadonlySet<string>;
   inspectionResult?: ScalarInspectionResult;
+  computedGeometryValues?: ReadonlyMap<GeometryValueOccurrenceKey, {
+    occurrence: GeometryValueOccurrence; value: { kind: string; x?: number; y?: number };
+  }>;
   computedScalarBindings?: ReadonlyMap<string, ScalarEvaluation>;
   computedScalarBindingVersions?: ReadonlyMap<string, {
     versionId: string; statementId: string; bindingId: string; status: string; evaluation?: ScalarEvaluation;
@@ -4663,6 +4679,32 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
     if (!published || selected?.kind !== published.kind || !Object.is(selected.value, published.value)) return null;
   }
   if (!owner) return null;
+  if (target.graphMappedRead) {
+    const read = target.graphMappedRead;
+    const capture = result.inspectionResult;
+    const echo = capture?.selector;
+    const selectedIndex = selector?.targetPath.length === 1 && selector.targetPath[0]?.role === "index";
+    const row = capture?.status === "ok" ? capture.nodes[selectedIndex ? 0 : 1] : undefined;
+    if (!selector || selector.mode !== "ordered" || selector.graphLineCallerId !== undefined ||
+        !echo || echo.ownerKind !== undefined || echo.mode !== "ordered" || echo.graphLineCallerId !== undefined ||
+        selector.bindingId !== echo.bindingId || selector.sourceOrder !== echo.sourceOrder ||
+        selector.statementId !== echo.statementId || selector.versionId !== echo.versionId ||
+        !sameSpan(selector.rootSpan, read.node.span) || !sameSpan(selector.rootSpan, echo.rootSpan) ||
+        !sameSpan(selector.targetSpan, selectedIndex ? read.index.span : read.node.span) ||
+        !sameSpan(selector.targetSpan, echo.targetSpan) ||
+        selector.targetPath.length !== echo.targetPath.length || (!selectedIndex && selector.targetPath.length > 0) ||
+        selector.targetPath.some((role, index) => !sameInspectionRole(role, echo.targetPath[index]!)) ||
+        capture?.status !== "ok" || capture.nodes.length !== (selectedIndex ? 1 : 2) ||
+        !row || row.value.kind !== "number" || !Object.is(row.value.value, read.occurrence.mappedMemberIndex) ||
+        !sameSpan(row.span, read.index.span) || row.path.length !== (selectedIndex ? 0 : 1) ||
+        (!selectedIndex && row.path[0]?.role !== "index")) return null;
+    const key = geometryValueOccurrenceKey(read.occurrence);
+    const member = result.computedGeometryValues?.get(key);
+    if (!member || geometryValueOccurrenceKey(member.occurrence) !== key || member.value.kind !== "point" ||
+        owner.kind !== "number" || capture.ownerRoot.kind !== "number" ||
+        !Object.is(owner.value, capture.ownerRoot.value) || !Object.is(owner.value, member.value[read.property])) return null;
+    return owner;
+  }
   if (graphLine) {
     const captured = result.inspectionResult;
     return captured?.status === "ok" && owner.kind === "number" && captured.ownerRoot.kind === "number" &&
@@ -4768,8 +4810,11 @@ export const readDslScalarInspectionRows = (
   const visits: Visit[] = [{ node: authored.node, depth: 0 }];
   const proveDrawable = drawable || ("owner" in target && target.owner.type === "number")
     ? sourceDrawableProof(compiled) : undefined;
+  const mapped = "owner" in target && target.graphMappedRead
+    ? proveGraphRootMappedPointRead(compiled, target.owner.statementId, target.graphMappedRead.node) : undefined;
+  if ("owner" in target && target.graphMappedRead && !mapped) return null;
   const proveCollection = !drawable && "owner" in target
-    ? sourceCollectionInspectionProof(compiled, target.owner.statementId) : undefined;
+    ? mapped ? mappedCollectionRead(mapped) : sourceCollectionInspectionProof(compiled, target.owner.statementId) : undefined;
   const proveOptional = !drawable && "owner" in target && isLocalOptionalInspectionAddress(selector)
     ? sourceOptionalInspectionProof(compiled, target.owner.statementId) : undefined;
   if ("owner" in target && selector.ownerKind === undefined) {
