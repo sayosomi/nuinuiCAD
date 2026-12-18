@@ -612,7 +612,7 @@ impl DrawableNumericInspectionSelector {
             return None;
         }
         if consumed
-            && (fields.get("consumedOperand")?.as_bool()? != true
+            && (!fields.get("consumedOperand")?.as_bool()?
                 || fields.get("ownerKind")?.as_str()? != "drawableLegacyNumeric")
         {
             return None;
