@@ -195,7 +195,7 @@ export const hasUnchangedStaleReferenceDependencies = (
   return old !== null && old === dependencyEvidence(currentCompile, elementId);
 };
 
-/** Issued against one observed adjacent Source transition by the Host owner.
+/** Issued against observed Source transitions by the Host owner.
  * The callback is passive and retires on any further transition or observation.
  * Binding the Rust response itself to its request is a separate transport gate.
  */
@@ -203,6 +203,12 @@ export type StaleReferenceContinuity = {
   readonly oldCompiled: CompiledDslDocument;
   readonly currentCompiled: CompiledDslDocument;
   readonly oldPrepared: PreparedRustEvaluation;
+  readonly sourceTransition?: Readonly<{
+    kind: "witnessed-root-segment-operand";
+    previousSourceRevision: number;
+    currentSourceRevision: number;
+    witness: Readonly<{ changes: number; isCurrent: () => boolean }>;
+  }>;
   readonly isCurrent: () => boolean;
 };
 
@@ -236,8 +242,14 @@ export const proveStaleCanvasReference = ({
   if (!continuity.isCurrent()) return refuse("stale-proof");
   const old = exactStaleReferenceCompile(continuity.oldCompiled);
   const current = exactStaleReferenceCompile(continuity.currentCompiled);
-  if (!old || !current || old.root.documentId !== current.root.documentId ||
-      old.root.sourceRevision + 1 !== current.root.sourceRevision) return refuse("invalid-compile");
+  if (!old || !current || old.root.documentId !== current.root.documentId) return refuse("invalid-compile");
+  const transition = continuity.sourceTransition;
+  if (transition ? (transition.kind !== "witnessed-root-segment-operand" ||
+      transition.previousSourceRevision !== old.root.sourceRevision ||
+      transition.currentSourceRevision !== current.root.sourceRevision ||
+      current.root.sourceRevision <= old.root.sourceRevision ||
+      transition.witness.changes < 2 || !transition.witness.isCurrent())
+    : old.root.sourceRevision + 1 !== current.root.sourceRevision) return refuse("invalid-compile");
   const oldDocument = old.compiled.document;
   const currentDocument = current.compiled.document;
   if (!oldDocument || !currentDocument) return refuse("contradicted-reference");

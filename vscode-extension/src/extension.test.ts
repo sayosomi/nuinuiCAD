@@ -7900,7 +7900,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["#2582 atomic", "#2582 rapid", "#2582 settled", "#2582 outside", "original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
+  it.each(["#2582 atomic", "#2582 rapid", "#2582 settled", "#2582 outside", "#2582 gap", "#2582 end", "original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
     const rootPath = join(folder, "stage8.nui");
     const libraryPath = join(folder, "mini_lib.nui");
@@ -7908,12 +7908,16 @@ describe("VS Code production document lifecycle", () => {
     const overflow = variant === "overflow";
     const pendingScenario = variant.startsWith("pending ");
     const editSlotCase = variant.startsWith("#2582 ");
-    const source = editSlotCase ? original + "point Ordinary = coordinate(x: 50, y: -20)\n" : variant === "non-overlap" ? original.replace("(120, 0)", "(120, 40)") :
+    const oldOperand = variant === "#2582 end" ? "Visible#end" : "Visible#start";
+    const warmSource = variant === "#2582 end"
+      ? original.replace("start: Visible#start, end: (120, 0)", "start: (120, 0), end: Visible#end")
+      : original;
+    const source = editSlotCase ? warmSource + "point Ordinary = coordinate(x: 50, y: -20)\n" : variant === "non-overlap" ? original.replace("(120, 0)", "(120, 40)") :
       variant === "two proven" || pendingScenario
         ? original.replace("line Probe", "line Sibling = segment(start: Base, end: (60, 0))\nline Probe")
         : overflow ? original + Array.from({ length: 23 }, (_, i) =>
           `line Probe${i + 1} = segment(start: Visible#start, end: (120, 0))\n`).join("") : original;
-    const broken = overflow ? source.replaceAll("Visible#start", "Missing") : source.replace("Visible#start", "Missing");
+    const broken = overflow ? source.replaceAll("Visible#start", "Missing") : source.replace(oldOperand, "Missing");
     const library = "nui 1\n\nexport module Marker(origin: point) {\n  point Tip = offset(from: origin, dx: 10, dy: 20)\n  export {\n    Tip: Tip,\n  }\n}\n";
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
@@ -8015,9 +8019,9 @@ describe("VS Code production document lifecycle", () => {
       };
       if (editSlotCase) {
         if (variant === "#2582 atomic") {
-          await replace("Visible#start", "Missing");
+          await replace(oldOperand, "Missing");
         } else {
-          await replace("Visible#start", "MissingX");
+          await replace(oldOperand, "MissingX");
           if (variant === "#2582 settled") {
             await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
               type: "multiDocumentGraphPublication", documentVersion: doc.version, status: "current"
@@ -8027,6 +8031,7 @@ describe("VS Code production document lifecycle", () => {
             await replace("x: 50", "x: 51");
             await replace("x: 51", "x: 50");
           }
+          if (variant === "#2582 gap") doc.version += 1;
           await replace("MissingX", "Missing");
         }
         expect(doc.getText()).toBe(broken);
@@ -8101,7 +8106,7 @@ describe("VS Code production document lifecycle", () => {
       const candidateRequests = () => requests.filter(m => m.type === "canvasReferenceCopyStaleCandidates");
       const candidateReplies = () => replies.filter(m => m.type === "canvasReferenceCopyStaleCandidatesResult");
       await click(editSlotCase ? 10.6 : 10, editSlotCase ? 19.9 : 20);
-      if (variant === "#2582 outside") {
+      if (variant === "#2582 outside" || variant === "#2582 gap") {
         await vi.waitFor(() => expect(mounted!.container.querySelector("[data-stale-reference-copy-refused]")).not.toBeNull());
         expect(cue()).toBeNull();
         await open();
