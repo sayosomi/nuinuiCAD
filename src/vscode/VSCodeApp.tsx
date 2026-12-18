@@ -1,3 +1,4 @@
+import type { CanvasLayerDefinitionSelection } from "../model/canvasLayerPresentation";
 import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
@@ -4027,6 +4028,27 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       graphRevision, operation, ...(localPublicResetWitness ? { localPublicResetWitness } : {}) });
   }, [api]);
 
+  const postLayerDeclarationDefinition = useCallback((
+    selection: CanvasLayerDefinitionSelection, sourceRevision: number, graphRevision?: number
+  ) => {
+    const source = lastAuthoritativeHostSourceSnapshotRef.current;
+    const state = useCadDocumentStore.getState();
+    const present = multiDocumentRuntimePresentationRef.current;
+    if (!source?.hostDocumentUri || latestHostDocumentVersionRef.current !== source.documentVersion ||
+        normalizedSourceFor(state.sourceText) !== source.normalizedSource) return;
+    if (graphRevision === undefined) {
+      if (present || state.sourceText !== state.docText || state.doc.spans.sourceMap.sourceRevision !== sourceRevision) return;
+    } else {
+      const publication = multiDocumentGraphPublicationRef.current;
+      if (publication?.status !== "current" || !publication.graph.valid ||
+          publication.documentVersion !== source.documentVersion || publication.hostDocumentUri !== source.hostDocumentUri ||
+          present?.rootDocumentId !== source.hostDocumentUri || present.graphRevision !== graphRevision ||
+          present.sourceEditing?.sourceRevision !== sourceRevision || present.sourceEditing.sourceText !== source.normalizedSource) return;
+    }
+    api.postMessage({ type: "canvasLayerDeclarationDefinition", documentUri: source.hostDocumentUri,
+      documentVersion: source.documentVersion, sourceRevision, graphRevision, normalizedSource: source.normalizedSource, selection });
+  }, [api]);
+
   const postLayerBindingDefinition = useCallback((
     bindingId: string, sourceRevision: number, graphRevision?: number,
     localWitness?: VscodeCanvasLocalLayerBindingWitness
@@ -4054,6 +4076,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         ref={drawingCanvasRef}
         postLayerVisibilityEdit={postLayerVisibilityEdit}
         postLayerBindingDefinition={postLayerBindingDefinition}
+        postLayerDeclarationDefinition={postLayerDeclarationDefinition}
         onProductionDrawCompleted={canvasOpenCaptureConfig ? notifyCanvasOpenDraw : undefined}
         onNativeProjectedReleaseDraw={benchmarkConfig?.nativeRelease ? observeNativeProjectedDraw : undefined}
         onNativeReleaseFormalDraw={benchmarkConfig?.nativeRelease ? observeNativeReleaseFormalDraw : undefined}

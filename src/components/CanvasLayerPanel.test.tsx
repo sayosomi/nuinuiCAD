@@ -1183,3 +1183,49 @@ it("#2403 keeps name disclosure, reset and whole-panel collapse separate from So
     await browser.close();
   }
 }, 25_000);
+
+it("#2636 navigates named and private detail rows without changing visibility or triggering reset", () => {
+  const privateRow: CanvasLayerRow = {
+    id: "private", name: "Seam", label: "B::Inner / Under / Seam", isDefault: false, sourceVisible: false,
+    definition: { documentId: "file:///piece.nui", statementId: "private-seam", nameRange: { from: 12, to: 16 } }
+  };
+  const group = { name: "Seam", rows: [privateRow], state: "off" as const, editableName: true };
+  const setting = { name: "OverrideOnly", rows: [], state: "on" as const, editableName: true, setting: true };
+  const onLayerDefinition = vi.fn(), onToggle = vi.fn(), onNamedToggle = vi.fn(), onNamedReset = vi.fn();
+  const view = (withNamedReset: boolean, canNavigate = true) =>
+    <CanvasLayerPanel layers={[layers[0]!, privateRow]} namedGroups={[{ ...group, ...(withNamedReset ? { setting: false } : {}) }, setting]}
+      sourceEdits hiddenLayerIds={new Set(["private"])} onToggle={onToggle}
+      onNamedToggle={onNamedToggle} onNamedReset={onNamedReset} onLayerDefinition={canNavigate ? onLayerDefinition : undefined} />;
+  const mounted = render(view(false));
+  const action = { name: "Go to Layer Definition" };
+  fireEvent.contextMenu(screen.getByText("default"));
+  expect(screen.queryByRole("menuitem", action)).toBeNull();
+  fireEvent.contextMenu(screen.getByText("OverrideOnly"));
+  expect(screen.queryByRole("menuitem", action)).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menuitem"), { key: "Escape" });
+  fireEvent.contextMenu(screen.getByText("Seam", { selector: ".canvas-layer-name" }));
+  expect(screen.getAllByRole("menuitem")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("menuitem", action));
+  expect(onLayerDefinition).toHaveBeenCalledExactlyOnceWith(group);
+  fireEvent.click(screen.getByRole("button", { name: "Individual layers for Seam" }));
+  fireEvent.keyDown(screen.getByText(privateRow.label), { key: "F10", shiftKey: true });
+  fireEvent.click(screen.getByRole("menuitem", action));
+  expect(onLayerDefinition).toHaveBeenLastCalledWith(privateRow);
+  mounted.rerender(view(true));
+  fireEvent.contextMenu(screen.getByText("Seam", { selector: ".canvas-layer-name" }));
+  const navigation = screen.getByRole("menuitem", action);
+  const reset = screen.getByRole("menuitem", { name: "Restore individual settings for Seam" });
+  fireEvent.keyDown(navigation, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(reset);
+  fireEvent.keyDown(reset, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.contextMenu(screen.getByText("Seam", { selector: ".canvas-layer-name" }));
+  const stale = screen.getByRole("menuitem", action);
+  mounted.rerender(view(false, false));
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.click(stale);
+  expect(onLayerDefinition).toHaveBeenCalledTimes(2);
+  expect(onToggle).not.toHaveBeenCalled();
+  expect(onNamedToggle).not.toHaveBeenCalled();
+  expect(onNamedReset).not.toHaveBeenCalled();
+});

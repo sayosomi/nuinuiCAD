@@ -71,6 +71,7 @@ import { issue1664CoordinatePointCreationCases } from "./testSupport/issue1664Co
 
 const drawingCanvasProps = vi.hoisted(() => ({
   imageResources: {} as VscodeCanvasImageResources,
+  postLayerDeclarationDefinition: null as ((selection: import("../model/canvasLayerPresentation").CanvasLayerDefinitionSelection, sourceRevision: number, graphRevision?: number) => void) | null,
   postLayerBindingDefinition: null as ((bindingId: string, sourceRevision: number, graphRevision?: number, witness?: import("./canvasLayerVisibilityProtocol").VscodeCanvasLocalLayerBindingWitness) => void) | null,
   postLayerVisibilityEdit: null as ((operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation, sourceRevision: number, graphRevision?: number) => void) | null,
   postCanvasCommit: null as ((operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
@@ -197,6 +198,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
     imageResources?: VscodeCanvasImageResources;
     canvasFocusRef: RefObject<HTMLDivElement | null>;
     postLayerVisibilityEdit: NonNullable<typeof drawingCanvasProps.postLayerVisibilityEdit>;
+    postLayerDeclarationDefinition: NonNullable<typeof drawingCanvasProps.postLayerDeclarationDefinition>;
     postLayerBindingDefinition: NonNullable<typeof drawingCanvasProps.postLayerBindingDefinition>;
     postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
     postCanonicalSourceText: (sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
@@ -226,6 +228,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
     canvasFocusRef,
     postLayerVisibilityEdit,
     postLayerBindingDefinition,
+    postLayerDeclarationDefinition,
     postCanvasCommit,
     postCanonicalSourceText,
     postTrackedGeometryRelease,
@@ -261,6 +264,7 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
     drawingCanvasProps.imageResources = imageResources ?? {};
     drawingCanvasProps.postLayerVisibilityEdit = postLayerVisibilityEdit;
     drawingCanvasProps.postLayerBindingDefinition = postLayerBindingDefinition;
+    drawingCanvasProps.postLayerDeclarationDefinition = postLayerDeclarationDefinition;
     drawingCanvasProps.postCanvasCommit = postCanvasCommit;
     drawingCanvasProps.postCanonicalSourceText = postCanonicalSourceText;
     drawingCanvasProps.postTrackedGeometryRelease = postTrackedGeometryRelease;
@@ -1205,6 +1209,37 @@ describe("VSCodeApp Canvas history coordinator", () => {
     try {
       act(() => useCadDocumentStore.setState({ sourceText: state.sourceText + " " }));
       post("canvas-group", revision, undefined, witness);
+      expect(requests()).toHaveLength(1);
+    } finally {
+      act(() => useCadDocumentStore.setState({ sourceText: state.sourceText }));
+      mounted.unmount();
+    }
+  });
+
+  it("#2636 sends a declaration request only for the current acknowledged Source", async () => {
+    const api = { postMessage: vi.fn(), getState: () => undefined, setState: vi.fn() };
+    const mounted = render(<VSCodeAppForTest api={api} />);
+    const sourceText = "nui 1\r\nlayer Seam(visible: true)\r\n";
+    const documentUri = "file:///layer-definition.nui";
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data: {
+        type: "replaceTextDocument", sourceText, documentVersion: 4, hostDocumentUri: documentUri
+      } }));
+    });
+    const state = useCadDocumentStore.getState();
+    const revision = state.doc.spans.sourceMap.sourceRevision;
+    const selection = { kind: "group" as const, name: "Seam" };
+    const post = drawingCanvasProps.postLayerDeclarationDefinition!;
+    const requests = () => api.postMessage.mock.calls.map(([entry]) => entry)
+      .filter(entry => entry.type === "canvasLayerDeclarationDefinition");
+    post(selection, revision + 1);
+    post(selection, revision, 123);
+    post(selection, revision);
+    expect(requests()).toEqual([{ type: "canvasLayerDeclarationDefinition", documentUri, documentVersion: 4,
+      sourceRevision: revision, graphRevision: undefined, normalizedSource: sourceText.replace(/\r\n/g, "\n"), selection }]);
+    try {
+      act(() => useCadDocumentStore.setState({ sourceText: state.sourceText + " " }));
+      post(selection, revision);
       expect(requests()).toHaveLength(1);
     } finally {
       act(() => useCadDocumentStore.setState({ sourceText: state.sourceText }));

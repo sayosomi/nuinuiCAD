@@ -29,6 +29,16 @@ export type CanvasSourceLayerTarget =
   | { kind: "declaration"; statementId: string; sourceNameRange?: { from: number; to: number } }
   | { kind: "public"; reference: string; layerStatementId: string; definitionDocumentId?: string; instancePath: readonly string[] };
 
+/** Read-only authoring provenance, separate from a visibility-edit target. */
+export type CanvasLayerDefinition = {
+  documentId: string;
+  statementId: string;
+  nameRange: { from: number; to: number };
+};
+export type CanvasLayerDefinitionSelection =
+  | { kind: "group"; name: string }
+  | { kind: "row"; name: string; rowId?: string; from: number; to: number };
+
 export type CanvasLayerRow = {
   /** Stable per-document Layer identity, or a legacy transient name key. */
   id: string;
@@ -40,6 +50,7 @@ export type CanvasLayerRow = {
   /** Canvas gate after applying any explicit root name setting. */
   effectiveSourceVisible?: boolean | null;
   sourceTarget?: CanvasSourceLayerTarget;
+  definition?: CanvasLayerDefinition;
   sourceControl?: CanvasLayerVisibilityValue;
   hasPublicOverride?: true;
   sourceReadOnly?: true;
@@ -450,6 +461,9 @@ const projectSourceCanvasLayers = (
     rows.set(id, { id, name: declaration.name, label, isDefault: false, sourceVisible,
       effectiveSourceVisible: namedVisibility.get(declaration.name) ?? sourceVisible,
       ...(sourceTarget ? { sourceTarget } : {}),
+      ...(declaration.sourceNameRange ? { definition: {
+        documentId, statementId: declaration.identity, nameRange: declaration.sourceNameRange
+      } } : {}),
       ...(sourceControl ? { sourceControl } : {}),
       ...(sourceGroup ? { sourceGroup } : {}),
       ...(sourceReadOnly ? { sourceReadOnly: true as const } : {}),
