@@ -192,11 +192,12 @@ type ExtractUnassignedSlot = Omit<TransformCopyUnassignedSlot, "structuredSlot">
   structuredSlot?: { index: number; field: "left" | "right"; name: string };
 };
 
-/** Exact named source and interval fields of a file-scope Extract head. The
- * authoring projection must separately prove generated member ownership. */
+/** Exact named source and interval fields of a scoped authored Extract head.
+ * The authoring projection separately proves generated member ownership. */
 export const extractUnassignedSlotsFor = (authored: ParseDslResult, index: number): ExtractUnassignedSlot[] => {
   const head = authored.statements[index];
-  if (head?.kind !== "extract" || head.declaration !== "extract" || head.enclosing || !head.parts.length ||
+  if (head?.kind !== "extract" || head.declaration !== "extract" || !authoredReferenceSlotOwnerFor(authored, head) ||
+      !head.parts.length ||
       head.parts.some(part => part.kind !== "interval" || !part.nameSpan) ||
       new Set(head.parts.map(part => part.name)).size !== head.parts.length) return [];
   const source = head.attrs.filter(attribute => attribute.key === "source");

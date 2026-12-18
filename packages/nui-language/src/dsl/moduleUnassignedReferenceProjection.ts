@@ -105,8 +105,12 @@ export const projectGraphUnassignedReferenceDraft = (
       if (statement.kind !== "element" || statement.extractPart?.declaration !== "extract") continue;
       const {declarationIndex,partIndex} = statement.extractPart;
       if (!extractSeeds.has(declarationIndex)) continue;
+      const head = authored.statements[declarationIndex];
       const id = oldIds.get(index);
-      if (!id || extractMembers.has(id)) return;
+      if (!id || extractMembers.has(id) || head?.kind !== "extract" || head.declaration !== "extract" ||
+          statement.enclosing?.statementIndex !== declarationIndex || statement.enclosing.branch !== "then" ||
+          statement.sourceRevision !== head.sourceRevision || statement.documentRange.from !== head.documentRange.from ||
+          statement.documentRange.to !== head.documentRange.to) return;
       const members = publishedMembersByOwner.get(declarationIndex) ?? new Map<number, { id: string; name: string }>();
       if (members.has(partIndex)) return;
       members.set(partIndex, {id,name:statement.name});
