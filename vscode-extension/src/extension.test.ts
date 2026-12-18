@@ -3672,12 +3672,13 @@ describe("VS Code production document lifecycle", () => {
           "canvasCanExplainMultiDefinition", "webviewEditableFocus"
         ].map(key => [key, latestContextValueFor("nuinuiCAD." + key) === true]))
       });
-      const enabledF12 = (mac: boolean, values = f12Context()) => definitionManifest!.keybindings.filter(item => {
+      // Workbench resolves matching contributed keybindings in reverse order.
+      const resolvedF12 = (mac: boolean, values = f12Context()) => definitionManifest!.keybindings.filter(item => {
         const enablement = definitionManifest!.commands.find(row => row.command === item.command)?.enablement;
         return (mac ? item.mac : item.key) === "f12" &&
           runInNewContext(item.when, values, { timeout: 100 }) === true &&
           (!enablement || runInNewContext(enablement, values, { timeout: 100 }) === true);
-      }).map(item => item.command);
+      }).slice(-1).map(item => item.command);
       const invokeDefinition = async (id: string, ...args: unknown[]) => act(async () => {
         await commandHandlerFor(id)!(...args);
         await Promise.all([...pending]);
@@ -3866,13 +3867,13 @@ describe("VS Code production document lifecycle", () => {
           const caret = editor.selection;
           const shows = mocks.showTextDocument.mock.calls.length;
           const requests = toView.filter(m => m.type === "canvasSourceDefinitionRequest").length;
-          expect(enabledF12(true)).toEqual([defId]);
-          expect(enabledF12(false)).toEqual([defId]);
-          expect(enabledF12(true, f12Context("nuinuiCAD.canvas", true))).toEqual([]);
-          expect(enabledF12(true, f12Context("nuinuiCAD.canvas", false, true))).toEqual([]);
+          expect(resolvedF12(true)).toEqual([defId]);
+          expect(resolvedF12(false)).toEqual([defId]);
+          expect(resolvedF12(true, f12Context("nuinuiCAD.canvas", true))).toEqual([]);
+          expect(resolvedF12(true, f12Context("nuinuiCAD.canvas", false, true))).toEqual([]);
           const beforeDefinitionWork = counts();
           const beforeDefinitionQuery = queried();
-          await invokeDefinition(enabledF12(true)[0]!);
+          await invokeDefinition(resolvedF12(true)[0]!);
           const ack = [...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked")!;
           expect(ack).toMatchObject({ current: true, requestId: definitionCheck("multi-definition-selection").requestId });
           await handle(ack);
@@ -3922,7 +3923,7 @@ describe("VS Code production document lifecycle", () => {
 
             await click(...first);
             await click(30, 5, true);
-            await vi.waitFor(() => expect(enabledF12(true)).toEqual([defId]));
+            await vi.waitFor(() => expect(resolvedF12(true)).toEqual([defId]));
             expect(useCadUiStore.getState().selectionSubject).not.toBe(definitionSubject);
             await handle(held);
             expect(notices()).toBe(beforeRetirement);
@@ -4544,18 +4545,27 @@ describe("VS Code production document lifecycle", () => {
         expect(manifest.menus["webview/context"].filter(item => item.command === id).every(item => !item.when.includes("blank"))).toBe(true);
         // The platform condition is intersected with the contributed command precondition.
         await vi.waitFor(() => expect(emptyGate()).toBe(true));
-        expect(enabledF12(true)).toEqual([explainDefId]);
-        expect(enabledF12(false)).toEqual([explainDefId]);
-        expect(enabledF12(true, f12Context("nuinuiCAD.outputPreview"))).toEqual([]);
-        expect(enabledF12(true, f12Context(""))).toEqual([]);
-        expect(enabledF12(true, f12Context("nuinuiCAD.canvas", true))).toEqual([]);
-        expect(enabledF12(false, f12Context("nuinuiCAD.canvas", false, true))).toEqual([]);
+        expect(resolvedF12(true)).toEqual([explainDefId]);
+        expect(resolvedF12(false)).toEqual([explainDefId]);
+        const previewGap = f12Context();
+        previewGap.nuinuiCAD.canvasCanExplainEmptyDefinition = false;
+        const fallbackDefId = "nuinuiCAD.goToSourceDefinitionFromCanvasShortcut";
+        expect(resolvedF12(true, previewGap)).toEqual([fallbackDefId]);
+        expect(resolvedF12(false, previewGap)).toEqual([fallbackDefId]);
+        previewGap.nuinuiCAD.webviewEditableFocus = true;
+        expect(resolvedF12(true, previewGap)).toEqual([]);
+        expect(manifest.commands.some(row => row.command === fallbackDefId)).toBe(false);
+        expect(Object.values(definitionManifest!.menus).flat().some(row => row.command === fallbackDefId)).toBe(false);
+        expect(resolvedF12(true, f12Context("nuinuiCAD.outputPreview"))).toEqual([]);
+        expect(resolvedF12(true, f12Context(""))).toEqual([]);
+        expect(resolvedF12(true, f12Context("nuinuiCAD.canvas", true))).toEqual([]);
+        expect(resolvedF12(false, f12Context("nuinuiCAD.canvas", false, true))).toEqual([]);
         expect(manifest.commands.some(row => row.command === explainDefId)).toBe(false);
         expect(Object.values(definitionManifest!.menus).flat().some(row => row.command === explainDefId)).toBe(false);
         const showEmptyDefinitionNotice = async (expected: string) => {
           const before = effects();
           const notices = mocks.showErrorMessage.mock.calls.length;
-          await invokeDefinition(enabledF12(true)[0]!);
+          await invokeDefinition(resolvedF12(true)[0]!);
           const ack = [...toHost].reverse().find(m => m.type === "canvasOperationRefusalChecked")!;
           expect(ack).toMatchObject({ current: true, requestId: definitionCheck("no-definition-selection").requestId });
           await handle(ack);
@@ -4572,7 +4582,7 @@ describe("VS Code production document lifecycle", () => {
           useCadUiStore.getState().setSelectedElementId(null);
           await Promise.all([...pending]);
         });
-        await vi.waitFor(() => expect(enabledF12(true)).toEqual([explainDefId]));
+        await vi.waitFor(() => expect(resolvedF12(true)).toEqual([explainDefId]));
         await handle(heldDefinitionABA);
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(beforeDefinitionABA);
         const noDirectNotice = mocks.showErrorMessage.mock.calls.length;
@@ -24181,7 +24191,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Aliases": "webview.showCanvasPointNames webview.hideCanvasPointNames webview.showCanvasGeometryNames webview.hideCanvasGeometryNames webview.showCanvasDirectionArrows webview.hideCanvasDirectionArrows webview.showCanvasFills webview.hideCanvasFills webview.showCanvasDraggableTargets webview.hideCanvasDraggableTargets webview.showCanvasPoints webview.hideCanvasPoints webview.showCanvasGrid webview.hideCanvasGrid webview.canvasGridSettings webview.enableCanvasGridSnap webview.disableCanvasGridSnap",
   };
   const manifestIds = Object.values(inventory).flatMap(ids => ids.split(" ").map(id => "nuinuiCAD." + id));
-  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix"]
+  const hiddenIds = ["explainEmptyCanvasCopyShortcut", "explainEmptyCanvasDefinitionShortcut", "goToSourceDefinitionFromCanvasShortcut", "stepSourceValueForward.keybinding", "stepSourceValueBackward.keybinding", "applyChoiceQuickFix"]
     .map(id => "nuinuiCAD." + id);
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
@@ -28678,7 +28688,9 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     "}", "example {", "  instance Own = Face()",
     ...(externalOccurrences ? [
       "  instance A = lib::Neighbor(dy: 10)", "  instance B = lib::Neighbor(dy: 65)",
-      "  instance C = lib::Wrapper()"
+      "  instance C = lib::Wrapper()",
+      "  line Choice1 = segment(start: (-70, 140), end: (-90, 140))",
+      "  line Choice2 = segment(start: (-70, 140), end: (-90, 140))"
     ] : ["  instance External = lib::Neighbor(dy: 10)"]), "}"
   ]).join("\n");
   const libSource = ["nui 1", "export module Neighbor(dy: number) {",
@@ -28727,9 +28739,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const toView: ExtensionToVscodeMessage[] = [];
     const toHost: VscodeToExtensionMessage[] = [];
     let holdDefinitionProbe = false;
+    let holdOverlapFocusLoss = false;
     panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
       toView.push(message);
-      if (holdDefinitionProbe && message.type === "canvasSourceDefinitionShortcutProbe") return Promise.resolve(true);
+      if ((holdDefinitionProbe && message.type === "canvasSourceDefinitionShortcutProbe") ||
+          (holdOverlapFocusLoss && message.type === "canvasOverlapFocusLost")) return Promise.resolve(true);
       const data = JSON.parse(JSON.stringify(message));
       queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
       return Promise.resolve(true);
@@ -29010,7 +29024,83 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         await act(async () => { hostTab(true); await Promise.all([...pending]); });
         expect(requests()).toHaveLength(before + 1);
         expect(editor.revealRange).not.toHaveBeenCalled();
+
+        // Main-thread key events can both precede Extension Host dispatch.
+        // The first native callback must retire A, not consume B's key.
+        await act(async () => { hostTab(false); await Promise.all([...pending]); });
+        await click(-80, 10, false);
+        fireEvent.keyDown(viewport, { key: "F12", code: "F12" });
+        await click(-80, 65, false);
+        fireEvent.keyDown(viewport, { key: "F12", code: "F12" });
+        const dispatch = commandHandlerFor("nuinuiCAD.goToSourceDefinitionFromCanvasShortcut")!;
+        const count = () => toHost.filter(message => message.type === "canvasSourceDefinitionShortcutProof").length;
+        const first = count();
+        await act(async () => { await dispatch(); await Promise.all([...pending]); });
+        await vi.waitFor(() => expect(count()).toBe(first + 1));
+        expect(toHost.findLast(message => message.type === "canvasSourceDefinitionShortcutProof"))
+          .toMatchObject({ selection: null });
+        expect(requests()).toHaveLength(before + 1);
+        await act(async () => { await dispatch(); await Promise.all([...pending]); });
+        await vi.waitFor(() => expect(count()).toBe(first + 2));
+        expect(toHost.findLast(message => message.type === "canvasSourceDefinitionShortcutProof"))
+          .toMatchObject({ selection: { runtimeElementId: externalSelection } });
+        await act(async () => { hostTab(true); await Promise.all([...pending]); });
+        const b = source.indexOf("instance B = lib::") + "instance B = lib::".length;
+        await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledWith(
+          expect.objectContaining({ start: doc.positionAt(b), end: doc.positionAt(b + "Neighbor".length) }),
+          expect.anything()
+        ));
+        expect(requests()).toHaveLength(before + 2);
+        expect(requests().at(-1)).toMatchObject({ selectedRuntimeElementId: externalSelection });
         await expectExternal("B", 65);
+
+        // Let the original, valid proof arrive, then change Source before
+        // the Workbench's active-tab acknowledgement can consume it.
+        await act(async () => { hostTab(false); await Promise.all([...pending]); });
+        await click(-80, 10, false);
+        const beforeSourceChange = count();
+        await act(async () => { await probe(); await Promise.all([...pending]); });
+        await vi.waitFor(() => expect(count()).toBe(beforeSourceChange + 1));
+        expect(toHost.findLast(message => message.type === "canvasSourceDefinitionShortcutProof"))
+          .toMatchObject({ selection: { runtimeElementId: a, documentVersion: doc.version } });
+        editor.revealRange.mockClear();
+        const beforeAck = requests().length;
+        await act(async () => {
+          doc.setSourceText(source + "// new Source version\n");
+          doc.version += 1;
+          emitDocumentChange(doc);
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(expectCurrentFrame);
+        await act(async () => { hostTab(true); await Promise.all([...pending]); });
+        expect(requests()).toHaveLength(beforeAck);
+        expect(editor.revealRange).not.toHaveBeenCalled();
+
+        // A real provisional overlap menu must cancel a previously valid
+        // shortcut without converting the provisional choice into a jump.
+        await act(async () => { hostTab(false); await Promise.all([...pending]); });
+        await click(-80, 65, false);
+        const beforeOverlap = count();
+        await act(async () => { await probe(); await Promise.all([...pending]); });
+        await vi.waitFor(() => expect(count()).toBe(beforeOverlap + 1));
+        expect(toHost.findLast(message => message.type === "canvasSourceDefinitionShortcutProof"))
+          .toMatchObject({ selection: { runtimeElementId: externalSelection } });
+        holdOverlapFocusLoss = true;
+        await click(-80, 140, false);
+        await vi.waitFor(() => expect(toHost.findLast(message => message.type === "canvasOverlapFocusWatch"))
+          .toMatchObject({ active: true }));
+        await act(async () => { hostTab(true); await Promise.all([...pending]); });
+        expect(requests()).toHaveLength(beforeAck);
+        expect(editor.revealRange).not.toHaveBeenCalled();
+        const focusLoss = toView.findLast(message => message.type === "canvasOverlapFocusLost");
+        expect(focusLoss).toBeDefined();
+        holdOverlapFocusLoss = false;
+        await act(async () => {
+          window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify(focusLoss)) }));
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(() => expect(toHost.findLast(message => message.type === "canvasOverlapFocusWatch"))
+          .toMatchObject({ active: false }));
       } finally { focusSpy.mockRestore(); }
       const writes = mocks.writeReferenceClipboard.mock.calls.length;
       fireEvent.contextMenu(viewport);
