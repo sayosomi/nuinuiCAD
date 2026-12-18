@@ -30,6 +30,7 @@ use crate::evaluation::types::{
     GeometryInputCollectionNode, GeometryInputCollectionSource, GeometryInputTarget,
     GeometryValueOccurrence,
 };
+use crate::evaluation::ElementId;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,6 +314,7 @@ impl ScalarMutationResolver<'_> {
         owner_element_id: &str,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
+        current_occurrence: Option<(&str, usize, &HashSet<ElementId>)>,
     ) -> Result<(), ForGroupExecutionError> {
         // Re-entering an inner owner must not reuse its previous captured ID.
         // Existing Node snapshots retain their identity during capture.
@@ -477,7 +479,25 @@ impl ScalarMutationResolver<'_> {
                                 .iter()
                                 .any(|row| row.template_element_id == target.statement_id))
                         .then_some(target.statement_id.as_str());
-                        let resolved = if let Some(template_element_id) = template_element_id {
+                        // An unindexed occurrence proven to be owned by this loop
+                        // denotes this iteration. Use the same ID construction as
+                        // expansion so a missing row cannot borrow a prior one.
+                        let current_id = current_occurrence
+                            .filter(|_| matches!(carry.next, ValidatedImmutableGeometryCarryTargetPlan::Target(_)))
+                            .and_then(|(runtime_group, index, owned)| {
+                                let template = target.for_group_template_element_id.as_ref()?;
+                                (target.for_group_index.is_none() && owned.contains(template)).then(|| {
+                                    crate::evaluation::for_group::generated_for_element_id(runtime_group, template, index)
+                                })
+                            });
+                        let resolved = if let Some(current_id) = current_id {
+                            let mut runtime_target = target.clone();
+                            runtime_target.statement_id = current_id;
+                            runtime_target.statement_index = -1.0;
+                            runtime_target.for_group_template_element_id = None;
+                            runtime_target.for_group_target_source_order = None;
+                            resolve_geometry_carry_target(state, f64::INFINITY, &runtime_target)
+                        } else if let Some(template_element_id) = template_element_id {
                             let row = state
                                 .for_group_generated_rows
                                 .iter()
@@ -749,6 +769,7 @@ impl ScalarMutationResolver<'_> {
         state: &mut EvaluationState,
         dependency_graph: Option<&ConditionalDependencyGraph>,
         branch_selections: &HashMap<String, String>,
+        generated_owner: Option<(&str, &HashSet<ElementId>)>,
         mut execute_statement: F,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError>
     where
@@ -1036,6 +1057,8 @@ impl ScalarMutationResolver<'_> {
                     element_id,
                     environment,
                     state,
+                    generated_owner
+                        .map(|(group_id, owned)| (group_id, context.iteration_index, owned)),
                 )?;
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     let projected_field = request
