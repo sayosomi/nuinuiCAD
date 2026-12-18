@@ -1,6 +1,9 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath, URL as NodeURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { createParityTimingTrace, measureParity, parityTraceChildBytes, summarizeParityTimingTrace } from "./parityTimingTrace";
 
@@ -54,6 +57,49 @@ it("preserves a known thrown operation, scopes records and reserves one sidecar 
     failedCases: 1, reservedChildren: 1, joinedChildren: 0
   });
 });
+
+it("reads actual Vitest case outcomes without replacing the failing runner or JUnit verdict", () => {
+  const directory = temporaryTraceDirectory();
+  const require = createRequire(import.meta.url);
+  const vitest = dirname(require.resolve("vitest/package.json"));
+  symlinkSync(dirname(vitest), join(directory, "node_modules"), "junction");
+  const reporterPath = join(directory, "parity.xml");
+  const probe = join(directory, "probe.test.ts");
+  const traceModule = fileURLToPath(new NodeURL("./parityTimingTrace.ts", import.meta.url));
+  writeFileSync(probe, [
+    'import { afterAll, aroundEach, expect, it } from "vitest";',
+    'import { createParityTimingTrace } from ' + JSON.stringify(traceModule) + ';',
+    'const trace = createParityTimingTrace()!;',
+    'aroundEach((runTest, { task }) => trace.runCase(task.id, task.name, runTest, task));',
+    'afterAll(trace.finish);',
+    'it("passing control", () => expect(2).toBe(2));',
+    'it("failing assertion", () => expect(2).toBe(3));',
+    'it("runner timeout", async ({ signal }) => {',
+    '  await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));',
+    '}, 100);'
+  ].join("\n"));
+  const result = spawnSync(process.execPath, [
+    join(vitest, "vitest.mjs"), "run", "probe.test.ts", "--reporter=junit", "--outputFile", reporterPath
+  ], {
+    cwd: directory,
+    env: { ...process.env, ...enableTrace(directory) },
+    encoding: "utf8",
+    timeout: 30_000
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(1);
+  const report = readFileSync(reporterPath, "utf8");
+  expect(report).toMatch(/tests="3" failures="2"/);
+  expect(report).toContain('type="AssertionError"');
+  expect(report).toContain("Test timed out");
+  const parent = readdirSync(directory).find(f => f.startsWith("extract-parent-"))!;
+  const outcomes = readFileSync(join(directory, parent), "utf8").trim().split("\n")
+    .map(line => JSON.parse(line)).filter(row => row.phase === "case" && row.state !== "start")
+    .map(({ caseName, state }) => [caseName, state]);
+  expect(outcomes).toEqual([["passing control", "end"], ["failing assertion", "throw"], ["runner timeout", "throw"]]);
+  expect(summarizeParityTimingTrace(directory, { cases: 3, inputs: 0, junitPath: reporterPath }))
+    .toMatchObject({ startedCases: 3, endedCases: 3, failedCases: 2, junit: "present" });
+}, 40_000);
 
 it("requires the expected inputs, ordered phases, and exact child join before calling evidence complete", async () => {
   const directory = temporaryTraceDirectory();

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const timing = createParityTimingTrace();
 if (timing) {
-  aroundEach((runTest, { task }) => timing.runCase(task.id, task.name, runTest));
+  aroundEach((runTest, { task }) => timing.runCase(task.id, task.name, runTest, task));
   afterAll(timing.finish);
 }
 const run = (source: string, diagnosticCount = 0, timingInfo?: { distance: number; channels: string }) => {

@@ -95,12 +95,21 @@ const attempt = (directory: string) => {
   }
   return {
     finish: () => record({ phase: "collector", state: "end" }),
-    async runCase(testId: string, caseName: string, run: () => Promise<void>) {
+    async runCase(testId: string, caseName: string, run: () => Promise<void>,
+      runnerTask?: { readonly result?: { readonly state?: string } }) {
       const state = newCase(testId, caseName);
       const startCpu = process.cpuUsage();
       return storage.run(state, async () => {
         state.event("case", "start");
-        try { await run(); state.event("case", "end"); }
+        try {
+          await run();
+          // Vitest's aroundEach continuation resolves even after a failed assertion.
+          // The worker's outcome is diagnostic evidence; JUnit remains authoritative.
+          const outcome = runnerTask?.result?.state;
+          if (!runnerTask || outcome === "pass") state.event("case", "end");
+          else if (outcome === "fail") state.event("case", "throw");
+          // A missing, skipped or nonterminal outcome leaves the case incomplete.
+        }
         catch (error) { state.event("case", "throw"); throw error; }
         finally {
           const cpu = process.cpuUsage(startCpu);
