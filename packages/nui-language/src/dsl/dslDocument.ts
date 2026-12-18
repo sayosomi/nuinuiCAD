@@ -6994,6 +6994,9 @@ export const compileDslDocument = (
   if (bindingVersions && moduleScalarCompilation?.moduleOptionalRecordCallerAuthority.length) {
     bindingVersions.moduleOptionalRecordCallerAuthority = moduleScalarCompilation.moduleOptionalRecordCallerAuthority;
   }
+  if (bindingVersions && moduleScalarCompilation?.moduleLocalOptionalRecordIterations.length) {
+    bindingVersions.moduleLocalOptionalRecordIterations = moduleScalarCompilation.moduleLocalOptionalRecordIterations;
+  }
   if (bindingVersions && moduleScalarCompilation?.moduleRecordIterationAuthority.length) {
     bindingVersions.moduleRecordIterationAuthority = moduleScalarCompilation.moduleRecordIterationAuthority;
   }

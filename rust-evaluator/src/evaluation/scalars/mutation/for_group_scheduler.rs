@@ -892,6 +892,18 @@ impl ScalarMutationResolver<'_> {
             }
             if active_iteration != Some(context.iteration_index) {
                 active_iteration = Some(context.iteration_index);
+                if let Some(alias) = &owner.whole_record_alias {
+                    self.active_whole_record_iteration_aliases
+                        .remove(&alias.alias_value_id);
+                    if alias.member_value_ids.len() == plan.iteration_values.len() {
+                        if let Some(member_value_id) =
+                            alias.member_value_ids.get(context.iteration_index)
+                        {
+                            self.active_whole_record_iteration_aliases
+                                .insert(alias.alias_value_id.clone(), member_value_id.clone());
+                        }
+                    }
+                }
                 if GENERATED {
                     if let Some(request) = state.local_loop_inspection.as_mut().filter(|request| {
                         request.generated_legacy.as_ref().is_some_and(|capture| {
@@ -1059,6 +1071,10 @@ impl ScalarMutationResolver<'_> {
             if let Some(previous) = previous {
                 state.geometry_value_binders.insert(binding_id, previous);
             }
+        }
+        if let Some(alias) = &owner.whole_record_alias {
+            self.active_whole_record_iteration_aliases
+                .remove(&alias.alias_value_id);
         }
         self.pop_loop_conditional_results();
         outcome

@@ -29,6 +29,7 @@ export type RustBindingMutationPayload = {
   }[];
   collectionValues?: readonly ScalarProgramCollection[];
   optionalRecordIterationAuthority?: BindingVersionGraph["optionalRecordIterationAuthority"];
+  moduleLocalOptionalRecordIterations?: BindingVersionGraph["moduleLocalOptionalRecordIterations"];
   moduleRecordIterationAuthority?: BindingVersionGraph["moduleRecordIterationAuthority"];
   moduleRequiredRecordCallerAuthority?: BindingVersionGraph["moduleRequiredRecordCallerAuthority"];
   moduleOptionalRecordCallerAuthority?: BindingVersionGraph["moduleOptionalRecordCallerAuthority"];
@@ -171,6 +172,8 @@ export const buildRustBindingMutationPayload = (
       ? { moduleRequiredRecordCallerAuthority: graph.moduleRequiredRecordCallerAuthority } : {}),
     ...(graph.moduleOptionalRecordCallerAuthority?.length
       ? { moduleOptionalRecordCallerAuthority: graph.moduleOptionalRecordCallerAuthority } : {}),
+    ...(graph.moduleLocalOptionalRecordIterations?.length
+      ? { moduleLocalOptionalRecordIterations: graph.moduleLocalOptionalRecordIterations } : {}),
     ...(graph.moduleRecordIterationAuthority?.length
       ? { moduleRecordIterationAuthority: graph.moduleRecordIterationAuthority } : {}),
     ...(graph.optionalRecordIterationAuthority

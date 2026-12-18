@@ -194,7 +194,8 @@ export const createIncrementalLinearMutationEvaluator = (
   resolveGeometryCollectionEndpoint?: GeometryCollectionEndpointResolver,
   getEarlyDependencyVersionIds?: () => ReadonlySet<BindingVersionId>,
   serviceGeometryDemand?: GeometryMaterializationService,
-  inspection?: ScalarInspectionCapture
+  inspection?: ScalarInspectionCapture,
+  resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined
 ): IncrementalLinearMutationEvaluator => {
   const evaluateTypedExpression: typeof import("./expressionEvaluator").evaluateTypedExpression = (expression, environment) =>
     evaluateTypedExpressionWithGeometryDemands(expression, environment, serviceGeometryDemand);
@@ -259,6 +260,10 @@ export const createIncrementalLinearMutationEvaluator = (
     resolveGeometryTarget,
     resolveCollectionLength,
     (collectionValueId, sourceOrder, capturedSnapshots) => {
+      if (!capturedSnapshots) {
+        const record = resolveIterationRecord?.(collectionValueId);
+        if (record) return record;
+      }
       const snapshots = capturedSnapshots ?? activeCollectionCarrySnapshots;
       const result = collectionSnapshotFor(collectionValueId, sourceOrder, snapshots, new Map(), capturedSnapshots);
       return result;
