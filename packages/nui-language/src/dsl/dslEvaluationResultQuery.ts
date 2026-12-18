@@ -4520,7 +4520,7 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
       selectLegacyCoordinateArithmeticTargetAtCaret(compiled, snapshot, id, site.local, site.offset);
     if (!source) {
       const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, id, undefined, site.local);
-      if (proof && !proof.binding && (proof.key === "x" || proof.key === "y") && proof.authored === proof.normalized) {
+      if (proof && !proof.binding && proof.authored === proof.normalized) {
         const consumedSpan = legacyConsumedAddress(proof.normalized, site.offset - proof.sourceSpan.from);
         if (consumedSpan) source = { elementId: id, key: proof.key, sourceRevision: snapshot.sourceRevision,
           sourceOffset: site.offset, expression: proof.normalized, consumedSpan };
@@ -4548,7 +4548,7 @@ export const isCurrentSelectedLegacyNumericInspectionSelector = (
       selector.mode !== (compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary") ||
       selector.targetPath.length !== 0) return false;
   if (selector.consumedOperand) {
-    const span = !proof.binding && (proof.key === "x" || proof.key === "y") && proof.authored === proof.normalized
+    const span = !proof.binding && proof.authored === proof.normalized
       ? legacyConsumedAddress(proof.normalized, selector.targetSpan.start) : null;
     return !!span && sameSpan(span, selector.targetSpan);
   }

@@ -201,6 +201,90 @@ it("#2152 keeps polyline vertex identity across a zero-length edge and a late fa
   }
 });
 
+it("#2152 observes consumed compound leaves and groups at their real canonical slot", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  const expr = "(2 + 3) * 4";
+  const reversed = "(3 + 2) * 4";
+  const knot = (x: string, outgoing: string) => `knot(point: (${x}, ${expr}), angle: ${expr}, incoming: ${expr}, outgoing: ${outgoing})`;
+  const bezier = "curve P = bezier(start: (0, 0), end: (25, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8, intermediates: [";
+  const cases = [
+    { source: (bad: boolean) => `line P = segment(start: (${expr}, ${expr}), end: (${expr}, ${bad ? "1 / 0" : expr}))`,
+      keys: ["startPoint:x", "startPoint:y", "endPoint:x", "endPoint:y"] },
+    { source: (bad: boolean) => `line P = polyline(points: [(${expr}, ${expr}), (${expr}, ${expr}), (12, ${bad ? "1 / 0" : "15"})])`,
+      keys: ["points:0:x", "points:0:y", "points:1:x", "points:1:y"] },
+    { source: (bad: boolean) => bezier + knot(expr, expr) + ", " + knot(reversed, bad ? "1 / 0" : expr) + "])",
+      keys: ["point:x", "point:y", "handleAngleDeg", "incomingHandleLength", "outgoingHandleLength"] }
+  ];
+  try {
+    for (const { source, keys } of cases) for (const bad of [false, true]) {
+      const clause = source(bad);
+      const fixture = fixtureFromSource("nui 1\r\n// 縫い代🧵\r\n" + clause, true);
+      const doc = fixture.compiled!.doc;
+      const options = optionsFor(fixture);
+      expect(options.numericBindingEntries ?? []).toEqual([]);
+      const wire = buildRustEvaluationInput(fixture.elements, options);
+      const baseline = await rust.evaluateInput(wire);
+      expect(baseline).not.toHaveProperty("inspectionResult");
+      expect(baseline.errors).toHaveLength(bad ? 1 : 0);
+      const isKnot = fixture.elements[0]?.type === "bezierCurve";
+      const knotId = isKnot ? fixture.elements[0].intermediatePoints[0]!.id : undefined;
+      let at = 0;
+      for (const field of bad ? keys.slice(0, 1) : keys) {
+        at = clause.indexOf(expr, at);
+        expect(at).toBeGreaterThanOrEqual(0);
+        for (const [offset, authored, value] of [[0, "(2 + 3)", 5], [1, "2", 2], [5, "3", 3], [10, "4", 4]] as const) {
+          const target = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 2, character: at + offset });
+          if (!target) throw new Error(`missing compound consumed Source target ${field} ${authored}`);
+          expect(target.selector).toMatchObject({ consumedOperand: true,
+            parameterKey: knotId ? `intermediate:${knotId}:${field}` : field });
+          const requested = { ...options, inspectionSelector: target.selector };
+          const { inspectionResult, ...normal } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, requested));
+          expect(normal).toEqual(baseline);
+          expect(inspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, requested).inspectionResult);
+          if (bad) {
+            expect(inspectionResult).toMatchObject({ status: "unavailable" });
+            expect(readDslSelectedLegacyNumericInspectionRow(doc, target, inspectionResult)).toBeNull();
+          } else {
+            expect(inspectionResult).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 20 },
+              nodes: [{ path: [], span: target.selector.targetSpan, value: { kind: "number", value } }] });
+            const row = readDslSelectedLegacyNumericInspectionRow(doc, target, inspectionResult);
+            expect(row).toMatchObject({ expression: authored, value: { kind: "number", value } });
+            expect(doc.spans.sourceMap.source.slice(row!.sourceSpan.from, row!.sourceSpan.to)).toBe(authored);
+            // Same expression, same value, and same local interval in another slot are not evidence.
+            const other = keys.find(key => key !== field)!;
+            const wrong = { ...target.selector, parameterKey: knotId ? `intermediate:${knotId}:${other}` : other };
+            expect(readDslSelectedLegacyNumericInspectionRow(doc, target,
+              { ...inspectionResult!, selector: wrong } as typeof inspectionResult)).toBeNull();
+          }
+        }
+        at += expr.length;
+      }
+    }
+    const orderedPrefix = ["nui 1", "for i in range(min: 0, max: 0, step: 1) carry n: number = 1 {",
+      "  next n = n + 1", "}"];
+    for (const { source } of cases) {
+      const clause = source(false);
+      const fixture = fixtureFromSource([...orderedPrefix, clause].join("\n"), true);
+      const options = optionsFor(fixture);
+      expect(options.bindingVersions?.requiresExecutionOrdering).toBe(true);
+      const owner = fixture.elements.find(element => element.name === "P")!;
+      const sidecar = options.numericBindingEntries?.filter(entry => entry.elementId === owner.id);
+      expect(sidecar?.length).toBeGreaterThan(0);
+      expect(sidecar?.every(entry => !!entry.typedExpression)).toBe(true);
+      expect(queryDslSelectedLegacyNumericEvaluationResult(fixture.compiled!.doc,
+        { line: orderedPrefix.length, character: clause.indexOf(expr) })).toBeNull();
+    }
+    const duplicate = bezier + knot(expr, expr) + ", " + knot(expr, expr) + "])";
+    const fixture = fixtureFromSource("nui 1\n" + duplicate, true);
+    for (const offset of [0, 1]) expect(queryDslSelectedLegacyNumericEvaluationResult(fixture.compiled!.doc,
+      { line: 1, character: duplicate.indexOf(expr) + offset })).toBeNull();
+  } finally {
+    await rust.dispose();
+  }
+});
+
 it("#1943 observes the actual Rust move for compound input and a carrier-relative coordinate", async () => {
   const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");

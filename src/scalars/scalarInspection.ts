@@ -116,8 +116,7 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
       owners.add(target.ownerId);
     }
   } else if (drawable) {
-    if (consumed && (wire.ownerKind !== "drawableLegacyNumeric" || wire.consumedOperand !== true ||
-        (wire.parameterKey !== "x" && wire.parameterKey !== "y"))) return false;
+    if (consumed && (wire.ownerKind !== "drawableLegacyNumeric" || wire.consumedOperand !== true)) return false;
     if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" && wire.ownerKind !== "drawableLegacyNumeric" || typeof wire.elementId !== "string" || !wire.elementId ||
         !(wire.ownerKind === "drawableLegacyNumeric" ? isLegacyCoordinateKey(wire.parameterKey) : isDrawableNumericInspectionKey(wire.parameterKey))) return false;
     if (wire.ownerKind === "drawableNumericLiteral" &&

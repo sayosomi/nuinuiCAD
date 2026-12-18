@@ -34,6 +34,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         let reduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
         const observation: Parameters<typeof getPointAnchorOrError>[11] = selected && axis ? {
           axis, operator: selected.operator,
+          ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
           record: (value: NonNullable<typeof reduction>) => { reduction = value; }
         } : undefined;
         const start = getPointAnchorOrError(
@@ -96,6 +97,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         let reduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
         const observation = selected && slot ? {
           axis: slot.axis, operator: selected.operator,
+          ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
           record: (value: NonNullable<typeof reduction>) => { reduction = value; }
         } : undefined;
         const points = observation
@@ -504,7 +506,9 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         const axis = slot?.field === "point:x" ? "x" : slot?.field === "point:y" ? "y" : undefined;
         let reduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
         const observation = selected && unique ? {
-          operator: selected.operator, record: (value: NonNullable<typeof reduction>) => { reduction = value; }
+          operator: selected.operator,
+          ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
+          record: (value: NonNullable<typeof reduction>) => { reduction = value; }
         } : undefined;
         const coordinateObservation: Parameters<typeof getPointAnchorOrError>[11] = observation && axis ? { ...observation, axis } : undefined;
         const start = getPointAnchorOrError(
