@@ -167,8 +167,17 @@ export const tokenize = (expression: string, authored = false): Token[] => {
   return tokens;
 };
 
+/** Exact UTF-16 token interval in the runtime expression passed to tokenize. */
+export type NumericAdditiveReductionSelection = Readonly<TokenSpan>;
+export type NumericAdditiveReduction = { span: TokenSpan; value: number };
+
 export class Parser {
   private index = 0;
+  // Present only for the explicitly selected parse; normal instances allocate no trace state.
+  declare private additiveObservation?: {
+    operatorSpan: NumericAdditiveReductionSelection;
+    reduction?: NumericAdditiveReduction;
+  };
 
   constructor(
     private readonly tokens: Token[],
@@ -185,6 +194,20 @@ export class Parser {
     const value = this.parseLogicalOr();
     if (this.index < this.tokens.length) throw new Error("式の末尾を解釈できません。");
     return value;
+  }
+
+  /** Uses the existing parse once. Geometry/attempt publication is the caller's responsibility. */
+  parseWithSelectedAdditiveReduction(operatorSpan: NumericAdditiveReductionSelection) {
+    const observation: NonNullable<Parser["additiveObservation"]> = { operatorSpan };
+    this.additiveObservation = observation;
+    try {
+      const value = this.parse();
+      return Number.isFinite(value) && observation.reduction
+        ? { value, additiveReduction: observation.reduction }
+        : { value };
+    } finally {
+      delete this.additiveObservation;
+    }
   }
 
   private parseLogicalOr() {
@@ -224,11 +247,19 @@ export class Parser {
   }
 
   private parseExpression() {
+    const observation = this.additiveObservation;
+    const firstToken = observation ? this.tokens[this.index] : undefined;
     let value = this.parseTerm();
     while (this.peekOperator("+") || this.peekOperator("-")) {
+      const token = observation ? this.tokens[this.index] : undefined;
       const operator = this.consumeOperator();
       const right = this.parseTerm();
       value = operator === "+" ? value + right : value - right;
+      if (observation && firstToken && token && token.start === observation.operatorSpan.start &&
+          token.end === observation.operatorSpan.end && Number.isFinite(value)) {
+        const lastToken = this.tokens[this.index - 1]!;
+        observation.reduction = { span: { start: firstToken.start, end: lastToken.end }, value };
+      }
     }
     return value;
   }

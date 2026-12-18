@@ -125,3 +125,30 @@ describe("numeric expression literal spans", () => {
     }
   });
 });
+
+describe("#2152 same-parse additive reduction", () => {
+  const parser = (expression: string, measurement = () => 3) =>
+    new Parser(tokenize(expression), () => 7, () => 11, measurement);
+
+  it("observes the selected cumulative reduction, not the final value or a repeated measurement", () => {
+    const expression = "distance(A, B) + -12 + 1";
+    let calls = 0;
+    const measurement = () => { calls++; return 3; };
+    expect(parser(expression, measurement).parseWithSelectedAdditiveReduction({ start: 15, end: 16 }))
+      .toEqual({ value: -8, additiveReduction: { span: { start: 0, end: 20 }, value: -9 } });
+    expect(calls).toBe(1);
+    expect(parser(expression, measurement).parseWithSelectedAdditiveReduction({ start: 21, end: 22 }))
+      .toEqual({ value: -8, additiveReduction: { span: { start: 0, end: 24 }, value: -8 } });
+    expect(calls).toBe(2);
+    expect(parser(expression).parse()).toBe(-8);
+  });
+
+  it("does not observe wrong ranges, unary signs, or a finite child of an invalid root", () => {
+    expect(parser("2 + -3").parseWithSelectedAdditiveReduction({ start: 2, end: 4 })).toEqual({ value: -1 });
+    expect(parser("2 + -3").parseWithSelectedAdditiveReduction({ start: 4, end: 5 })).toEqual({ value: -1 });
+    expect(() => parser("2 + 3 + 1 / 0").parseWithSelectedAdditiveReduction({ start: 2, end: 3 })).toThrow();
+    expect(() => parser("2 + 3 4").parseWithSelectedAdditiveReduction({ start: 2, end: 3 })).toThrow();
+    expect(parser("2 + 3 + distance(A, B)", () => Infinity)
+      .parseWithSelectedAdditiveReduction({ start: 2, end: 3 })).toEqual({ value: Infinity });
+  });
+});

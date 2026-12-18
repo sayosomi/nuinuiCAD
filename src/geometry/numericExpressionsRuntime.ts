@@ -14,7 +14,7 @@ import type { BezierLikeSegment } from "./bezierMath";
 import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
 import { getParameterValue } from "@nuinuicad/nui-language";
 import { Parser, tokenize } from "@nuinuicad/nui-language";
-import type { NumericExpressionMeasurementFunctionName } from "@nuinuicad/nui-language";
+import type { NumericAdditiveReduction, NumericAdditiveReductionSelection, NumericExpressionMeasurementFunctionName } from "@nuinuicad/nui-language";
 import { isNumericExpression, normalizeNumericExpressionInput } from "@nuinuicad/nui-language";
 import type { NumericExpressionError } from "@nuinuicad/nui-language";
 import {
@@ -344,7 +344,8 @@ export const evaluateNumericValue = ({
   localVariables,
   localVariableNames,
   currentElement,
-  elements
+  elements,
+  selectedAdditiveOperator
 }: {
   value: NumericValue;
   computedGeometry: Map<ElementId, ComputedGeometry>;
@@ -355,7 +356,8 @@ export const evaluateNumericValue = ({
   localVariableNames?: Map<string, string>;
   currentElement?: CadElement;
   elements?: CadElement[];
-}): { value?: number; error?: NumericExpressionError } => {
+  selectedAdditiveOperator?: NumericAdditiveReductionSelection;
+}): { value?: number; error?: NumericExpressionError; additiveReduction?: NumericAdditiveReduction } => {
   if (!isNumericExpression(value)) return { value };
 
   try {
@@ -552,7 +554,9 @@ export const evaluateNumericValue = ({
       if (length <= EPSILON) throw new Error(`${line.name} は長さ0のため点線距離を計算できません。`);
       return Math.abs(dx * (line.start.y - point.y) - (line.start.x - point.x) * dy) / length;
     }, (name) => localVariables?.get(name));
-    return { value: parser.parse() };
+    return selectedAdditiveOperator
+      ? parser.parseWithSelectedAdditiveReduction(selectedAdditiveOperator)
+      : { value: parser.parse() };
   } catch (error) {
     const typedError = error as Error & { dependencyId?: ElementId; dependencyName?: string };
     return {
