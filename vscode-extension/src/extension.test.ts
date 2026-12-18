@@ -28726,8 +28726,10 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const handle = messageHandlerFor(panel);
     const toView: ExtensionToVscodeMessage[] = [];
     const toHost: VscodeToExtensionMessage[] = [];
+    let holdDefinitionProbe = false;
     panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
       toView.push(message);
+      if (holdDefinitionProbe && message.type === "canvasSourceDefinitionShortcutProbe") return Promise.resolve(true);
       const data = JSON.parse(JSON.stringify(message));
       queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
       return Promise.resolve(true);
@@ -28945,7 +28947,10 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         emitPanelViewState(panel!);
       };
       const requests = () => toView.filter(message => message.type === "canvasSourceDefinitionRequest");
-      const probe = () => commandHandlerFor("nuinuiCAD.goToSourceDefinitionFromCanvasShortcut")!();
+      const probe = () => {
+        fireEvent.keyDown(viewport, { key: "F12", code: "F12" });
+        return commandHandlerFor("nuinuiCAD.goToSourceDefinitionFromCanvasShortcut")!();
+      };
       try {
         // After jumping to B, the Workbench routes a Canvas F12 before the
         // active-tab acknowledgement has arrived on the Extension Host.
@@ -28980,6 +28985,27 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           selection: { runtimeElementId: externalSelection }
         });
         await click(-80, 10, false);
+        editor.revealRange.mockClear();
+        await act(async () => { hostTab(true); await Promise.all([...pending]); });
+        expect(requests()).toHaveLength(before + 1);
+        expect(editor.revealRange).not.toHaveBeenCalled();
+        // Also hold the Host→Webview probe itself until AFTER another
+        // trusted selection change, not just after the proof was captured.
+        await act(async () => { hostTab(false); await Promise.all([...pending]); });
+        await click(-80, 10, false);
+        holdDefinitionProbe = true;
+        await act(async () => { await probe(); await Promise.all([...pending]); });
+        const delayedProbe = toView.findLast(message => message.type === "canvasSourceDefinitionShortcutProbe");
+        if (!delayedProbe || delayedProbe.type !== "canvasSourceDefinitionShortcutProbe") throw new Error("missing probe");
+        await click(-80, 65, false);
+        expect(useCadUiStore.getState().selectedElementIds).toEqual([externalSelection]);
+        holdDefinitionProbe = false;
+        await act(async () => {
+          window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify(delayedProbe)) }));
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(() => expect(toHost.findLast(message => message.type === "canvasSourceDefinitionShortcutProof"))
+          .toMatchObject({ probeId: delayedProbe.probeId, selection: null }));
         editor.revealRange.mockClear();
         await act(async () => { hostTab(true); await Promise.all([...pending]); });
         expect(requests()).toHaveLength(before + 1);

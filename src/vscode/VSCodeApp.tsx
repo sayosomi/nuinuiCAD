@@ -1855,10 +1855,35 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
 
   const nativeSelectionGenerationRef = useRef(0);
   const nativeDefinitionShortcutProbe = useRef<number | null>(null);
+  const nativeDefinitionKey = useRef<{
+    at: number; documentVersion: number; runtimeElementId: string; selectionGeneration: number;
+  } | null>(null);
   useEffect(() => {
-    const invalidate = () => { nativeDefinitionShortcutProbe.current = null; };
+    const recordKey = (event: KeyboardEvent) => {
+      if (event.key !== "F12" || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      nativeDefinitionKey.current = null;
+      const state = useCadUiStore.getState();
+      const id = state.selectedElementId;
+      const version = latestHostDocumentVersionRef.current;
+      if (canvasFocusRef.current !== document.activeElement || version === null || !id ||
+          state.selectionSubject.kind !== "elements" || state.selectedElementIds.length !== 1) return;
+      nativeDefinitionKey.current = {
+        at: event.timeStamp >= 1e12 ? event.timeStamp : performance.timeOrigin + event.timeStamp,
+        documentVersion: version, runtimeElementId: id,
+        selectionGeneration: nativeSelectionGenerationRef.current
+      };
+      // Listen only for correlation: the native VS Code resolver still owns F12.
+    };
+    const invalidate = () => {
+      nativeDefinitionShortcutProbe.current = null;
+      nativeDefinitionKey.current = null;
+    };
+    window.addEventListener("keydown", recordKey, true);
     window.addEventListener("blur", invalidate);
-    return () => window.removeEventListener("blur", invalidate);
+    return () => {
+      window.removeEventListener("keydown", recordKey, true);
+      window.removeEventListener("blur", invalidate);
+    };
   }, []);
   const currentSelectionGeneration = useCallback(() => nativeSelectionGenerationRef.current, []);
   useLayoutEffect(() => useCadUiStore.subscribe((current, previous) => {
@@ -3098,11 +3123,17 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const state = useCadUiStore.getState();
         const id = state.selectedElementId;
         const version = message.documentVersion;
-        const selection = latestHostDocumentVersionRef.current === version && document.hasFocus() &&
+        const key = nativeDefinitionKey.current;
+        // A later physical key may already have reached the renderer by the
+        // time this probe arrives; do not consume it for an older invocation.
+        if (key && key.at <= message.invokedAt) nativeDefinitionKey.current = null;
+        const selection = key && key.at <= message.invokedAt && key.documentVersion === version &&
+          key.runtimeElementId === id && key.selectionGeneration === nativeSelectionGenerationRef.current &&
+          latestHostDocumentVersionRef.current === version && document.hasFocus() &&
           canvasFocusRef.current === document.activeElement && canvasHistoryInFlightRef.current === null &&
           !drawingCanvasRef.current?.hasProvisionalOverlap?.() && state.selectionSubject.kind === "elements" &&
           state.selectedElementIds.length === 1 && id && state.canvasSelectionEligibleElementIds?.has(id)
-          ? { documentVersion: version, runtimeElementId: id, selectionGeneration: nativeSelectionGenerationRef.current }
+          ? { documentVersion: version, runtimeElementId: id, selectionGeneration: key.selectionGeneration }
           : null;
         if (selection) {
           nativeDefinitionShortcutProbe.current = message.probeId;

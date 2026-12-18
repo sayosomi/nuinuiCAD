@@ -6653,6 +6653,7 @@ export const activate = (
   };
 
   const goToSourceDefinitionFromCanvasShortcut = (): void => {
+    const invokedAt = performance.timeOrigin + performance.now();
     pendingDefinitionShortcut = null;
     const active = canvasSessionForCommand();
     if (active?.panel.active && (active.generatedSelection || canvasRefusalGateFor(active, "overlap") !== undefined ||
@@ -6671,7 +6672,7 @@ export const activate = (
     const documentVersion = session.document.version;
     pendingDefinitionShortcut = { session, probeId, documentVersion };
     void session.panel.webview.postMessage({
-      type: "canvasSourceDefinitionShortcutProbe", probeId, documentVersion
+      type: "canvasSourceDefinitionShortcutProbe", probeId, documentVersion, invokedAt
     } satisfies ExtensionToVscodeMessage);
   };
 

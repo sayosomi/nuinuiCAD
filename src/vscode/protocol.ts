@@ -519,7 +519,7 @@ export type ExtensionToVscodeMessage =
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
-  | { type: "canvasSourceDefinitionShortcutProbe"; probeId: number; documentVersion: number }
+  | { type: "canvasSourceDefinitionShortcutProbe"; probeId: number; documentVersion: number; invokedAt: number }
   | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string; shortcutProbeId?: number }
   | CanvasGeneratedDefinitionConfirm
   | VscodeCanvasNavigationRequest
