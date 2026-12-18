@@ -46,6 +46,7 @@ export const projectAngleUnassignedReference = (
   const { args, errors } = scanCallArgs(item.initializer, { start: open[0].length, end: close });
   if (errors.length || args.length !== 2) return;
   const slots: GraphUnassignedReferenceTarget[] = [];
+  const retainedOperands = new Set<number>();
   for (const [ordinal, arg] of args.entries()) {
     if (arg.key !== null || arg.optionalSpan) return;
     if (arg.value !== marker) {
@@ -55,6 +56,7 @@ export const projectAngleUnassignedReference = (
       const resolution = resolveSourceLexicalPath(namespace, index, reference.reference.path);
       if (resolution.kind !== "resolved" || resolution.declaration.statement.kind !== "element" ||
           resolution.declaration.statement.category !== "point") return;
+      retainedOperands.add(resolution.declaration.statementIndex);
       continue;
     }
     const logicalSpan = { start: initial.start + arg.valueSpan.start, end: initial.start + arg.valueSpan.end };
@@ -114,6 +116,7 @@ export const projectAngleUnassignedReference = (
   for (const at of affected) for (const edge of graph.edges) {
     if (edge.to.statementIndex === at && !edge.reason) affected.add(edge.from.statementIndex);
   }
+  if ([...retainedOperands].some(operand => affected.has(operand))) return;
   const excluded = new Set<string>();
   for (const at of affected) {
     const id = ids.get(at);

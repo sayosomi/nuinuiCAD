@@ -339,6 +339,11 @@ describe("#2570 direct angle authoring carrier", () => {
     expect(compileFreshCanonicalText(source(expression), true).currentCompiled.unassignedReferenceDraft).toBeUndefined();
   });
 
+  it("refuses a retained angle operand that depends on the unfinished binding", async () => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    expect(compileFreshCanonicalText(source("angle(<?>, Read)"), true).currentCompiled.unassignedReferenceDraft).toBeUndefined();
+  });
+
   it("refuses unproven consumers rather than removing a visible declaration", async () => {
     const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
     const text = source("angle(<?>, B)", 'text Read = label(text: "value", anchor:A, size:V)');
