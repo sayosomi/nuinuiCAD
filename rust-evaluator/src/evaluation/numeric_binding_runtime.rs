@@ -40,6 +40,10 @@ pub(crate) struct ValidatedNumericBinding {
 }
 
 impl ValidatedNumericBinding {
+    pub(crate) fn matches_parameter_key(&self, key: &str) -> bool {
+        self.parameter_key == key
+    }
+
     /// This decoded builtin can consult drawable stages but cannot read a
     /// scalar binding, directly or through a computed collection operand.
     pub(crate) fn is_binding_free_direct_path_distance(&self) -> bool {

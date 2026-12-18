@@ -5713,6 +5713,11 @@ fn evaluate_document_input_with_scalar_program(
             coordinate_attempts == 1
                 && selector.is_legacy()
                 && !entries_by_element_id.contains_key(&id)
+                // Match the Source/TypeScript root carrier: a scoped splice
+                // witness is not permission to admit synthesized same-slot root entries.
+                && !numeric_entries_by_element_id.get(&id).is_some_and(|entries| {
+                    entries.iter().any(|entry| entry.matches_parameter_key(selector.parameter_key()))
+                })
                 && !state.geometry_input_targets.contains_key(&id)
         });
         let legacy_source = legacy_selector

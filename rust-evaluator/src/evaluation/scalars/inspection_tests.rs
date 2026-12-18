@@ -712,7 +712,7 @@ fn drawable_legacy_address_fails_closed_on_stale_wrong_or_uncommitted_slots() {
 }
 
 #[test]
-fn drawable_legacy_dispatch_uses_only_the_actual_legacy_sidecar() {
+fn drawable_legacy_dispatch_refuses_unproven_same_slot_root_sidecars() {
     use crate::evaluation::evaluate_document;
     let expression = "2 + n + 4";
     let selector = json!({
@@ -746,8 +746,7 @@ fn drawable_legacy_dispatch_uses_only_the_actual_legacy_sidecar() {
     assert_eq!(
         actual.inspection_result,
         Some(json!({
-            "selector":selector,"status":"ok","ownerRoot":{"kind":"number","value":11.0},
-            "nodes":[{"path":[],"span":{"start":0,"end":5},"value":{"kind":"number","value":7.0}}]
+            "selector":selector,"status":"unavailable","reason":"not-provable"
         }))
     );
     request["scalarExpressionPayload"]["numericBindings"][0]["typedExpression"] = json!({
