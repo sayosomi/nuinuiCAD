@@ -3,6 +3,10 @@ import { emptyDocument } from "./dslDocumentTestUtils";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "../document/canonicalDocument";
 import { traceSelectedNumericMeasurementNames } from "../geometry/numericExpressions";
 import { proveSelectedLegacyPointCoordinate } from "./dslSelectedLegacyNumericProvenance";
+import {
+  queryDslSelectedLegacyNumericEvaluationResult, readDslSelectedLegacyNumericInspectionRow,
+  type SelectedLegacyNumericInspectionResult
+} from "./dslEvaluationResultQuery";
 
 const compile = (source: string) => {
   const result = compileCanonicalText(regenerateCanonicalFromModel(emptyDocument(), 1), source, {
@@ -71,4 +75,41 @@ describe("#2152 selected legacy normalization proof", () => {
     expect(traceSelectedNumericMeasurementNames(source, output, [a])).toBeNull();
     expect(traceSelectedNumericMeasurementNames("distance(B, B)", "distance(B, p2)", [{ ...b, start: 12, end: 13 }])).toBeNull();
   });
+});
+
+it("addresses a single authored legacy operator and reads only the exact consumed child", () => {
+  const row = "point P = coordinate(x: 2 + 3 + 4, y: 2 + 3 + 4)";
+  const { doc, point } = compile("nui 1\r\n// 縫い代🧵\r\n" + row);
+  const x = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 2, character: row.indexOf("+") })!;
+  const y = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 2, character: row.lastIndexOf("+") })!;
+  expect(x.selector).toEqual({
+    ownerKind: "drawableLegacyNumeric", mode: "ordinary", elementId: point.id, parameterKey: "x",
+    rootSpan: { start: 0, end: 9 }, targetSpan: { start: 2, end: 3 }, targetPath: []
+  });
+  expect(y.selector).toMatchObject({ parameterKey: "y", targetSpan: { start: 6, end: 7 } });
+  const observed = {
+    selector: x.selector, status: "ok", ownerRoot: { kind: "number", value: 9 },
+    nodes: [{ path: [], span: { start: 0, end: 5 }, value: { kind: "number", value: 5 } }]
+  } satisfies SelectedLegacyNumericInspectionResult;
+  const result = readDslSelectedLegacyNumericInspectionRow(doc, x, observed);
+  expect(result).toMatchObject({ expression: "2 + 3", value: { kind: "number", value: 5 } });
+  expect(readDslSelectedLegacyNumericInspectionRow(doc, y, observed)).toBeNull();
+  expect(readDslSelectedLegacyNumericInspectionRow(doc, x, { ...observed, selector: { ...x.selector, mode: "ordered" } })).toBeNull();
+  expect(readDslSelectedLegacyNumericInspectionRow(doc, x, { ...observed, nodes: [
+    { ...observed.nodes[0]!, span: { start: 2, end: 3 } }
+  ] })).toBeNull();
+  expect(readDslSelectedLegacyNumericInspectionRow(doc, x, { ...observed, nodes: [
+    { ...observed.nodes[0]!, span: { start: 0, end: 10 } }
+  ] })).toBeNull();
+  expect(readDslSelectedLegacyNumericInspectionRow(doc, x, { ...observed, ownerRoot: { kind: "number", value: NaN } })).toBeNull();
+  expect(readDslSelectedLegacyNumericInspectionRow(doc, {
+    ...x, source: { ...x.source, sourceRevision: x.source.sourceRevision + 1 }
+  }, observed)).toBeNull();
+});
+
+it("does not authorize an existing typed or literal operand through the legacy query", () => {
+  const row = "point P = coordinate(x: n + 3, y: 2)";
+  const { doc } = compile("nui 1\nconst n: number = 2\n" + row);
+  expect(queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 2, character: row.indexOf("+") })).toBeNull();
+  expect(queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 2, character: row.lastIndexOf("2") })).toBeNull();
 });

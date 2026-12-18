@@ -1,3 +1,7 @@
+import {
+  readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget,
+  type SelectedLegacyPointAdditiveTarget
+} from "./dslSelectedLegacyNumericProvenance";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
@@ -4426,6 +4430,102 @@ export const queryDslDrawableNumericLiteralEvaluationResult = (
 ): DslDrawableNumericLiteralResultTarget | null => {
   const hit = drawableNumericTargetAt(compiled, caret);
   return hit?.kind === "literal" ? hit.target : null;
+};
+
+/** Non-AST legacy address. Kept separate from the shared transport union
+ * until both evaluator paths can validate and publish it. */
+export type SelectedLegacyNumericInspectionSelector = {
+  ownerKind: "drawableLegacyNumeric";
+  mode: "ordinary" | "ordered";
+  elementId: string;
+  parameterKey: "x" | "y";
+  rootSpan: DslSpan;
+  targetSpan: DslSpan;
+  targetPath: readonly [];
+};
+export type DslSelectedLegacyNumericEvaluationTarget = {
+  selector: SelectedLegacyNumericInspectionSelector;
+  source: SelectedLegacyPointAdditiveTarget;
+};
+export type SelectedLegacyNumericInspectionResult = {
+  selector: SelectedLegacyNumericInspectionSelector;
+} & (
+  | { status: "unavailable" }
+  | {
+    status: "ok";
+    ownerRoot: { kind: "number"; value: number };
+    nodes: readonly {
+      path: readonly [];
+      span: DslSpan;
+      value: { kind: "number"; value: number };
+    }[];
+  }
+);
+
+const legacyAdditiveSelector = (
+  compiled: CompiledDslDocument, source: SelectedLegacyPointAdditiveTarget
+): SelectedLegacyNumericInspectionSelector => ({
+  ownerKind: "drawableLegacyNumeric",
+  mode: compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary",
+  elementId: source.elementId,
+  parameterKey: source.key,
+  rootSpan: { start: 0, end: source.expression.length },
+  targetSpan: source.operatorSpan,
+  targetPath: []
+});
+
+const sameSelectedLegacySelector = (
+  candidate: SelectedLegacyNumericInspectionSelector, expected: SelectedLegacyNumericInspectionSelector
+) => candidate.ownerKind === expected.ownerKind && candidate.mode === expected.mode &&
+  candidate.elementId === expected.elementId && candidate.parameterKey === expected.parameterKey &&
+  candidate.targetPath.length === 0 && sameSpan(candidate.rootSpan, expected.rootSpan) &&
+  sameSpan(candidate.targetSpan, expected.targetSpan);
+
+/** Internal selected-source query. The caller must check existing typed and
+ * literal results first. This lane also refuses typed/literal operands itself. */
+export const queryDslSelectedLegacyNumericEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslSelectedLegacyNumericEvaluationTarget | null => {
+  let work = maxInspectionBytes;
+  const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
+  if (!site || !compiled.statementMap) return null;
+  let hit: { key: "x" | "y"; id: string } | undefined;
+  for (let index = site.start; index < site.end; index++) {
+    const statement = compiled.statements[index];
+    if (statement?.kind !== "element" || statement.type !== "freePoint") continue;
+    for (const key of ["x", "y"] as const) {
+      const span = statement.payloadSpans[key];
+      if (!span || site.local < span.start || site.local >= span.end) continue;
+      const id = compiled.statementMap.elementIdByStatementIndex.get(index);
+      if (hit || !id) return null;
+      hit = { key, id };
+    }
+  }
+  if (!hit) return null;
+  const source = selectLegacyPointAdditiveTarget(compiled, {
+    sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
+  }, hit.id, hit.key, site.offset);
+  return source && { source, selector: legacyAdditiveSelector(compiled, source) };
+};
+
+/** Reads a terminal result only. Root is the final coordinate; the returned
+ * row is the actual consumed child and need not equal that final value. */
+export const readDslSelectedLegacyNumericInspectionRow = (
+  compiled: CompiledDslDocument, target: DslSelectedLegacyNumericEvaluationTarget,
+  result: SelectedLegacyNumericInspectionResult | undefined
+) => {
+  const expected = legacyAdditiveSelector(compiled, target.source);
+  if (result?.status !== "ok" || !sameSelectedLegacySelector(target.selector, expected) ||
+      !sameSelectedLegacySelector(result.selector, expected) ||
+      result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) ||
+      result.nodes.length !== 1) return null;
+  const node = result.nodes[0]!;
+  if (node.path.length !== 0 || node.value.kind !== "number" || !Number.isFinite(node.value.value)) return null;
+  const map = compiled.spans.sourceMap;
+  const excerpt = readSelectedLegacyPointAdditiveExcerpt(compiled, {
+    sourceRevision: map.sourceRevision, normalizedSource: map.source
+  }, target.source, node.span);
+  return excerpt && { ...excerpt, value: node.value };
 };
 
 const exactNumericLiteralSelector = (
