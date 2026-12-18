@@ -79,7 +79,7 @@ impl<'a> GenericForGroupRuntime<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn run(
+    pub(super) fn run<const GRAPH_REQUEST: bool>(
         &mut self,
         mutation_resolver: &mut Option<ScalarMutationResolver<'_>>,
         template_for_group: &Value,
@@ -112,7 +112,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                         })
             });
         if generated {
-            self.run_owner::<true>(
+            self.run_owner::<GRAPH_REQUEST, true>(
                 mutation_resolver,
                 template_for_group,
                 instance_for_group,
@@ -125,7 +125,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 state,
             )
         } else {
-            self.run_owner::<false>(
+            self.run_owner::<GRAPH_REQUEST, false>(
                 mutation_resolver,
                 template_for_group,
                 instance_for_group,
@@ -141,7 +141,7 @@ impl<'a> GenericForGroupRuntime<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_owner<const GENERATED: bool>(
+    fn run_owner<const GRAPH_REQUEST: bool, const GENERATED: bool>(
         &mut self,
         mutation_resolver: &mut Option<ScalarMutationResolver<'_>>,
         template_for_group: &Value,
@@ -301,7 +301,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
                 }
-                self.run_generated_element::<GENERATED>(
+                self.run_generated_element::<GRAPH_REQUEST, GENERATED>(
                     mutation_resolver,
                     generated_element,
                     template_id,
@@ -387,7 +387,7 @@ impl<'a> GenericForGroupRuntime<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_generated_element<const GENERATED: bool>(
+    fn run_generated_element<const GRAPH_REQUEST: bool, const GENERATED: bool>(
         &mut self,
         mutation_resolver: &mut Option<ScalarMutationResolver<'_>>,
         mut generated_element: Value,
@@ -631,7 +631,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     ancestor_iteration_value_overrides,
                 );
                 runtime
-                    .run(
+                    .run::<GRAPH_REQUEST>(
                         resolver,
                         &mut environment,
                         nested_template,
@@ -646,7 +646,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 resolver.commit_for_group_environment(&environment);
                 return;
             }
-            self.run(
+            self.run::<GRAPH_REQUEST>(
                 mutation_resolver,
                 nested_template,
                 &generated_element,

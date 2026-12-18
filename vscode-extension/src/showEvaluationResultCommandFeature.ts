@@ -265,6 +265,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector },
     moduleLoopInspection?: NonNullable<Parameters<ReturnType<typeof createNuiRuntimeEvaluationService>["evaluateCurrent"]>[0]["moduleLoopInspection"]>,
     externalDocument?: vscode.TextDocument,
+    graphSelectedCaret?: { line: number; character: number },
     generatedLegacyRange?: { caret: { line: number; character: number }; selector: GeneratedLegacyRangeSelector }
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
@@ -296,6 +297,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(graph ? { graphAuthority: graph } : {}),
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
         ...(selector ? { inspectionSelector: selector } : {}),
+        ...(graphSelectedCaret ? { graphSelectedCaret } : {}),
         ...(localLoopInspection ? { localLoopInspection } : {}),
         ...(moduleLoopInspection ? { moduleLoopInspection } : {}),
         ...(generatedLegacyRange ? { generatedLegacyRange } : {}),
@@ -624,7 +626,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       loop ? { caret, selector: loop } : undefined,
       batch ? { caret, selector: batch,
         ...(selectedRoot ? {external:{artifact:selectedRoot.artifact,isCurrent:selectedRoot.isCurrent}} : {}) } : undefined,
-      selectedRoot ? document : undefined,
+      selectedRoot ? document : undefined, declaration?.graphLineRead || declaration?.graphMappedRead || declaration?.graphGeneratedRead ? caret : undefined,
       generatedSelector ? { caret, selector: generatedSelector } : undefined);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
@@ -715,6 +717,21 @@ export const registerVscodeShowEvaluationResultFeature = ({
     }
     const value = readDslEvaluationResult(target.value, evaluated.evaluation);
     if (!value) return setReason(text.noValue);
+    if (target.value.graphLineRead) {
+      const read = target.value.graphLineRead;
+      if (read.selection.kind === "generatedProperty" && value.kind === "number") {
+        return setResults([successRowForLength(value.value, "line", locale, target.value.expression)]);
+      }
+      return setResults([successRowForSelectedInspection({ expression: target.value.expression, value,
+        ...(read.selection.kind === "property" ? { lengthPresentation: { kind: "drawable", elementId: read.elementId } } : {})
+      }, evaluated.evaluation, locale)]);
+    }
+    if (target.value.graphGeneratedRead && selector?.targetPath.length === 1 &&
+        selector.targetPath[0]?.role === "index") {
+      // The reader above already proves the selected index against the actual
+      // generated occurrence and its committed owner result.
+      return setResults([successRowFor(value, { expression: target.value.expression })]);
+    }
     const documentationDetail = selectModuleDocumentationMarkdown(
       target.value.moduleExportDocumentation, displayLanguage
     )?.split("\n", 1)[0];

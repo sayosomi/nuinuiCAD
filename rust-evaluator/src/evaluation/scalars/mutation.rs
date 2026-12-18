@@ -63,6 +63,7 @@ pub(crate) struct ScalarMutationResolver<'a> {
     program: &'a ValidatedBindingVersions,
     inspection_selector: Option<&'a InspectionSelector>,
     inspection: Option<InspectionFrame>,
+    graph_carry_inspection: Option<GraphCarryInspection>,
     current: HashMap<BindingId, ScalarEvaluation>,
     next_version_index: usize,
     pending_dependency_versions: Vec<usize>,
@@ -73,6 +74,14 @@ pub(crate) struct ScalarMutationResolver<'a> {
     frames: Vec<ScopeFrame>,
     collection_carry_snapshots: HashMap<String, CollectionCarrySnapshot>,
     active_whole_record_iteration_aliases: HashMap<String, String>,
+}
+
+#[derive(Default)]
+struct GraphCarryInspection {
+    invocations: u8,
+    next_committed: bool,
+    retired: bool,
+    remaining_generated_probes: usize,
 }
 
 pub(crate) struct DependencyBindingSchedule<'a> {
@@ -102,6 +111,7 @@ impl<'a> ScalarMutationResolver<'a> {
             program,
             inspection_selector: None,
             inspection: None,
+            graph_carry_inspection: None,
             geometry_requests: Default::default(),
             geometry_collection_generation_by_owner: HashMap::new(),
             current: HashMap::new(),
@@ -118,13 +128,26 @@ impl<'a> ScalarMutationResolver<'a> {
     }
     pub(crate) fn with_inspection(mut self, selector: Option<&'a InspectionSelector>) -> Self {
         self.inspection_selector = selector;
+        self.graph_carry_inspection = selector
+            .and_then(InspectionSelector::graph_carry_witness)
+            .map(|_| GraphCarryInspection {
+                remaining_generated_probes: 20_000,
+                ..GraphCarryInspection::default()
+            });
         self
     }
 
     pub(crate) fn inspected_owner(&self, evaluation: &Value) -> Option<Value> {
-        self.inspection
-            .as_ref()?
-            .result(self.inspection_selector?, evaluation)
+        let selector = self.inspection_selector?;
+        if selector.graph_carry_witness().is_some()
+            && !self
+                .graph_carry_inspection
+                .as_ref()
+                .is_some_and(|proof| proof.invocations == 1 && proof.retired)
+        {
+            return None;
+        }
+        self.inspection.as_ref()?.result(selector, evaluation)
     }
 
     pub(crate) fn advance_before_statement(
@@ -988,6 +1011,15 @@ impl<'a> ScalarMutationResolver<'a> {
                             expression,
                             state,
                             &|binding_id, charge| {
+                                let selected_graph_carry = selector.graph_carry_witness();
+                                if selected_graph_carry.is_some_and(|(_, _, expected, _, _)| {
+                                    binding_id != expected
+                                        || !self.graph_carry_inspection.as_ref().is_some_and(
+                                            |proof| proof.invocations == 1 && proof.retired,
+                                        )
+                                }) {
+                                    return false;
+                                }
                                 if !charge() {
                                     return false;
                                 }
@@ -1026,15 +1058,36 @@ impl<'a> ScalarMutationResolver<'a> {
                                         // Count the complete census, independent of hash iteration
                                         // order and identical to the TypeScript budget.
                                         let mut proven_owner = false;
-                                        for owner in
-                                            self.program.for_group_owners_by_element_id.values()
+                                        for (element_id, owner) in
+                                            &self.program.for_group_owners_by_element_id
                                         {
                                             if !charge() {
                                                 return false;
                                             }
-                                            if owner.owner_statement_id == plan.owner_statement_id
-                                                && owner.exit_source_order <= version.source_order
+                                            if owner.owner_statement_id != plan.owner_statement_id {
+                                                continue;
+                                            }
+                                            if let Some((element, statement, _, next, Some(template))) =
+                                                selected_graph_carry
                                             {
+                                                // The selected generated witness has already proved a
+                                                // completed retirement at the direct canonical row.
+                                                // Module structural scope exit can follow this immediate
+                                                // consumer's scalar position; it is not the carry's
+                                                // commit position. Require the exact named owner and
+                                                // direct next on its own schedule, not a later frame.
+                                                proven_owner |= element_id == element
+                                                    && owner.owner_statement_id == statement
+                                                    && owner.module_execution_owner
+                                                    && carry.next_source_order <= version.source_order
+                                                    && matches!(
+                                                        &carry.next,
+                                                        super::mutation_payload::ValidatedImmutableGeometryCarryTargetPlan::Target(target)
+                                                        if target.statement_id == next
+                                                            && target.for_group_template_element_id.as_deref() == Some(template)
+                                                            && target.for_group_index.is_none()
+                                                    );
+                                            } else if owner.exit_source_order <= version.source_order {
                                                 proven_owner = true;
                                             }
                                         }

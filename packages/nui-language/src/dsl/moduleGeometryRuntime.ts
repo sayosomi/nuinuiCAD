@@ -102,6 +102,13 @@ export type ModuleGeometryRuntimeCompilation = {
   parameterBindingsByDrawableId?: ReadonlyMap<ElementId, readonly ModuleDrawableParameterBinding[]>;
   parameterOccurrenceSources?: readonly ModuleParameterOccurrence<ForGroupOccurrenceInputTargetSource>[];
   parameterOccurrenceRequests?: readonly ModuleParameterOccurrenceRequest[];
+  /** A projection of the existing compiler export table; performs no resolution. */
+  compiledLineExport?: (path: readonly string[], name: string) => {
+    exported: Extract<ResolvedModuleExport, { kind: "geometry" }>;
+    elementId: ElementId;
+    stagePath?: readonly string[];
+    generated?: { loopId: ElementId; indexPath: readonly string[]; templateOwnerPath: readonly string[] };
+  } | undefined;
   /** Exact root authored member lookup for ordinary drawable exports. */
   resolveRootAuthoredDrawableMember?: (statementIndex: number, receiver: DslReferencePath, memberName: string) => ElementId | null;
   resolvePropertyTarget: (
@@ -848,6 +855,24 @@ export const buildModuleGeometryRuntime = ({
     geometryInputTargetSourcesByRuntimeElementId,
     parameterBindingsByDrawableId,
     ...(parameterOccurrenceSources.length ? { parameterOccurrenceSources } : {}),
+    compiledLineExport: (path, name) => {
+      const entry = exportsByPath.get(pathKey(path))?.get(name);
+      if (entry?.alias.kind === "line") return {
+        exported: entry.exported, elementId: entry.alias.elementId, stagePath: entry.alias.stagePath
+      };
+      if (entry?.alias.kind !== "forGroupOccurrence" || entry.alias.geometryType !== "line" ||
+          entry.alias.pointKey !== undefined || !entry.alias.indexPath || !entry.alias.templateOwnerPath ||
+          moduleMaterialization.executionStatements.length > 20_000) return undefined;
+      // Selected-only, bounded lookup of the actual materialized template's parent.
+      const templateId = entry.alias.templateElementId;
+      const template = moduleMaterialization.executionStatements.find(row => row.runtimeElementId === templateId);
+      const loopId = template?.parentGroupId;
+      if (template?.type !== "line" || !loopId) return undefined;
+      return {
+        exported: entry.exported, elementId: entry.alias.templateElementId, stagePath: entry.alias.stagePath,
+        generated: { loopId, indexPath: entry.alias.indexPath, templateOwnerPath: entry.alias.templateOwnerPath }
+      };
+    },
     resolveRootAuthoredDrawableMember,
     resolvePropertyTarget,
     resolveBuiltinTarget,

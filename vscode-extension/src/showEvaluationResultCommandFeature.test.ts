@@ -3,14 +3,14 @@ import { createRustStdioParityClient } from "../../test/evaluationParitySupport"
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
-import { compileDslDocument, createModuleRuntimeContext, queryDslLocalImmutablePointEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor, queryDslEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import type { VscodeGraphScalarEvaluationAuthority, VscodeMultiDocumentHost } from "./multiDocumentHost";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
+import { buildRustEvaluationInput, type EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { registerVscodeShowEvaluationResultFeature, VSCODE_SHOW_EVALUATION_RESULT } from "./showEvaluationResultCommandFeature";
 
@@ -2537,6 +2537,518 @@ it.each([["ja", "縫い代の幅（mm）。"], ["en", "Seam allowance width (mm)
   }
 );
 
+it("#2160 presents one real Graph line value and verifies before dispatch, publication and copy", async () => {
+  const source = [
+    "nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
+    "line Axis = segment(start: (0, 0), end: (9, 12))",
+    "instance Hidden(visible: false) = lib::Alias(input: Axis)",
+    "instance Disabled(enabled: false) = lib::Alias(input: Axis)",
+    "const Probe: number = Pattern.B#length",
+    "const HiddenProbe: number = Hidden.B#length",
+    "const DisabledProbe: number = Disabled.B#length"
+  ].join("\n");
+  const library = ["nui 1", "export module Piece() {",
+    "  line B = segment(start: (0, 0), end: (3, 4))", "  export { B: B }", "}",
+    "export module Alias(input: line) {", "  const Forward: line = input", "  export { B: Forward }", "}"
+  ].join("\n");
+  const harness = await graphSetup(source, { language: "en", sources: new Map([["file:///tmp/parts.nui", library]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  try {
+    expect(harness.request).not.toHaveBeenCalled();
+    const callerIds = [];
+    for (const [line, expected] of [[6, "5"], [7, "15"], [8, null]] as const) {
+      const caret = { line, character: source.split("\n")[line]!.indexOf("length") + 1 };
+      harness.fixture.editor.selection.active = caret;
+      await harness.run();
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphLineRead?.selection.kind).toBe("property");
+      const wire = harness.request.mock.calls.at(-1)?.[0];
+      expect(wire?.inspectionSelector).toEqual(target?.selector);
+      expect(wire?.moduleMaterialization?.selectedGraphLineProof).toMatchObject({
+        instanceIds: target?.selectedModuleInstanceIds, elementId: target?.graphLineRead?.elementId
+      });
+      callerIds.push(wire?.moduleMaterialization?.selectedGraphLineProof?.instanceIds[0]);
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items.map(row => row.label)).toEqual([expected === null ? "Close" : expected + " mm"]);
+      if (expected !== null) {
+        picker.select(0);
+        picker.accept();
+        await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenLastCalledWith(expected));
+      }
+    }
+    expect(new Set(callerIds).size).toBe(3);
+    expect(harness.request).toHaveBeenCalledTimes(3);
+    expect(mocks.clipboard.mock.calls).toEqual([["5"], ["15"]]);
+    // An unchanged selection still fails closed when the saved dependency
+    // changes after the real Rust dispatch. No row and no duplicate dispatch.
+    harness.verifySaved.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    harness.fixture.editor.selection.active = { line: 6, character: source.split("\n")[6]!.indexOf("length") };
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(4);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard.mock.calls).toEqual([["5"], ["15"]]);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each([
+  { calls: ["instance Only = Local(size: 5)"], callerCount: 1, expected: "5" },
+  { calls: ["instance Only = Wrapper()"], callerCount: 2, expected: "13" },
+  { calls: ["instance Only(visible: false) = Local(size: 5)"], callerCount: 1, expected: "5" },
+  { calls: ["instance Only(enabled: false) = Local(size: 5)"], callerCount: 0, expected: null },
+  { calls: ["instance Only = Local(size: 0)"], callerCount: 1, expected: null },
+  { calls: ["instance First = Local(size: 5)", "instance Second = Local(size: 13)"], callerCount: 0, expected: null },
+  { calls: ["instance First = Local(size: 5)", "instance Second(enabled: false) = Local(size: 13)"],
+    callerCount: 0, expected: null },
+  { calls: [], callerCount: 0, expected: null }
+])("#2160 local definition selects only one proven Graph execution ($calls)", async ({ calls, callerCount, expected }) => {
+  const declaration = "  const Measured: number = L#length";
+  const source = [
+    "nui 1", 'import "./parts.nui" as lib', "module Local(size: number) {",
+    "  point Terminal = coordinate(x: size, y: 0 / size)",
+    "  line L = segment(start: (0, 0), end: Terminal)", declaration, "}",
+    "module Wrapper() {", "  instance Child = Local(size: 13)", "}", ...calls
+  ].join("\n");
+  const library = "nui 1\nexport module Placeholder() {\n  point P = coordinate(x: 0, y: 0)\n}";
+  const harness = await graphSetup(source, { language: "en", sources: new Map([["file:///tmp/parts.nui", library]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  try {
+    const caret = { line: 5, character: declaration.indexOf("length") + 1 };
+    harness.fixture.editor.selection.active = caret;
+    const compiled = harness.authority()?.graphAuthority?.compiled;
+    const target = queryDslEvaluationResult(compiled!, caret);
+    expect(target?.graphLineRead?.selectedModuleInstanceIds.length ?? 0, calls.join(" / ")).toBe(callerCount);
+    if (target?.graphLineRead && target.selector && compiled) {
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+      const evaluated = evaluateElementsReference(compiled.document.elements, {
+        ...options, inspectionSelector: target.selector, graphLineInspection: target.graphLineRead
+      });
+      expect(readDslEvaluationResult(target, evaluated)).toEqual(expected === null ? null : { kind: "number", value: Number(expected) });
+    }
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(callerCount ? 1 : 0);
+    const wire = harness.request.mock.calls.at(-1)?.[0];
+    expect(wire?.moduleMaterialization?.selectedGraphLineProof?.instanceIds.length ?? 0).toBe(callerCount);
+    const picker = harness.pickers.at(-1)!;
+    expect(picker.items.map(row => row.label)).toEqual([expected === null ? "Close" : expected + " mm"]);
+    if (expected !== null) {
+      picker.select(0);
+      picker.accept();
+      await vi.waitFor(() => expect(mocks.clipboard.mock.calls).toEqual([[expected]]));
+    } else expect(mocks.clipboard).not.toHaveBeenCalled();
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#2160 graph-owned mapped point selects the actual member and its index through Rust", async () => {
+  const lines = [
+    "nui 1", 'import "./parts.nui" as lib', "instance Imported = lib::Piece()",
+    "const points: point[] = [(1, 2), (3, 4)]",
+    "const mapped: point[] = for item in points { coordinate(x: item#x + 10, y: item#y) }",
+    "const Second: number = mapped[1]#x",
+    "const First: number = mapped[0]#x"
+  ];
+  const source = lines.join("\n");
+  const harness = await graphSetup(source, { language: "en", sources: new Map([["file:///tmp/parts.nui",
+    "nui 1\nexport module Piece() {\n  point P = coordinate(x: 0, y: 0)\n}"]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  try {
+    let copies = 0;
+    for (const [line, hint, inside, member, expected] of [
+      [5, "mapped", 1, 1, "13"], [5, "[", 0, 1, "13"], [5, "]", 0, 1, "13"],
+      [5, "[", 1, 1, "1"],
+      [5, "#x", 1, 1, "13"], [6, "#x", 1, 0, "11"]
+    ] as const) {
+      const caret = { line, character: lines[line]!.indexOf(hint) + inside };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphMappedRead?.occurrence).toMatchObject({ mappedMemberIndex: member, instancePath: [] });
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const evaluated = evaluateElementsReference(compiled!.document.elements, { ...options, inspectionSelector: target?.selector });
+      expect(readDslEvaluationResult(target!, evaluated)).toEqual({ kind: "number", value: member === 1 ? 13 : 11 });
+      await harness.run();
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items.map(row => row.label)).toEqual([expected]);
+      picker.select(0);
+      picker.accept();
+      copies++;
+      await vi.waitFor(() => {
+        expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+      });
+    }
+    expect(harness.request).toHaveBeenCalledTimes(6);
+    harness.request.mockImplementationOnce(async input => {
+      const payload = await rust.evaluateInput(input);
+      return {
+        ...payload,
+        computedGeometryValues: payload.computedGeometryValues?.filter(entry => entry.occurrence.mappedMemberIndex !== 1)
+      };
+    });
+    harness.fixture.editor.selection.active = { line: 5, character: lines[5]!.indexOf("#x") + 1 };
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(7);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#2160 graph import selects the exact caller's mapped member and refuses a sibling occurrence", async () => {
+  const lines = [
+    "nui 1", 'import "./parts.nui" as lib', "instance A = lib::MapPoints(n: 10)",
+    "instance B(visible: false) = lib::MapPoints(n: 20)",
+    "instance Off(enabled: false) = lib::MapPoints(n: 50)",
+    "const A1: number = A.mapped[1]#x",
+    "const A0: number = A.mapped[0]#x",
+    "const B1: number = B.mapped[1]#x",
+    "const B0: number = B.mapped[0]#x",
+    "const Off0: number = Off.mapped[0]#x"
+  ];
+  const library = [
+    "nui 1", "export module MapPoints(n: number) {",
+    "  const points: point[] = [(1, 2), (3, 4)]",
+    "  const mapped: point[] = for item in points { coordinate(x: item#x + n, y: item#y) }",
+    "  export { mapped }", "}"
+  ].join("\n");
+  const harness = await graphSetup(lines.join("\n"), { language: "en", sources: new Map([["file:///tmp/parts.nui", library]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  try {
+    const callers = new Set<string>();
+    let copied = 0;
+    for (const [line, token, delta, member, expected] of [
+      [5, "A.mapped", 0, 1, "13"], [5, "mapped", 1, 1, "13"], [6, "[", 0, 0, "11"],
+      [7, "]", 0, 1, "23"], [8, "#x", 1, 0, "21"]
+    ] as const) {
+      const caret = { line, character: lines[line]!.indexOf(token) + delta };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphMappedRead?.occurrence, `Source ${line}:${caret.character}`)
+        .toMatchObject({ mappedMemberIndex: member, instancePath: expect.any(Array) });
+      const id = target?.selectedModuleInstanceIds?.[0];
+      expect(id).toBeTruthy();
+      callers.add(id!);
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const evaluated = evaluateElementsReference(compiled!.document.elements, { ...options, inspectionSelector: target?.selector });
+      expect(readDslEvaluationResult(target!, evaluated)).toEqual({ kind: "number", value: Number(expected) });
+      await harness.run();
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items.map(row => row.label)).toEqual([expected]);
+      picker.select(0);
+      picker.accept();
+      copied++;
+      await vi.waitFor(() => {
+        expect(mocks.clipboard).toHaveBeenCalledTimes(copied);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+      });
+    }
+    expect(callers.size).toBe(2);
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    for (const [line, character] of [[5, lines[5]!.indexOf(".")], [9, lines[9]!.indexOf("#x") + 1]]) {
+      harness.fixture.editor.selection.active = { line, character };
+      await harness.run();
+      expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    }
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    harness.request.mockImplementationOnce(async input => {
+      const payload = await rust.evaluateInput(input);
+      const selected = payload.computedGeometryValues?.find(entry => entry.occurrence.mappedMemberIndex === 1 &&
+        entry.value.kind === "point" && entry.value.x === 13);
+      const other = payload.computedGeometryValues?.find(entry => entry.occurrence.mappedMemberIndex === 1 &&
+        entry.value.kind === "point" && entry.value.x === 23);
+      expect(selected && other).toBeTruthy();
+      return {
+        ...payload,
+        computedGeometryValues: payload.computedGeometryValues?.map(entry => entry === selected ? other! : entry)
+      };
+    });
+    harness.fixture.editor.selection.active = { line: 5, character: lines[5]!.indexOf("#x") + 1 };
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(6);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(5);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#2160 keeps caller-qualified Module generated geometry exports distinct through real Rust", async () => {
+  const provider = [
+    "nui 1", "export module Pattern(n: number) {",
+    "  for i in range(min: 2, max: 4, step: 2) {",
+    "    line H = segment(start: (0, i * 10), end: (n + 10 * i, i * 10))", "  }",
+    "  const Early: line = H[0]", "  const Late: line = H[0 + 1]",
+    "  export { First: Early, Second: Late }", "}"
+  ].join("\n");
+  const lines = [
+    "nui 1", 'import "./parts.nui" as lib', "instance A = lib::Pattern(n: 10)", "instance B = lib::Pattern(n: 20)",
+    "const A0: number = A.First#length", "const A1: number = A.Second#length",
+    "const B0: number = B.First#length", "const B1: number = B.Second#length",
+    "instance Off(enabled: false) = lib::Pattern(n: 30)",
+    "const Unavailable: number = Off.Second#length",
+    "instance Failed = lib::Pattern(n: 1 / 0)",
+    "const Broken: number = Failed.Second#length"
+  ];
+  const harness = await graphSetup(lines.join("\n"), { language: "en",
+    sources: new Map([["file:///tmp/parts.nui", provider]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  let actual: EvaluationPayload | undefined;
+  harness.request.mockImplementation(async input => (actual = await rust.evaluateInput(input)));
+  try {
+    for (const [caseIndex, expected] of [30, 50, 40, 60].entries()) {
+      const line = caseIndex + 4;
+      const character = caseIndex % 2 === 0 ? lines[line]!.indexOf(".") + 2 : lines[line]!.indexOf("#length") + 2;
+      const caret = { line, character };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphLineRead?.selection.kind).toBe("generatedProperty");
+      expect(target?.selector?.targetPath).toEqual([]);
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const reference = evaluateElementsReference(compiled!.document.elements, {
+        ...options, inspectionSelector: target?.selector, graphLineInspection: target?.graphLineRead
+      });
+      expect(readDslEvaluationResult(target!, reference)).toEqual({ kind: "number", value: expected });
+      await harness.run();
+      expect(harness.request).toHaveBeenCalledTimes(caseIndex + 1);
+      expect(actual?.inspectionResult).toEqual(reference.inspectionResult);
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items[0]?.label).toMatch(new RegExp(`^${expected}( ?mm)?$`));
+      picker.select(0);
+      picker.accept();
+      await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenLastCalledWith(String(expected)));
+    }
+    const selected = harness.request.mock.calls[1]![0];
+    const sibling = harness.request.mock.calls[3]![0];
+    const primaryProof = selected.moduleMaterialization?.selectedGraphLineProof;
+    const siblingProof = sibling.moduleMaterialization?.selectedGraphLineProof;
+    if (!primaryProof || !siblingProof) throw new Error("Missing actual selected Graph proofs");
+    const normalMaterialization = { ...selected.moduleMaterialization! };
+    delete normalMaterialization.selectedGraphLineProof;
+    const { inspectionResult: captured, ...selectedGeometry } = await rust.evaluateInput(selected);
+    expect(captured?.status).toBe("ok");
+    expect(await rust.evaluateInput({ ...selected, inspectionSelector: undefined,
+      moduleMaterialization: normalMaterialization })).toEqual(selectedGeometry);
+    const wrongSibling = await rust.evaluateInput({ ...selected, moduleMaterialization: {
+      ...selected.moduleMaterialization!,
+      selectedGraphLineProof: { ...siblingProof, bindingId: primaryProof.bindingId,
+        sourceOrder: primaryProof.sourceOrder, instanceIds: primaryProof.instanceIds }
+    } });
+    expect(wrongSibling.inspectionResult).toMatchObject({ status: "unavailable" });
+
+    const selectProperty = (line: number) => {
+      harness.fixture.editor.selection.active = { line, character: lines[line]!.indexOf("#length") + 2 };
+    };
+    harness.request.mockImplementationOnce(async input => {
+      const payload = await rust.evaluateInput(input);
+      const proof = input.moduleMaterialization?.selectedGraphLineProof;
+      expect(payload.inspectionResult?.status).toBe("ok");
+      return { ...payload, forGroupGeneratedRows: payload.forGroupGeneratedRows?.map(row =>
+        row.templateElementId === proof?.elementId && row.iterationIndex === 1
+          ? { ...row, occurrencePath: [{ templateForGroupId: row.forGroupId, iterationIndex: 0 }] }
+          : row) };
+    });
+    selectProperty(5);
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    selectProperty(9);
+    await harness.run();
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    const beforeFailure = harness.request.mock.calls.length;
+    selectProperty(11);
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(beforeFailure + 1);
+    expect(actual?.errors.length).toBeGreaterThan(0);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+    const previousAttempts = harness.request.mock.calls.length;
+    harness.retire();
+    selectProperty(5);
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(previousAttempts);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#2160 graph generated line requires its actually observed ordinal and exact published path", async () => {
+  const lines = [
+    "nui 1", 'import "./parts.nui" as lib', "instance Imported = lib::Piece()",
+    "for i in range(min: 2, max: 4, step: 2) {",
+    "  line H = segment(start: (0, 10 * i), end: (10 + 10 * i, 10 * i))", "}",
+    "const Selected: number = H[0 + 1]#length",
+    "const First: number = H[0]#length"
+  ];
+  const harness = await graphSetup(lines.join("\n"), { language: "en", sources: new Map([["file:///tmp/parts.nui",
+    "nui 1\nexport module Piece() {\n  point P = coordinate(x: 0, y: 0)\n}"]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  let actual: EvaluationPayload | undefined;
+  harness.request.mockImplementation(async input => (actual = await rust.evaluateInput(input)));
+  try {
+    let copies = 0;
+    for (const [line, token, delta, expected] of [[6, "H", 0, "50"], [6, "[", 0, "50"],
+      [6, "#length", 1, "50"], [7, "#length", 1, "30"]] as const) {
+      const caret = { line, character: lines[line]!.indexOf(token) + delta };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphGeneratedRead?.templateId, `Source ${line}:${caret.character}`).toBeTruthy();
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const reference = evaluateElementsReference(compiled!.document.elements, { ...options, inspectionSelector: target?.selector });
+      expect(readDslEvaluationResult(target!, reference)).toEqual({ kind: "number", value: Number(expected) });
+      await harness.run();
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items[0]?.label).toMatch(new RegExp(`^${expected}( ?mm)?$`));
+      picker.select(0);
+      picker.accept();
+      copies++;
+      await vi.waitFor(() => {
+        expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+      });
+    }
+    harness.fixture.editor.selection.active = { line: 6, character: lines[6]!.indexOf("+") };
+    await harness.run();
+    const indexCaret = harness.fixture.editor.selection.active;
+    const compiled = harness.authority()?.graphAuthority?.compiled;
+    const indexTarget = queryDslEvaluationResult(compiled!, indexCaret);
+    expect(indexTarget?.selector?.targetPath).toEqual([{ role: "index" }]);
+    expect(indexTarget?.expression).toBe("0 + 1");
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    const indexOptions = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+    const indexReference = evaluateElementsReference(compiled!.document.elements, { ...indexOptions, inspectionSelector: indexTarget!.selector });
+    expect(actual?.inspectionResult).toEqual(indexReference.inspectionResult);
+    expect(readDslEvaluationResult(indexTarget!, indexReference)).toEqual({ kind: "number", value: 1 });
+    const indexPicker = harness.pickers.at(-1)!;
+    expect(indexPicker.items.map(row => row.label)).toEqual(["1"]);
+    indexPicker.select(0);
+    indexPicker.accept();
+    await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenLastCalledWith("1"));
+    harness.request.mockImplementationOnce(async input => {
+      const payload = await rust.evaluateInput(input);
+      return {
+        ...payload,
+        forGroupGeneratedRows: payload.forGroupGeneratedRows?.map(row => row.iterationIndex === 1
+          ? { ...row, occurrencePath: [{ templateForGroupId: row.forGroupId, iterationIndex: 0 }] }
+          : row)
+      };
+    });
+    harness.fixture.editor.selection.active = indexCaret;
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(6);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(5);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each([
+  { seed: "Curve25", after: "Curve40", ticks: "[1]", next: "after", expected: "40" },
+  { seed: "Curve40", after: "Curve25", ticks: "[1]", next: "after", expected: "25" },
+  { seed: "Curve25", after: "Curve40", ticks: "[]", next: "after", expected: null },
+  { seed: "Curve25", after: "Curve40", ticks: "[1]", next: "Off", expected: null }
+])("#2160 nested Graph carry shows only an actually retired next ($seed → $next, $ticks)",
+  async ({ seed, after, ticks, next, expected }) => {
+    const declaration = "  const Measured: number = Edge#startAngleDeg";
+    const lines = [
+      "nui 1", 'import "./parts.nui" as lib',
+      "curve Curve25 = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+      "curve Curve40 = bezier(start: (0, 0), end: (20, 5), startAngle: 40, startLength: 12, endAngle: 145, endLength: 8)",
+      "module Inner(seed: path, after: path) {",
+      "  curve Off = bezier(start: (0, 0), end: (20, 5), startAngle: 55, startLength: 12, endAngle: 145, endLength: 8, enabled: false)",
+      `  const ticks: number[] = ${ticks}`,
+      "  for i in ticks carry Edge: path = seed {", `    next Edge = ${next}`, "  }",
+      declaration, "}",
+      "module Wrapper(seed: path, after: path) {", "  instance Child = Inner(seed: seed, after: after)", "}",
+      `instance Selected = Wrapper(seed: ${seed}, after: ${after})`
+    ];
+    const harness = await graphSetup(lines.join("\n"), { language: "en", sources: new Map([["file:///tmp/parts.nui",
+      "nui 1\nexport module Piece() {\n  point P = coordinate(x: 0, y: 0)\n}"]]) });
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    let actual: EvaluationPayload | undefined;
+    harness.request.mockImplementation(async input => {
+      actual = await rust.evaluateInput(input);
+      return actual;
+    });
+    try {
+      const caret = { line: 10, character: declaration.indexOf("startAngleDeg") + 1 };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphLineRead?.selection.kind).toBe("carryProperty");
+      expect(target?.selectedModuleInstanceIds).toHaveLength(2);
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const reference = evaluateElementsReference(compiled!.document.elements, {
+        ...options, inspectionSelector: target?.selector, graphLineInspection: target?.graphLineRead
+      });
+      expect(readDslEvaluationResult(target!, reference)).toEqual(expected ? { kind: "number", value: Number(expected) } : null);
+      if (ticks === "[]") {
+        // This control has a legal ordinary seed value; it is not evidence of
+        // any next commit, and must never become the selected value.
+        expect(reference.computedScalarBindings?.get(target!.owner.bindingId)).toMatchObject({ status: "ok", value: { kind: "number", value: 25 } });
+      }
+      await harness.run();
+      expect(harness.request).toHaveBeenCalledTimes(1);
+      expect(actual?.inspectionResult).toEqual(reference.inspectionResult);
+      if (next === "Off") expect(actual?.errors.some(error => error.message.includes("carry next geometry"))).toBe(true);
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items.map(row => row.label)).toEqual([expected ?? "Close"]);
+      if (expected) {
+        picker.select(0);
+        picker.accept();
+        await vi.waitFor(() => expect(mocks.clipboard.mock.calls).toEqual([[expected]]));
+        const proof = target?.graphLineRead?.selection;
+        if (proof?.kind !== "carryProperty") throw new Error("Missing compiled carry proof");
+        const seeded = compiled!.bindingVersions?.immutableForGroups?.get(proof.ownerStatementId)
+          ?.geometryCarries?.[0]?.initializerTarget.statementId;
+        expect(seeded).toBeTruthy();
+        const wire = harness.request.mock.calls[0]![0];
+        const projected = wire.moduleMaterialization?.selectedGraphLineProof;
+        if (!projected || projected.selection.kind !== "carryProperty") throw new Error("Missing selected carry projection");
+        const { inspectionResult, ...normal } = actual!;
+        expect(inspectionResult?.status).toBe("ok");
+        const wrongRetirement = await rust.evaluateInput({
+          ...wire, moduleMaterialization: { ...wire.moduleMaterialization!, selectedGraphLineProof: {
+            ...projected, selection: { ...projected.selection, nextElementId: seeded! }
+          } }
+        });
+        const { inspectionResult: refused, ...wrongNormal } = wrongRetirement;
+        expect(refused).toMatchObject({ status: "unavailable" });
+        expect(wrongNormal).toEqual(normal);
+      } else expect(mocks.clipboard).not.toHaveBeenCalled();
+    } finally {
+      await rust.dispose();
+    }
+  }
+);
+
 it.each([false, true])("#2381 reads the defining saved Slot through import/re-export (forwarded=%s)", async forwarded => {
   const root = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
     "const Probe: number = Pattern.SeamAllowance"].join("\n");
@@ -4522,4 +5034,140 @@ it.each(["current", "stale input", "stale page"])(
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("B literal");
     expect(ctx.request).toHaveBeenCalledOnce();
   } finally { await rust.dispose(); }
+});
+it.each([false,true])("#2160 registered Source proves only the last committed direct generated next, lateFailure=%s", async lateFailure => {
+  const measure = "  const Measure: number = Edge#startAngleDeg";
+  const lines = [
+    "nui 1", 'import "./provider.nui" as defs',
+    "curve Seed = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+    "module Inner(seed: path, w: number) {",
+    "  for i in range(min: 1, max: 2, step: 1) carry Edge: path = seed {",
+    `    line H = segment(start: (0, 0), end: (${lateFailure ? "w / (2 - i)" : "w * i"}, 5))`,
+    "    next Edge = H", "  }", measure, "}",
+    "module Wrapper(seed: path, w: number) {", "  instance Child = Inner(seed: seed, w: w)", "}",
+    "instance Caller0 = Wrapper(seed: Seed, w: 20)"
+  ];
+  const harness = await graphSetup(lines.join("\n"), { language: "en", sources: new Map([["file:///tmp/provider.nui",
+    "nui 1\nexport module Spare() {\n point P = coordinate(x: 0, y: 0)\n}"]]) });
+  const compiled = harness.authority()?.graphAuthority?.compiled;
+  if (!compiled?.document || !compiled.bindingVersions?.immutableForGroups || !compiled.moduleMaterialization) {
+    throw new Error("missing root provenance");
+  }
+  const graph = compiled.moduleRuntimeContext?.graph;
+  const artifact = graph?.nodes.get(graph.rootDocumentId)?.artifact;
+  const stmt = artifact?.statementIdByStatementIndex.get(8);
+  const child = compiled.moduleMaterialization.executionStatements.find(({statement})=>statement.kind==="moduleInstance"&&statement.name==="Child");
+  if(!child?.origin||!stmt)throw new Error("missing caller-qualified source identity");
+  const measureId=moduleScalarBindingIdFor(child.instancePath,child.origin.moduleDefinitionStatementId,stmt);
+  const target = { line: 8, character: measure.indexOf("startAngleDeg")+1 };
+  harness.fixture.editor.selection.active=target;
+  const found=queryDslEvaluationResult(compiled,target);
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+  const plans=[...compiled.bindingVersions.immutableForGroups.values()].flatMap(p=>p.geometryCarries??[]);
+  expect(plans).toHaveLength(1);
+  expect(plans[0]?.nextTarget).toMatchObject({kind:"forGroupOccurrence",index:null,geometryType:"path"});
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    const ordinaryTS=evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,options));
+    const ordinaryRust=await rust.evaluateInput(buildRustEvaluationInput(compiled.document.elements,options));
+    const expectAngle=Math.atan2(5,40)*180/Math.PI;
+    for(const payload of [ordinaryTS,ordinaryRust]){
+      const rows=payload.forGroupGeneratedRows!;
+      expect(rows.map(r=>[r.iterationIndex,r.occurrencePath?.map(p=>p.iterationIndex)] )).toEqual([[0,[0]],[1,[1]]]);
+      const terminal=payload.computedScalarBindings?.find(row=>row.bindingId===measureId)?.evaluation;
+      if(lateFailure)expect(terminal).toMatchObject({status:"error",issueCode:"evaluation-geometry-property-unavailable"});
+      else{if(terminal?.status!=="ok"||terminal.value.kind!=="number")throw new Error("missing terminal");expect(terminal.value.value).toBeCloseTo(expectAngle,10);}
+    }
+    expect(ordinaryTS.forGroupGeneratedRows).toEqual(ordinaryRust.forGroupGeneratedRows);
+    expect(found?.graphLineRead?.selection).toMatchObject({
+      kind: "carryProperty", generatedNextTemplateId: plans[0]!.nextTarget.kind === "forGroupOccurrence"
+        ? plans[0]!.nextTarget.templateElementId : undefined
+    });
+    if (!lateFailure) {
+      // The real compiler proof still points at an early element; a large
+      // potential scan must be refused before any template walk.
+      const document = compiled.document;
+      expect(queryDslEvaluationResult({
+        ...compiled,
+        document: {
+          ...document,
+          elements: [
+            ...document.elements,
+            ...Array.from({ length: 20_001 }, (_, index) => ({
+              ...document.elements[0]!, id: `unrelated-budget-decoy-${index}`
+            }))
+          ]
+        }
+      }, target)).toBeNull();
+    }
+    const selected = evaluateElementsReference(compiled.document.elements, {
+      ...options, inspectionSelector: found!.selector, graphLineInspection: found!.graphLineRead
+    });
+    const selectedValue = readDslEvaluationResult(found!, selected);
+    if (lateFailure) expect(selectedValue).toBeNull();
+    else {
+      expect(selectedValue?.kind).toBe("number");
+      if (selectedValue?.kind === "number") expect(selectedValue.value).toBeCloseTo(expectAngle, 10);
+    }
+    let selectedRust: EvaluationPayload | undefined;
+    harness.request.mockImplementation(async input => {
+      selectedRust = await rust.evaluateInput(input);
+      return selectedRust;
+    });
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(1);
+    if (!selectedRust) throw new Error("missing selected Rust payload");
+    const ordinaryPart = (payload: EvaluationPayload): EvaluationPayload => {
+      const copy = { ...payload };
+      delete copy.inspectionResult;
+      return copy;
+    };
+    expect(ordinaryPart(evaluationResultToPayload(selected))).toStrictEqual(ordinaryTS);
+    expect(ordinaryPart(selectedRust)).toStrictEqual(ordinaryRust);
+    const picker = harness.pickers.at(-1)!;
+    if (lateFailure) {
+      expect(selectedRust?.inspectionResult).toEqual(selected.inspectionResult);
+      expect(picker.items.map(i => i.label)).toEqual(["Close"]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } else {
+      const tsInspection = selected.inspectionResult;
+      const rustInspection = selectedRust?.inspectionResult;
+      expect(rustInspection?.status).toBe("ok");
+      if (tsInspection?.status !== "ok" || rustInspection?.status !== "ok") {
+        throw new Error("missing successful selected inspection");
+      }
+      expect(rustInspection.selector).toEqual(tsInspection.selector);
+      expect(tsInspection.nodes).toHaveLength(1);
+      expect(rustInspection.nodes).toHaveLength(1);
+      const tsNode = tsInspection.nodes[0]!;
+      const rustNode = rustInspection.nodes[0]!;
+      expect(rustNode.path).toEqual(tsNode.path);
+      expect(rustNode.span).toEqual(tsNode.span);
+      for (const result of [rustInspection.ownerRoot, rustNode.value]) {
+        expect(result.kind).toBe("number");
+        if (result.kind !== "number") throw new Error("missing selected angle");
+        expect(result.value).toBeCloseTo(expectAngle, 10);
+      }
+      expect(picker.items).toHaveLength(1);
+      const label = picker.items[0]!.label;
+      expect(Number(label)).toBeCloseTo(expectAngle, 9);
+      picker.select(0);
+      picker.accept();
+      await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(label));
+      const wire = harness.request.mock.calls[0]![0];
+      const proof = wire.moduleMaterialization?.selectedGraphLineProof;
+      if (proof?.selection.kind !== "carryProperty") throw new Error("missing selected carry witness");
+      const wrong = await rust.evaluateInput({
+        ...wire, moduleMaterialization: { ...wire.moduleMaterialization!, selectedGraphLineProof: {
+          ...proof, selection: { ...proof.selection, generatedNextTemplateId: proof.elementId }
+        } }
+      });
+      const refused = wrong.inspectionResult;
+      expect(refused?.status).toBe("unavailable");
+      expect(wrong).toEqual({ ...selectedRust!, inspectionResult: refused });
+    }
+  }finally{await rust.dispose();}
 });

@@ -1,3 +1,4 @@
+import { proveGraphDefinitionCarryRead, proveGraphDefinitionLineRead, proveGraphLineRead, proveGraphRootGeneratedLineRead, proveGraphRootMappedPointRead } from "./dslGraphGeometrySourceProof";
 import { legacyConsumedAddress } from "./dslSelectedLegacyNumericProvenance";
 import { selectGeneratedLegacyCoordinateTargetAtCaret, type SelectedGeneratedLegacyCoordinateTarget } from "./dslSelectedLegacyNumericProvenance";
 import { isNumericArithmeticOperator } from "../geometry/numericExpressionParser";
@@ -17,7 +18,7 @@ import { moduleParameterScalarBindingIdFor, moduleParameterScalarDeclarationVers
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
 import type { CadElement, GeometryValueOccurrence } from "../model/cadDocumentTypes";
-import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
+import { geometryValueOccurrenceKey, type GeometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace,
   sourceNamespaceScopeIdForDeclaration } from "./sourceLexicalNamespaceIndex";
 import { parseDslAuthoredEndpointReference, readDslReferencePath } from "./dslReferenceTokens";
@@ -59,6 +60,8 @@ type ScalarInspectionAddress = {
 
 export type DeclarationScalarInspectionSelector = ScalarInspectionAddress & {
   ownerKind?: never;
+  /** Requires the exact selected Graph proof; never an ordinary fallback. */
+  graphLineCallerId?: string;
   bindingId: string;
   sourceOrder: number;
 } & (
@@ -122,6 +125,10 @@ type CorroboratedValue = EvaluationValue & {
 
 export type DslEvaluationResultTarget = {
   owner: BindingProof;
+  /** Compiler-proven Graph selection; not a runtime selector or publication. */
+  graphLineRead?: NonNullable<ReturnType<typeof proveGraphLineRead>>;
+  graphMappedRead?: NonNullable<ReturnType<typeof proveGraphRootMappedPointRead>>;
+  graphGeneratedRead?: NonNullable<ReturnType<typeof proveGraphRootGeneratedLineRead>>;
   reference?: BindingProof;
   selectedModuleInstanceIds?: readonly string[];
   moduleExport?: BindingProof;
@@ -286,8 +293,19 @@ type CollectionInspectionProof = ((node: TypedScalarExpression) => boolean) & {
   generatedProperty: CollectionInspectionProof["indexedProperty"];
   escapedCarryProperty: (node: TypedScalarGeometryPropertyReferenceNode) => boolean;
   indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) =>
-    { index: TypedScalarExpression; brackets: DslSpan } | undefined;
+    { index: TypedScalarExpression; brackets: DslSpan;
+      receiver?: { nameSpan: DslSpan; memberSpan: DslSpan; member: string } } | undefined;
 };
+const graphIndexedCollectionRead = (
+  receipt: { node: TypedScalarExpression; index: TypedScalarExpression; brackets: DslSpan;
+    receiver?: NonNullable<DslEvaluationResultTarget["graphMappedRead"]>["receiver"] }
+): CollectionInspectionProof =>
+  Object.assign(() => false, {
+    indexedCall: () => false, escapedCarryCall: () => false, generatedCall: () => false,
+    generatedProperty: () => undefined, escapedCarryProperty: () => false,
+    indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) => node === receipt.node
+      ? { index: receipt.index, brackets: receipt.brackets, receiver: receipt.receiver } : undefined
+  });
 const validCollectionLength = (length: number | null | undefined) =>
   length == null || Number.isSafeInteger(length) && length >= 0;
 
@@ -1351,7 +1369,8 @@ const selectionForInitializer = (
   const stack: Visit[] = [{ node: root }];
   const visited = new Set<TypedScalarExpression>();
   let bracketPairs: Map<number, number> | undefined;
-  const collectionTokens = (node: { name: string; nameSpan: DslSpan; span: DslSpan; index: TypedScalarExpression }) => {
+  const collectionTokens = (node: { name: string; nameSpan: DslSpan; span: DslSpan; index: TypedScalarExpression },
+    receiver?: NonNullable<DslEvaluationResultTarget["graphMappedRead"]>["receiver"]) => {
     if (!bracketPairs) {
       bracketPairs = new Map();
       const open: number[] = [];
@@ -1366,13 +1385,20 @@ const selectionForInitializer = (
       }
     }
     const i = lowerBound(tokens.length, k => spanOf(tokens[k]!).start < node.nameSpan.start);
-    const name = tokens[i], open = tokens[i + 1];
-    const closeAt = bracketPairs.get(i + 1);
-    if (name?.kind !== "reference" || name.name !== node.name || !sameSpan(name.nameSpan, node.nameSpan) ||
-        !sameSpan(name.span, node.nameSpan) || node.span.start !== name.span.start ||
-        open?.kind !== "leftBracket" || closeAt === undefined || closeAt <= i + 2) return null;
+    const name = tokens[i];
+    const qualified = receiver && name?.kind === "reference" && sameSpan(name.nameSpan, receiver.nameSpan);
+    const member = qualified ? tokens[i + 1] : undefined;
+    const openIndex = i + (qualified ? 2 : 1);
+    const open = tokens[openIndex];
+    const closeAt = bracketPairs.get(openIndex);
+    if (name?.kind !== "reference" || (qualified
+      ? member?.kind !== "rolePostfixProperty" || member.role !== "member" || member.optional ||
+        member.property !== receiver!.member || !sameSpan(member.propertySpan, receiver!.memberSpan)
+      : name.name !== node.name || !sameSpan(name.nameSpan, node.nameSpan)) ||
+        !sameSpan(name.span, qualified ? receiver!.nameSpan : node.nameSpan) || node.span.start !== name.span.start ||
+        open?.kind !== "leftBracket" || closeAt === undefined || closeAt <= openIndex + 1) return null;
     const close = tokens[closeAt];
-    const first = tokens[i + 2]!, last = tokens[closeAt - 1]!;
+    const first = tokens[openIndex + 1]!, last = tokens[closeAt - 1]!;
     const firstChild = spanOf(first), lastChild = spanOf(last);
     const childEnd = last.kind === "literal" && last.numericMetadata ? last.numericMetadata.span.end : lastChild.end;
     if (close?.kind !== "rightBracket" || close.span.end !== node.span.end ||
@@ -1382,7 +1408,7 @@ const selectionForInitializer = (
         (node.index.kind === "numberLiteral" &&
           (first !== last || first.kind !== "literal" || first.literal.kind !== "number" ||
             !Object.is(first.literal.value, node.index.value)))) return null;
-    return { name, open, close };
+    return { name, member, open, close };
   };
   const operatorFits = (token: ScalarExpressionToken, operator: string, start: number, end: number) => {
     if (token.kind !== "operator" || token.value !== operator ||
@@ -1401,7 +1427,7 @@ const selectionForInitializer = (
     const indexed = node.kind === "geometryProperty" ? proveCollection?.indexedProperty(node) : undefined;
     const array = node.kind === "collectionIndex" && proveCollection ? collectionTokens(node)
       : indexed && node.kind === "geometryProperty" ? collectionTokens({ name: node.elementName,
-        nameSpan: node.elementNameSpan, span: { start: node.span.start, end: indexed.brackets.end }, index: indexed.index }) : null;
+        nameSpan: node.elementNameSpan, span: { start: node.span.start, end: indexed.brackets.end }, index: indexed.index }, indexed.receiver) : null;
     if ((node.kind === "collectionIndex" || indexed) && !array) return null;
     if (indexed && array && array.open.span.start !== indexed.brackets.start) return null;
     const children = isLoopChoiceComparison?.(node) || isLoopGeometryProperty?.(node) ? []
@@ -1463,7 +1489,8 @@ const selectionForInitializer = (
         }
       } else if (node.kind === "geometryProperty" && token.kind === "rolePostfixProperty") {
         // Match the authored member or geometry selector to the compiled read.
-        if (token.role === "member" && !token.optional && token.property === "length" &&
+        if (token === array?.member) span = token.propertySpan;
+        else if (token.role === "member" && !token.optional && token.property === "length" &&
             sameSpan(token.propertySpan, node.propertySpan) && proveCollection?.(node)) {
           span = token.propertySpan;
         } else if (token.role === "geometry" && !token.optional &&
@@ -1472,7 +1499,8 @@ const selectionForInitializer = (
           span = token.propertySpan;
         }
       } else if (array) {
-        if (token === array.name) span = array.name.nameSpan;
+        if (token === array.name && !(array.member?.kind === "rolePostfixProperty" &&
+            local === array.member.operatorSpan.start)) span = array.name.nameSpan;
         else if (token === array.open || token === array.close && (!indexed ||
             token.span.end !== local || logicalText[local] !== "#")) span = token.span;
       } else if (node.kind === "group") {
@@ -2991,6 +3019,26 @@ const queryModuleLocal = (compiled: CompiledDslDocument, site: NonNullable<Retur
     moduleScalarBindingIdFor(selected.path, definition.statementId, statementId),
     moduleScalarDeclarationVersionIdFor(selected.path, definition.statementId, statementId), type, statementIndex);
   if (!binding || binding.initializer.span.start < initializer.start || binding.initializer.span.end > initializer.end) return null;
+  const rootNode = binding.initializer;
+  if (runtime && rootNode.kind === "geometryProperty" &&
+      (rootNode.property === "length" || rootNode.geometryCarryBindingId !== undefined)) {
+    const proofToken = declarationHit ? statement.nameSpan : rootNode.propertySpan;
+    if (classifyDslCaretHit(caretSpan(proofToken), local, logical.logicalText.length) !== "none") {
+      const graphLineRead = rootNode.geometryCarryBindingId === undefined
+        ? proveGraphDefinitionLineRead(compiled, definition, statementId, rootNode, selected)
+        : proveGraphDefinitionCarryRead(compiled, definition, statementId, rootNode, selected);
+      const physical = graphLineRead && physicalSpanForLogicalRange(map, logical, proofToken);
+      const token = physical && physical.segments.length === 1 ? physical.segments[0] : undefined;
+      if (!graphLineRead || !token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
+      return {
+        owner: binding.proof, token, graphLineRead, selectedModuleInstanceIds: graphLineRead.selectedModuleInstanceIds,
+        expression: logical.logicalText.slice(rootNode.span.start, rootNode.span.end), requiresExecutionOrdering: true,
+        selector: { mode: "ordered", bindingId: binding.proof.bindingId, sourceOrder: binding.version.sourceOrder,
+          rootSpan: rootNode.span, targetPath: [], targetSpan: rootNode.span, graphLineCallerId: graphLineRead.callerInstanceId,
+          versionId: binding.proof.versionId, statementId: binding.proof.statementId }
+      };
+    }
+  }
   const match = declarationHit ? { node: binding.initializer, tokenSpan: statement.nameSpan, path: [] }
     : selectionForInitializer(compiled, logical.logicalText, initializer, binding.initializer, local);
   if (!match || !primitive(match.node.type?.kind)) return null;
@@ -3853,12 +3901,54 @@ export const queryDslEvaluationResult = (
   let selector: DeclarationScalarInspectionSelector | undefined;
   let authored: DslEvaluationResultTarget["authored"];
   let requiresPublicBinding: true | undefined;
+  let graphMappedRead: DslEvaluationResultTarget["graphMappedRead"];
+  let graphGeneratedRead: DslEvaluationResultTarget["graphGeneratedRead"];
   let moduleExport: ReturnType<typeof proveModuleExport> = null;
   const requiresExecutionOrdering = bindingVersions.requiresExecutionOrdering === true;
   if (classifyDslCaretHit(caretSpan(owner.nameSpan), local, logical.logicalText.length) === "none") {
     const root = owner.version.initializer;
     const initializer = owner.statement.payloadSpans.initializer;
     if (!root || !initializer || initializer.end - initializer.start > maxInspectionBytes) return null;
+    if (runtime && root.span.start >= initializer.start && root.span.end <= initializer.end) {
+      const proofToken = root.kind === "geometryProperty" && root.property === "length" ?
+        root.forGroupOccurrenceTemplateElementId &&
+          classifyDslCaretHit(caretSpan(root.elementNameSpan), local, logical.logicalText.length) !== "none"
+          ? root.elementNameSpan : root.propertySpan
+        : root.kind === "call" && root.name === "distance" ? root.nameSpan : undefined;
+      if (proofToken && classifyDslCaretHit(caretSpan(proofToken), local, logical.logicalText.length) !== "none") {
+        // A builtin operand authorizes its enclosing scalar call; selecting the
+        // geometry-only operand itself never creates a scalar row.
+        const operands = root.kind === "call"
+          ? compiled.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(owner.proof.statementId)
+            ?.expression.geometryBuiltinArguments : undefined;
+        const qualified = operands?.length === 2
+          ? operands.filter(operand => operand.reference.target?.kind === "deferredModuleExport") : [];
+        const selected = root.kind === "geometryProperty"
+          ? proveGraphLineRead(compiled, owner.proof.statementId, root, { kind: "property", span: proofToken })
+          : qualified.length === 1
+            ? proveGraphLineRead(compiled, owner.proof.statementId, root, {
+              kind: "builtinArgument", span: qualified[0]!.span, slot: qualified[0]!.argumentIndex
+            }) : null;
+        const physical = selected && physicalSpanForLogicalRange(map, logical, proofToken);
+        const token = physical && physical.segments.length === 1 ? physical.segments[0] : undefined;
+        if (selected && token && classifyDslCaretHit(token, offset, map.source.length) !== "none") {
+          const address = { bindingId: owner.proof.bindingId, sourceOrder: owner.version.sourceOrder,
+            rootSpan: root.span, targetPath: [], targetSpan: root.span, graphLineCallerId: selected.callerInstanceId };
+          return {
+            owner: owner.proof, token, graphLineRead: selected,
+            selectedModuleInstanceIds: selected.selectedModuleInstanceIds,
+            selector: requiresExecutionOrdering
+              ? { ...address, mode: "ordered", versionId: owner.proof.versionId, statementId: owner.proof.statementId }
+              : { ...address, mode: "ordinary" },
+            expression: logical.logicalText.slice(root.span.start, root.span.end), requiresExecutionOrdering
+          };
+        }
+      }
+    }
+    graphMappedRead = runtime ? proveGraphRootMappedPointRead(compiled, owner.proof.statementId, root) ?? undefined : undefined;
+    graphGeneratedRead = runtime && !graphMappedRead
+      ? proveGraphRootGeneratedLineRead(compiled, owner.proof.statementId, root) ?? undefined : undefined;
+    if (graphMappedRead || graphGeneratedRead) requiresPublicBinding = true;
     const semanticReferences = compiled.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(owner.proof.statementId)
       ?.expression.references;
     const refsBySpan = new Map<string, ModuleScalarReference | null>();
@@ -3870,6 +3960,7 @@ export const queryDslEvaluationResult = (
     const moduleReferenceAt = (node: Extract<TypedScalarExpression, { kind: "reference" }>) =>
       refsBySpan.get(`${node.nameSpan.start}:${node.nameSpan.end}`);
     const admitsGraphNode = (node: TypedScalarExpression): boolean => {
+      if (graphMappedRead?.node === node || graphMappedRead?.index === node || graphGeneratedRead?.node === node || graphGeneratedRead?.index === node) return true;
       if (node.kind === "geometryProperty" || node.kind === "call" && node.args.some(arg => arg.kind !== "scalar")) {
         return false;
       }
@@ -3892,14 +3983,16 @@ export const queryDslEvaluationResult = (
     const selected = selectionForInitializer(compiled, logical.logicalText, initializer, root, local,
       !runtime && owner.proof.type === "number" ? sourceDrawableProof(compiled) : undefined,
       false, runtime ? admitsGraphNode : undefined, moduleReferenceAt,
-      sourceCollectionInspectionProof(compiled, owner.proof.statementId),
+      graphMappedRead ? graphIndexedCollectionRead(graphMappedRead) : graphGeneratedRead ? graphIndexedCollectionRead(graphGeneratedRead)
+        : sourceCollectionInspectionProof(compiled, owner.proof.statementId),
       optional ? node => {
         if (!optional(node)) return false;
         requiresPublicBinding = true;
         return true;
       } : undefined, recordFieldAt, maxInspectionNodes, undefined, undefined,
       recordWork < maxInspectionNodes ? chargeRecordWork : undefined);
-    if (!selected) return null;
+    if (!selected || graphGeneratedRead && selected.path.length > 0 &&
+        (selected.path.length !== 1 || selected.path[0]?.role !== "index" || selected.node !== graphGeneratedRead.index)) return null;
     if (selected.node.kind === "reference") {
       const site = moduleReferenceAt(selected.node);
       if (site !== undefined) {
@@ -3931,9 +4024,9 @@ export const queryDslEvaluationResult = (
       : { ...address, mode: "ordinary" };
     tokenSpan = selected.tokenSpan;
     authored = { node: selected.node, logical };
-    const expressionSpan = selectedRecordField || selected.node.kind === "collectionIndex" ||
+    const expressionSpan = selectedRecordField || graphGeneratedRead?.index === selected.node || selected.node.kind === "collectionIndex" ||
       selected.node.kind === "geometryProperty" && (isInspectionCollectionLength(selected.node) ||
-        selected.node.geometryCollectionPropertyArgument !== undefined) ||
+        selected.node.geometryCollectionPropertyArgument !== undefined || graphGeneratedRead !== undefined) ||
       selected.node.kind === "binary" && selected.node.operator === "??" && selected.node.left.kind === "optionalMember"
       ? selected.node.span : tokenSpan;
     expression = logical.logicalText.slice(expressionSpan.start, expressionSpan.end);
@@ -3943,6 +4036,8 @@ export const queryDslEvaluationResult = (
   if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
   return {
     owner: owner.proof, reference, token, expression,
+    ...(graphMappedRead ? { graphMappedRead, selectedModuleInstanceIds: graphMappedRead.selectedModuleInstanceIds } : {}),
+    ...(graphGeneratedRead ? { graphGeneratedRead } : {}),
     requiresExecutionOrdering, ...(requiresPublicBinding ? { requiresPublicBinding } :
       selector && isLocalOptionalInspectionAddress(selector) ? { [legacyLocalHistory]: true } : {}),
     ...(selector && authored ? { selector, authored } : {}),
@@ -4716,6 +4811,14 @@ type RuntimeScalarResults = {
   effectiveEnabledElementIds?: ReadonlySet<string>;
   conditionInactiveElementIds?: ReadonlySet<string>;
   inspectionResult?: ScalarInspectionResult;
+  computedGeometry?: ReadonlyMap<string, { kind: string; length?: number }>;
+  forGroupGeneratedRows?: readonly {
+    forGroupId: string; templateElementId: string; generatedElementId: string; iterationIndex: number;
+    occurrencePath: readonly { templateForGroupId: string; iterationIndex: number }[];
+  }[];
+  computedGeometryValues?: ReadonlyMap<GeometryValueOccurrenceKey, {
+    occurrence: GeometryValueOccurrence; value: { kind: string; x?: number; y?: number };
+  }>;
   computedScalarBindings?: ReadonlyMap<string, ScalarEvaluation>;
   computedScalarBindingVersions?: ReadonlyMap<string, {
     versionId: string; statementId: string; bindingId: string; status: string; evaluation?: ScalarEvaluation;
@@ -4813,6 +4916,46 @@ export const readDslConditionEvaluationResult = (
 /** Consumes the canonical evaluation; never evaluates an expression in the UI. */
 export const readDslEvaluationResult = (target: DslEvaluationResultTarget, result: RuntimeScalarResults): EvaluationValue | null => {
   const selector = target.selector;
+  const graphLine = target.graphLineRead;
+  if (graphLine) {
+    const capture = result.inspectionResult;
+    const echo = capture?.selector;
+    const generated = graphLine.selection.kind === "generatedProperty" ? graphLine.selection : undefined;
+    const row = capture?.status === "ok" && (generated || capture.nodes.length === 1) ? capture.nodes[0] : undefined;
+    if (!selector || selector.graphLineCallerId !== graphLine.callerInstanceId ||
+        selector.bindingId !== graphLine.bindingId || selector.sourceOrder !== graphLine.sourceOrder ||
+        !target.selectedModuleInstanceIds || !sameRuntimePath(target.selectedModuleInstanceIds, graphLine.selectedModuleInstanceIds) ||
+        capture?.status !== "ok" || !echo || echo.ownerKind !== undefined || selector.mode !== echo.mode ||
+        selector.graphLineCallerId !== echo.graphLineCallerId ||
+        selector.bindingId !== echo.bindingId || selector.sourceOrder !== echo.sourceOrder ||
+        selector.mode === "ordered" && (echo.mode !== "ordered" ||
+          selector.versionId !== echo.versionId || selector.statementId !== echo.statementId) ||
+        selector.targetPath.length || echo.targetPath.length ||
+        !sameSpan(selector.rootSpan, graphLine.node.span) || !sameSpan(selector.rootSpan, echo.rootSpan) ||
+        !sameSpan(selector.targetSpan, selector.rootSpan) || !sameSpan(selector.targetSpan, echo.targetSpan) ||
+        !row || row.path.length || !sameSpan(row.span, selector.targetSpan) || row.value.kind !== "number" ||
+        !Number.isFinite(row.value.value) || capture.ownerRoot.kind !== "number" ||
+        !Object.is(capture.ownerRoot.value, row.value.value)) return null;
+    if (generated) {
+      const index = capture.nodes[1];
+      if (selector.mode !== "ordered" || !index || index.path.length !== 1 || index.path[0]?.role !== "index" ||
+          !sameSpan(index.span, generated.indexSpan) || index.value.kind !== "number" ||
+          !Number.isSafeInteger(index.value.value) || index.value.value < 0) return null;
+      const ordinal = index.value.value;
+      const rows = result.forGroupGeneratedRows;
+      if (!rows || rows.length > maxInspectionNodes) return null;
+      let actual: string | undefined;
+      for (const occurrence of rows) {
+        if (occurrence.templateElementId !== graphLine.elementId || occurrence.iterationIndex !== ordinal) continue;
+        if (actual !== undefined || occurrence.forGroupId !== generated.loopId || occurrence.occurrencePath.length !== 1 ||
+            occurrence.occurrencePath[0]?.templateForGroupId !== generated.loopId ||
+            occurrence.occurrencePath[0]?.iterationIndex !== ordinal) return null;
+        actual = occurrence.generatedElementId;
+      }
+      const geometry = actual === undefined ? undefined : result.computedGeometry?.get(actual);
+      if (geometry?.kind !== "line" || !Object.is(geometry.length, row.value.value)) return null;
+    }
+  } else if (selector?.graphLineCallerId) return null;
   const ordered = selector?.mode === "ordered" || target.requiresExecutionOrdering;
   const read = (binding: BindingProof, allowHistoryOnly: boolean) => {
     const published = result.computedScalarBindings?.get(binding.bindingId);
@@ -4829,7 +4972,7 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
       !result.evaluatedElementIds?.has(id) || !result.effectiveEnabledElementIds?.has(id) ||
       result.conditionInactiveElementIds?.has(id))) return null;
   const canonicalLocal = selector !== undefined && isLocalOptionalInspectionAddress(selector);
-  const owner = read(target.owner, selector?.mode === "ordered" && !target.reference &&
+  const owner = read(target.owner, selector?.mode === "ordered" && !graphLine && !target.reference &&
     target.requiresPublicBinding !== true && (!canonicalLocal || target[legacyLocalHistory] === true));
   if (target.moduleExport) {
     const published = read(target.moduleExport, false);
@@ -4838,6 +4981,71 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
     if (!published || selected?.kind !== published.kind || !Object.is(selected.value, published.value)) return null;
   }
   if (!owner) return null;
+  if (target.graphGeneratedRead) {
+    const read = target.graphGeneratedRead;
+    const capture = result.inspectionResult;
+    const echo = capture?.selector;
+    const selectedIndex = selector?.targetPath.length === 1 && selector.targetPath[0]?.role === "index";
+    const index = capture?.status === "ok" ? capture.nodes[selectedIndex ? 0 : 1] : undefined;
+    if (!selector || selector.mode !== "ordered" || selector.graphLineCallerId !== undefined ||
+        !echo || echo.ownerKind !== undefined || echo.mode !== "ordered" || echo.graphLineCallerId !== undefined ||
+        selector.bindingId !== echo.bindingId || selector.sourceOrder !== echo.sourceOrder ||
+        selector.statementId !== echo.statementId || selector.versionId !== echo.versionId ||
+        (!selectedIndex && selector.targetPath.length > 0) || selector.targetPath.length !== echo.targetPath.length ||
+        selector.targetPath.some((role, position) => !sameInspectionRole(role, echo.targetPath[position]!)) || !sameSpan(selector.rootSpan, read.node.span) ||
+        !sameSpan(selector.rootSpan, echo.rootSpan) || !sameSpan(selector.targetSpan, selectedIndex ? read.index.span : read.node.span) ||
+        !sameSpan(selector.targetSpan, echo.targetSpan) || capture?.status !== "ok" ||
+        !index || index.path.length !== (selectedIndex ? 0 : 1) || (!selectedIndex && index.path[0]?.role !== "index") ||
+        index.value.kind !== "number" || !Number.isSafeInteger(index.value.value) || index.value.value < 0 ||
+        !sameSpan(index.span, read.index.span)) return null;
+    const ordinal = index.value.value;
+    const generated = result.forGroupGeneratedRows;
+    if (!generated || generated.length > maxInspectionNodes) return null;
+    let actual: string | undefined;
+    for (const row of generated) {
+      if (row.templateElementId !== read.templateId || row.iterationIndex !== ordinal) continue;
+      if (actual !== undefined || row.forGroupId !== read.loopId || row.occurrencePath.length !== 1 ||
+          row.occurrencePath[0]?.templateForGroupId !== read.loopId || row.occurrencePath[0]?.iterationIndex !== ordinal) return null;
+      actual = row.generatedElementId;
+    }
+    const geometry = actual === undefined ? undefined : result.computedGeometry?.get(actual);
+    if (geometry?.kind !== "line" || owner.kind !== "number" || capture.ownerRoot.kind !== "number" ||
+        !Object.is(owner.value, capture.ownerRoot.value) || !Object.is(owner.value, geometry.length)) return null;
+    return selectedIndex ? index.value : owner;
+  }
+  if (target.graphMappedRead) {
+    const read = target.graphMappedRead;
+    if (read.selectedModuleInstanceIds ? !target.selectedModuleInstanceIds ||
+        !sameRuntimePath(target.selectedModuleInstanceIds, read.selectedModuleInstanceIds) : target.selectedModuleInstanceIds) return null;
+    const capture = result.inspectionResult;
+    const echo = capture?.selector;
+    const selectedIndex = selector?.targetPath.length === 1 && selector.targetPath[0]?.role === "index";
+    const row = capture?.status === "ok" ? capture.nodes[selectedIndex ? 0 : 1] : undefined;
+    if (!selector || selector.mode !== "ordered" || selector.graphLineCallerId !== undefined ||
+        !echo || echo.ownerKind !== undefined || echo.mode !== "ordered" || echo.graphLineCallerId !== undefined ||
+        selector.bindingId !== echo.bindingId || selector.sourceOrder !== echo.sourceOrder ||
+        selector.statementId !== echo.statementId || selector.versionId !== echo.versionId ||
+        !sameSpan(selector.rootSpan, read.node.span) || !sameSpan(selector.rootSpan, echo.rootSpan) ||
+        !sameSpan(selector.targetSpan, selectedIndex ? read.index.span : read.node.span) ||
+        !sameSpan(selector.targetSpan, echo.targetSpan) ||
+        selector.targetPath.length !== echo.targetPath.length || (!selectedIndex && selector.targetPath.length > 0) ||
+        selector.targetPath.some((role, index) => !sameInspectionRole(role, echo.targetPath[index]!)) ||
+        capture?.status !== "ok" || capture.nodes.length !== (selectedIndex ? 1 : 2) ||
+        !row || row.value.kind !== "number" || !Object.is(row.value.value, read.occurrence.mappedMemberIndex) ||
+        !sameSpan(row.span, read.index.span) || row.path.length !== (selectedIndex ? 0 : 1) ||
+        (!selectedIndex && row.path[0]?.role !== "index")) return null;
+    const key = geometryValueOccurrenceKey(read.occurrence);
+    const member = result.computedGeometryValues?.get(key);
+    if (!member || geometryValueOccurrenceKey(member.occurrence) !== key || member.value.kind !== "point" ||
+        owner.kind !== "number" || capture.ownerRoot.kind !== "number" ||
+        !Object.is(owner.value, capture.ownerRoot.value) || !Object.is(owner.value, member.value[read.property])) return null;
+    return owner;
+  }
+  if (graphLine) {
+    const captured = result.inspectionResult;
+    return captured?.status === "ok" && owner.kind === "number" && captured.ownerRoot.kind === "number" &&
+      Object.is(owner.value, captured.ownerRoot.value) ? captured.ownerRoot : null;
+  }
   if (!target.reference) {
     if (canonicalLocal && selector?.mode === "ordered" && read(target.owner, false) &&
         selector.bindingId === target.owner.bindingId &&
@@ -4938,8 +5146,15 @@ export const readDslScalarInspectionRows = (
   const visits: Visit[] = [{ node: authored.node, depth: 0 }];
   const proveDrawable = drawable || ("owner" in target && target.owner.type === "number")
     ? sourceDrawableProof(compiled) : undefined;
+  const mapped = "owner" in target && target.graphMappedRead
+    ? proveGraphRootMappedPointRead(compiled, target.owner.statementId, target.graphMappedRead.node) : undefined;
+  if ("owner" in target && target.graphMappedRead && !mapped) return null;
+  const generated = "owner" in target && target.graphGeneratedRead
+    ? proveGraphRootGeneratedLineRead(compiled, target.owner.statementId, target.graphGeneratedRead.node) : undefined;
+  if ("owner" in target && target.graphGeneratedRead && !generated) return null;
+  const graphIndexed = mapped ?? generated;
   const proveCollection = !drawable && "owner" in target
-    ? sourceCollectionInspectionProof(compiled, target.owner.statementId) : undefined;
+    ? graphIndexed ? graphIndexedCollectionRead(graphIndexed) : sourceCollectionInspectionProof(compiled, target.owner.statementId) : undefined;
   const proveOptional = !drawable && "owner" in target && isLocalOptionalInspectionAddress(selector)
     ? sourceOptionalInspectionProof(compiled, target.owner.statementId) : undefined;
   if ("owner" in target && selector.ownerKind === undefined) {

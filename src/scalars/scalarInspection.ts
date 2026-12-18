@@ -62,6 +62,7 @@ const selectorBytes = (selector: ScalarInspectionSelector) => jsonObjectBytes([
     ? [["ownerKind", jsonStringBytes(selector.ownerKind)], ["elementId", jsonStringBytes(selector.elementId)],
         ["parameterKey", jsonStringBytes(selector.parameterKey)]] as const
     : [["bindingId", jsonStringBytes(selector.bindingId)], ["sourceOrder", jsonNumberBytes],
+        ...(selector.graphLineCallerId ? [["graphLineCallerId", jsonStringBytes(selector.graphLineCallerId)]] as const : []),
         ...(selector.mode === "ordered" ? [
           ["versionId", jsonStringBytes(selector.versionId)], ["statementId", jsonStringBytes(selector.statementId)]
         ] as const : [])] as const)
@@ -89,12 +90,15 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
   const drawable = consumed || exactKeys(drawableFields);
   const transformation = exactKeys([...spans, "ownerKind", "recipeId", "sourceStatementId", "sourceStatementIndex",
     "sourceOrder", "construction", "stageName", "targets", "parameterPath", "parameterKey"]);
-  if (!(transformation || drawable || exactKeys(binding) || exactKeys([...binding, "versionId", "statementId"]))) return false;
+  const graph = exactKeys([...binding, "graphLineCallerId"]) ||
+    exactKeys([...binding, "versionId", "statementId", "graphLineCallerId"]);
+  if (!(transformation || drawable || graph || exactKeys(binding) || exactKeys([...binding, "versionId", "statementId"]))) return false;
   const wire = value as Record<string, unknown>;
   if ((transformation ? wire.mode !== "transformation" : wire.mode !== "ordinary" && wire.mode !== "ordered") ||
       !spanValid(wire.rootSpan) || !spanValid(wire.targetSpan) ||
       wire.targetSpan.start < wire.rootSpan.start || wire.targetSpan.end > wire.rootSpan.end ||
       !Array.isArray(wire.targetPath) || wire.targetPath.length >= MAX_NODES) return false;
+  if (graph && (typeof wire.graphLineCallerId !== "string" || !wire.graphLineCallerId || wire.targetPath.length !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan))) return false;
   if (transformation) {
     if (wire.ownerKind !== "transformationNumeric" ||
         typeof wire.recipeId !== "string" || !wire.recipeId || wire.recipeId !== wire.sourceStatementId ||
@@ -198,7 +202,8 @@ const runtimeGeneratedTemplateProof = (
 const childrenFor = (
   node: TypedScalarExpression, proveDrawable: DrawableProof | undefined, allowCollection: boolean, allowOptional: boolean,
   allowIndexedGeometry: boolean, allowIndexedProperty: boolean, proveCarry?: (id: string) => boolean,
-  proveGenerated?: DrawableProof
+  proveGenerated?: DrawableProof,
+  graphArgument?: { slot: number; elementId: string }
 ): Child[] | null => {
   if (node.type?.kind !== "number" && node.type?.kind !== "boolean" && node.type?.kind !== "string") return null;
   switch (node.kind) {
@@ -223,7 +228,8 @@ const childrenFor = (
         ? undefined : proveGenerated;
       if (node.args.some(argument => argument.kind !== "scalar") &&
           (!proveDrawable || !canInspectOrdinaryGeometryCall(node, allowIndexedGeometry, Boolean(proveCarry), Boolean(allowGenerated)) ||
-            node.args.some(argument => argument.kind !== "scalar" && argument.target &&
+            node.args.some((argument, index) => argument.kind !== "scalar" && argument.target &&
+              !(graphArgument?.slot === index && graphArgument.elementId === argument.target.statementId) &&
               (argument.target.kind === "geometryCarry" ? !proveCarry?.(argument.target.bindingId)
                 : argument.target.kind === "forGroupOccurrence" ? !allowGenerated?.(argument.target.templateElementId)
                 : argument.target.kind !== "geometryValue" && argument.target.kind !== "geometryCollectionIndex" &&
@@ -330,7 +336,14 @@ export const createScalarInspectionCapture = (
     borrowedGeometryRoot?: TypedScalarExpression;
     proveBorrowedMappedProperty?: (node: TypedScalarExpression) => boolean;
   },
-  publishedEscapedCarry?: (bindingId: string, consumerOrder: number, charge: () => boolean) => boolean
+  publishedEscapedCarry?: (bindingId: string, consumerOrder: number, charge: () => boolean) => boolean,
+  graphLine?: {
+    acceptsFrame: (root: TypedScalarExpression) => boolean;
+    elementId: string;
+    argumentSlot?: number;
+    carryBindingId?: string;
+    generated?: boolean;
+  }
 ): ScalarInspectionCapture => {
   let remainingNodes = Math.min(MAX_NODES, limits?.nodes ?? MAX_NODES);
   const byteBudget = Math.min(MAX_BYTES, limits?.bytes ?? MAX_BYTES);
@@ -380,7 +393,8 @@ export const createScalarInspectionCapture = (
           (selector.mode === "ordered" &&
             (owner.versionId !== selector.versionId || owner.statementId !== selector.statementId))) return undefined;
       accepted = undefined;
-      if (!sameSpan(root.span, selector.rootSpan)) return undefined;
+      if (!sameSpan(root.span, selector.rootSpan) || selector.ownerKind === undefined &&
+          selector.graphLineCallerId && !graphLine?.acceptsFrame(root)) return undefined;
 
       // Index only this owner. Parent paths are not copied during discovery.
       const allowOptional = selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector);
@@ -403,15 +417,17 @@ export const createScalarInspectionCapture = (
         }
         return true;
       };
-      const proveCarry = allowOptional && !limits && publishedEscapedCarry && selector.mode === "ordered"
-        ? (bindingId: string) => publishedEscapedCarry(bindingId, selector.sourceOrder, chargeProof) : undefined;
+      const proveCarry = graphLine?.carryBindingId
+        ? (bindingId: string) => bindingId === graphLine.carryBindingId
+        : allowOptional && !limits && publishedEscapedCarry && selector.mode === "ordered"
+          ? (bindingId: string) => publishedEscapedCarry(bindingId, selector.sourceOrder, chargeProof) : undefined;
       const generatedIndices = new Map<ScalarExpressionResolvedGeometryTarget, TypedScalarExpression>();
       const pending = [root];
       const boundedGeneratedRoot = limits?.borrowedGeometryRoot === root;
       const boundedGeneratedProperty = boundedGeneratedRoot && root.kind === "geometryProperty";
       let mappedPropertyCount = 0;
       const proveDrawable = root.type?.kind === "number" && !boundedGeneratedProperty ? runtimeDrawableProof(elements) : undefined;
-      const proveGenerated = allowOptional && (!limits || boundedGeneratedRoot) && selector.mode === "ordered"
+      const proveGenerated = graphLine?.generated ? (id: string) => id === graphLine.elementId && chargeProof() : allowOptional && (!limits || boundedGeneratedRoot) && selector.mode === "ordered"
         ? runtimeGeneratedTemplateProof(elements, chargeProof) : undefined;
       while (pending.length) {
         const node = pending.pop()!;
@@ -430,9 +446,13 @@ export const createScalarInspectionCapture = (
         const geometryField = node.kind === "geometryProperty" && limits?.isLoopGeometryProperty?.(node);
         const indexedProperty = boundedGeneratedProperty && limits?.proveBorrowedMappedProperty?.(node);
         if (indexedProperty && ++mappedPropertyCount > 1) return undefined;
-        const children = choiceComparison || geometryField ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
+        const graphProperty = graphLine && node === root && graphLine.argumentSlot === undefined &&
+          node.kind === "geometryProperty" && node.elementId === graphLine.elementId && canInspectOrdinaryGeometryProperty(node);
+        const graphArgument = graphLine?.argumentSlot !== undefined && node === root
+          ? { elementId: graphLine.elementId, slot: graphLine.argumentSlot } : undefined;
+        const children = choiceComparison || geometryField || graphProperty ? [] : childrenFor(node, proveDrawable, selector.ownerKind === undefined && selector.mode === "ordered", allowOptional, allowOptional && !limits,
           indexedProperty || selector.ownerKind === undefined && !limits && (selector.mode === "ordinary" || allowOptional), proveCarry,
-          boundedGeneratedRoot && node !== root ? undefined : proveGenerated);
+          boundedGeneratedRoot && node !== root ? undefined : proveGenerated, graphArgument);
         if (!children || children.some(child => child.node.span.start < node.span.start ||
             child.node.span.end > node.span.end)) return undefined;
         const witnesses = choiceComparison && node.kind === "binary" ? [node.left, node.right]
@@ -673,7 +693,7 @@ export const sameScalarInspectionSelector = (
     ? right.mode === "transformation" && sameTransformationInspectionAddress(left, right)
     : left.ownerKind !== undefined
     ? right.ownerKind === left.ownerKind && left.elementId === right.elementId && left.parameterKey === right.parameterKey
-    : right.ownerKind === undefined && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder &&
+    : right.ownerKind === undefined && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder && left.graphLineCallerId === right.graphLineCallerId &&
       (left.mode !== "ordered" || right.mode === "ordered" &&
         left.versionId === right.versionId && left.statementId === right.statementId)) &&
   (left.ownerKind !== "drawableLegacyNumeric" || right.ownerKind === "drawableLegacyNumeric" &&

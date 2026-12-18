@@ -1,6 +1,6 @@
 import { buildRecordImport } from "./issue1439Support";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor, queryDslEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -20,6 +20,126 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+it("#2160 scoped TS and real Rust observation joins the selected graph declaration, exact caller and real lowered read", async () => {
+  const source = [
+    "nui 1", 'import "./provider.nui" as defs',
+    "instance Plain = defs::Direct(n: 5)",
+    "instance Nested = defs::Wrapper(n: 13)",
+    "line Axis = segment(start: (0, 0), end: (9, 12))",
+    "instance First(visible: false) = defs::Alias(input: Axis)",
+    "instance Second(enabled: false) = defs::Alias(input: Axis)",
+    "const A: number = Plain.B#length",
+    "const B: number = Nested.B#length",
+    "const Dist: number = distance(Axis#start, Nested.B#end)",
+    "const Hidden: number = First.B#length",
+    "const Disabled: number = Second.B#length"
+  ].join("\n");
+  const provider = [
+    "nui 1", "export module Direct(n: number) {",
+    "  line B = segment(start: (0, 0), end: (n, 0))", "  export { B: B }", "}",
+    "export module Wrapper(n: number) {", "  instance Child = Direct(n: n)",
+    "  const Forward: line = Child.B", "  export { B: Forward }", "}",
+    "export module Alias(input: line) {", "  const Forward: line = input", "  export { B: Forward }", "}"
+  ].join("\n");
+  const documentId = documentIdFromHost("file:///graph-2160/main.nui");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", sourceRevision: 1, normalizedSource: source, documentId },
+    declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: documentIdFromHost("file:///graph-2160/provider.nui"),
+      savedSourceFingerprint: savedSourceFingerprintFromHost("graph-2160-provider"), normalizedSource: provider
+    } }) }
+  });
+  const artifact = graph.nodes.get(documentId)!.artifact;
+  const compiled = compileDslDocument(source, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+    sourceRevision: 1, stagedRootScalarReferenceRoles: true,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+  });
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Missing Graph fixture");
+  expect(compiled.diagnostics).toEqual([]);
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+  const elements = compiled.document.elements;
+  const baseline = evaluateElementsReferencePayload(elements, options);
+  expect(baseline).not.toHaveProperty("inspectionResult");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
+  try {
+    const ordinaryInput = buildRustEvaluationInput(elements, options);
+    const rustBaseline = await rust.evaluateInput(ordinaryInput);
+    expect(ordinaryInput.moduleMaterialization).not.toHaveProperty("selectedGraphLineProof");
+    expect(rustBaseline).not.toHaveProperty("inspectionResult");
+    const select = (line: number, token: string) => {
+      const target = queryDslEvaluationResult(compiled, { line, character: source.split("\n")[line]!.indexOf(token) + 1 });
+      if (!target?.selector || !target.graphLineRead) throw new Error("Missing canonical Graph proof");
+      return { target, selector: target.selector, proof: target.graphLineRead };
+    };
+    const hidden = select(10, "length");
+    const disabled = select(11, "length");
+    expect(hidden.proof.elementId).toBe(disabled.proof.elementId);
+    expect(hidden.proof.callerInstanceId).not.toBe(disabled.proof.callerInstanceId);
+    for (const [selected, expected] of [
+      [select(7, "length"), 5], [select(8, "length"), 13], [select(9, "distance"), 13],
+      [hidden, 15], [disabled, null]
+    ] as const) {
+      const { inspectionResult, ...normal } = evaluateElementsReferencePayload(elements, {
+        ...options, inspectionSelector: selected.selector, graphLineInspection: selected.proof
+      });
+      expect(normal).toEqual(baseline);
+      const input = buildRustEvaluationInput(elements, {
+        ...options, inspectionSelector: selected.selector, graphLineInspection: selected.proof
+      });
+      expect(input.moduleMaterialization?.selectedGraphLineProof).toMatchObject({
+        instanceIds: selected.proof.selectedModuleInstanceIds, elementId: selected.proof.elementId
+      });
+      const { inspectionResult: rustSelected, ...rustNormal } = await rust.evaluateInput(input);
+      expect(rustNormal).toEqual(rustBaseline);
+      expect(rustSelected).toEqual(inspectionResult);
+      expect(readDslEvaluationResult(selected.target, evaluationPayloadToResult(rustBaseline))).toBeNull();
+      expect(readDslEvaluationResult(selected.target, evaluationPayloadToResult({
+        ...rustNormal, inspectionResult: rustSelected
+      }))).toEqual(expected === null ? null : { kind: "number", value: expected });
+      if (expected === null) expect(inspectionResult).toMatchObject({ status: "unavailable" });
+      else expect(inspectionResult).toMatchObject({
+        status: "ok", ownerRoot: { kind: "number", value: expected },
+        nodes: [{ path: [], span: selected.selector.targetSpan, value: { kind: "number", value: expected } }]
+      });
+    }
+    for (const [receipt, address] of [
+      [hidden.proof, disabled.selector], [disabled.proof, hidden.selector],
+      [hidden.proof, { ...hidden.selector, targetSpan: { ...hidden.selector.targetSpan, end: hidden.selector.targetSpan.end - 1 } }]
+    ] as const) {
+      const { inspectionResult, ...normal } = evaluateElementsReferencePayload(elements, {
+        ...options, inspectionSelector: address, graphLineInspection: receipt
+      });
+      expect(normal).toEqual(baseline);
+      expect(inspectionResult?.status === "ok").toBe(false);
+      const input = buildRustEvaluationInput(elements, {
+        ...options, inspectionSelector: address, graphLineInspection: receipt
+      });
+      const { inspectionResult: rustSelected, ...rustNormal } = await rust.evaluateInput(input);
+      expect(rustNormal).toEqual(rustBaseline);
+      expect(rustSelected?.status === "ok").toBe(false);
+    }
+    const builtin = select(9, "distance");
+    const forged = buildRustEvaluationInput(elements, {
+      ...options, inspectionSelector: builtin.selector, graphLineInspection: builtin.proof
+    });
+    forged.moduleMaterialization!.selectedGraphLineProof!.selection = { kind: "builtinArgument", slot: 0 };
+    const result = await rust.evaluateInput(forged);
+    expect(result.inspectionResult).toMatchObject({ status: "unavailable" });
+    const wrongCaller = buildRustEvaluationInput(elements, {
+      ...options, inspectionSelector: disabled.selector, graphLineInspection: disabled.proof
+    });
+    wrongCaller.moduleMaterialization!.selectedGraphLineProof!.instanceIds = hidden.proof.selectedModuleInstanceIds;
+    const rejected = await rust.evaluateInput(wrongCaller);
+    expect(rejected.inspectionResult).toMatchObject({ status: "unavailable" });
+  } finally {
+    await rust.dispose();
+  }
+});
 
 describe("#2594 root read of an imported Module generated geometry export", () => {
   let rust: ReturnType<typeof createRustStdioParityClient>;

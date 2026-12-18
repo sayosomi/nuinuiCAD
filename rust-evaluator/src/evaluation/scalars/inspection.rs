@@ -120,9 +120,196 @@ pub(crate) struct InspectionSelector {
     pub(crate) version_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) statement_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graph_line_caller_id: Option<String>,
+    #[serde(skip)]
+    graph_line_proof: Option<SelectedGraphLineProof>,
     root_span: Span,
     target_path: Vec<Role>,
     target_span: Span,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SelectedGraphLineProof {
+    binding_id: String,
+    source_order: usize,
+    element_id: String,
+    instance_ids: Vec<String>,
+    backing: GraphLineBacking,
+    selection: GraphLineSelection,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum GraphLineBacking {
+    Root,
+    Module,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    deny_unknown_fields,
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum GraphLineSelection {
+    Property,
+    GeneratedProperty {
+        loop_id: String,
+    },
+    BuiltinArgument {
+        slot: usize,
+    },
+    CarryProperty {
+        carry_binding_id: String,
+        owner_statement_id: String,
+        next_element_id: String,
+        generated_next_template_id: Option<String>,
+    },
+}
+
+impl SelectedGraphLineProof {
+    fn admits_exact_runtime_read(&self, root: &Node, state: &EvaluationState) -> bool {
+        let mut prove_ordinary = drawable_provenance(state);
+        let matched = match (&self.selection, root) {
+            (
+                GraphLineSelection::Property,
+                Node::GeometryProperty {
+                    element_id,
+                    property,
+                    ..
+                },
+            ) => element_id == &self.element_id && property == "length",
+            (GraphLineSelection::GeneratedProperty { .. }, _) => {
+                self.backing == GraphLineBacking::Module
+                    && self.instance_ids.len() == 1
+                    && generated_geometry_property_index(root)
+                        .is_some_and(|(template, _)| template == self.element_id)
+                    && matches!(root, Node::GeometryProperty { property, .. } if property == "length")
+            }
+            (
+                GraphLineSelection::BuiltinArgument { slot },
+                Node::Call {
+                    args,
+                    target: TypedScalarCallTarget::Builtin(BuiltinFunctionName::Distance),
+                    ..
+                },
+            ) if args.len() == 2 && *slot < 2 => {
+                matches!(&args[*slot], TypedBuiltinArgument::GeometryReference { target: Some(target), .. }
+                    if target.statement_id == self.element_id && matches!(target.point_key.as_deref(), Some("start" | "end")))
+                    && matches!(&args[1-slot], TypedBuiltinArgument::GeometryReference { target: Some(target), .. }
+                        if prove_ordinary(&target.statement_id))
+            }
+            (
+                GraphLineSelection::CarryProperty {
+                    carry_binding_id, ..
+                },
+                Node::GeometryProperty {
+                    element_id,
+                    property,
+                    geometry_value_binder_id,
+                    geometry_value_point_key,
+                    geometry_value_occurrence,
+                    geometry_collection_property_argument,
+                    for_group_template_element_id,
+                    stage_path,
+                    ..
+                },
+            ) => {
+                self.backing == GraphLineBacking::Module
+                    && element_id.is_empty()
+                    && property == "startAngleDeg"
+                    && geometry_value_binder_id.as_deref() == Some(carry_binding_id)
+                    && geometry_value_point_key.is_none()
+                    && geometry_value_occurrence.is_none()
+                    && geometry_collection_property_argument.is_none()
+                    && for_group_template_element_id.is_none()
+                    && stage_path.is_none()
+            }
+            _ => false,
+        };
+        if !matched {
+            return false;
+        }
+
+        let lookup = |id: &str| {
+            state
+                .elements_by_id
+                .get(id)
+                .and_then(|index| state.elements.get(*index))
+        };
+        let backing_type = if matches!(&self.selection, GraphLineSelection::CarryProperty { .. }) {
+            "forGroup"
+        } else {
+            "line"
+        };
+        let Some(backing) =
+            lookup(&self.element_id).filter(|element| element_type(element) == Some(backing_type))
+        else {
+            return false;
+        };
+        let backing = if let GraphLineSelection::GeneratedProperty { loop_id } = &self.selection {
+            if backing.get("parentGroupId").and_then(Value::as_str) != Some(loop_id.as_str()) {
+                return false;
+            }
+            let Some(owner) =
+                lookup(loop_id).filter(|element| element_type(element) == Some("forGroup"))
+            else {
+                return false;
+            };
+            owner
+        } else {
+            backing
+        };
+        // Keep the compiler-proven caller chain separate from the backing.
+        // Ordinary groups may intervene, but no unmatched conditional, loop,
+        // instance or cycle may enter this selected-only bounded traversal.
+        let mut remaining = MAX_NODES;
+        let mut parent_matches = |element: &Value, expected: Option<&str>| {
+            let mut current = element.get("parentGroupId").and_then(Value::as_str);
+            while let Some(id) = current {
+                if Some(id) == expected {
+                    return true;
+                }
+                let Some(next) = remaining.checked_sub(1) else {
+                    return false;
+                };
+                remaining = next;
+                let Some(parent) =
+                    lookup(id).filter(|parent| element_type(parent) == Some("group"))
+                else {
+                    return false;
+                };
+                current = parent.get("parentGroupId").and_then(Value::as_str);
+            }
+            expected.is_none()
+        };
+        if self.backing == GraphLineBacking::Root {
+            if self.instance_ids.len() != 1
+                || backing
+                    .get("parentGroupId")
+                    .and_then(Value::as_str)
+                    .is_some()
+            {
+                return false;
+            }
+        } else if !parent_matches(backing, self.instance_ids.last().map(String::as_str)) {
+            return false;
+        }
+        self.instance_ids.iter().enumerate().all(|(index, id)| {
+            lookup(id).is_some_and(|instance| {
+                element_type(instance) == Some("moduleInstance")
+                    && parent_matches(
+                        instance,
+                        index
+                            .checked_sub(1)
+                            .map(|parent| self.instance_ids[parent].as_str()),
+                    )
+            })
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -841,9 +1028,15 @@ impl InspectionSelector {
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= MAX_BYTES)
         };
+        let graph_fields = usize::from(fields.contains_key("graphLineCallerId"));
+        if graph_fields == 1 {
+            id("graphLineCallerId")?;
+        }
         let version = match mode {
-            "ordinary" if fields.len() == 6 => None,
-            "ordered" if fields.len() == 8 => Some((id("versionId")?, id("statementId")?)),
+            "ordinary" if fields.len() == 6 + graph_fields => None,
+            "ordered" if fields.len() == 8 + graph_fields => {
+                Some((id("versionId")?, id("statementId")?))
+            }
             _ => return None,
         };
         let route = fields.get("targetPath")?.as_array()?;
@@ -868,10 +1061,143 @@ impl InspectionSelector {
         if selector.source_order as u64 > MAX_SAFE_INTEGER
             || selector.root_span.end as u64 > MAX_SAFE_INTEGER
             || !selector.root_span.contains(selector.target_span)
+            || selector.graph_line_caller_id.is_some()
+                && (!selector.target_path.is_empty() || selector.target_span != selector.root_span)
         {
             return None;
         }
         (serde_json::to_vec(&selector).ok()?.len() <= MAX_BYTES).then_some(selector)
+    }
+
+    pub(crate) fn bind_graph_line_proof(&mut self, raw: Option<&Value>) {
+        let Some(caller) = self.graph_line_caller_id.as_deref() else {
+            return;
+        };
+        let Some(raw) = raw else {
+            return;
+        };
+        // Validate sizes before cloning a projection from the supplied document.
+        let Some(ids) = raw.get("instanceIds").and_then(Value::as_array) else {
+            return;
+        };
+        if ids.first().and_then(Value::as_str) != Some(caller) || ids.len() > 256 {
+            return;
+        }
+        let unique: HashSet<&str> = ids.iter().filter_map(Value::as_str).collect();
+        if unique.len() != ids.len()
+            || unique
+                .iter()
+                .any(|id| id.is_empty() || id.len() > MAX_BYTES)
+            || unique.iter().map(|id| id.len()).sum::<usize>() > MAX_BYTES / 6
+        {
+            return;
+        }
+        if raw.get("bindingId").and_then(Value::as_str) != Some(self.binding_id.as_str())
+            || raw.get("sourceOrder").and_then(Value::as_u64) != Some(self.source_order as u64)
+            || !raw
+                .get("elementId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty() && id.len() <= MAX_BYTES)
+        {
+            return;
+        }
+        let identity_bytes = unique.iter().map(|id| id.len()).sum::<usize>()
+            + self.binding_id.len()
+            + raw
+                .get("elementId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .len();
+        let carry_bytes = if let Some(selection) = raw.get("selection").filter(|selection| {
+            selection.get("kind").and_then(Value::as_str) == Some("carryProperty")
+        }) {
+            let Some(parts) = ["carryBindingId", "ownerStatementId", "nextElementId"]
+                .iter()
+                .try_fold(0_usize, |bytes, key| {
+                    selection
+                        .get(key)?
+                        .as_str()
+                        .filter(|id| !id.is_empty() && id.len() <= MAX_BYTES)
+                        .and_then(|id| bytes.checked_add(id.len()))
+                })
+            else {
+                return;
+            };
+            match selection.get("generatedNextTemplateId") {
+                Some(value) => {
+                    let Some(id) = value
+                        .as_str()
+                        .filter(|id| !id.is_empty() && id.len() <= MAX_BYTES)
+                    else {
+                        return;
+                    };
+                    parts.saturating_add(id.len())
+                }
+                None => parts,
+            }
+        } else {
+            0
+        };
+        let generated_bytes = if let Some(selection) = raw.get("selection").filter(|selection| {
+            selection.get("kind").and_then(Value::as_str) == Some("generatedProperty")
+        }) {
+            let Some(loop_id) = selection
+                .get("loopId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= MAX_BYTES)
+            else {
+                return;
+            };
+            loop_id.len()
+        } else {
+            0
+        };
+        if 4096
+            + identity_bytes
+                .saturating_add(carry_bytes)
+                .saturating_add(generated_bytes)
+                .saturating_mul(6)
+            > MAX_BYTES
+        {
+            return;
+        }
+        self.graph_line_proof = SelectedGraphLineProof::deserialize(raw)
+            .ok()
+            .filter(|proof| {
+                proof.binding_id == self.binding_id && proof.source_order == self.source_order
+            });
+    }
+
+    pub(crate) fn graph_carry_witness(&self) -> Option<(&str, &str, &str, &str, Option<&str>)> {
+        let proof = self.graph_line_proof.as_ref()?;
+        if let GraphLineSelection::CarryProperty {
+            carry_binding_id,
+            owner_statement_id,
+            next_element_id,
+            generated_next_template_id,
+        } = &proof.selection
+        {
+            Some((
+                &proof.element_id,
+                owner_statement_id,
+                carry_binding_id,
+                next_element_id,
+                generated_next_template_id.as_deref(),
+            ))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn graph_line_terminals_are_proven(
+        &self,
+        terminal: impl FnMut(&str) -> bool,
+    ) -> bool {
+        self.graph_line_caller_id.is_none()
+            || self
+                .graph_line_proof
+                .as_ref()
+                .is_some_and(|proof| proof.instance_ids.iter().map(String::as_str).all(terminal))
     }
 
     pub(crate) fn condition_nodes_required(&self) -> usize {
@@ -994,7 +1320,12 @@ impl InspectionSelector {
                 append_role_bound(bytes, *role, index > 0)
             })?;
         let version = self.version_id.as_deref().zip(self.statement_id.as_deref());
-        selector_bound(mode, &self.binding_id, version, path)
+        let bound = selector_bound(mode, &self.binding_id, version, path)?;
+        if let Some(caller) = &self.graph_line_caller_id {
+            bound.checked_add(1 + string_bound("graphLineCallerId")? + 1 + string_bound(caller)?)
+        } else {
+            Some(bound)
+        }
     }
 
     pub(crate) fn unavailable(&self) -> Option<Value> {
@@ -2124,30 +2455,48 @@ impl InspectionFrame {
     fn with_declaration_proofs(
         selector: &InspectionSelector,
         root: &Node,
-        prove_drawable: impl FnMut(&str) -> bool,
+        mut prove_drawable: impl FnMut(&str) -> bool,
         prove_carry: Option<&CarryProvenanceProof<'_>>,
         generated_state: Option<&EvaluationState>,
     ) -> Option<Self> {
+        let scoped_backing = if selector.graph_line_caller_id.is_some() {
+            let proof = selector.graph_line_proof.as_ref()?;
+            if !proof.admits_exact_runtime_read(root, generated_state?) {
+                return None;
+            }
+            Some(proof.element_id.as_str())
+        } else {
+            None
+        };
         let lane = if selector.mode == InspectionMode::Ordinary {
             InspectionLane::Ordinary
-        } else if selector.version_id.as_deref() == selector.statement_id.as_deref()
-            && selector
-                .statement_id
-                .as_deref()
-                .is_some_and(|id| selector.binding_id.strip_prefix("binding:") == Some(id))
+        } else if selector.graph_carry_witness().is_some()
+            || selector.version_id.as_deref() == selector.statement_id.as_deref()
+                && selector
+                    .statement_id
+                    .as_deref()
+                    .is_some_and(|id| selector.binding_id.strip_prefix("binding:") == Some(id))
         {
             InspectionLane::OrderedLocal
         } else {
             InspectionLane::Ordered
         };
+        let scoped_generated = selector.graph_line_proof.as_ref().and_then(|proof| {
+            matches!(
+                proof.selection,
+                GraphLineSelection::GeneratedProperty { .. }
+            )
+            .then_some(proof.element_id.as_str())
+        });
         Self::with_address(
             selector.root_span,
             &selector.target_path,
             selector.target_span,
             root,
-            prove_drawable,
+            |id| scoped_backing == Some(id) || prove_drawable(id),
             prove_carry,
             generated_state,
+            scoped_generated,
             lane,
             MAX_NODES,
             None,
@@ -2172,6 +2521,7 @@ impl InspectionFrame {
             drawable_provenance(state),
             None,
             None,
+            None,
             InspectionLane::Drawable,
             MAX_NODES,
             None,
@@ -2191,6 +2541,7 @@ impl InspectionFrame {
             selector.target_span,
             root,
             |_| false,
+            None,
             None,
             None,
             InspectionLane::Transformation,
@@ -2230,6 +2581,7 @@ impl InspectionFrame {
             drawable_provenance(state),
             None,
             generated_state,
+            None,
             lane,
             budget.nodes,
             Some(budget),
@@ -2245,6 +2597,7 @@ impl InspectionFrame {
         mut prove_drawable: impl FnMut(&str) -> bool,
         prove_carry: Option<&CarryProvenanceProof<'_>>,
         generated_state: Option<&EvaluationState>,
+        scoped_generated: Option<&str>,
         lane: InspectionLane,
         node_budget: usize,
         budget: Option<&OccurrenceBudget<'_>>,
@@ -2287,9 +2640,13 @@ impl InspectionFrame {
         // The budgeted caller only passes generated state for a directly
         // selected generated property or borrowed index; no additional carrier is admitted.
         let bounded_borrow = budget.is_some() && generated_state.is_some();
-        let mut prove_generated = generated_state
-            .filter(|_| allow_optional)
-            .map(|state| generated_template_provenance(state, charge_proof));
+        let mut prove_generated = generated_state.filter(|_| allow_optional).map(|state| {
+            let mut ordinary = generated_template_provenance(state, charge_proof);
+            move |id: &str| match scoped_generated {
+                Some(template) => template == id && charge_proof(),
+                None => ordinary(id),
+            }
+        });
         let allow_indexed_property = budget.is_none()
             && matches!(
                 lane,

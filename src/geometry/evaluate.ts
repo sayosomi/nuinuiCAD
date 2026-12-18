@@ -11,7 +11,7 @@ import { optionalIterationMemberAt } from "./optionalIterationMembers";
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue, legacyPolylineCoordinate } from "@nuinuicad/nui-language";
-import type { ScalarInspectionSelector, StatementInfo } from "@nuinuicad/nui-language";
+import type { DslEvaluationResultTarget, ScalarInspectionSelector, StatementInfo } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, parseScalarInspectionResult, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
 import type {
@@ -134,6 +134,8 @@ import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
 export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
   inspectionSelector?: ScalarInspectionSelector;
+  /** Selected compiler proof; the Rust boundary projects only its bounded address, never the AST. */
+  graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
   generatedLegacyRangeInspection?: GeneratedLegacyRangeInspection;
   generatedLegacyRangeSelector?: GeneratedLegacyRangeSelector;
@@ -704,6 +706,11 @@ export const evaluateElements = (
     );
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
+  const graphLine = inspectionSelector?.ownerKind === undefined && inspectionSelector?.graphLineCallerId
+    ? options.graphLineInspection : undefined;
+  const graphCarry = graphLine?.selection.kind === "carryProperty" ? graphLine.selection : undefined;
+  let graphCarryRuns = 0;
+  let graphCarryRetired = false;
   const legacySelector = inspectionSelector?.ownerKind === "drawableLegacyNumeric" ? inspectionSelector : undefined;
   const inspection = inspectionSelector && !legacySelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
     inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder, charge) => {
@@ -729,7 +736,17 @@ export const evaluateElements = (
         }
       }
       return matched;
-    } : undefined) : undefined;
+    } : undefined, graphLine && {
+      elementId: graphLine.elementId,
+      argumentSlot: graphLine.selection.kind === "builtinArgument" ? graphLine.selection.slot : undefined,
+      carryBindingId: graphCarry?.carryBindingId,
+      generated: graphLine.selection.kind === "generatedProperty",
+      acceptsFrame: root => inspectionSelector.ownerKind === undefined &&
+        graphLine.callerInstanceId === inspectionSelector.graphLineCallerId && graphLine.bindingId === inspectionSelector.bindingId &&
+        graphLine.sourceOrder === inspectionSelector.sourceOrder &&
+        (!graphCarry || graphCarryRetired && graphCarryRuns === 1 && geometryCarryValues.has(graphCarry.carryBindingId)) &&
+        graphLine.acceptsExactFrame(options.moduleMaterialization, root)
+    }) : undefined;
   let legacyAttempts = 0;
   let legacyTerminal: { geometry: ComputedGeometry; value: number; span: { start: number; end: number }; coordinate: number } | undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
@@ -862,6 +879,7 @@ export const evaluateElements = (
         inspectionSelector?.ownerKind === undefined && inspectionSelector?.mode === "ordered" ? inspection : undefined
     )
     : undefined;
+  let runOrderedGeometryForGroup = linearMutationResolver?.runForGroup;
   const knownConditionalMutationOwnerIds = new Set(
     options.bindingVersions?.versions.flatMap((version) => version.control.ownerChain
       .filter((owner) => owner.kind === "conditionalBranch")
@@ -1159,6 +1177,7 @@ export const evaluateElements = (
       (expression, occurrenceSourceOrder) => evaluateOccurrenceIndexForEvaluation(expression, occurrenceSourceOrder, lookupBinding)
     );
   };
+  let resolveCarryNext = resolveGeometryTargetForEvaluation;
   const resolveGeometryCarryPropertyForEvaluation = (
     reference: Parameters<typeof resolveDocumentGeometryProperty>[1]
   ): ScalarEvaluation | null => {
@@ -3385,7 +3404,7 @@ export const evaluateElements = (
             }
           }
           const next = resolvedTarget
-            ? resolveGeometryTargetForEvaluation(resolvedTarget, carry.nextSourceOrder, lookupBinding, snapshot)
+            ? resolveCarryNext(resolvedTarget, carry.nextSourceOrder, lookupBinding, snapshot)
             : undefined;
           if (next && next.kind !== "unavailable") nextValues.set(carry.bindingId, next);
           else if (hasGeometryMembers() &&
@@ -3408,6 +3427,7 @@ export const evaluateElements = (
         }
         for (const [bindingId, value] of nextValues) geometryCarryValues.set(bindingId, value);
       };
+
       initializeGeometryCarries();
       initializeGeometryCollectionCarries();
       const batchMember = batchByLoop?.get(sourceForGroup.id);
@@ -3735,7 +3755,7 @@ export const evaluateElements = (
         let observedExit = -1;
         let observedDeclaration: { iteration: number; value: ScalarEvaluation } | undefined;
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
-        const runOrderedForGroup = () => linearMutationResolver.runForGroup({
+        const runOrderedForGroup = () => runOrderedGeometryForGroup!({
           ownerStatementId: mutationOwner.ownerStatementId,
           ...(frameInputs && options.typedDependencyGraph ? {
             activeBindingPrerequisites: (
@@ -5170,6 +5190,86 @@ export const evaluateElements = (
   if (geometryValueProgram.length > 0 && !linearMutationOrderingActive && !hasGeometryPropertyTimeline) {
     reorderPendingElements(pendingElements);
   }
+  // Bind the observer at the existing scheduled-element boundary only for
+  // the current Graph selection. Ordinary owners and their commit loop use
+  // their original scheduler and resolver functions without inspection checks.
+  const graphCarryRoot = graphCarry && graphLine && elementsById.get(graphLine.elementId);
+  const graphCarryOwner = graphCarryRoot && options.forGroupMutationOwnerByElementId?.get(graphCarryRoot.id);
+  const graphCarryPlan = graphCarry && graphCarryOwner?.ownerStatementId === graphCarry.ownerStatementId
+    ? options.bindingVersions?.immutableForGroups?.get(graphCarry.ownerStatementId) : undefined;
+  const graphCarryRow = graphCarryPlan?.geometryCarries?.find(carry => carry.bindingId === graphCarry?.carryBindingId);
+  const graphCarryOrder = graphCarryRow && graphCarryPlan?.geometryCarries?.filter(
+    carry => carry.nextSourceOrder === graphCarryRow.nextSourceOrder
+  ).length === 1 ? graphCarryRow.nextSourceOrder : undefined;
+  // Shared across all iterations and owner invocations of this selection.
+  let remainingGeneratedCarryProbes = graphCarry?.generatedNextTemplateId ? 20_000 : 0;
+  const evaluateGraphOrOrdinaryElement = graphCarry && graphCarryRoot?.type === "forGroup" &&
+    graphCarryPlan?.ownerStatementId === graphCarry.ownerStatementId && graphCarryOrder !== undefined && runOrderedGeometryForGroup
+    ? (element: CadElement) => {
+      if (element !== graphCarryRoot) return evaluateRuntimeElement(element);
+      const run = runOrderedGeometryForGroup!;
+      runOrderedGeometryForGroup = (plan, executeStatement) => {
+        if (plan.ownerStatementId !== graphCarry.ownerStatementId || !plan.onIterationComplete) {
+          return run(plan, executeStatement);
+        }
+        graphCarryRuns++;
+        graphCarryRetired = false;
+        let committed = false;
+        const completeIteration = plan.onIterationComplete;
+        const outcome = run({
+          ...plan,
+          onIterationComplete: (...args) => {
+            committed = false;
+            const [, context] = args;
+            const resolveNext = resolveCarryNext;
+            resolveCarryNext = (target, order, binding, snapshot) => {
+              const next = resolveNext(target, order, binding, snapshot);
+              if (order === graphCarryOrder) {
+                const template = graphCarry.generatedNextTemplateId;
+                if (!template) {
+                  committed = !!next && next.kind !== "unavailable" &&
+                    (target.kind === undefined || target.kind === "drawable") && target.statementId === graphCarry.nextElementId;
+                } else if (remainingGeneratedCarryProbes > 0 && next && next.kind !== "unavailable" &&
+                    target.kind === "forGroupOccurrence" && target.index === null &&
+                    target.templateElementId === template && target.statementId === graphCarry.nextElementId) {
+                  --remainingGeneratedCarryProbes;
+                  const iterationIndex = context.iterationIndex;
+                  const exact = forGroupGeneratedElementId({
+                    forGroupId: graphCarryRoot.id, templateElementId: template, iterationIndex
+                  });
+                  if (activeForGroupElementIdMap.get(template) === exact && computedGeometry.has(exact)) {
+                    let row: (typeof forGroupGeneratedRows)[number] | undefined;
+                    for (let index = forGroupGeneratedRows.length - 1;
+                      index >= 0 && remainingGeneratedCarryProbes > 0; --index) {
+                      --remainingGeneratedCarryProbes;
+                      const candidate = forGroupGeneratedRows[index];
+                      if (candidate?.generatedElementId !== exact) continue;
+                      row = candidate;
+                      break;
+                    }
+                    // This owner runs at the scheduled root of a Module
+                    // caller, not as an occurrence of another for-group.
+                    committed = row?.templateElementId === template && row.forGroupId === graphCarryRoot.id &&
+                      row.iterationIndex === iterationIndex && row.occurrencePath?.length === 1 &&
+                      row.occurrencePath[0]?.templateForGroupId === graphCarryRoot.id &&
+                      row.occurrencePath[0]?.iterationIndex === iterationIndex;
+                  }
+                }
+              }
+              return next;
+            };
+            try { return completeIteration(...args); }
+            finally { resolveCarryNext = resolveNext; }
+          }
+        }, executeStatement);
+        graphCarryRetired = outcome === "completed" && committed;
+        return outcome;
+      };
+      try { evaluateRuntimeElement(element); }
+      finally { runOrderedGeometryForGroup = run; }
+    }
+    : evaluateRuntimeElement;
+
   // Only a selected request installs this dispatcher. The ordinary scheduler
   // calls the same worker directly; its drawable evaluation carries no root
   // legacy selector, source-value read, receipt state, or context spread.
@@ -5256,7 +5356,7 @@ export const evaluateElements = (
     } finally {
       evaluateRuntimeDrawable = ordinaryEvaluate;
     }
-  } : evaluateRuntimeElement;
+  } : evaluateGraphOrOrdinaryElement;
 
   let evaluationPosition = 0;
   while (pendingElements.length > 0) {
@@ -5392,8 +5492,12 @@ export const evaluateElements = (
     inspectionResult = inspection.result(publishedDrawableInspection);
   } else if (inspection && inspectionSelector?.ownerKind === undefined && inspectionSelector) {
     const binding = publishedComputedScalarBindings?.get(inspectionSelector.bindingId);
+    const terminalsProven = !graphLine || (!graphCarry || graphCarryRetired && graphCarryRuns === 1) &&
+      graphLine.selectedModuleInstanceIds.every(instanceId =>
+        instanceBaseGeometry.has(instanceId) && evaluatedElementIds.has(instanceId) &&
+        effectiveEnabledIds.has(instanceId) && !conditionInactiveElementIds.has(instanceId));
     if (inspectionSelector.mode === "ordinary") {
-      inspectionResult = inspection.result(!linearMutationEnabled ? binding : undefined);
+      inspectionResult = inspection.result(terminalsProven && !linearMutationEnabled ? binding : undefined);
     } else {
       const version = publishedComputedScalarBindingVersions?.get(inspectionSelector.versionId);
       const evaluation = version?.evaluation;
@@ -5403,7 +5507,7 @@ export const evaluateElements = (
         (!binding || binding.status === "ok" &&
           binding.type.kind === evaluation.type.kind && binding.value.kind === evaluation.value.kind &&
           "value" in binding.value && "value" in evaluation.value && Object.is(binding.value.value, evaluation.value.value));
-      inspectionResult = inspection.result(corroborated ? evaluation : undefined);
+      inspectionResult = inspection.result(terminalsProven && corroborated ? evaluation : undefined);
     }
   }
 

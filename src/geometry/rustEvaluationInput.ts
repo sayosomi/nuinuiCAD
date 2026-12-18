@@ -20,6 +20,17 @@ import type { GeometryInputTarget } from "../types/geometry";
 type ConditionExpressionInput = { elementId: ElementId; expression: TypedScalarExpression };
 type TextTemplateInput = { elementId: ElementId; segments: readonly RustTextTemplateSegment[] };
 
+type SelectedGraphLineProof = {
+  bindingId: string;
+  sourceOrder: number;
+  elementId: string;
+  instanceIds: readonly string[];
+  backing: "root" | "module";
+  selection: { kind: "property" } | { kind: "builtinArgument"; slot: number } |
+    { kind: "generatedProperty"; loopId: string } |
+    { kind: "carryProperty"; carryBindingId: string; ownerStatementId: string; nextElementId: string; generatedNextTemplateId?: string };
+};
+
 const rustGeometryInputTarget = (target: GeometryInputTarget): GeometryInputTarget => {
   const withoutSourceText = { ...target } as GeometryInputTarget & { sourceText?: string };
   delete withoutSourceText.sourceText;
@@ -78,6 +89,7 @@ export type EvaluateDocumentInput = {
     instances: readonly ModuleMaterialization["instanceBaseGeometrySnapshots"][number][];
     extractFailureIsolation?: EvaluateElementsOptions["extractFailureIsolation"];
     loopInspectionCensus?: ModuleLoopMaterializationCensus;
+    selectedGraphLineProof?: SelectedGraphLineProof;
     parameterOccurrenceRequests?: EvaluateElementsOptions["moduleParameterOccurrenceRequests"];
   };
 };
@@ -136,6 +148,23 @@ export const buildRustEvaluationInput = (
     ? parseModuleLoopInspectionBatchSelector(options.moduleLoopInspectionBatchSelector) : undefined;
   const loopInspectionCensus = batch && options.moduleMaterialization &&
     moduleLoopMaterializationCensus(options.moduleMaterialization, batch);
+  const graph = options.graphLineInspection;
+  const selected = options.inspectionSelector;
+  const selectedGraphLineProof: SelectedGraphLineProof | undefined = graph &&
+    selected?.ownerKind === undefined && selected?.graphLineCallerId === graph.callerInstanceId &&
+    selected.bindingId === graph.bindingId && selected.sourceOrder === graph.sourceOrder &&
+    selected.rootSpan.start === graph.node.span.start && selected.rootSpan.end === graph.node.span.end &&
+    graph.acceptsExactFrame(options.moduleMaterialization, graph.node)
+    ? { bindingId: graph.bindingId, sourceOrder: graph.sourceOrder, elementId: graph.elementId,
+      instanceIds: graph.selectedModuleInstanceIds, backing: graph.backing,
+      selection: graph.selection.kind === "property" ? { kind: "property" }
+        : graph.selection.kind === "builtinArgument" ? { kind: "builtinArgument", slot: graph.selection.slot }
+          : graph.selection.kind === "generatedProperty" ? { kind: "generatedProperty", loopId: graph.selection.loopId }
+          : { kind: "carryProperty", carryBindingId: graph.selection.carryBindingId,
+            ownerStatementId: graph.selection.ownerStatementId, nextElementId: graph.selection.nextElementId,
+            ...(graph.selection.generatedNextTemplateId
+              ? { generatedNextTemplateId: graph.selection.generatedNextTemplateId } : {}) } }
+    : undefined;
   return {
     elements,
     ...(selectedGenerated ? { inspectionSelector: { mode: "generatedLegacyRange" as const, selector: selectedGenerated } } :
@@ -208,6 +237,7 @@ export const buildRustEvaluationInput = (
     ...(options.moduleMaterialization?.instanceBaseGeometrySnapshots.length || options.moduleParameterOccurrenceRequests?.length
       ? { moduleMaterialization: { instances: options.moduleMaterialization?.instanceBaseGeometrySnapshots ?? [],
           ...(loopInspectionCensus ? { loopInspectionCensus } : {}),
+          ...(selectedGraphLineProof ? { selectedGraphLineProof } : {}),
           ...(options.moduleParameterOccurrenceRequests?.length ? {
             parameterOccurrenceRequests: options.moduleParameterOccurrenceRequests.map(({ target, ...request }) => ({
               ...request, target: rustGeometryInputTarget(target) as typeof target

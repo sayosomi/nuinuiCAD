@@ -2,7 +2,8 @@ import { queryDslGeneratedLegacyRangeTarget } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, parseGeneratedLegacyRangeSelector, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
 import { forGroupGeneratedElementId } from "../../src/geometry/forGroupExpansion";
 import type { MultiDocumentSourceArtifact } from "@nuinuicad/nui-language/workspace";
-import { queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
+import { queryDslEvaluationResult, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances,
+  type DslEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
 import { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, sameModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
 import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentSelectedLegacyNumericInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, queryDslLocalRangeInspectionSite, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
@@ -54,6 +55,7 @@ export type NuiRuntimeEvaluationRequest = {
   session: NuiLanguageSession;
   graphAuthority?: VscodeGraphScalarEvaluationAuthority;
   inspectionSelector?: ScalarInspectionSelector;
+  graphSelectedCaret?: { line: number; character: number };
   generatedLegacyRange?: { caret: { line: number; character: number }; selector: GeneratedLegacyRangeSelector };
   localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector };
   moduleLoopInspection?: {caret: {line: number; character: number}; selector: ModuleLoopInspectionBatchSelector;
@@ -73,6 +75,8 @@ type CapturedDocument = {
   compiled: LastGoodDslDocument;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
+  graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
+  graphIndexedInspection?: true;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
   generatedLegacyRangeSelector?: GeneratedLegacyRangeSelector;
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
@@ -110,6 +114,7 @@ export const sameSelectedModuleInstances = (left?: readonly string[], right?: re
 const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): boolean =>
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
   left.allowRustFallback === right.allowRustFallback &&
+  left.graphIndexedInspection === right.graphIndexedInspection &&
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector) &&
   sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector) &&
@@ -281,6 +286,27 @@ export class NuiRuntimeEvaluationService {
           !isCurrentTransformationNumericInspectionSelector(compiled, request.inspectionSelector)
     ) return undefined;
 
+    const requested = request.inspectionSelector;
+    const graphLineCallerId = requested?.ownerKind === undefined ? requested?.graphLineCallerId : undefined;
+    let graphLineInspection: CapturedDocument["graphLineInspection"];
+    let graphIndexedInspection: true | undefined;
+    if (request.graphSelectedCaret || graphLineCallerId) {
+      if (!graph || !request.graphSelectedCaret) return undefined;
+      // Re-select just this Source role from the captured compiler artifact.
+      // Runtime input never accepts a caller-provided alias/backing receipt.
+      const canonical = queryDslEvaluationResult(compiled, request.graphSelectedCaret);
+      if (!canonical?.selector || !sameScalarInspectionSelector(requested, canonical.selector)) return undefined;
+      if (canonical.graphLineRead) {
+        if (!graphLineCallerId || !selected ||
+            !sameSelectedModuleInstances(selected, canonical.graphLineRead.selectedModuleInstanceIds)) return undefined;
+        graphLineInspection = canonical.graphLineRead;
+      } else {
+        if (!(canonical.graphMappedRead || canonical.graphGeneratedRead) || graphLineCallerId ||
+            !sameSelectedModuleInstances(selected, canonical.graphMappedRead?.selectedModuleInstanceIds)) return undefined;
+        graphIndexedInspection = true;
+      }
+    }
+
     return {
       proof: {
         documentKey: request.documentKey,
@@ -296,6 +322,8 @@ export class NuiRuntimeEvaluationService {
       session: request.session,
       allowRustFallback: !graph && !generatedLegacyRangeSelector && request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
+      ...(graphLineInspection ? { graphLineInspection } : {}),
+      ...(graphIndexedInspection ? { graphIndexedInspection } : {}),
       ...(localLoopInspectionSelector ? { localLoopInspectionSelector } : {}),
       ...(generatedLegacyRangeSelector ? { generatedLegacyRangeSelector } : {}),
       ...(moduleLoopInspectionBatchSelector ? {moduleLoopInspectionBatchSelector} : {}),
@@ -331,7 +359,8 @@ export class NuiRuntimeEvaluationService {
     const options = generated ? { ...baseOptions, generatedLegacyRangeSelector: generated }
       : loop ? { ...baseOptions, localLoopInspectionSelector: loop }
       : batch ? {...baseOptions, moduleLoopInspectionBatchSelector:batch}
-      : selector ? { ...baseOptions, inspectionSelector: selector } : baseOptions;
+      : selector ? { ...baseOptions, inspectionSelector: selector,
+        ...(captured.graphLineInspection ? { graphLineInspection: captured.graphLineInspection } : {}) } : baseOptions;
     // Typed drawable inspection still requires its compiler-produced program.
     if (selector?.ownerKind === "drawableNumeric" && !options.scalarProgram) return undefined;
     const transformation = selector?.mode === "transformation";
@@ -358,7 +387,7 @@ export class NuiRuntimeEvaluationService {
         !evaluation.conditionInactiveElementIds?.has(id)));
 
     if (!prepared.rustEligible) {
-      if (generated) return undefined;
+      if (generated || captured.graphLineInspection || captured.graphIndexedInspection) return undefined;
       const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
       if (selector && !transformation && selector.mode !== mode) return undefined;
       const evaluation = evaluateElementsReference(elements, options);
@@ -379,6 +408,7 @@ export class NuiRuntimeEvaluationService {
           compiledTransformations.recipes !== options.transformationRecipes ||
           compiledTransformations.numericBindings !== options.transformationNumericBindingEntries) return undefined;
     }
+    if (captured.graphLineInspection && !prepared.input.moduleMaterialization?.selectedGraphLineProof) return undefined;
     const wire = prepared.input.inspectionSelector;
     if (selector && ((!transformation && selector.mode !== mode) || wire?.mode === "localRange" || wire?.mode === "moduleLoopBatch" || wire?.mode === "generatedLegacyRange" ||
         !sameScalarInspectionSelector(selector, wire))) return undefined;
