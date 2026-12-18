@@ -52,7 +52,8 @@ import {
 } from "../dsl/dslCanvasRevealRuntime";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
-import { canvasElementDrawingBounds } from "../geometry/canvasDrawingBounds";
+import { canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
+import { navigableMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { groupCanvasGeometry } from "../geometry/groupCanvasGeometry";
 import {
@@ -3354,11 +3355,37 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
           canvasLayerPresentation: layerPresentation
         });
+        // Reveal may admit the root declaration's render-only owner, never a
+        // semantic reference, materialized Module child, or guessed alias.
+        const authoredCompile = runtimePresentation?.sourceEditing?.compiled ?? effectiveCompiledDocument(currentState);
+        const statementIndex = sourceTarget.target.kind === "statement-owner" ? sourceTarget.target.sourceStatementIndex : undefined;
+        const statement = statementIndex === undefined ? undefined : authoredCompile?.statements[statementIndex];
+        const authoredMirror = statement?.kind === "element" && statement.type === "symmetricCopyLine" &&
+          !statement.enclosing && statementIndex !== undefined ? authoredCompile?.sourceElementsByStatementIndex.get(statementIndex) : undefined;
+        const mirrorOwner = authoredMirror && authoredCompile?.statementMap
+          ? sourceOwnerForRuntimeElementId(authoredCompile, authoredMirror.id)
+          : null;
+        const exactProjection = !graphBackedProjectedRequest || (runtimeProjection?.candidates.length === 1 &&
+          runtimeProjection.candidates[0] === authoredMirror?.id);
+        const rootMirror = authoredMirror && mirrorOwner?.kind === "ordinary" &&
+          mirrorOwner.sourceStatementIndex === statementIndex && exactProjection
+          ? runtimeElements.find(element => element.id === authoredMirror.id)
+          : undefined;
+        const mirrorBounds = rootMirror && !canvasModalMode()
+          ? canvasPathSegmentsDrawingBounds(navigableMirrorCopyPreviewGroups(
+              rootMirror,
+              currentEvaluation,
+              effectiveCanvasVisibleElementIds({ elements: runtimeElements, evaluation: currentEvaluation, canvasLayerPresentation: layerPresentation })
+            ).flatMap(group => group.segments))
+          : null;
+        const revealEligibility = rootMirror && mirrorBounds
+          ? new Set([...selectionEligibleIds, rootMirror.id])
+          : selectionEligibleIds;
         const revealPresentation = {
           elements: runtimeElements,
           effectiveVisibleElementIds,
           effectiveEnabledElementIds,
-          selectionEligibleElementIds: selectionEligibleIds
+          selectionEligibleElementIds: revealEligibility
         };
         const revealResult = graphBackedProjectedRequest
           ? sourceTarget.target.kind === "semantic" && projectedSemantic
@@ -3384,8 +3411,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
 
         const selectionIds = [...revealResult.runtimeElementIds];
         const primarySelectionId = revealResult.primaryRuntimeElementId;
-        let revealBounds = null;
-        if (selectionIds.length === 1) {
+        let revealBounds = primarySelectionId === rootMirror?.id ? mirrorBounds : null;
+        if (selectionIds.length === 1 && !revealBounds) {
           const containerTarget = canvasNavigationContainerTarget({
             runtimeElementIds: selectionIds,
             elements: runtimeElements,
@@ -3407,7 +3434,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           primarySelectionId,
           true,
           "requested",
-          currentEvaluationIsCurrent ? selectionEligibleIds : undefined,
+          currentEvaluationIsCurrent ? revealEligibility : undefined,
           runtimeElements,
           { preservePickMode: canvasModalCanvasOperationAllowed("reveal", canvasModalMode()) }
         )) {

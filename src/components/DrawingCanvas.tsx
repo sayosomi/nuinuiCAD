@@ -35,7 +35,7 @@ import { divisionPointGeometryKernel, polarPointGeometryKernel } from "../geomet
 import { anchorReferenceElementId, resolveDerivedPoint } from "../model/pointAnchors";
 import { CanvasCandidateMenus } from "./CanvasCandidateMenus";
 import { candidateWheelDeltaFor, canvasCandidatePopupForWheel, canvasCandidatePopupScrollport, canvasCandidateWheelPixels } from "./canvasCandidateWheel";
-import { CanvasOverlay, type MirrorCopyPreviewLabel } from "./CanvasOverlay";
+import { CanvasOverlay, type MirrorCopySelectionPath, type MirrorCopyPreviewLabel } from "./CanvasOverlay";
 import { CanvasPointCandidatePreview } from "./CanvasOverlapCandidateMenu";
 import { moduleInstanceSelectionFrameOverlays } from "./moduleInstanceSelectionFrame";
 import {
@@ -65,7 +65,8 @@ import {
   worldToScreen
 } from "./canvasViewport";
 import { VIEWPORT_ZOOM_STEP } from "../geometry/viewport";
-import { renderCanvasGeometry, visibleMirrorCopyPreviewGroups } from "./canvasRenderer";
+import { renderCanvasGeometry } from "./canvasRenderer";
+import { navigableMirrorCopyPreviewGroups, visibleMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspectionRuntime";
 import { canvasAuthoredPaintOrder } from "./canvasDrawOrder";
 import { canvasFillInteriorHitTest, projectCanvasFills } from "./canvasFillPresentation";
@@ -944,12 +945,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }>();
     if (!currentMirrorFrame || !evaluation.mirrorCopyPreviews?.size) return groupsByOwner;
     const owners = new Map(elements.map(owner => [owner.id, owner]));
-    for (const [id, preview] of evaluation.mirrorCopyPreviews) {
+    for (const id of evaluation.mirrorCopyPreviews.keys()) {
       const owner = owners.get(id);
-      if (owner?.type !== "symmetricCopyLine" || hostAdapter.runtimeElementIds?.has(id) ||
-          previewElementIds.has(id) || evaluation.errors.some(error => error.elementId === id)) continue;
-      const groups = visibleMirrorCopyPreviewGroups(id, preview, visibleElementIds)
-        .filter(group => Number.isFinite(group.stroke?.widthPx) && group.stroke.widthPx > 0 && group.segments.length > 0);
+      if (!owner || hostAdapter.runtimeElementIds?.has(id) || previewElementIds.has(id)) continue;
+      const groups = navigableMirrorCopyPreviewGroups(owner, evaluation, visibleElementIds);
       if (groups.length) groupsByOwner.set(id, { name: owner.name, groups });
     }
     return groupsByOwner;
@@ -958,15 +957,20 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const mirrorNavigation = useMemo(() => {
     const paths: NonNullable<Parameters<typeof hitTestCanvasGeometryAll>[0]["mirrorPreviewLines"]>[number][] = [];
     const identities = new Map<ElementId, CanvasIdentityCandidate>();
+    const selectionPaths: MirrorCopySelectionPath[] = [];
     for (const [id, { name, groups }] of mirrorNavigationGroups) {
-      const screenPaths = groups.flatMap(group => group.segments.map(segment =>
-        samplePathSegmentScreenPoints(segment, point => worldToScreen(point, viewportSize, canvasViewport))));
+      const screenPaths = groups.flatMap(group => group.segments.map(segment => {
+        const points = samplePathSegmentScreenPoints(segment,
+          point => worldToScreen(point, viewportSize, canvasViewport));
+        if (points.length > 1) selectionPaths.push({ ownerId: id, points, widthPx: group.stroke.widthPx });
+        return points;
+      }));
       const first = screenPaths[0]?.[0];
       if (!first) continue;
       paths.push({ elementId: id, name, paths: screenPaths });
       identities.set(id, { elementId: id, kind: "line", name, representativeScreen: first });
     }
-    return { paths, identities };
+    return { paths, identities, selectionPaths };
   }, [canvasViewport, mirrorNavigationGroups, viewportSize]);
   const selectionEligibleElementIds = useMemo(() => mirrorNavigationGroups.size
     ? new Set([...geometrySelectionEligibleIds, ...mirrorNavigationGroups.keys()])
@@ -4137,6 +4141,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             effectiveDrawingModifierStrokes={evaluation.effectiveDrawingModifierStrokes}
             overlayIdentityCandidates={displayOverlayIdentityCandidates}
             mirrorCopyPreviewLabels={mirrorCopyPreviewLabels}
+            mirrorCopySelectionPaths={mirrorNavigation.selectionPaths}
             showCanvasPointNames={showCanvasPointNames}
             showCanvasGeometryNames={showCanvasGeometryNames}
             hoveredElementIds={hoveredElementIds}

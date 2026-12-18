@@ -12,6 +12,7 @@ import type {
   ElementId
 } from "../types/geometry";
 import type { MirrorCopyPreview } from "../geometry/evaluationTypes";
+import { visibleMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import {
   canvasThemeColorForRole,
   LEGACY_CANVAS_THEME,
@@ -150,16 +151,6 @@ const strokeStyleForGeometry = ({
 
 const DEFAULT_GEOMETRY_LINE_WIDTH = 1;
 const EMPHASIZED_GEOMETRY_LINE_WIDTH = 1.2;
-
-export const visibleMirrorCopyPreviewGroups = (
-  ownerElementId: ElementId,
-  preview: MirrorCopyPreview,
-  visibleElementIds: ReadonlySet<ElementId>
-) => !visibleElementIds.has(ownerElementId)
-  ? []
-  : preview.groups.filter((group) =>
-      (!group.sourceElementId || visibleElementIds.has(group.sourceElementId)) && group.segments.length > 0
-    );
 
 const canvasPaintColor = (color: DrawingModifierStroke["color"], canvasTheme: CanvasTheme) =>
   color.kind === "fixed" ? color.hex : canvasThemeColorForRole(canvasTheme, color.role);
