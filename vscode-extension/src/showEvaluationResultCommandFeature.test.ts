@@ -3,7 +3,7 @@ import { createRustStdioParityClient } from "../../test/evaluationParitySupport"
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
-import { compileDslDocument, createModuleRuntimeContext, queryDslLocalImmutablePointEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, queryDslEvaluationResult, queryDslLocalImmutablePointEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -2536,6 +2536,23 @@ it.each([["ja", "縫い代の幅（mm）。"], ["en", "Seam allowance width (mm)
     expect(harness.pickers.at(-1)!.items).toEqual([{ label: "11", description: "= Pattern.SeamAllowance", copy: "11" }]);
   }
 );
+
+it("#2160 does not dispatch a compiler-only graph geometry selection", async () => {
+  const expression = "const Probe: number = Pattern.B#length";
+  const source = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()", expression].join("\n");
+  const library = ["nui 1", "export module Piece() {",
+    "  line B = segment(start: (0, 0), end: (3, 4))", "  export { B: B }", "}"].join("\n");
+  const harness = await graphSetup(source, { language: "en", sources: new Map([["file:///tmp/parts.nui", library]]) });
+  const caret = { line: 3, character: expression.indexOf("length") + 1 };
+  harness.fixture.editor.selection.active = caret;
+  const compiled = harness.authority()?.graphAuthority?.compiled;
+  expect(queryDslEvaluationResult(compiled!, caret)?.graphLineRead?.selection.kind).toBe("property");
+  await harness.run();
+  expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+  expect(harness.request).not.toHaveBeenCalled();
+  expect(harness.verifySaved).not.toHaveBeenCalled();
+  expect(harness.rust.get).not.toHaveBeenCalled();
+});
 
 it.each([false, true])("#2381 reads the defining saved Slot through import/re-export (forwarded=%s)", async forwarded => {
   const root = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",

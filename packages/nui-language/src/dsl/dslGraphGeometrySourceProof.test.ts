@@ -5,6 +5,7 @@ import {
 } from "../workspace-entry";
 import { compileDslDocument } from "./dslDocument";
 import { proveGraphLineRead } from "./dslGraphGeometrySourceProof";
+import { queryDslEvaluationResult, readDslEvaluationResult } from "./dslEvaluationResultQuery";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 
 const provider = [
@@ -37,7 +38,8 @@ const fixture = async () => {
     "instance First = defs::Alias(input: Axis)",
     "instance Second(enabled: false) = defs::Alias(input: Axis)",
     "const FirstLength: number = First.B#length",
-    "const SecondLength: number = Second.B#length"
+    "const SecondLength: number = Second.B#length",
+    "const Control: number = 17 + 23"
   ].join("\n");
   const documentId = documentIdFromHost("file:///proof/main.nui");
   const graph = await buildMultiDocumentImportGraph({
@@ -74,7 +76,7 @@ const fixture = async () => {
   const argument = compiled.moduleSemanticAnalysis!.rootScalarExpressionsByStatementId.get(distance.id)!
     .expression.geometryBuiltinArguments[1]!;
   return { compiled, direct: { id: direct.id, node: direct.node }, nested: { id: nested.id, node: nested.node },
-    distance, argument, first: { id: first.id, node: first.node }, second: { id: second.id, node: second.node } };
+    source, distance, argument, first: { id: first.id, node: first.node }, second: { id: second.id, node: second.node } };
 };
 
 describe("Graph selected line authority", () => {
@@ -123,6 +125,59 @@ describe("Graph selected line authority", () => {
     expect(prove(second, {
       ...compiled, moduleMaterialization: { ...materialization, elementIdBySourceStatementIndex }
     })).toBeNull();
+  });
+
+  it("selects actual Graph Source roles but does not request evaluation or publish an owner value", async () => {
+    const { compiled, source } = await fixture();
+    const at = (declaration: string, token: string, doc = compiled) => {
+      const lines = source.split("\n");
+      const line = lines.findIndex(row => row.startsWith(`const ${declaration}:`));
+      return queryDslEvaluationResult(doc, { line, character: lines[line]!.indexOf(token) + Math.min(1, token.length - 1) });
+    };
+    const direct = at("ALength", "length");
+    const nested = at("BLength", "length");
+    const builtin = at("Distance", "distance");
+    expect(direct?.graphLineRead?.selectedModuleInstanceIds).toHaveLength(1);
+    expect(nested?.graphLineRead?.selectedModuleInstanceIds).toHaveLength(2);
+    expect(builtin?.graphLineRead?.selectedModuleInstanceIds).toEqual(nested?.graphLineRead?.selectedModuleInstanceIds);
+    expect(builtin?.expression).toBe("distance(Axis#start, B.B#end)");
+    expect(builtin?.graphLineRead?.selection).toMatchObject({ kind: "builtinArgument", slot: 1 });
+    expect(builtin?.selector).toBeUndefined();
+    expect(at("Distance", "B.B#end")).toBeNull();
+    expect(at("BLength", "B.B")).toBeNull();
+    const first = at("FirstLength", "length");
+    const second = at("SecondLength", "length");
+    expect(first?.graphLineRead?.elementId).toBe(second?.graphLineRead?.elementId);
+    expect(first?.graphLineRead?.callerInstanceId).not.toBe(second?.graphLineRead?.callerInstanceId);
+    expect(second?.graphLineRead?.selectedModuleInstanceIds).toEqual([second?.graphLineRead?.callerInstanceId]);
+    expect(readDslEvaluationResult(first!, {
+      get computedScalarBindings(): never { throw new Error("legacy binding publication must not be consulted"); }
+    })).toBeNull();
+    const stale = { ...compiled, statementMap: { ...compiled.statementMap!, sourceRevision: 2 } };
+    expect(at("ALength", "length", stale)).toBeNull();
+    const runtimeProjection = compiled.moduleGeometryRuntime!;
+    const wrongCaller = {
+      ...compiled, moduleGeometryRuntime: { ...runtimeProjection, compiledLineExport: (
+        _path: readonly string[], name: string
+      ) => runtimeProjection.compiledLineExport?.(
+        compiled.moduleMaterialization!.runtimeIdentityByElementId.get(direct!.graphLineRead!.callerInstanceId)!.path, name
+      ) }
+    };
+    expect(at("SecondLength", "length", wrongCaller)).toBeNull();
+
+    let projectionCalls = 0;
+    const runtime = compiled.moduleGeometryRuntime!;
+    const counted = {
+      ...compiled, moduleGeometryRuntime: { ...runtime, compiledLineExport: (...args: Parameters<NonNullable<typeof runtime.compiledLineExport>>) => {
+        projectionCalls++;
+        return runtime.compiledLineExport?.(...args);
+      } }
+    };
+    expect(at("ALength", "ALength", counted)?.graphLineRead).toBeUndefined();
+    const arithmetic = at("Control", "+", counted);
+    expect(arithmetic?.selector).toBeDefined();
+    expect(arithmetic?.graphLineRead).toBeUndefined();
+    expect(projectionCalls).toBe(0);
   });
 
   it("refuses different nodes, spans, argument roles and backing substituted in the compiler table projection", async () => {

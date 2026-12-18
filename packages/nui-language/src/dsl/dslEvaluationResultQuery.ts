@@ -1,3 +1,4 @@
+import { proveGraphLineRead } from "./dslGraphGeometrySourceProof";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
@@ -115,6 +116,8 @@ type CorroboratedValue = EvaluationValue & {
 
 export type DslEvaluationResultTarget = {
   owner: BindingProof;
+  /** Compiler-proven Graph selection; not a runtime selector or publication. */
+  graphLineRead?: NonNullable<ReturnType<typeof proveGraphLineRead>>;
   reference?: BindingProof;
   selectedModuleInstanceIds?: readonly string[];
   moduleExport?: BindingProof;
@@ -3852,6 +3855,33 @@ export const queryDslEvaluationResult = (
     const root = owner.version.initializer;
     const initializer = owner.statement.payloadSpans.initializer;
     if (!root || !initializer || initializer.end - initializer.start > maxInspectionBytes) return null;
+    if (runtime && root.span.start >= initializer.start && root.span.end <= initializer.end) {
+      const proofToken = root.kind === "geometryProperty" && root.property === "length" ? root.propertySpan
+        : root.kind === "call" && root.name === "distance" ? root.nameSpan : undefined;
+      if (proofToken && classifyDslCaretHit(caretSpan(proofToken), local, logical.logicalText.length) !== "none") {
+        // A builtin operand authorizes its enclosing scalar call; selecting the
+        // geometry-only operand itself never creates a scalar row.
+        const operands = root.kind === "call"
+          ? compiled.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(owner.proof.statementId)
+            ?.expression.geometryBuiltinArguments : undefined;
+        const qualified = operands?.length === 2
+          ? operands.filter(operand => operand.reference.target?.kind === "deferredModuleExport") : [];
+        const selected = root.kind === "geometryProperty"
+          ? proveGraphLineRead(compiled, owner.proof.statementId, root, { kind: "property", span: proofToken })
+          : qualified.length === 1
+            ? proveGraphLineRead(compiled, owner.proof.statementId, root, {
+              kind: "builtinArgument", span: qualified[0]!.span, slot: qualified[0]!.argumentIndex
+            }) : null;
+        const physical = selected && physicalSpanForLogicalRange(map, logical, proofToken);
+        const token = physical && physical.segments.length === 1 ? physical.segments[0] : undefined;
+        if (selected && token && classifyDslCaretHit(token, offset, map.source.length) !== "none") {
+          return {
+            owner: owner.proof, token, graphLineRead: selected,
+            expression: logical.logicalText.slice(root.span.start, root.span.end), requiresExecutionOrdering
+          };
+        }
+      }
+    }
     const semanticReferences = compiled.moduleSemanticAnalysis?.rootScalarExpressionsByStatementId.get(owner.proof.statementId)
       ?.expression.references;
     const refsBySpan = new Map<string, ModuleScalarReference | null>();
@@ -4562,6 +4592,8 @@ export const readDslConditionEvaluationResult = (
 
 /** Consumes the canonical evaluation; never evaluates an expression in the UI. */
 export const readDslEvaluationResult = (target: DslEvaluationResultTarget, result: RuntimeScalarResults): EvaluationValue | null => {
+  // Compiler proof alone cannot publish a selected result or borrow an owner value.
+  if (target.graphLineRead) return null;
   const selector = target.selector;
   const ordered = selector?.mode === "ordered" || target.requiresExecutionOrdering;
   const read = (binding: BindingProof, allowHistoryOnly: boolean) => {

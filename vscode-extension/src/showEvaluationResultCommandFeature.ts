@@ -537,6 +537,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
         proof.semantic.compiled !== selectedRoot.compiled)) return setReason(text.unavailable);
     const semantic = proof.semantic.compiled;
     const declaration = selectedRoot ? null : queryDslEvaluationResult(semantic, caret);
+    // The compiler-only proof is not a request until selected observation is wired.
+    if (declaration?.graphLineRead) return setReason(text.noValue);
     const graph = proof.graphAuthority;
     const condition = declaration || graph ? null : queryDslConditionEvaluationResult(semantic, caret);
     const drawable = declaration || condition || graph ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);

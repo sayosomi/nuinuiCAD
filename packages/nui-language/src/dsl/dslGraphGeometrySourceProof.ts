@@ -97,7 +97,7 @@ export const proveGraphLineRead = (
   const path = origin?.runtimeInstancePath;
   const backingIdentity = materialization.runtimeIdentityByElementId.get(elementId);
   const receipt = (backingSource: QualifiedIdentity, ids: readonly string[]) => ({
-    node, elementId, callerInstanceId: caller.id, selectedModuleInstanceIds: ids,
+    node, selection, elementId, callerInstanceId: caller.id, selectedModuleInstanceIds: ids,
     backingSource, stagePath: ["final"] as const
   });
   // A forwarded parameter can point back into the root. Its geometry does not
