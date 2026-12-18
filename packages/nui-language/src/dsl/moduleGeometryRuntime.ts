@@ -102,6 +102,12 @@ export type ModuleGeometryRuntimeCompilation = {
   parameterBindingsByDrawableId?: ReadonlyMap<ElementId, readonly ModuleDrawableParameterBinding[]>;
   parameterOccurrenceSources?: readonly ModuleParameterOccurrence<ForGroupOccurrenceInputTargetSource>[];
   parameterOccurrenceRequests?: readonly ModuleParameterOccurrenceRequest[];
+  /** A projection of the existing compiler export table; performs no resolution. */
+  compiledLineExport?: (path: readonly string[], name: string) => {
+    exported: Extract<ResolvedModuleExport, { kind: "geometry" }>;
+    elementId: ElementId;
+    stagePath?: readonly string[];
+  } | undefined;
   /** Exact root authored member lookup for ordinary drawable exports. */
   resolveRootAuthoredDrawableMember?: (statementIndex: number, receiver: DslReferencePath, memberName: string) => ElementId | null;
   resolvePropertyTarget: (
@@ -848,6 +854,12 @@ export const buildModuleGeometryRuntime = ({
     geometryInputTargetSourcesByRuntimeElementId,
     parameterBindingsByDrawableId,
     ...(parameterOccurrenceSources.length ? { parameterOccurrenceSources } : {}),
+    compiledLineExport: (path, name) => {
+      const entry = exportsByPath.get(pathKey(path))?.get(name);
+      return entry?.alias.kind === "line" ? {
+        exported: entry.exported, elementId: entry.alias.elementId, stagePath: entry.alias.stagePath
+      } : undefined;
+    },
     resolveRootAuthoredDrawableMember,
     resolvePropertyTarget,
     resolveBuiltinTarget,
