@@ -174,7 +174,10 @@ A direct numeric `pathDistance(path: <?>, point1: A, point2: B)` declaration
 also accepts markers in its named path and point arguments. A pick resolves
 only that argument; the final pick is rejected if the points cannot be
 located on the path. These rules do not apply to nested expressions or to
-output.
+output. The same direct calls can occupy either the x or the y input of
+an ordinary coordinate point (with a literal in its other input). The point
+and its dependent geometry wait until all its operands are filled; they
+are never drawn at substitute coordinates.
 
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also

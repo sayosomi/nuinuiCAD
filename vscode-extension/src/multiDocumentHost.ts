@@ -2041,7 +2041,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
     if (!targets || !compiled.unassignedReferenceDraft || !artifact || !document.getText() ||
         artifact.source !== graph.rootSource || !edit.replacement ||
-        compiled.unassignedReferenceDraft.missingScalarGeometryBindingId && !isUnassignedScalarGeometryName(edit.replacement)) return false;
+        (compiled.unassignedReferenceDraft.missingScalarGeometryBindingId || compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId) &&
+        !isUnassignedScalarGeometryName(edit.replacement)) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
@@ -2142,7 +2143,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
     const completingScalarGeometry = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryBindingId : undefined;
-    if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingScalarGeometry) return true;
+    const completingCoordinate = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId : undefined;
+    if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingScalarGeometry && !completingCoordinate) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2199,6 +2201,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       }
       const enabled = evaluated.effectiveEnabledElementIds;
       const observed = evaluated.evaluatedElementIds;
+      if (completingCoordinate) {
+        const point = evaluated.computedGeometry.get(completingCoordinate);
+        if (point?.kind !== "point" || !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+            !observed || !enabled || [...releasedElements].some(id => !observed.has(id) ||
+              enabled.has(id) && !evaluated.computedGeometry.has(id))) return false;
+      }
       const exact = () => current.isCurrent() && valid();
       return Boolean(enabled && observed &&
         !evaluated.errors.some(error => releasedElements.has(error.elementId)) &&

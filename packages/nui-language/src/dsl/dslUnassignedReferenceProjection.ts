@@ -19,6 +19,8 @@ export type UnassignedReferenceDraft = {
   rootStagePhase?: RootStageUnassignedPhase;
   /** Authored binding retained for analysis only until its direct geometry operands are complete. */
   missingScalarGeometryBindingId?: import("../scalars/bindingCatalog").BindingId;
+  /** Stable retained identity of a withheld coordinate point, until real evaluation completes it. */
+  missingScalarGeometryCoordinateId?: import("../model/cadDocumentTypes").ElementId;
 };
 
 type Compile = (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument;

@@ -28104,24 +28104,30 @@ describe("#2570 same-Group registered stage authority", () => {
 });
 
 it.each([
-  { expression: "angle(<?>,<?>)", slots: ["0", "1"], replacements: ["A", "B"], expected: 1 },
-  { expression: "angle(<?>,<?>)", slots: ["1", "0"], replacements: ["B", "A"], expected: 1 },
-  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)",
+  { expression: "angle(<?>,<?>)", coordinate: null, slots: ["0", "1"], replacements: ["A", "B"], expected: 1 },
+  { expression: "angle(<?>,<?>)", coordinate: null, slots: ["1", "0"], replacements: ["B", "A"], expected: 1 },
+  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)", coordinate: null,
     slots: ["path", "point1", "point2"], replacements: ["L", "A", "B"], expected: 41 },
-  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)",
+  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)", coordinate: null,
     slots: ["point2", "path", "point1"], replacements: ["B", "L", "A"], expected: 41 },
-  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)",
+  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)", coordinate: null,
     slots: ["point1", "point2", "path"], replacements: ["A", "B", "L"], expected: 41 },
-  { expression: "pathDistance(point2:<?>, path:L, point1:A)",
+  { expression: "pathDistance(point2:<?>, path:L, point1:A)", coordinate: null,
     slots: ["point2"], replacements: ["Off"], expected: null },
-  { expression: "pathDistance(point2:A, path:<?>, point1:A)",
-    slots: ["path"], replacements: ["ZeroLength"], expected: null }
-])("#2570 direct scalar marker registered Pick: $expression $slots $replacements", async ({expression,slots,replacements,expected}) => {
+  { expression: "pathDistance(point2:A, path:<?>, point1:A)", coordinate: null,
+    slots: ["path"], replacements: ["ZeroLength"], expected: null },
+  { expression: "angle(<?>,<?>)", coordinate: "x", slots: ["1", "0"], replacements: ["B", "A"], expected: 0 },
+  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)", coordinate: "y",
+    slots: ["path", "point1", "point2"], replacements: ["L", "A", "B"], expected: 40 },
+  { expression: "pathDistance(point2:<?>, path:L, point1:A)", coordinate: "x",
+    slots: ["point2"], replacements: ["Off"], expected: null }
+])("#2570 direct scalar marker registered Pick: $expression $slots $replacements", async ({expression,coordinate,slots,replacements,expected}) => {
   const source = [
     "nui 1", "const V: number = 99", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
     "line L = segment(start:A,end:B)", "line ZeroLength = segment(start:A,end:A)", "point Off = coordinate(x:10,y:10)",
-    "group G {", ` const V: number = ${expression}`, " const Pass: number = V + 1",
-    " point Out = coordinate(x:Pass,y:3)", " point Tail = offset(from:Out,dx:1,dy:1)",
+    "group G {", ...(coordinate ? [
+      ` point Out = coordinate(x:${coordinate === "x" ? expression : "7"},y:${coordinate === "y" ? expression : "3"})`
+    ] : [` const V: number = ${expression}`, " const Pass: number = V + 1", " point Out = coordinate(x:Pass,y:3)"]), " point Tail = offset(from:Out,dx:1,dy:1)",
     " point Keep = coordinate(x:25,y:80)", "}", "const Independent: number = V + 2",
     "point Other = coordinate(x:Independent,y:1)", ""
   ].filter(line => !line.startsWith("line ZeroLength") || replacements.includes("ZeroLength")).join("\n");
@@ -28205,6 +28211,7 @@ it.each([
       if (expected === null) {
         mocks.evaluateRust = async input => {
           const result = await rust.evaluateInput(input);
+          for (const error of result.errors) invalidIssues.push(`${error.elementName}:${error.message}`);
           for (const binding of result.computedScalarBindings ?? []) {
             if (binding.evaluation.status === "error") invalidIssues.push(binding.evaluation.issueCode);
           }
@@ -28214,7 +28221,8 @@ it.each([
       await emit({...result,status:"confirmed",resultKind:"geometry",references:[{base:replacement}]});
       if (expected === null) {
         await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(beforeErrorCount));
-        expect(invalidIssues).toContain(replacement === "Off"
+        if (coordinate) expect(invalidIssues).toContainEqual(expect.stringMatching(/^Out:.*pathDistance.*point2.*path/));
+        else expect(invalidIssues).toContain(replacement === "Off"
           ? "evaluation-path-distance-off-source-point2" : "evaluation-path-distance-invalid-source");
         expect(doc.getText()).toBe(sourceNow);
         expect(edits).toEqual([]);
@@ -28238,7 +28246,7 @@ it.each([
     expect(actual.errors).toEqual([]);
     expect([...actual.computedGeometry.values()].filter(e=>e.name==="Other"||e.name==="Keep"||e.name==="Out"))
       .toEqual(expect.arrayContaining([expect.objectContaining({name:"Other",x:101,y:1}),
-        expect.objectContaining({name:"Keep",x:25,y:80}),expect.objectContaining({name:"Out",x:expected,y:3})]));
+        expect.objectContaining({name:"Keep",x:25,y:80}),expect.objectContaining({name:"Out",x:coordinate === "y" ? 7 : expected,y:coordinate === "y" ? expected : 3})]));
   } finally {
     canvas.dispose();
     await rust.dispose();

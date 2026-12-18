@@ -33,14 +33,25 @@ export const projectScalarGeometryUnassignedReference = (
       (context && (!root || !context.graph.valid || root.statements !== authored.statements ||
         context.graph.nodes.size !== 1 || context.graph.rootSource.normalizedSource !== authored.sourceMap.source ||
         context.graph.rootSource.sourceRevision !== authored.sourceRevision))) return;
-  const declarations = authored.statements.flatMap((item, index) =>
-    item.kind === "typedDeclaration" && item.initializer.includes(marker) ? [{ item, index }] : []);
+  const declarations = authored.statements.flatMap((item, index) => {
+    if (item.kind === "typedDeclaration" && item.initializer.includes(marker)) {
+      return [{ index, expression: item.initializer, span: item.payloadSpans?.initializer, coordinate: false }];
+    }
+    if (item.kind !== "element" || item.construction !== "coordinate") return [];
+    return item.attrs.flatMap(attr => (attr.key === "x" || attr.key === "y") && attr.value.includes(marker)
+      ? [{ index, expression: attr.value, span: {start: attr.valueStart,end: attr.valueEnd}, coordinate: true, key: attr.key }]
+      : []);
+  });
   if (declarations.length !== 1) return;
-  const { item, index } = declarations[0]!;
-  const initial = item.payloadSpans?.initializer;
-  const operands = scanUnassignedScalarGeometryCall(item.initializer);
+  const { index, expression, span: initial, coordinate } = declarations[0]!;
+  const item = authored.statements[index]!;
+  const operands = scanUnassignedScalarGeometryCall(expression);
   const logical = authored.sourceMap.statements.find(s => s.range.from === item.documentRange?.from);
   if (!initial || !operands || !logical) return;
+  if (coordinate && (item.kind !== "element" || item.category !== "point" || item.exported ||
+      item.extractPart || item.attrs.length !== 2 || new Set(item.attrs.map(attr => attr.key)).size !== 2 ||
+      item.attrs.some(attr => !["x","y"].includes(attr.key) || attr.value !== expression &&
+        !/^[-+]?\d+(?:\.\d+)?$/u.test(attr.value)))) return;
   const slots: GraphUnassignedReferenceTarget[] = [];
   const retainedOperands = new Set<number>();
   for (const { arg, ordinal, geometryInterface } of operands) {
@@ -71,7 +82,7 @@ export const projectScalarGeometryUnassignedReference = (
   for (const [at, statement] of authored.statements.entries()) {
     const parent = statement.enclosing;
     if (parent && (parent.branch !== "then" || !groups.has(parent.statementIndex))) return;
-    if (statement.kind === "version" || statement.kind === "blockEnd") continue;
+    if (statement.kind === "version" || statement.kind === "blockEnd" || coordinate && at === index) continue;
     if (statement.kind === "group" && !statement.attrs.length) { groups.add(at); continue; }
     if (statement.kind === "typedDeclaration" && !statement.exported && statement.valueType?.kind === "number" &&
         (at === index || simpleScalar.test(statement.initializer) && !/[\p{ID_Continue}]\s*\(/u.test(statement.initializer))) continue;
@@ -86,14 +97,18 @@ export const projectScalarGeometryUnassignedReference = (
   const elementIdByStatementIndex = new Map([...base.sourceElementsByStatementIndex].map(([at, e]) => [at, e.id]));
   const analysis = analyzeTypedDeclarations({ statements: authored.statements, stableStatementIdByIndex: ids,
     reconciledContainers: { elements, elementIdByStatementIndex }, spans: base.spans, sourceNamespace: namespace,
-    stagedRootScalarReferenceRoles: true, analysisOnlyMissingInitializerIndex: index });
+    stagedRootScalarReferenceRoles: true, ...(coordinate ? {} : { analysisOnlyMissingInitializerIndex: index }) });
   const bindings = analysis.analysis?.bindingAnalysis;
-  if (!bindings || analysis.diagnostics.length) return;
-  const initialBinding = bindings.catalog.bindings.find(b => b.statementIndex === index);
-  if (!initialBinding || analysis.analysis?.typedInitializerByBindingId.has(initialBinding.id)) return;
-  const numeric = compileNumericBindings({ statements: authored.statements, elements, elementIdByStatementIndex,
-    bindingAnalysis: bindings, spans: base.spans, sourceNamespace: namespace, stagedRootScalarReferenceRoles: true });
-  if (numeric.diagnostics.length) return;
+  if (analysis.diagnostics.length) return;
+  // No scalar catalog is necessary in a drawing with no scalar declarations.
+  if (!bindings && authored.statements.some(statement => statement.kind === "typedDeclaration")) return;
+  const initialBinding = coordinate ? undefined : bindings?.catalog.bindings.find(b => b.statementIndex === index);
+  const coordinateId = coordinate ? elementIdByStatementIndex.get(index) : undefined;
+  if (coordinate ? !coordinateId : !initialBinding || analysis.analysis?.typedInitializerByBindingId.has(initialBinding.id)) return;
+  const numeric = bindings && compileNumericBindings({ statements: authored.statements, elements, elementIdByStatementIndex,
+    bindingAnalysis: bindings, spans: base.spans, sourceNamespace: namespace, stagedRootScalarReferenceRoles: true,
+    ...(coordinate ? { includeStatement: (_statement, at) => at !== index } : {}) });
+  if (numeric?.diagnostics.length) return;
   // Index each edge once. Enumerating the full document for every newly
   // affected owner turns ordinary long dependency chains into quadratic work.
   const addReader = <T,>(readers: Map<T, Set<T>>, target: T, reader: T) => {
@@ -101,22 +116,22 @@ export const projectScalarGeometryUnassignedReference = (
     current.add(reader);
     readers.set(target, current);
   };
-  const bindingReaders = new Map<typeof initialBinding.id, Set<typeof initialBinding.id>>();
-  for (const [reader, links] of bindings.graph.edgesByFromBindingId) {
+  const bindingReaders = new Map<NonNullable<typeof initialBinding>["id"], Set<NonNullable<typeof initialBinding>["id"]>>();
+  for (const [reader, links] of bindings?.graph.edgesByFromBindingId ?? []) {
     for (const link of links) addReader(bindingReaders, link.toBindingId, reader);
   }
   const statementReaders = new Map<number, Set<number>>();
   for (const edge of graph.edges) {
     if (!edge.reason) addReader(statementReaders, edge.to.statementIndex, edge.from.statementIndex);
   }
-  const affected = new Set<number>();
-  const affectedBindings = new Set([initialBinding.id]);
+  const affected = new Set<number>([index]);
+  const affectedBindings = new Set(initialBinding ? [initialBinding.id] : []);
   for (const id of affectedBindings) {
-    const binding = bindings.catalog.bindingsById.get(id);
+    const binding = bindings?.catalog.bindingsById.get(id);
     if (!binding) return;
     affected.add(binding.statementIndex);
     for (const reader of bindingReaders.get(id) ?? []) affectedBindings.add(reader);
-    for (const use of numeric.consumerReferencesByBindingId.get(id) ?? []) {
+    for (const use of numeric?.consumerReferencesByBindingId.get(id) ?? []) {
       const owner = parsePropertyBindingOccurrenceKey(use.occurrenceKey);
       if (!owner) return;
       affected.add(owner.statementIndex);
@@ -146,11 +161,11 @@ export const projectScalarGeometryUnassignedReference = (
       [...projectedIds].some(([at, id]) => compiled.statementMap?.statementIdByStatementIndex?.get(at) !== id) ||
       compiled.scalarProgram?.statements.some(statement => affectedBindings.has(statement.bindingId))) return;
   const retainedBindings = compiled.bindingAnalysis;
-  for (const [reader, edges] of bindings.graph.edgesByFromBindingId) {
+  for (const [reader, edges] of bindings?.graph.edgesByFromBindingId ?? []) {
     if (affectedBindings.has(reader)) continue;
     const expected = edges.map(edge => edge.toBindingId);
     const actual = retainedBindings?.graph.edgesByFromBindingId.get(reader)?.map(edge => edge.toBindingId) ?? [];
     if (expected.length !== actual.length || expected.some((id, i) => id !== actual[i])) return;
   }
-  return { index, slots, ids, draft: { compiled, excludedStatementIds: excluded, missingScalarGeometryBindingId: initialBinding.id } };
+  return { index, slots, ids, draft: { compiled, excludedStatementIds: excluded, ...(initialBinding ? { missingScalarGeometryBindingId: initialBinding.id } : { missingScalarGeometryCoordinateId: coordinateId }) } };
 };

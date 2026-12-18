@@ -1210,25 +1210,40 @@ export const compileDslDocument = (
         authored.statements[rootStage.statementIndex]!.line))
     };
   }
-  if (!options.skipScalarGeometryUnassignedDraft && options.sourcePurpose !== "formal-output" &&
-      authored.statements.some(item => item.kind === "typedDeclaration" && /^(?:angle|pathDistance)\s*\(/u.test(item.initializer) &&
-        item.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) {
+  const markedCoordinate = authored.statements.findIndex(item => {
+    if (item.kind !== "element" || item.construction !== "coordinate" || !item.attrs.some(attr =>
+      (attr.key === "x" || attr.key === "y") && /^(?:angle|pathDistance)\s*\(/u.test(attr.value) &&
+      attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return false;
+    for (let parent = item.enclosing; parent;) {
+      const owner = authored.statements[parent.statementIndex];
+      if (parent.branch !== "then" || owner?.kind !== "group") return false;
+      parent = owner.enclosing;
+    }
+    return true;
+  });
+  if (!options.skipScalarGeometryUnassignedDraft && (markedCoordinate >= 0 ||
+      options.sourcePurpose !== "formal-output" && authored.statements.some(item => item.kind === "typedDeclaration" &&
+        /^(?:angle|pathDistance)\s*\(/u.test(item.initializer) && item.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)))) {
     const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: undefined,
       skipScalarGeometryUnassignedDraft: true });
-    const scalarGeometry = projectScalarGeometryUnassignedReference(authored, options, base,
+    const draft = projectScalarGeometryUnassignedReference(authored, options, base,
       (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed }));
-    if (scalarGeometry) return {
+    if (draft) return {
       ...base,
       document: null,
       statementMap: buildStatementMap(authored.statements, sourceLines.length,
         new Map([...base.sourceElementsByStatementIndex].map(([index, element]) => [index, element.id])),
-        undefined, undefined, scalarGeometry.ids),
+        undefined, undefined, draft.ids),
       moduleSemanticAnalysis: options.moduleRuntimeContext?.documentFor(options.moduleRuntimeContext.rootDocumentId)?.moduleSemanticAnalysis,
       moduleRuntimeContext: options.moduleRuntimeContext,
-      graphUnassignedReferenceTargets: new Map([[scalarGeometry.index, scalarGeometry.slots]]),
-      unassignedReferenceDraft: scalarGeometry.draft,
-      diagnostics: scalarGeometry.slots.map(slot => rootStageUnassignedDiagnostic(slot, scalarGeometry.index, authored.statements[scalarGeometry.index]!.line))
+      graphUnassignedReferenceTargets: new Map([[draft.index, draft.slots]]),
+      unassignedReferenceDraft: draft.draft,
+      diagnostics: draft.slots.map(slot => rootStageUnassignedDiagnostic(slot, draft.index, authored.statements[draft.index]!.line))
     };
+    if (markedCoordinate >= 0) return { ...base, document: null, diagnostics: [...base.diagnostics, {
+      code: UNASSIGNED_GEOMETRY_REFERENCE_CODE, severity: "error", line: authored.statements[markedCoordinate]!.line,
+      column: 1, statementIndex: markedCoordinate, message: "座標式の幾何参照が未指定です。"
+    }] };
   }
   const extractHeadMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? (() => {
     // The draft projection keeps the Extract head and its original ordinals.

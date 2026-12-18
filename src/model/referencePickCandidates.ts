@@ -1087,7 +1087,7 @@ export const referencePickCandidates = ({
       reference = { ...reference, occurrenceIndex: candidateGeometry.generatedOccurrenceIndex };
     }
 
-    if (target && compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId &&
+    if (target && (compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId || compiled.unassignedReferenceDraft?.missingScalarGeometryCoordinateId) &&
         (reference.pointKey || reference.authoredMember || reference.occurrenceIndex !== undefined ||
           !isUnassignedScalarGeometryName(reference.base) ||
           (target.expectedGeometryInterface === "point" ? geometry.kind !== "point" : geometry.kind === "point"))) continue;

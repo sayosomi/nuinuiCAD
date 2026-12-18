@@ -405,3 +405,36 @@ describe("#2570 direct pathDistance authoring carrier", () => {
     expect(draft.graphUnassignedReferenceTargets).toBeUndefined();
   });
 });
+
+describe("#2570 coordinate direct scalar geometry cells", () => {
+  const source = (line: string) => ["nui 1", "point A = coordinate(x:0,y:0)",
+    "point B = coordinate(x:40,y:0)", "line L = segment(start:A,end:B)", line].join("\n");
+  it.each([
+    "point Pending = coordinate(x:angle(<?>,B),y:5)",
+    "point Pending = coordinate(x:5,y:pathDistance(point1:A,path:<?>,point2:B))"
+  ])("holds the authored point out of formal Output: %s", async line => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const { compileDslDocument } = await import("./dslDocument");
+    const text = source(line);
+    const current = compileFreshCanonicalText(text,true).currentCompiled;
+    expect(current.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A","B","L"]);
+    const output = compileDslDocument(text,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true});
+    expect(output.document).toBeNull();
+    expect(output.unassignedReferenceDraft).toBeUndefined();
+  });
+
+  it.each([
+    "point Pending = coordinate(x:angle(<?>, B), y:angle(A, <?>))",
+    "point Pending = coordinate(x:angle(<?>, B)+1, y:5)",
+    "point Pending = coordinate(x:angle(<?>, Missing), y:5)",
+    "point Pending = coordinate(x:angle(<?>, L), y:5)",
+    "point Pending = coordinate(x:angle(<?>, Pending), y:5)",
+    "point Pending = offset(from:A,dx:angle(<?>, B),dy:5)",
+    "example {\n point Pending = coordinate(x:angle(<?>, B),y:5)\n}"
+  ])("does not authorize unsupported coordinate scope or shape: %s", async line => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const compiled = compileFreshCanonicalText(source(line),true).currentCompiled;
+    expect(compiled.unassignedReferenceDraft).toBeUndefined();
+    expect(compiled.graphUnassignedReferenceTargets).toBeUndefined();
+  });
+});
