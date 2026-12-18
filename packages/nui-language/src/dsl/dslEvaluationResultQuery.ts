@@ -3957,7 +3957,7 @@ export const queryDslEvaluationResult = (
     const moduleReferenceAt = (node: Extract<TypedScalarExpression, { kind: "reference" }>) =>
       refsBySpan.get(`${node.nameSpan.start}:${node.nameSpan.end}`);
     const admitsGraphNode = (node: TypedScalarExpression): boolean => {
-      if (graphMappedRead?.node === node || graphMappedRead?.index === node || graphGeneratedRead?.node === node) return true;
+      if (graphMappedRead?.node === node || graphMappedRead?.index === node || graphGeneratedRead?.node === node || graphGeneratedRead?.index === node) return true;
       if (node.kind === "geometryProperty" || node.kind === "call" && node.args.some(arg => arg.kind !== "scalar")) {
         return false;
       }
@@ -3988,7 +3988,8 @@ export const queryDslEvaluationResult = (
         return true;
       } : undefined, recordFieldAt, maxInspectionNodes, undefined, undefined,
       recordWork < maxInspectionNodes ? chargeRecordWork : undefined);
-    if (!selected || graphGeneratedRead && selected.path.length > 0) return null;
+    if (!selected || graphGeneratedRead && selected.path.length > 0 &&
+        (selected.path.length !== 1 || selected.path[0]?.role !== "index" || selected.node !== graphGeneratedRead.index)) return null;
     if (selected.node.kind === "reference") {
       const site = moduleReferenceAt(selected.node);
       if (site !== undefined) {
@@ -4020,7 +4021,7 @@ export const queryDslEvaluationResult = (
       : { ...address, mode: "ordinary" };
     tokenSpan = selected.tokenSpan;
     authored = { node: selected.node, logical };
-    const expressionSpan = selectedRecordField || selected.node.kind === "collectionIndex" ||
+    const expressionSpan = selectedRecordField || graphGeneratedRead?.index === selected.node || selected.node.kind === "collectionIndex" ||
       selected.node.kind === "geometryProperty" && (isInspectionCollectionLength(selected.node) ||
         selected.node.geometryCollectionPropertyArgument !== undefined || graphGeneratedRead !== undefined) ||
       selected.node.kind === "binary" && selected.node.operator === "??" && selected.node.left.kind === "optionalMember"
@@ -4961,15 +4962,17 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
     const read = target.graphGeneratedRead;
     const capture = result.inspectionResult;
     const echo = capture?.selector;
-    const index = capture?.status === "ok" ? capture.nodes[1] : undefined;
+    const selectedIndex = selector?.targetPath.length === 1 && selector.targetPath[0]?.role === "index";
+    const index = capture?.status === "ok" ? capture.nodes[selectedIndex ? 0 : 1] : undefined;
     if (!selector || selector.mode !== "ordered" || selector.graphLineCallerId !== undefined ||
         !echo || echo.ownerKind !== undefined || echo.mode !== "ordered" || echo.graphLineCallerId !== undefined ||
         selector.bindingId !== echo.bindingId || selector.sourceOrder !== echo.sourceOrder ||
         selector.statementId !== echo.statementId || selector.versionId !== echo.versionId ||
-        selector.targetPath.length || echo.targetPath.length || !sameSpan(selector.rootSpan, read.node.span) ||
-        !sameSpan(selector.rootSpan, echo.rootSpan) || !sameSpan(selector.targetSpan, read.node.span) ||
+        (!selectedIndex && selector.targetPath.length > 0) || selector.targetPath.length !== echo.targetPath.length ||
+        selector.targetPath.some((role, position) => !sameInspectionRole(role, echo.targetPath[position]!)) || !sameSpan(selector.rootSpan, read.node.span) ||
+        !sameSpan(selector.rootSpan, echo.rootSpan) || !sameSpan(selector.targetSpan, selectedIndex ? read.index.span : read.node.span) ||
         !sameSpan(selector.targetSpan, echo.targetSpan) || capture?.status !== "ok" ||
-        !index || index.path.length !== 1 || index.path[0]?.role !== "index" ||
+        !index || index.path.length !== (selectedIndex ? 0 : 1) || (!selectedIndex && index.path[0]?.role !== "index") ||
         index.value.kind !== "number" || !Number.isSafeInteger(index.value.value) || index.value.value < 0 ||
         !sameSpan(index.span, read.index.span)) return null;
     const ordinal = index.value.value;
@@ -4983,8 +4986,9 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
       actual = row.generatedElementId;
     }
     const geometry = actual === undefined ? undefined : result.computedGeometry?.get(actual);
-    return geometry?.kind === "line" && owner.kind === "number" && capture.ownerRoot.kind === "number" &&
-      Object.is(owner.value, capture.ownerRoot.value) && Object.is(owner.value, geometry.length) ? owner : null;
+    if (geometry?.kind !== "line" || owner.kind !== "number" || capture.ownerRoot.kind !== "number" ||
+        !Object.is(owner.value, capture.ownerRoot.value) || !Object.is(owner.value, geometry.length)) return null;
+    return selectedIndex ? index.value : owner;
   }
   if (target.graphMappedRead) {
     const read = target.graphMappedRead;

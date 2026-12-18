@@ -723,6 +723,12 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(read.selection.kind === "property" ? { lengthPresentation: { kind: "drawable", elementId: read.elementId } } : {})
       }, evaluated.evaluation, locale)]);
     }
+    if (target.value.graphGeneratedRead && selector?.targetPath.length === 1 &&
+        selector.targetPath[0]?.role === "index") {
+      // The reader above already proves the selected index against the actual
+      // generated occurrence and its committed owner result.
+      return setResults([successRowFor(value, { expression: target.value.expression })]);
+    }
     const documentationDetail = selectModuleDocumentationMarkdown(
       target.value.moduleExportDocumentation, displayLanguage
     )?.split("\n", 1)[0];

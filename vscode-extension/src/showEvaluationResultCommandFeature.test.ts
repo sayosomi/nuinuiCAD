@@ -2803,7 +2803,8 @@ it("#2160 graph generated line requires its actually observed ordinal and exact 
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  let actual: EvaluationPayload | undefined;
+  harness.request.mockImplementation(async input => (actual = await rust.evaluateInput(input)));
   try {
     let copies = 0;
     for (const [line, token, delta, expected] of [[6, "H", 0, "50"], [6, "[", 0, "50"],
@@ -2829,8 +2830,21 @@ it("#2160 graph generated line requires its actually observed ordinal and exact 
     }
     harness.fixture.editor.selection.active = { line: 6, character: lines[6]!.indexOf("+") };
     await harness.run();
-    expect(harness.request).toHaveBeenCalledTimes(4);
-    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    const indexCaret = harness.fixture.editor.selection.active;
+    const compiled = harness.authority()?.graphAuthority?.compiled;
+    const indexTarget = queryDslEvaluationResult(compiled!, indexCaret);
+    expect(indexTarget?.selector?.targetPath).toEqual([{ role: "index" }]);
+    expect(indexTarget?.expression).toBe("0 + 1");
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    const indexOptions = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+    const indexReference = evaluateElementsReference(compiled!.document.elements, { ...indexOptions, inspectionSelector: indexTarget!.selector });
+    expect(actual?.inspectionResult).toEqual(indexReference.inspectionResult);
+    expect(readDslEvaluationResult(indexTarget!, indexReference)).toEqual({ kind: "number", value: 1 });
+    const indexPicker = harness.pickers.at(-1)!;
+    expect(indexPicker.items.map(row => row.label)).toEqual(["1"]);
+    indexPicker.select(0);
+    indexPicker.accept();
+    await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenLastCalledWith("1"));
     harness.request.mockImplementationOnce(async input => {
       const payload = await rust.evaluateInput(input);
       return {
@@ -2840,11 +2854,11 @@ it("#2160 graph generated line requires its actually observed ordinal and exact 
           : row)
       };
     });
-    harness.fixture.editor.selection.active = { line: 6, character: lines[6]!.indexOf("length") + 1 };
+    harness.fixture.editor.selection.active = indexCaret;
     await harness.run();
-    expect(harness.request).toHaveBeenCalledTimes(5);
+    expect(harness.request).toHaveBeenCalledTimes(6);
     expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
-    expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(5);
   } finally {
     await rust.dispose();
   }
