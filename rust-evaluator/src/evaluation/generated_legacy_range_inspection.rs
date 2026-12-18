@@ -32,7 +32,12 @@ pub(super) struct GeneratedLegacySelector {
     template_statement_index: usize,
     pub(super) parameter_key: String,
     normalized_expression: String,
-    operator_span: WireSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operator_span: Option<WireSpan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_span: Option<WireSpan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference_binding_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -66,17 +71,41 @@ impl GeneratedLegacySelector {
             || selector.owner_statement_index >= selector.template_statement_index
             || selector.template_statement_index as u64 > 9_007_199_254_740_991
             || !matches!(selector.parameter_key.as_str(), "x" | "y")
-            || selector.operator_span.start == 0
-            || selector.operator_span.start.checked_add(1) != Some(selector.operator_span.end)
         {
             return None;
         }
-        let mut units = selector
-            .normalized_expression
-            .encode_utf16()
-            .skip(selector.operator_span.start);
-        let operator = units.next()?;
-        (matches!(operator, 43 | 45) && units.next().is_some()).then_some(selector)
+        // Distinguish omitted keys from explicit null before admitting either
+        // exact envelope. The enum selector must be disjoint on the wire.
+        match (
+            raw.get("operatorSpan"),
+            raw.get("referenceSpan"),
+            raw.get("referenceBindingId"),
+        ) {
+            (Some(_), None, None) => {
+                let span = selector.operator_span.as_ref()?;
+                if span.start == 0 || span.start.checked_add(1) != Some(span.end) {
+                    return None;
+                }
+                let mut units = selector
+                    .normalized_expression
+                    .encode_utf16()
+                    .skip(span.start);
+                let operator = units.next()?;
+                (matches!(operator, 43 | 45) && units.next().is_some()).then_some(selector)
+            }
+            (None, Some(_), Some(_)) => {
+                let span = selector.reference_span.as_ref()?;
+                let binding = selector.reference_binding_id.as_deref()?;
+                if binding.is_empty()
+                    || span.start >= span.end
+                    || span.end > selector.normalized_expression.encode_utf16().count()
+                {
+                    return None;
+                }
+                Some(selector)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn binder_packet(&self) -> Value {
@@ -161,14 +190,34 @@ impl GeneratedLegacySelector {
     pub(super) fn splice_selection<'a>(
         &'a self,
         actual_id: &'a str,
-    ) -> LegacyNumericBindingSelection<'a> {
-        LegacyNumericBindingSelection {
+    ) -> Option<LegacyNumericBindingSelection<'a>> {
+        let (span, kind) = if let Some(span) = &self.operator_span {
+            (span, LegacyNumericBindingSelectionKind::Operator)
+        } else {
+            (
+                self.reference_span.as_ref()?,
+                LegacyNumericBindingSelectionKind::RawReference {
+                    binding_id: self.reference_binding_id.as_deref()?,
+                },
+            )
+        };
+        Some(LegacyNumericBindingSelection {
             element_id: actual_id,
             binding_owner_id: &self.template_element_id,
             parameter_key: &self.parameter_key,
             normalized_expression: &self.normalized_expression,
-            normalized_range_utf16: self.operator_span.start..self.operator_span.end,
-            kind: LegacyNumericBindingSelectionKind::Operator,
+            normalized_range_utf16: span.start..span.end,
+            kind,
+        })
+    }
+
+    fn admits_result_span(&self, span: &Range<usize>) -> bool {
+        if let Some(operator) = &self.operator_span {
+            span.start < operator.start && operator.end < span.end
+        } else {
+            self.reference_span
+                .as_ref()
+                .is_some_and(|reference| span.start == reference.start && span.end == reference.end)
         }
     }
 
@@ -181,7 +230,14 @@ impl GeneratedLegacySelector {
                 &self.template_element_id,
                 &self.normalized_expression,
                 &self.iteration_binding_id,
-            )
+            ) && if let (Some(binding), Some(span)) = (
+                self.reference_binding_id.as_deref(),
+                self.reference_span.as_ref(),
+            ) {
+                entry.matches_canonical_legacy_reference(binding, &(span.start..span.end))
+            } else {
+                self.operator_span.is_some()
+            }
         }) && selected.next().is_none()
     }
 }
@@ -341,8 +397,7 @@ impl GeneratedLegacyRangeInspection {
             || !frame.attempted
             || frame.pending.is_some()
             || !value.is_finite()
-            || span.start >= self.selector.operator_span.start
-            || span.end <= self.selector.operator_span.end
+            || !self.selector.admits_result_span(&span)
             || geometry["elementId"].as_str() != Some(generated_element_id)
         {
             return;
@@ -636,6 +691,123 @@ mod tests {
         assert!(evaluate(no_owner)
             .generated_legacy_range_inspection_result
             .is_none());
+    }
+
+    fn select_reference(request: &mut Value, binding: &str, start: usize, end: usize) {
+        let select = &mut request["inspectionSelector"]["selector"];
+        select.as_object_mut().unwrap().remove("operatorSpan");
+        select["referenceSpan"] = json!({"start":start,"end":end});
+        select["referenceBindingId"] = json!(binding);
+    }
+
+    #[test]
+    fn generated_raw_references_relocate_and_echo_the_resolved_operand_not_the_authored_unary() {
+        for ordered in [false, true] {
+            let make = if ordered { ordered_fixture } else { fixture };
+            for (binding, start, end, expected) in [
+                ("binding:offset", 0, 6, [-12.0, -12.0]),
+                ("binding:iteration:loop", 9, 10, [0.0, 1.0]),
+            ] {
+                let mut request = make(false);
+                select_reference(&mut request, binding, start, end);
+                let actual = evaluate(request.clone());
+                assert!(actual.errors.is_empty());
+                let result = actual.generated_legacy_range_inspection_result.unwrap();
+                assert_eq!(
+                    result["selector"],
+                    request["inspectionSelector"]["selector"]
+                );
+                assert!(result["selector"].get("operatorSpan").is_none());
+                let rows = result["rows"].as_array().unwrap();
+                assert_eq!(rows.len(), 2);
+                for (index, (row, expected)) in rows.iter().zip(expected).enumerate() {
+                    assert_eq!(row["value"].as_f64(), Some(expected));
+                    assert_eq!(row["coordinate"].as_f64(), Some(-8.0 + index as f64));
+                    assert_eq!(row["span"], json!({"start":start,"end":end}));
+                    assert_eq!(row["generatedElementId"], format!("p@loop:{index}"));
+                }
+            }
+            let mut unary = make(false);
+            let expression = "-offset + i + 4";
+            unary["elements"][1]["x"]["expression"] = json!(expression);
+            unary["scalarExpressionPayload"]["numericBindings"][0]["expression"] =
+                json!(expression);
+            unary["scalarExpressionPayload"]["numericBindings"][0]["references"] = json!([
+                {"bindingId":"binding:offset","name":"offset","expressionStart":1,"expressionEnd":7},
+                {"bindingId":"binding:iteration:loop","name":"i","expressionStart":10,"expressionEnd":11}
+            ]);
+            unary["inspectionSelector"]["selector"]["normalizedExpression"] = json!(expression);
+            select_reference(&mut unary, "binding:offset", 1, 7);
+            let actual = evaluate(unary);
+            assert!(actual.errors.is_empty());
+            let result = actual.generated_legacy_range_inspection_result.unwrap();
+            let rows = result["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            for (index, row) in rows.iter().enumerate() {
+                assert_eq!(row["value"].as_f64(), Some(-12.0));
+                assert_eq!(row["coordinate"].as_f64(), Some(16.0 + index as f64));
+                assert_eq!(row["span"], json!({"start":1,"end":7}));
+            }
+
+            let mut later_failure = make(true);
+            select_reference(&mut later_failure, "binding:offset", 0, 6);
+            assert_eq!(
+                evaluate(later_failure)
+                    .generated_legacy_range_inspection_result
+                    .unwrap()["rows"],
+                json!([]),
+            );
+        }
+    }
+
+    #[test]
+    fn generated_raw_reference_schema_and_exact_canonical_reference_gate_are_closed() {
+        let mut genuine = fixture(false);
+        select_reference(&mut genuine, "binding:offset", 0, 6);
+        for (key, value) in [
+            ("operatorSpan", json!({"start":7,"end":8})),
+            ("operatorSpan", Value::Null),
+            ("referenceBindingId", Value::Null),
+            ("referenceSpan", Value::Null),
+            ("referenceBindingId", json!("")),
+        ] {
+            let mut forged = genuine.clone();
+            forged["inspectionSelector"]["selector"][key] = value;
+            assert!(
+                evaluate(forged)
+                    .generated_legacy_range_inspection_result
+                    .is_none(),
+                "{key}"
+            );
+        }
+        for (binding, start, end) in [
+            ("binding:iteration:loop", 0, 6),
+            ("binding:unknown", 0, 6),
+            ("binding:offset", 1, 6),
+            ("binding:offset", 0, 7),
+            ("binding:offset", 0, 10),
+        ] {
+            let mut forged = genuine.clone();
+            select_reference(&mut forged, binding, start, end);
+            let output = evaluate(forged);
+            assert!(output.errors.is_empty());
+            assert_eq!(
+                output.generated_legacy_range_inspection_result.unwrap()["rows"],
+                json!([])
+            );
+        }
+        let mut wrong_mode = genuine.clone();
+        wrong_mode["inspectionSelector"]["selector"]["executionMode"] = json!("ordered");
+        assert!(evaluate(wrong_mode)
+            .generated_legacy_range_inspection_result
+            .is_none());
+        let mut duplicate = genuine;
+        let refs = duplicate["scalarExpressionPayload"]["numericBindings"][0]["references"]
+            .as_array_mut()
+            .unwrap();
+        refs.insert(1, refs[0].clone());
+        let actual = super::super::evaluate_document(serde_json::from_value(duplicate).unwrap());
+        assert!(actual.is_err());
     }
 
     #[test]

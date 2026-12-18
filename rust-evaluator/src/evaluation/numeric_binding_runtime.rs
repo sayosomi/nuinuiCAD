@@ -7,7 +7,7 @@ use std::ops::Range;
 use serde_json::{Map, Value};
 
 use super::errors::geometry_error;
-use super::numeric_expression::LegacyNumericSelection;
+use super::numeric_expression::{LegacyNumericObservation, LegacyNumericSelection};
 use super::scalar_expression_runtime::evaluate_document_typed_expression_with_optional_observer;
 use super::scalars::inspection::{
     DrawableNumericInspectionSelector, InspectionFrame, TransformationNumericInspectionSelector,
@@ -28,6 +28,14 @@ pub(crate) struct ValidatedNumericBindingReference {
     name: String,
     expression_start: usize,
     expression_end: usize,
+}
+
+impl ValidatedNumericBindingReference {
+    fn matches(&self, binding: &str, span: &Range<usize>) -> bool {
+        self.binding_id == binding
+            && self.expression_start == span.start
+            && self.expression_end == span.end
+    }
 }
 
 #[derive(Debug)]
@@ -57,6 +65,22 @@ impl ValidatedNumericBinding {
                 .references
                 .iter()
                 .any(|reference| reference.binding_id == binder)
+    }
+
+    pub(super) fn matches_canonical_legacy_reference(
+        &self,
+        binding: &str,
+        span: &Range<usize>,
+    ) -> bool {
+        self.typed_expression.is_none()
+            && self.references.len() <= 20_000
+            && self
+                .references
+                .iter()
+                .filter(|reference| reference.matches(binding, span))
+                .take(2)
+                .count()
+                == 1
     }
 
     /// This decoded builtin can consult drawable stages but cannot read a
@@ -1135,16 +1159,19 @@ pub(crate) struct LegacyNumericBindingSelection<'a> {
     pub(crate) parameter_key: &'a str,
     pub(crate) normalized_expression: &'a str,
     pub(crate) normalized_range_utf16: Range<usize>,
-    pub(crate) kind: LegacyNumericBindingSelectionKind,
+    pub(crate) kind: LegacyNumericBindingSelectionKind<'a>,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum LegacyNumericBindingSelectionKind {
+pub(crate) enum LegacyNumericBindingSelectionKind<'a> {
     // The current wire selector admits only operators. Whole-node selection
     // is exercised by the materialization tests but is not exposed yet.
     #[allow(dead_code)]
     Consumed,
     Operator,
+    RawReference {
+        binding_id: &'a str,
+    },
 }
 
 pub(crate) fn legacy_projection_without_bindings<'a>(
@@ -1184,7 +1211,8 @@ pub(crate) struct LegacyNumericBindingProjection<'a> {
     normalized_expression: &'a str,
     actual_range: Range<usize>,
     actual_len: usize,
-    kind: LegacyNumericBindingSelectionKind,
+    kind: LegacyNumericBindingSelectionKind<'a>,
+    raw_reference: Option<(Range<usize>, f64)>,
     splices: Vec<LegacySpliceBoundary>,
 }
 
@@ -1196,13 +1224,28 @@ struct LegacySpliceBoundary {
 impl LegacyNumericBindingProjection<'_> {
     pub(crate) fn parser_selection(&self) -> LegacyNumericSelection {
         match self.kind {
-            LegacyNumericBindingSelectionKind::Consumed => {
+            LegacyNumericBindingSelectionKind::Consumed
+            | LegacyNumericBindingSelectionKind::RawReference { .. } => {
                 LegacyNumericSelection::Consumed(self.actual_range.clone())
             }
             LegacyNumericBindingSelectionKind::Operator => {
                 LegacyNumericSelection::Operator(self.actual_range.clone())
             }
         }
+    }
+
+    pub(super) fn project_observation(
+        &self,
+        observation: LegacyNumericObservation,
+    ) -> Option<(Range<usize>, f64)> {
+        let projected = self.project_consumed_to_normalized(observation.consumed)?;
+        if let Some((raw_span, raw)) = &self.raw_reference {
+            // Parsed full replacement must attest the existing BindingId
+            // lookup, not an outer unary operator or an inner magnitude.
+            return (projected == *raw_span && raw.to_bits() == observation.value.to_bits())
+                .then_some((projected, *raw));
+        }
+        Some((projected, observation.value))
     }
 
     pub(crate) fn project_consumed_to_normalized(
@@ -1213,7 +1256,10 @@ impl LegacyNumericBindingProjection<'_> {
             return None;
         }
         match self.kind {
-            LegacyNumericBindingSelectionKind::Consumed if consumed != self.actual_range => {
+            LegacyNumericBindingSelectionKind::Consumed
+            | LegacyNumericBindingSelectionKind::RawReference { .. }
+                if consumed != self.actual_range =>
+            {
                 return None;
             }
             LegacyNumericBindingSelectionKind::Operator
@@ -1263,6 +1309,7 @@ struct LegacySpliceProjection<'a> {
     current_len: usize,
     matched_entry: bool,
     invalid: bool,
+    raw_value: Option<f64>,
     splices: Vec<LegacySpliceBoundary>,
 }
 
@@ -1284,6 +1331,7 @@ impl<'a> LegacySpliceProjection<'a> {
             current_len: source.len(),
             matched_entry: false,
             invalid: false,
+            raw_value: None,
             splices: Vec::new(),
         })
     }
@@ -1297,6 +1345,8 @@ impl<'a> LegacySpliceProjection<'a> {
             || entry.expression != self.selection.normalized_expression
             || entry.typed_expression.is_some()
             || entry.references.len() > 20_000
+            || matches!(self.selection.kind, LegacyNumericBindingSelectionKind::RawReference { binding_id }
+                if !entry.matches_canonical_legacy_reference(binding_id, &self.selection.normalized_range_utf16))
         {
             self.invalid = true;
             return false;
@@ -1305,7 +1355,13 @@ impl<'a> LegacySpliceProjection<'a> {
         true
     }
 
-    fn splice(&mut self, start: usize, end: usize, literal_len: usize) {
+    fn splice(
+        &mut self,
+        start: usize,
+        end: usize,
+        literal_len: usize,
+        applied_reference: Option<(&ValidatedNumericBindingReference, f64)>,
+    ) {
         if self.invalid {
             return;
         }
@@ -1326,10 +1382,28 @@ impl<'a> LegacySpliceProjection<'a> {
             // Splice is after the selection.
             Some(self.range.clone())
         } else if end <= self.range.start {
-            // Strict descending use means upcoming splices are still in original coordinates.
+            // Earlier descending splice shifts the selected full operand.
             rebase(self.range.start)
                 .zip(rebase(self.range.end))
                 .map(|(start, end)| start..end)
+        } else if let LegacyNumericBindingSelectionKind::RawReference { binding_id } =
+            self.selection.kind
+        {
+            // Full raw-reference substitution alone may replace the exact
+            // selected range. Capture the existing resolved value here.
+            match applied_reference {
+                Some((reference, value))
+                    if self.range == (start..end)
+                        && reference
+                            .matches(binding_id, &self.selection.normalized_range_utf16)
+                        && self.raw_value.is_none()
+                        && value.is_finite() =>
+                {
+                    self.raw_value = Some(value);
+                    start.checked_add(literal_len).map(|end| start..end)
+                }
+                _ => None,
+            }
         } else if matches!(
             self.selection.kind,
             LegacyNumericBindingSelectionKind::Consumed
@@ -1365,11 +1439,20 @@ impl<'a> LegacySpliceProjection<'a> {
         {
             return None;
         }
+        let raw_reference = if matches!(
+            self.selection.kind,
+            LegacyNumericBindingSelectionKind::RawReference { .. }
+        ) {
+            Some((self.selection.normalized_range_utf16, self.raw_value?))
+        } else {
+            None
+        };
         Some(LegacyNumericBindingProjection {
             normalized_expression: self.selection.normalized_expression,
             actual_range: self.range,
             actual_len: self.current_len,
             kind: self.selection.kind,
+            raw_reference,
             splices: self.splices,
         })
     }
@@ -1543,7 +1626,7 @@ fn apply_numeric_bindings_with_inspection<const OBSERVE_LEGACY: bool>(
             expression.replace_range(start..end, &literal);
             if trace_splice {
                 if let Some(projection) = legacy_projection.as_deref_mut() {
-                    projection.splice(start, end, literal.len());
+                    projection.splice(start, end, literal.len(), Some((reference, value)));
                 }
             }
         }
@@ -2030,7 +2113,7 @@ mod tests {
         for sequence in [[(0, 1), (4, 5)], [(4, 5), (4, 5)]] {
             let mut projection = make();
             for (start, end) in sequence {
-                projection.splice(start, end, 1);
+                projection.splice(start, end, 1, None);
             }
             assert!(projection.finish(&element).is_none());
         }

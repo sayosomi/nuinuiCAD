@@ -429,7 +429,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 .as_ref()
                 .map(|p| p as &dyn ScalarDocumentBindingResolver)
                 .unwrap_or(ordinary);
-            let outcome = if let Some((selector, actual_id)) = selected_legacy
+            let outcome = if let Some(selection) = selected_legacy
                 .as_ref()
                 .zip(tracked_legacy_id.as_deref())
                 .filter(|(selector, _)| {
@@ -439,7 +439,9 @@ impl<'a> GenericForGroupRuntime<'a> {
                             .as_mut()
                             .and_then(|request| request.generated_legacy.as_mut())
                             .is_some_and(|request| request.allows_splice())
-                }) {
+                })
+                .and_then(|(selector, actual_id)| selector.splice_selection(actual_id))
+            {
                 apply_numeric_bindings_for_legacy_observation(
                     &generated_element,
                     Some(entries),
@@ -447,7 +449,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     self.source_statement_indices.get(&template_id).copied(),
                     state,
                     Some(ancestor_element_id_map),
-                    selector.splice_selection(actual_id),
+                    selection,
                 )
                 .map(|(element, projection)| {
                     legacy_projection = projection;
@@ -670,15 +672,15 @@ impl<'a> GenericForGroupRuntime<'a> {
             legacy_projection,
             tracked_legacy_id.as_deref(),
         ) {
-            if let (Some(span), Some(geometry), Some(request)) = (
-                projection.project_consumed_to_normalized(observation.consumed),
+            if let (Some((span, value)), Some(geometry), Some(request)) = (
+                projection.project_observation(observation),
                 state.computed_geometry.get(id),
                 state
                     .local_loop_inspection
                     .as_mut()
                     .and_then(|request| request.generated_legacy.as_mut()),
             ) {
-                request.record(id, span, observation.value, geometry);
+                request.record(id, span, value, geometry);
             }
         }
         execute_transformation_recipes_through(
