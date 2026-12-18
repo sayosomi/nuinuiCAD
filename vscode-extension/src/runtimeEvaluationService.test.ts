@@ -3,7 +3,7 @@ import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
-import { queryDslTransformationNumericEvaluationResult, queryDslEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { queryDslTransformationNumericEvaluationResult, queryDslEvaluationResult, queryDslDrawableNumericLiteralEvaluationResult, queryDslDrawableNumericEvaluationResult, queryDslSelectedLegacyNumericEvaluationResult, type SourceSnapshot } from "@nuinuicad/nui-language";
 import {
   createLanguageAnalysisSession,
   currentCompiledSemanticSnapshotFor,
@@ -672,6 +672,55 @@ it("#2172 requires the entire ordered canonical receipt prefix before dispatch",
     expect(requestRust).not.toHaveBeenCalled();
     expect(await start([outer, inner])).toBeDefined();
     expect(requestRust).toHaveBeenCalledTimes(1);
+  } finally {
+    service.dispose();
+  }
+});
+
+it("dispatches only an exact current legacy additive operator to the existing Rust request", async () => {
+  const point = "point P = coordinate(x: 2 + 3 + 4, y: 2 + 3 + 4)";
+  const source = ["nui 1", point].join("\n");
+  const session = createLanguageAnalysisSession(source);
+  const compiled = session.runtimeEvaluationSnapshot()!.compiled;
+  const inspectionSelector = queryDslSelectedLegacyNumericEvaluationResult(compiled, {
+    line: 1, character: point.indexOf("+")
+  })!.selector;
+  const request = { ...requestFor({ session, source, sourceRevision: session.getSourceRevision() }), inspectionSelector };
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  expect(options.scalarProgram).toBeUndefined();
+  // The actual same-slot TS output is used as a mock transport response here;
+  // the real Rust kernel is covered by the parity/stdio tests.
+  const payload = evaluationResultToPayload(evaluateElementsReference(compiled.document.elements, {
+    ...options, inspectionSelector
+  }));
+  const result = payload.inspectionResult;
+  if (result?.status !== "ok" || result.selector.ownerKind !== "drawableLegacyNumeric") throw new Error("missing legacy result");
+  const wrongSlot = { ...payload, inspectionResult: { ...result, selector: { ...result.selector, parameterKey: "y" } } };
+  const rust = vi.fn().mockResolvedValueOnce(payload).mockResolvedValueOnce(wrongSlot)
+    .mockRejectedValueOnce(new Error("stdio unavailable"));
+  const service = createNuiRuntimeEvaluationService({
+    rustProcessOwner: { get: () => ({ request: rust }) } as never, isDocumentCurrent: () => true
+  });
+  try {
+    const index = inspectionSelector.targetSpan.end;
+    expect(await service.evaluateCurrent({ ...request, inspectionSelector: {
+      ...inspectionSelector, targetSpan: { start: index, end: index + 1 }
+    }})).toBeUndefined();
+    expect(rust).not.toHaveBeenCalled();
+    expect(await service.evaluateCurrent(request)).toMatchObject({
+      source: "rust", evaluation: { inspectionResult: {
+        selector: inspectionSelector, status: "ok", ownerRoot: { kind: "number", value: 9 },
+        nodes: [{ path: [], span: { start: 0, end: 5 }, value: { kind: "number", value: 5 } }]
+      } }
+    });
+    expect(rust).toHaveBeenCalledTimes(1);
+    expect(rust.mock.calls[0]?.[0]).toMatchObject({ inspectionSelector });
+    service.invalidateDocument(request.documentKey);
+    expect(await service.evaluateCurrent(request)).toBeUndefined();
+    expect(rust).toHaveBeenCalledTimes(2);
+    service.invalidateDocument(request.documentKey);
+    expect(await service.evaluateCurrent(request)).toBeUndefined();
+    expect(rust).toHaveBeenCalledTimes(3);
   } finally {
     service.dispose();
   }

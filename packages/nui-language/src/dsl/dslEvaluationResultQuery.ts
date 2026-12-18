@@ -1,5 +1,5 @@
 import {
-  readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget,
+  proveSelectedLegacyPointCoordinate, readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget,
   type SelectedLegacyPointAdditiveTarget
 } from "./dslSelectedLegacyNumericProvenance";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
@@ -4505,6 +4505,25 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
     sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
   }, hit.id, hit.key, site.offset);
   return source && { source, selector: legacyAdditiveSelector(compiled, source) };
+};
+
+/** Re-prove only the selected compiled slot before the host prepares an
+ * inspection. The wire interval is never accepted as authored authority. */
+export const isCurrentSelectedLegacyNumericInspectionSelector = (
+  compiled: CompiledDslDocument, selector: SelectedLegacyNumericInspectionSelector
+): boolean => {
+  const map = compiled.spans.sourceMap;
+  const snapshot = { sourceRevision: map.sourceRevision, normalizedSource: map.source };
+  const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, selector.elementId, selector.parameterKey);
+  if (!proof || selector.targetSpan.end !== selector.targetSpan.start + 1 ||
+      selector.rootSpan.start !== 0 || selector.rootSpan.end !== proof.normalized.length ||
+      selector.mode !== (compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary") ||
+      selector.targetPath.length !== 0) return false;
+  const span = proof.reverseProject(selector.targetSpan);
+  if (!span || span.end !== span.start + 1) return false;
+  const authoredOperator = proof.authored.slice(span.start, span.end);
+  return (authoredOperator === "+" || authoredOperator === "-") &&
+    proof.normalized.slice(selector.targetSpan.start, selector.targetSpan.end) === authoredOperator;
 };
 
 /** Reads a terminal result only. Root is the final coordinate; the returned

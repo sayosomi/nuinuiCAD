@@ -6,6 +6,7 @@ import {
   queryDslConditionEvaluationResult,
   queryDslDrawableNumericEvaluationResult,
   queryDslDrawableNumericLiteralEvaluationResult,
+  queryDslSelectedLegacyNumericEvaluationResult,
   queryDslTransformationNumericEvaluationResult,
   queryDslEvaluationResult,
   queryDslLocalRangeInspectionSite,
@@ -19,6 +20,7 @@ import {
   readDslConditionEvaluationResult,
   readDslEvaluationResult,
   readDslDrawableNumericLiteralInspectionRows,
+  readDslSelectedLegacyNumericInspectionRow,
   readDslScalarInspectionRows,
   readDslTransformationNumericInspection,
   geometryValueOccurrenceKey,
@@ -561,7 +563,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const batch = moduleSites && parseModuleLoopInspectionBatchSelector({
       kind:"module-instances", instances:moduleSites.map(localLoopInspectionSelectorFor)
     }) || undefined;
-    const target = local ? { kind: "localRange" as const, value: local }
+    const higherPriorityTarget = local ? { kind: "localRange" as const, value: local }
       : batch ? {kind:"moduleLoopBatch" as const, expression:moduleSites![0]!.expression}
       : geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
       ...(namedDrawable ? [{ kind: "namedDrawable" as const, value: namedDrawable }] : []),
@@ -571,10 +573,13 @@ export const registerVscodeShowEvaluationResultFeature = ({
       ...(ordinaryOperand ? [{ kind: "ordinaryOperand" as const, value: ordinaryOperand }] : []),
       ...(scalarTarget ? [scalarTarget] : [])
     ], geometryOffset, proof.semantic.sourceText.length);
+    const legacy = higherPriorityTarget || graph ? null : queryDslSelectedLegacyNumericEvaluationResult(semantic, caret);
+    const target = higherPriorityTarget ?? (legacy ? { kind: "drawableLegacyNumeric" as const, value: legacy } : null);
     if (!target) return setReason(text.unsupported);
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction" || target.kind === "ordinaryOperand";
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
-    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" && !loop && !batch;
+    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" &&
+      target.kind !== "drawableLegacyNumeric" && !loop && !batch;
     const selector = geometryTarget || target.kind === "localRange" || target.kind === "moduleLoopBatch" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
 
@@ -655,6 +660,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (target.kind === "drawableNumericLiteral") {
       const rows = readDslDrawableNumericLiteralInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
       const selected = rows?.[0];
+      return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
+    }
+    if (target.kind === "drawableLegacyNumeric") {
+      const selected = readDslSelectedLegacyNumericInspectionRow(semantic, target.value, evaluated.evaluation.inspectionResult);
       return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
     }
     if (target.kind === "drawableNumeric") {
