@@ -5050,7 +5050,9 @@ it.each([false,true])("#2160 registered Source proves only the last committed di
   const harness = await graphSetup(lines.join("\n"), { language: "en", sources: new Map([["file:///tmp/provider.nui",
     "nui 1\nexport module Spare() {\n point P = coordinate(x: 0, y: 0)\n}"]]) });
   const compiled = harness.authority()?.graphAuthority?.compiled;
-  if (!compiled?.document || !compiled.bindingVersions || !compiled.moduleMaterialization) throw new Error("missing root provenance");
+  if (!compiled?.document || !compiled.bindingVersions?.immutableForGroups || !compiled.moduleMaterialization) {
+    throw new Error("missing root provenance");
+  }
   const graph = compiled.moduleRuntimeContext?.graph;
   const artifact = graph?.nodes.get(graph.rootDocumentId)?.artifact;
   const stmt = artifact?.statementIdByStatementIndex.get(8);
