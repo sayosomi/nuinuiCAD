@@ -11,16 +11,17 @@ import type { DslAttribute, DslDiagnostic, DslSpan, DslStatement, DslStructuredR
 
 export const UNASSIGNED_GEOMETRY_REFERENCE_TOKEN = "<?>";
 
-// The ordinary label's optional geometry anchor is a distinct named
-// reference slot. This does not admit textual interpolation or other optional
-// geometry roles, nor a label body owned by a Module or Group.
-const isRootTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
-  !statement.enclosing && !statement.exported && statement.category === "text" &&
-  statement.construction === "label" && statement.type === "text" && key === "anchor";
+// A private label has separate typed slots for its placement and measurement.
+export const isPrivateTextLabel = (statement: Extract<DslStatement, { kind: "element" }>) =>
+  !statement.exported && !statement.extractPart && statement.category === "text" &&
+  statement.construction === "label" && statement.type === "text";
+
+const isTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
+  isPrivateTextLabel(statement) && key === "anchor";
 
 const ordinaryArgument = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
   !statement.extractPart && statement.type &&
-    (isGeometryDeclarationCategory(statement.category) || isRootTextAnchor(statement, key))
+    (isGeometryDeclarationCategory(statement.category) || isTextAnchor(statement, key))
     ? constructionFor(statement.category, statement.construction)?.args.find(candidate =>
         candidate.arg === key && !candidate.positional) : undefined;
 
@@ -36,7 +37,7 @@ export const unassignedReferenceForOrdinaryArgument = (
   if (parameter?.kind !== "reference" && parameter?.kind !== "lineReference" &&
       parameter?.kind !== "lineEndpointReference") return undefined;
   const parameterType = dslValueTypeForParameterDefinition(parameter);
-  const valueType = isRootTextAnchor(statement, attribute.key) && parameter.kind === "reference" &&
+  const valueType = isTextAnchor(statement, attribute.key) && parameter.kind === "reference" &&
     parameterType?.kind === "optional" && parameterType.valueType.kind === "point"
     ? parameterType.valueType : parameterType;
   if (valueType?.kind !== "point" && valueType?.kind !== "line" && valueType?.kind !== "path") return undefined;
@@ -88,8 +89,7 @@ export const structuredReferenceMarkersFor = (
   project: (span: DslSpan) => DslPhysicalSpan | null
 ): readonly DslStructuredReferenceMarker[] | undefined => {
   if (!attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return undefined;
-  if (!statement.enclosing && !statement.exported && !statement.extractPart && statement.type === "text" &&
-      statement.category === "text" && statement.construction === "label" && attr.key === "text") {
+  if (isPrivateTextLabel(statement) && attr.key === "text") {
     const scan = scanLabelTextTemplate(attr.value, { start: 0, end: attr.value.length });
     if (!scan || scan.kind === "error" || scan.concatenated) return undefined;
     const markers: DslStructuredReferenceMarker[] = [];
@@ -192,11 +192,12 @@ type ExtractUnassignedSlot = Omit<TransformCopyUnassignedSlot, "structuredSlot">
   structuredSlot?: { index: number; field: "left" | "right"; name: string };
 };
 
-/** Exact named source and interval fields of a file-scope Extract head. The
- * authoring projection must separately prove generated member ownership. */
+/** Exact named source and interval fields of a scoped authored Extract head.
+ * The authoring projection separately proves generated member ownership. */
 export const extractUnassignedSlotsFor = (authored: ParseDslResult, index: number): ExtractUnassignedSlot[] => {
   const head = authored.statements[index];
-  if (head?.kind !== "extract" || head.declaration !== "extract" || head.enclosing || !head.parts.length ||
+  if (head?.kind !== "extract" || head.declaration !== "extract" || !authoredReferenceSlotOwnerFor(authored, head) ||
+      !head.parts.length ||
       head.parts.some(part => part.kind !== "interval" || !part.nameSpan) ||
       new Set(head.parts.map(part => part.name)).size !== head.parts.length) return [];
   const source = head.attrs.filter(attribute => attribute.key === "source");

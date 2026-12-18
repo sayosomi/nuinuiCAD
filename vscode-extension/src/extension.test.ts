@@ -26482,7 +26482,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     rust: ReturnType<typeof createRustStdioParityClient>;
     acknowledge: () => Promise<unknown>;
     savedPath: string;
-  }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string) => {
+  }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library) => {
     const dir = existingDirectory ?? realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
     const root = rootOnDisk ?? join(dir, "root.nui"), lib = join(dir, "lib.nui");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
@@ -26491,7 +26491,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     let panel: TestPanel | undefined;
     try {
       await writeFile(root, raw);
-      await writeFile(lib, library);
+      await writeFile(lib, savedLibrary);
       const doc = documentFor(root, `file://${root}`, raw);
       doc.languageId = "nui";
       const editor = editorFor(doc);
@@ -26558,6 +26558,581 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if (!existingDirectory) await rm(dir, {recursive:true,force:true});
     }
   };
+
+  const extractLibrary = library + "export module Pin() {\n point Origin = coordinate(x:60,y:4)\n export { Out: Origin }\n}\n";
+  type ExtractSlot = "source" | "left" | "right";
+  type ExtractProbeScope = "root" | "group" | "module";
+  const extractProbe = (scope: ExtractProbeScope, holes: readonly ExtractSlot[], useLocalRight = false) => {
+    const local = [
+      "instance Track = lib::Pin()",
+      "point A = coordinate(x:40,y:4)", "point B = coordinate(x:100,y:4)",
+      "point CutEarly = coordinate(x:55,y:4)", "point CutEnd = coordinate(x:60,y:4)",
+      "point CutLate = coordinate(x:75,y:4)",
+      "line Seed = segment(start:A,end:B)",
+      `extract Work(source: ${holes.includes("source") ? "<?>":"Seed"}, parts:[First: start..CutEarly, Middle: ${holes.includes("left") ? "<?>":"CutEarly"}..${holes.includes("right") ? "<?>" : useLocalRight ? "CutEnd" : "Track.Out"}, Last: CutLate..end])`,
+      "point AfterMiddle = offset(from:Work.Middle#end,dx:0,dy:3)",
+      "point AfterLast = offset(from:Work.Last#end,dx:0,dy:3)",
+      scope === "module" ? "point Kept = coordinate(x:S.x,y:24)" : "point Kept = coordinate(x:18,y:24)"
+    ];
+    return [
+      "nui 1", 'import "./lib.nui" as lib', "instance Saved = lib::Mark()",
+      "point Outside = coordinate(x:111,y:171)",
+      ...(scope==="module"?[
+        "export module Face(S: lib::Config) {", " group Outer {","  group Inner {", ...local.map(line=>"   "+line), "  }", " }",
+        " path ShowMid = from(source:Outer::Inner::Work.Middle)",
+        " path ShowLate = from(source:Outer::Inner::Work.Last)",
+        " export { Mid: ShowMid, Late: ShowLate }",
+        "}", "const Settings: lib::Config = lib::Config(x:18)",
+        "module Shadow() {", " group Outer {", "  group Inner {",
+        "   line Seed = segment(start:(220,90),end:(280,90))",
+        "   point CutEarly = coordinate(x:235,y:90)", "  }", " }", "}",
+        "example {", " instance Homonym = Shadow()", " instance Demo = Face(S:Settings)",
+        " point Published = offset(from:Demo.Late#end,dx:3,dy:0)", "}"
+      ]:scope==="group"?["group Outer {"," group Inner {",...local.map(line=>"  "+line)," }","}"]:local)
+    ].join("\n");
+  };
+
+  it.each((["root","group","module"] as const).flatMap(scope=>(["source","left","right","complete"] as const).map(hole=>({scope,hole}))))(
+    "#2628 Extract slot $scope $hole", async ({scope,hole}) => {
+      const source = extractProbe(scope, hole === "complete" ? [] : [hole]);
+      const target = hole === "complete" ? "source" : "<?>";
+      await setupNative(source, source.indexOf(target), target,async({doc,host,proof,run,replies,rust})=>{
+        const native=doc as unknown as vscode.TextDocument;
+        const state=host.diagnosticsStateFor(native);
+        expect(state).toMatchObject({status:"current",owner:"multi-document"});
+        if(state.status!=="current"||state.owner!=="multi-document")throw Error("current saved graph required");
+        const {graph,compiled,graphRevision}=state.snapshot;
+        expect(graph.nodes.size).toBe(2);
+        expect(graph.valid,JSON.stringify(state.snapshot.diagnostics.map(d=>[d.code,d.message]))).toBe(true);
+        const auth=graph.nodes.get(graph.rootSource.documentId)?.artifact;
+        if(!auth) throw Error("no retained authored graph");
+        const artifacts=auth.parsed.statements;
+        const extract=artifacts.findIndex(st=>st.kind==="extract"&&st.name==="Work");
+        const head=artifacts[extract];
+        expect(head?.kind==="extract"&&head.parts.map(part=>part.name)).toEqual(["First","Middle","Last"]);
+        const members = artifacts.flatMap((item, index) => item.kind === "element" && item.extractPart
+          ? [{ head: item.extractPart.declarationIndex, ordinal: item.extractPart.partIndex, name: item.name,
+              id: auth.statementIdByStatementIndex.get(index) }] : []);
+        expect(members.map(({ head, ordinal, name }) => [head, ordinal, name]))
+          .toEqual([[extract, 0, "First"], [extract, 1, "Middle"], [extract, 2, "Last"]]);
+        const headId = auth.statementIdByStatementIndex.get(extract)!;
+        const snapshot=hole!=="complete"?await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to):undefined;
+        if(hole!=="complete") await run();
+        const seen=()=>replies().findLast(m=>m.type==="referencePickStartRequest");
+        const request=snapshot?await vi.waitFor(()=>{const found=seen();if(!found)throw Error("Pick not dispatched");return found;},{timeout:1000}):seen();
+        if (hole !== "complete") {
+          expect(request?.mode).toBe("target-bound");
+          expect(request?.targetProof).toMatchObject({ range: proof, oldText: "<?>",
+            expectedGeometryInterface: hole === "source" ? "path" : "point" });
+          const draft = snapshot?.compiled.unassignedReferenceDraft;
+          expect(draft).toBeDefined();
+          if (scope === "module") {
+            const instanceId = (name: string) => auth.statementIdByStatementIndex.get(
+              artifacts.findIndex(item => item.kind === "moduleInstance" && item.name === name));
+            expect(instanceId("Demo")).toBeDefined();
+            expect(instanceId("Homonym")).toBeDefined();
+            expect(snapshot!.compiled.graphUnassignedReferenceTargets?.get(extract)?.[0]?.exampleInstanceIds)
+              .toEqual([instanceId("Demo")]);
+          }
+          // Direct-Example graphs publish a distinct formal snapshot; file/Group
+          // graphs use the same compiler with formal-output purpose.
+          const formal = state.snapshot.formalOutput ?? compileDslDocument(source, {
+            sourcePurpose: "formal-output",
+            sourceRevision: graph.rootSource.sourceRevision,
+            preparsed: auth.parsed,
+            assignedStatementIds: auth.statementIdByStatementIndex,
+            moduleRuntimeContext: compiled?.moduleRuntimeContext
+          });
+          if ("compiled" in formal) expect(formal.compiled?.unassignedReferenceDraft).toBeUndefined();
+          else expect(formal.unassignedReferenceDraft).toBeUndefined();
+          expect(formal.diagnostics.some(item => item.severity === "error")).toBe(true);
+          const releasedHead = draft!.compiled.statementMap?.statementIndexByStatementId?.get(headId);
+          if (hole === "source") {
+            expect(releasedHead).toBeUndefined();
+            expect(members.every(member => draft!.excludedStatementIds.has(member.id!))).toBe(true);
+          } else {
+            const retained = draft!.compiled.statements[releasedHead!];
+            expect(retained?.kind === "extract" && retained.parts.map(part => part.name)).toEqual(["First", "Middle", "Last"]);
+            for (const member of members) {
+              const index = draft!.compiled.statementMap?.statementIndexByStatementId?.get(member.id!);
+              if (member.ordinal === 1) {
+                expect(index).toBeUndefined();
+              } else {
+                expect(draft!.compiled.statements[index!]).toMatchObject({
+                  name: member.name, extractPart: { declarationIndex: releasedHead, partIndex: member.ordinal }
+                });
+              }
+            }
+          }
+          expect(draft!.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(graph.dependencyFingerprints);
+        }
+        if(!compiled)throw Error("no compiled fixture");
+        const runtime=projectVscodeMultiDocumentCanvasRuntime({graph,compiled,graphRevision});
+        expect(runtime?.preparedRustEvaluation.rustEligible).toBe(true);
+        const payload=await rust.evaluateInput(runtime!.preparedRustEvaluation.input);
+        expect(payload.errors).toEqual([]);
+        const evaluated=payload.computedGeometry;
+        const pathAt = (start: number, end: number) => evaluated.some(row => row.kind === "joinedPath" &&
+          row.start?.x === start && row.start.y === 4 && row.end?.x === end && row.end.y === 4);
+        const pointAt=(x:number,y:number)=>evaluated.some(row=>row.kind==="point"&&row.x===x&&row.y===y);
+        expect(pointAt(18,24)).toBe(true);
+        expect(pointAt(31,41)).toBe(true);
+        expect(pointAt(111,171)).toBe(true);
+        expect(pathAt(40,55)).toBe(hole!=="source");
+        expect(pathAt(75,100)).toBe(hole!=="source");
+        expect(pathAt(55,60)).toBe(hole==="complete");
+        expect(pointAt(60,7)).toBe(hole==="complete");
+        expect(pointAt(100,7)).toBe(hole!=="source");
+        if (scope === "module") {
+          expect(pointAt(103, 4)).toBe(hole !== "source");
+          expect(pointAt(235, 90)).toBe(true);
+        }
+      }, undefined, undefined, extractLibrary);
+    }, 12_000);
+
+
+  type ExtractPickRig = Parameters<Parameters<typeof setupNative>[3]>[0];
+  const extractReplacement: Record<ExtractSlot, string> = { source: "Seed", left: "CutEarly", right: "CutEnd" };
+  const extractSlotStart = (source: string, slot: ExtractSlot) => {
+    const head = source.indexOf("extract Work");
+    const prefix = slot === "source" ? "source: <?>" : slot === "left" ? "Middle: <?>" : "..<?>";
+    const middle = source.indexOf("Middle:", head);
+    const input = source.indexOf(prefix, slot === "right" ? middle : head);
+    if (head < 0 || input < 0) throw Error("Missing fixture slot " + slot);
+    return input + prefix.length - "<?>".length;
+  };
+  const startExtractPick = async (rig: ExtractPickRig, slot: ExtractSlot) => {
+    const from = extractSlotStart(rig.doc.getText(), slot);
+    const to = from + "<?>".length;
+    const anchor = rig.doc.positionAt(from), active = rig.doc.positionAt(to);
+    Object.assign(rig.editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+    const before = rig.replies().length;
+    const native = rig.doc as unknown as vscode.TextDocument;
+    await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(native, to))?.documentVersion)
+      .toBe(rig.doc.version));
+    await rig.acknowledge();
+    await rig.run();
+    const request = await vi.waitFor(() => {
+      const message = rig.replies().slice(before).find(item => item.type === "referencePickStartRequest");
+      if (!message?.graphSnapshot) throw Error("Expected a registered Extract draft selection");
+      return message;
+    });
+    expect(request.targetProof).toMatchObject({ range: { from, to }, expectedGeometryInterface: slot === "source" ? "path" : "point" });
+    const started = request.graphSnapshot!.result;
+    expect(started.candidateReferences).toContainEqual({ base: extractReplacement[slot] });
+    await rig.emit(started);
+    const complete = () => rig.emit({
+      ...started, status: "confirmed", resultKind: "geometry", references: [{ base: extractReplacement[slot] }]
+    });
+    return { started, complete, from, to };
+  };
+
+  it.each([
+    { label: "source first", order: ["source", "right", "left"] },
+    { label: "bounds first", order: ["left", "right", "source"] },
+  ] as const)("#2628 Extract commits exact slots in arbitrary Module order: $label", async ({ order }) => {
+    const source = extractProbe("module", order, true);
+    const initial = extractSlotStart(source, order[0]);
+    await setupNative(source, initial, "<?>", async rig => {
+      let undoSource = source;
+      for (const [step, slot] of order.entries()) {
+        const before = rig.doc.getText();
+        const first = await startExtractPick(rig, slot);
+        if (step === 0) {
+          await rig.emit({ ...first.started, status: "canceled" });
+          await first.complete();
+          expect(rig.patches).toEqual([]);
+          expect(rig.doc.getText()).toBe(before);
+        }
+        const { complete, from, to } = step === 0 ? await startExtractPick(rig, slot) : first;
+        undoSource = before;
+        await complete();
+        const replacement = extractReplacement[slot];
+        await vi.waitFor(() => expect(rig.patches).toHaveLength(step + 1));
+        expect(rig.patches[step]).toEqual({ from, to, text: replacement });
+        expect(rig.doc.getText()).toBe(before.slice(0, from) + replacement + before.slice(to));
+        expect(rig.doc.getText().match(/<\?>/g) ?? []).toHaveLength(order.length - step - 1);
+      }
+      expect(rig.doc.getText()).toBe(extractProbe("module", [], true));
+      const native = rig.doc as unknown as vscode.TextDocument;
+      const final = await vi.waitFor(async () => {
+        const current = await rig.host.languageSemanticSnapshotFor(native);
+        const state = rig.host.diagnosticsStateFor(native);
+        if (!current?.compiled.document || state.status !== "current" || state.owner !== "multi-document" ||
+            state.snapshot.documentVersion !== rig.doc.version) throw Error("Expected current completed Extract");
+        expect(state.snapshot.formalOutput?.diagnostics.filter(item => item.severity === "error") ?? []).toEqual([]);
+        const runtime = projectVscodeMultiDocumentCanvasRuntime({
+          graph: state.snapshot.graph, compiled: current.compiled, graphRevision: current.graphRevision
+        });
+        if (!runtime?.preparedRustEvaluation.rustEligible) throw Error("Expected actual completed Rust input");
+        return runtime.preparedRustEvaluation;
+      });
+      const evaluated = await rig.rust.evaluateInput(final.input);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "joinedPath", start: expect.objectContaining({ x: 55, y: 4 }),
+          end: expect.objectContaining({ x: 60, y: 4 }) }),
+        expect.objectContaining({ kind: "point", x: 60, y: 7 }),
+        expect.objectContaining({ kind: "point", x: 103, y: 4 })
+      ]));
+      // Single native edit had undo boundaries; deliver the exact restored
+      // bytes from that edit's undo and verify the earlier draft reappears.
+      rig.doc.setSourceText(undoSource);
+      rig.doc.version++;
+      emitDocumentChange(rig.doc, 1);
+      await vi.waitFor(async () => {
+        const marker = extractSlotStart(undoSource, order[2]) + "<?>".length;
+        expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(native, marker))?.compiled.unassignedReferenceDraft)
+          .toBeDefined();
+      });
+      expect(rig.doc.getText()).toBe(undoSource);
+    }, undefined, undefined, extractLibrary);
+  }, 15_000);
+
+  it("#2628 Extract preserves middle interval identity across a save/reopen", async () => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2628-extract-reopen-")));
+    const first = extractProbe("module", ["source", "right"], true);
+    let original: TestDocument | undefined;
+    try {
+      await setupNative(first, extractSlotStart(first, "source"), "<?>", async rig => {
+        original = rig.doc;
+        await (await startExtractPick(rig, "source")).complete();
+        await vi.waitFor(() => expect(rig.patches).toHaveLength(1));
+        expect(rig.doc.getText()).toBe(extractProbe("module", ["right"], true));
+        await writeFile(join(directory, "root.nui"), rig.doc.getText());
+      }, directory, undefined, extractLibrary);
+      const saved = await readFile(join(directory, "root.nui"), "utf8");
+      await setupNative(saved, extractSlotStart(saved, "right"), "<?>", async rig => {
+        expect(rig.doc).not.toBe(original);
+        expect(rig.doc.uri.toString()).toBe(original?.uri.toString());
+        await (await startExtractPick(rig, "right")).complete();
+        await vi.waitFor(() => expect(rig.patches).toEqual([{
+          from: extractSlotStart(saved, "right"), to: extractSlotStart(saved, "right") + "<?>".length, text: "CutEnd"
+        }]));
+        expect(rig.doc.getText()).toBe(extractProbe("module", [], true));
+      }, directory, undefined, extractLibrary);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+
+  it.each(["Group", "Module"] as const)("#2628 Extract rejects missing Rust evidence for newly released %s consumer", async scope => {
+    const source = extractProbe(scope === "Group" ? "group" : "module", ["right"], true);
+    const from = extractSlotStart(source, "right");
+    await setupNative(source, from, "<?>", async rig => {
+      const { complete } = await startExtractPick(rig, "right");
+      let stripped = false;
+      mocks.evaluateRust = async input => {
+        const result = await rig.rust.evaluateInput(input);
+        const consumer = input.elements.find(element => element.name === "AfterMiddle");
+        if (consumer && !stripped) {
+          expect(result.errors).toEqual([]);
+          const part = input.elements.find(element => element.name === "Middle");
+          expect(result.computedGeometry.some(geometry => geometry.elementId === part?.id)).toBe(true);
+          expect(result.computedGeometry.find(geometry => geometry.elementId === consumer.id))
+            .toMatchObject({ kind: "point", x: 60, y: 7 });
+          stripped = true;
+          return { ...result, computedGeometry: result.computedGeometry.filter(geometry => geometry.elementId !== consumer.id) };
+        }
+        return result;
+      };
+      const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+      await complete();
+      await vi.waitFor(() => expect(stripped && (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore))
+        .toBe(true));
+      expect(rig.patches).toEqual([]);
+      expect(rig.doc.getText()).toBe(source);
+    }, undefined, undefined, extractLibrary);
+  });
+
+  it("#2628 Extract rechecks saved dependency and refuses the now-stale receipt", async () => {
+    const source = extractProbe("module", ["left"]);
+    await setupNative(source, extractSlotStart(source, "left"), "<?>", async rig => {
+      const { complete } = await startExtractPick(rig, "left");
+      let changedSavedDependency = false;
+      mocks.evaluateRust = async input => {
+        const result = await rig.rust.evaluateInput(input);
+        if (input.elements.some(element => element.name === "Middle") && !changedSavedDependency) {
+          expect(result.errors).toEqual([]);
+          await writeFile(rig.savedPath, extractLibrary.replace("31,y:41", "39,y:41"));
+          changedSavedDependency = true;
+        }
+        return result;
+      };
+      const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+      await complete();
+      await vi.waitFor(() => expect(changedSavedDependency &&
+        (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore ||
+          rig.replies().some(reply => reply.type === "referencePickCancelRequest"))).toBe(true));
+      expect(rig.patches).toEqual([]);
+      expect(rig.doc.getText()).toBe(source);
+    }, undefined, undefined, extractLibrary);
+  });
+
+  it("#2628 Extract refuses a head with two equally eligible same-file Example occurrences", async () => {
+    const source = extractProbe("module", ["right"], true).replace(" instance Demo = Face(S:Settings)",
+      " instance Demo = Face(S:Settings)\n instance AlsoDemo = Face(S:Settings)");
+    await setupNative(source, extractSlotStart(source, "right"), "<?>", async rig => {
+      const native = rig.doc as unknown as vscode.TextDocument;
+      expect(await rig.host.unassignedReferencePickSemanticSnapshotFor(native, rig.proof.to)).toBeNull();
+      await rig.run();
+      expect(rig.replies().some(reply => reply.type === "referencePickStartRequest")).toBe(false);
+      expect(rig.patches).toEqual([]);
+    }, undefined, undefined, extractLibrary);
+  });
+
+  type TextScope = "Root" | "Group" | "Module";
+  type TextSlot = "anchor" | "length";
+  const textProbe = (scope: TextScope, holes: readonly TextSlot[]) => {
+    const anchor = holes.includes("anchor") ? "<?>" : "P";
+    const receiver = holes.includes("length") ? "<?>" : "L";
+    const body = [
+      "point P = coordinate(x:0,y:2)", "line L = segment(start:(0,0),end:(40,0))",
+      `text Measured = label(text: "literal <?> | \${${receiver}#length}", anchor: ${anchor}, size:3)`,
+      "point Independent = coordinate(x:" + (scope === "Module" ? "S.x" : "Settings.x") + ",y:31)"
+    ];
+    const block = scope === "Root" ? body : ["group Outer {", "  group Inner {", ...body.map(line => "    " + line), "  }", "}"];
+    return ["nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x:23)",
+      ...(scope === "Module"
+        ? ["export module Ear(S:lib::Config) {", ...block.map(line => "  " + line), "}",
+          "module Other() {", "  point P = coordinate(x:80,y:92)", "  line L = segment(start:(0,0),end:(90,0))", "}",
+          "example {", "  instance Demo = Ear(S:Settings)", "  instance Homonym = Other()", "}"]
+        : block), "instance Neighbor = lib::Mark()"].join("\n");
+  };
+  const textSlotStart = (source: string, slot: TextSlot) => slot === "anchor"
+    ? source.indexOf("anchor: <?>") + "anchor: ".length : source.indexOf("${<?>#length}") + 2;
+  const textAuditCases = ["complete", "anchor", "length", "dual-anchor", "dual-length"] as const;
+  it.each((["Root", "Group", "Module"] as const).flatMap(scope => textAuditCases.map(pick => ({ scope, pick }))))(
+    "#2628 scoped Text saved graph: $scope $pick", async ({ scope, pick }) => {
+      const source = textProbe(scope, pick === "complete" ? [] : pick.startsWith("dual-") ? ["anchor", "length"] : [pick as TextSlot]);
+      const picksAnchor = pick.endsWith("anchor");
+      const from = pick === "complete" ? source.indexOf("anchor: P")+"anchor: ".length
+        : picksAnchor ? source.indexOf("anchor: <?>")+"anchor: ".length : source.indexOf("${<?>#length}")+2;
+      const value = pick === "complete" ? "P" : "<?>";
+      await setupNative(source, from, value, async ({ run, replies, proof, doc, host, rust, emit, patches }) => {
+        const authority = pick === "complete"
+          ? await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument)
+          : await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
+        await run();
+        const visible = pick === "complete" ? authority?.compiled : authority?.compiled.unassignedReferenceDraft?.compiled;
+        if (!visible || !isLastGoodDslDocument(visible)) throw Error("Missing current scoped Text authority");
+        if (pick !== "complete") {
+          const state = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+          if (state.status !== "current" || state.owner !== "multi-document") throw Error("Missing saved Text graph");
+          const graph = state.snapshot.graph;
+          const authored = graph.nodes.get(graph.rootDocumentId)!.artifact;
+          const label = authored.parsed.statements.findIndex(row => row.kind === "element" && row.name === "Measured");
+          expect(authority?.compiled.unassignedReferenceDraft?.excludedStatementIds)
+            .toEqual(new Set([authored.statementIdByStatementIndex.get(label)]));
+          if (scope === "Module") {
+            const demoIndex = authored.parsed.statements.findIndex(row => row.kind === "moduleInstance" && row.name === "Demo");
+            const demoId = authored.statementIdByStatementIndex.get(demoIndex);
+            expect(demoId).toBeDefined();
+            for (const slot of authority?.compiled.graphUnassignedReferenceTargets?.get(label) ?? []) {
+              expect(slot.exampleInstanceIds).toEqual([demoId]);
+            }
+          }
+          const literal = source.indexOf("literal <?>") + "literal <?>".length;
+          expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, literal)).toBeNull();
+          expect(visible.moduleRuntimeContext?.graph.rootSource).toBe(graph.rootSource);
+          expect(visible.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(graph.dependencyFingerprints);
+          expect(graph.dependencyFingerprints.size).toBe(1);
+          const formal = state.snapshot.formalOutput ?? compileDslDocument(source, {
+            sourcePurpose: "formal-output", preparsed: authored.parsed, sourceRevision: graph.rootSource.sourceRevision,
+            assignedStatementIds: authored.statementIdByStatementIndex, moduleRuntimeContext: visible.moduleRuntimeContext
+          });
+          expect(formal.diagnostics.some(item => item.severity === "error")).toBe(true);
+          if ("compiled" in formal) expect(formal.compiled?.unassignedReferenceDraft).toBeUndefined();
+          else expect(formal.unassignedReferenceDraft).toBeUndefined();
+        }
+        const result = evaluationPayloadToResult(await rust.evaluate(visible.document.elements,
+          buildEvaluationOptions({ compiledDocument:visible,evaluationLimitIndex:undefined })));
+        expect(result.errors).toEqual([]);
+        const areas = [...result.computedGeometry.values()];
+        expect(areas.find(shape=>shape.name==="Independent")).toMatchObject({kind:"point",x:23,y:31});
+        expect(areas.find(shape=>shape.name==="Fixed")).toMatchObject({kind:"point",x:31,y:41});
+        if (pick === "complete") {
+          expect(areas.find(shape=>shape.name==="Measured")).toMatchObject({kind:"text",text:"literal <?> | 40",anchor:{x:0,y:2}});
+          const shape = areas.find(area=>area.name==="Measured")!;
+          const labelIndex = visible.statements.findIndex(row=>row.kind==="element"&&row.name==="Measured");
+          const statementMap = visible.statementMap;
+          if (scope === "Module") {
+            expect(statementMap.elementIdByStatementIndex.get(labelIndex)).toBeUndefined();
+            expect(sourceOwnerForRuntimeElementId(visible,shape.elementId)).toMatchObject({
+              kind:"moduleBody",sourceStatementId:statementMap.statementIdByStatementIndex?.get(labelIndex),
+              source:{kind:"root-current",documentId:visible.moduleRuntimeContext?.rootDocumentId}
+            });
+            expect(visible.moduleMaterialization?.originByRuntimeElementId.get(shape.elementId)?.instancePath).toHaveLength(1);
+          } else {
+            expect(statementMap.elementIdByStatementIndex.get(labelIndex)).toBe(shape.elementId);
+          }
+          return;
+        }
+        expect(areas.find(shape=>shape.name==="Measured")).toBeUndefined();
+        const request = await vi.waitFor(()=>{
+          const packet = replies().findLast(item=>item.type==="referencePickStartRequest");
+          if (!packet?.graphSnapshot) throw new Error("No registered Text Pick request");
+          return packet;
+        });
+        expect(request.targetProof).toMatchObject({range:proof,oldText:value,expectedGeometryInterface:picksAnchor?"point":"path"});
+        const started=request.graphSnapshot!.result;
+        const candidate=picksAnchor?"P":"L";
+        expect(started.candidateReferences).toContainEqual({base:candidate});
+        expect(started.candidateReferences).not.toContainEqual({base:picksAnchor?"L":"P"});
+        await emit(started);
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:candidate}]});
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:candidate}]));
+        expect(doc.getText()).toBe(source.slice(0,from)+candidate+source.slice(proof.to));
+      });
+    });
+  const startTextPick = async (rig: Parameters<Parameters<typeof setupNative>[3]>[0], slot: TextSlot) => {
+    const source = rig.doc.getText();
+    const from = textSlotStart(source, slot), to = from + "<?>".length;
+    const start = rig.doc.positionAt(from), end = rig.doc.positionAt(to);
+    Object.assign(rig.editor.selection, { anchor: start, active: end, start, end, isEmpty: false });
+    rig.editor.selections = [rig.editor.selection];
+    const before = rig.replies().filter(reply => reply.type === "referencePickStartRequest").length;
+    await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(
+      rig.doc as unknown as vscode.TextDocument, to))?.documentVersion).toBe(rig.doc.version));
+    await rig.acknowledge();
+    await rig.run();
+    const request = await vi.waitFor(() => {
+      const replies = rig.replies().filter(reply => reply.type === "referencePickStartRequest");
+      const latest = replies.at(-1);
+      if (replies.length <= before || !latest?.graphSnapshot) throw Error("Missing native Text Pick request");
+      return latest;
+    });
+    const result = request.graphSnapshot!.result;
+    const replacement = slot === "anchor" ? "P" : "L";
+    expect(request.targetProof).toMatchObject({ range: { from, to }, expectedGeometryInterface: slot === "anchor" ? "point" : "path" });
+    await rig.emit(result);
+    return { result, from, to, replacement, complete: () => rig.emit({
+      ...result, status: "confirmed", resultKind: "geometry", references: [{ base: replacement }]
+    }) };
+  };
+
+  it.each((["Group", "Module"] as const).flatMap(scope => (["anchor", "length"] as const).map(first => ({ scope, first }))))(
+    "#2628 scoped Text saved graph: $scope fills $first first with one edit per role", async ({ scope, first }) => {
+    const roles = [first, first === "anchor" ? "length" : "anchor"] as const;
+    const source = textProbe(scope, roles);
+    await setupNative(source, textSlotStart(source, roles[0]), "<?>", async rig => {
+      const canceled = await startTextPick(rig, roles[0]);
+      await rig.emit({ ...canceled.result, status: "canceled" });
+      await canceled.complete();
+      expect(rig.doc.getText()).toBe(source);
+      expect(rig.patches).toEqual([]);
+      let undoSource = source;
+      for (const [step, slot] of roles.entries()) {
+        undoSource = rig.doc.getText();
+        const pick = await startTextPick(rig, slot);
+        await pick.complete();
+        await vi.waitFor(() => expect(rig.patches).toHaveLength(step + 1));
+        expect(rig.patches[step]).toEqual({ from: pick.from, to: pick.to, text: pick.replacement });
+        expect(rig.doc.getText()).toBe(undoSource.slice(0, pick.from) + pick.replacement + undoSource.slice(pick.to));
+      }
+      expect(rig.doc.getText()).toBe(textProbe(scope, []));
+      const native = rig.doc as unknown as vscode.TextDocument;
+      const completed = await vi.waitFor(async () => {
+        const snapshot = await rig.host.languageSemanticSnapshotFor(native);
+        if (!snapshot?.compiled.document || !isLastGoodDslDocument(snapshot.compiled)) throw Error("Missing completed Text");
+        return snapshot.compiled;
+      });
+      const output = evaluationPayloadToResult(await rig.rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
+      expect(output.errors).toEqual([]);
+      expect([...output.computedGeometry.values()].find(shape => shape.name === "Measured"))
+        .toMatchObject({ kind: "text", text: "literal <?> | 40", anchor: { x: 0, y: 2 } });
+      rig.doc.setSourceText(undoSource);
+      rig.doc.version++;
+      emitDocumentChange(rig.doc, 1);
+      await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(
+        native, textSlotStart(undoSource, roles[1]) + "<?>".length))?.compiled.unassignedReferenceDraft).toBeDefined());
+    });
+  });
+
+  it("#2628 scoped Text saved graph: resumes the remaining Module role after saving and reopening", async () => {
+    const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2628-text-reopen-")));
+    const source = textProbe("Module", ["anchor", "length"]);
+    let original: TestDocument | undefined;
+    try {
+      await setupNative(source, textSlotStart(source, "length"), "<?>", async rig => {
+        original = rig.doc;
+        await (await startTextPick(rig, "length")).complete();
+        await vi.waitFor(() => expect(rig.doc.getText()).toBe(textProbe("Module", ["anchor"])));
+        await writeFile(join(dir, "root.nui"), rig.doc.getText());
+      }, dir);
+      const saved = await readFile(join(dir, "root.nui"), "utf8");
+      await setupNative(saved, textSlotStart(saved, "anchor"), "<?>", async rig => {
+        expect(rig.doc).not.toBe(original);
+        expect(rig.doc.uri.toString()).toBe(original?.uri.toString());
+        await (await startTextPick(rig, "anchor")).complete();
+        await vi.waitFor(() => expect(rig.patches).toHaveLength(1));
+        expect(rig.doc.getText()).toBe(textProbe("Module", []));
+      }, dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["stale dependency", "missing Rust Text"] as const)("#2628 scoped Text saved graph: refuses %s at completion", async failure => {
+    const source = textProbe("Module", ["anchor"]);
+    await setupNative(source, textSlotStart(source, "anchor"), "<?>", async rig => {
+      const pick = await startTextPick(rig, "anchor");
+      let intervened = false;
+      mocks.evaluateRust = async input => {
+        const result = await rig.rust.evaluateInput(input);
+        const label = input.elements.find(element => element.name === "Measured");
+        if (label && !intervened) {
+          expect(result.errors).toEqual([]);
+          expect(result.computedGeometry.find(shape => shape.elementId === label.id))
+            .toMatchObject({ kind: "text", text: "literal <?> | 40", anchor: { x: 0, y: 2 } });
+          intervened = true;
+          if (failure === "stale dependency") await writeFile(rig.savedPath, library.replace("31,y:41", "39,y:41"));
+          else return { ...result, computedGeometry: result.computedGeometry.filter(shape => shape.elementId !== label.id) };
+        }
+        return result;
+      };
+      const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+      await pick.complete();
+      await vi.waitFor(() => expect(intervened &&
+        (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore ||
+          rig.replies().some(reply => reply.type === "referencePickCancelRequest"))).toBe(true));
+      expect(rig.patches).toEqual([]);
+      expect(rig.doc.getText()).toBe(source);
+    });
+  });
+
+  it.each(["Group", "Module"] as const)("#2628 scoped Text saved graph: %s picks an ordinary label anchor without a measurement", async scope => {
+    const source = textProbe(scope, ["anchor"]).replace(" | ${L#length}", "");
+    const from = textSlotStart(source, "anchor");
+    await setupNative(source, from, "<?>", async rig => {
+      await (await startTextPick(rig, "anchor")).complete();
+      await vi.waitFor(() => expect(rig.patches).toEqual([{ from, to: from + "<?>".length, text: "P" }]));
+      const current = await rig.host.languageSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument);
+      if (!current || !isLastGoodDslDocument(current.compiled)) throw Error("Missing completed ordinary Text");
+      const result = evaluationPayloadToResult(await rig.rust.evaluate(current.compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: current.compiled, evaluationLimitIndex: undefined })));
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].find(shape => shape.name === "Measured"))
+        .toMatchObject({ kind: "text", text: "literal <?>", anchor: { x: 0, y: 2 } });
+    });
+  });
+
+  it("#2628 scoped Text saved graph: rejects multiple direct occurrences and a non-geometry length sibling", async () => {
+    const source = textProbe("Module", ["length"]);
+    for (const invalid of [
+      source.replace("instance Demo = Ear(S:Settings)", "instance Demo = Ear(S:Settings)\n  instance Also = Ear(S:Settings)"),
+      source.replace("${<?>#length}", "${<?>#length} ${P#length}")
+    ]) {
+      await setupNative(invalid, textSlotStart(invalid, "length"), "<?>", async rig => {
+        expect(await rig.host.unassignedReferencePickSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument, rig.proof.to)).toBeNull();
+        await rig.run();
+        expect(rig.replies().some(reply => reply.type === "referencePickStartRequest")).toBe(false);
+        expect(rig.patches).toEqual([]);
+      });
+    }
+  });
 
   const moduleCopy = (src: string) => {
     const lines = src.trimEnd().split("\n");

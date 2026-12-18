@@ -5958,7 +5958,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         const next = feedback.beginCanvasUpdate(session, { documentVersion: version, message: "Updating Canvas…" });
         if (!next) throw new Error("Missing Canvas generation");
         update = next;
-        holdRust = kind === "ordinary" && version === 2;
+        holdRust = (kind === "original" || kind === "ordinary") && version === 2;
         if (holdRust) {
           const prior = accepted.find(entry => entry.accepted && entry.message.type === "canvasFrameDrawn")?.message;
           if (prior?.type !== "canvasFrameDrawn") throw new Error("Missing actual prior draw");
@@ -6004,7 +6004,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         expect(canvas.evaluation?.errors).toEqual([]);
         const activeState = canvas.props?.evaluationState as Record<string, unknown> | undefined;
         if (kind === "original") {
-          expect(activeState).toMatchObject({ status: "idle", source: "reference", rustEligible: false, isStale: false });
+          expect(activeState).toMatchObject({ status: "ready", source: "rust", rustEligible: true, isStale: false });
           expect(canvas.evaluation?.computedGeometry.size).toBe(3);
           expect([...canvas.evaluation!.computedGeometry.values()]).toEqual(expect.arrayContaining([
             expect.objectContaining({ name: "Caption", kind: "text", anchor: expect.objectContaining({ x: 20, y: 52 }), fontSize: 5 }),

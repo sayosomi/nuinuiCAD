@@ -7394,7 +7394,11 @@ export const compileModuleScalarRuntime = ({
     if (!attr) return;
     const source = " ".repeat(attr.valueStart) + attr.value;
     const scanned = scanLabelTextTemplate(source, { start: attr.valueStart, end: attr.valueEnd });
-    if (!scanned || scanned.kind === "error" || (!scanned.concatenated && body.textTemplateHoles.length === 0)) return;
+    if (!scanned || scanned.kind === "error") return;
+    // Quoted literal labels need a runtime template too. Only an actual
+    // interpolation needs a corresponding analyzed hole before lowering.
+    if (!scanned.concatenated && body.textTemplateHoles.length === 0 &&
+        scanned.segments.some(segment => segment.kind === "hole")) return;
     const segments: TextTemplateSegment[] = [];
     const dependencies: TextTemplateDependency[] = [];
     for (const segment of scanned.segments) {

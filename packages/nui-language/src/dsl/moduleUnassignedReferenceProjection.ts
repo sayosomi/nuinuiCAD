@@ -53,7 +53,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const copySeeds = new Set<number>();
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
-  const markerRanges: { from: number; to: number }[] = [];
+  const markerRanges: { from: number; to: number; lengthReceiver: boolean }[] = [];
   for (const [index, statement] of authored.statements.entries()) {
     if (statement.kind !== "moduleInstance" && statement.kind !== "element" && statement.kind !== "extract") continue;
     const markers = resolveGraphUnassignedReferences(authored, context, index);
@@ -69,7 +69,7 @@ export const projectGraphUnassignedReferenceDraft = (
         seeds.add(id);
         if (statement.kind === "extract" && statement.declaration === "transformCopy") copySeeds.add(index);
       }
-      markerRanges.push(...markers.map(marker => marker.range));
+      markerRanges.push(...markers.map(marker => ({ ...marker.range, lengthReceiver: marker.structuredSlot?.field === "lengthReceiver" })));
     }
   }
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
@@ -105,8 +105,12 @@ export const projectGraphUnassignedReferenceDraft = (
       if (statement.kind !== "element" || statement.extractPart?.declaration !== "extract") continue;
       const {declarationIndex,partIndex} = statement.extractPart;
       if (!extractSeeds.has(declarationIndex)) continue;
+      const head = authored.statements[declarationIndex];
       const id = oldIds.get(index);
-      if (!id || extractMembers.has(id)) return;
+      if (!id || extractMembers.has(id) || head?.kind !== "extract" || head.declaration !== "extract" ||
+          statement.enclosing?.statementIndex !== declarationIndex || statement.enclosing.branch !== "then" ||
+          statement.sourceRevision !== head.sourceRevision || statement.documentRange.from !== head.documentRange.from ||
+          statement.documentRange.to !== head.documentRange.to) return;
       const members = publishedMembersByOwner.get(declarationIndex) ?? new Map<number, { id: string; name: string }>();
       if (members.has(partIndex)) return;
       members.set(partIndex, {id,name:statement.name});
@@ -133,9 +137,12 @@ export const projectGraphUnassignedReferenceDraft = (
     const id = oldIds.get(index);
     return !id || !seeds.has(id);
   }) || root.moduleSemanticAnalysis.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
-    !(diagnostic.code === "invalid-source-reference" && diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
+    !(diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
       diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
-        markerRanges.some(marker => segment.from >= marker.from && segment.to <= marker.to))))) return;
+        markerRanges.some(marker =>
+          (diagnostic.code === "invalid-source-reference" ||
+            marker.lengthReceiver && diagnostic.code === "module-unexpected-token") &&
+          segment.from >= marker.from && segment.to <= marker.to))))) return;
   const moduleEdges = importedUnassignedModuleGeometryEdges(context);
   if (!moduleEdges) return;
   const consumers = new Map<string, Set<string>>();
