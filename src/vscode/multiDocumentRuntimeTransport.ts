@@ -31,7 +31,7 @@ import { canvasLayerSourceDocumentFor, canvasSavedLayerSourceDocumentFor } from 
 import type { CanvasLayerSourceDocument } from "../model/canvasLayerPresentation";
 import type { DslReferencePickTarget, LogicalStatement, LogicalStatementSourceMap } from "@nuinuicad/nui-language";
 import {
-  anchorReferenceElementId, hasIsolatedRootTransformCopyFailure, parseDslAuthoredEndpointReference, parseDslSourceReference, physicalSpanForLogicalRange, sourceOwnerForRuntimeElementId
+  anchorReferenceElementId, hasIsolatedRootTransformCopyFailure, parseDslAuthoredEndpointReference, parseDslSourceReference, physicalSpanForLogicalRange, queryDslCanvasSourceDefinitionQualified, sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
 import type {
   DuplicateSnapshotRuntimeSourceOwnership,
@@ -145,6 +145,8 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     generatedReferenceRoots?: readonly (readonly [ElementId, GeneratedCanvasReferenceRoot])[];
     /** Narrow compiler-verified owner evidence; never includes ModuleRuntimeContext. */
     sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
+    /** Mirror owners with a proven direct caller in this exact root frame. */
+    directExternalMirrorNavigationIds?: readonly ElementId[];
   };
 };
 
@@ -178,6 +180,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   sourceEditing?: VscodeMultiDocumentCanvasSourceEditingDocument;
   generatedReferenceRoots?: ReadonlyMap<ElementId, GeneratedCanvasReferenceRoot>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
+  directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
 };
 
 const serializeStatementMap = (statementMap: StatementMap): SerializedStatementMap => ({
@@ -597,6 +600,22 @@ const projectCanvasRuntime = ({
   );
   if (!preparedRustEvaluation.rustEligible) return null;
   const sourceOwnership = sourceOwnershipFor(document, graph, graphRevision);
+  const directExternalMirrorNavigationIds = !evaluationOnly && requiresModuleRuntime
+    ? document.document.elements.flatMap(element => {
+      if (element.type !== "symmetricCopyLine" || !compiled.statementMap) return [];
+      const owner = sourceOwnerForRuntimeElementId({
+        statementMap: compiled.statementMap,
+        moduleMaterialization: materialization,
+        moduleRuntimeContext: context
+      }, element.id);
+      if (owner?.kind !== "moduleBody" || owner.source?.kind !== "dependency-saved" ||
+          owner.origin?.runtimeInstancePath?.length !== 1 || owner.origin.instancePath.length !== 1) return [];
+      const target = queryDslCanvasSourceDefinitionQualified({
+        source: graph.rootSource, compiled, runtimeElementId: element.id
+      });
+      return target?.source.kind === "root-current" && target.source.documentId === graph.rootDocumentId
+        ? [element.id] : [];
+    }) : [];
   const generatedReferenceRoots = !evaluationOnly && !provenMissingSegmentEndpoints?.size
     ? [...generatedCanvasReferenceRoots(document)]
     : [];
@@ -668,6 +687,7 @@ const projectCanvasRuntime = ({
       ...(!evaluationOnly ? { sourceEditing: serializeSourceEditingDocument(document) } : {}),
       ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
       sourceOwnership,
+      ...(directExternalMirrorNavigationIds.length ? { directExternalMirrorNavigationIds } : {}),
       revealMaterialization: {
         executionStatements: materialization.executionStatements,
         sourceExecutionUnits: materialization.sourceExecutionUnits,
@@ -832,6 +852,10 @@ export const canvasRuntimePresentationFor = (
     ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
         snapshot.modulePresentation.generatedReferenceRoots?.length
       ? { generatedReferenceRoots: new Map(snapshot.modulePresentation.generatedReferenceRoots) }
+      : {}),
+    ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
+        snapshot.modulePresentation.directExternalMirrorNavigationIds?.length
+      ? { directExternalMirrorNavigationIds: new Set(snapshot.modulePresentation.directExternalMirrorNavigationIds) }
       : {}),
     ...(snapshot.modulePresentation.sourceOwnership
       ? { sourceOwnership: snapshot.modulePresentation.sourceOwnership }

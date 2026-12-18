@@ -1,6 +1,6 @@
 import { buildRecordImport } from "./issue1439Support";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, queryDslEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor, queryDslEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -234,6 +234,109 @@ describe("#2594 root read of an imported Module generated geometry export", () =
       }
     }
   }, 30_000);
+});
+
+describe("#2601 generated path next in an ordered Module carry", () => {
+  it.each([
+    ["one iteration", 1, [20], false, false],
+    ["two iterations", 2, [20], false, false],
+    ["two distinct callers", 2, [20, 50], false, false],
+    ["later iteration fails", 2, [20], true, false],
+    ["explicit first occurrence", 2, [20], false, true]
+  ] as const)("uses only the current frame's path: %s", async (_lane, iterations, widths, lateFailure, explicitFirst) => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string") throw new Error("Missing prebuilt Rust stdio binary");
+    const rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
+    try {
+      const source = [
+        "nui 1", 'import "./provider.nui" as defs',
+        "curve Seed = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+        "module Inner(seed: path, w: number) {",
+        `  for i in range(min: 1, max: ${iterations}, step: 1) carry Edge: path = seed {`,
+        `    line H = segment(start: (0, 0), end: (${lateFailure ? "w / (2 - i)" : "w * i"}, 5))`,
+        explicitFirst ? "    next Edge = H[0]" : "    next Edge = H",
+        "  }", "  const Measure: number = Edge#startAngleDeg", "}",
+        "module Wrapper(seed: path, w: number) {", "  instance Child = Inner(seed: seed, w: w)", "}",
+        ...widths.map((w, index) => `instance Caller${index} = Wrapper(seed: Seed, w: ${w})`)
+      ].join("\n");
+      const root = { kind: "root-current" as const, sourceRevision: 1, normalizedSource: source,
+        documentId: documentIdFromHost("file:///2601/main.nui") };
+      const graph = await buildMultiDocumentImportGraph({
+        root, declarationContributors: [moduleDeclarationContributor],
+        loader: { loadSavedDependency: async (_from, request) => request === "./provider.nui" ? {
+          status: "loaded", snapshot: {
+            kind: "dependency-saved", documentId: documentIdFromHost("file:///2601/provider.nui"),
+            savedSourceFingerprint: savedSourceFingerprintFromHost("2601"),
+            normalizedSource: "nui 1\nexport module Spare() {\n point P = coordinate(x: 0, y: 0)\n}"
+          }
+        } : { status: "failed", reason: "missing" } }
+      });
+      const artifact = graph.nodes.get(root.documentId)?.artifact;
+      if (!artifact) throw new Error("Missing actual root artifact");
+      const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
+      expect(context.valid).toBe(true);
+      const compiled = compileDslDocument(source, {
+        preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+        sourceRevision: root.sourceRevision, moduleRuntimeContext: context, stagedRootScalarReferenceRoles: true
+      });
+      expect(compiled.diagnostics).toEqual([]);
+      if (!compiled.document || !compiled.bindingVersions) throw new Error("Missing ordinary compiled runtime");
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+      const wire = buildRustEvaluationInput(compiled.document.elements, options);
+      expect(wire.inspectionSelector == null).toBe(true);
+      const plannedNext = [...compiled.bindingVersions.immutableForGroups.values()]
+        .flatMap(plan => plan.geometryCarries ?? []).map(carry => carry.nextTarget);
+      expect(plannedNext).toHaveLength(widths.length);
+      for (const target of plannedNext) expect(target).toMatchObject({
+        kind: "forGroupOccurrence", index: explicitFirst ? expect.any(Object) : null, geometryType: "path"
+      });
+      const materialized = compiled.moduleMaterialization;
+      if (!materialized) throw new Error("Missing actual Module execution plan");
+      const statements = artifact.parsed.statements;
+      const measureSourceIndex = statements.findIndex(statement =>
+        "name" in statement && statement.name === "Measure");
+      const measureStatement = artifact.statementIdByStatementIndex.get(measureSourceIndex);
+      if (!measureStatement) throw new Error("Missing canonical Measure declaration");
+      const bindings = compiled.bindingVersions;
+      const measureIds = widths.map((_width, index) => {
+        const caller = `Caller${index}`;
+        const call = materialized.executionStatements.find(({ statement }) =>
+          statement.kind === "moduleInstance" && statement.name === caller);
+        if (!call) throw new Error(`Missing materialized root caller ${caller}`);
+        const children = materialized.executionStatements.filter(({ statement, executionUnitStatementIndex }) =>
+          statement.kind === "moduleInstance" && statement.name === "Child" &&
+          executionUnitStatementIndex === call.sourceStatementIndex);
+        expect(children, `${caller} Child occurrence`).toHaveLength(1);
+        const child = children[0]!;
+        if (!child.origin) throw new Error(`Missing Module origin for ${caller}`);
+        const id = moduleScalarBindingIdFor(child.instancePath, child.origin.moduleDefinitionStatementId, measureStatement);
+        const measures = [...bindings.versionsById.values()].filter(version => version.bindingId === id &&
+          version.initializer?.kind === "geometryProperty" && version.initializer.geometryCarryBindingId);
+        expect(measures, `${caller} carry-backed Measure binding`).toHaveLength(1);
+        return id;
+      });
+      expect(new Set(measureIds).size).toBe(widths.length);
+      const expected = widths.map(w => Math.atan2(5, explicitFirst ? w : w * iterations) * 180 / Math.PI);
+      const ts = evaluateElementsReferencePayload(compiled.document.elements, options);
+      const native = await rust.evaluateInput(wire);
+      for (const [engine, payload] of [["TypeScript", ts], ["Rust", native]] as const) {
+        expect(payload.forGroupGeneratedRows).toHaveLength(iterations * widths.length);
+        for (const [index, id] of measureIds.entries()) {
+          const owner = `${engine} Caller${index}`;
+          const matches = payload.computedScalarBindings?.filter(row => row.bindingId === id) ?? [];
+          expect(matches, owner).toHaveLength(1);
+          const evaluation = matches[0]!.evaluation;
+          if (lateFailure) {
+            expect(evaluation, owner).toMatchObject({ status: "error", issueCode: "evaluation-geometry-property-unavailable" });
+          } else {
+            expect(evaluation, owner).toMatchObject({ status: "ok", value: { kind: "number" } });
+            if (evaluation.status !== "ok" || evaluation.value.kind !== "number") throw new Error(`Missing numeric ${owner}`);
+            expect(evaluation.value.value, owner).toBeCloseTo(expected[index]!, 10);
+          }
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
 });
 
 describe("SAY-451 caller-qualified Module geometry properties over Rust stdio", () => {

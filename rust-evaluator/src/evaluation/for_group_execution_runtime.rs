@@ -289,6 +289,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             state,
             self.dependency_graph,
             self.branch_selections,
+            loop_id.as_deref().map(|id| (id, &owned_template_ids)),
             |resolver, environment, context, state| {
                 let ForGroupExecutionStatement::Element {
                     template_element_id,

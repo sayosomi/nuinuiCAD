@@ -939,6 +939,33 @@ describe("#1587 polyline selection", () => {
   });
 });
 
+describe("#2558 mirrorCopy selection feedback", () => {
+  it("paints every selected owner's reflected stroke like an ordinary selection, without creating targets", () => {
+    const mirrorCopySelectionPaths = [
+      { ownerId: "mirror", points: [{ x: 10, y: 20 }, { x: 40, y: 20 }], widthPx: 1 },
+      { ownerId: "mirror", points: [{ x: 15, y: 40 }, { x: 50, y: 55 }], widthPx: 4 },
+      { ownerId: "other", points: [{ x: 2, y: 10 }, { x: 5, y: 10 }], widthPx: 1 }
+    ];
+    const { container } = renderOverlay([], {
+      mirrorCopySelectionPaths,
+      selectedElementIdSet: new Set(["mirror"]),
+      isLinePickActive: true,
+      pickCandidateLineIds: new Set()
+    });
+    const paths = [...container.querySelectorAll("polyline[data-mirror-copy-selection]")];
+    expect(paths.map(path => path.getAttribute("points"))).toEqual(["10,20 40,20", "15,40 50,55"]);
+    for (const path of paths) {
+      expect(path.classList.contains("overlay-selected-line")).toBe(true);
+      expect(path).toHaveStyle({ pointerEvents: "none" });
+      expect(path).not.toHaveAttribute("data-line-pick-candidate");
+      expect(path).not.toHaveAttribute("data-numeric-reference-candidate");
+    }
+    expect((paths[0] as SVGElement).style.strokeWidth).toBe("10");
+    expect((paths[1] as SVGElement).style.strokeWidth).toBe("13");
+    expect(container.querySelector('[data-mirror-copy-selection="other"]')).toBeNull();
+  });
+});
+
 describe("Canvas identity labels", () => {
   it("renders one pointer-transparent label per generated identity when names are enabled", () => {
     const generatedCandidates: CanvasIdentityCandidate[] = [

@@ -734,8 +734,13 @@ describe("VSCodeDrawingCanvas adapter", () => {
     expect(mocks.onCanvasFrameDrawn).toBeNull();
   });
 
-  it("#1673 fits the graph-backed imported Module through the Canvas-owned Fit operation", async () => {
-    const fixture = await buildIssue1673FitImportFixture();
+  it.each([false, true])("#1673/#2597 fits the graph-backed Canvas through its own Fit operation, mirror: %s", async (mirror) => {
+    const source = issue1673FitRootSource + (mirror ? [
+      "line Original = segment(start: (30, 10), end: (75, 10))",
+      "line Reflection = mirrorCopy(axis1: (400, 0), axis2: (400, 20), baseLines: [Original])",
+      ""
+    ].join("\n") : "");
+    const fixture = await buildIssue1673FitImportFixture(source);
     const importedLine = fixture.runtimePresentation.elements.find((element) => element.name === "L");
     expect(fixture.graph.valid).toBe(true);
     expect(importedLine).toBeDefined();
@@ -746,7 +751,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
       end: { x: 400, y: 200 }
     });
 
-    act(() => useCadDocumentStore.getState().replaceTextDocument(issue1673FitRootSource, {
+    act(() => useCadDocumentStore.getState().replaceTextDocument(source, {
       currentFilePath: null,
       dirtySinceSave: false
     }));
@@ -780,6 +785,14 @@ describe("VSCodeDrawingCanvas adapter", () => {
         {...initialProps}
       />
     );
+    if (mirror) {
+      expect(fixture.evaluation.mirrorCopyPreviews?.size).toBe(1);
+      act(() => canvasHandle.current?.fitDrawing());
+      expect(fitContext?.getCanvasFitDrawingPresentation?.()?.includeMirrorPreviews).toBe(true);
+      const fitted = useCadUiStore.getState().canvasViewport;
+      expect(fitted.zoom).toBeCloseTo(336 / 770);
+      expect(fitted.panX).toBeCloseTo(-385 * fitted.zoom);
+    }
     const unrelatedEvaluation = {
       ...fixture.evaluation,
       computedGeometry: new Map([...fixture.evaluation.computedGeometry].map(([elementId, geometry]) =>
@@ -806,6 +819,10 @@ describe("VSCodeDrawingCanvas adapter", () => {
     expect(mocks.dispatchCommand).toHaveBeenCalledWith("fitDrawing", expect.anything());
     expect(fitContext?.evaluation).toBe(fixture.evaluation);
     expect(fitContext?.evaluation).not.toBe(unrelatedEvaluation);
+    if (mirror) {
+      expect(fitContext?.evaluation?.mirrorCopyPreviews?.size).toBe(1);
+      expect(fitContext?.getCanvasFitDrawingPresentation?.()?.includeMirrorPreviews).toBe(false);
+    }
     expect(fitContext?.getCanvasFitDrawingPresentation?.()?.elements).toBe(fixture.runtimePresentation.elements);
     expect(fitContext?.getCanvasFitDrawingPresentation?.()?.canvasLayerPresentation).toBeDefined();
     expect(useCadUiStore.getState().canvasViewport).toEqual({
