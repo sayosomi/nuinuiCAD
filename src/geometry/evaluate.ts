@@ -4083,7 +4083,8 @@ export const evaluateElements = (
     const legacyOperator = typeof legacyOperand === "object" && typeof legacyRaw === "object" && legacySelected &&
       legacyOperand.expression === legacyRaw.expression && !legacyRaw.resolvedReferences?.length && !legacyOperand.resolvedReferences?.length &&
       legacyOperand.expression.length === legacySelected.rootSpan.end &&
-      isNumericArithmeticOperator(legacyOperand.expression.slice(legacySelected.targetSpan.start, legacySelected.targetSpan.end))
+      (legacySelected.consumedOperand ? /^[0-9.(]/.test(legacyOperand.expression[legacySelected.targetSpan.start] ?? "") :
+        isNumericArithmeticOperator(legacyOperand.expression.slice(legacySelected.targetSpan.start, legacySelected.targetSpan.end)))
       ? legacySelected : undefined;
     const generatedOperand = generatedSelection && elementToEvaluate.type === "freePoint"
       ? elementToEvaluate[generatedSelection.key] : undefined;
@@ -4104,6 +4105,7 @@ export const evaluateElements = (
       ...(legacyOperator ? { observeLegacyPointCoordinate: {
         key: legacyOperator.parameterKey,
         operator: legacyOperator.targetSpan,
+        ...(legacyOperator.consumedOperand ? { consumedOperand: true as const } : {}),
         applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => {
           const geometry = computedGeometry.get(elementToEvaluate.id);
           const key = legacyOperator.parameterKey;

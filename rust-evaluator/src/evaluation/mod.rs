@@ -5814,7 +5814,11 @@ fn evaluate_document_input_with_scalar_program(
                 parameter_key: selector.parameter_key(),
                 normalized_expression,
                 normalized_range_utf16: selector.legacy_operator_range(),
-                kind: LegacyNumericBindingSelectionKind::Operator,
+                kind: if selector.consumes_legacy_operand() {
+                    LegacyNumericBindingSelectionKind::Consumed
+                } else {
+                    LegacyNumericBindingSelectionKind::Operator
+                },
             },
         );
         let mut legacy_projection = None;

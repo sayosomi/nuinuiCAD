@@ -84,7 +84,9 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
   const spans = ["mode", "rootSpan", "targetPath", "targetSpan"];
   const binding = [...spans, "bindingId", "sourceOrder"];
   const exactKeys = (shape: readonly string[]): boolean => keys(value, shape);
-  const drawable = exactKeys([...spans, "ownerKind", "elementId", "parameterKey"]);
+  const drawableFields = [...spans, "ownerKind", "elementId", "parameterKey"];
+  const consumed = exactKeys([...drawableFields, "consumedOperand"]);
+  const drawable = consumed || exactKeys(drawableFields);
   const transformation = exactKeys([...spans, "ownerKind", "recipeId", "sourceStatementId", "sourceStatementIndex",
     "sourceOrder", "construction", "stageName", "targets", "parameterPath", "parameterKey"]);
   if (!(transformation || drawable || exactKeys(binding) || exactKeys([...binding, "versionId", "statementId"]))) return false;
@@ -114,13 +116,15 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
       owners.add(target.ownerId);
     }
   } else if (drawable) {
+    if (consumed && (wire.ownerKind !== "drawableLegacyNumeric" || wire.consumedOperand !== true ||
+        (wire.parameterKey !== "x" && wire.parameterKey !== "y"))) return false;
     if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" && wire.ownerKind !== "drawableLegacyNumeric" || typeof wire.elementId !== "string" || !wire.elementId ||
         !(wire.ownerKind === "drawableLegacyNumeric" ? isLegacyCoordinateKey(wire.parameterKey) : isDrawableNumericInspectionKey(wire.parameterKey))) return false;
     if (wire.ownerKind === "drawableNumericLiteral" &&
         (wire.rootSpan.start !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan) || wire.targetPath.length)) return false;
     if (wire.ownerKind === "drawableLegacyNumeric" &&
         (wire.rootSpan.start !== 0 ||
-          wire.targetSpan.end !== wire.targetSpan.start + 1 || wire.targetPath.length)) return false;
+          (!consumed && wire.targetSpan.end !== wire.targetSpan.start + 1) || wire.targetPath.length)) return false;
   } else if (typeof wire.bindingId !== "string" || !wire.bindingId || !natural(wire.sourceOrder) ||
       wire.mode === "ordinary" && Object.hasOwn(wire, "statementId") ||
       wire.mode === "ordered" &&
@@ -673,6 +677,8 @@ export const sameScalarInspectionSelector = (
     : right.ownerKind === undefined && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder &&
       (left.mode !== "ordered" || right.mode === "ordered" &&
         left.versionId === right.versionId && left.statementId === right.statementId)) &&
+  (left.ownerKind !== "drawableLegacyNumeric" || right.ownerKind === "drawableLegacyNumeric" &&
+    left.consumedOperand === right.consumedOperand) &&
   sameSpan(left.rootSpan, right.rootSpan) && sameSpan(left.targetSpan, right.targetSpan) &&
   left.targetPath.length === right.targetPath.length &&
   left.targetPath.every((role, index) => sameRole(role, right.targetPath[index]!));
@@ -702,7 +708,8 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
     if (nodes.length !== 1 || !keys(node, ["path", "span", "value"]) ||
         !Array.isArray(node.path) || node.path.length || !spanValid(node.span) ||
         node.span.start < selector.rootSpan.start || node.span.end > selector.rootSpan.end ||
-        node.span.start > selector.targetSpan.start || node.span.end <= selector.targetSpan.end ||
+        (selector.consumedOperand ? !sameSpan(node.span, selector.targetSpan) :
+          node.span.start > selector.targetSpan.start || node.span.end <= selector.targetSpan.end) ||
         !valueValid(node.value) || node.value.kind !== "number") return undefined;
     return new TextEncoder().encode(JSON.stringify(value)).length <= MAX_BYTES
       ? { selector, status, ownerRoot, nodes: [{ path: [], span: node.span, value: node.value }] } : undefined;

@@ -413,6 +413,8 @@ pub(crate) struct DrawableNumericInspectionSelector {
     root_span: Span,
     target_path: Vec<Role>,
     target_span: Span,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    consumed_operand: Option<bool>,
 }
 
 impl DrawableNumericInspectionSelector {
@@ -473,7 +475,12 @@ impl DrawableNumericInspectionSelector {
             return None;
         }
         let operator = expression.encode_utf16().nth(self.target_span.start)?;
-        matches!(operator, 43 | 45 | 42 | 47).then_some(expression)
+        (if self.consumes_legacy_operand() {
+            matches!(operator, 40 | 46 | 48..=57)
+        } else {
+            matches!(operator, 43 | 45 | 42 | 47)
+        })
+        .then_some(expression)
     }
 
     pub(crate) fn legacy_terminal_value(&self, geometry: &Value) -> Option<f64> {
@@ -509,6 +516,10 @@ impl DrawableNumericInspectionSelector {
         }
     }
 
+    pub(crate) fn consumes_legacy_operand(&self) -> bool {
+        self.consumed_operand == Some(true)
+    }
+
     pub(crate) fn legacy_operator_range(&self) -> std::ops::Range<usize> {
         self.target_span.start..self.target_span.end
     }
@@ -527,8 +538,11 @@ impl DrawableNumericInspectionSelector {
             || !owner_root.is_finite()
             || !child.is_finite()
             || !self.root_span.contains(span)
-            || span.start > self.target_span.start
-            || self.target_span.end >= span.end
+            || if self.consumes_legacy_operand() {
+                span != self.target_span
+            } else {
+                span.start > self.target_span.start || self.target_span.end >= span.end
+            }
             || self.bound()?.checked_add(256)? > MAX_BYTES
         {
             return None;
@@ -588,11 +602,19 @@ impl DrawableNumericInspectionSelector {
 
     pub(crate) fn parse(input: &Value) -> Option<Self> {
         let fields = input.as_object()?;
-        if fields.len() != 7
+        let consumed = fields.contains_key("consumedOperand");
+        if fields.len() != if consumed { 8 } else { 7 }
             || !matches!(
                 fields.get("ownerKind")?.as_str()?,
                 "drawableNumeric" | "drawableNumericLiteral" | "drawableLegacyNumeric"
             )
+        {
+            return None;
+        }
+        if consumed
+            && (fields.get("consumedOperand")?.as_bool()? != true
+                || fields.get("ownerKind")?.as_str()? != "drawableLegacyNumeric"
+                || !matches!(fields.get("parameterKey")?.as_str()?, "x" | "y"))
         {
             return None;
         }
@@ -647,8 +669,9 @@ impl DrawableNumericInspectionSelector {
                         && !super::super::bezier_evaluator::is_legacy_bezier_knot_slot(
                             selector.parameter_key(),
                         )
-                    || selector.target_span.end - selector.target_span.start != 1
-                    || selector.root_span.end == selector.target_span.end)
+                    || !consumed
+                        && (selector.target_span.end - selector.target_span.start != 1
+                            || selector.root_span.end == selector.target_span.end))
             || selector.bound()? > MAX_BYTES
         {
             return None;

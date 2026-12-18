@@ -205,12 +205,29 @@ export class Parser {
       operatorSpan, ...(consumedOperand ? { consumedOperand: true } : {})
     };
     this.arithmeticObservation = observation;
+    // Install the group tap only for a selected consumed range. The shared
+    // grammar still validates and consumes its own closing delimiter.
+    if (consumedOperand) {
+      const evaluateLogical = this.parseLogicalOr;
+      this.parseLogicalOr = () => {
+        const opening = this.tokens[this.index - 1];
+        const preceding = this.tokens[this.index - 2];
+        const value = evaluateLogical.call(this);
+        const closing = this.tokens[this.index];
+        if (opening?.type === "leftParen" && preceding?.type !== "function" && closing?.type === "rightParen" &&
+            opening.start === operatorSpan.start && closing.end === operatorSpan.end && Number.isFinite(value)) {
+          observation.reduction = { span: { start: opening.start, end: closing.end }, value };
+        }
+        return value;
+      };
+    }
     try {
       const value = this.parse();
       return Number.isFinite(value) && observation.reduction
         ? { value, arithmeticReduction: observation.reduction }
         : { value };
     } finally {
+      if (consumedOperand) Reflect.deleteProperty(this, "parseLogicalOr");
       delete this.arithmeticObservation;
     }
   }

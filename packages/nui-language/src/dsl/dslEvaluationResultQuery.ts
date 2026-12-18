@@ -1,3 +1,4 @@
+import { legacyConsumedAddress } from "./dslSelectedLegacyNumericProvenance";
 import { selectGeneratedLegacyCoordinateTargetAtCaret, type SelectedGeneratedLegacyCoordinateTarget } from "./dslSelectedLegacyNumericProvenance";
 import { isNumericArithmeticOperator } from "../geometry/numericExpressionParser";
 import {
@@ -4443,10 +4444,11 @@ export type SelectedLegacyNumericInspectionSelector = {
   rootSpan: DslSpan;
   targetSpan: DslSpan;
   targetPath: readonly [];
+  consumedOperand?: true;
 };
 export type DslSelectedLegacyNumericEvaluationTarget = {
   selector: SelectedLegacyNumericInspectionSelector;
-  source: SelectedLegacyCoordinateArithmeticTarget;
+  source: SelectedLegacyCoordinateArithmeticTarget | LegacyConsumedSource;
 };
 export type SelectedLegacyNumericInspectionResult = {
   selector: SelectedLegacyNumericInspectionSelector;
@@ -4463,21 +4465,26 @@ export type SelectedLegacyNumericInspectionResult = {
   }
 );
 
+type LegacyConsumedSource = Omit<SelectedLegacyCoordinateArithmeticTarget, "operator" | "operatorSpan"> & {
+  consumedSpan: DslSpan;
+};
+
 const legacyArithmeticSelector = (
-  compiled: CompiledDslDocument, source: SelectedLegacyCoordinateArithmeticTarget
+  compiled: CompiledDslDocument, source: DslSelectedLegacyNumericEvaluationTarget["source"]
 ): SelectedLegacyNumericInspectionSelector => ({
   ownerKind: "drawableLegacyNumeric",
   mode: compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary",
   elementId: source.elementId,
   parameterKey: source.key,
   rootSpan: { start: 0, end: source.expression.length },
-  targetSpan: source.operatorSpan,
+  ...("consumedSpan" in source ? { targetSpan: source.consumedSpan, consumedOperand: true } : { targetSpan: source.operatorSpan }),
   targetPath: []
 });
 
 const sameSelectedLegacySelector = (
   candidate: SelectedLegacyNumericInspectionSelector, expected: SelectedLegacyNumericInspectionSelector
 ) => candidate.ownerKind === expected.ownerKind && candidate.mode === expected.mode &&
+  candidate.consumedOperand === expected.consumedOperand &&
   candidate.elementId === expected.elementId && candidate.parameterKey === expected.parameterKey &&
   candidate.targetPath.length === 0 && sameSpan(candidate.rootSpan, expected.rootSpan) &&
   sameSpan(candidate.targetSpan, expected.targetSpan);
@@ -4504,13 +4511,21 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
   let work = maxInspectionBytes;
   const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
   if (!site || !compiled.statementMap) return null;
-  let hit: SelectedLegacyCoordinateArithmeticTarget | undefined;
+  let hit: DslSelectedLegacyNumericEvaluationTarget["source"] | undefined;
   for (let index = site.start; index < site.end; index++) {
     const id = compiled.statementMap.elementIdByStatementIndex.get(index);
     if (!id || !admitsRootLegacyCoordinateInspection(compiled, id)) continue;
-    const source = selectLegacyCoordinateArithmeticTargetAtCaret(compiled, {
-      sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
-    }, id, site.local, site.offset);
+    const snapshot = { sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source };
+    let source: DslSelectedLegacyNumericEvaluationTarget["source"] | null =
+      selectLegacyCoordinateArithmeticTargetAtCaret(compiled, snapshot, id, site.local, site.offset);
+    if (!source) {
+      const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, id, undefined, site.local);
+      if (proof && !proof.binding && (proof.key === "x" || proof.key === "y") && proof.authored === proof.normalized) {
+        const consumedSpan = legacyConsumedAddress(proof.normalized, site.offset - proof.sourceSpan.from);
+        if (consumedSpan) source = { elementId: id, key: proof.key, sourceRevision: snapshot.sourceRevision,
+          sourceOffset: site.offset, expression: proof.normalized, consumedSpan };
+      }
+    }
     if (!source || !admitsRootLegacyCoordinateInspection(compiled, id, source.key)) continue;
     if (hit) return null;
     hit = source;
@@ -4528,10 +4543,15 @@ export const isCurrentSelectedLegacyNumericInspectionSelector = (
   const map = compiled.spans.sourceMap;
   const snapshot = { sourceRevision: map.sourceRevision, normalizedSource: map.source };
   const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, selector.elementId, selector.parameterKey);
-  if (!proof || selector.targetSpan.end !== selector.targetSpan.start + 1 ||
+  if (!proof || !selector.consumedOperand && selector.targetSpan.end !== selector.targetSpan.start + 1 ||
       selector.rootSpan.start !== 0 || selector.rootSpan.end !== proof.normalized.length ||
       selector.mode !== (compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary") ||
       selector.targetPath.length !== 0) return false;
+  if (selector.consumedOperand) {
+    const span = !proof.binding && (proof.key === "x" || proof.key === "y") && proof.authored === proof.normalized
+      ? legacyConsumedAddress(proof.normalized, selector.targetSpan.start) : null;
+    return !!span && sameSpan(span, selector.targetSpan);
+  }
   const span = proof.reverseProject(selector.targetSpan);
   if (!span || span.end !== span.start + 1) return false;
   const operator = proof.authored.slice(span.start, span.end);
@@ -4640,6 +4660,18 @@ export const readDslSelectedLegacyNumericInspectionRow = (
   const node = result.nodes[0]!;
   if (node.path.length !== 0 || node.value.kind !== "number" || !Number.isFinite(node.value.value)) return null;
   const map = compiled.spans.sourceMap;
+  if ("consumedSpan" in target.source) {
+    const proof = proveSelectedLegacyPointCoordinate(compiled, {
+      sourceRevision: map.sourceRevision, normalizedSource: map.source
+    }, target.source.elementId, target.source.key);
+    if (!proof || target.source.sourceRevision !== map.sourceRevision || proof.normalized !== target.source.expression ||
+        !sameSpan(node.span, target.source.consumedSpan) || !isCurrentSelectedLegacyNumericInspectionSelector(compiled, expected)) return null;
+    const span = proof.reverseProject(node.span);
+    if (!span || target.source.sourceOffset < proof.sourceSpan.from + span.start ||
+        target.source.sourceOffset >= proof.sourceSpan.from + span.end) return null;
+    return { expression: proof.authored.slice(span.start, span.end), value: node.value,
+      sourceSpan: { from: proof.sourceSpan.from + span.start, to: proof.sourceSpan.from + span.end } };
+  }
   const excerpt = readSelectedLegacyCoordinateArithmeticExcerpt(compiled, {
     sourceRevision: map.sourceRevision, normalizedSource: map.source
   }, target.source, node.span);

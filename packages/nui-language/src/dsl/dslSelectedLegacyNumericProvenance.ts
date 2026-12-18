@@ -1,4 +1,4 @@
-import { isNumericArithmeticOperator, type ArithmeticOperator } from "../geometry/numericExpressionParser";
+import { tokenize, isNumericArithmeticOperator, type ArithmeticOperator } from "../geometry/numericExpressionParser";
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { bezierKnotFields, parseBezierKnots } from "./dslBezierKnots";
 import type { DslSpan } from "./dslTypes";
@@ -324,4 +324,25 @@ export const prepareSelectedGeneratedLegacyCoordinateExcerpt = (
     expression: proof.authored.slice(original.start, original.end),
     sourceSpan: { from: proof.sourceSpan.from + original.start, to: proof.sourceSpan.from + original.end }
   } : null;
+};
+
+
+// Source-side lexical address only; evaluation still uses the one runtime parser.
+export const legacyConsumedAddress = (expression: string, caret: number): DslSpan | null => {
+  try {
+    const tokens = tokenize(expression);
+    if (tokens.length > 20_000) return null;
+    const index = tokens.findIndex(token => token.start <= caret && caret < token.end);
+    const first = tokens[index];
+    if (first?.type === "number") return { start: first.start, end: first.end };
+    if (first?.type !== "leftParen") return null;
+    if (tokens[index - 1]?.type === "function") return null;
+    let depth = 0;
+    for (let next = index; next < tokens.length; next++) {
+      const token = tokens[next]!;
+      if (token.type === "leftParen") depth++;
+      if (token.type === "rightParen" && --depth === 0) return { start: first.start, end: token.end };
+    }
+  } catch { return null; }
+  return null;
 };
