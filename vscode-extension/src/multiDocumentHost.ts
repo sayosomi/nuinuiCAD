@@ -2124,8 +2124,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       }
     }
     const stagePhase = !remaining.length ? compiled.unassignedReferenceDraft.rootStagePhase : undefined;
-    const recipes = stagePhase ? execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [] : [];
-    const recipe = recipes[0];
+    const moduleExtendTo = compiled.unassignedReferenceDraft.moduleExtendTo;
+    const moduleStage = moduleExtendTo?.ownerStatementId === target.sourceAnchor.statementId ? moduleExtendTo : undefined;
+    // Compound stages need a separate completion proof; never fall through
+    // to the compiler-only path for a withheld geometric write.
+    if (moduleStage && remaining.length) return false;
+    const recipes = stagePhase || moduleStage ? execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [] : [];
+    const moduleStageRecipes = moduleStage ? recipes.filter(item => item.sourceStatementId === moduleStage.ownerStatementId) : [];
+    const recipe = moduleStage ? moduleStageRecipes[0] : recipes[0];
     const operation = recipe?.operation;
     const stableIdFor = (id: ElementId) => {
       const index = execution.statementMap.byElementId.get(id)?.statementIndex;
@@ -2163,6 +2169,36 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           stageInputs.length !== (isEdge ? 0 : isExtend ? 1 : 2) || stageInputs.some(input =>
             input.mode !== "reference" || !stagePhase.pointOwnerIds.has(stableIdFor(input.pointId) ?? ""))) return false;
     }
+    let modulePredecessorStage: string | undefined;
+    if (moduleStage) {
+      const authored = recipe && execution.statements[recipe.sourceStatementIndex];
+      const operand = recipe?.targets[0];
+      const destination = operation?.kind === "extend" && operation.point.mode === "reference" ? operation.point : undefined;
+      const originOf = (runtimeId: ElementId | undefined) => runtimeId
+        ? execution.moduleMaterialization?.originByRuntimeElementId.get(runtimeId) : undefined;
+      const matchingOrigin = (origin: ReturnType<typeof originOf>) => origin?.kind === "moduleBody" &&
+        origin.sourceDocumentId === next.rootDocumentId && origin.moduleDefinitionIdentity?.documentId === next.rootDocumentId &&
+        origin.moduleDefinitionIdentity.localIdentity === moduleStage.moduleStatementId && origin.instancePath.length === 1 &&
+        origin.instancePath[0] === moduleStage.exampleInstanceId;
+      const ownerOrigin = originOf(operand?.ownerId);
+      const pointOrigin = originOf(destination?.pointId);
+      const plan = execution.typedDependencyGraph?.transformationPlans.find(plan => plan.recipeId === recipe?.id);
+      const previous = plan?.predecessorRecipeIndices.map(i => recipes[i]).at(-1);
+      if (moduleStageRecipes.length !== 1 || !recipe?.enabled || !recipe.stageName || recipe.runtimeInstancePath?.length !== 1 ||
+          recipe.runtimeInstancePath[0] !== moduleStage.exampleInstanceId || recipe.construction !== "extend" ||
+          authored?.kind !== "transformation" || authored.construction !== "extend" || !operand ||
+          recipe.targets.length !== 1 || operand.source !== authored.targets[0]?.source ||
+          operand.endpointKey !== moduleStage.endpoint || operand.stagePath.length || operand.occurrenceIndex !== undefined ||
+          !matchingOrigin(ownerOrigin) || ownerOrigin?.sourceStatementId !== moduleStage.targetOwnerStatementId ||
+          !matchingOrigin(pointOrigin) || !pointOrigin || !moduleStage.pointOwnerIds.has(pointOrigin.sourceStatementId) ||
+          !destination || !plan || !plan.ownerIds.includes(operand.ownerId) ||
+          previous?.sourceStatementId !== moduleStage.predecessorStatementId ||
+          (previous && (!previous.sourceStatementId || !previous.stageName || previous.runtimeInstancePath?.length !== 1 ||
+            previous.runtimeInstancePath[0] !== moduleStage.exampleInstanceId ||
+            !previous.targets.some(item => item.ownerId === operand.ownerId &&
+              !item.stagePath.length && item.occurrenceIndex === undefined)))) return false;
+      modulePredecessorStage = previous?.stageName ?? undefined;
+    }
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
     const pendingScalarGeometry = compiled.unassignedReferenceDraft.missingScalarGeometryBindingId;
@@ -2170,7 +2206,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       pendingScalarGeometry !== completed.unassignedReferenceDraft?.missingScalarGeometryBindingId
       ? pendingScalarGeometry : undefined;
     const completingCoordinate = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId : undefined;
-    if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingScalarGeometry && !completingCoordinate) return true;
+    if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !moduleStage && !completingScalarGeometry && !completingCoordinate) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2190,7 +2226,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!prepared.rustEligible) return false;
     try {
       const evaluated = await evaluateFinalDraft(prepared);
-      if (stagePhase) {
+      if (stagePhase || moduleStage) {
         const hasFinitePosition = (point: {x: number; y: number}) => Number.isFinite(point.x) && Number.isFinite(point.y);
         if (!recipe?.stageName || evaluated.errors.length || evaluated.geometryValueErrors?.length ||
             stageInputs.some(input => {
@@ -2202,7 +2238,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         let edgeEndpoint: {x: number; y: number} | undefined;
         for (const owner of recipe.targets) {
           const stage = evaluated.transformationStageGeometry?.get(transformationStageKey(owner.ownerId, undefined, [recipe.stageName]));
-          const base = evaluated.preMutationGeometry?.get(owner.ownerId);
+          const base = modulePredecessorStage
+            ? evaluated.transformationStageGeometry?.get(transformationStageKey(owner.ownerId, undefined, [modulePredecessorStage]))
+            : evaluated.preMutationGeometry?.get(owner.ownerId);
           if (stage?.kind !== "line" || base?.kind !== "line" ||
               ![stage.start, stage.end, base.start, base.end].every(hasFinitePosition)) return false;
           if (operation?.kind === "edge") {
