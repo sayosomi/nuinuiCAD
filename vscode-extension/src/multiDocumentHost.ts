@@ -724,13 +724,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (!supportedDocument(event.document)) return;
         const changedId = this.documentIdForUri(event.document.uri);
         if (this.openDocumentFor(changedId) !== event.document || !this.openDocumentAnalysis.isOpen(event.document)) return;
+        const history = event.reason !== undefined && (
+          event.reason === vscode.TextDocumentChangeReason?.Undo || event.reason === vscode.TextDocumentChangeReason?.Redo);
         const lastGood = this.lastGoodCanvasRuntimeByRootId.get(changedId);
         if (lastGood?.document === event.document && lastGood.operandContinuity !== null) {
-          const history = event.reason === vscode.TextDocumentChangeReason?.Undo ||
-            event.reason === vscode.TextDocumentChangeReason?.Redo;
           const edit = {
             version: event.document.version, source: event.document.getText(), changes: event.contentChanges ?? [],
-            isHistoryReplay: event.reason !== undefined && history
+            isHistoryReplay: history
           };
           // VS Code also emits same-version metadata-only notifications (e.g. dirty changes).
           const metadataOnly = !edit.isHistoryReplay && edit.changes.length === 0 &&
@@ -747,9 +747,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           }
         }
         const state = this.rootByDocumentId.get(changedId);
-        if (state) state.historyDocumentVersion = event.reason !== undefined && (
-          event.reason === vscode.TextDocumentChangeReason?.Undo || event.reason === vscode.TextDocumentChangeReason?.Redo
-        ) ? event.document.version : undefined;
+        if (state) state.historyDocumentVersion = history ? event.document.version : undefined;
         try {
           this.syncSession(event.document, changedId);
         } catch (error) {

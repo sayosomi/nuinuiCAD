@@ -7900,7 +7900,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["#2582 atomic", "#2582 rapid", "#2582 settled", "#2582 CRLF", "#2582 outside", "#2582 gap", "#2582 end", "original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
+  it.each(["#2582 atomic", "#2582 rapid", "#2582 settled", "#2582 CRLF", "#2582 undo", "#2582 outside", "#2582 gap", "#2582 end", "original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
     const rootPath = join(folder, "stage8.nui");
     const libraryPath = join(folder, "mini_lib.nui");
@@ -8006,23 +8006,27 @@ describe("VS Code production document lifecycle", () => {
       mounted = render(createElement(VSCodeApp, { api }), nativeBoundary ? { container: nativeBoundary } : undefined);
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
       Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
-      const changeSource = async (text: string, change?: { rangeOffset: number; rangeLength: number; text: string }) => act(async () => {
+      const changeSource = async (text: string, change?: { rangeOffset: number; rangeLength: number; text: string }, reason?: number) => act(async () => {
         doc.version += 1;
         doc.isDirty = true;
         doc.setSourceText(text);
-        emitDocumentChange(doc, undefined, change ? [change] : undefined);
+        emitDocumentChange(doc, reason, change ? [change] : undefined);
       });
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
-      const replace = async (oldText: string, text: string) => {
+      const replace = async (oldText: string, text: string, reason?: number) => {
         const previous = doc.getText();
         const rangeOffset = previous.indexOf(oldText);
         expect(rangeOffset).toBeGreaterThanOrEqual(0);
         await changeSource(previous.slice(0, rangeOffset) + text + previous.slice(rangeOffset + oldText.length),
-          { rangeOffset, rangeLength: oldText.length, text });
+          { rangeOffset, rangeLength: oldText.length, text }, reason);
       };
       if (editSlotCase) {
         if (variant === "#2582 atomic") {
           await replace(oldOperand, "Missing");
+        } else if (variant === "#2582 undo") {
+          await replace(oldOperand, "Missing");
+          await replace("Missing", "MissingX");
+          await replace("MissingX", "Missing", 1); // native Undo of the second edit
         } else {
           await replace(oldOperand, "MissingX");
           if (variant === "#2582 settled") {
@@ -8109,7 +8113,7 @@ describe("VS Code production document lifecycle", () => {
       const candidateRequests = () => requests.filter(m => m.type === "canvasReferenceCopyStaleCandidates");
       const candidateReplies = () => replies.filter(m => m.type === "canvasReferenceCopyStaleCandidatesResult");
       await click(editSlotCase ? 10.6 : 10, editSlotCase ? 19.9 : 20);
-      if (variant === "#2582 outside" || variant === "#2582 gap") {
+      if (variant === "#2582 outside" || variant === "#2582 gap" || variant === "#2582 undo") {
         await vi.waitFor(() => expect(mounted!.container.querySelector("[data-stale-reference-copy-refused]")).not.toBeNull());
         expect(cue()).toBeNull();
         await open();
