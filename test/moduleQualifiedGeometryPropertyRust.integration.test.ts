@@ -141,6 +141,101 @@ it("#2160 scoped TS and real Rust observation joins the selected graph declarati
   }
 });
 
+describe("#2594 root read of an imported Module generated geometry export", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !binary) throw new Error("Missing prebuilt Rust stdio binary");
+    rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
+  });
+  afterAll(() => rust?.dispose());
+
+  it.each([
+    ["minimal", [50], 2], ["unrelated root loop", [50], 3], ["distinct callers", [50, 30], 4],
+    ["future", [null], 2], ["absent", [null], 2], ["failed", [null], 2], ["disabled", [null], 0],
+    ["same file", [50], 2], ["unqualified root", [50], 2]
+  ] as const)("checks ordinary TS and Rust values: %s", async (scenario, values, generatedRows) => {
+    const header = "nui 1";
+    const declaration = [
+      `${scenario === "same file" ? "" : "export "}module Pattern(${scenario === "distinct callers" ? "w: number" : ""}) {`,
+      "  for i in range(min: 0, max: 1, step: 1) {",
+      `    line H = segment(start: (0, i), end: (${
+        scenario === "failed" ? "50 / (i - i)" : scenario === "distinct callers" ? "w" : "50"
+      }, i))`,
+      "  }",
+      `  const Chosen: line = H[${scenario === "absent" ? 2 : 0}]`,
+      "  export { Out: Chosen }",
+      "}"
+    ];
+    const provider = [header, ...declaration].join("\n");
+    const module = scenario === "same file" ? "Pattern" : "defs::Pattern";
+    const caller = `instance A${scenario === "disabled" ? "(enabled: false)" : ""} = ${module}(${
+      scenario === "distinct callers" ? "w: 50" : ""
+    })`;
+    const read = "const Read: number = A.Out#length";
+    const source = (scenario === "unqualified root" ? [
+      header, "for i in range(min: 0, max: 1, step: 1) {",
+      "  line H = segment(start: (0, i), end: (50, i))", "}",
+      "const Read: number = H[0]#length"
+    ] : [
+      header, ...(scenario === "same file" ? declaration : ['import "./provider.nui" as defs']),
+      ...(scenario === "future" ? [read, caller] : [
+        caller,
+        ...(scenario === "unrelated root loop" ? [
+          "for j in range(min: 0, max: 0, step: 1) {",
+          "  line Extra = segment(start: (0, j), end: (2, j))", "}"
+        ] : []),
+        ...(scenario === "distinct callers" ? [`instance B = ${module}(w: 30)`] : []),
+        read,
+        ...(scenario === "distinct callers" ? ["const Other: number = B.Out#length"] : [])
+      ])
+    ]).join("\n");
+    const root = {
+      kind: "root-current" as const, sourceRevision: 1, normalizedSource: source,
+      documentId: documentIdFromHost("file:///2594/main.nui")
+    };
+    const graph = await buildMultiDocumentImportGraph({
+      root, declarationContributors: [moduleDeclarationContributor],
+      loader: {
+        loadSavedDependency: async (_from, request) => request === "./provider.nui" ? {
+          status: "loaded", snapshot: {
+            kind: "dependency-saved", documentId: documentIdFromHost("file:///2594/provider.nui"),
+            savedSourceFingerprint: savedSourceFingerprintFromHost("2594-fixture"), normalizedSource: provider
+          }
+        } : { status: "failed", reason: "missing" }
+      }
+    });
+    const artifact = graph.nodes.get(root.documentId)?.artifact;
+    if (!artifact) throw new Error("Missing actual root artifact");
+    const compiled = compileDslDocument(source, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+      sourceRevision: root.sourceRevision, moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph)),
+      stagedRootScalarReferenceRoles: true
+    });
+    expect(compiled.diagnostics).toEqual([]);
+    if (!compiled.document) throw new Error("Expected an evaluatable document");
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+    const wire = buildRustEvaluationInput(compiled.document.elements, options);
+    expect(wire.inspectionSelector == null).toBe(true);
+    const scalarIds = ["Read", "Other"].slice(0, values.length).map(name => {
+      const index = source.split("\n").findIndex(line => line.startsWith(`const ${name}:`));
+      const statement = artifact.statementIdByStatementIndex.get(index);
+      const binding = statement && compiled.bindingVersions?.versionsById.get(statement);
+      if (!binding) throw new Error(`Missing canonical binding for ${name}`);
+      return binding.bindingId;
+    });
+    for (const payload of [evaluateElementsReferencePayload(compiled.document.elements, options), await rust.evaluateInput(wire)]) {
+      expect(payload.forGroupGeneratedRows?.length ?? 0).toBe(generatedRows);
+      for (const [index, id] of scalarIds.entries()) {
+        const evaluation = payload.computedScalarBindings?.find(binding => binding.bindingId === id)?.evaluation;
+        const expected = values[index];
+        if (expected === null) expect(evaluation).toMatchObject({ status: "error" });
+        else expect(evaluation).toMatchObject({ status: "ok", value: { kind: "number", value: expected } });
+      }
+    }
+  }, 30_000);
+});
+
 describe("SAY-451 caller-qualified Module geometry properties over Rust stdio", () => {
   let rustStdio: ReturnType<typeof createRustStdioParityClient> | undefined;
 

@@ -1448,6 +1448,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const prepareOrdinaryCopy = useCallback((selectedElementId: string, forBatch = false): CanvasReferenceCopyPreparation | null => {
       if (!postCanvasReferenceCopy || !copySurfaceCurrent || documentVersion === null || !hostRootDocumentId ||
           !surfaceFeedbackIncarnationId || (!forBatch && !copyFrameCurrent)) return null;
+      if (canvasPresentation.renderEvaluation.mirrorCopyPreviews?.has(selectedElementId)) return null;
       const ui = useCadUiStore.getState();
       const state = useCadDocumentStore.getState();
       const eligibleIds = ui.canvasSelectionEligibleElementIds;
@@ -2590,6 +2591,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         }
         const currentSelection = useCadUiStore.getState();
         const currentDocument = useCadDocumentStore.getState();
+        const containsMirrorPreview = currentSelection.selectedElementIds.some(id =>
+          canvasPresentation.renderEvaluation.mirrorCopyPreviews?.has(id));
         const hasCurrentActionableSelection =
           currentSelection.selectionSubject.kind === "elements" &&
           currentSelection.selectedElementIds.length > 0 &&
@@ -2624,7 +2627,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           currentSelectionGeneration && hostRootDocumentId && surfaceFeedbackIncarnationId
           ? { generation: currentSelectionGeneration(), documentUri: hostRootDocumentId, incarnationId: surfaceFeedbackIncarnationId }
           : undefined;
-        const multiCopy = selectionPriorityEligible && currentPresentationIsActionable &&
+        const multiCopy = !containsMirrorPreview && selectionPriorityEligible && currentPresentationIsActionable &&
           canvasSelectionMemberCount(currentSelection.selectionSubject, currentSelection.selectedElementIds.length) > 1 &&
           currentSelectionGeneration && hostRootDocumentId && surfaceFeedbackIncarnationId
           ? { generation: currentSelectionGeneration(), documentUri: hostRootDocumentId, incarnationId: surfaceFeedbackIncarnationId }
@@ -2657,13 +2660,14 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             canvasGridEnabled: canvasGridSettings.enabled,
             canvasGridSnapEnabled: canvasGridSettings.snapEnabled
           },
-          selectionPriorityEligible && currentPresentationIsActionable && referenceCopy.available && !referenceCopy.popup &&
+          !containsMirrorPreview && selectionPriorityEligible && currentPresentationIsActionable && referenceCopy.available && !referenceCopy.popup &&
             copySelectionIsCurrent(referenceCopy.available)
             ? { generation: referenceCopy.available.generation, documentUri: referenceCopy.available.identity.hostDocumentUri, incarnationId: referenceCopy.available.identity.incarnationId }
             : undefined,
           generatedContext,
           multiCopy,
-          ordinaryDefinition
+          ordinaryDefinition,
+          containsMirrorPreview
         );
       },
       flushSourceEditorOnCanvasPointerDown: () => "clean",
