@@ -1,4 +1,4 @@
-import type { VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerVisibilityEdit, VscodeCanvasLayerVisibilityEditResult } from "./canvasLayerVisibilityProtocol";
+import type { VscodeCanvasLayerDeclarationDefinition, VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerVisibilityEdit, VscodeCanvasLayerVisibilityEditResult } from "./canvasLayerVisibilityProtocol";
 import type { NativeReleaseHostEvidence } from "../performance/nativeCanvasReleaseHostTimeline";
 import type {
   CanvasGeneratedDefinitionConfirm, CanvasGeneratedDefinitionConfirmation,
@@ -322,6 +322,7 @@ export type VscodeCoordinatePointConversionStartIdentity = {
 
 export type VscodeToExtensionMessage =
   | VscodeCanvasLayerVisibilityEdit
+  | VscodeCanvasLayerDeclarationDefinition
   | VscodeCanvasLayerBindingDefinition
   | CanvasReferenceCopyFromWebview
   | VscodeWebviewReady

@@ -1,3 +1,4 @@
+import { showCanvasLayerDeclarationDefinition } from "./canvasLayerDeclarationDefinition";
 import { applyCanvasLayerVisibilityEdit } from "./canvasLayerVisibilityFeature";
 import {
   canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, resolveCanvasDisplayDefaults,
@@ -5233,6 +5234,17 @@ export const activate = (
       }
       if (message.type === "canvasNavigationResult") {
         handleCanvasNavigationResult(session, message);
+        return;
+      }
+      if (message.type === "canvasLayerDeclarationDefinition") {
+        const document = session.document;
+        const authority = readSourceConversionAuthority(document);
+        const stillCurrent = () => session.surfaceKind === "canvas" && session.document === document &&
+          sessions.get(session.documentUri, "canvas") === session && isOpenDocument(document) &&
+          message.documentUri === session.hostDocumentUri && message.documentVersion === document.version;
+        if (authority && stillCurrent()) {
+          await showCanvasLayerDeclarationDefinition(document, message, authority, stillCurrent, extensionDisplayLanguage());
+        }
         return;
       }
       if (message.type === "canvasLayerBindingDefinition") {

@@ -1,3 +1,4 @@
+import type { CanvasLayerDefinitionSelection } from "../model/canvasLayerPresentation";
 import type { DslLayerVisibilityOperation, DslLocalPublicLayerResetWitness } from "@nuinuicad/nui-language";
 
 export type VscodeCanvasLayerVisibilityEdit = {
@@ -30,4 +31,14 @@ export type VscodeCanvasLayerBindingDefinition = {
   graphRevision?: number;
   normalizedSource?: string;
   localWitness?: VscodeCanvasLocalLayerBindingWitness;
+};
+
+export type VscodeCanvasLayerDeclarationDefinition = {
+  type: "canvasLayerDeclarationDefinition";
+  documentUri: string;
+  documentVersion: number;
+  sourceRevision: number;
+  normalizedSource: string;
+  graphRevision?: number;
+  selection: CanvasLayerDefinitionSelection;
 };

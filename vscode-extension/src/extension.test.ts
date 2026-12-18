@@ -1,3 +1,5 @@
+import { emptyEvaluationResult } from "../../src/geometry/evaluationEngine";
+import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
 import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
@@ -25750,6 +25752,180 @@ it("#2310 applies one native Canvas Layer edit to the current Source and rejects
     type: "canvasLayerVisibilityEditResult", status: "rejected"
   }));
   for (const subscription of context.subscriptions) subscription.dispose();
+});
+
+describe("#2636 registered layer declaration navigation", () => {
+  const open = async (document: TestDocument, host: ReturnType<typeof createVscodeModuleMultiDocumentHost>) => {
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const context = setup(false, editor, [document], undefined, () => host.start());
+    const panel = openPanelFor(editor);
+    const listeners = panel.webview.onDidReceiveMessage.mock.calls.map(([callback]) =>
+      callback as (message: unknown) => Promise<void> | void);
+    const receive = async (message: unknown) => {
+      for (const listener of listeners) await listener(message);
+    };
+    await receive({ type: "webviewReady" });
+    const current = () => host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+    await vi.waitFor(() => expect(current().status).toBe("current"));
+    return {
+      request: (sourceRevision: number, graphRevision?: number) => ({
+        type: "canvasLayerDeclarationDefinition",
+        documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)),
+        documentVersion: document.version, normalizedSource: document.getText().replace(/\r\n/g, "\n"),
+        sourceRevision, graphRevision
+      }),
+      current, receive, editor, dispose: () => {
+        (panel as unknown as vscode.WebviewPanel).dispose();
+        for (const entry of context.subscriptions.splice(0)) entry.dispose();
+      }
+    };
+  };
+  const selected = (line: number, column: number, name: string) => ({
+    selection: new vscode.Range(new vscode.Position(line, column), new vscode.Position(line, column + name.length))
+  });
+
+  it("opens only exact local declaration spans, and never picks a same-name definition itself", async () => {
+    const dir = await mkdtemp(join(realpathSync(tmpdir()), "nui-2636-local-"));
+    const file = join(dir, "root.nui");
+    const source = [
+      "nui 1", "layer Seam(visible: true)", "group Work {", "  layer Seam(visible: false)",
+      "  point Mark in Seam = coordinate(x: 0, y: 0)", "}", "layer all Orphan(visible: true)",
+      "module LocalPart() {", "  layer ModuleDraft(visible: true)",
+      "  point LocalMark in ModuleDraft = coordinate(x: 0, y: 0)", "}", "instance Demonstration = LocalPart()", ""
+    ].join("\r\n");
+    const document = documentFor(file, `file://${file}`, source);
+    const host = createVscodeModuleMultiDocumentHost();
+    let session: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      await writeFile(file, source);
+      session = await open(document, host);
+      expect(session.current()).toMatchObject({ status: "current", owner: "local" });
+      const live = observationInstrumentation.languageSessions.find(item =>
+        (item as { getSource(): string }).getSource() === source);
+      const revision = (live as { getSourceRevision(): number }).getSourceRevision();
+      const request = session.request(revision);
+      const webCompile = compileDslDocument(source);
+      const nested = webCompile.sourceLexicalNamespace?.layerDeclarations.find(item => item.statement.line === 4);
+      expect(nested?.statement.kind).toBe("layerDeclaration");
+      const span = nested?.statement.kind === "layerDeclaration" ? nested.statement.namePhysicalSpan?.segments[0] : undefined;
+      expect(span).toBeDefined();
+      await session.receive({ ...request, selection: { kind: "row", name: "Seam", ...span } });
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, selected(3, 8, "Seam"));
+      mocks.showTextDocument.mockClear();
+      const group = { ...request, selection: { kind: "group", name: "Seam" } };
+      mocks.showQuickPick.mockResolvedValueOnce(undefined);
+      await session.receive(group);
+      expect(mocks.showTextDocument).not.toHaveBeenCalled();
+      mocks.showQuickPick.mockImplementationOnce(async (items: { label: string; description: string }[]) => {
+        expect(items).toHaveLength(2);
+        expect(items[0]?.label).toBe("Seam · root.nui:2");
+        return items.find(item => item.description.includes("Work"));
+      });
+      await session.receive(group);
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, selected(3, 8, "Seam"));
+      mocks.showTextDocument.mockClear();
+      await session.receive({ ...request, selection: { kind: "group", name: "ModuleDraft" } });
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, selected(8, 8, "ModuleDraft"));
+      mocks.showTextDocument.mockClear();
+      for (const invalid of [
+        { ...group, documentVersion: document.version + 1 },
+        { ...group, normalizedSource: request.normalizedSource + " " },
+        { ...request, selection: { kind: "row", name: "Seam", from: span!.from + 1, to: span!.to } },
+        ...["default", "Orphan"].map(name => ({ ...request, selection: { kind: "group", name } }))
+      ]) await session.receive(invalid);
+      expect(mocks.showTextDocument).not.toHaveBeenCalled();
+      expect(mocks.showQuickPick).toHaveBeenCalledTimes(2);
+      expect(session.editor.edit).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(source);
+      expect(await readFile(file, "utf8")).toBe(source);
+    } finally {
+      session?.dispose();
+      host.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("opens authored saved Module layer names behind aliases and private instances, refusing stale picks", async () => {
+    const dir = await mkdtemp(join(realpathSync(tmpdir()), "nui-2636-graph-"));
+    const file = join(dir, "root.nui"), libraryFile = join(dir, "piece.nui");
+    const source = [
+      "nui 1", 'import "./piece.nui" as Lib', "layer Seam(visible: true)",
+      "instance A = Lib::Piece()", "instance B = Lib::Piece()", ""
+    ].join("\n");
+    const library = [
+      "nui 1", "module Under() {", "  layer Private(visible: true)",
+      "  point HiddenMark in Private = coordinate(x: 1, y: 1)", "}",
+      "export module Piece() {", "  layer Seam(visible: false)", "  instance Inner = Under()",
+      "  point Mark in Seam = coordinate(x: 2, y: 2)", "  export { layer Alias: layer Seam }", "}", ""
+    ].join("\n");
+    const document = documentFor(file, `file://${file}`, source);
+    const dependency = documentFor(libraryFile, `file://${libraryFile}`, library);
+    const host = createVscodeModuleMultiDocumentHost();
+    let session: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      await Promise.all([writeFile(file, source), writeFile(libraryFile, library)]);
+      session = await open(document, host);
+      const state = session.current();
+      if (state.status !== "current" || state.owner !== "multi-document") throw Error("Missing actual saved graph");
+      const compiled = state.snapshot.compiled;
+      if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("Missing actual graph compile");
+      const request = session.request(state.snapshot.graph.rootSource.sourceRevision, state.snapshot.graphRevision);
+      const rows = projectCanvasLayerPresentation({
+        compiledDocument: compiled, moduleMaterialization: compiled.moduleMaterialization,
+        elements: compiled.document.elements, evaluation: emptyEvaluationResult([]), sourceVisibility: true
+      }).layers;
+      const privateRows = rows.filter(row => row.name === "Private");
+      expect(privateRows).toHaveLength(2);
+      expect(privateRows.every(row => row.sourceTarget === undefined && row.definition?.documentId.endsWith("/piece.nui"))).toBe(true);
+      const publicRow = rows.find(row => row.name === "Seam" && row.label.includes("A.Alias"));
+      expect(publicRow?.definition?.documentId.endsWith("/piece.nui")).toBe(true);
+      mocks.openTextDocument.mockResolvedValue(dependency);
+      await session.receive({ ...request, selection: { kind: "row", name: "Seam",
+        rowId: publicRow!.id, ...publicRow!.definition!.nameRange } });
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam"));
+      mocks.showTextDocument.mockClear();
+      const privateGroup = { ...request, selection: { kind: "group", name: "Private" } };
+      await session.receive(privateGroup);
+      expect(mocks.showQuickPick).not.toHaveBeenCalled();
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(2, 8, "Private"));
+      mocks.showTextDocument.mockClear();
+
+      const seam = { ...request, selection: { kind: "group", name: "Seam" } };
+      mocks.showQuickPick.mockImplementationOnce(async (items: { label: string; description: string; detail: string }[]) => {
+        expect(items).toHaveLength(2);
+        expect(items.find(item => item.detail === libraryFile)?.description).toContain("A.Alias");
+        expect(items.find(item => item.detail === libraryFile)?.description).toContain("B.Alias");
+        return items.find(item => item.detail === libraryFile);
+      });
+      await session.receive(seam);
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam"));
+      mocks.showTextDocument.mockClear();
+
+      dependency.isDirty = true;
+      await session.receive(privateGroup);
+      dependency.isDirty = false;
+      mocks.openTextDocument.mockClear();
+      await session.receive({ ...privateGroup, graphRevision: state.snapshot.graphRevision + 1 });
+      expect(mocks.openTextDocument).not.toHaveBeenCalled();
+      expect(mocks.showTextDocument).not.toHaveBeenCalled();
+
+      mocks.showQuickPick.mockImplementationOnce(async (items: { detail: string }[]) => {
+        await writeFile(libraryFile, library.replace("module Under", "// changed while choosing\nmodule Under"));
+        return items.find(item => item.detail === libraryFile);
+      });
+      await session.receive(seam);
+      expect(mocks.openTextDocument).not.toHaveBeenCalled();
+      expect(mocks.showTextDocument).not.toHaveBeenCalled();
+      expect(session.editor.edit).not.toHaveBeenCalled();
+      expect(dependency.getText()).toBe(library);
+      expect(document.getText()).toBe(source);
+    } finally {
+      session?.dispose();
+      host.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 it("#2310 rejects an old graph Layer F12 after saved dependency replacement and opens only the current owner", async () => {

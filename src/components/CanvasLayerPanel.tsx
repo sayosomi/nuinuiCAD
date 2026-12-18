@@ -3,8 +3,8 @@ import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-type LayerResetTarget = { kind: "layer"; layer: CanvasLayerRow } | { kind: "name"; name: string; setting: boolean };
-type LayerResetMenu = LayerResetTarget & { anchor: HTMLElement; restoreFocus: HTMLElement };
+type LayerContextTarget = { kind: "layer"; layer: CanvasLayerRow } | { kind: "name"; group: CanvasNamedLayerGroup };
+type LayerContextMenu = LayerContextTarget & { anchor: HTMLElement; restoreFocus: HTMLElement };
 type LayerNamePreview = { label: string; description?: string; anchor: HTMLElement };
 
 type CanvasLayerPanelPosition = { left: number; top: number };
@@ -347,6 +347,7 @@ export const CanvasLayerPanel = ({
   onNamedToggle,
   onNamedReset,
   onGroupDefinition,
+  onLayerDefinition,
   sourceEdits = false,
   sourceEditsDisabled = false,
   onMouseToggleComplete,
@@ -361,6 +362,7 @@ export const CanvasLayerPanel = ({
   onNamedToggle?: (name: string) => void;
   onNamedReset?: (name: string) => void;
   onGroupDefinition?: (bindingId: string) => void;
+  onLayerDefinition?: (group: CanvasNamedLayerGroup | CanvasLayerRow) => void;
   sourceEdits?: boolean;
   sourceEditsDisabled?: boolean;
   onMouseToggleComplete?: (control: HTMLInputElement) => void;
@@ -376,7 +378,7 @@ export const CanvasLayerPanel = ({
   const panelId = useId();
   const [panelExpanded, setPanelExpanded] = useState(true);
   const [expandedNames, setExpandedNames] = useState<ReadonlySet<string>>(() => new Set());
-  const [resetMenu, setResetMenu] = useState<LayerResetMenu | null>(null);
+  const [contextMenu, setContextMenu] = useState<LayerContextMenu | null>(null);
   const [focusedName, setFocusedName] = useState<LayerNamePreview | null>(null);
   const [hoveredName, setHoveredName] = useState<LayerNamePreview | null>(null);
   const namePreview = hoveredName ?? focusedName;
@@ -385,30 +387,35 @@ export const CanvasLayerPanel = ({
   const actionRef = useRef<HTMLButtonElement>(null);
   const namedMode = sourceEdits && namedGroups !== undefined;
   const namedSettingFor = (name: string) => namedGroups?.find(group => group.name === name)?.setting;
-  const canReset = (target: LayerResetTarget) => {
+  const canReset = (target: LayerContextTarget) => {
     if (!sourceEdits || sourceEditsDisabled || !panelExpanded) return false;
-    if (target.kind === "name") return namedMode && !!onNamedReset && namedSettingFor(target.name) === target.setting;
+    if (target.kind === "name") return namedMode && !!onNamedReset && target.group.setting !== undefined &&
+      namedSettingFor(target.group.name) === target.group.setting;
     const { layer } = target;
     return !!onResetToModuleDefault && layers.includes(layer) && namedSettingFor(layer.name) === undefined &&
       !layer.sourceReadOnly && layer.sourceVisible !== null && layer.hasPublicOverride && layer.sourceTarget?.kind === "public";
   };
-  const currentReset = resetMenu && canReset(resetMenu) && !resetMenu.anchor.closest("[hidden]") ? resetMenu : null;
-  const closeReset = (menu: LayerResetMenu, restore: boolean) => {
-    setResetMenu(null);
+  const canNavigate = (target: LayerContextTarget) => namedMode && panelExpanded && !!onLayerDefinition &&
+    (target.kind === "name" ? namedGroups.includes(target.group) && target.group.rows.some(row => row.definition)
+      : layers.includes(target.layer) && !!target.layer.definition);
+  const hasActions = (target: LayerContextTarget) => canNavigate(target) || canReset(target);
+  const currentMenu = contextMenu && hasActions(contextMenu) && !contextMenu.anchor.closest("[hidden]") ? contextMenu : null;
+  const closeMenu = (menu: LayerContextMenu, restore: boolean) => {
+    setContextMenu(null);
     if (restore && menu.restoreFocus.isConnected) menu.restoreFocus.focus({ preventScroll: true });
   };
   // Retire the opened row on projection replacement or lost edit authority.
   // Merely hiding the menu would let it reappear when authority returns.
-  if (resetMenu && !currentReset) setResetMenu(null);
+  if (contextMenu && !currentMenu) setContextMenu(null);
   useLayoutEffect(() => {
     const card = menuRef.current;
-    if (!currentReset || !card) return;
-    const { anchor } = currentReset;
+    if (!currentMenu || !card) return;
+    const { anchor } = currentMenu;
     const owner = anchor.ownerDocument;
     const win = owner.defaultView;
     if (!win) return;
     const place = () => {
-      if (!placeLayerOverlay(anchor, card, win)) setResetMenu(null);
+      if (!placeLayerOverlay(anchor, card, win)) setContextMenu(null);
     };
     place();
     actionRef.current?.focus({ preventScroll: true });
@@ -420,10 +427,10 @@ export const CanvasLayerPanel = ({
       win.removeEventListener("resize", place);
       win.removeEventListener("scroll", place, true);
     };
-  }, [currentReset]);
+  }, [currentMenu]);
   useLayoutEffect(() => {
     const popover = namePreviewRef.current;
-    if (!namePreview || !popover || currentReset) return;
+    if (!namePreview || !popover || currentMenu) return;
     const { anchor } = namePreview;
     const owner = anchor.ownerDocument;
     const win = owner.defaultView;
@@ -447,7 +454,7 @@ export const CanvasLayerPanel = ({
       win.removeEventListener("resize", place);
       win.removeEventListener("scroll", place, true);
     };
-  }, [namePreview, currentReset, layers, namedGroups]);
+  }, [namePreview, currentMenu, layers, namedGroups]);
   const safeTopInset = Number.isFinite(topInset) ? Math.max(0, topInset) : 0;
 
   useLayoutEffect(() => {
@@ -704,23 +711,23 @@ export const CanvasLayerPanel = ({
     toggle();
     if (completedWithMouse) onMouseToggleComplete?.(control);
   };
-  const resetRowHandlers = (target: LayerResetTarget) => ({
+  const contextRowHandlers = (target: LayerContextTarget) => ({
     onContextMenu: (event: ReactMouseEvent<HTMLElement>) => {
-      if (!canReset(target)) return;
+      if (!hasActions(target)) return;
       event.preventDefault();
       event.stopPropagation();
       const anchor = event.currentTarget;
       setHoveredName(null);
-      setResetMenu({ ...target, anchor, restoreFocus: anchor.querySelector("input") ?? anchor });
+      setContextMenu({ ...target, anchor, restoreFocus: anchor.querySelector("input") ?? anchor });
     },
     onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
       if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
-      if (!canReset(target)) return;
+      if (!hasActions(target)) return;
       event.preventDefault();
       event.stopPropagation();
       const anchor = event.currentTarget;
       setHoveredName(null);
-      setResetMenu({ ...target, anchor, restoreFocus: event.target instanceof HTMLElement ? event.target : anchor });
+      setContextMenu({ ...target, anchor, restoreFocus: event.target instanceof HTMLElement ? event.target : anchor });
     }
   });
   const previewAnchor = (target: HTMLElement) =>
@@ -751,8 +758,8 @@ export const CanvasLayerPanel = ({
       }
     };
   };
-  const resetSubject = currentReset?.kind === "name" ? currentReset.name : currentReset?.layer.label;
-  const resetAction = currentReset?.kind === "name"
+  const resetSubject = currentMenu?.kind === "name" ? currentMenu.group.name : currentMenu?.layer.label;
+  const resetAction = currentMenu?.kind === "name"
     ? (ja ? "個別設定に戻す" : "Restore individual settings")
     : (ja ? "Moduleの既定に戻す" : "Use Module default");
   const resetLabel = resetSubject && (ja ? `${resetSubject}を${resetAction}` : `${resetAction} for ${resetSubject}`);
@@ -776,7 +783,7 @@ export const CanvasLayerPanel = ({
     const description = [originalDescription, gate, reason].filter(Boolean).join(" · ") || undefined;
     const disabled = sourceEdits && (sourceEditsDisabled || !!reason);
     const definition = impact && onGroupDefinition && !sourceEditsDisabled ? () => onGroupDefinition(impact.bindingId) : undefined;
-    return <div key={layer.id} className="canvas-layer-entry" {...resetRowHandlers({ kind: "layer", layer })}>
+    return <div key={layer.id} className="canvas-layer-entry" {...contextRowHandlers({ kind: "layer", layer })}>
       <div className={impact ? "canvas-layer-impact-row" : undefined}>
         <label className="canvas-layer-row" {...nameHandlers(layer.label, description)}
           tabIndex={disabled && description ? 0 : undefined}
@@ -819,7 +826,7 @@ export const CanvasLayerPanel = ({
           tabIndex={disabled && status ? 0 : undefined}
           aria-label={disabled && status ? group.name : undefined}
           aria-description={disabled ? status : undefined}
-          {...(group.setting === undefined ? {} : resetRowHandlers({ kind: "name", name: group.name, setting: group.setting }))}>
+          {...contextRowHandlers({ kind: "name", group })}>
           <input type="checkbox" aria-label={ja ? `${group.name}のレイヤーをまとめて表示` : `Show all layers named ${group.name}`}
             aria-checked={indeterminate ? "mixed" : group.state === "on"}
             aria-description={status}
@@ -835,7 +842,7 @@ export const CanvasLayerPanel = ({
         {group.rows.length > 0 && <button type="button" className="canvas-layer-disclosure"
           aria-label={detailsLabel} title={detailsLabel} aria-expanded={open} aria-controls={detailsId}
           onClick={() => {
-            setResetMenu(null);
+            setContextMenu(null);
             setFocusedName(null);
             setHoveredName(null);
             setExpandedNames(previous => {
@@ -893,7 +900,7 @@ export const CanvasLayerPanel = ({
         aria-label={ja ? "レイヤーパネル" : "Layers panel"} title={ja ? "レイヤーパネル" : "Layers panel"}
         aria-expanded={panelExpanded} aria-controls={panelId}
         onClick={() => {
-          setResetMenu(null);
+          setContextMenu(null);
           setFocusedName(null);
           setHoveredName(null);
           setPanelExpanded(value => !value);
@@ -945,17 +952,17 @@ export const CanvasLayerPanel = ({
               <summary className="canvas-layer-controlled-disclosure"
                 aria-label={ja ? "対象Layer" : "Controlled Layers"} title={ja ? "対象Layer" : "Controlled Layers"} />
               {children.map(child => <span key={child.id} className="canvas-layer-child canvas-layer-name" tabIndex={0}
-                {...nameHandlers(child.label)} {...resetRowHandlers({ kind: "layer", layer: child })}>{child.label}</span>)}
+                {...nameHandlers(child.label)} {...contextRowHandlers({ kind: "layer", layer: child })}>{child.label}</span>)}
             </details>
           </div>;
         })}
       </div>
-      {namePreview && !currentReset && createPortal(<div ref={namePreviewRef} role="tooltip" hidden
+      {namePreview && !currentMenu && createPortal(<div ref={namePreviewRef} role="tooltip" hidden
         className="canvas-layer-name-popover">
         <div>{namePreview.label}</div>
         {namePreview.description && <div className="canvas-layer-name-popover-description">{namePreview.description}</div>}
       </div>, namePreview.anchor.ownerDocument.body)}
-      {currentReset && createPortal(<>
+      {currentMenu && createPortal(<>
         <div className="canvas-layer-context-shield" aria-hidden="true"
           onPointerDown={event => {
             event.preventDefault();
@@ -964,41 +971,53 @@ export const CanvasLayerPanel = ({
           }}
           onPointerMove={event => event.stopPropagation()}
           onPointerUp={event => event.stopPropagation()}
-          onPointerCancel={event => { event.stopPropagation(); closeReset(currentReset, true); }}
+          onPointerCancel={event => { event.stopPropagation(); closeMenu(currentMenu, true); }}
           onWheel={event => event.stopPropagation()}
           onClick={event => {
             event.preventDefault();
             event.stopPropagation();
-            closeReset(currentReset, true);
+            closeMenu(currentMenu, true);
           }}
           onContextMenu={event => {
             event.preventDefault();
             event.stopPropagation();
-            closeReset(currentReset, true);
+            closeMenu(currentMenu, true);
           }} />
         <div ref={menuRef} className="canvas-layer-context-menu" role="menu"
         aria-label={resetSubject}
-        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setResetMenu(null); }}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setContextMenu(null); }}
         onPointerDown={event => event.stopPropagation()}
         onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
         onKeyDown={event => {
           event.stopPropagation();
           if (event.key === "Escape" || event.key === "Tab") {
             event.preventDefault();
-            closeReset(currentReset, true);
+            closeMenu(currentMenu, true);
+          } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]")];
+            const index = items.indexOf(event.target as HTMLButtonElement);
+            items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
           }
         }}>
-        <button ref={actionRef} type="button" role="menuitem" aria-label={resetLabel || undefined}
+        {canNavigate(currentMenu) && <button ref={actionRef} type="button" role="menuitem"
           onClick={event => {
             event.stopPropagation();
-            if (!currentReset.anchor.isConnected || currentReset.anchor.closest("details")?.open === false ||
-                !canReset(currentReset)) return;
-            closeReset(currentReset, true);
-            if (currentReset.kind === "name") onNamedReset?.(currentReset.name);
-            else onResetToModuleDefault?.(currentReset.layer.id);
-          }}>{resetAction}</button>
+            if (!currentMenu.anchor.isConnected || currentMenu.anchor.closest("[hidden]") || !canNavigate(currentMenu)) return;
+            closeMenu(currentMenu, false);
+            onLayerDefinition?.(currentMenu.kind === "name" ? currentMenu.group : currentMenu.layer);
+          }}>{ja ? "レイヤー定義へ移動" : "Go to Layer Definition"}</button>}
+        {canReset(currentMenu) && <button ref={canNavigate(currentMenu) ? undefined : actionRef} type="button" role="menuitem" aria-label={resetLabel || undefined}
+          onClick={event => {
+            event.stopPropagation();
+            if (!currentMenu.anchor.isConnected || currentMenu.anchor.closest("details")?.open === false ||
+                !canReset(currentMenu)) return;
+            closeMenu(currentMenu, true);
+            if (currentMenu.kind === "name") onNamedReset?.(currentMenu.group.name);
+            else onResetToModuleDefault?.(currentMenu.layer.id);
+          }}>{resetAction}</button>}
         </div>
-      </>, currentReset.anchor.ownerDocument.body)}
+      </>, currentMenu.anchor.ownerDocument.body)}
     </fieldset>
   );
 };
