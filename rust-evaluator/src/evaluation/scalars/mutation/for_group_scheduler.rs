@@ -312,7 +312,7 @@ impl ScalarMutationResolver<'_> {
         &mut self,
         owner_statement_id: &str,
         owner_element_id: &str,
-        graph_carry: Option<(&str, &str)>,
+        graph_carry: Option<(&str, &str, Option<&str>)>,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
         state: &mut EvaluationState,
         current_occurrence: Option<(&str, usize, &HashSet<ElementId>)>,
@@ -411,6 +411,7 @@ impl ScalarMutationResolver<'_> {
             .geometry_carries
             .iter()
             .map(|carry| {
+                let mut selected_generated_occurrence = false;
                 let selected_plan = self.select_geometry_carry_target(
                     &carry.next,
                     &snapshot_resolver,
@@ -492,6 +493,25 @@ impl ScalarMutationResolver<'_> {
                                 })
                             });
                         let resolved = if let Some(current_id) = current_id {
+                            if OBSERVE_GRAPH_CARRY {
+                                if let (Some((binding, expected, Some(template))), Some((loop_id, ordinal, _))) =
+                                    (graph_carry, current_occurrence)
+                                {
+                                    // This direct generated branch is the exact
+                                    // runtime read. Other resolution fallbacks are
+                                    // never selected evidence for this target.
+                                    selected_generated_occurrence = binding == carry.binding_id
+                                        && expected == target.statement_id
+                                        && target.for_group_template_element_id.as_deref() == Some(template)
+                                        && state.computed_geometry.contains_key(&current_id)
+                                        && state.for_group_generated_rows.iter().rfind(|row| row.generated_element_id == current_id)
+                                            .is_some_and(|row| row.template_element_id == template &&
+                                                row.for_group_id == loop_id && row.iteration_index == ordinal &&
+                                                row.occurrence_path.len() == 1 &&
+                                                row.occurrence_path[0].template_for_group_id == owner_element_id &&
+                                                row.occurrence_path[0].iteration_index == ordinal);
+                                }
+                            }
                             let mut runtime_target = target.clone();
                             runtime_target.statement_id = current_id;
                             runtime_target.statement_index = -1.0;
@@ -527,21 +547,25 @@ impl ScalarMutationResolver<'_> {
                     }
                     None => Err(super::super::geometry_builtin_runtime::GeometryBuiltinRuntimeError::InvalidArgument),
                 };
-                (carry, selected_target, resolved)
+                (carry, selected_target, resolved, selected_generated_occurrence)
             })
             .collect::<Vec<_>>();
         let mut selected_next = None;
-        for (carry, selected_target, resolved) in geometry_next_values {
+        for (carry, selected_target, resolved, selected_generated_occurrence) in geometry_next_values {
             if OBSERVE_GRAPH_CARRY {
-                if let Some((binding, next)) = graph_carry {
+                if let Some((binding, next, generated)) = graph_carry {
                     if binding == carry.binding_id {
                         // Seed and next share a storage key; only this real next
                         // installation can attest to the selected value.
                         selected_next = Some(
                             resolved.is_ok()
-                                && selected_target
-                                    .as_ref()
-                                    .is_some_and(|target| target.statement_id == next),
+                                && (if generated.is_some() {
+                                    selected_generated_occurrence
+                                } else {
+                                    selected_target.as_ref().is_some_and(|target| {
+                                        target.statement_id == next && target.for_group_template_element_id.is_none()
+                                    })
+                                }),
                         );
                     }
                 }
@@ -785,7 +809,7 @@ impl ScalarMutationResolver<'_> {
     pub(crate) fn observes_graph_carry_owner(&self, element_id: &str) -> bool {
         self.inspection_selector
             .and_then(|selector| selector.graph_carry_witness())
-            .is_some_and(|(element, statement, _, _)| {
+            .is_some_and(|(element, statement, _, _, _)| {
                 element == element_id
                     && self.for_group_owner_statement_id(element_id) == Some(statement)
             })
@@ -896,10 +920,10 @@ impl ScalarMutationResolver<'_> {
             let selected = self
                 .inspection_selector
                 .and_then(|selector| selector.graph_carry_witness())
-                .filter(|(element, statement, _, _)| {
+                .filter(|(element, statement, _, _, _)| {
                     *element == element_id && *statement == owner.owner_statement_id
                 })
-                .map(|(_, _, binding, next)| (binding, next));
+                .map(|(_, _, binding, next, generated)| (binding, next, generated));
             if let (Some(_), Some(witness)) = (selected, self.graph_carry_inspection.as_mut()) {
                 witness.invocations = witness.invocations.saturating_add(1);
                 witness.next_committed = false;

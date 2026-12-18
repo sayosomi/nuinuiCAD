@@ -1008,7 +1008,7 @@ impl<'a> ScalarMutationResolver<'a> {
                             state,
                             &|binding_id, charge| {
                                 let selected_graph_carry = selector.graph_carry_witness();
-                                if selected_graph_carry.is_some_and(|(_, _, expected, _)| {
+                                if selected_graph_carry.is_some_and(|(_, _, expected, _, _)| {
                                     binding_id != expected
                                         || !self.graph_carry_inspection.as_ref().is_some_and(
                                             |proof| proof.invocations == 1 && proof.retired,

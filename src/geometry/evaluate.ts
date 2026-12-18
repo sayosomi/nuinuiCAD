@@ -5218,11 +5218,31 @@ export const evaluateElements = (
           ...plan,
           onIterationComplete: (...args) => {
             committed = false;
+            const [, context] = args;
             const resolveNext = resolveCarryNext;
             resolveCarryNext = (target, order, binding, snapshot) => {
               const next = resolveNext(target, order, binding, snapshot);
               if (order === graphCarryOrder) {
-                committed = !!next && next.kind !== "unavailable" && target.statementId === graphCarry.nextElementId;
+                const template = graphCarry.generatedNextTemplateId;
+                if (!template) {
+                  committed = !!next && next.kind !== "unavailable" &&
+                    (target.kind === undefined || target.kind === "drawable") && target.statementId === graphCarry.nextElementId;
+                } else if (next && next.kind !== "unavailable" && target.kind === "forGroupOccurrence" &&
+                    target.index === null && target.templateElementId === template && target.statementId === graphCarry.nextElementId) {
+                  const iterationIndex = context.iterationIndex;
+                  const exact = forGroupGeneratedElementId({
+                    forGroupId: graphCarryRoot.id, templateElementId: template, iterationIndex
+                  });
+                  if (activeForGroupElementIdMap.get(template) === exact && computedGeometry.has(exact)) {
+                    const row = forGroupGeneratedRows.findLast(row => row.generatedElementId === exact);
+                    // This owner runs at the scheduled root of a Module
+                    // caller, not as an occurrence of another for-group.
+                    committed = row?.templateElementId === template && row.forGroupId === graphCarryRoot.id &&
+                      row.iterationIndex === iterationIndex && row.occurrencePath?.length === 1 &&
+                      row.occurrencePath[0]?.templateForGroupId === graphCarryRoot.id &&
+                      row.occurrencePath[0]?.iterationIndex === iterationIndex;
+                  }
+                }
               }
               return next;
             };

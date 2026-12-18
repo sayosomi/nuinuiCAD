@@ -3,14 +3,14 @@ import { createRustStdioParityClient } from "../../test/evaluationParitySupport"
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
-import { compileDslDocument, createModuleRuntimeContext, queryDslEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor, queryDslEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import type { VscodeGraphScalarEvaluationAuthority, VscodeMultiDocumentHost } from "./multiDocumentHost";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, evaluationResultToPayload, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import type { EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
+import { buildRustEvaluationInput, type EvaluateDocumentInput } from "../../src/geometry/rustEvaluationInput";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { registerVscodeShowEvaluationResultFeature, VSCODE_SHOW_EVALUATION_RESULT } from "./showEvaluationResultCommandFeature";
 
@@ -5034,4 +5034,96 @@ it.each(["current", "stale input", "stale page"])(
     expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("B literal");
     expect(ctx.request).toHaveBeenCalledOnce();
   } finally { await rust.dispose(); }
+});
+it.each([false,true])("#2160 registered Source proves only the last committed direct generated next, lateFailure=%s", async lateFailure => {
+  const measure = "  const Measure: number = Edge#startAngleDeg";
+  const lines = [
+    "nui 1", 'import "./provider.nui" as defs',
+    "curve Seed = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+    "module Inner(seed: path, w: number) {",
+    "  for i in range(min: 1, max: 2, step: 1) carry Edge: path = seed {",
+    `    line H = segment(start: (0, 0), end: (${lateFailure ? "w / (2 - i)" : "w * i"}, 5))`,
+    "    next Edge = H", "  }", measure, "}",
+    "module Wrapper(seed: path, w: number) {", "  instance Child = Inner(seed: seed, w: w)", "}",
+    "instance Caller0 = Wrapper(seed: Seed, w: 20)"
+  ];
+  const harness = await graphSetup(lines.join("\n"), { language: "en", sources: new Map([["file:///tmp/provider.nui",
+    "nui 1\nexport module Spare() {\n point P = coordinate(x: 0, y: 0)\n}"]]) });
+  const compiled = harness.authority()?.graphAuthority?.compiled;
+  if (!compiled?.document || !compiled.bindingVersions || !compiled.moduleMaterialization) throw new Error("missing root provenance");
+  const graph = compiled.moduleRuntimeContext?.graph;
+  const artifact = graph?.nodes.get(graph.rootDocumentId)?.artifact;
+  const stmt = artifact?.statementIdByStatementIndex.get(8);
+  const child = compiled.moduleMaterialization.executionStatements.find(({statement})=>statement.kind==="moduleInstance"&&statement.name==="Child");
+  if(!child?.origin||!stmt)throw new Error("missing caller-qualified source identity");
+  const measureId=moduleScalarBindingIdFor(child.instancePath,child.origin.moduleDefinitionStatementId,stmt);
+  const target = { line: 8, character: measure.indexOf("startAngleDeg")+1 };
+  harness.fixture.editor.selection.active=target;
+  const found=queryDslEvaluationResult(compiled,target);
+  const options=buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:compiled.document.evaluationLimitIndex});
+  const plans=[...compiled.bindingVersions.immutableForGroups.values()].flatMap(p=>p.geometryCarries??[]);
+  expect(plans).toHaveLength(1);
+  expect(plans[0]?.nextTarget).toMatchObject({kind:"forGroupOccurrence",index:null,geometryType:"path"});
+  const binary=inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:binary});
+  try{
+    const ordinaryTS=evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,options));
+    const ordinaryRust=await rust.evaluateInput(buildRustEvaluationInput(compiled.document.elements,options));
+    const expectAngle=Math.atan2(5,40)*180/Math.PI;
+    for(const payload of [ordinaryTS,ordinaryRust]){
+      const rows=payload.forGroupGeneratedRows!;
+      expect(rows.map(r=>[r.iterationIndex,r.occurrencePath?.map(p=>p.iterationIndex)] )).toEqual([[0,[0]],[1,[1]]]);
+      const terminal=payload.computedScalarBindings?.find(row=>row.bindingId===measureId)?.evaluation;
+      if(lateFailure)expect(terminal).toMatchObject({status:"error",issueCode:"evaluation-geometry-property-unavailable"});
+      else{if(terminal?.status!=="ok"||terminal.value.kind!=="number")throw new Error("missing terminal");expect(terminal.value.value).toBeCloseTo(expectAngle,10);}
+    }
+    expect(ordinaryTS.forGroupGeneratedRows).toEqual(ordinaryRust.forGroupGeneratedRows);
+    expect(found?.graphLineRead?.selection).toMatchObject({
+      kind: "carryProperty", generatedNextTemplateId: plans[0]!.nextTarget.kind === "forGroupOccurrence"
+        ? plans[0]!.nextTarget.templateElementId : undefined
+    });
+    const selected = evaluateElementsReference(compiled.document.elements, {
+      ...options, inspectionSelector: found!.selector, graphLineInspection: found!.graphLineRead
+    });
+    const selectedValue = readDslEvaluationResult(found!, selected);
+    if (lateFailure) expect(selectedValue).toBeNull();
+    else {
+      expect(selectedValue?.kind).toBe("number");
+      if (selectedValue?.kind === "number") expect(selectedValue.value).toBeCloseTo(expectAngle, 10);
+    }
+    let selectedRust: EvaluationPayload | undefined;
+    harness.request.mockImplementation(async input => {
+      selectedRust = await rust.evaluateInput(input);
+      return selectedRust;
+    });
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(1);
+    expect(selectedRust?.inspectionResult).toEqual(selected.inspectionResult);
+    const picker = harness.pickers.at(-1)!;
+    if (lateFailure) {
+      expect(picker.items.map(i => i.label)).toEqual(["Close"]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } else {
+      expect(picker.items).toHaveLength(1);
+      const label = picker.items[0]!.label;
+      expect(Number(label)).toBeCloseTo(expectAngle, 9);
+      picker.select(0);
+      picker.accept();
+      await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(label));
+      const wire = harness.request.mock.calls[0]![0];
+      const proof = wire.moduleMaterialization?.selectedGraphLineProof;
+      if (proof?.selection.kind !== "carryProperty") throw new Error("missing selected carry witness");
+      const wrong = await rust.evaluateInput({
+        ...wire, moduleMaterialization: { ...wire.moduleMaterialization!, selectedGraphLineProof: {
+          ...proof, selection: { ...proof.selection, generatedNextTemplateId: proof.elementId }
+        } }
+      });
+      const { inspectionResult: refused, ...ordinary } = wrong;
+      const { inspectionResult: _selectedResult, ...selectedOrdinary } = selectedRust!;
+      expect(refused?.status).toBe("unavailable");
+      expect(ordinary).toEqual(selectedOrdinary);
+    }
+  }finally{await rust.dispose();}
 });

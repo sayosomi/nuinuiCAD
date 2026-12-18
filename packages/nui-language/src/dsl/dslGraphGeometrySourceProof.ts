@@ -19,7 +19,7 @@ type Selection =
   | { kind: "property"; span: DslSpan }
   | { kind: "generatedProperty"; span: DslSpan; loopId: string; indexSpan: DslSpan }
   | { kind: "builtinArgument"; span: DslSpan; slot: number }
-  | { kind: "carryProperty"; span: DslSpan; carryBindingId: string; ownerStatementId: string; nextElementId: string };
+  | { kind: "carryProperty"; span: DslSpan; carryBindingId: string; ownerStatementId: string; nextElementId: string; generatedNextTemplateId?: string };
 
 const graphReadAuthority = (compiled: CompiledDslDocument) => {
   const runtime = compiled.moduleRuntimeContext;
@@ -490,22 +490,41 @@ export const proveGraphDefinitionCarryRead = (
       !sameRuntimePath(origin.runtimeInstancePath, selected.path) || !sameRuntimePath(identity.path, [...selected.path, carry.statementId]) ||
       !execution || execution.elementId !== elementId || execution.ownerStatementId !== ownerStatementId ||
       !plan || plan.ownerStatementId !== ownerStatementId || execution.scopeId !== plan.executionOwner?.scopeId ||
-      execution.exitSourceOrder !== plan.executionOwner.exitSourceOrder || execution.iterationBindingId !== plan.executionOwner.iterationBindingId ||
+      execution.iterationBindingId !== plan.executionOwner.iterationBindingId ||
       plan.geometryCarries?.length !== 1 || plan.geometryCarries[0]?.bindingId !== carryBindingId ||
       node.geometryCarryBindingId !== carryBindingId) return null;
   const lowered = plan.geometryCarries[0]!;
   const next = lowered.nextTarget;
-  // The first route is one directly lowered next path, never a different
-  // binder, construction, conditional arm, or collection guess.
-  if (lowered.declaredType.kind !== "path" || (next.kind !== undefined && next.kind !== "drawable") ||
+  // Only direct next targets are eligible. An implicit generated target
+  // needs an exact compile-owned template under this exact Module loop.
+  if (lowered.declaredType.kind !== "path" ||
+      (next.kind !== undefined && next.kind !== "drawable" && next.kind !== "forGroupOccurrence") ||
       !next.statementId || next.geometryType !== "path" || next.pointKey !== undefined || !finalStage(next.stagePath)) return null;
+  let generatedNextTemplateId: string | undefined;
+  if (next.kind === "forGroupOccurrence") {
+    const template = compiled.document?.elements.find(candidate => candidate.id === next.templateElementId);
+    const templateOrigin = materialization.originByRuntimeElementId.get(next.templateElementId);
+    if (next.index !== null || next.statementId !== next.templateElementId ||
+        !template || template.parentGroupId !== elementId || templateOrigin?.kind !== "moduleBody" ||
+        !sameRuntimePath(templateOrigin.runtimeInstancePath, selected.path) ||
+        !sameIdentity(templateOrigin.moduleDefinitionIdentity, definition.identity)) return null;
+    generatedNextTemplateId = next.templateElementId;
+  }
   const versionId = moduleScalarDeclarationVersionIdFor(selected.path, definition.statementId, statementId);
   const version = compiled.bindingVersions?.versionsById.get(versionId);
   if (version?.kind !== "declare" || version.initializer !== node || version.id !== versionId ||
       version.bindingId !== moduleScalarBindingIdFor(selected.path, definition.statementId, statementId) ||
       version.control.kind !== "linear" || version.control.ownerChain.length || version.initialState.kind === "poisoned" ||
       version.sourceOrder < lowered.nextSourceOrder) return null;
+  // The immutable carry plan may place its exit just before the first
+  // post-loop scalar read, while the same scope's scheduler owner spans
+  // the full loop. Admit that exact compiler boundary only for the
+  // generated direct-next case and its immediate scalar consumer.
+  if (plan.executionOwner.exitSourceOrder !== execution.exitSourceOrder &&
+      (!generatedNextTemplateId || plan.executionOwner.exitSourceOrder !== version.sourceOrder - 0.5 ||
+        plan.executionOwner.exitSourceOrder >= execution.exitSourceOrder)) return null;
   return makeReceipt(materialization, node, {
-    kind: "carryProperty", span: node.propertySpan, carryBindingId, ownerStatementId, nextElementId: next.statementId
+    kind: "carryProperty", span: node.propertySpan, carryBindingId, ownerStatementId, nextElementId: next.statementId,
+    ...(generatedNextTemplateId ? { generatedNextTemplateId } : {})
   }, { elementId, callerInstanceId: selected.ids[0]!, ids: selected.ids, backingSource: origin.sourceIdentity!, backing: "module" }, version);
 };

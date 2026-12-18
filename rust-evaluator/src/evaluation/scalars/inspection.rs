@@ -166,6 +166,7 @@ enum GraphLineSelection {
         carry_binding_id: String,
         owner_statement_id: String,
         next_element_id: String,
+        generated_next_template_id: Option<String>,
     },
 }
 
@@ -1122,7 +1123,15 @@ impl InspectionSelector {
             else {
                 return;
             };
-            parts
+            match selection.get("generatedNextTemplateId") {
+                Some(value) => {
+                    let Some(id) = value.as_str().filter(|id| !id.is_empty() && id.len() <= MAX_BYTES) else {
+                        return;
+                    };
+                    parts.saturating_add(id.len())
+                }
+                None => parts,
+            }
         } else {
             0
         };
@@ -1156,12 +1165,13 @@ impl InspectionSelector {
             });
     }
 
-    pub(crate) fn graph_carry_witness(&self) -> Option<(&str, &str, &str, &str)> {
+    pub(crate) fn graph_carry_witness(&self) -> Option<(&str, &str, &str, &str, Option<&str>)> {
         let proof = self.graph_line_proof.as_ref()?;
         if let GraphLineSelection::CarryProperty {
             carry_binding_id,
             owner_statement_id,
             next_element_id,
+            generated_next_template_id,
         } = &proof.selection
         {
             Some((
@@ -1169,6 +1179,7 @@ impl InspectionSelector {
                 owner_statement_id,
                 carry_binding_id,
                 next_element_id,
+                generated_next_template_id.as_deref(),
             ))
         } else {
             None
