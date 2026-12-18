@@ -7900,7 +7900,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["#2582 atomic", "#2582 rapid", "#2582 settled", "#2582 outside", "#2582 gap", "#2582 end", "original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
+  it.each(["#2582 atomic", "#2582 rapid", "#2582 settled", "#2582 CRLF", "#2582 outside", "#2582 gap", "#2582 end", "original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
     const rootPath = join(folder, "stage8.nui");
     const libraryPath = join(folder, "mini_lib.nui");
@@ -7912,11 +7912,14 @@ describe("VS Code production document lifecycle", () => {
     const warmSource = variant === "#2582 end"
       ? original.replace("start: Visible#start, end: (120, 0)", "start: (120, 0), end: Visible#end")
       : original;
-    const source = editSlotCase ? warmSource + "point Ordinary = coordinate(x: 50, y: -20)\n" : variant === "non-overlap" ? original.replace("(120, 0)", "(120, 40)") :
+    const lfSource = editSlotCase ? warmSource + "point Ordinary = coordinate(x: 50, y: -20)\n" : variant === "non-overlap" ? original.replace("(120, 0)", "(120, 40)") :
       variant === "two proven" || pendingScenario
         ? original.replace("line Probe", "line Sibling = segment(start: Base, end: (60, 0))\nline Probe")
         : overflow ? original + Array.from({ length: 23 }, (_, i) =>
           `line Probe${i + 1} = segment(start: Visible#start, end: (120, 0))\n`).join("") : original;
+    const source = variant === "#2582 CRLF"
+      ? lfSource.replace("\n\n", "\n// 縫い代🧵\n").replaceAll("\n", "\r\n")
+      : lfSource;
     const broken = overflow ? source.replaceAll("Visible#start", "Missing") : source.replace(oldOperand, "Missing");
     const library = "nui 1\n\nexport module Marker(origin: point) {\n  point Tip = offset(from: origin, dx: 10, dy: 20)\n  export {\n    Tip: Tip,\n  }\n}\n";
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
