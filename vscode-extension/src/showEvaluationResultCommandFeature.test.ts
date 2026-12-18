@@ -5100,6 +5100,14 @@ it.each([false,true])("#2160 registered Source proves only the last committed di
     });
     await harness.run();
     expect(harness.request).toHaveBeenCalledTimes(1);
+    if (!selectedRust) throw new Error("missing selected Rust payload");
+    const ordinaryPart = (payload: EvaluationPayload): EvaluationPayload => {
+      const copy = { ...payload };
+      delete copy.inspectionResult;
+      return copy;
+    };
+    expect(ordinaryPart(evaluationResultToPayload(selected))).toStrictEqual(ordinaryTS);
+    expect(ordinaryPart(selectedRust)).toStrictEqual(ordinaryRust);
     const picker = harness.pickers.at(-1)!;
     if (lateFailure) {
       expect(selectedRust?.inspectionResult).toEqual(selected.inspectionResult);
