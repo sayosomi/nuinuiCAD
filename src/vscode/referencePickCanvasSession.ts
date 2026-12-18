@@ -615,7 +615,7 @@ export const startVscodeReferencePickCanvasSession = ({
     ? edgeOwners?.get(1 - stageSlot.stageOrdinal) : undefined;
   const phaseOwners = stageSlot?.phase === "stageHeader" ? rootStagePhase?.targetOwnerIds : rootStagePhase?.pointOwnerIds;
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
-    target: candidateTarget, stagedAuthoredMembers: authoredRoles })
+    target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
     .filter(candidate => {
       if (phaseOwners) {
