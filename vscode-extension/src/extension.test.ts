@@ -26510,7 +26510,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     "point C=coordinate(x:0,y:5)", "point D=coordinate(x:30,y:5)",
     "line Seed=segment(start:A,end:B)", "line Alt=segment(start:(10,-5),end:(10,10))",
     ...(kind === "angle"
-      ? ["const Turn:number=angle(<?>,B)", "point After=coordinate(x:Turn,y:31)"]
+      ? ["line Prior=segment(start:(0,8),end:(0,5))", "const Turn:number=angle(<?>,B)", "point After=coordinate(x:Turn,y:31)"]
       : ["edge [Seed#end, <?>](index: 0)", "point After=offset(from:Alt#start,dx:0,dy:0)"]),
     "line Draft=segment(start: <?>,end:D)", "point Kept=coordinate(x:23,y:31)"
   ].join("\n");
@@ -26559,8 +26559,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             return request.graphSnapshot.result;
           });
           requestId = started.requestId;
-          const selected = special ? kind === "edge" ? { base: "Alt", pointKey: "start" } : { base: "A" } : { base: "C" };
+          const selected = special ? kind === "edge" ? { base: "Alt", pointKey: "start" } : { base: "A" } : kind === "angle" ? { base: "Prior", pointKey: "end" } : { base: "C" };
           expect(started.candidateReferences).toContainEqual(selected);
+          if (special && kind === "angle") {
+            expect(started.candidateReferences.some(candidate => candidate.base === "Prior")).toBe(false);
+          }
           if (special && kind === "edge") {
             expect(started.candidateReferences.some(candidate => candidate.base === "Seed")).toBe(false);
           }
@@ -26568,7 +26571,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           confirming = true;
           const priorObserved = observations.length;
           await emit({ ...started, status:"confirmed", resultKind:"geometry", references:[selected] });
-          const replacement = special ? completeReference(kind) : "C";
+          const replacement = special ? completeReference(kind) : kind === "angle" ? "Prior#end" : "C";
           await vi.waitFor(() => expect(patches[step]).toEqual({from, to, text: replacement}));
           confirming = false;
           expect(patches).toHaveLength(step + 1);
