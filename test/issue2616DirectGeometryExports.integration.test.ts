@@ -95,9 +95,16 @@ it("reads the same exact operands through a saved import", async () => {
     " instance Inner = PieceSource(Length: Length, Which: Which)",
     " const GenuineLength: number = Inner.GenuineLength",
     " export { Whole: Inner.Whole, CutMember: Inner.CutMember, CopyMember: Inner.CopyMember, Tip: Inner.Tip, End: Inner.End, GenuineLength }",
+    "}",
+    "export module Reader(Input: line) {",
+    " export { Started: Input#start, Finished: Input#end }",
     "}", ""
   ].join("\n");
-  const text = 'nui 1\nimport "./piece.nui" as Library\n' + source.slice(split).replaceAll("= Piece(", "= Library::Piece(");
+  const text = 'nui 1\nimport "./piece.nui" as Library\n' + source.slice(split).replaceAll("= Piece(", "= Library::Piece(") + [
+    "", "instance ReaderShort = Library::Reader(Input: Short.Whole)", "instance ReaderLong = Library::Reader(Input: Long.Whole)",
+    "point ReaderStart = offset(from: ReaderShort.Started, dx: 0, dy: 0)",
+    "point ReaderEnd = offset(from: ReaderLong.Finished, dx: 0, dy: 0)"
+  ].join("\n");
   const rootId = documentIdFromHost("file:///fixture/main.nui");
   const savedId = documentIdFromHost("file:///fixture/piece.nui");
   const graph = await buildMultiDocumentImportGraph({
@@ -136,6 +143,8 @@ it("reads the same exact operands through a saved import", async () => {
       expect(point("LongTip")).toMatchObject({kind:"point",x:6,y:0});
       expect(point("ShortEnd")).toMatchObject({kind:"point",x:11,y:1});
       expect(point("LongEnd")).toMatchObject({kind:"point",x:32,y:2});
+      expect(point("ReaderStart")).toMatchObject({kind:"point",x:6,y:0});
+      expect(point("ReaderEnd")).toMatchObject({kind:"point",x:36,y:0});
     }
   } finally {
     await client.dispose();
@@ -286,4 +295,131 @@ it("keeps selected generated lines exact for strict line consumers and supports 
   } finally {
     await client.dispose();
   }
+});
+
+const mixedTableFixture = (table: string, external = false) => [
+  "nui 1", (external ? "export " : "") + "module Piece() {",
+  " layer Visible", " point P = coordinate(x: 2, y: 3)",
+  " line L = segment(start: P, end: (10, 0))",
+  " extract E(source: L, parts: [Part: start..end])",
+  " export { " + table + " }", "}"
+].join("\n");
+
+it.each([
+  ["Good: L#start, layer Ribbon: layer Visible, Bad: Missing", "Missing", "module-export-reference-unresolved"],
+  ["Good: P, layer Ribbon: layer Visible, Bad: E.Missing", "E.Missing", "module-export-reference-ineligible"],
+  ["Good: L#start, Other: L#start", "L#start", "module-export-target-duplicate"]
+] as const)("keeps the entire callable table unpublished when %s is rejected", async (table, token, code) => {
+  const { compileDslDocument, queryDslDefinition } = await import("@nuinuicad/nui-language");
+  const source = mixedTableFixture(table) + "\ninstance Made = Piece()\npoint Use = offset(from: Made.Good, dx: 0, dy: 0)";
+  const compiled = compileDslDocument(source,{stagedRootScalarReferenceRoles:true,sourceRevision:1});
+  const from = source.lastIndexOf(token);
+  expect(compiled.diagnostics.find(row => row.code === code)?.physicalSpan?.segments).toEqual([{from,to:from+token.length}]);
+  const definition = compiled.moduleSemanticAnalysis?.definitions.find(row => row.name === "Piece");
+  expect(definition?.exports).toEqual([]);
+  expect(definition?.sourceExportEntries).toEqual([]);
+  expect(compiled.diagnostics.some(row => row.code === "module-undefined-export")).toBe(true);
+  expect(queryDslDefinition({ source:{normalizedSource:source,sourceRevision:1},semantic:{compiled,sourceRevision:1},
+    position:source.indexOf("Made.Good")+"Made.".length+1 })).toBeNull();
+});
+
+it.each([
+  ["Good: L#start, Bad: Missing", "Missing"],
+  ["Good: P, Bad: E.Missing", "E.Missing"]
+] as const)("does not expose the healthy row through saved graph queries or consumers when %s is rejected", async (table, token) => {
+  const { compileDslDocument, createModuleRuntimeContext } = await import("@nuinuicad/nui-language");
+  const { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, documentIdFromHost,
+    buildMultiDocumentSemanticOccurrenceIndex, moduleDeclarationContributor, projectMultiDocumentModuleSemanticDocumentView,
+    queryMultiDocumentDefinition, savedSourceFingerprintFromHost } = await import("@nuinuicad/nui-language/workspace");
+  const sourceRevision = 1;
+  const library = mixedTableFixture(table,true);
+  const text = 'nui 1\nimport "./piece.nui" as Library\ninstance Made = Library::Piece()\npoint Use = offset(from: Made.Good, dx: 0, dy: 0)';
+  const rootId = documentIdFromHost("file:///fixture/main.nui");
+  const savedId = documentIdFromHost("file:///fixture/piece.nui");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind:"root-current",documentId:rootId,normalizedSource:text,sourceRevision },
+    declarationContributors: [moduleDeclarationContributor],
+    loader: { async loadSavedDependency() {
+      return { status:"loaded", snapshot:{kind:"dependency-saved",documentId:savedId,normalizedSource:library,
+        savedSourceFingerprint:savedSourceFingerprintFromHost("sha256:fixture-2616-invalid")} };
+    } }
+  });
+  expect(graph.valid).toBe(true);
+  const analysis = analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true});
+  const from = library.lastIndexOf(token);
+  expect(analysis.valid).toBe(false);
+  expect(analysis.diagnostics.some(row=>row.location.source.documentId===savedId &&
+    row.location.range.from===from && row.location.range.to===from+token.length),JSON.stringify(analysis.diagnostics)).toBe(true);
+  const definition = analysis.analysesByDocument.get(savedId)?.definitions.find(row=>row.name==="Piece");
+  expect(definition?.exports).toEqual([]);
+  expect(definition?.sourceExportEntries).toEqual([]);
+  const artifact = graph.nodes.get(rootId)!.artifact;
+  const compiled = compileDslDocument(text,{
+    preparsed:artifact.parsed,assignedStatementIds:artifact.statementIdByStatementIndex,sourceRevision,
+    stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(graph,analysis)
+  });
+  expect(compiled.document).toBeNull();
+  const view = projectMultiDocumentModuleSemanticDocumentView({source:graph.rootSource,compiled});
+  const index = buildMultiDocumentSemanticOccurrenceIndex({graph,documentViews:[view]});
+  expect(queryMultiDocumentDefinition({index,documentId:rootId,position:text.indexOf("Made.Good")+"Made.".length+1})).toBeNull();
+});
+
+it("exports different endpoints of one typed parameter with the ordinary per-instance read", async () => {
+  const { queryDslDefinition } = await import("@nuinuicad/nui-language");
+  const source = [
+    "nui 1","module Reads(Input: line) {",
+    " point StartRead = offset(from: Input#start, dx: 0, dy: 0)",
+    " point EndRead = offset(from: Input#end, dx: 0, dy: 0)",
+    " export { Start: Input#start, End: Input#end, StartRead, EndRead }","}",
+    "line A = segment(start: (3, 4), end: (15, 6))",
+    "line B = segment(start: (20, 8), end: (37, 9))",
+    "instance X = Reads(Input: A)","instance Y = Reads(Input: B)",
+    ...["X","Y"].flatMap(instance=>["Start","End","StartRead","EndRead"].map(name=>
+      "point "+instance+name+" = offset(from: "+instance+"."+name+", dx: 0, dy: 0)"))
+  ].join("\n");
+  const current = fixtureFromSource(source,true);
+  const compiled = current.compiled!.currentCompiled;
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const definition = compiled.moduleSemanticAnalysis?.definitions.find(row=>row.name==="Reads");
+  expect(definition?.exports.find(row=>row.name==="Start")).toMatchObject({
+    kind:"geometry",interfaceType:"point",backingTarget:{kind:"parameter",definitionStatementId:definition?.statementId,parameterIndex:0,pointKey:"start"}
+  });
+  const rhs = source.indexOf("Input#start",source.indexOf("export {"));
+  const parameter = source.indexOf("Input: line");
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  expect(queryDslDefinition({source:{normalizedSource:source,sourceRevision},semantic:{compiled,sourceRevision},
+    position:rhs+1})?.declarationRange).toEqual({from:parameter,to:parameter+"Input".length});
+  const options = optionsFor(current);
+  const client = createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath")});
+  try {
+    for (const payload of [evaluateElementsReferencePayload(current.elements,options),await client.evaluate(current.elements,options)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const point = (name: string) => result.computedGeometry.get(current.elements.find(item=>item.name===name)!.id);
+      for (const [name,x,y] of [["XStart",3,4],["XEnd",15,6],["YStart",20,8],["YEnd",37,9]] as const) {
+        expect(point(name)).toMatchObject({kind:"point",x,y});
+        expect(point(name+"Read")).toMatchObject({kind:"point",x,y});
+      }
+    }
+  } finally {
+    await client.dispose();
+  }
+});
+
+
+it("preserves disjoint Layer names and distinct generated selections in one complete table", async () => {
+  const { compileDslDocument } = await import("@nuinuicad/nui-language");
+  const source = [
+    "nui 1", "module Pattern(Which: number) {", " layer Ribbon",
+    " for i in range(min: 0, max: 2, step: 1) {",
+    "  line L = segment(start: (0, i), end: (10, i))", " }",
+    " export { layer Tip: layer Ribbon, Tip: L[Which]#start, Other: L[Which]#end, Next: L[Which + 1]#start }", "}"
+  ].join("\n");
+  const compiled = compileDslDocument(source,{stagedRootScalarReferenceRoles:true});
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  expect(compiled.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries?.map(row=>[row.name,!!row.layerKeywordSpan]))
+    .toEqual([["Tip",true],["Tip",false],["Other",false],["Next",false]]);
+  const duplicate = compileDslDocument(source.replace("Which + 1","Which"),{stagedRootScalarReferenceRoles:true});
+  expect(duplicate.diagnostics.some(row=>row.code==="module-export-target-duplicate")).toBe(true);
+  expect(duplicate.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries).toEqual([]);
 });

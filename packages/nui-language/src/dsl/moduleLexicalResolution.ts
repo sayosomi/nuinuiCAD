@@ -162,27 +162,31 @@ export const resolveModuleExportEntryTarget = <T, D>(
   return declarations.length ? { kind: "resolved", declarations } : { kind: "invalid", segmentIndex: 0, reason: "unresolved" };
 };
 
+type ModuleExportDeclaration = { kind: "declaration"; target: SourceLexicalDeclaration;
+  declarations: readonly SourceLexicalDeclaration[] };
+type ModuleExportOperand<T> = { kind: "operand"; value: T; targetKey: string };
+type ModuleExportRow<T> = { entry: DslModuleExportEntry; entryIndex: number } &
+  (ModuleExportDeclaration | ModuleExportOperand<T>);
+
 type ModuleExportBlockSite = { index: number; entries: readonly DslModuleExportEntry[] };
 
 /** Shared all-or-nothing authority for the single direct export table. Keep
  * rejected entries for the semantic diagnostic owner, never for consumers. */
-export const resolveModuleExportTable = <T, D>(
+export const resolveModuleExportTable = <T, D, O = never>(
   input: ModuleLexicalResolutionInput<T, D>, blocks: readonly ModuleExportBlockSite[], scope: ScopeId,
   reportInvalid?: (blockIndex: number, entry: DslModuleExportEntry,
-    reason: "unresolved" | "ambiguous" | "ineligible" | "duplicate", segmentIndex?: number) => void
+    reason: "unresolved" | "ambiguous" | "ineligible" | "duplicate", segmentIndex?: number) => void,
+  bindOperand?: (blockIndex: number, entry: DslModuleExportEntry, entryIndex: number) => ModuleExportOperand<O> | undefined
 ) => {
   if (!blocks.length) return undefined;
   const block = blocks[0]!;
-  const result = new Map<string, { entry: DslModuleExportEntry; entryIndex: number;
-    target: SourceLexicalDeclaration; declarations: readonly SourceLexicalDeclaration[] }>();
+  const result = new Map<string, ModuleExportRow<O>>();
   if (blocks.length !== 1 || !input.sourceNamespace.scopeIndex.scopes.has(scope)) return { block, entries: result };
 
   const targetIds = new Set<string>();
   let invalid = false;
   for (const [entryIndex, entry] of block.entries.entries()) {
-    // The declaration table does not resolve a geometry operand or use its
-    // first lexical segment as an implicit backing declaration.
-    if (entry.unassignedDraftExcluded || entry.referenceOperand) continue;
+    if (entry.unassignedDraftExcluded) continue;
     const isLayer = entry.layerKeywordSpan !== undefined;
     if (isLayer !== (entry.publicLayerKeywordSpan !== undefined)) {
       invalid = true;
@@ -190,21 +194,35 @@ export const resolveModuleExportTable = <T, D>(
       continue;
     }
     const nameKey = moduleExportNameKey(entry.name, isLayer);
-    const lookup = resolveModuleExportEntryTarget(input, block.index, scope,
-      entry.targetSegments.map(segment => segment.name), isLayer);
-    if (lookup.kind === "invalid") {
-      invalid = true;
-      reportInvalid?.(block.index, entry, lookup.reason, lookup.segmentIndex);
-      continue;
+    let bound: ModuleExportDeclaration | ModuleExportOperand<O>;
+    if (entry.referenceOperand) {
+      // A syntax-only consumer cannot prove an operand, so it must not
+      // advertise the ordinary rows of an incomplete mixed table either.
+      const operand = !isLayer ? bindOperand?.(block.index, entry, entryIndex) : undefined;
+      if (!operand) {
+        invalid = true;
+        reportInvalid?.(block.index, entry, "ineligible");
+        continue;
+      }
+      bound = operand;
+    } else {
+      const lookup = resolveModuleExportEntryTarget(input, block.index, scope,
+        entry.targetSegments.map(segment => segment.name), isLayer);
+      if (lookup.kind === "invalid") {
+        invalid = true;
+        reportInvalid?.(block.index, entry, lookup.reason, lookup.segmentIndex);
+        continue;
+      }
+      bound = { kind: "declaration", target: lookup.declarations.at(-1)!, declarations: lookup.declarations };
     }
-    const target = lookup.declarations.at(-1)!;
-    if (targetIds.has(target.statementId) || result.has(nameKey)) {
+    const targetKey = bound.kind === "operand" ? bound.targetKey : JSON.stringify(["declaration", bound.target.statementId]);
+    if (targetIds.has(targetKey) || result.has(nameKey)) {
       invalid = true;
       reportInvalid?.(block.index, entry, "duplicate");
       continue;
     }
-    targetIds.add(target.statementId);
-    result.set(nameKey, { entry, target, entryIndex, declarations: lookup.declarations });
+    targetIds.add(targetKey);
+    result.set(nameKey, { ...bound, entry, entryIndex });
   }
   if (invalid) result.clear();
   return { block, entries: result };
@@ -222,7 +240,7 @@ export const moduleExplicitExportTargets = <T, D>(
       ? [{ entries: statement.entries, index }] : []);
   const table = resolveModuleExportTable(input, blocks, `module:${definitionId}`);
   return table && new Map(Array.from(table.entries.values())
-    .filter(slot => slot.entry.layerKeywordSpan === undefined)
+    .filter((slot): slot is typeof slot & ModuleExportDeclaration => slot.kind === "declaration" && slot.entry.layerKeywordSpan === undefined)
     .map(slot => [slot.entry.name, slot]));
 };
 

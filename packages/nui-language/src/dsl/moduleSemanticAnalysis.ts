@@ -324,6 +324,21 @@ const statementIdAt = (
   return id;
 };
 
+const moduleExportOperandKey = (target: ModuleGeometrySourceTarget, ownerId: StatementIdentity): string => {
+  const endpoint = "pointKey" in target ? target.pointKey : undefined;
+  const stage = "stagePath" in target ? target.stagePath : undefined;
+  const scalarSelector = (selector: ModuleScalarExpressionSemantic | null) => selector && [
+    selector.ast, selector.references.map(reference => reference.target), selector.geometryProperties.map(property => property.target)
+  ];
+  const path = target.kind === "parameter" ? [target.definitionStatementId, target.parameterIndex]
+    : target.kind === "deferredModuleExport" ? [target.instanceIdentity ?? target.instanceStatementId, target.exportedIdentity ?? target.exportName]
+    : target.kind === "forGroupOccurrence" ? [target.identity ?? target.statementId, scalarSelector(target.index)]
+    : target.kind === "collectionIndex" ? [target.collectionValueId, scalarSelector(target.index)]
+    : [ownerId];
+  return JSON.stringify([target.kind, path, stage, endpoint], (key, value: unknown) =>
+    /(?:span|range)$/i.test(key) ? undefined : value);
+};
+
 const geometryParameterTarget = (
   definition: DefinitionState,
   parameter: { parameter: ResolvedModuleParameter; index: number }
@@ -737,40 +752,72 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
   };
 
-  const sourceExportEntriesByDefinition = new Map<number, readonly ModuleSourceExportEntry[]>();
-  const geometryOperandExportBlocks = new Map<number, {
-    index: number; statementId: string; entries: readonly import("./dslTypes").DslModuleExportEntry[]
-  }>();
-  const resolvedOperandExportsByDefinition = new Map<number, readonly ResolvedModuleGeometryExport[]>();
-  const bindingOperandExports = new Set<number>();
-  // Consumers may bind a typed export before the producing Module body is
-  // materialized. Initialize this hook once the ordinary resolver is ready.
-  const operandExportBinding: { get?: (definitionIndex: number) => readonly ResolvedModuleGeometryExport[] } = {};
+  type BoundExportTable = { slots: readonly ModuleSourceExportEntry[]; operands: readonly ResolvedModuleGeometryExport[] };
+  const exportBlocks = new Map<number, readonly { index: number; entries: readonly import("./dslTypes").DslModuleExportEntry[] }[]>();
+  const boundExportTables = new Map<number, BoundExportTable>();
+  const bindingExportTables = new Set<number>();
+  const reportExportFailure = (blockIndex: number, entry: import("./dslTypes").DslModuleExportEntry,
+    reason: "unresolved" | "ambiguous" | "ineligible" | "duplicate", segmentIndex?: number) => {
+    const diagnostic = reason === "duplicate"
+      ? issue("module-export-target-duplicate", entry.targetSpan, "同じ宣言を複数の名前で公開できません。")
+      : issue("module-export-reference-" + reason,
+        segmentIndex === undefined ? entry.targetSpan : entry.targetSegments[segmentIndex] ?? entry.targetSpan,
+        "この参照を Module から公開できません。");
+    // The memoized table owns this diagnostic even when its first caller is
+    // another consumer's silent, speculative geometry probe.
+    const diagnostics = localDiagnosticsByStatement.get(blockIndex) ?? [];
+    diagnostics.push(diagnostic);
+    localDiagnosticsByStatement.set(blockIndex, diagnostics);
+  };
+  // Consumers may need the complete typed table before body materialization.
+  // Mixed tables have no callable projection before the resolver is installed.
+  const operandExportBinding: { bind?: (definition: DefinitionState, blockIndex: number, blockId: string,
+    entry: import("./dslTypes").DslModuleExportEntry, entryIndex: number) =>
+      { kind: "operand"; targetKey: string; value: ResolvedModuleGeometryExport } | undefined } = {};
+  let hasOperandExport = false;
   for (const definition of definitionStates) {
     const blocks = definition.bodyStatementIndexes.flatMap(index => {
       const statement = statements[index];
       return statement?.kind === "moduleExportBlock" && statement.enclosing?.statementIndex === definition.statementIndex
         ? [{ index, entries: statement.entries }] : [];
     });
-    const table = resolveModuleExportTable(moduleResolutionInputFor(defaultParameterOverlaysFor(definition.statementIndex)),
-      blocks, definition.bodyScopeId, (blockIndex, entry, reason, segmentIndex) => {
-        addLocal(blockIndex, reason === "duplicate"
-          ? issue("module-export-target-duplicate", entry.targetSpan, "同じ宣言を複数の名前で公開できません。")
-          : issue("module-export-reference-" + reason,
-            entry.targetSegments[segmentIndex ?? 0] ?? entry.targetSpan, "この参照を Module から公開できません。"));
-      });
-    if (!table) continue;
-    const blockIndex = table.block.index;
-    const blockId = stableStatementIdByIndex.get(blockIndex);
-    if (blocks.length === 1 && blockId && table.block.entries.some(entry => entry.referenceOperand && !entry.unassignedDraftExcluded)) {
-      geometryOperandExportBlocks.set(definition.statementIndex, { index: blockIndex, statementId: blockId, entries: table.block.entries });
-    }
-    sourceExportEntriesByDefinition.set(definition.statementIndex, blockId ? [...table.entries.values()].map(slot => ({
-      ...slot.entry, blockStatementId: blockId, blockStatementIndex: blockIndex, entryIndex: slot.entryIndex,
-      declarationStatementIds: slot.declarations.map(item => item.statementId),
-      targetStatementId: slot.target.statementId, targetStatementIndex: slot.target.statementIndex
-    })) : []);
+    if (blocks.length) exportBlocks.set(definition.statementIndex, blocks);
+    hasOperandExport ||= blocks.some(block => block.entries.some(entry => entry.referenceOperand && !entry.unassignedDraftExcluded));
   }
+  const boundExportTableFor = (definitionIndex: number): BoundExportTable | undefined => {
+    const cached = boundExportTables.get(definitionIndex);
+    if (cached) return cached;
+    const definition = stateByIndex.get(definitionIndex);
+    const blocks = exportBlocks.get(definitionIndex);
+    const blockId = blocks && stableStatementIdByIndex.get(blocks[0]!.index);
+    if (!definition || !blocks || !blockId || bindingExportTables.has(definitionIndex)) return undefined;
+    const bind = operandExportBinding.bind;
+    if (!bind && blocks.some(block => block.entries.some(entry => entry.referenceOperand && !entry.unassignedDraftExcluded))) return undefined;
+    bindingExportTables.add(definitionIndex);
+    try {
+      const table = resolveModuleExportTable(moduleResolutionInputFor(defaultParameterOverlaysFor(definitionIndex)),
+        blocks, definition.bodyScopeId, reportExportFailure, bind && ((index, entry, entryIndex) =>
+          bind(definition, index, blockId, entry, entryIndex)));
+      const slots: ModuleSourceExportEntry[] = [];
+      const operands: ResolvedModuleGeometryExport[] = [];
+      for (const row of table?.entries.values() ?? []) {
+        if (row.kind === "operand") {
+          if (row.value.sourceSlot) slots.push(row.value.sourceSlot);
+          operands.push(row.value);
+        } else {
+          slots.push({ ...row.entry, blockStatementId: blockId, blockStatementIndex: table!.block.index, entryIndex: row.entryIndex,
+            declarationStatementIds: row.declarations.map(item => item.statementId),
+            targetStatementId: row.target.statementId, targetStatementIndex: row.target.statementIndex });
+        }
+      }
+      const result = { slots, operands };
+      boundExportTables.set(definitionIndex, result);
+      return result;
+    } finally {
+      bindingExportTables.delete(definitionIndex);
+    }
+  };
+  for (const index of exportBlocks.keys()) boundExportTableFor(index);
 
   type ModuleCalleeResolution = {
     callee: ResolvedModuleCallee | null;
@@ -936,7 +983,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     if (!parameter || !callee) return null;
     const external = callee.definition?.exports.find(item => item.name === name);
     const slot = external?.sourceSlot ?? (!callee.definition
-      ? sourceExportEntriesByDefinition.get(callee.definitionStatementIndex)?.find(item => item.name === name && item.layerKeywordSpan === undefined)
+      ? boundExportTableFor(callee.definitionStatementIndex)?.slots.find(item => item.name === name && item.layerKeywordSpan === undefined)
       : undefined);
     const local = !callee.definition && slot ? statements[slot.targetStatementIndex] : undefined;
     const localCategory = local?.kind === "element" && isGeometryDeclarationCategory(local.category) ? local.category : null;
@@ -2473,7 +2520,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
 
   const localModuleExportDeclaration = (definition: DefinitionState | null | undefined, name: string) => {
     if (!definition) return undefined;
-    const slot = sourceExportEntriesByDefinition.get(definition.statementIndex)?.find(candidate => candidate.name === name && candidate.layerKeywordSpan === undefined);
+    const slot = boundExportTableFor(definition.statementIndex)?.slots.find(candidate => candidate.name === name && candidate.layerKeywordSpan === undefined && !candidate.geometryOperand);
     return slot ? { statementIndex: slot.targetStatementIndex, statement: statements[slot.targetStatementIndex] } : undefined;
   };
 
@@ -2485,12 +2532,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     | null => {
     const instance = instances.find((candidate) => candidate.statementId === qualified.instance.statementId);
     const receiver = qualified.instance.statement;
-    const calleeHint = instance?.callee ?? (geometryOperandExportBlocks.size && receiver.kind === "moduleInstance"
+    const calleeHint = instance?.callee ?? (hasOperandExport && receiver.kind === "moduleInstance"
       ? resolveModuleCallee(qualified.instance.statementIndex, moduleOwnerIndexOf(statements, qualified.instance.statementIndex), receiver.moduleName).callee
       : undefined);
     const operand = calleeHint && (calleeHint.definition
       ? calleeHint.definition.exports.find(item => item.kind === "geometry" && item.sourceSlot?.referenceOperand && item.name === qualified.exportName)
-      : operandExportBinding.get?.(calleeHint.definitionStatementIndex).find(item => item.name === qualified.exportName));
+      : boundExportTableFor(calleeHint.definitionStatementIndex)?.operands.find(item => item.name === qualified.exportName));
     if (operand?.kind === "geometry") return operand;
     const externalDefinition = instance?.callee?.definition;
     if (externalDefinition) {
@@ -7972,69 +8019,60 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       if (body) rootMappedRecordCollectionBodies.push(body);
     }
   }
-  operandExportBinding.get = (definitionIndex) => {
-    const cached = resolvedOperandExportsByDefinition.get(definitionIndex);
-    if (cached) return cached;
-    const definition = stateByIndex.get(definitionIndex);
-    if (!definition || !geometryOperandExportBlocks.has(definitionIndex) || bindingOperandExports.has(definitionIndex)) return [];
-    bindingOperandExports.add(definitionIndex);
-    const operandBlock = geometryOperandExportBlocks.get(definition.statementIndex);
-    const operandExports: ResolvedModuleGeometryExport[] = [];
-    for (const [entryIndex, entry] of operandBlock?.entries.entries() ?? []) {
-      const source = entry.referenceOperand;
-      if (!operandBlock || !source || entry.unassignedDraftExcluded) continue;
-      const blockIndex = operandBlock.index;
-      const savedDiagnostics = localDiagnosticsByStatement.get(blockIndex)?.slice() ?? [];
-      // The two ordinary overloads are disjoint in kind. Probe both against
-      // the same authored site, never via an invented const or a typed stub.
-      const read = (kind: "point" | "line") => {
-        const reference = resolveGeometry(blockIndex, definition.statementIndex, source, entry.targetSpan, kind,
-          { expectedInterfaceType: kind === "point" ? "point" : "path", captureProvenInterface: true });
-        localDiagnosticsByStatement.set(blockIndex, savedDiagnostics.slice());
-        const proven = reference.valueType;
-        if (proven && (!isDslGeometryValueType(proven) ||
-            !isModuleGeometryInterfaceAssignable(proven.kind, kind === "point" ? "point" : "path"))) return undefined;
-        return reference.resolution === "resolved" || reference.resolution === "deferred" && proven ? reference : undefined;
-      };
-      const reference = read("point") ?? read("line");
-      const target = reference?.target;
-      const backingCollection = target?.kind === "collectionIndex"
-        ? sourceNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(target.collectionValueId) ??
-          sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(target.collectionValueId)
-        : undefined;
-      const backingIndex = target && "statementIndex" in target ? target.statementIndex
-        : target?.kind === "deferredModuleExport" ? target.instanceStatementIndex : backingCollection?.statementIndex;
-      const backingId = target && "statementId" in target ? target.statementId
-        : target?.kind === "deferredModuleExport" ? target.instanceStatementId : backingCollection?.statementId;
-      const interfaceType = reference?.valueType && isDslGeometryValueType(reference.valueType) ? reference.valueType.kind
-        : target && "pointKey" in target && target.pointKey ? "point"
-        : target?.kind === "collectionIndex" ? target.elementInterfaceType
-        : backingIndex !== undefined && (target?.kind === "sourceGeometry" || target?.kind === "forGroupOccurrence")
-          ? moduleGeometryInterfaceTypeOfElement(statements[backingIndex])
-        : undefined;
-      if (!reference || !target || !interfaceType || !backingId || backingIndex === undefined) {
-        addLocal(blockIndex, issue("module-export-reference-ineligible", entry.targetSpan, "この図形参照を Module から公開できません。"));
-        continue;
-      }
-      // A read probe accepts line as a path, but the published operand and
-      // its typed lowering retain the actual interface rather than the probe.
-      const backingTarget = target.kind === "forGroupOccurrence" || target.kind === "collectionIndex" || target.kind === "deferredModuleExport"
-        ? { ...target, expectedInterfaceType: interfaceType } : target;
-      const sourceSlot = { ...entry, blockStatementId: operandBlock.statementId, blockStatementIndex: blockIndex, entryIndex,
-        declarationStatementIds: [], targetStatementId: backingId, targetStatementIndex: backingIndex,
-        geometryOperand: { ...reference, target: backingTarget } };
-      const slotId = `module-export-operand:${JSON.stringify([operandBlock.statementId, entryIndex])}`;
-      operandExports.push({
-        kind: "geometry", category: null, interfaceType,
-        name: entry.name, ownerModuleDefinitionStatementId: definition.statementId,
-        exportedStatementId: slotId, exportedStatementIndex: blockIndex, sourceOrder: blockIndex,
-        sourceSlot, backingTarget,
-        ...(input.documentId ? { exportedIdentity: qualifySemanticIdentity(input.documentId, slotId) } : {})
-      });
+  operandExportBinding.bind = (definition, blockIndex, blockId, entry, entryIndex) => {
+    const savedDiagnostics = localDiagnosticsByStatement.get(blockIndex)?.slice() ?? [];
+    // The two ordinary overloads are disjoint in kind. Probe both against
+    // the same authored site, never via an invented const or a typed stub.
+    const read = (kind: "point" | "line") => {
+      const reference = resolveGeometry(blockIndex, definition.statementIndex, entry.referenceOperand!, entry.targetSpan, kind,
+        { expectedInterfaceType: kind === "point" ? "point" : "path", captureProvenInterface: true });
+      localDiagnosticsByStatement.set(blockIndex, savedDiagnostics.slice());
+      const proven = reference.valueType;
+      if (proven && (!isDslGeometryValueType(proven) ||
+          !isModuleGeometryInterfaceAssignable(proven.kind, kind === "point" ? "point" : "path"))) return undefined;
+      return reference.resolution === "resolved" || reference.resolution === "deferred" && proven ? reference : undefined;
+    };
+    const reference = read("point") ?? read("line");
+    const target = reference?.target;
+    const backingCollection = target?.kind === "collectionIndex"
+      ? sourceNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(target.collectionValueId) ??
+        sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(target.collectionValueId)
+      : undefined;
+    const parameterOwner = target?.kind === "parameter" && definition.statementId === target.definitionStatementId &&
+      definition.parameters.some(item => item.parameterIndex === target.parameterIndex) ? definition : undefined;
+    // This is the parameter's authored defining Module, not a standalone
+    // geometry declaration; the backing target still carries the real slot.
+
+    const backingIndex = target && "statementIndex" in target ? target.statementIndex
+      : target?.kind === "deferredModuleExport" ? target.instanceStatementIndex : backingCollection?.statementIndex ?? parameterOwner?.statementIndex;
+    const backingId = target && "statementId" in target ? target.statementId
+      : target?.kind === "deferredModuleExport" ? target.instanceStatementId : backingCollection?.statementId ?? parameterOwner?.statementId;
+    const interfaceType = reference?.valueType && isDslGeometryValueType(reference.valueType) ? reference.valueType.kind
+      : target && "pointKey" in target && target.pointKey ? "point"
+      : target?.kind === "collectionIndex" ? target.elementInterfaceType
+      : backingIndex !== undefined && (target?.kind === "sourceGeometry" || target?.kind === "forGroupOccurrence")
+        ? moduleGeometryInterfaceTypeOfElement(statements[backingIndex])
+      : undefined;
+    if (!reference || !target || !interfaceType || !backingId || backingIndex === undefined) {
+      return undefined;
     }
-    resolvedOperandExportsByDefinition.set(definition.statementIndex, operandExports);
-    bindingOperandExports.delete(definitionIndex);
-    return operandExports;
+    // A read probe accepts line as a path, but the published operand and
+    // its typed lowering retain the actual interface rather than the probe.
+    const backingTarget = target.kind === "forGroupOccurrence" || target.kind === "collectionIndex" || target.kind === "deferredModuleExport"
+      ? { ...target, expectedInterfaceType: interfaceType } : target;
+    const sourceSlot = { ...entry, blockStatementId: blockId, blockStatementIndex: blockIndex, entryIndex,
+      declarationStatementIds: [], targetStatementId: backingId, targetStatementIndex: backingIndex,
+      geometryOperand: { ...reference, target: backingTarget } };
+    const slotId = `module-export-operand:${JSON.stringify([blockId, entryIndex])}`;
+    const value = {
+      kind: "geometry" as const, category: null, interfaceType,
+      name: entry.name, ownerModuleDefinitionStatementId: definition.statementId,
+      exportedStatementId: slotId, exportedStatementIndex: blockIndex, sourceOrder: blockIndex,
+      sourceSlot, backingTarget,
+      ...(input.documentId ? { exportedIdentity: qualifySemanticIdentity(input.documentId, slotId) } : {})
+    };
+    const targetKey = moduleExportOperandKey(backingTarget, backingId);
+    return { kind: "operand", value, targetKey };
   };
 
   for (const [statementIndex, statement] of statements.entries()) {
@@ -10105,9 +10143,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           }))
         ].filter((value) => value.ownerModuleDefinitionStatementIndex === definition.statementIndex)
       : [];
-    const operandExports = operandExportBinding.get?.(definition.statementIndex) ?? [];
-    const explicit = sourceExportEntriesByDefinition.get(definition.statementIndex);
-    if (explicit) {
+    const table = boundExportTableFor(definition.statementIndex);
+    if (table) {
       const explicitExports: ResolvedModuleExport[] = [];
       const geometryById = new Map(body.localGeometryValues.map(value => [value.statementId, value]));
       // A record collection and its synthetic literal member records share
@@ -10115,7 +10152,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       // can choose the exported carrier.
       const recordById = new Map(definitionRecordValues.map(value => [value.value.statementId, value]));
       const collectionById = new Map(definitionCollections.map(value => [value.statementId, value]));
-      for (const slot of explicit) {
+      for (const slot of table.slots) {
+        if (slot.geometryOperand) continue;
         const index = slot.targetStatementIndex;
         const statement = statements[index];
         const carrier = { name: slot.name, ownerModuleDefinitionStatementId: definition.statementId,
@@ -10155,9 +10193,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "この宣言の値は Module から公開できません。"));
         }
       }
-      explicitExports.push(...operandExports);
-      sourceExportEntriesByDefinition.set(definition.statementIndex, [...explicit, ...operandExports.flatMap(exported =>
-        exported.sourceSlot ? [exported.sourceSlot] : [])].sort((a,b)=>a.entryIndex-b.entryIndex));
+      explicitExports.push(...table.operands);
       exportsByDefinition.set(definition.statementIndex, explicitExports);
     } else {
       exportsByDefinition.set(definition.statementIndex, []);
@@ -10210,8 +10246,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     recordValues: recordValuesByDefinition.get(definition.statementIndex) ?? [],
     bodyStatements: bodyStatementsByDefinition.get(definition.statementIndex) ?? [],
     exports: exportsByDefinition.get(definition.statementIndex) ?? [],
-    ...(sourceExportEntriesByDefinition.has(definition.statementIndex)
-      ? { sourceExportEntries: sourceExportEntriesByDefinition.get(definition.statementIndex)! } : {}),
+    ...(boundExportTables.has(definition.statementIndex)
+      ? { sourceExportEntries: boundExportTables.get(definition.statementIndex)!.slots } : {}),
     bodyStatementIds: definition.bodyStatementIndexes.flatMap((index) => {
       if (statements[index]?.kind === "moduleExportBlock") return [];
       const statementId = stableStatementIdByIndex.get(index);

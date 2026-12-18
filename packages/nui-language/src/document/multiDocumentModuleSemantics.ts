@@ -368,9 +368,12 @@ export const analyzeMultiDocumentModuleSemantics = (
         }];
       }
       const statement = node.artifact.parsed.statements.find((candidate) => candidate.line === diagnostic.line);
-      const location = statement
-        ? sourceLocationForStatement(node, node.artifact.parsed.statements.indexOf(statement))
-        : null;
+      const span = diagnostic.physicalSpan;
+      const segments = statement?.kind === "moduleExportBlock" && span?.sourceRevision === node.artifact.parsed.sourceMap.sourceRevision
+        ? span?.segments : undefined;
+      const location = segments?.length
+        ? qualifySourceLocation(sourceIdentityOf(node.artifact.source), { from: segments[0]!.from, to: segments.at(-1)!.to })
+        : statement ? sourceLocationForStatement(node, node.artifact.parsed.statements.indexOf(statement)) : null;
       return location
         ? [{
             code: "module-semantic-invalid",
