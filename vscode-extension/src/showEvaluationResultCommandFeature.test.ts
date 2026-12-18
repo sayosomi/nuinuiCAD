@@ -3142,6 +3142,43 @@ it("#2152 reuses one real Rust attempt for each selected generated template and 
   }
 });
 
+it("#2152 displays one real ordered generated operator only for a scheduler-owned range", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const point = "  point P = coordinate(x: offset + i + 4, y: 0)";
+  const others = ["nui 1", "const offset: number = -12",
+    "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
+    "  next unrelated = unrelated + 1", "}", "for i in range(min: 0, max: 1, step: 1) {"];
+  try {
+    const { fixture, run, request, pickers } = setup([...others, "  const localWitness: number = i", point, "}"].join("\n"),
+      "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    fixture.editor.selection.active = { line: 7, character: point.indexOf("+") };
+    await run();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.lastCall?.[0].inspectionSelector).toMatchObject({
+      mode: "generatedLegacyRange", selector: { executionMode: "ordered" }
+    });
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toEqual([
+      { label: "-12", description: "= offset + i", detail: "Iteration 1 (0)", copy: "-12" },
+      { label: "-11", description: "= offset + i", detail: "Iteration 2 (1)", copy: "-11" }
+    ]);
+    picker.select(1);
+    picker.accept();
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("-11");
+
+    const unsupported = setup([...others, point, "}"].join("\n"), "en", true, true, true);
+    unsupported.fixture.editor.selection.active = { line: 6, character: point.indexOf("+") };
+    await unsupported.run();
+    expect(unsupported.request).not.toHaveBeenCalled();
+    expect(unsupported.pickers.at(-1)!.items).toEqual([{ label: "Close", detail: expect.any(String) }]);
+  } finally {
+    await rust.dispose();
+  }
+});
+
 it("#2168 shows the reached record read through the registered command and real Rust, not its producer expression", async () => {
   const lines = ["nui 1", "record Size(value: number)", "record Pair(size: Size)",
     'record Config(amount: number = 12, label: string = "") {', "  const doubled: number = self.amount * 2", "}",
