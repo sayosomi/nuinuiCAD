@@ -53,7 +53,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { exampleTransformCopyReference, isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -793,8 +793,10 @@ export const referencePickCandidateForSelectedElement = ({
   evaluation,
   selectedElementId,
   canvasEligibleElementIds,
+  singleCanvasCopy,
   stagedAuthoredMembers
 }: {
+  singleCanvasCopy?: boolean;
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   selectedElementId: ElementId;
@@ -810,9 +812,12 @@ export const referencePickCandidateForSelectedElement = ({
   ) return null;
   const geometry = evaluation.computedGeometry.get(selectedElementId);
   if (!geometry || geometry.elementId !== selectedElementId) return null;
-  const resolved = resolveSelectedReference(compiled, selectedElementId, stagedAuthoredMembers);
+  const resolved = resolveSelectedEntry(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
-  const { element, entry, actualGeometryInterface, reference, context, identity } = resolved;
+  const { element, entry, actualGeometryInterface, context, identity } = resolved;
+  const reference = canonicalReferenceForEntry(entry, element, context) ??
+    (singleCanvasCopy ? exampleTransformCopyReference(compiled, selectedElementId) : null);
+  if (!reference) return null;
   // Point anchors need only the selected drawable's metadata (for example its
   // Bezier intermediate points); the canonical resolvers retain the full scope.
   const options = valueOptionsForGeometry(
