@@ -2142,7 +2142,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
-    const completingScalarGeometry = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryBindingId : undefined;
+    const pendingScalarGeometry = compiled.unassignedReferenceDraft.missingScalarGeometryBindingId;
+    const completingScalarGeometry = pendingScalarGeometry &&
+      pendingScalarGeometry !== completed.unassignedReferenceDraft?.missingScalarGeometryBindingId
+      ? pendingScalarGeometry : undefined;
     const completingCoordinate = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId : undefined;
     if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingScalarGeometry && !completingCoordinate) return true;
     const executionContext = execution.moduleRuntimeContext;

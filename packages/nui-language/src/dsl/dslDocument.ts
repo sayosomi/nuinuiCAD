@@ -1236,9 +1236,10 @@ export const compileDslDocument = (
         undefined, undefined, draft.ids),
       moduleSemanticAnalysis: options.moduleRuntimeContext?.documentFor(options.moduleRuntimeContext.rootDocumentId)?.moduleSemanticAnalysis,
       moduleRuntimeContext: options.moduleRuntimeContext,
-      graphUnassignedReferenceTargets: new Map([[draft.index, draft.slots]]),
+      graphUnassignedReferenceTargets: draft.targets,
       unassignedReferenceDraft: draft.draft,
-      diagnostics: draft.slots.map(slot => rootStageUnassignedDiagnostic(slot, draft.index, authored.statements[draft.index]!.line))
+      diagnostics: [...draft.targets].flatMap(([index, slots]) =>
+        slots.map(slot => rootStageUnassignedDiagnostic(slot, index, authored.statements[index]!.line)))
     };
     if (markedCoordinate >= 0) return { ...base, document: null, diagnostics: [...base.diagnostics, {
       code: UNASSIGNED_GEOMETRY_REFERENCE_CODE, severity: "error", line: authored.statements[markedCoordinate]!.line,

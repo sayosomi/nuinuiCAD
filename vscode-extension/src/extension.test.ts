@@ -27673,6 +27673,147 @@ describe("#2570 S2b2 registered mutation contract", () => {
     }
   });
 
+  it.each(["angle-first","text-first","plain","cross","wrong-kind"] as const)("#2570 registered Angle and Text receiver %s", async (variant) => {
+    const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-text-2570-")));
+    const rootPath = join(folder, "root.nui");
+    const src = [
+      "nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
+      "line L = segment(start:A,end:B)",
+      "const V: number = angle(<?>, B)", "point Offset = coordinate(x:V+2,y:6)",
+      'text Plain = label(text: "literal <?>", anchor:B, size:3)',
+      ...(variant === "plain" ? [] : [
+        variant === "cross" ? 'text T = label(text: "${<?>#length}", anchor: Offset, size:3)'
+          : 'text T = label(text: "${<?>#length}", anchor: A, size:3)'
+      ]),
+      "point Independent = coordinate(x:5,y:31)", ""
+    ].join("\n");
+    const reg = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(reg, true);
+    const rust = createRustStdioParityClient(process.cwd(), {prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, src);
+      const doc = documentFor(rootPath, `file://${rootPath}`, src); doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const evaluatedDuringConfirmation: {angle: boolean; text: boolean}[] = [];
+      let confirming = false;
+      mocks.evaluateRust = async (input) => {
+        const payload = await rust.evaluateInput(input);
+        if (confirming) {
+          const names = new Set([...evaluationPayloadToResult(payload).computedGeometry.values()].map(element => element.name));
+          evaluatedDuringConfirmation.push({angle:names.has("Offset"), text:names.has("T")});
+        }
+        return payload;
+      };
+      setup(false, editor, [doc], undefined, () => {reg.start(); host.start();},
+        (context, focus) => {context.subscriptions.push(reg); activate(context, focus, reg);});
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const patches:{from:number;to:number;text:string}[]=[];
+      editor.edit.mockImplementation(async(callback, options)=>{
+        expect(options).toEqual({undoStopBefore:true,undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range, text]=editor.editBuilder.replace.mock.calls[0]!;
+        const change={from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
+        patches.push(change);
+        doc.setSourceText(doc.getText().slice(0,change.from)+text+doc.getText().slice(change.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const handle = messageHandlerFor(canvas);
+      const listeners=new Set<(message:unknown)=>unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener=>{
+        listeners.add(listener);return {dispose:()=>listeners.delete(listener)};
+      });
+      const emit=async(data:unknown)=>{for(const listener of [...listeners])await listener(JSON.parse(JSON.stringify(data)));};
+      const messages = () => canvas.webview.postMessage.mock.calls.map(([value]) => value as ExtensionToVscodeMessage);
+      await handle({type:"webviewReady"});
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument).status).toBe("current"));
+      await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
+      const steps = variant === "plain" ? ["angle"] : variant === "text-first" ? ["text","angle"] : ["angle","text"];
+      const assertRuntime = async (c: CompiledDslDocument, angle: boolean, text: boolean) => {
+        if (!isLastGoodDslDocument(c)) throw Error("Missing mixed runtime");
+        const out=evaluationPayloadToResult(await rust.evaluate(c.document.elements,
+          buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+        expect(out.errors).toEqual([]);
+        const elements = new Map([...out.computedGeometry.values()].map(g=>[g.name,g]));
+        expect(elements.get("Plain")).toMatchObject({kind:"text",text:"literal <?>"});
+        expect(elements.get("Independent")).toMatchObject({kind:"point",x:5,y:31});
+        expect(elements.get("L")).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:40,y:0}});
+        if (angle) expect(elements.get("Offset")).toMatchObject({kind:"point",x:2,y:6});
+        else expect(elements.has("Offset")).toBe(false);
+        if (text) expect(elements.get("T")).toMatchObject({kind:"text",text:"40"});
+        else expect(elements.has("T")).toBe(false);
+      };
+      let angleDone = false, textDone = false;
+      for (const [turn, step] of steps.entries()) {
+        const before=doc.getText(), isAngle=step==="angle";
+        const from=isAngle?before.indexOf("angle(<?>")+6:before.indexOf("${<?>#length}")+2, to=from+3;
+        const anchor=doc.positionAt(from),active=doc.positionAt(to);
+        Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});
+        editor.selections=[editor.selection];
+        await vi.waitFor(()=>expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument).status).toBe("current"));
+        await handle({type:"webviewAuthoritativeDocumentReady",documentVersion:doc.version});
+
+        if (variant==="cross") {
+          expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,to)).toBeNull();
+          expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,before.indexOf("${<?>#length}")+3)).toBeNull();
+          await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+          expect(messages().some(m=>m.type==="referencePickStartRequest")).toBe(false);
+          expect(patches).toEqual([]);
+          expect(doc.getText()).toBe(src);
+          return;
+        }
+        const semantic = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,to);
+        const projected = semantic?.compiled.unassignedReferenceDraft?.compiled;
+        if (!projected) throw Error("Missing independently projected Angle/Text owners");
+        expect(compileDslDocument(before, {sourcePurpose:"formal-output", assignedStatementIds:semantic!.compiled.statementMap?.statementIdByStatementIndex}).document).toBeNull();
+        await assertRuntime(projected,angleDone,textDone);
+        const old=messages().findLast(m=>m.type==="referencePickStartRequest")?.requestId;
+        await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+        const request=await vi.waitFor(()=>{
+          const m=messages().findLast(m=>m.type==="referencePickStartRequest");
+          if(!m?.graphSnapshot || m.requestId===old)throw Error("Missing exact mixed Pick");
+          return m;
+        });
+        const candidate=isAngle?"A":"L", wrongKind=isAngle?"L":"A";
+        expect(request.targetProof).toMatchObject({expectedGeometryInterface:isAngle?"point":"path",oldText:"<?>",range:{from,to}});
+        const started=request.graphSnapshot!.result;
+        expect(started.candidateReferences).toContainEqual({base:candidate});
+        expect(started.candidateReferences).not.toContainEqual({base:wrongKind});
+        await emit(started);
+        if (variant==="wrong-kind") {
+          await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:wrongKind}]});
+          expect(patches).toEqual([]);
+          expect(doc.getText()).toBe(src);
+          return;
+        }
+        evaluatedDuringConfirmation.length=0;
+        confirming=true;
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:candidate}]});
+        await vi.waitFor(()=>expect(patches[turn]).toEqual({from,to,text:candidate}));
+        confirming=false;
+        if (isAngle) angleDone=true; else textDone=true;
+        expect(evaluatedDuringConfirmation).toContainEqual({angle:angleDone,text:textDone});
+        expect(doc.getText()).toBe(before.slice(0,from)+candidate+before.slice(to));
+      }
+      const done=await vi.waitFor(async()=>{
+        const c=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!c||!isLastGoodDslDocument(c))throw Error("No complete label");
+        return c;
+      });
+      await assertRuntime(done,true,variant!=="plain");
+      expect(compileDslDocument(doc.getText(), {sourcePurpose:"formal-output",
+        assignedStatementIds:done.statementMap.statementIdByStatementIndex}).document).not.toBeNull();
+    } finally {
+      panel?.dispose(); host.dispose(); reg.dispose(); await rust.dispose(); await rm(folder,{recursive:true,force:true});
+    }
+  });
+
   it.each(["complete", "boundary", "source", "linked-boundaries", "off-path", "source-first", "boundary-first"] as const)("#2570 Extract obligation %s registered Pick", async variant => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-extract-2570-")));
     const rootPath = join(folder, "root.nui"), libPath = join(folder, "lib.nui");
