@@ -28793,6 +28793,7 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
     expect(editor.edit).toHaveBeenCalledTimes(beforeEdit);
     await expectReveal("Preview");
     expect(toView).toContainEqual(expect.objectContaining({ type: "canvasSourceDefinitionRequest", selectedRuntimeElementId: owner }));
+    expect(doc.getText()).toBe(source);
     if (kind === "root") {
       for (const name of ["OverlapMirror", "Existing"]) {
         await click(-30, 45);
@@ -28808,8 +28809,43 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
       }
       await click(30);
       await expectReveal("Right");
+
+      // Start with no prior selection, so retiring this provisional overlap
+      // cannot legitimately restore a previously confirmed definition target.
+      await click(140, -50);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      await click(-30, 45);
+      const staleRows = await mounted.findAllByRole("option");
+      const activeWatch = toHost.findLast(message => message.type === "canvasOverlapFocusWatch");
+      expect(activeWatch).toMatchObject({ active: true, documentVersion: doc.version });
+      const requestCount = toView.filter(message => message.type === "canvasSourceDefinitionRequest").length;
+      editor.revealRange.mockClear();
+
+      const edited = source.split("\n").filter(line => !/^line (Existing|OverlapMirror) =/u.test(line)).join("\n");
+      await act(async () => {
+        doc.setSourceText(edited);
+        doc.isDirty = true;
+        doc.version += 1;
+        emitDocumentChange(doc);
+        await Promise.all([...pending]);
+      });
+      await vi.waitFor(() => {
+        expect(toHost).toContainEqual(expect.objectContaining({
+          type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version
+        }));
+        expect(mounted!.queryByRole("option")).toBeNull();
+        expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      });
+      expect(staleRows.every(row => !row.isConnected)).toBe(true);
+      expect(toView.some(message => message.type === "canvasOverlapFocusLost")).toBe(false);
+      await f12();
+      expect(editor.revealRange).not.toHaveBeenCalled();
+      expect(toView.filter(message => message.type === "canvasSourceDefinitionRequest")).toHaveLength(requestCount);
+      expect(doc.getText()).toBe(edited);
+
+      await click(30);
+      await expectReveal("Right");
     }
-    expect(doc.getText()).toBe(source);
     expect(errors).toEqual([]);
   } finally {
     copyTestReferenceRoles.staged = false;
