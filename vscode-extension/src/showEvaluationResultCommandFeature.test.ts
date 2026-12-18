@@ -2537,21 +2537,63 @@ it.each([["ja", "縫い代の幅（mm）。"], ["en", "Seam allowance width (mm)
   }
 );
 
-it("#2160 does not dispatch a compiler-only graph geometry selection", async () => {
-  const expression = "const Probe: number = Pattern.B#length";
-  const source = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()", expression].join("\n");
+it("#2160 presents one real Graph line value and verifies before dispatch, publication and copy", async () => {
+  const source = [
+    "nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
+    "line Axis = segment(start: (0, 0), end: (9, 12))",
+    "instance Hidden(visible: false) = lib::Alias(input: Axis)",
+    "instance Disabled(enabled: false) = lib::Alias(input: Axis)",
+    "const Probe: number = Pattern.B#length",
+    "const HiddenProbe: number = Hidden.B#length",
+    "const DisabledProbe: number = Disabled.B#length"
+  ].join("\n");
   const library = ["nui 1", "export module Piece() {",
-    "  line B = segment(start: (0, 0), end: (3, 4))", "  export { B: B }", "}"].join("\n");
+    "  line B = segment(start: (0, 0), end: (3, 4))", "  export { B: B }", "}",
+    "export module Alias(input: line) {", "  const Forward: line = input", "  export { B: Forward }", "}"
+  ].join("\n");
   const harness = await graphSetup(source, { language: "en", sources: new Map([["file:///tmp/parts.nui", library]]) });
-  const caret = { line: 3, character: expression.indexOf("length") + 1 };
-  harness.fixture.editor.selection.active = caret;
-  const compiled = harness.authority()?.graphAuthority?.compiled;
-  expect(queryDslEvaluationResult(compiled!, caret)?.graphLineRead?.selection.kind).toBe("property");
-  await harness.run();
-  expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
-  expect(harness.request).not.toHaveBeenCalled();
-  expect(harness.verifySaved).not.toHaveBeenCalled();
-  expect(harness.rust.get).not.toHaveBeenCalled();
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  try {
+    expect(harness.request).not.toHaveBeenCalled();
+    const callerIds = [];
+    for (const [line, expected] of [[6, "5"], [7, "15"], [8, null]] as const) {
+      const caret = { line, character: source.split("\n")[line]!.indexOf("length") + 1 };
+      harness.fixture.editor.selection.active = caret;
+      await harness.run();
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphLineRead?.selection.kind).toBe("property");
+      const wire = harness.request.mock.calls.at(-1)?.[0];
+      expect(wire?.inspectionSelector).toEqual(target?.selector);
+      expect(wire?.moduleMaterialization?.selectedGraphLineProof).toMatchObject({
+        instanceIds: target?.selectedModuleInstanceIds, elementId: target?.graphLineRead?.elementId
+      });
+      callerIds.push(wire?.moduleMaterialization?.selectedGraphLineProof?.instanceIds[0]);
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items.map(row => row.label)).toEqual([expected === null ? "Close" : expected + " mm"]);
+      if (expected !== null) {
+        picker.select(0);
+        picker.accept();
+        await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenLastCalledWith(expected));
+      }
+    }
+    expect(new Set(callerIds).size).toBe(3);
+    expect(harness.request).toHaveBeenCalledTimes(3);
+    expect(mocks.clipboard.mock.calls).toEqual([["5"], ["15"]]);
+    // An unchanged selection still fails closed when the saved dependency
+    // changes after the real Rust dispatch. No row and no duplicate dispatch.
+    harness.verifySaved.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    harness.fixture.editor.selection.active = { line: 6, character: source.split("\n")[6]!.indexOf("length") };
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(4);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard.mock.calls).toEqual([["5"], ["15"]]);
+  } finally {
+    await rust.dispose();
+  }
 });
 
 it.each([false, true])("#2381 reads the defining saved Slot through import/re-export (forwarded=%s)", async forwarded => {

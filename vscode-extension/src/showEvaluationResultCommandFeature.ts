@@ -259,7 +259,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     allowRustFallback: boolean, waiter: () => boolean, selectedModuleInstanceIds?: readonly string[],
     localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector },
     moduleLoopInspection?: NonNullable<Parameters<ReturnType<typeof createNuiRuntimeEvaluationService>["evaluateCurrent"]>[0]["moduleLoopInspection"]>,
-    externalDocument?: vscode.TextDocument
+    externalDocument?: vscode.TextDocument,
+    graphLineCaret?: { line: number; character: number }
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
@@ -290,6 +291,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(graph ? { graphAuthority: graph } : {}),
         ...(allowRustFallback ? {} : { allowRustFallback: false }),
         ...(selector ? { inspectionSelector: selector } : {}),
+        ...(graphLineCaret ? { graphLineCaret } : {}),
         ...(localLoopInspection ? { localLoopInspection } : {}),
         ...(moduleLoopInspection ? { moduleLoopInspection } : {}),
         ...(selectedModuleInstanceIds ? { selectedModuleInstanceIds } : {})
@@ -537,8 +539,6 @@ export const registerVscodeShowEvaluationResultFeature = ({
         proof.semantic.compiled !== selectedRoot.compiled)) return setReason(text.unavailable);
     const semantic = proof.semantic.compiled;
     const declaration = selectedRoot ? null : queryDslEvaluationResult(semantic, caret);
-    // The compiler-only proof is not a request until selected observation is wired.
-    if (declaration?.graphLineRead) return setReason(text.noValue);
     const graph = proof.graphAuthority;
     const condition = declaration || graph ? null : queryDslConditionEvaluationResult(semantic, caret);
     const drawable = declaration || condition || graph ? null : queryDslDrawableNumericEvaluationResult(semantic, caret);
@@ -598,7 +598,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       loop ? { caret, selector: loop } : undefined,
       batch ? { caret, selector: batch,
         ...(selectedRoot ? {external:{artifact:selectedRoot.artifact,isCurrent:selectedRoot.isCurrent}} : {}) } : undefined,
-      selectedRoot ? document : undefined);
+      selectedRoot ? document : undefined, declaration?.graphLineRead ? caret : undefined);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
@@ -670,6 +670,12 @@ export const registerVscodeShowEvaluationResultFeature = ({
     }
     const value = readDslEvaluationResult(target.value, evaluated.evaluation);
     if (!value) return setReason(text.noValue);
+    if (target.value.graphLineRead) {
+      const read = target.value.graphLineRead;
+      return setResults([successRowForSelectedInspection({ expression: target.value.expression, value,
+        ...(read.selection.kind === "property" ? { lengthPresentation: { kind: "drawable", elementId: read.elementId } } : {})
+      }, evaluated.evaluation, locale)]);
+    }
     const documentationDetail = selectModuleDocumentationMarkdown(
       target.value.moduleExportDocumentation, displayLanguage
     )?.split("\n", 1)[0];

@@ -1,5 +1,6 @@
 import type { MultiDocumentSourceArtifact } from "@nuinuicad/nui-language/workspace";
-import { queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
+import { queryDslEvaluationResult, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances,
+  type DslEvaluationResultTarget } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
 import { parseLocalLoopInspectionSelector, sameLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, sameModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
 import { isCurrentDrawableNumericInspectionSelector, isCurrentDrawableNumericLiteralInspectionSelector, isCurrentTransformationNumericInspectionSelector, materializedRuntimeElementId, queryDslLocalRangeInspectionSite, type ScalarInspectionSelector } from "@nuinuicad/nui-language";
@@ -51,6 +52,7 @@ export type NuiRuntimeEvaluationRequest = {
   session: NuiLanguageSession;
   graphAuthority?: VscodeGraphScalarEvaluationAuthority;
   inspectionSelector?: ScalarInspectionSelector;
+  graphLineCaret?: { line: number; character: number };
   localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector };
   moduleLoopInspection?: {caret: {line: number; character: number}; selector: ModuleLoopInspectionBatchSelector;
     external?: {artifact: MultiDocumentSourceArtifact; isCurrent: () => boolean} };
@@ -69,6 +71,7 @@ type CapturedDocument = {
   compiled: LastGoodDslDocument;
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
+  graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   selectedModuleInstanceIds?: readonly string[];
@@ -264,6 +267,19 @@ export class NuiRuntimeEvaluationService {
           !isCurrentTransformationNumericInspectionSelector(compiled, request.inspectionSelector)
     ) return undefined;
 
+    const requested = request.inspectionSelector;
+    const graphLineCallerId = requested?.ownerKind === undefined ? requested?.graphLineCallerId : undefined;
+    let graphLineInspection: CapturedDocument["graphLineInspection"];
+    if (request.graphLineCaret || graphLineCallerId) {
+      if (!graph || !request.graphLineCaret || !graphLineCallerId || !selected) return undefined;
+      // Re-select just this Source role from the captured compiler artifact.
+      // Runtime input never accepts a caller-provided alias/backing receipt.
+      const canonical = queryDslEvaluationResult(compiled, request.graphLineCaret);
+      if (!canonical?.graphLineRead || !sameScalarInspectionSelector(requested, canonical.selector) ||
+          !sameSelectedModuleInstances(selected, canonical.graphLineRead.selectedModuleInstanceIds)) return undefined;
+      graphLineInspection = canonical.graphLineRead;
+    }
+
     return {
       proof: {
         documentKey: request.documentKey,
@@ -279,6 +295,7 @@ export class NuiRuntimeEvaluationService {
       session: request.session,
       allowRustFallback: !graph && request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
+      ...(graphLineInspection ? { graphLineInspection } : {}),
       ...(localLoopInspectionSelector ? { localLoopInspectionSelector } : {}),
       ...(moduleLoopInspectionBatchSelector ? {moduleLoopInspectionBatchSelector} : {}),
       ...(selected ? { selectedModuleInstanceIds: [...selected] } : {})
@@ -311,7 +328,8 @@ export class NuiRuntimeEvaluationService {
     const batch = captured.moduleLoopInspectionBatchSelector;
     const options = loop ? { ...baseOptions, localLoopInspectionSelector: loop }
       : batch ? {...baseOptions, moduleLoopInspectionBatchSelector:batch}
-      : selector ? { ...baseOptions, inspectionSelector: selector } : baseOptions;
+      : selector ? { ...baseOptions, inspectionSelector: selector,
+        ...(captured.graphLineInspection ? { graphLineInspection: captured.graphLineInspection } : {}) } : baseOptions;
     // Typed drawable inspection still requires its compiler-produced program.
     if (selector?.ownerKind === "drawableNumeric" && !options.scalarProgram) return undefined;
     const transformation = selector?.mode === "transformation";
@@ -328,6 +346,7 @@ export class NuiRuntimeEvaluationService {
         !evaluation.conditionInactiveElementIds?.has(id)));
 
     if (!prepared.rustEligible) {
+      if (captured.graphLineInspection) return undefined;
       const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
       if (selector && !transformation && selector.mode !== mode) return undefined;
       const evaluation = evaluateElementsReference(elements, options);
@@ -347,6 +366,7 @@ export class NuiRuntimeEvaluationService {
           compiledTransformations.recipes !== options.transformationRecipes ||
           compiledTransformations.numericBindings !== options.transformationNumericBindingEntries) return undefined;
     }
+    if (captured.graphLineInspection && !prepared.input.moduleMaterialization?.selectedGraphLineProof) return undefined;
     const wire = prepared.input.inspectionSelector;
     if (selector && ((!transformation && selector.mode !== mode) || wire?.mode === "localRange" || wire?.mode === "moduleLoopBatch" ||
         !sameScalarInspectionSelector(selector, wire))) return undefined;
