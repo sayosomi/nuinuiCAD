@@ -1,6 +1,6 @@
 import { buildRecordImport } from "./issue1439Support";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -170,25 +170,49 @@ describe("#2601 generated path next in an ordered Module carry", () => {
       for (const target of plannedNext) expect(target).toMatchObject({
         kind: "forGroupOccurrence", index: explicitFirst ? expect.any(Object) : null, geometryType: "path"
       });
-      const measureIds = new Set([...compiled.bindingVersions.versionsById.values()]
-        .filter(version => version.initializer?.kind === "geometryProperty" && version.initializer.geometryCarryBindingId)
-        .map(version => version.bindingId));
-      expect(measureIds.size).toBe(widths.length);
-      const expected = widths.map(w => Math.atan2(5, explicitFirst ? w : w * iterations) * 180 / Math.PI).sort((a, b) => a - b);
+      const materialized = compiled.moduleMaterialization;
+      if (!materialized) throw new Error("Missing actual Module execution plan");
+      const statements = artifact.parsed.statements;
+      const measureSourceIndex = statements.findIndex(statement =>
+        "name" in statement && statement.name === "Measure");
+      const measureStatement = artifact.statementIdByStatementIndex.get(measureSourceIndex);
+      if (!measureStatement) throw new Error("Missing canonical Measure declaration");
+      const bindings = compiled.bindingVersions;
+      const measureIds = widths.map((_width, index) => {
+        const caller = `Caller${index}`;
+        const call = materialized.executionStatements.find(({ statement }) =>
+          statement.kind === "moduleInstance" && statement.name === caller);
+        if (!call) throw new Error(`Missing materialized root caller ${caller}`);
+        const children = materialized.executionStatements.filter(({ statement, executionUnitStatementIndex }) =>
+          statement.kind === "moduleInstance" && statement.name === "Child" &&
+          executionUnitStatementIndex === call.sourceStatementIndex);
+        expect(children, `${caller} Child occurrence`).toHaveLength(1);
+        const child = children[0]!;
+        if (!child.origin) throw new Error(`Missing Module origin for ${caller}`);
+        const id = moduleScalarBindingIdFor(child.instancePath, child.origin.moduleDefinitionStatementId, measureStatement);
+        const measures = [...bindings.versionsById.values()].filter(version => version.bindingId === id &&
+          version.initializer?.kind === "geometryProperty" && version.initializer.geometryCarryBindingId);
+        expect(measures, `${caller} carry-backed Measure binding`).toHaveLength(1);
+        return id;
+      });
+      expect(new Set(measureIds).size).toBe(widths.length);
+      const expected = widths.map(w => Math.atan2(5, explicitFirst ? w : w * iterations) * 180 / Math.PI);
       const ts = evaluateElementsReferencePayload(compiled.document.elements, options);
       const native = await rust.evaluateInput(wire);
-      for (const payload of [ts, native]) {
+      for (const [engine, payload] of [["TypeScript", ts], ["Rust", native]] as const) {
         expect(payload.forGroupGeneratedRows).toHaveLength(iterations * widths.length);
-        const evaluations = payload.computedScalarBindings?.filter(row => measureIds.has(row.bindingId)).map(row => row.evaluation) ?? [];
-        expect(evaluations).toHaveLength(widths.length);
-        if (lateFailure) {
-          for (const value of evaluations) expect(value).toMatchObject({ status: "error", issueCode: "evaluation-geometry-property-unavailable" });
-        } else {
-          for (const value of evaluations) expect(value).toMatchObject({ status: "ok", value: { kind: "number" } });
-          const values = evaluations.flatMap(value => value.status === "ok" && value.value.kind === "number" ? [value.value.value] : [])
-            .sort((a, b) => a - b);
-          expect(values).toHaveLength(expected.length);
-          expected.forEach((value, index) => expect(values[index]).toBeCloseTo(value, 10));
+        for (const [index, id] of measureIds.entries()) {
+          const owner = `${engine} Caller${index}`;
+          const matches = payload.computedScalarBindings?.filter(row => row.bindingId === id) ?? [];
+          expect(matches, owner).toHaveLength(1);
+          const evaluation = matches[0]!.evaluation;
+          if (lateFailure) {
+            expect(evaluation, owner).toMatchObject({ status: "error", issueCode: "evaluation-geometry-property-unavailable" });
+          } else {
+            expect(evaluation, owner).toMatchObject({ status: "ok", value: { kind: "number" } });
+            if (evaluation.status !== "ok" || evaluation.value.kind !== "number") throw new Error(`Missing numeric ${owner}`);
+            expect(evaluation.value.value, owner).toBeCloseTo(expected[index]!, 10);
+          }
         }
       }
     } finally { await rust.dispose(); }
