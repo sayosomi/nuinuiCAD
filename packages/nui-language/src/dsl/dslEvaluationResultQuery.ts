@@ -1,5 +1,5 @@
 import {
-  legacyCoordinateSourceSlots, type LegacyCoordinateKey, proveSelectedLegacyPointCoordinate, readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget,
+  selectLegacyCoordinateAdditiveTargetAtCaret, type LegacyCoordinateKey, proveSelectedLegacyPointCoordinate, readSelectedLegacyPointAdditiveExcerpt,
   type SelectedLegacyPointAdditiveTarget
 } from "./dslSelectedLegacyNumericProvenance";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
@@ -4487,7 +4487,8 @@ const admitsRootLegacyCoordinateInspection = (compiled: CompiledDslDocument, id:
   const element = compiled.sourceElementsByStatementIndex.get(index);
   return statement?.kind === "element" && statement.enclosing === null &&
     element?.id === id && !element.parentGroupId &&
-    (element.type === "freePoint" || element.type === "line" && !compiled.bindingVersions?.requiresExecutionOrdering);
+    (element.type === "freePoint" ||
+      (element.type === "line" || element.type === "polyline") && !compiled.bindingVersions?.requiresExecutionOrdering);
 };
 
 /** Internal selected-source query. The caller must check existing typed and
@@ -4498,21 +4499,18 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
   let work = maxInspectionBytes;
   const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
   if (!site || !compiled.statementMap) return null;
-  let hit: { key: LegacyCoordinateKey; id: string } | undefined;
+  let hit: SelectedLegacyPointAdditiveTarget | undefined;
   for (let index = site.start; index < site.end; index++) {
-    const statement = compiled.statements[index];
-    if (statement?.kind !== "element" || !statement.type) continue;
-    for (const { key, span } of legacyCoordinateSourceSlots(site.logical.logicalText, statement.type, statement.payloadSpans)) {
-      if (!span || site.local < span.start || site.local >= span.end) continue;
-      const id = compiled.statementMap.elementIdByStatementIndex.get(index);
-      if (hit || !id) return null;
-      hit = { key, id };
-    }
+    const id = compiled.statementMap.elementIdByStatementIndex.get(index);
+    if (!id || !admitsRootLegacyCoordinateInspection(compiled, id)) continue;
+    const source = selectLegacyCoordinateAdditiveTargetAtCaret(compiled, {
+      sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
+    }, id, site.local, site.offset);
+    if (!source) continue;
+    if (hit) return null;
+    hit = source;
   }
-  if (!hit || !admitsRootLegacyCoordinateInspection(compiled, hit.id)) return null;
-  const source = selectLegacyPointAdditiveTarget(compiled, {
-    sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
-  }, hit.id, hit.key, site.offset);
+  const source = hit ?? null;
   return source && { source, selector: legacyAdditiveSelector(compiled, source) };
 };
 

@@ -1,3 +1,4 @@
+import { legacyPolylineCoordinate } from "@nuinuicad/nui-language";
 import type { CadElement, ComputedPoint } from "../types/geometry";
 import { anchorReferenceElementId } from "../model/pointAnchors";
 import {
@@ -90,6 +91,13 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           break;
         }
 
+        const selected = context.observeLegacyPointCoordinate;
+        const slot = selected ? legacyPolylineCoordinate(selected.key) : undefined;
+        let reduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
+        const observation = selected && slot ? {
+          axis: slot.axis, operator: selected.operator,
+          record: (value: NonNullable<typeof reduction>) => { reduction = value; }
+        } : undefined;
         const points = element.points.map((point, index) => getPointAnchorOrError(
           element,
           point,
@@ -101,7 +109,8 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           localVariableNames,
           disabledByGroupId,
           undefined,
-          computedGeometryValues
+          computedGeometryValues,
+          slot?.index === index ? observation : undefined
         ));
         if (points.some((point) => !point)) break;
         const resolvedPoints = points as ComputedPoint[];
@@ -144,6 +153,10 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           startTangentAngleDeg,
           endTangentAngleDeg
         });
+        if (selected && reduction && slot) {
+          const point = resolvedPoints[slot.index];
+          if (point) selected.applied(reduction, point[slot.axis]);
+        }
         break;
       }
       case "angleLengthLine": {

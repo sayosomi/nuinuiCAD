@@ -5,7 +5,7 @@ import type { ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInsp
 import { optionalIterationMemberAt } from "./optionalIterationMembers";
 import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
-import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
+import { acceptsDrawableNumericInspectionKey, getParameterValue, legacyPolylineCoordinate } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
 import { createScalarInspectionCapture, isScalarInspectionSelector, parseScalarInspectionResult, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
@@ -2704,7 +2704,8 @@ export const evaluateElements = (
     // Only an exact root with an unmaterialized legacy operand is admitted.
     // Generated and same-slot sidecars need independent carrier/frame evidence.
     const legacySelected = legacySelector?.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
-      legacySelector.elementId === element.id && (element.type === "freePoint" || element.type === "line" && !linearMutationEnabled) &&
+      legacySelector.elementId === element.id && (element.type === "freePoint" ||
+        (element.type === "line" || element.type === "polyline") && !linearMutationEnabled) &&
       !element.parentGroupId && !sourceElement && !ancestorOccurrencePath.length && ++legacyAttempts === 1 &&
       !numericEntriesForElement?.some(entry => entry.parameterKey === legacySelector.parameterKey)
       ? legacySelector : undefined;
@@ -3994,11 +3995,16 @@ export const evaluateElements = (
         applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => {
           const geometry = computedGeometry.get(elementToEvaluate.id);
           const key = legacyOperator.parameterKey;
+          const polylineSlot = geometry?.kind === "polyline" ? legacyPolylineCoordinate(key) : undefined;
+          const polylinePoint = geometry?.kind === "polyline" && polylineSlot
+            ? (polylineSlot.index === 0 ? geometry.segments[0]?.start : geometry.segments[polylineSlot.index - 1]?.end)
+            : undefined;
           const committedCoordinate = geometry?.kind === "point" && (key === "x" || key === "y") ? geometry[key] :
             geometry?.kind === "line" && key === "startPoint:x" ? geometry.start.x :
             geometry?.kind === "line" && key === "startPoint:y" ? geometry.start.y :
             geometry?.kind === "line" && key === "endPoint:x" ? geometry.end.x :
-            geometry?.kind === "line" && key === "endPoint:y" ? geometry.end.y : undefined;
+            geometry?.kind === "line" && key === "endPoint:y" ? geometry.end.y :
+            polylinePoint && polylineSlot ? polylinePoint[polylineSlot.axis] : undefined;
           if (geometry && Object.is(committedCoordinate, coordinate)) {
             legacyTerminal = { geometry, coordinate, ...reduction };
           }
