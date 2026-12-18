@@ -4538,6 +4538,64 @@ export const isCurrentSelectedLegacyNumericInspectionSelector = (
     proof.normalized.slice(selector.targetSpan.start, selector.targetSpan.end) === operator;
 };
 
+/** Internal generic-only target; not admitted by the Host or transport. */
+export type DslGeneratedLegacyRangeTarget = {
+  ownerStatementId: string;
+  ownerElementId: string;
+  scopeId: string;
+  iterationBindingId: string;
+  templateStatementId: string;
+  source: SelectedLegacyPointAdditiveTarget & { key: "x" | "y" };
+};
+
+export const queryDslGeneratedLegacyRangeTarget = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslGeneratedLegacyRangeTarget | null => {
+  let work = maxInspectionBytes;
+  const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
+  const { statementMap, bindingVersions, bindingAnalysis } = compiled;
+  if (!site || site.end - site.start !== 1 || !statementMap || !bindingVersions || !bindingAnalysis ||
+      compiled.moduleRuntimeContext || bindingVersions.requiresExecutionOrdering) return null;
+  const statement = compiled.statements[site.start];
+  if (statement?.kind !== "element" || statement.type !== "freePoint" || !statement.enclosing) return null;
+  const opening = statement.enclosing.statementIndex;
+  const header = compiled.statements[opening];
+  if (header?.kind !== "element" || header.type !== "forGroup" || header.category !== "for" ||
+      !header.opensBlock || header.enclosing || header.forCarries?.length || header.forSource !== undefined) return null;
+  const ownerStatementId = statementMap.statementIdByStatementIndex?.get(opening);
+  const ownerElementId = statementMap.elementIdByStatementIndex.get(opening);
+  const templateStatementId = statementMap.statementIdByStatementIndex?.get(site.start);
+  const template = compiled.sourceElementsByStatementIndex.get(site.start);
+  const loop = compiled.sourceElementsByStatementIndex.get(opening);
+  if (!ownerStatementId || !ownerElementId || !templateStatementId || template?.type !== "freePoint" ||
+      template.parentGroupId !== ownerElementId || loop?.type !== "forGroup" || loop.id !== ownerElementId ||
+      loop.parentGroupId || loop.iterationSource !== undefined ||
+      statementMap.byElementId.get(template.id)?.statementIndex !== site.start ||
+      statementMap.byElementId.get(ownerElementId)?.statementIndex !== opening ||
+      statementMap.statementIndexByStatementId?.get(ownerStatementId) !== opening ||
+      statementMap.statementIndexByStatementId?.get(templateStatementId) !== site.start) return null;
+  const catalog = bindingAnalysis.catalog;
+  const scopeId = `for:${ownerStatementId}`;
+  const iterationBindingId = `binding:iteration:${ownerStatementId}`;
+  const scope = catalog.scopeIndex.scopes.get(scopeId);
+  const slot = catalog.scopeIndex.forGroupIterationSlots.get(scopeId);
+  const binder = catalog.bindingsById.get(iterationBindingId);
+  if (scope?.kind !== "forGroup" || scope.parentId !== catalog.scopeIndex.rootScopeId ||
+      scope.openingStatementIndex !== opening || scope.exitStatementIndex === undefined ||
+      site.start >= scope.exitStatementIndex || slot?.statementIndex !== opening || !slot.nameSpan ||
+      binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId ||
+      binder.declaredType?.kind !== "number" || binder.name !== slot.name ||
+      !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
+  const source = selectLegacyCoordinateAdditiveTargetAtCaret(compiled, {
+    sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
+  }, template.id, site.local, site.offset);
+  if (!source || (source.key !== "x" && source.key !== "y")) return null;
+  const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(site.start, source.key));
+  if (!binding || binding.typedExpression || binding.expression !== source.expression ||
+      !binding.references.some(reference => reference.bindingId === iterationBindingId && reference.physicalNameSpan)) return null;
+  return { ownerStatementId, ownerElementId, scopeId, iterationBindingId, templateStatementId, source: { ...source, key: source.key } };
+};
+
 /** Reads a terminal result only. Root is the final coordinate; the returned
  * row is the actual consumed child and need not equal that final value. */
 export const readDslSelectedLegacyNumericInspectionRow = (
