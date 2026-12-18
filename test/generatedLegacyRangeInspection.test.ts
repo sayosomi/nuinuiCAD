@@ -131,7 +131,9 @@ it.each(["generic", "ordered"] as const)("#2152 generated arithmetic in %s match
       } });
       const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...opts, generatedLegacyRangeSelector: selector }));
       expect(native.errors).toEqual([]);
-      const nativeRows = native.generatedLegacyRangeInspectionResult?.rows;
+      const { generatedLegacyRangeInspectionResult, ...nativeNormal } = native;
+      expect(nativeNormal).toEqual(await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts)));
+      const nativeRows = generatedLegacyRangeInspectionResult?.rows;
       const values = (items: readonly { value: number }[] | undefined) => items?.map(item => item.value === 0 ? 0 : item.value);
       expect.soft(values(rows), `TS ${expression}: ${token}`).toEqual(expected);
       expect.soft(values(nativeRows), `Rust ${expression}: ${token}`).toEqual(expected);
@@ -142,5 +144,16 @@ it.each(["generic", "ordered"] as const)("#2152 generated arithmetic in %s match
       expect.soft(rows.map(item => read?.(item.span)?.expression)).toEqual([excerpt, excerpt]);
       expect.soft(nativeRows?.map(item => read?.(item.span)?.expression)).toEqual([excerpt, excerpt]);
     }
+    const row = "  point P = coordinate(x: offset * i + 4, y: 0)";
+    const failed = fixtureFromSource([...prefix, row, "  point Broken = coordinate(x: 1 / 0, y: 0)", "}"].join("\n"), true);
+    const failedDoc = failed.compiled!.doc;
+    const target = queryDslGeneratedLegacyRangeTarget(failedDoc, { line: prefix.length, character: row.indexOf("*") })!;
+    const opts = optionsFor(failed);
+    const selector = generatedLegacyRangeSelectorFor(failedDoc, target)!;
+    const { generatedLegacyRangeInspectionResult, ...failedPayload } =
+      await rust.evaluateInput(buildRustEvaluationInput(failed.elements, { ...opts, generatedLegacyRangeSelector: selector }));
+    expect(failedPayload.errors.length).toBeGreaterThan(0);
+    expect(generatedLegacyRangeInspectionResult?.rows).toEqual([]);
+    expect(failedPayload).toEqual(await rust.evaluateInput(buildRustEvaluationInput(failed.elements, opts)));
   } finally { await rust.dispose(); }
 });

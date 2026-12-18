@@ -740,7 +740,7 @@ impl ScalarMutationResolver<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run_for_group<F>(
+    pub(crate) fn run_for_group<const GENERATED: bool, F>(
         &mut self,
         element_id: &str,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
@@ -892,26 +892,28 @@ impl ScalarMutationResolver<'_> {
             }
             if active_iteration != Some(context.iteration_index) {
                 active_iteration = Some(context.iteration_index);
-                if let Some(request) = state.local_loop_inspection.as_mut().filter(|request| {
-                    request.generated_legacy.as_ref().is_some_and(|capture| {
-                        capture.matches_owner_route(
-                            &owner.owner_statement_id,
-                            InspectionRoute::Ordered,
-                        )
-                    })
-                }) {
-                    if let Some(LoopRead::Iteration(actual_binder)) =
-                        environment.read_current_binder(context.iteration_binding_id)
-                    {
-                        if actual_binder.to_bits() == context.iteration_value.to_bits() {
-                            request.begin_generated_frame(
+                if GENERATED {
+                    if let Some(request) = state.local_loop_inspection.as_mut().filter(|request| {
+                        request.generated_legacy.as_ref().is_some_and(|capture| {
+                            capture.matches_owner_route(
                                 &owner.owner_statement_id,
                                 InspectionRoute::Ordered,
-                                context.iteration_binding_id,
-                                context.iteration_index,
-                                actual_binder,
-                                state.errors.len() + state.geometry_value_errors.len(),
-                            );
+                            )
+                        })
+                    }) {
+                        if let Some(LoopRead::Iteration(actual_binder)) =
+                            environment.read_current_binder(context.iteration_binding_id)
+                        {
+                            if actual_binder.to_bits() == context.iteration_value.to_bits() {
+                                request.begin_generated_frame(
+                                    &owner.owner_statement_id,
+                                    InspectionRoute::Ordered,
+                                    context.iteration_binding_id,
+                                    context.iteration_index,
+                                    actual_binder,
+                                    state.errors.len() + state.geometry_value_errors.len(),
+                                );
+                            }
                         }
                     }
                 }
@@ -1035,11 +1037,13 @@ impl ScalarMutationResolver<'_> {
                         state.geometry_value_binders.get(&plan.iteration_binding_id),
                         |id| environment.read_current_local(id),
                     );
-                    request.retire_generated_frame(
-                        &owner.owner_statement_id,
-                        InspectionRoute::Ordered,
-                        state.errors.len() + state.geometry_value_errors.len(),
-                    );
+                    if GENERATED {
+                        request.retire_generated_frame(
+                            &owner.owner_statement_id,
+                            InspectionRoute::Ordered,
+                            state.errors.len() + state.geometry_value_errors.len(),
+                        );
+                    }
                 }
             }
             execute_statement(self, environment, context, state)
