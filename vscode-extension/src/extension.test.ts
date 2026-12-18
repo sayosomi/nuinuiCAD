@@ -29070,11 +29070,13 @@ it.each([
   }
 });
 
-it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
-  const reverseReveal = kind === "#2596 root reveal";
+it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit", "#2611 nested Module reveal", "#2611 ambiguous Module reveal"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+  const moduleReverseReveal = kind === "#2611 nested Module reveal";
+  const ambiguousModuleReveal = kind === "#2611 ambiguous Module reveal";
+  const reverseReveal = kind === "#2596 root reveal" || moduleReverseReveal || ambiguousModuleReveal;
   const fitMirror = kind === "#2597 Fit";
   const externalOccurrences = kind === "#2598 external occurrences";
-  const moduleExample = kind === "same-file Module Example" || externalOccurrences;
+  const moduleExample = kind === "same-file Module Example" || externalOccurrences || moduleReverseReveal || ambiguousModuleReveal;
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2558-host-canvas-")));
   const root = join(folder, "root.nui");
   const lib = join(folder, "lib.nui");
@@ -29083,6 +29085,24 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     "line Right = segment(start: (20, 10), end: (40, 10))",
     "line Upper = segment(start: (30, 55), end: (75, 55))",
     "line Preview = mirrorCopy(axis1: (0, 0), axis2: (30, 30), baseLines: [Right, Upper])"
+  ] : moduleReverseReveal || ambiguousModuleReveal ? [
+    "nui 1", 'import "./lib.nui" as lib', "module Face() {",
+    "  layer Stitch", "  layer Hide(visible: false)",
+    "  point AxisStart = coordinate(x: 0, y: 0)",
+    "  point AxisEnd = coordinate(x: 0, y: 30)",
+    "  group Piece {", "    group Seam in Stitch {",
+    "      line Right = segment(start: (20, 10), end: (40, 10))",
+    "      line Upper = segment(start: (20, 45), end: (40, 45))",
+    "      line Preview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right, Upper])",
+    "      line HiddenMirror in Hide = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right])",
+    "    }",
+    "    group Other {",
+    "      line Near = segment(start: (10, 80), end: (20, 80))",
+    "      line Preview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Near])",
+    "    }",
+    "  }", "}", "example {", "  instance Own = Face()",
+    ...(ambiguousModuleReveal ? ["  instance Second = Face()"] : []),
+    "  instance External = lib::Neighbor(dy: 10)", "}"
   ] : !moduleExample ? [
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
@@ -29265,6 +29285,14 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           return result;
         });
       };
+      if (ambiguousModuleReveal) {
+        const before = useCadUiStore.getState().selectedElementIds;
+        expect(await revealAt(source.indexOf("line Preview") + "line ".length))
+          .toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+        expect(useCadUiStore.getState().selectedElementIds).toEqual(before);
+        expect(editor.edit).not.toHaveBeenCalled();
+        return;
+      }
       expect(await revealAt(source.indexOf("line Preview") + "line ".length)).toMatchObject({ status: "resolved" });
       const earlierRequest = toView.findLast(message => message.type === "canvasNavigationRequest");
       if (earlierRequest?.type !== "canvasNavigationRequest") throw Error("Missing original mirror reveal request");
@@ -29288,7 +29316,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
       expect(useCadUiStore.getState().canvasViewport).toEqual(beforeFailure);
       expect(doc.getText()).toBe(source);
-      const edited = source.replace("baseLines: [Right, OverlapSource]", "baseLines: [Right]");
+      const edited = source.replace(moduleReverseReveal ? "baseLines: [Right, Upper]" : "baseLines: [Right, OverlapSource]", "baseLines: [Right]");
       await act(async () => {
         doc.setSourceText(edited);
         doc.version += 1;
