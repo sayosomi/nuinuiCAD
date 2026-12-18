@@ -2063,7 +2063,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase, slot.stageOrdinal,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textMeasurementAnchor,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2081,7 +2081,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const completedLengthLabels: ElementId[] = [];
     const lengthLabelIds = new Set([...(compiled.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) => {
       const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
-      return id && slots.some(slot => slot.structuredSlot?.field === "lengthReceiver") ? [id] : [];
+      return id && slots.some(slot => slot.structuredSlot?.field === "lengthReceiver" || slot.textMeasurementAnchor) ? [id] : [];
     }));
     for (const id of previouslyExcluded) {
       const index = execution.statementMap.statementIndexByStatementId?.get(id);
