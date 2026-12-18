@@ -3043,7 +3043,10 @@ it("#2152 shows and copies only the invoked legacy reduction through the registe
     "point P = coordinate(x: 2 + 3 + 4, y: 4 + 3 + 2)",
     "line L = segment(start: (2 + 3 + 4, 0), end: (4 + 3 + 2, 10))",
     "line Q = polyline(points: [(2 + 3 + 4, 9), (4 + 3 + 2, 9), (12, 10 + 6)])",
-    "point Terms = coordinate(x: 8 + 6 * 4 / 2, y: 0)"
+    "point Terms = coordinate(x: 8 + 6 * 4 / 2, y: 0)",
+    "curve C = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8, " +
+      "intermediates: [knot(point: (2 + 3 + 4, 1 + 1), angle: 10 + 17 + 3, incoming: 2 + 2, outgoing: 1 + 4), " +
+      "knot(point: (1 + 6 + 2, 1 + 1), angle: 10 + 17 + 3, incoming: 2 + 2, outgoing: 1 + 4)])"
   ];
   try {
     const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true, true, true);
@@ -3053,12 +3056,14 @@ it("#2152 shows and copies only the invoked legacy reduction through the registe
       [2, "4 + 3 + 2", "y", "4 + 3", "7"],
       [3, "4 + 3 + 2", "endPoint:x", "4 + 3", "7"],
       [4, "4 + 3 + 2", "points:1:x", "4 + 3", "7"],
-      [5, "*", "x", "6 * 4", "24"], [5, "/", "x", "6 * 4 / 2", "12"]
+      [5, "*", "x", "6 * 4", "24"], [5, "/", "x", "6 * 4 / 2", "12"],
+      [6, "1 + 6 + 2", /:point:x$/, "1 + 6", "7"],
+      [6, "10 + 17 + 3", /:handleAngleDeg$/, "10 + 17", "27"]
     ] as const) {
       fixture.editor.selection.active = { line, character: lines[line]!.indexOf(operand) + (operand === "*" || operand === "/" ? 0 : operand.indexOf("+")) };
       await run();
       expect(request.mock.lastCall?.[0].inspectionSelector).toMatchObject({
-        ownerKind: "drawableLegacyNumeric", parameterKey: slot
+        ownerKind: "drawableLegacyNumeric", parameterKey: typeof slot === "string" ? slot : expect.stringMatching(slot)
       });
       const picker = pickers.at(-1)!;
       expect(picker.items).toEqual([{ label: value, description: "= " + excerpt, copy: value }]);
@@ -3066,15 +3071,15 @@ it("#2152 shows and copies only the invoked legacy reduction through the registe
       picker.accept();
       expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
     }
-    expect(request).toHaveBeenCalledTimes(6);
-    expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+    expect(request).toHaveBeenCalledTimes(8);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(8);
     await run();
     const stale = pickers.at(-1)!;
     stale.select(0);
     fixture.doc.version += 1;
     stale.accept();
-    expect(request).toHaveBeenCalledTimes(7);
-    expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+    expect(request).toHaveBeenCalledTimes(9);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(8);
   } finally {
     await rust.dispose();
   }

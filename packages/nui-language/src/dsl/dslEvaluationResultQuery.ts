@@ -4492,7 +4492,7 @@ const admitsRootLegacyCoordinateInspection = (
   return statement?.kind === "element" && statement.enclosing === null &&
     element?.id === id && !element.parentGroupId &&
     (element.type === "freePoint" ||
-      (element.type === "line" || element.type === "polyline") && !compiled.bindingVersions?.requiresExecutionOrdering);
+      (element.type === "line" || element.type === "polyline" || element.type === "bezierCurve") && !compiled.bindingVersions?.requiresExecutionOrdering);
 };
 
 /** Internal selected-source query. The caller must check existing typed and

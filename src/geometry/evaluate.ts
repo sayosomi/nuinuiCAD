@@ -1,4 +1,4 @@
-import { isNumericArithmeticOperator } from "@nuinuicad/nui-language";
+import { isNumericArithmeticOperator, legacyBezierCoordinate } from "@nuinuicad/nui-language";
 import { parseModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
 import { moduleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import { createModuleLoopInspectionBatchCapture } from "../scalars/localLoopInspectionBatch";
@@ -2706,7 +2706,7 @@ export const evaluateElements = (
     // Generated and same-slot sidecars need independent carrier/frame evidence.
     const legacySelected = legacySelector?.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
       legacySelector.elementId === element.id && (element.type === "freePoint" ||
-        (element.type === "line" || element.type === "polyline") && !linearMutationEnabled) &&
+        (element.type === "line" || element.type === "polyline" || element.type === "bezierCurve") && !linearMutationEnabled) &&
       !element.parentGroupId && !sourceElement && !ancestorOccurrencePath.length && ++legacyAttempts === 1 &&
       !numericEntriesForElement?.some(entry => entry.parameterKey === legacySelector.parameterKey)
       ? legacySelector : undefined;
@@ -4000,12 +4000,35 @@ export const evaluateElements = (
           const polylinePoint = geometry?.kind === "polyline" && polylineSlot
             ? (polylineSlot.index === 0 ? geometry.segments[0]?.start : geometry.segments[polylineSlot.index - 1]?.end)
             : undefined;
+          const knot = geometry?.kind === "bezierCurve" ? legacyBezierCoordinate(key) : undefined;
+          let committedKnotValue: number | undefined;
+          if (geometry?.kind === "bezierCurve" && knot) {
+            const indices = geometry.intermediateSlotIds?.flatMap((id, index) => id === knot.id ? [index] : []) ?? [];
+            if (indices.length === 1) {
+              const index = indices[0]!;
+              const handles: unknown = "intermediateHandleParameters" in geometry &&
+                Array.isArray(geometry.intermediateHandleParameters) ? geometry.intermediateHandleParameters[index] : undefined;
+              if (handles && typeof handles === "object" && "slotId" in handles && handles.slotId === knot.id) {
+                if (knot.field === "point:x" || knot.field === "point:y") {
+                  const before = geometry.segments[index]?.end;
+                  const after = geometry.segments[index + 1]?.start;
+                  const anchorId = `${elementToEvaluate.id}:intermediate:${knot.id}`;
+                  const axis = knot.field === "point:x" ? "x" : "y";
+                  if (before?.elementId === anchorId && after?.elementId === anchorId &&
+                    Object.is(before[axis], after[axis])) committedKnotValue = before[axis];
+                } else {
+                  const handleValue: unknown = Reflect.get(handles, knot.field);
+                  if (typeof handleValue === "number" && Number.isFinite(handleValue)) committedKnotValue = handleValue;
+                }
+              }
+            }
+          }
           const committedCoordinate = geometry?.kind === "point" && (key === "x" || key === "y") ? geometry[key] :
             geometry?.kind === "line" && key === "startPoint:x" ? geometry.start.x :
             geometry?.kind === "line" && key === "startPoint:y" ? geometry.start.y :
             geometry?.kind === "line" && key === "endPoint:x" ? geometry.end.x :
             geometry?.kind === "line" && key === "endPoint:y" ? geometry.end.y :
-            polylinePoint && polylineSlot ? polylinePoint[polylineSlot.axis] : undefined;
+            polylinePoint && polylineSlot ? polylinePoint[polylineSlot.axis] : committedKnotValue;
           if (geometry && Object.is(committedCoordinate, coordinate)) {
             legacyTerminal = { geometry, coordinate, ...reduction };
           }

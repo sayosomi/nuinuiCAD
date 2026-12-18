@@ -111,3 +111,45 @@ it("#2152 retains the exact ordinary polyline ordinal across equal values and dr
     }
   }
 });
+
+it("#2152 observes one authored Bézier knot field and rejects indistinguishable knots", () => {
+  const prefix = "curve P = bezier(start: (0, 0), end: (20, 5), startAngle: 25, startLength: 12, endAngle: 145, endLength: 8, intermediates: [";
+  const one = "knot(point: (2 + 3 + 4, 1 + 1), angle: 10 + 17 + 3, incoming: 2 + 2, outgoing: 1 + 4)";
+  for (const [two, duplicate, failed] of [
+    ["knot(point: (1 + 6 + 2, 1 + 1), angle: 10 + 17 + 3, incoming: 2 + 2, outgoing: 1 + 4)", false, false],
+    [one, true, false], [one.replace("outgoing: 1 + 4", "outgoing: 1 / 0"), false, true]
+  ] as const) {
+    const clause = prefix + one + ", " + two + "])";
+    const fixture = fixtureFromSource("nui 1\n" + clause, true);
+    const doc = fixture.compiled!.doc;
+    const curve = fixture.elements.find(element => element.type === "bezierCurve")!;
+    const normal = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+    expect(normal.errors).toHaveLength(failed ? 1 : 0);
+    const fields = [
+      [0, "2 + 3 + 4", "point:x", "2 + 3", 5, 9],
+      [0, "1 + 1", "point:y", "1 + 1", 2, 2],
+      [0, "10 + 17 + 3", "handleAngleDeg", "10 + 17", 27, 30],
+      [0, "2 + 2", "incomingHandleLength", "2 + 2", 4, 4],
+      [0, "1 + 4", "outgoingHandleLength", "1 + 4", 5, 5],
+      [1, duplicate || failed ? "2 + 3 + 4" : "1 + 6 + 2", "point:x", "1 + 6", 7, 9]
+    ] as const;
+    for (const [ordinal, token, field, expression, value, ownerRoot] of fields) {
+      const character = clause.indexOf(token, ordinal === 0 ? prefix.length : prefix.length + one.length) + token.indexOf("+");
+      const target = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 1, character });
+      if (duplicate) { expect(target).toBeNull(); continue; }
+      if (!target) throw new Error(`missing canonical knot field ${ordinal} ${field}`);
+      expect(target.selector.parameterKey).toBe(`intermediate:${curve.intermediatePoints[ordinal]!.id}:${field}`);
+      const { inspectionResult, ...payload } = evaluateElementsReferencePayload(fixture.elements, {
+        ...optionsFor(fixture), inspectionSelector: target.selector
+      });
+      expect(payload).toEqual(normal);
+      if (failed) expect(inspectionResult).toMatchObject({ status: "unavailable" });
+      else {
+        expect(inspectionResult).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: ownerRoot } });
+        expect(readDslSelectedLegacyNumericInspectionRow(doc, target, inspectionResult)).toMatchObject({
+          expression, value: { kind: "number", value }
+        });
+      }
+    }
+  }
+});

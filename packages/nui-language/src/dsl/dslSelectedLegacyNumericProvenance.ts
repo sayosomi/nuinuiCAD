@@ -1,8 +1,9 @@
 import { isNumericArithmeticOperator, type ArithmeticOperator } from "../geometry/numericExpressionParser";
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
+import { bezierKnotFields, parseBezierKnots } from "./dslBezierKnots";
 import type { DslSpan } from "./dslTypes";
 import { getParameterValue } from "../parameters/parameterAccess";
-import type { NumericValue } from "../types/geometry";
+import type { CadElement, NumericValue } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import { physicalSpanForLogicalRange, type SourceSnapshot } from "./logicalStatementSourceMap";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
@@ -10,10 +11,17 @@ import {
   isNumericExpression, traceSelectedNumericMeasurementNames, type ProvenNumericMeasurementName
 } from "../geometry/numericExpressions";
 
-export type LegacyCoordinateKey = "x" | "y" | `points:${number}:${"x" | "y"}` | `${"startPoint" | "endPoint"}:${"x" | "y"}`;
+const legacyKnotFields = ["point:x", "point:y", "handleAngleDeg", "incomingHandleLength", "outgoingHandleLength"] as const;
+type LegacyKnotField = typeof legacyKnotFields[number];
+export const legacyBezierCoordinate = (value: unknown) => {
+  if (typeof value !== "string") return undefined;
+  const match = /^intermediate:([^:\s]+):(point:x|point:y|handleAngleDeg|incomingHandleLength|outgoingHandleLength)$/.exec(value);
+  return match && match[0] === value ? { id: match[1]!, field: match[2] as LegacyKnotField } : undefined;
+};
+export type LegacyCoordinateKey = "x" | "y" | `intermediate:${string}:${LegacyKnotField}` | `points:${number}:${"x" | "y"}` | `${"startPoint" | "endPoint"}:${"x" | "y"}`;
 export const isLegacyCoordinateKey = (value: unknown): value is LegacyCoordinateKey =>
   value === "x" || value === "y" || value === "startPoint:x" || value === "startPoint:y" ||
-  value === "endPoint:x" || value === "endPoint:y" || !!legacyPolylineCoordinate(value);
+  value === "endPoint:x" || value === "endPoint:y" || !!legacyPolylineCoordinate(value) || !!legacyBezierCoordinate(value);
 export const legacyPolylineCoordinate = (value: unknown) => {
   const match = typeof value === "string" ? /^points:(0|[1-9]\d*):(x|y)$/.exec(value) : null;
   if (!match) return undefined;
@@ -22,8 +30,9 @@ export const legacyPolylineCoordinate = (value: unknown) => {
 };
 
 const legacyCoordinateSourceSlots = (
-  logical: string, type: string, payload: Readonly<Record<string, DslSpan>>, requested?: LegacyCoordinateKey, caret?: number
+  logical: string, element: CadElement, payload: Readonly<Record<string, DslSpan>>, requested?: LegacyCoordinateKey, caret?: number
 ): readonly { key: LegacyCoordinateKey; span: DslSpan }[] => {
+  const { type } = element;
   if (type === "freePoint") return (["x", "y"] as const).flatMap(key =>
     payload[key] ? [{ key, span: payload[key] }] : []);
   if (logical.length > 1024 * 1024) return [];
@@ -39,6 +48,34 @@ const legacyCoordinateSourceSlots = (
     return (slot ? [slot.axis] : ["x", "y"] as const).flatMap(axis => {
       const span = coordinateComponent(logical, vertex, axis);
       return span ? [{ key: `points:${index}:${axis}` as const, span }] : [];
+    });
+  }
+  if (type === "bezierCurve") {
+    const outer = payload.intermediates;
+    if (!outer || element.intermediatePoints.length > 20000) return [];
+    const { knots, diagnostics } = parseBezierKnots(logical, outer);
+    if (diagnostics.length || knots.length !== element.intermediatePoints.length) return [];
+    const wanted = legacyBezierCoordinate(requested);
+    if (requested !== undefined && !wanted) return [];
+    const ordinal = wanted ? element.intermediatePoints.findIndex(point => point.id === wanted.id)
+      : knots.findIndex(({ span }) => caret !== undefined && span.start <= caret && caret < span.end);
+    const knot = knots[ordinal], modelSlot = element.intermediatePoints[ordinal];
+    if (!knot || !modelSlot?.id || modelSlot.point.mode !== "coordinate" ||
+      element.intermediatePoints.filter(point => point.id === modelSlot.id).length !== 1) return [];
+    const { id } = modelSlot;
+    // At an exact committed revision, the ordinary parameter-span proof's
+    // edited-field fallback cannot identify two identical full fingerprints.
+    const fields = (entry: typeof knot) => bezierKnotFields.map(field => entry.args.find(arg => arg.key === field)?.valueSpan);
+    const own = fields(knot);
+    const fingerprint = own.map(span => span && logical.slice(span.start, span.end));
+    if (knots.some((other, index) => index !== ordinal && fields(other).every((span, field) =>
+      (span && logical.slice(span.start, span.end)) === fingerprint[field]))) return [];
+    const lookup = { handleAngleDeg: 1, incomingHandleLength: 2, outgoingHandleLength: 3 } as const;
+    return (wanted ? [wanted.field] : legacyKnotFields).flatMap(field => {
+      const axis = field === "point:x" ? "x" : field === "point:y" ? "y" : undefined;
+      const span = field === "point:x" || field === "point:y" ? (own[0] && axis && coordinateComponent(logical, own[0], axis))
+        : own[lookup[field]];
+      return span ? [{ key: `intermediate:${id}:${field}` as const, span }] : [];
     });
   }
   if (type !== "line") return [];
@@ -73,10 +110,10 @@ export const proveSelectedLegacyPointCoordinate = (
   const statement = compiled.statements[index];
   const element = compiled.sourceElementsByStatementIndex.get(index);
   if (statement?.kind !== "element" || !element || statement.type !== element.type ||
-      (element.type !== "freePoint" && element.type !== "line" && element.type !== "polyline") || statement.sourceRevision !== snapshot.sourceRevision ||
+      (element.type !== "freePoint" && element.type !== "line" && element.type !== "polyline" && element.type !== "bezierCurve") || statement.sourceRevision !== snapshot.sourceRevision ||
       element.id !== elementId || compiled.statementMap.elementIdByStatementIndex.get(index) !== elementId) return null;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  const slots = logical && legacyCoordinateSourceSlots(logical.logicalText, element.type, statement.payloadSpans, requested, logicalCaret)
+  const slots = logical && legacyCoordinateSourceSlots(logical.logicalText, element, statement.payloadSpans, requested, logicalCaret)
     .filter(slot => requested !== undefined ? slot.key === requested :
       logicalCaret !== undefined && slot.span.start <= logicalCaret && logicalCaret < slot.span.end);
   if (slots?.length !== 1) return null;
