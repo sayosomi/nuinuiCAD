@@ -33,7 +33,12 @@ const fitDrawing = (context?: CommandContext) => {
     canvasLayerPresentation: presentation?.canvasLayerPresentation
   };
   const bounds = presentation?.canvasLayerPresentation
-    ? currentCanvasFitDrawingBounds({ ...drawing, showCanvasPoints: uiState.showCanvasPoints })
+    ? currentCanvasFitDrawingBounds({
+      ...drawing,
+      showCanvasPoints: uiState.showCanvasPoints,
+      showCanvasFills: uiState.showCanvasFills,
+      includeMirrorPreviews: presentation.includeMirrorPreviews
+    })
     : visibleCanvasDrawingBounds(drawing);
   if (!bounds) return;
 

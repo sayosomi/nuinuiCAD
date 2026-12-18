@@ -2,6 +2,7 @@ import { effectiveVisibleElementIds } from "@nuinuicad/nui-language";
 import { isContainerElement } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
 import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import { mirrorCopyPreviewFill, mirrorCopyPreviewHasStroke, visibleMirrorCopyPreviewGroups } from "./mirrorCopyPreviewPresentation";
 import type { ComputedGeometryValueOffsetLineSegment } from "./evaluationTypes";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import { resolveLogicalTextLayout, rotateTextLayoutOffset, rotatedTextBlockOffsets, textBackgroundBounds } from "./textLayout";
@@ -264,7 +265,10 @@ export const canvasGeneratedSelectionEligibility = (
 };
 
 /** Normal Canvas Fit includes rendered occurrences without making them selectable. */
-export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibilityInput): CanvasDrawingBounds | null => {
+export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibilityInput & {
+  showCanvasFills?: boolean;
+  includeMirrorPreviews?: boolean;
+}): CanvasDrawingBounds | null => {
   const elementById = new Map(input.elements.map((element) => [element.id, element]));
   const templateByGeneratedId = new Map<ElementId, CadElement | undefined>();
   for (const { generatedElementId, templateElementId, elementType } of input.evaluation.forGroupGeneratedRows ?? []) {
@@ -274,15 +278,26 @@ export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibili
     // An ambiguous or unproved origin never makes a runtime ID eligible.
     else if (templateByGeneratedId.get(generatedElementId) !== resolved) templateByGeneratedId.set(generatedElementId, undefined);
   }
+  const presentedIds = effectiveCanvasVisibleElementIds(input);
   const visibleIds = currentDrawableIds({
     ...input,
-    visibleIds: effectiveCanvasVisibleElementIds(input),
+    visibleIds: presentedIds,
     drawableElementFor: (id) => elementById.get(id) ?? templateByGeneratedId.get(id),
     // Rust lists evaluated authored elements only. A proved occurrence must
     // still have current computed geometry, visibility and activity at its own ID.
     isProvenGeneratedOccurrence: (id) => !elementById.has(id) && templateByGeneratedId.get(id) !== undefined
   });
-  return canvasDrawingBoundsForVisibleIds({ evaluation: input.evaluation, visibleIds, elementById, includeTextBackground: true });
+  let bounds = canvasDrawingBoundsForVisibleIds({
+    evaluation: input.evaluation, visibleIds, elementById, includeTextBackground: true
+  });
+  if (input.includeMirrorPreviews === false) return bounds;
+  for (const [id, preview] of input.evaluation.mirrorCopyPreviews ?? []) {
+    for (const group of visibleMirrorCopyPreviewGroups(id, preview, presentedIds)) {
+      if (!mirrorCopyPreviewHasStroke(group) && !mirrorCopyPreviewFill(group, input.showCanvasFills ?? true)) continue;
+      bounds = group.segments.reduce<MutableBounds>(includeOffsetSegment, bounds);
+    }
+  }
+  return bounds;
 };
 
 export const visibleCanvasDrawingBounds = ({

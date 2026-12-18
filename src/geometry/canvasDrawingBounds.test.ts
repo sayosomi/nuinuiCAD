@@ -547,3 +547,50 @@ it("#2416 includes rotated visible background in Fit but not ordinary element bo
   expect(canvasElementDrawingBounds({elementId:"text",elements,evaluation}))
     .toEqual({minX:10,minY:20,maxX:18.8,maxY:28});
 });
+
+describe("#2597 rendered mirror preview Fit bounds", () => {
+  it("includes visible reflected strokes and fill-only geometry with exact curve extrema", () => {
+    const elements = [
+      element("ordinary", "freePoint"), element("mirror", "symmetricCopyLine"),
+      element("hiddenMirror", "symmetricCopyLine"), element("base", "line"), element("hiddenBase", "line")
+    ];
+    const color = { kind: "fixed" as const, hex: "#123456" };
+    const stroke = { color, style: "solid" as const, widthPx: 1 };
+    const line = (endX: number) => ({
+      kind: "line" as const, start: { x: 0, y: 0 }, end: { x: endX, y: 0 }, length: Math.abs(endX)
+    });
+    const fill = { color, opacity: 0.4 };
+    const evaluation: EvaluationResult = {
+      ...evaluationFor([{ kind: "point", elementId: "ordinary", name: "ordinary", x: 5, y: 2 }], elements.map(item => item.id)),
+      mirrorCopyPreviews: new Map([
+        ["mirror", { groups: [
+          { sourceElementId: "base", closed: false, stroke, fill: null, segments: [line(-40)] },
+          { sourceElementId: "base", closed: true, stroke: { ...stroke, widthPx: 0 }, fill, segments: [
+            { kind: "bezier", start: { x: 80, y: 0 }, end: { x: 100, y: 0 },
+              control1: { x: 80, y: 100 }, control2: { x: 100, y: 100 }, length: 154.3014 },
+            { kind: "line", start: { x: 100, y: 0 }, end: { x: 80, y: 0 }, length: 20 }
+          ] },
+          { sourceElementId: "hiddenBase", closed: false, stroke, fill: null, segments: [line(-900)] },
+          { sourceElementId: "base", closed: false, stroke: { ...stroke, widthPx: 0 }, fill, segments: [line(900)] },
+          { sourceElementId: "base", closed: true, stroke: { ...stroke, widthPx: 0 },
+            fill: { ...fill, opacity: 0 }, segments: [line(-1000)] }
+        ] }],
+        ["hiddenMirror", { groups: [
+          { sourceElementId: "base", closed: false, stroke, fill: null, segments: [line(2000)] }
+        ] }]
+      ])
+    };
+    const canvasLayerPresentation = {
+      layers: [], hiddenLayerIds: new Set(["hidden"]),
+      layerIdByElementId: new Map([["hiddenMirror", "hidden"], ["hiddenBase", "hidden"]]),
+      unmappedModuleDrawableIds: new Set<string>()
+    };
+    const input = { elements, evaluation, canvasLayerPresentation, showCanvasPoints: true };
+    expect(currentCanvasFitDrawingBounds(input)).toEqual({ minX: -40, minY: 0, maxX: 100, maxY: 75 });
+    expect(currentCanvasFitDrawingBounds({ ...input, showCanvasFills: false })).toEqual({ minX: -40, minY: 0, maxX: 5, maxY: 2 });
+    const original = { minX: 5, minY: 2, maxX: 5, maxY: 2 };
+    expect(currentCanvasFitDrawingBounds({ ...input, includeMirrorPreviews: false })).toEqual(original);
+    expect(visibleCanvasDrawingBounds(input)).toEqual(original);
+    expect(canvasPresentationEligibleElementIds(input)).not.toContain("mirror");
+  });
+});
