@@ -1,6 +1,6 @@
 import { isNumericArithmeticOperator, legacyBezierCoordinate } from "@nuinuicad/nui-language";
 import {
-  generatedLegacyRangeTerminalSelector, type GeneratedLegacyRangeInspection, type GeneratedLegacyRangeRow
+  generatedLegacyRangeTerminalSelector, generatedLegacyRowForPayload, type GeneratedLegacyRangeInspection, type GeneratedLegacyRangeRow, type GeneratedLegacyRangeSelector
 } from "./generatedLegacyRangeInspection";
 import type { MaterializedLegacyAdditiveOperator } from "./numericSelectedLegacySplice";
 import { parseModuleLoopInspectionBatchSelector, sameLocalLoopInspectionSelector } from "../scalars/localLoopInspectionPayload";
@@ -134,6 +134,7 @@ export type EvaluateElementsOptions = {
   inspectionSelector?: ScalarInspectionSelector;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
   generatedLegacyRangeInspection?: GeneratedLegacyRangeInspection;
+  generatedLegacyRangeSelector?: GeneratedLegacyRangeSelector;
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   /** Compiler-resolved dependency-first element order. */
   evaluationOrder?: readonly ElementId[];
@@ -745,6 +746,17 @@ export const evaluateElements = (
   const generatedReceipts = admittedGenerated ? new Map<number, GeneratedLegacyRangeRow & { geometry: ComputedGeometry }>() : undefined;
   let generatedReceiptBytes = 0;
   let generatedReceiptTruncated = false;
+  let generatedWorkRemaining = 20_000;
+  const generatedEncoder = admittedGenerated ? new TextEncoder() : undefined;
+  const spendGeneratedInspectionWork = generatedEncoder ? (expression: string) => {
+    if (generatedReceiptTruncated) return false;
+    // Each recorded token consumes at least one UTF-8 byte; cap the
+    // combined selected splice/parser work without replaying tokenization.
+    generatedWorkRemaining -= generatedEncoder.encode(expression).length;
+    if (generatedWorkRemaining >= 0) return true;
+    generatedReceiptTruncated = true;
+    return false;
+  } : undefined;
   let generatedFrame: { elementId: string; ordinal: number; binder: number } | undefined;
   let pendingGenerated: (GeneratedLegacyRangeRow & { geometry: ComputedGeometry }) | undefined;
   const localLoopRequest = options.localLoopInspectionSelector ??
@@ -2794,7 +2806,7 @@ export const evaluateElements = (
             : undefined,
           applied: (frame, value) => { inspectedCoordinate = { frame, value }; }
         } : undefined,
-        generatedSelection ? {
+        generatedSelection && spendGeneratedInspectionWork?.(generatedSelection.expression) ? {
           target: generatedSelection, sourceRevision: generatedSelection.sourceRevision, runtimeElementId: element.id
         } : undefined
       );
@@ -3941,7 +3953,7 @@ export const evaluateElements = (
         if (collectGenerated) {
           if (pendingGenerated?.ordinal === iterationIndex && errors.length === generatedErrorsBefore &&
               !generatedReceiptTruncated) {
-            const { geometry: _, ...row } = pendingGenerated;
+            const row = generatedLegacyRowForPayload(pendingGenerated);
             generatedReceiptBytes += new TextEncoder().encode(JSON.stringify(row)).length + 1;
             if (generatedReceiptBytes > 1_048_576) generatedReceiptTruncated = true;
             else generatedReceipts?.set(iterationIndex, pendingGenerated);
@@ -4047,8 +4059,8 @@ export const evaluateElements = (
       ? elementToEvaluate[generatedSelection.key] : undefined;
     const generatedOperator = generatedSplice && generatedOperand && typeof generatedOperand === "object" &&
       !generatedOperand.resolvedReferences?.length && generatedOperand.expression === generatedSplice.expression &&
-      generatedSplice.runtimeElementId === elementToEvaluate.id && generatedSplice.key === generatedSelection?.key
-      ? generatedSplice : undefined;
+      generatedSplice.runtimeElementId === elementToEvaluate.id && generatedSplice.key === generatedSelection?.key &&
+      spendGeneratedInspectionWork?.(generatedSplice.expression) ? generatedSplice : undefined;
     evaluateElement(elementToEvaluate, {
       computedGeometry,
       resolveGeometrySnapshot: selectedTransformationGeometry,
@@ -5203,8 +5215,7 @@ export const evaluateElements = (
         const receipt = generatedReceipts.get(row.ordinal);
         if (row.route !== "generic" || row.terminal !== "retired" || !receipt ||
             receipt.binder !== row.binder || computedGeometry.get(receipt.generatedElementId) !== receipt.geometry) return [];
-        const { geometry: _, ...published } = receipt;
-        return [published];
+        return [generatedLegacyRowForPayload(receipt)];
       });
       generatedRequest.complete({ target: admittedGenerated, rows,
         status: generatedReceiptTruncated ? "truncated" : terminal.status });

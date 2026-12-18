@@ -1,3 +1,4 @@
+import { parseGeneratedLegacyRangeResult, type GeneratedLegacyRangeResult } from "./generatedLegacyRangeInspection";
 import type { ModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionBatch";
 import type { LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { parseLocalLoopInspectionResult, parseModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionPayload";
@@ -329,6 +330,7 @@ export type EvaluationPayload = {
   /** Task 21: Rust && TypeScript share this JSON-friendly binding output. */
   inspectionResult?: ScalarInspectionResult;
   localLoopInspectionResult?: LocalLoopInspectionResult;
+  generatedLegacyRangeInspectionResult?: GeneratedLegacyRangeResult;
   moduleLoopInspectionBatchResult?: ModuleLoopInspectionBatchResult;
   computedScalarBindings?: ScalarBindingEvaluationPayload[];
   computedScalarBindingVersions?: ScalarBindingVersionEvaluationPayload[];
@@ -385,6 +387,7 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
     } : {}),
     ...(result.inspectionResult ? { inspectionResult: result.inspectionResult } : {}),
     ...(result.localLoopInspectionResult ? { localLoopInspectionResult: result.localLoopInspectionResult } : {}),
+    ...(result.generatedLegacyRangeInspectionResult ? { generatedLegacyRangeInspectionResult: result.generatedLegacyRangeInspectionResult } : {}),
     ...(result.moduleLoopInspectionBatchResult ? { moduleLoopInspectionBatchResult: result.moduleLoopInspectionBatchResult } : {}),
     computedScalarBindings: result.computedScalarBindings
       ? Array.from(result.computedScalarBindings, ([bindingId, evaluation]) => ({ bindingId, evaluation }))
@@ -403,6 +406,11 @@ const inspectionFieldFor = (input: unknown): { inspectionResult?: ScalarInspecti
 const localLoopInspectionFieldFor = (input: unknown): { localLoopInspectionResult?: LocalLoopInspectionResult } => {
   const localLoopInspectionResult = parseLocalLoopInspectionResult(input);
   return localLoopInspectionResult ? { localLoopInspectionResult } : {};
+};
+
+const generatedLegacyRangeFieldFor = (input: unknown) => {
+  const generatedLegacyRangeInspectionResult = parseGeneratedLegacyRangeResult(input);
+  return generatedLegacyRangeInspectionResult ? { generatedLegacyRangeInspectionResult } : {};
 };
 
 const moduleLoopInspectionBatchFieldFor = (input: unknown): { moduleLoopInspectionBatchResult?: ModuleLoopInspectionBatchResult } => {
@@ -521,6 +529,7 @@ export const evaluationPayloadToResult = (
 ): EvaluationResultWithDrawingModifierInspection => ({
   ...inspectionFieldFor(payload.inspectionResult),
   ...localLoopInspectionFieldFor(payload.localLoopInspectionResult),
+  ...generatedLegacyRangeFieldFor(payload.generatedLegacyRangeInspectionResult),
   ...moduleLoopInspectionBatchFieldFor(payload.moduleLoopInspectionBatchResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
   mirrorCopyPreviews: new Map((payload.mirrorCopyPreviews ?? []).map(({ elementId, preview }) => [elementId, preview])),

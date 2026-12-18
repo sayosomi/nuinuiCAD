@@ -225,5 +225,5 @@ export { rootStageSlotForPick } from "./dsl/dslRootStageUnassignedReference";
 
 export { isUnassignedScalarGeometryName } from "./dsl/dslAngleUnassignedReference";
 
-export { isLegacyCoordinateKey, legacyBezierCoordinate, legacyPolylineCoordinate, type LegacyCoordinateKey, readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget, type SelectedLegacyPointAdditiveTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
+export { isLegacyCoordinateKey, legacyBezierCoordinate, legacyPolylineCoordinate, type LegacyCoordinateKey, prepareSelectedLegacyPointAdditiveExcerpt, readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget, type SelectedLegacyPointAdditiveTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
 export { createSelectedNumericSpanProjection } from "./geometry/selectedNumericSpanProjection";

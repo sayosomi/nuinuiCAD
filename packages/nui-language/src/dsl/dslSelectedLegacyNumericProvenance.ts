@@ -218,24 +218,31 @@ const targetFromProof = (
 
 /** Reads an already observed normalized reduction from the exact current Source.
  * Values/terminal success are verified by the caller, not inferred from text. */
-export const readSelectedLegacyPointAdditiveExcerpt = (
+export const prepareSelectedLegacyPointAdditiveExcerpt = (
   compiled: CompiledDslDocument,
   snapshot: SourceSnapshot,
-  target: SelectedLegacyPointAdditiveTarget,
-  normalizedReductionSpan: { start: number; end: number }
+  target: SelectedLegacyPointAdditiveTarget
 ) => {
   if (target.sourceRevision !== snapshot.sourceRevision) return null;
   const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, target.elementId, target.key);
   if (!proof) return null;
   const current = targetFromProof(proof, snapshot, target.elementId, target.key, target.sourceOffset);
   if (!current || current.expression !== target.expression || current.operator !== target.operator ||
-      current.operatorSpan.start !== target.operatorSpan.start || current.operatorSpan.end !== target.operatorSpan.end ||
-      normalizedReductionSpan.start >= current.operatorSpan.start ||
-      normalizedReductionSpan.end <= current.operatorSpan.end) return null;
-  const authored = proof.reverseProject(normalizedReductionSpan);
-  if (!authored) return null;
-  return {
-    expression: proof.authored.slice(authored.start, authored.end),
-    sourceSpan: { from: proof.sourceSpan.from + authored.start, to: proof.sourceSpan.from + authored.end }
+      current.operatorSpan.start !== target.operatorSpan.start || current.operatorSpan.end !== target.operatorSpan.end) return null;
+  return (normalizedReductionSpan: { start: number; end: number }) => {
+    if (normalizedReductionSpan.start >= current.operatorSpan.start || normalizedReductionSpan.end <= current.operatorSpan.end) return null;
+    const authored = proof.reverseProject(normalizedReductionSpan);
+    if (!authored) return null;
+    return {
+      expression: proof.authored.slice(authored.start, authored.end),
+      sourceSpan: { from: proof.sourceSpan.from + authored.start, to: proof.sourceSpan.from + authored.end }
+    };
   };
 };
+
+export const readSelectedLegacyPointAdditiveExcerpt = (
+  compiled: CompiledDslDocument,
+  snapshot: SourceSnapshot,
+  target: SelectedLegacyPointAdditiveTarget,
+  normalizedReductionSpan: { start: number; end: number }
+) => prepareSelectedLegacyPointAdditiveExcerpt(compiled, snapshot, target)?.(normalizedReductionSpan) ?? null;

@@ -486,7 +486,7 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
         const slot = selected ? legacyBezierCoordinate(selected.key) : undefined;
         const ordinal = slot ? element.intermediatePoints.findIndex(intermediate => intermediate.id === slot.id) : -1;
         const unique = ordinal >= 0 && element.intermediatePoints[ordinal]?.point.mode === "coordinate" &&
-          element.intermediatePoints.findLastIndex(intermediate => intermediate.id === slot?.id) === ordinal;
+          !element.intermediatePoints.some((intermediate, index) => index > ordinal && intermediate.id === slot?.id);
         const axis = slot?.field === "point:x" ? "x" : slot?.field === "point:y" ? "y" : undefined;
         let reduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
         const observation = selected && unique ? {

@@ -99,7 +99,7 @@ function setup(text = "nui 1\nconst width: number = 10 + 5\nconst copy: number =
     return evaluationResultToPayload(evaluateElementsReference(
       compiled.document.elements, wire?.mode === "localRange" ? { ...options, localLoopInspectionSelector: wire.selector }
         : wire?.mode === "moduleLoopBatch" ? {...options, moduleLoopInspectionBatchSelector:wire.selector}
-        : wire ? { ...options, inspectionSelector: wire } : options
+        : wire && wire.mode !== "generatedLegacyRange" ? { ...options, inspectionSelector: wire } : options
     ));
   };
   const request = vi.fn<(input: EvaluateDocumentInput) => Promise<EvaluationPayload>>()
@@ -251,7 +251,7 @@ const graphSetup = async (source = 'nui 1\nimport "./parts.nui" as lib\nconst Wi
       evaluationLimitIndex: compiled.document.evaluationLimitIndex });
     const selector = input.inspectionSelector;
     return evaluationResultToPayload(evaluateElementsReference(compiled.document.elements,
-      selector && selector.mode !== "localRange" && selector.mode !== "moduleLoopBatch"
+      selector && selector.mode !== "localRange" && selector.mode !== "moduleLoopBatch" && selector.mode !== "generatedLegacyRange"
         ? { ...options, inspectionSelector: selector } : options));
   });
   return { ...harness, verifySaved, retire: () => { current = false; } };
@@ -3080,6 +3080,61 @@ it("#2152 shows and copies only the invoked legacy reduction through the registe
     stale.accept();
     expect(request).toHaveBeenCalledTimes(9);
     expect(mocks.clipboard).toHaveBeenCalledTimes(8);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it("#2152 reuses one real Rust attempt for each selected generated template and copies a retired row", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const lines = [
+    "nui 1", "// 縫い代🧵",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 3)",
+    "const offset: number = -12", "for i in range(min: 0, max: 1, step: 1) {",
+    "  point P = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
+    "  point Q = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
+    "}"
+  ];
+  try {
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    const owners = new Set<string>();
+    for (const [line, token, expression, expected] of [
+      [6, "+ offset", "distance(A, B) + offset", ["-9", "-9"]],
+      [7, "+ i", "distance(A, B) + offset + i", ["-9", "-8"]]
+    ] as const) {
+      fixture.editor.selection.active = { line, character: lines[line]!.indexOf(token) };
+      await run();
+      const requestSelector = request.mock.lastCall?.[0].inspectionSelector;
+      if (requestSelector?.mode !== "generatedLegacyRange") throw new Error("expected exactly the generated request");
+      owners.add(requestSelector.selector.templateElementId);
+      const picker = pickers.at(-1)!;
+      expect(picker.items).toEqual(expected.map((raw, ordinal) => ({
+        label: raw, description: "= " + expression, detail: `Iteration ${ordinal + 1} (${ordinal})`, copy: raw
+      })));
+      picker.select(1);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(expected[1]);
+    }
+    expect(owners.size).toBe(2);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+
+    fixture.editor.selection.active = { line: 7, character: lines[7]!.indexOf("+ i") };
+    request.mockImplementationOnce(async input => {
+      const actual = await rust.evaluateInput(input);
+      const result = actual.generatedLegacyRangeInspectionResult;
+      if (!result) throw new Error("missing real generated Rust result");
+      return { ...actual, generatedLegacyRangeInspectionResult: {
+        ...result, selector: { ...result.selector, templateElementId: [...owners][0]! }
+      } };
+    });
+    await run();
+    expect(pickers.at(-1)!.items).toEqual([{ label: "Close", detail: expect.stringMatching(/no current evaluated value/i) }]);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(2);
   } finally {
     await rust.dispose();
   }
