@@ -934,35 +934,46 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ? hostAdapter.draggableSourceProof : undefined,
     resolveImageSourceUrl: retainedImageSourceUrl ?? hostAdapter.resolveImageSourceUrl
   });
-  // These are navigation hit paths, never computed geometry or Pick inputs.
-  const mirrorNavigation = useMemo(() => {
-    const paths: NonNullable<Parameters<typeof hitTestCanvasGeometryAll>[0]["mirrorPreviewLines"]>[number][] = [];
-    const identities = new Map<ElementId, CanvasIdentityCandidate>();
-    if (!evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) || evaluationState?.status === "failed" ||
-        evaluationState?.status === "evaluating" || !evaluation.mirrorCopyPreviews?.size) return { paths, identities };
+  // The eligible owners belong to the current rendered frame, not to the
+  // viewport or provisional selection used to display the overlap menu.
+  const currentMirrorFrame = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) &&
+    evaluationState?.status !== "failed" && evaluationState?.status !== "evaluating";
+  const mirrorNavigationGroups = useMemo(() => {
+    const groupsByOwner = new Map<ElementId, {
+      name: string; groups: ReturnType<typeof visibleMirrorCopyPreviewGroups>
+    }>();
+    if (!currentMirrorFrame || !evaluation.mirrorCopyPreviews?.size) return groupsByOwner;
     const owners = new Map(elements.map(owner => [owner.id, owner]));
     for (const [id, preview] of evaluation.mirrorCopyPreviews) {
       const owner = owners.get(id);
       if (owner?.type !== "symmetricCopyLine" || hostAdapter.runtimeElementIds?.has(id) ||
           previewElementIds.has(id) || evaluation.errors.some(error => error.elementId === id)) continue;
-      const screenPaths = visibleMirrorCopyPreviewGroups(id, preview, visibleElementIds)
-        .filter(group => Number.isFinite(group.stroke?.widthPx) && group.stroke.widthPx > 0)
-        .flatMap(group => group.segments.map(segment =>
-          samplePathSegmentScreenPoints(segment, point => worldToScreen(point, viewportSize, canvasViewport))));
+      const groups = visibleMirrorCopyPreviewGroups(id, preview, visibleElementIds)
+        .filter(group => Number.isFinite(group.stroke?.widthPx) && group.stroke.widthPx > 0 && group.segments.length > 0);
+      if (groups.length) groupsByOwner.set(id, { name: owner.name, groups });
+    }
+    return groupsByOwner;
+  }, [currentMirrorFrame, elements, evaluation, hostAdapter.runtimeElementIds, previewElementIds, visibleElementIds]);
+  // These are navigation hit paths, never computed geometry or Pick inputs.
+  const mirrorNavigation = useMemo(() => {
+    const paths: NonNullable<Parameters<typeof hitTestCanvasGeometryAll>[0]["mirrorPreviewLines"]>[number][] = [];
+    const identities = new Map<ElementId, CanvasIdentityCandidate>();
+    for (const [id, { name, groups }] of mirrorNavigationGroups) {
+      const screenPaths = groups.flatMap(group => group.segments.map(segment =>
+        samplePathSegmentScreenPoints(segment, point => worldToScreen(point, viewportSize, canvasViewport))));
       const first = screenPaths[0]?.[0];
       if (!first) continue;
-      paths.push({ elementId: id, name: owner.name, paths: screenPaths });
-      identities.set(id, { elementId: id, kind: "line", name: owner.name, representativeScreen: first });
+      paths.push({ elementId: id, name, paths: screenPaths });
+      identities.set(id, { elementId: id, kind: "line", name, representativeScreen: first });
     }
     return { paths, identities };
-  }, [canvasViewport, compiledDocumentRevision, elements, evaluation, evaluationState, hostAdapter.runtimeElementIds,
-    previewElementIds, viewportSize, visibleElementIds]);
-  const selectionEligibleElementIds = useMemo(() => mirrorNavigation.identities.size
-    ? new Set([...geometrySelectionEligibleIds, ...mirrorNavigation.identities.keys()])
-    : geometrySelectionEligibleIds, [geometrySelectionEligibleIds, mirrorNavigation.identities]);
-  const canvasReadOnlyIds = useMemo(() => mirrorNavigation.identities.size
-    ? new Set([...(hostAdapter.runtimeElementIds ?? []), ...mirrorNavigation.identities.keys()])
-    : hostAdapter.runtimeElementIds, [hostAdapter.runtimeElementIds, mirrorNavigation.identities]);
+  }, [canvasViewport, mirrorNavigationGroups, viewportSize]);
+  const selectionEligibleElementIds = useMemo(() => mirrorNavigationGroups.size
+    ? new Set([...geometrySelectionEligibleIds, ...mirrorNavigationGroups.keys()])
+    : geometrySelectionEligibleIds, [geometrySelectionEligibleIds, mirrorNavigationGroups]);
+  const canvasReadOnlyIds = useMemo(() => mirrorNavigationGroups.size
+    ? new Set([...(hostAdapter.runtimeElementIds ?? []), ...mirrorNavigationGroups.keys()])
+    : hostAdapter.runtimeElementIds, [hostAdapter.runtimeElementIds, mirrorNavigationGroups]);
   const mirrorCopyPreviewLabels = useMemo<MirrorCopyPreviewLabel[]>(() => {
     if (!showCanvasGeometryNames) return [];
     const elementById = new Map(elements.map((element) => [element.id, element]));

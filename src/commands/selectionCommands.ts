@@ -169,7 +169,9 @@ export const canvasSelectionForElement = (
   const anchorId = selectionBefore.selectionAnchorElementId && selectableIds.has(selectionBefore.selectionAnchorElementId)
     ? selectionBefore.selectionAnchorElementId
     : elementId;
-  const selectedElementIds = selectionRangeIds([...selectableElements], anchorId, elementId);
+  const rangeElements = selectableElements.filter(element => element.type !== "symmetricCopyLine" ||
+    element.id === anchorId || element.id === elementId);
+  const selectedElementIds = selectionRangeIds(rangeElements, anchorId, elementId);
   if (selectedElementIds.length === 0) return null;
   return {
     selectedElementId: elementId,

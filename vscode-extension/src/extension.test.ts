@@ -28610,6 +28610,9 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
   const source = (kind === "root" ? [
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
+    "line OverlapSource = segment(start: (20, 45), end: (40, 45))",
+    "line Existing = segment(start: (-20, 45), end: (-40, 45))",
+    "line OverlapMirror = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [OverlapSource])",
     "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])"
   ] : [
     "nui 1", 'import "./lib.nui" as lib', "module Face() {",
@@ -28689,7 +28692,7 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
         if (message.type !== "rustEvaluationResponse") continue;
         const payload = message.payload as EvaluationPayload;
         const hit = payload.mirrorCopyPreviews?.find(preview =>
-          preview.preview.groups.some(group => group.segments[0]?.start.x === -20));
+          preview.preview.groups.some(group => group.segments[0]?.start.x === -20 && group.segments[0]?.start.y === 10));
         if (hit && kind !== "root") expect(payload.mirrorCopyPreviews).toContainEqual(expect.objectContaining({
           preview: expect.objectContaining({ groups: expect.arrayContaining([expect.objectContaining({
             segments: expect.arrayContaining([expect.objectContaining({ start: expect.objectContaining({ x: -70 }) })])
@@ -28708,47 +28711,104 @@ it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror
             rust: m.canvasRuntime.preparedRustEvaluation?.rustEligible } } : m.status)
       }));
     }, { timeout: 3000 });
-    const click = async (x: number) => {
-      const p = worldToScreen({ x, y: 10 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+    const click = async (x: number, y = 10) => {
+      const p = worldToScreen({ x, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
       await act(async () => {
+        panel!.active = true;
+        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        emitPanelViewState(panel!);
+        viewport.focus();
         fireEvent.pointerDown(viewport, { clientX: p.x, clientY: p.y, pointerId: 2558, button: 0, buttons: 1 });
         fireEvent.pointerUp(viewport, { clientX: p.x, clientY: p.y, pointerId: 2558, button: 0, buttons: 0 });
         await Promise.all([...pending]);
       });
     };
+    mocks.showTextDocument.mockResolvedValue(editor);
+    const f12 = async () => {
+      await act(async () => {
+        await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
+        await Promise.all([...pending]);
+      });
+    };
+    const expectReveal = async (name: string) => {
+      editor.revealRange.mockClear();
+      await f12();
+      const at = source.indexOf(`line ${name} =`) + "line ".length;
+      await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledWith(
+        expect.objectContaining({ start: doc.positionAt(at), end: doc.positionAt(at + name.length) }),
+        expect.anything()
+      ));
+    };
     if (kind !== "root") {
       await click(-80);
       expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+      await f12();
+      expect(editor.revealRange).not.toHaveBeenCalled();
+      expect(toView.some(message => message.type === "canvasSourceDefinitionRequest")).toBe(false);
     }
     await click(-30);
     await vi.waitFor(() => expect(toHost.findLast(message => message.type === "canvasObservationPublication"))
       .toMatchObject({ snapshot: { selectedElementIds: [owner], nativeSelection: { containsReadOnlyOrdinary: true } } }));
     await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasSelectionReadOnly")).toBe(true));
+    await act(async () => {
+      await commandHandlerFor("nuinuiCAD.toggleCanvasDraggableTargets")!();
+      await Promise.all([...pending]);
+    });
+    await vi.waitFor(() => expect(useCadUiStore.getState().showCanvasDraggableTargets).toBe(true));
+    expect(mounted.container.querySelector(`[data-draggable-point="${owner}"], [data-draggable-handle^="${owner}"]`)).toBeNull();
+    const originalViewport = { ...useCadUiStore.getState().canvasViewport };
+    const originalCommits = toHost.filter(message => message.type === "canvasCommit").length;
+    const p = worldToScreen({ x: -30, y: 10 }, { width: 500, height: 400 }, originalViewport);
+    await act(async () => {
+      fireEvent.pointerDown(viewport, { clientX: p.x, clientY: p.y, pointerId: 2559, button: 0, buttons: 1 });
+      fireEvent.pointerMove(viewport, { clientX: p.x + 24, clientY: p.y + 16, pointerId: 2559, buttons: 1 });
+      expect(mounted!.container.querySelector("[data-point-drag-axis-lock-feedback]")).toBeNull();
+      fireEvent.pointerUp(viewport, { clientX: p.x + 24, clientY: p.y + 16, pointerId: 2559, button: 0, buttons: 0 });
+      await Promise.all([...pending]);
+    });
+    expect(toHost.filter(message => message.type === "canvasCommit")).toHaveLength(originalCommits);
+    expect(useCadUiStore.getState().selectedElementIds).toEqual([owner]);
+    expect(useCadUiStore.getState().canvasViewport).toEqual(originalViewport);
+    expect(doc.getText()).toBe(source);
     fireEvent.contextMenu(viewport);
     const canvasContext = JSON.parse(viewport.dataset.vscodeContext ?? "{}");
     expect(canvasContext["nuinuiCAD.canvasCanCopyReference"]).not.toBe(true);
     expect(canvasContext["nuinuiCAD.canvasSelectionReadOnly"]).toBe(true);
+    expect(canvasContext["nuinuiCAD.canvasHasCoordinatePointConversionTarget"]).not.toBe(true);
+    expect(latestContextValueFor("nuinuiCAD.canvasHasCoordinatePointConversionTarget")).toBe(false);
+    const quickPicks = mocks.showQuickPick.mock.calls.length;
     const writes = mocks.writeReferenceClipboard.mock.calls.length;
     const beforeEdit = editor.edit.mock.calls.length;
     await act(async () => {
       await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
       await commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")!();
+      await commandHandlerFor("nuinuiCAD.convertPointToXYOffset")!();
+      await commandHandlerFor("nuinuiCAD.convertPointToAngleDistanceOffset")!();
       fireEvent.keyDown(viewport, { key: "Delete" });
       await Promise.all([...pending]);
     });
     expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(writes);
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(quickPicks);
+    expect(toView.some(message => message.type === "coordinatePointConversionStart")).toBe(false);
     expect(editor.edit).toHaveBeenCalledTimes(beforeEdit);
-    mocks.showTextDocument.mockResolvedValue(editor);
-    await act(async () => {
-      await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
-      await Promise.all([...pending]);
-    });
-    const at = source.indexOf("Preview = mirrorCopy");
-    await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledWith(
-      expect.objectContaining({ start: doc.positionAt(at), end: doc.positionAt(at + "Preview".length) }),
-      expect.anything()
-    ));
+    await expectReveal("Preview");
     expect(toView).toContainEqual(expect.objectContaining({ type: "canvasSourceDefinitionRequest", selectedRuntimeElementId: owner }));
+    if (kind === "root") {
+      for (const name of ["OverlapMirror", "Existing"]) {
+        await click(-30, 45);
+        const rows = await mounted.findAllByRole("option");
+        expect(rows.map(row => row.querySelector("strong")?.textContent)).toEqual(["OverlapMirror", "Existing"]);
+        const row = rows.find(row => row.querySelector("strong")?.textContent === name)!;
+
+        await act(async () => {
+          fireEvent.click(row);
+          await Promise.all([...pending]);
+        });
+        await expectReveal(name);
+      }
+      await click(30);
+      await expectReveal("Right");
+    }
     expect(doc.getText()).toBe(source);
     expect(errors).toEqual([]);
   } finally {

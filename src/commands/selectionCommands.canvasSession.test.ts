@@ -474,6 +474,21 @@ describe("#2161 editable Canvas controls remain available", () => {
     expect(commands.groupSelectedElements.run()).toBe(false);
     expect("deleteSelectedElement" in commands).toBe(false);
     expect(current().sourceText).toBe(source);
+    selectElement(right, "replace");
+    selectElement(other, "range");
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementIds: [right, other], selectedElementId: other, selectionAnchorElementId: right
+    });
+    selectElement(right, "replace");
+    selectElement(mirror, "range");
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementIds: [right, mirror], selectedElementId: mirror, selectionAnchorElementId: right
+    });
+    selectElement(mirror, "replace");
+    selectElement(other, "range");
+    expect(useCadUiStore.getState()).toMatchObject({
+      selectedElementIds: [mirror, other], selectedElementId: other, selectionAnchorElementId: mirror
+    });
     selectAllElements();
     expect(useCadUiStore.getState().selectedElementIds).toEqual([right, other]);
     selectElement(right, "replace");
