@@ -64,7 +64,8 @@ const uniquePaths = (paths: readonly (readonly string[])[]) => {
 
 const semanticInstancePaths = (
   compiled: DslRevealRuntimeProjectionInput["compiled"],
-  sourceStatementIndex: number
+  sourceStatementIndex: number,
+  requireDocumentIdentity = false
 ): readonly (readonly string[])[] => {
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   const definition = analysis?.definitions.find((candidate) =>
@@ -75,7 +76,9 @@ const semanticInstancePaths = (
   const paths = compiled.moduleMaterialization?.executionStatements
     .filter((entry) =>
       entry.type === "moduleInstance" &&
-      entry.origin?.moduleDefinitionStatementId === definition.statementId
+      entry.origin?.moduleDefinitionStatementId === definition.statementId &&
+      (!requireDocumentIdentity || analysis?.documentId === undefined ||
+        entry.origin?.moduleDefinitionDocumentId === analysis.documentId)
     )
     .map((entry) => entry.instancePath) ?? [];
   return uniquePaths(paths);
@@ -91,7 +94,7 @@ export const projectDslRevealImmutableLine = (
   const destination = reference.target;
   if (!destination || !["resolved", "deferred"].includes(reference.resolution)) return undefined;
   if (reference.expectedGeometryKind !== "line") return undefined;
-  const lowered = semanticInstancePaths(compiled, target.semantic.sourceStatementIndex)
+  const lowered = semanticInstancePaths(compiled, target.semantic.sourceStatementIndex, true)
     .map(path => moduleGeometryRuntime?.resolveBuiltinTarget(destination, path, "line"));
   if (!lowered.some(item => item?.kind === "geometryValue")) {
     // A known non-drawable line with no live occurrence is not permission
