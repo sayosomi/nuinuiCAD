@@ -1037,6 +1037,10 @@ export const referencePickCandidates = ({
         (!entry.origin || entry.origin.sourceDocumentId === materialization?.rootDocumentId)
           ? [entry.runtimeElementId] : []))
     : null;
+  const draft = compiled.unassignedReferenceDraft;
+  const scalarOwner = draft?.missingScalarGeometryOwnerStatementId;
+  const scalarSubject = target && (draft?.missingScalarGeometryBindingId || draft?.missingScalarGeometryCoordinateId) &&
+    (scalarOwner === undefined || scalarOwner === target.sourceAnchor.statementId);
   const referenceReceiverKey = (ref: CanonicalGeometrySourceReference) =>
     JSON.stringify([ref.base, ref.authoredMember?.receiver, ref.authoredMember?.name,
       ref.occurrenceIndex === undefined ? "" : String(ref.occurrenceIndex)]);
@@ -1133,7 +1137,7 @@ export const referencePickCandidates = ({
       reference = { ...reference, occurrenceIndex: candidateGeometry.generatedOccurrenceIndex };
     }
 
-    if (target && (compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId || compiled.unassignedReferenceDraft?.missingScalarGeometryCoordinateId) &&
+    if (scalarSubject &&
         (reference.pointKey || reference.authoredMember || reference.occurrenceIndex !== undefined ||
           !isUnassignedScalarGeometryName(reference.base) ||
           (target.expectedGeometryInterface === "point" ? geometry.kind !== "point" : geometry.kind === "point"))) continue;

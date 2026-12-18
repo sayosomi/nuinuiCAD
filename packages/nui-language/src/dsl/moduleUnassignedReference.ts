@@ -240,6 +240,24 @@ export const resolveGraphUnassignedReferences = (
   }
 };
 
+/**
+ * Initial mixed-authoring envelope: a sole exact ordinary root segment slot.
+ * The ordinary and special owners still have to prove their own closures.
+ */
+export const rootOrdinarySegmentDraftSlot = (authored: ParseDslResult, context: ModuleRuntimeContext) => {
+  const indexes = authored.unassignedReferenceStatementIndexes;
+  if (indexes?.length !== 1) return null;
+  const index = indexes[0]!;
+  const statement = authored.statements[index];
+  if (statement?.kind !== "element" || statement.enclosing || statement.exported || statement.extractPart ||
+      statement.construction !== "segment" || statement.type !== "line" || statement.attrs.length !== 2 ||
+      new Set(statement.attrs.map(attribute => attribute.key)).size !== 2 ||
+      statement.attrs.some(attribute => attribute.key !== "start" && attribute.key !== "end")) return null;
+  const slots = resolveGraphUnassignedReferences(authored, context, index);
+  if (slots.length !== 1 || slots[0]!.geometryInterface !== "point" || slots[0]!.role !== "geometry") return null;
+  return { index, slots };
+};
+
 const namedArgumentCounts = (statement: Extract<DslStatement, { kind: "moduleInstance" }>) => {
   const counts = new Map<NonNullable<DslModuleArgument["label"]>, number>();
   for (const { label } of statement.arguments) {
