@@ -7732,6 +7732,10 @@ export const compileModuleScalarRuntime = ({
             origin?.kind === "moduleBody" && origin.sourceDocumentId === callee.documentId &&
             origin.moduleDefinitionIdentity?.documentId === callee.documentId &&
             origin.moduleDefinitionIdentity.localIdentity === callee.localIdentity) {
+          const published = moduleRuntimeContext.definitionFor(callee)?.exports.find(entry =>
+            entry.kind === "geometry" && entry.name === target.exportName);
+          if (published?.kind !== "geometry" || published.exportedIdentity?.documentId !== exportedIdentity.documentId ||
+              published.exportedIdentity.localIdentity !== exportedIdentity.localIdentity) return undefined;
           const callerPath = moduleRuntimeContext.runtimePathForInstance([], caller);
           const runtimePath = origin.runtimeInstancePath;
           if (callerPath.length !== runtimePath?.length ||
