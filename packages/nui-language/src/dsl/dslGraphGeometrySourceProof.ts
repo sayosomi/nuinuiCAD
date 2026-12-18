@@ -502,7 +502,10 @@ export const proveGraphDefinitionCarryRead = (
       !next.statementId || next.geometryType !== "path" || next.pointKey !== undefined || !finalStage(next.stagePath)) return null;
   let generatedNextTemplateId: string | undefined;
   if (next.kind === "forGroupOccurrence") {
-    const template = compiled.document?.elements.find(candidate => candidate.id === next.templateElementId);
+    const elements = compiled.document?.elements;
+    // Charge the complete possible search before looking at any template.
+    if (!elements || elements.length > 20_000 - planCost) return null;
+    const template = elements.find(candidate => candidate.id === next.templateElementId);
     const templateOrigin = materialization.originByRuntimeElementId.get(next.templateElementId);
     if (next.index !== null || next.statementId !== next.templateElementId ||
         !template || template.parentGroupId !== elementId || templateOrigin?.kind !== "moduleBody" ||

@@ -409,6 +409,13 @@ impl ScalarMutationResolver<'_> {
             .map(|owner| owner.iteration_binding_id.clone());
         // Only selected generated retirement sets this receipt; the
         // ordinary next-value collection retains its original shape.
+        let mut remaining_generated_probes = if OBSERVE_GRAPH_CARRY {
+            self.graph_carry_inspection
+                .as_ref()
+                .map(|proof| proof.remaining_generated_probes)
+        } else {
+            None
+        };
         let mut selected_generated_occurrence = false;
         let geometry_next_values = plan
             .geometry_carries
@@ -496,22 +503,34 @@ impl ScalarMutationResolver<'_> {
                             });
                         let resolved = if let Some(current_id) = current_id {
                             if OBSERVE_GRAPH_CARRY {
-                                if let (Some((binding, expected, Some(template))), Some((loop_id, ordinal, _))) =
-                                    (graph_carry, current_occurrence)
+                                if let (Some((binding, expected, Some(template))), Some((loop_id, ordinal, _)), Some(remaining)) =
+                                    (graph_carry, current_occurrence, remaining_generated_probes.as_mut())
                                 {
-                                    // This direct generated branch is the exact
-                                    // runtime read. Other resolution fallbacks are
-                                    // never selected evidence for this target.
-                                    selected_generated_occurrence = binding == carry.binding_id
+                                    // Only this exact generated read can provide
+                                    // evidence. Charge each probe to one selected
+                                    // request budget, never to the ordinary path.
+                                    if *remaining > 0 && binding == carry.binding_id
                                         && expected == target.statement_id
                                         && target.for_group_template_element_id.as_deref() == Some(template)
                                         && state.computed_geometry.contains_key(&current_id)
-                                        && state.for_group_generated_rows.iter().rfind(|row| row.generated_element_id == current_id)
-                                            .is_some_and(|row| row.template_element_id == template &&
+                                    {
+                                        *remaining -= 1;
+                                        for row in state.for_group_generated_rows.iter().rev() {
+                                            if *remaining == 0 {
+                                                break;
+                                            }
+                                            *remaining -= 1;
+                                            if row.generated_element_id != current_id {
+                                                continue;
+                                            }
+                                            selected_generated_occurrence = row.template_element_id == template &&
                                                 row.for_group_id == loop_id && row.iteration_index == ordinal &&
                                                 row.occurrence_path.len() == 1 &&
                                                 row.occurrence_path[0].template_for_group_id == owner_element_id &&
-                                                row.occurrence_path[0].iteration_index == ordinal);
+                                                row.occurrence_path[0].iteration_index == ordinal;
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                             let mut runtime_target = target.clone();
@@ -660,6 +679,9 @@ impl ScalarMutationResolver<'_> {
                 (selected_next, self.graph_carry_inspection.as_mut())
             {
                 witness.next_committed = next;
+                if let Some(remaining) = remaining_generated_probes {
+                    witness.remaining_generated_probes = remaining;
+                }
             }
         }
         Ok(())

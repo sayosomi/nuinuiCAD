@@ -5201,6 +5201,8 @@ export const evaluateElements = (
   const graphCarryOrder = graphCarryRow && graphCarryPlan?.geometryCarries?.filter(
     carry => carry.nextSourceOrder === graphCarryRow.nextSourceOrder
   ).length === 1 ? graphCarryRow.nextSourceOrder : undefined;
+  // Shared across all iterations and owner invocations of this selection.
+  let remainingGeneratedCarryProbes = graphCarry?.generatedNextTemplateId ? 20_000 : 0;
   const evaluateGraphOrOrdinaryElement = graphCarry && graphCarryRoot?.type === "forGroup" &&
     graphCarryPlan?.ownerStatementId === graphCarry.ownerStatementId && graphCarryOrder !== undefined && runOrderedGeometryForGroup
     ? (element: CadElement) => {
@@ -5227,15 +5229,19 @@ export const evaluateElements = (
                 if (!template) {
                   committed = !!next && next.kind !== "unavailable" &&
                     (target.kind === undefined || target.kind === "drawable") && target.statementId === graphCarry.nextElementId;
-                } else if (next && next.kind !== "unavailable" && target.kind === "forGroupOccurrence" &&
-                    target.index === null && target.templateElementId === template && target.statementId === graphCarry.nextElementId) {
+                } else if (remainingGeneratedCarryProbes > 0 && next && next.kind !== "unavailable" &&
+                    target.kind === "forGroupOccurrence" && target.index === null &&
+                    target.templateElementId === template && target.statementId === graphCarry.nextElementId) {
+                  --remainingGeneratedCarryProbes;
                   const iterationIndex = context.iterationIndex;
                   const exact = forGroupGeneratedElementId({
                     forGroupId: graphCarryRoot.id, templateElementId: template, iterationIndex
                   });
                   if (activeForGroupElementIdMap.get(template) === exact && computedGeometry.has(exact)) {
                     let row: (typeof forGroupGeneratedRows)[number] | undefined;
-                    for (let index = forGroupGeneratedRows.length - 1; index >= 0; --index) {
+                    for (let index = forGroupGeneratedRows.length - 1;
+                      index >= 0 && remainingGeneratedCarryProbes > 0; --index) {
+                      --remainingGeneratedCarryProbes;
                       const candidate = forGroupGeneratedRows[index];
                       if (candidate?.generatedElementId !== exact) continue;
                       row = candidate;

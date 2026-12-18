@@ -5084,6 +5084,23 @@ it.each([false,true])("#2160 registered Source proves only the last committed di
       kind: "carryProperty", generatedNextTemplateId: plans[0]!.nextTarget.kind === "forGroupOccurrence"
         ? plans[0]!.nextTarget.templateElementId : undefined
     });
+    if (!lateFailure) {
+      // The real compiler proof still points at an early element; a large
+      // potential scan must be refused before any template walk.
+      const document = compiled.document;
+      expect(queryDslEvaluationResult({
+        ...compiled,
+        document: {
+          ...document,
+          elements: [
+            ...document.elements,
+            ...Array.from({ length: 20_001 }, (_, index) => ({
+              ...document.elements[0]!, id: `unrelated-budget-decoy-${index}`
+            }))
+          ]
+        }
+      }, target)).toBeNull();
+    }
     const selected = evaluateElementsReference(compiled.document.elements, {
       ...options, inspectionSelector: found!.selector, graphLineInspection: found!.graphLineRead
     });

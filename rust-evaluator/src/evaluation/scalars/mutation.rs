@@ -81,6 +81,7 @@ struct GraphCarryInspection {
     invocations: u8,
     next_committed: bool,
     retired: bool,
+    remaining_generated_probes: usize,
 }
 
 pub(crate) struct DependencyBindingSchedule<'a> {
@@ -129,7 +130,10 @@ impl<'a> ScalarMutationResolver<'a> {
         self.inspection_selector = selector;
         self.graph_carry_inspection = selector
             .and_then(InspectionSelector::graph_carry_witness)
-            .map(|_| GraphCarryInspection::default());
+            .map(|_| GraphCarryInspection {
+                remaining_generated_probes: 20_000,
+                ..GraphCarryInspection::default()
+            });
         self
     }
 
