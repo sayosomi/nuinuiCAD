@@ -106,6 +106,37 @@ describe("#2320 reference separator guidance", () => {
     }
   });
 
+  it.each([
+    {
+      name: "a property used in a parent expression",
+      declaration: "const n: number = ",
+      authored: "Edge.length + 1",
+      canonicalControl: "Edge#length + 1"
+    },
+    {
+      name: "an unsupported indexed receiver",
+      declaration: "const n: number = ",
+      authored: "Edge[0].length",
+      canonicalControl: "Edge#length"
+    }
+  ])("withholds a correction for $name", ({ declaration, authored, canonicalControl }) => {
+    const diagnostics = diagnose(declaration + authored);
+    expect(diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error",
+      range: expect.objectContaining({ start: expect.objectContaining({ line: basis.length }) })
+    }));
+    for (const item of diagnostics) {
+      expect(item.presentation?.key ?? "").not.toMatch(/^diagnostic\.reference-separator-/);
+      expect(item.presentation?.parameters ?? {}).not.toHaveProperty("correction");
+      for (const locale of ["en", "ja-JP"]) {
+        const text = diagnosticTextFor(item, locale);
+        expect(text).not.toMatch(/\{[A-Za-z0-9_.-]+\}/);
+        expect(text).not.toContain("→");
+      }
+    }
+    expect(diagnose(declaration + canonicalControl)).toEqual([]);
+  });
+
   it("does not borrow an endpoint or a length from a same-named receiver in another scope", () => {
     const lines = [
       "nui 1", "line Edge = segment(start: (0, 0), end: (30, 0))", "group Scope {",
