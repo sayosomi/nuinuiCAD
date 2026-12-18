@@ -62,6 +62,7 @@ const selectorBytes = (selector: ScalarInspectionSelector) => jsonObjectBytes([
     ? [["ownerKind", jsonStringBytes(selector.ownerKind)], ["elementId", jsonStringBytes(selector.elementId)],
         ["parameterKey", jsonStringBytes(selector.parameterKey)]] as const
     : [["bindingId", jsonStringBytes(selector.bindingId)], ["sourceOrder", jsonNumberBytes],
+        ...(selector.graphLineCallerId ? [["graphLineCallerId", jsonStringBytes(selector.graphLineCallerId)]] as const : []),
         ...(selector.mode === "ordered" ? [
           ["versionId", jsonStringBytes(selector.versionId)], ["statementId", jsonStringBytes(selector.statementId)]
         ] as const : [])] as const)
@@ -87,12 +88,15 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
   const drawable = exactKeys([...spans, "ownerKind", "elementId", "parameterKey"]);
   const transformation = exactKeys([...spans, "ownerKind", "recipeId", "sourceStatementId", "sourceStatementIndex",
     "sourceOrder", "construction", "stageName", "targets", "parameterPath", "parameterKey"]);
-  if (!(transformation || drawable || exactKeys(binding) || exactKeys([...binding, "versionId", "statementId"]))) return false;
+  const graph = exactKeys([...binding, "graphLineCallerId"]) ||
+    exactKeys([...binding, "versionId", "statementId", "graphLineCallerId"]);
+  if (!(transformation || drawable || graph || exactKeys(binding) || exactKeys([...binding, "versionId", "statementId"]))) return false;
   const wire = value as Record<string, unknown>;
   if ((transformation ? wire.mode !== "transformation" : wire.mode !== "ordinary" && wire.mode !== "ordered") ||
       !spanValid(wire.rootSpan) || !spanValid(wire.targetSpan) ||
       wire.targetSpan.start < wire.rootSpan.start || wire.targetSpan.end > wire.rootSpan.end ||
       !Array.isArray(wire.targetPath) || wire.targetPath.length >= MAX_NODES) return false;
+  if (graph && (typeof wire.graphLineCallerId !== "string" || !wire.graphLineCallerId || wire.targetPath.length !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan))) return false;
   if (transformation) {
     if (wire.ownerKind !== "transformationNumeric" ||
         typeof wire.recipeId !== "string" || !wire.recipeId || wire.recipeId !== wire.sourceStatementId ||
@@ -381,9 +385,8 @@ export const createScalarInspectionCapture = (
           (selector.mode === "ordered" &&
             (owner.versionId !== selector.versionId || owner.statementId !== selector.statementId))) return undefined;
       accepted = undefined;
-      if (!sameSpan(root.span, selector.rootSpan) || graphLine &&
-          (selector.ownerKind !== undefined || selector.targetPath.length !== 0 ||
-            !sameSpan(selector.targetSpan, root.span) || !graphLine.acceptsFrame(root))) return undefined;
+      if (!sameSpan(root.span, selector.rootSpan) || selector.ownerKind === undefined &&
+          selector.graphLineCallerId && !graphLine?.acceptsFrame(root)) return undefined;
 
       // Index only this owner. Parent paths are not copied during discovery.
       const allowOptional = selector.ownerKind === undefined && isLocalOptionalInspectionAddress(selector);
@@ -680,7 +683,7 @@ export const sameScalarInspectionSelector = (
     ? right.mode === "transformation" && sameTransformationInspectionAddress(left, right)
     : left.ownerKind !== undefined
     ? right.ownerKind === left.ownerKind && left.elementId === right.elementId && left.parameterKey === right.parameterKey
-    : right.ownerKind === undefined && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder &&
+    : right.ownerKind === undefined && left.bindingId === right.bindingId && left.sourceOrder === right.sourceOrder && left.graphLineCallerId === right.graphLineCallerId &&
       (left.mode !== "ordered" || right.mode === "ordered" &&
         left.versionId === right.versionId && left.statementId === right.statementId)) &&
   sameSpan(left.rootSpan, right.rootSpan) && sameSpan(left.targetSpan, right.targetSpan) &&

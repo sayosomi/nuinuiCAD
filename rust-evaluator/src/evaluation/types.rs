@@ -230,6 +230,8 @@ pub(crate) struct ModuleMaterializationInput {
     pub(crate) instances: Vec<ModuleMaterializationSnapshotInput>,
     // Deserialized only when admitting a requested Module loop batch.
     pub(crate) loop_inspection_census: Option<Value>,
+    /// Only evaluated when the exact selected Graph declaration was requested.
+    pub(crate) selected_graph_line_proof: Option<Value>,
     pub(crate) extract_failure_isolation: Option<ExtractFailureIsolation>,
     #[serde(default)]
     pub(crate) parameter_occurrence_requests: Vec<ModuleParameterOccurrenceRequest>,

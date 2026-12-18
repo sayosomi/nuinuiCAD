@@ -53,6 +53,8 @@ type ScalarInspectionAddress = {
 
 export type DeclarationScalarInspectionSelector = ScalarInspectionAddress & {
   ownerKind?: never;
+  /** Requires the exact selected Graph proof; never an ordinary fallback. */
+  graphLineCallerId?: string;
   bindingId: string;
   sourceOrder: number;
 } & (
@@ -3876,7 +3878,7 @@ export const queryDslEvaluationResult = (
         const token = physical && physical.segments.length === 1 ? physical.segments[0] : undefined;
         if (selected && token && classifyDslCaretHit(token, offset, map.source.length) !== "none") {
           const address = { bindingId: owner.proof.bindingId, sourceOrder: owner.version.sourceOrder,
-            rootSpan: root.span, targetPath: [], targetSpan: root.span };
+            rootSpan: root.span, targetPath: [], targetSpan: root.span, graphLineCallerId: selected.callerInstanceId };
           return {
             owner: owner.proof, token, graphLineRead: selected,
             selectedModuleInstanceIds: selected.selectedModuleInstanceIds,
@@ -4598,9 +4600,27 @@ export const readDslConditionEvaluationResult = (
 
 /** Consumes the canonical evaluation; never evaluates an expression in the UI. */
 export const readDslEvaluationResult = (target: DslEvaluationResultTarget, result: RuntimeScalarResults): EvaluationValue | null => {
-  // Compiler proof alone cannot publish a selected result or borrow an owner value.
-  if (target.graphLineRead) return null;
   const selector = target.selector;
+  const graphLine = target.graphLineRead;
+  if (graphLine) {
+    const capture = result.inspectionResult;
+    const echo = capture?.selector;
+    const row = capture?.status === "ok" && capture.nodes.length === 1 ? capture.nodes[0] : undefined;
+    if (!selector || selector.graphLineCallerId !== graphLine.callerInstanceId ||
+        selector.bindingId !== graphLine.bindingId || selector.sourceOrder !== graphLine.sourceOrder ||
+        !target.selectedModuleInstanceIds || !sameRuntimePath(target.selectedModuleInstanceIds, graphLine.selectedModuleInstanceIds) ||
+        capture?.status !== "ok" || !echo || echo.ownerKind !== undefined || selector.mode !== echo.mode ||
+        selector.graphLineCallerId !== echo.graphLineCallerId ||
+        selector.bindingId !== echo.bindingId || selector.sourceOrder !== echo.sourceOrder ||
+        selector.mode === "ordered" && (echo.mode !== "ordered" ||
+          selector.versionId !== echo.versionId || selector.statementId !== echo.statementId) ||
+        selector.targetPath.length || echo.targetPath.length ||
+        !sameSpan(selector.rootSpan, graphLine.node.span) || !sameSpan(selector.rootSpan, echo.rootSpan) ||
+        !sameSpan(selector.targetSpan, selector.rootSpan) || !sameSpan(selector.targetSpan, echo.targetSpan) ||
+        !row || row.path.length || !sameSpan(row.span, selector.targetSpan) || row.value.kind !== "number" ||
+        !Number.isFinite(row.value.value) || capture.ownerRoot.kind !== "number" ||
+        !Object.is(capture.ownerRoot.value, row.value.value)) return null;
+  } else if (selector?.graphLineCallerId) return null;
   const ordered = selector?.mode === "ordered" || target.requiresExecutionOrdering;
   const read = (binding: BindingProof, allowHistoryOnly: boolean) => {
     const published = result.computedScalarBindings?.get(binding.bindingId);
@@ -4617,7 +4637,7 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
       !result.evaluatedElementIds?.has(id) || !result.effectiveEnabledElementIds?.has(id) ||
       result.conditionInactiveElementIds?.has(id))) return null;
   const canonicalLocal = selector !== undefined && isLocalOptionalInspectionAddress(selector);
-  const owner = read(target.owner, selector?.mode === "ordered" && !target.reference &&
+  const owner = read(target.owner, selector?.mode === "ordered" && !graphLine && !target.reference &&
     target.requiresPublicBinding !== true && (!canonicalLocal || target[legacyLocalHistory] === true));
   if (target.moduleExport) {
     const published = read(target.moduleExport, false);
@@ -4626,6 +4646,11 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
     if (!published || selected?.kind !== published.kind || !Object.is(selected.value, published.value)) return null;
   }
   if (!owner) return null;
+  if (graphLine) {
+    const captured = result.inspectionResult;
+    return captured?.status === "ok" && owner.kind === "number" && captured.ownerRoot.kind === "number" &&
+      Object.is(owner.value, captured.ownerRoot.value) ? captured.ownerRoot : null;
+  }
   if (!target.reference) {
     if (canonicalLocal && selector?.mode === "ordered" && read(target.owner, false) &&
         selector.bindingId === target.owner.bindingId &&

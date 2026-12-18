@@ -3638,7 +3638,16 @@ fn evaluate_document_input_with_scalar_program(
     let inspection_selector = input
         .inspection_selector
         .as_ref()
-        .and_then(InspectionSelector::parse);
+        .and_then(InspectionSelector::parse)
+        .map(|mut selector| {
+            selector.bind_graph_line_proof(
+                input
+                    .module_materialization
+                    .as_ref()
+                    .and_then(|module| module.selected_graph_line_proof.as_ref()),
+            );
+            selector
+        });
     let drawable_inspection_selector = input
         .inspection_selector
         .as_ref()
@@ -6451,7 +6460,16 @@ fn evaluate_document_input_with_scalar_program(
         }
     } else {
         inspection_selector.as_ref().and_then(|selector| {
-            if found_binding > 1 || found_version > 1 {
+            if found_binding > 1
+                || found_version > 1
+                || !selector.graph_line_terminals_are_proven(|id| {
+                    completed_instance_ids.contains(id)
+                        && !unavailable_module_instance_ids.contains(id)
+                        && state.instance_base_geometry.contains_key(id)
+                        && effective_enabled_ids.contains(id)
+                        && !condition_inactive_ids.contains(id)
+                })
+            {
                 selector.unavailable()
             } else {
                 inspection_result.or_else(|| selector.unavailable())

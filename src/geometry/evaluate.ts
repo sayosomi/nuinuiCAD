@@ -127,7 +127,7 @@ import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
 export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
   inspectionSelector?: ScalarInspectionSelector;
-  /** Temporary in-process compiler proof; never serialized as an AST. */
+  /** Selected compiler proof; the Rust boundary projects only its bounded address, never the AST. */
   graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
@@ -692,7 +692,7 @@ export const evaluateElements = (
     );
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
-  const graphLine = inspectionSelector?.ownerKind === undefined && inspectionSelector
+  const graphLine = inspectionSelector?.ownerKind === undefined && inspectionSelector?.graphLineCallerId
     ? options.graphLineInspection : undefined;
   const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
     inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder, charge) => {
@@ -721,8 +721,9 @@ export const evaluateElements = (
     } : undefined, graphLine && {
       elementId: graphLine.elementId,
       argumentSlot: graphLine.selection.kind === "builtinArgument" ? graphLine.selection.slot : undefined,
-      acceptsFrame: root => graphLine.bindingId === (inspectionSelector.ownerKind === undefined && inspectionSelector.bindingId) &&
-        graphLine.sourceOrder === (inspectionSelector.ownerKind === undefined && inspectionSelector.sourceOrder) &&
+      acceptsFrame: root => inspectionSelector.ownerKind === undefined &&
+        graphLine.callerInstanceId === inspectionSelector.graphLineCallerId && graphLine.bindingId === inspectionSelector.bindingId &&
+        graphLine.sourceOrder === inspectionSelector.sourceOrder &&
         graphLine.acceptsExactFrame(options.moduleMaterialization, root)
     }) : undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;

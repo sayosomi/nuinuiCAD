@@ -86,7 +86,7 @@ export const proveGraphLineRead = (
   if (!finalStage(source.stagePath)) return null;
   const instance = semantic.instancesByStatementId.get(source.instanceStatementId);
   const caller = proveModuleInstance(compiled, instance);
-  if (!caller || instance?.statementIndex !== source.instanceStatementIndex ||
+  if (!caller || caller.path.length !== 1 || instance?.statementIndex !== source.instanceStatementIndex ||
       !sameIdentity(source.instanceIdentity, instance.identity)) return null;
   const entry = compiled.moduleGeometryRuntime?.compiledLineExport?.(caller.path, source.exportName);
   if (!entry || entry.elementId !== elementId || !finalStage(entry.stagePath) ||
@@ -96,10 +96,10 @@ export const proveGraphLineRead = (
   const origin = materialization.originByRuntimeElementId.get(elementId);
   const path = origin?.runtimeInstancePath;
   const backingIdentity = materialization.runtimeIdentityByElementId.get(elementId);
-  const receipt = (backingSource: QualifiedIdentity, ids: readonly string[]) => Object.freeze({
+  const receipt = (backingSource: QualifiedIdentity, ids: readonly string[], backing: "root" | "module") => Object.freeze({
     node, selection: Object.freeze({ ...selection, span: Object.freeze({ ...selection.span }) }),
     elementId, callerInstanceId: caller.id, selectedModuleInstanceIds: Object.freeze([...ids]),
-    backingSource: Object.freeze({ ...backingSource }), stagePath: Object.freeze(["final"] as const),
+    backingSource: Object.freeze({ ...backingSource }), backing, stagePath: Object.freeze(["final"] as const),
     bindingId: version.bindingId, sourceOrder: version.sourceOrder,
     acceptsExactFrame: (artifact: CompiledDslDocument["moduleMaterialization"], candidate: TypedScalarExpression) =>
       artifact === materialization && candidate === node
@@ -117,7 +117,7 @@ export const proveGraphLineRead = (
     if (!sourceId || rootArtifact?.statementIdByStatementIndex.get(info.statementIndex) !== sourceId ||
         map.statementIndexByStatementId?.get(sourceId) !== info.statementIndex ||
         compiled.statements[info.statementIndex]?.kind !== "element" || element?.type !== "line" || element.id !== elementId) return null;
-    return receipt({ documentId: root.documentId, localIdentity: sourceId }, [caller.id]);
+    return receipt({ documentId: root.documentId, localIdentity: sourceId }, [caller.id], "root");
   }
   if (origin?.kind !== "moduleBody" || !path || path.length < caller.path.length || path.length > 256 ||
       !sameRuntimePath(path.slice(0, caller.path.length), caller.path) ||
@@ -141,5 +141,5 @@ export const proveGraphLineRead = (
   }
   if (!sameIdentity(origin.moduleDefinitionIdentity, parentDefinition)) return null;
   if (!origin.sourceIdentity) return null;
-  return receipt(origin.sourceIdentity, ids);
+  return receipt(origin.sourceIdentity, ids, "module");
 };
