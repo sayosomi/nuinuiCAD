@@ -285,14 +285,15 @@ type CollectionInspectionProof = ((node: TypedScalarExpression) => boolean) & {
   generatedProperty: CollectionInspectionProof["indexedProperty"];
   escapedCarryProperty: (node: TypedScalarGeometryPropertyReferenceNode) => boolean;
   indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) =>
-    { index: TypedScalarExpression; brackets: DslSpan } | undefined;
+    { index: TypedScalarExpression; brackets: DslSpan;
+      receiver?: { nameSpan: DslSpan; memberSpan: DslSpan; member: string } } | undefined;
 };
 const mappedCollectionRead = (receipt: NonNullable<DslEvaluationResultTarget["graphMappedRead"]>): CollectionInspectionProof =>
   Object.assign(() => false, {
     indexedCall: () => false, escapedCarryCall: () => false, generatedCall: () => false,
     generatedProperty: () => undefined, escapedCarryProperty: () => false,
     indexedProperty: (node: TypedScalarGeometryPropertyReferenceNode) => node === receipt.node
-      ? { index: receipt.index, brackets: receipt.brackets } : undefined
+      ? { index: receipt.index, brackets: receipt.brackets, receiver: receipt.receiver } : undefined
   });
 const validCollectionLength = (length: number | null | undefined) =>
   length == null || Number.isSafeInteger(length) && length >= 0;
@@ -1357,7 +1358,8 @@ const selectionForInitializer = (
   const stack: Visit[] = [{ node: root }];
   const visited = new Set<TypedScalarExpression>();
   let bracketPairs: Map<number, number> | undefined;
-  const collectionTokens = (node: { name: string; nameSpan: DslSpan; span: DslSpan; index: TypedScalarExpression }) => {
+  const collectionTokens = (node: { name: string; nameSpan: DslSpan; span: DslSpan; index: TypedScalarExpression },
+    receiver?: NonNullable<DslEvaluationResultTarget["graphMappedRead"]>["receiver"]) => {
     if (!bracketPairs) {
       bracketPairs = new Map();
       const open: number[] = [];
@@ -1372,13 +1374,20 @@ const selectionForInitializer = (
       }
     }
     const i = lowerBound(tokens.length, k => spanOf(tokens[k]!).start < node.nameSpan.start);
-    const name = tokens[i], open = tokens[i + 1];
-    const closeAt = bracketPairs.get(i + 1);
-    if (name?.kind !== "reference" || name.name !== node.name || !sameSpan(name.nameSpan, node.nameSpan) ||
-        !sameSpan(name.span, node.nameSpan) || node.span.start !== name.span.start ||
-        open?.kind !== "leftBracket" || closeAt === undefined || closeAt <= i + 2) return null;
+    const name = tokens[i];
+    const qualified = receiver && name?.kind === "reference" && sameSpan(name.nameSpan, receiver.nameSpan);
+    const member = qualified ? tokens[i + 1] : undefined;
+    const openIndex = i + (qualified ? 2 : 1);
+    const open = tokens[openIndex];
+    const closeAt = bracketPairs.get(openIndex);
+    if (name?.kind !== "reference" || (qualified
+      ? member?.kind !== "rolePostfixProperty" || member.role !== "member" || member.optional ||
+        member.property !== receiver!.member || !sameSpan(member.propertySpan, receiver!.memberSpan)
+      : name.name !== node.name || !sameSpan(name.nameSpan, node.nameSpan)) ||
+        !sameSpan(name.span, qualified ? receiver!.nameSpan : node.nameSpan) || node.span.start !== name.span.start ||
+        open?.kind !== "leftBracket" || closeAt === undefined || closeAt <= openIndex + 1) return null;
     const close = tokens[closeAt];
-    const first = tokens[i + 2]!, last = tokens[closeAt - 1]!;
+    const first = tokens[openIndex + 1]!, last = tokens[closeAt - 1]!;
     const firstChild = spanOf(first), lastChild = spanOf(last);
     const childEnd = last.kind === "literal" && last.numericMetadata ? last.numericMetadata.span.end : lastChild.end;
     if (close?.kind !== "rightBracket" || close.span.end !== node.span.end ||
@@ -1388,7 +1397,7 @@ const selectionForInitializer = (
         (node.index.kind === "numberLiteral" &&
           (first !== last || first.kind !== "literal" || first.literal.kind !== "number" ||
             !Object.is(first.literal.value, node.index.value)))) return null;
-    return { name, open, close };
+    return { name, member, open, close };
   };
   const operatorFits = (token: ScalarExpressionToken, operator: string, start: number, end: number) => {
     if (token.kind !== "operator" || token.value !== operator ||
@@ -1407,7 +1416,7 @@ const selectionForInitializer = (
     const indexed = node.kind === "geometryProperty" ? proveCollection?.indexedProperty(node) : undefined;
     const array = node.kind === "collectionIndex" && proveCollection ? collectionTokens(node)
       : indexed && node.kind === "geometryProperty" ? collectionTokens({ name: node.elementName,
-        nameSpan: node.elementNameSpan, span: { start: node.span.start, end: indexed.brackets.end }, index: indexed.index }) : null;
+        nameSpan: node.elementNameSpan, span: { start: node.span.start, end: indexed.brackets.end }, index: indexed.index }, indexed.receiver) : null;
     if ((node.kind === "collectionIndex" || indexed) && !array) return null;
     if (indexed && array && array.open.span.start !== indexed.brackets.start) return null;
     const children = isLoopChoiceComparison?.(node) || isLoopGeometryProperty?.(node) ? []
@@ -1469,7 +1478,8 @@ const selectionForInitializer = (
         }
       } else if (node.kind === "geometryProperty" && token.kind === "rolePostfixProperty") {
         // Match the authored member or geometry selector to the compiled read.
-        if (token.role === "member" && !token.optional && token.property === "length" &&
+        if (token === array?.member) span = token.propertySpan;
+        else if (token.role === "member" && !token.optional && token.property === "length" &&
             sameSpan(token.propertySpan, node.propertySpan) && proveCollection?.(node)) {
           span = token.propertySpan;
         } else if (token.role === "geometry" && !token.optional &&
@@ -1478,7 +1488,8 @@ const selectionForInitializer = (
           span = token.propertySpan;
         }
       } else if (array) {
-        if (token === array.name) span = array.name.nameSpan;
+        if (token === array.name && !(array.member?.kind === "rolePostfixProperty" &&
+            local === array.member.operatorSpan.start)) span = array.name.nameSpan;
         else if (token === array.open || token === array.close && (!indexed ||
             token.span.end !== local || logicalText[local] !== "#")) span = token.span;
       } else if (node.kind === "group") {
@@ -4003,7 +4014,7 @@ export const queryDslEvaluationResult = (
   if (!token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
   return {
     owner: owner.proof, reference, token, expression,
-    ...(graphMappedRead ? { graphMappedRead } : {}),
+    ...(graphMappedRead ? { graphMappedRead, selectedModuleInstanceIds: graphMappedRead.selectedModuleInstanceIds } : {}),
     requiresExecutionOrdering, ...(requiresPublicBinding ? { requiresPublicBinding } :
       selector && isLocalOptionalInspectionAddress(selector) ? { [legacyLocalHistory]: true } : {}),
     ...(selector && authored ? { selector, authored } : {}),
@@ -4681,6 +4692,8 @@ export const readDslEvaluationResult = (target: DslEvaluationResultTarget, resul
   if (!owner) return null;
   if (target.graphMappedRead) {
     const read = target.graphMappedRead;
+    if (read.selectedModuleInstanceIds ? !target.selectedModuleInstanceIds ||
+        !sameRuntimePath(target.selectedModuleInstanceIds, read.selectedModuleInstanceIds) : target.selectedModuleInstanceIds) return null;
     const capture = result.inspectionResult;
     const echo = capture?.selector;
     const selectedIndex = selector?.targetPath.length === 1 && selector.targetPath[0]?.role === "index";

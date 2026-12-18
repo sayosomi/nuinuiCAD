@@ -284,7 +284,8 @@ export class NuiRuntimeEvaluationService {
             !sameSelectedModuleInstances(selected, canonical.graphLineRead.selectedModuleInstanceIds)) return undefined;
         graphLineInspection = canonical.graphLineRead;
       } else {
-        if (!canonical.graphMappedRead || graphLineCallerId || selected) return undefined;
+        if (!canonical.graphMappedRead || graphLineCallerId ||
+            !sameSelectedModuleInstances(selected, canonical.graphMappedRead.selectedModuleInstanceIds)) return undefined;
         graphMappedInspection = true;
       }
     }

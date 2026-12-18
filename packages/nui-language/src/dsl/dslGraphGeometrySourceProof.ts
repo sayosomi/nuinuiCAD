@@ -1,6 +1,7 @@
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
-import { moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
+import { moduleCollectionValueIdFor, moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
+import { parseGeometryArrayDeferredModuleExportId } from "./geometryArraySemanticAnalysis";
 import type { ModuleDefinitionSemantic } from "./moduleSemanticTypes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { proveModuleInstance, sameRuntimePath } from "./dslModuleScalarSourceProof";
@@ -251,7 +252,7 @@ export const proveGraphRootMappedPointRead = (
       typed.statementIndex !== typed.targetSourceOrder || property?.resolution !== "resolved" ||
       target?.kind !== "geometryCollectionIndexProperty" || target.elementInterfaceType !== "point" ||
       target.index.kind !== "numberLiteral" || !Object.is(target.index.value, typed.index.value) ||
-      target.collectionValueId !== typed.collectionValueId || target.collectionLength !== typed.collectionLength ||
+      target.collectionLength !== typed.collectionLength ||
       property.property !== node.property || target.property !== node.property || target.stagePath !== undefined ||
       target.pointKey !== undefined || property.geometryName !== node.elementName ||
       !sameSpan(property.span, node.span) || !sameSpan(target.referenceSpan, node.span) ||
@@ -261,21 +262,75 @@ export const proveGraphRootMappedPointRead = (
       target.occurrenceRange.start >= typed.index.span.start || target.occurrenceRange.end <= typed.index.span.end ||
       target.occurrenceRange.end >= node.propertySpan.start) return null;
 
-  const arrays = namespace.geometryArraySemanticAnalysis;
-  const owner = arrays?.valuesByStatementId.get(typed.collectionValueId);
+  const collections = compiled.moduleGeometryRuntime?.geometryCollectionNodesByValueId;
+  const imported = target.collectionValueId.length <= 1_048_576
+    ? parseGeometryArrayDeferredModuleExportId(target.collectionValueId) : null;
+  let sourceCollectionId = typed.collectionValueId;
+  let callerPath: readonly string[] = [];
+  let selectedModuleInstanceIds: readonly string[] | undefined;
+  let receiver: { nameSpan: DslSpan; memberSpan: DslSpan; member: string } | undefined;
+  let ownerNamespace = namespace;
+  let ownerDocument = rootDoc;
+  let definitionIndex: number | null = null;
+  if (imported) {
+    const instance = semantic.instancesByStatementId.get(imported.instanceStatementId);
+    const caller = proveModuleInstance(compiled, instance);
+    const ast = site?.ast;
+    const member = ast?.kind === "referenceAccess" ? ast.postfix[0] : undefined;
+    if (!caller || caller.path.length !== 1 || !instance || caller.definition.exports.length > 20_000 ||
+        target.targetSourceOrder !== instance.statementIndex ||
+        ast?.kind !== "referenceAccess" || ast.postfix.length !== 3 || ast.receiver.kind !== "reference" ||
+        ast.receiver.name !== instance.name || member?.kind !== "member" || member.optional ||
+        member.name !== imported.exportName || ast.postfix[1]?.kind !== "index" || ast.postfix[2]?.kind !== "geometry" ||
+        !sameSpan(ast.postfix[1].range, target.occurrenceRange) || !sameSpan(ast.postfix[2].nameRange, node.propertySpan) ||
+        ast.receiver.nameSpan.start !== node.elementNameSpan.start || member.nameRange.end !== node.elementNameSpan.end) return null;
+    const exports = caller.definition.exports.filter(candidate => candidate.name === imported.exportName);
+    const exported = exports[0];
+    const document = runtime.documentFor(caller.definition.identity?.documentId);
+    if (exports.length !== 1 || exported?.kind !== "collection" || exported.valueType.elementType.kind !== "point" ||
+        !document || !sameIdentity(exported.ownerModuleDefinitionIdentity, caller.definition.identity) ||
+        exported.exportedIdentity?.documentId !== document.documentId ||
+        exported.exportedIdentity.localIdentity !== exported.exportedStatementId ||
+        document.statementIdByStatementIndex.get(exported.exportedStatementIndex) !== exported.exportedStatementId ||
+        typed.collectionValueId !== moduleCollectionValueIdFor(caller.path, exported.exportedStatementId)) return null;
+    sourceCollectionId = exported.exportedStatementId;
+    callerPath = caller.path;
+    selectedModuleInstanceIds = [caller.id];
+    receiver = { nameSpan: ast.receiver.nameSpan, memberSpan: member.nameRange, member: member.name };
+    ownerNamespace = document.sourceLexicalNamespace;
+    ownerDocument = document;
+    definitionIndex = caller.definition.statementIndex;
+  } else if (target.collectionValueId !== typed.collectionValueId) return null;
+
+  const arrays = ownerNamespace.geometryArraySemanticAnalysis;
+  const owner = arrays?.valuesByStatementId.get(sourceCollectionId);
   if (!owner || arrays?.valuesByStatementIndex.get(owner.statementIndex) !== owner ||
-      owner.statementId !== typed.collectionValueId || owner.statementIndex !== target.targetSourceOrder ||
-      owner.ownerModuleDefinitionStatementIndex !== null || owner.name !== node.elementName ||
-      owner.type.elementType !== "point" || owner.declaredValueType.kind !== "array" || owner.declaredValueType.elementType.kind !== "point" ||
-      namespace.scopeIndex.scopeOfStatement.get(owner.statementIndex) !== namespace.scopeIndex.rootScopeId ||
-      rootDoc.statementIdByStatementIndex.get(owner.statementIndex) !== owner.statementId ||
-      map.statementIdByStatementIndex?.get(owner.statementIndex) !== owner.statementId) return null;
-  const collection = compiled.moduleGeometryRuntime?.geometryCollectionNodesByValueId?.get(typed.collectionValueId);
-  const member = collection?.kind === "leaf" && collection.targets.length === typed.collectionLength
+      owner.statementId !== sourceCollectionId || owner.ownerModuleDefinitionStatementIndex !== definitionIndex ||
+      owner.type.elementType !== "point" || owner.declaredValueType.kind !== "array" ||
+      owner.declaredValueType.elementType.kind !== "point" ||
+      ownerDocument.statementIdByStatementIndex.get(owner.statementIndex) !== owner.statementId ||
+      !imported && (owner.statementIndex !== target.targetSourceOrder || owner.name !== node.elementName ||
+        ownerNamespace.scopeIndex.scopeOfStatement.get(owner.statementIndex) !== ownerNamespace.scopeIndex.rootScopeId ||
+        map.statementIdByStatementIndex?.get(owner.statementIndex) !== owner.statementId)) return null;
+
+  const memberIndex = typed.index.value;
+  const collection = collections?.get(typed.collectionValueId);
+  const member = collection?.kind === "leaf" &&
+    (typed.collectionLength === null || collection.targets.length === typed.collectionLength)
     ? collection.targets[typed.index.value] : undefined;
   const occurrence = member?.kind === "geometryValueMap" && member.declaredInterfaceType === "point"
     ? member.occurrence : undefined;
-  if (!occurrence || occurrence.sourceStatementId !== owner.statementId || occurrence.instancePath.length !== 0 ||
-      occurrence.mappedMemberIndex !== typed.index.value || occurrence.runtimeGeneration !== undefined) return null;
-  return { node, index: typed.index, brackets: target.occurrenceRange, occurrence, property: node.property === "x" ? "x" as const : "y" as const };
+  const matchesMember = (candidate: typeof occurrence) => !!candidate && candidate.sourceStatementId === owner.statementId &&
+    sameRuntimePath(candidate.instancePath, callerPath) && candidate.mappedMemberIndex === memberIndex &&
+    candidate.runtimeGeneration === undefined;
+  if (!occurrence || !matchesMember(occurrence)) return null;
+  if (imported) {
+    const alias = collections?.get(target.collectionValueId);
+    const aliasMember = alias?.kind === "leaf" && collection?.kind === "leaf" && alias.targets.length === collection.targets.length
+      ? alias.targets[typed.index.value] : undefined;
+    if (aliasMember?.kind !== "geometryValueMap" || aliasMember.declaredInterfaceType !== "point" ||
+        !matchesMember(aliasMember.occurrence)) return null;
+  }
+  return { node, index: typed.index, brackets: target.occurrenceRange, occurrence, receiver, selectedModuleInstanceIds,
+    property: node.property === "x" ? "x" as const : "y" as const };
 };

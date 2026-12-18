@@ -2708,6 +2708,88 @@ it("#2160 graph-owned mapped point selects the actual member and its index throu
   }
 });
 
+it("#2160 graph import selects the exact caller's mapped member and refuses a sibling occurrence", async () => {
+  const lines = [
+    "nui 1", 'import "./parts.nui" as lib', "instance A = lib::MapPoints(n: 10)",
+    "instance B(visible: false) = lib::MapPoints(n: 20)",
+    "instance Off(enabled: false) = lib::MapPoints(n: 50)",
+    "const A1: number = A.mapped[1]#x",
+    "const A0: number = A.mapped[0]#x",
+    "const B1: number = B.mapped[1]#x",
+    "const B0: number = B.mapped[0]#x",
+    "const Off0: number = Off.mapped[0]#x"
+  ];
+  const library = [
+    "nui 1", "export module MapPoints(n: number) {",
+    "  const points: point[] = [(1, 2), (3, 4)]",
+    "  const mapped: point[] = for item in points { coordinate(x: item#x + n, y: item#y) }",
+    "  export { mapped }", "}"
+  ].join("\n");
+  const harness = await graphSetup(lines.join("\n"), { language: "en", sources: new Map([["file:///tmp/parts.nui", library]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  try {
+    const callers = new Set<string>();
+    let copied = 0;
+    for (const [line, token, delta, member, expected] of [
+      [5, "A.mapped", 0, 1, "13"], [5, "mapped", 1, 1, "13"], [6, "[", 0, 0, "11"],
+      [7, "]", 0, 1, "23"], [8, "#x", 1, 0, "21"]
+    ] as const) {
+      const caret = { line, character: lines[line]!.indexOf(token) + delta };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphMappedRead?.occurrence, `Source ${line}:${caret.character}`)
+        .toMatchObject({ mappedMemberIndex: member, instancePath: expect.any(Array) });
+      const id = target?.selectedModuleInstanceIds?.[0];
+      expect(id).toBeTruthy();
+      callers.add(id!);
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const evaluated = evaluateElementsReference(compiled!.document.elements, { ...options, inspectionSelector: target?.selector });
+      expect(readDslEvaluationResult(target!, evaluated)).toEqual({ kind: "number", value: Number(expected) });
+      await harness.run();
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items.map(row => row.label)).toEqual([expected]);
+      picker.select(0);
+      picker.accept();
+      copied++;
+      await vi.waitFor(() => {
+        expect(mocks.clipboard).toHaveBeenCalledTimes(copied);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+      });
+    }
+    expect(callers.size).toBe(2);
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    for (const [line, character] of [[5, lines[5]!.indexOf(".")], [9, lines[9]!.indexOf("#x") + 1]]) {
+      harness.fixture.editor.selection.active = { line, character };
+      await harness.run();
+      expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    }
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    harness.request.mockImplementationOnce(async input => {
+      const payload = await rust.evaluateInput(input);
+      const selected = payload.computedGeometryValues?.find(entry => entry.occurrence.mappedMemberIndex === 1 &&
+        entry.value.kind === "point" && entry.value.x === 13);
+      const other = payload.computedGeometryValues?.find(entry => entry.occurrence.mappedMemberIndex === 1 &&
+        entry.value.kind === "point" && entry.value.x === 23);
+      expect(selected && other).toBeTruthy();
+      return {
+        ...payload,
+        computedGeometryValues: payload.computedGeometryValues?.map(entry => entry === selected ? other! : entry)
+      };
+    });
+    harness.fixture.editor.selection.active = { line: 5, character: lines[5]!.indexOf("#x") + 1 };
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(6);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(5);
+  } finally {
+    await rust.dispose();
+  }
+});
+
 it.each([false, true])("#2381 reads the defining saved Slot through import/re-export (forwarded=%s)", async forwarded => {
   const root = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
     "const Probe: number = Pattern.SeamAllowance"].join("\n");
