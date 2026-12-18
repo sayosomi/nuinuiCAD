@@ -190,6 +190,25 @@ pub(crate) fn point_anchor_or_error(
     local_variables: &HashMap<String, f64>,
     local_variable_names: &HashMap<String, String>,
 ) -> Option<Point> {
+    point_anchor_or_error_with_coordinate_evaluator(
+        element,
+        anchor,
+        anchor_key,
+        state,
+        |_, value, state| {
+            evaluate_numeric_or_push(value, state, element, local_variables, local_variable_names)
+        },
+    )
+}
+
+#[inline]
+pub(super) fn point_anchor_or_error_with_coordinate_evaluator(
+    element: &Value,
+    anchor: &Value,
+    anchor_key: &str,
+    state: &mut EvaluationState,
+    mut evaluate: impl FnMut(&'static str, &Value, &mut EvaluationState) -> Option<f64>,
+) -> Option<Point> {
     match anchor.get("mode").and_then(Value::as_str) {
         Some("reference") => {
             let point_id = anchor.get("pointId")?.as_str()?;
@@ -258,20 +277,8 @@ pub(crate) fn point_anchor_or_error(
             })
         }
         Some("coordinate") => {
-            let x = evaluate_numeric_or_push(
-                anchor.get("x").unwrap_or(&Value::Null),
-                state,
-                element,
-                local_variables,
-                local_variable_names,
-            );
-            let y = evaluate_numeric_or_push(
-                anchor.get("y").unwrap_or(&Value::Null),
-                state,
-                element,
-                local_variables,
-                local_variable_names,
-            );
+            let x = evaluate("x", anchor.get("x").unwrap_or(&Value::Null), state);
+            let y = evaluate("y", anchor.get("y").unwrap_or(&Value::Null), state);
             let (Some(x), Some(y)) = (x, y) else {
                 return None;
             };

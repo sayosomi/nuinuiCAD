@@ -419,6 +419,29 @@ describe("createRustStdioParityClient executable selection", () => {
     expect(harness.copiedFiles).toEqual([]);
   });
 
+  it("does not forward ambient child diagnostic settings to an untraced invocation", () => {
+    const fixture = fixtureFromSource("nui 1\npoint P = coordinate(x: 2, y: 3)");
+    const prebuiltBinaryPath = writeExecutable(join(workerRoot, "fixture-snapshot", "evaluate_fixture"));
+    const dirKey = "NUINUICAD_PARITY_CHILD_TRACE_DIR";
+    const idKey = "NUINUICAD_PARITY_CHILD_TRACE_ID";
+    const previousDirectory = process.env[dirKey], previousId = process.env[idKey];
+    try {
+      process.env[dirKey] = workerRoot;
+      process.env[idKey] = "child-1-1";
+      expect(evaluateWithRustFixture(repositoryRoot, fixture, { prebuiltBinaryPath })).toEqual({});
+      const env = harness.fixtureExecutions[0]!.options.env as NodeJS.ProcessEnv;
+      expect(env).not.toHaveProperty(dirKey);
+      expect(env).not.toHaveProperty(idKey);
+      expect(process.env[dirKey]).toBe(workerRoot);
+      expect(process.env[idKey]).toBe("child-1-1");
+    } finally {
+      if (previousDirectory === undefined) delete process.env[dirKey];
+      else process.env[dirKey] = previousDirectory;
+      if (previousId === undefined) delete process.env[idKey];
+      else process.env[idKey] = previousId;
+    }
+  });
+
   it("resolves a bare single-shot prebuilt filename before execution despite a conflicting PATH executable", () => {
     const bareName = fixtureExecutableName;
     writeExecutable(join(workerRoot, bareName));

@@ -10,7 +10,7 @@ import type {
 } from "../types/geometry";
 import { elementDisplayName } from "@nuinuicad/nui-language";
 import { resolveDerivedPoint } from "../model/pointAnchors";
-import { evaluateNumericValue } from "./numericExpressions";
+import { evaluateNumericValue as ordinaryNumericEvaluation, evaluateSelectedNumericValue } from "./numericExpressions";
 import type { ComputedGeometryValueEntry } from "./evaluationTypes";
 import { geometryValuePoint } from "./geometryValueKernels";
 import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
@@ -102,7 +102,13 @@ export const getComputedPointOrError = (
   return point;
 };
 
-export const numericError = (
+type SelectedNumericObservation = {
+  operator: Readonly<{ start: number; end: number }>;
+  consumedOperand?: true;
+  record: (reduction: { span: { start: number; end: number }; value: number }) => void;
+};
+
+const createNumericError = (evaluateNumericValue: typeof ordinaryNumericEvaluation) => (
   element: CadElement,
   value: NumericValue,
   computedGeometry: Map<ElementId, ComputedGeometry>,
@@ -142,7 +148,16 @@ export const numericError = (
   return undefined;
 };
 
-export const getPointAnchorOrError = (
+export const numericError = createNumericError(ordinaryNumericEvaluation);
+
+export const numericErrorWithObservation = (observation: SelectedNumericObservation): typeof numericError =>
+  createNumericError(operands => {
+    const result = evaluateSelectedNumericValue(operands, observation.operator, observation.consumedOperand);
+    if (result.value !== undefined && result.arithmeticReduction) observation.record(result.arithmeticReduction);
+    return result;
+  });
+
+const createPointAnchorEvaluator = (evaluateX: typeof numericError, evaluateY: typeof numericError) => (
   element: CadElement,
   anchor: PointAnchor,
   anchorKey: string,
@@ -203,7 +218,7 @@ export const getPointAnchorOrError = (
     };
   }
 
-  const x = numericError(
+  const x = evaluateX(
     element,
     anchor.x,
     computedGeometry,
@@ -214,7 +229,7 @@ export const getPointAnchorOrError = (
     disabledByGroupId,
     elements
   );
-  const y = numericError(
+  const y = evaluateY(
     element,
     anchor.y,
     computedGeometry,
@@ -234,4 +249,13 @@ export const getPointAnchorOrError = (
     x,
     y
   };
+};
+
+export const getPointAnchorOrError = createPointAnchorEvaluator(numericError, numericError);
+
+export const pointAnchorOrErrorWithObservation = (
+  { axis, ...observation }: SelectedNumericObservation & { axis: "x" | "y" }
+): typeof getPointAnchorOrError => {
+  const observe = numericErrorWithObservation(observation);
+  return axis === "x" ? createPointAnchorEvaluator(observe, numericError) : createPointAnchorEvaluator(numericError, observe);
 };

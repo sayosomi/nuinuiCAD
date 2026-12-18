@@ -6,7 +6,9 @@ import type { NumericExpressionReference } from "./numericExpressionTypes";
 
 export type NumericExpressionMeasurementFunctionName = "distance" | "angle" | "lineDistance";
 export type NumericExpressionFunctionName = NumericExpressionMeasurementFunctionName | "sqrt";
-type ArithmeticOperator = "+" | "-" | "*" | "/";
+export type ArithmeticOperator = "+" | "-" | "*" | "/";
+export const isNumericArithmeticOperator = (token: unknown): token is ArithmeticOperator =>
+  token === "+" || token === "-" || token === "*" || token === "/";
 type ComparisonOperator = ">" | ">=" | "<" | "<=" | "==" | "!=";
 type LogicalOperator = "&&" | "||";
 
@@ -167,6 +169,16 @@ export const tokenize = (expression: string, authored = false): Token[] => {
   return tokens;
 };
 
+/** Exact UTF-16 token interval in the runtime expression passed to tokenize. */
+export type NumericArithmeticReductionSelection = Readonly<TokenSpan>;
+export type NumericArithmeticReduction = { span: TokenSpan; value: number };
+
+type SelectedArithmeticObservation = {
+  operatorSpan: NumericArithmeticReductionSelection;
+  consumedOperand?: true;
+  reduction?: NumericArithmeticReduction;
+};
+
 export class Parser {
   private index = 0;
 
@@ -185,6 +197,46 @@ export class Parser {
     const value = this.parseLogicalOr();
     if (this.index < this.tokens.length) throw new Error("式の末尾を解釈できません。");
     return value;
+  }
+
+  /** Uses the existing parse once. Geometry/attempt publication is the caller's responsibility. */
+  parseWithSelectedArithmeticReduction(operatorSpan: NumericArithmeticReductionSelection, consumedOperand = false) {
+    // Count the very tokens the runtime parser will consume, not authored
+    // tokens (materialization can change their number).
+    if (this.tokens.length > 20_000) return { value: this.parse() };
+    const observation: SelectedArithmeticObservation = {
+      operatorSpan, ...(consumedOperand ? { consumedOperand: true } : {})
+    };
+    if (!consumedOperand) {
+      this.parseExpression = () => this.parseSelectedExpression(observation);
+      this.parseTerm = () => this.parseSelectedTerm(observation);
+    }
+    // Decorate only this selected parser. Number, unary and grouping
+    // factors still run the same grammar and must return successfully.
+    const parseFactor = this.parseFactor;
+    this.parseFactor = () => {
+      const token = this.tokens[this.index];
+      const value = parseFactor.call(this);
+      if (token && (consumedOperand
+        ? token.type === "number" || token.type === "leftParen" ||
+          token.type === "operator" && (token.value === "+" || token.value === "-")
+        : token.type === "operator" && (token.value === "+" || token.value === "-"))) {
+        this.observeArithmeticReduction(observation, token, token, value);
+      }
+      return value;
+    };
+    try {
+      const value = this.parse();
+      return Number.isFinite(value) && observation.reduction
+        ? { value, arithmeticReduction: observation.reduction }
+        : { value };
+    } finally {
+      Reflect.deleteProperty(this, "parseFactor");
+      if (!consumedOperand) {
+        Reflect.deleteProperty(this, "parseExpression");
+        Reflect.deleteProperty(this, "parseTerm");
+      }
+    }
   }
 
   private parseLogicalOr() {
@@ -242,6 +294,48 @@ export class Parser {
       value = operator === "*" ? value * right : value / right;
     }
     return value;
+  }
+
+  // Only the selected binary reductions need their intermediate values.
+  // The default parser keeps its original tight loops and token grammar.
+  private parseSelectedExpression(observation: SelectedArithmeticObservation) {
+    const firstToken = this.tokens[this.index];
+    let value = this.parseTerm();
+    while (this.peekOperator("+") || this.peekOperator("-")) {
+      const token = this.tokens[this.index];
+      const operator = this.consumeOperator();
+      const right = this.parseTerm();
+      value = operator === "+" ? value + right : value - right;
+      this.observeArithmeticReduction(observation, firstToken, token, value);
+    }
+    return value;
+  }
+
+  private parseSelectedTerm(observation: SelectedArithmeticObservation) {
+    const firstToken = this.tokens[this.index];
+    let value = this.parseFactor();
+    while (this.peekOperator("*") || this.peekOperator("/")) {
+      const token = this.tokens[this.index];
+      const operator = this.consumeOperator();
+      const right = this.parseFactor();
+      if (operator === "/" && right === 0) throw new Error("0で割ることはできません。");
+      value = operator === "*" ? value * right : value / right;
+      this.observeArithmeticReduction(observation, firstToken, token, value);
+    }
+    return value;
+  }
+
+  private observeArithmeticReduction(
+    observation: SelectedArithmeticObservation,
+    first: Token | undefined, operator: Token | undefined, value: number
+  ) {
+    if (!first || !operator || !Number.isFinite(value)) return;
+    const last = this.tokens[this.index - 1];
+    if (!last) return;
+    if (observation.consumedOperand ? first !== operator || first.start !== observation.operatorSpan.start ||
+      last.end !== observation.operatorSpan.end : operator.start !== observation.operatorSpan.start ||
+      operator.end !== observation.operatorSpan.end) return;
+    observation.reduction = { span: { start: first.start, end: last.end }, value };
   }
 
   private parseFactor(): number {

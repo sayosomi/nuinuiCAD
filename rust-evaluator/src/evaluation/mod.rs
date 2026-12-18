@@ -44,6 +44,7 @@ mod for_group_generic_runtime;
 mod for_group_generic_runtime_tests;
 #[cfg(test)]
 mod for_group_tests;
+mod generated_legacy_range_inspection;
 mod geometry_value_kernels;
 mod geometry_value_runtime;
 #[cfg(test)]
@@ -141,7 +142,7 @@ use activity::{
     effective_activity_by_runtime, effective_drawing_modifier_resolution_by_runtime,
     effective_drawing_modifier_runtime_by_element_id, effective_drawing_modifier_stroke_by_runtime,
 };
-use bezier_evaluator::evaluate_bezier_curve;
+use bezier_evaluator::{evaluate_bezier_curve, evaluate_bezier_curve_with_legacy_observation};
 use bezier_feature_point_evaluator::{evaluate_bezier_bulge_point, evaluate_bezier_extreme_point};
 use common_tangent_evaluator::evaluate_common_tangent_line;
 use conditional_dependency_runtime::{
@@ -173,8 +174,9 @@ use line_copy_move_evaluator::{
 };
 use line_division_point_evaluator::evaluate_line_division_point;
 use line_evaluators::{
-    evaluate_angle_length_line, evaluate_arc_line, evaluate_line, evaluate_polyline,
-    evaluate_three_point_arc_line,
+    evaluate_angle_length_line, evaluate_arc_line, evaluate_line,
+    evaluate_line_with_legacy_observation, evaluate_polyline,
+    evaluate_polyline_with_legacy_observation, evaluate_three_point_arc_line,
 };
 use line_geometry_input::{
     decode_geometry_collection_nodes, decode_geometry_input_targets,
@@ -185,17 +187,20 @@ use line_intersections::is_self_intersecting_closed_path;
 use line_tangent_offset_point_evaluator::evaluate_line_tangent_offset_point;
 use numeric_binding_runtime::{
     apply_numeric_bindings, apply_numeric_bindings_at_recipe_position,
-    apply_numeric_bindings_for_drawable_inspection,
+    apply_numeric_bindings_for_drawable_inspection, apply_numeric_bindings_for_legacy_observation,
     apply_numeric_bindings_for_transformation_inspection, apply_numeric_bindings_in_frame,
-    validate_scoped_numeric_bindings_payload, ValidatedNumericBinding,
+    validate_scoped_numeric_bindings_payload, LegacyNumericBindingSelection,
+    LegacyNumericBindingSelectionKind, ValidatedNumericBinding,
 };
-use numeric_expression::{evaluate_numeric_or_push, numeric_value};
+use numeric_expression::{
+    evaluate_numeric_or_push, numeric_value, LegacyNumericObservation, LegacyNumericSelection,
+};
 use offset_line_evaluator::evaluate_offset_line;
 use path_reverse_evaluator::evaluate_path_reverse;
 use point_anchor::{point_from_geometry, resolve_derived_point};
 use point_evaluators::{
-    evaluate_division_point, evaluate_free_point, evaluate_offset_point,
-    evaluate_polar_offset_point,
+    evaluate_division_point, evaluate_free_point, evaluate_free_point_with_legacy_observation,
+    evaluate_offset_point, evaluate_polar_offset_point, FreePointAxis,
 };
 use property_binding_runtime::{apply_gate_bindings, apply_property_bindings};
 use scalars::inspection::{
@@ -1960,18 +1965,23 @@ fn evaluate_element_by_type(
     text_context: TextTemplateContext,
     state: &mut EvaluationState,
 ) {
-    evaluate_element_by_type_with_literal_observer(
+    evaluate_element_by_type_with_numeric_observer(
         id,
         element,
         local_variables,
         conditional_group_states,
         condition_context,
         text_context,
-        (state, None),
+        (state, None, None),
     );
 }
 
-type LiteralNumericObserver<'a> = (&'static str, &'a mut Option<f64>);
+type LegacyCoordinateObserver<'a> = (
+    &'a str,
+    LegacyNumericSelection,
+    &'a mut Option<LegacyNumericObservation>,
+);
+type LiteralNumericObserver<'a> = (&'a str, &'a mut Option<f64>);
 
 fn observe_literal_numeric((key, observed): LiteralNumericObserver<'_>, slots: &[(&str, f64)]) {
     *observed = slots
@@ -1980,14 +1990,18 @@ fn observe_literal_numeric((key, observed): LiteralNumericObserver<'_>, slots: &
         .map(|(_, value)| *value);
 }
 
-fn evaluate_element_by_type_with_literal_observer(
+fn evaluate_element_by_type_with_numeric_observer(
     id: ElementId,
     element: Value,
     local_variables: (HashMap<String, f64>, HashMap<String, String>),
     conditional_group_states: &mut HashMap<ElementId, Option<&'static str>>,
     condition_context: ConditionalGroupContext,
     text_context: TextTemplateContext,
-    (state, literal_observer): (&mut EvaluationState, Option<LiteralNumericObserver<'_>>),
+    (state, literal_observer, legacy_observer): (
+        &mut EvaluationState,
+        Option<LiteralNumericObserver<'_>>,
+        Option<LegacyCoordinateObserver<'_>>,
+    ),
 ) {
     let capture_id = id.clone();
     let mutation_target_ids = geometry_mutation_target_ids(&element);
@@ -2037,7 +2051,22 @@ fn evaluate_element_by_type_with_literal_observer(
             evaluate_materialized_element(&element, &id, &local_variables, state)
         }
         Some("freePoint") => {
-            evaluate_free_point(&element, &local_variables, state, literal_observer)
+            if let Some((key @ ("x" | "y"), selection, observed)) = legacy_observer {
+                let axis = if key == "x" {
+                    FreePointAxis::X
+                } else {
+                    FreePointAxis::Y
+                };
+                *observed = evaluate_free_point_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    axis,
+                    selection,
+                );
+            } else {
+                evaluate_free_point(&element, &local_variables, state, literal_observer);
+            }
         }
         Some("offsetPoint") => evaluate_offset_point(&element, &local_variables, state),
         Some("polarOffsetPoint") => {
@@ -2057,8 +2086,32 @@ fn evaluate_element_by_type_with_literal_observer(
         }
         Some("bezierBulgePoint") => evaluate_bezier_bulge_point(&element, &local_variables, state),
         Some("intersectionPoint") => evaluate_intersection_point(&element, &local_variables, state),
-        Some("line") => evaluate_line(&element, &local_variables, state),
-        Some("polyline") => evaluate_polyline(&element, &local_variables, state),
+        Some("line") => {
+            if let Some((key, selection, observed)) = legacy_observer {
+                *observed = evaluate_line_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    key,
+                    selection,
+                );
+            } else {
+                evaluate_line(&element, &local_variables, state);
+            }
+        }
+        Some("polyline") => {
+            if let Some((key, selection, observed)) = legacy_observer {
+                *observed = evaluate_polyline_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    key,
+                    selection,
+                );
+            } else {
+                evaluate_polyline(&element, &local_variables, state);
+            }
+        }
         Some("angleLengthLine") => evaluate_angle_length_line(&element, &local_variables, state),
         Some("commonTangentLine") => evaluate_common_tangent_line(&element, state),
         Some("arcLine") => evaluate_arc_line(&element, &local_variables, state),
@@ -2068,7 +2121,19 @@ fn evaluate_element_by_type_with_literal_observer(
         Some("cornerRadiusArcLine") => {
             evaluate_corner_radius_arc_line(&element, &local_variables, state)
         }
-        Some("bezierCurve") => evaluate_bezier_curve(&element, &local_variables, state),
+        Some("bezierCurve") => {
+            if let Some((key, selection, observed)) = legacy_observer {
+                *observed = evaluate_bezier_curve_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    key,
+                    selection,
+                );
+            } else {
+                evaluate_bezier_curve(&element, &local_variables, state);
+            }
+        }
         Some("offsetLine") => evaluate_offset_line(&element, &local_variables, state),
         Some("joinedPath") => evaluate_joined_path(&element, state),
         Some("splitLine") => evaluate_split_line(&element, &local_variables, state),
@@ -3616,6 +3681,53 @@ fn ordered_enabled_drawable(
     true
 }
 
+// Select inspection work before the two document indexes. No-selector uses
+// the original inserts/filter-map with no duplicate discriminant or callback.
+fn numeric_inspection_element_index<const TRACK: bool>(
+    elements: &[Value],
+    mut duplicate: impl FnMut(&str),
+) -> HashMap<ElementId, usize> {
+    let mut index_by_id = HashMap::new();
+    for (index, element) in elements.iter().enumerate() {
+        if let Some(id) = element_id(element) {
+            if TRACK {
+                if index_by_id.insert(id, index).is_some() {
+                    if let Some(id) = element["id"].as_str() {
+                        duplicate(id);
+                    }
+                }
+            } else {
+                index_by_id.insert(id, index);
+            }
+        }
+    }
+    index_by_id
+}
+
+fn numeric_inspection_statement_index<const TRACK: bool>(
+    entries: Option<&Value>,
+    mut observe: impl FnMut(&str),
+) -> HashMap<ElementId, usize> {
+    entries
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let element_id = entry.get("elementId")?.as_str()?;
+                    if TRACK {
+                        observe(element_id);
+                    }
+                    Some((
+                        element_id.to_owned(),
+                        entry.get("statementIndex")?.as_u64()? as usize,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn evaluate_document_input_with_scalar_program(
     input: EvaluationInput,
     decoded: DecodedScalarPayloads,
@@ -3655,6 +3767,17 @@ fn evaluate_document_input_with_scalar_program(
         });
     let mut inspected_coordinate = None;
     let mut inspected_literal_coordinate = None;
+    let mut inspected_legacy_coordinate = None;
+    let legacy_root_scope = input.module_materialization.is_none();
+    let generated_legacy_selector = input
+        .inspection_selector
+        .as_ref()
+        .filter(|_| {
+            input.evaluation_limit_index.is_none() && input.module_materialization.is_none()
+        })
+        .and_then(generated_legacy_range_inspection::GeneratedLegacySelector::parse);
+    let mut duplicate_generated_legacy_owner = false;
+    let mut duplicate_legacy_owner = false;
     let mut coordinate_attempts = 0u8;
     let evaluation_limit_index = input
         .evaluation_limit_index
@@ -3663,12 +3786,22 @@ fn evaluate_document_input_with_scalar_program(
     let drawing_modifiers = input
         .drawing_modifiers
         .unwrap_or_else(|| Value::Array(Vec::new()));
-    let mut element_index_by_id = HashMap::<ElementId, usize>::new();
-    for (index, element) in input.elements.iter().enumerate() {
-        if let Some(id) = element_id(element) {
-            element_index_by_id.insert(id, index);
-        }
-    }
+    let selected_legacy_element = drawable_inspection_selector
+        .as_ref()
+        .filter(|selector| selector.is_legacy())
+        .map(|selector| selector.element_id.as_str());
+    let element_index_by_id =
+        if selected_legacy_element.is_some() || generated_legacy_selector.is_some() {
+            numeric_inspection_element_index::<true>(&input.elements, |id| {
+                duplicate_legacy_owner |= selected_legacy_element == Some(id);
+                duplicate_generated_legacy_owner |=
+                    generated_legacy_selector.as_ref().is_some_and(|selector| {
+                        id == selector.owner_element_id || id == selector.template_element_id
+                    });
+            })
+        } else {
+            numeric_inspection_element_index::<false>(&input.elements, |_| {})
+        };
     let evaluation_indices = if let Some(order) = input.evaluation_order.as_ref() {
         let mut indices = Vec::with_capacity(evaluation_limit_index);
         let mut seen = HashSet::new();
@@ -3709,22 +3842,18 @@ fn evaluate_document_input_with_scalar_program(
         .as_ref()
         .and_then(|value| value.get("dependencyPlans"))
         .cloned();
-    let source_statement_indices = input
-        .source_statement_indices
-        .as_ref()
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    Some((
-                        entry.get("elementId")?.as_str()?.to_owned(),
-                        entry.get("statementIndex")?.as_u64()? as usize,
-                    ))
-                })
-                .collect::<HashMap<_, _>>()
+    let mut generated_statement_matches = (0u8, 0u8);
+    let source_statement_indices = if let Some(selector) = generated_legacy_selector.as_ref() {
+        numeric_inspection_statement_index::<true>(input.source_statement_indices.as_ref(), |id| {
+            if id == selector.owner_element_id {
+                generated_statement_matches.0 = generated_statement_matches.0.saturating_add(1);
+            } else if id == selector.template_element_id {
+                generated_statement_matches.1 = generated_statement_matches.1.saturating_add(1);
+            }
         })
-        .unwrap_or_default();
+    } else {
+        numeric_inspection_statement_index::<false>(input.source_statement_indices.as_ref(), |_| {})
+    };
     let instance_snapshots = input
         .module_materialization
         .as_ref()
@@ -3747,6 +3876,23 @@ fn evaluate_document_input_with_scalar_program(
         .enumerate()
         .filter_map(|(index, element)| element_id(element).map(|id| (id, index)))
         .collect();
+    let generated_terminal = generated_legacy_selector
+        .filter(|selector| {
+            !duplicate_generated_legacy_owner
+                && generated_statement_matches == (1, 1)
+                && selector.admits_execution(binding_versions.as_ref())
+                && selector.admits(&input.elements, &elements_by_id, &source_statement_indices)
+        })
+        .and_then(|selector| {
+            let mut terminal = local_loop_inspection::LocalLoopInspection::parse(
+                &selector.binder_packet(),
+                selector.is_ordered(),
+            )?;
+            terminal.generated_legacy = Some(
+                generated_legacy_range_inspection::GeneratedLegacyRangeInspection::new(selector)?,
+            );
+            Some(terminal)
+        });
     let local_loop_inspection = input
         .inspection_selector
         .as_ref()
@@ -3791,6 +3937,8 @@ fn evaluate_document_input_with_scalar_program(
                 ))
             .then_some(inspection)
         });
+    let local_loop_inspection = generated_terminal.or(local_loop_inspection);
+
     let mut module_loop_inspection_batch = input
         .inspection_selector
         .as_ref()
@@ -5611,6 +5759,7 @@ fn evaluate_document_input_with_scalar_program(
         let selected_coordinate = drawable_inspection_selector.as_ref().filter(|selector| {
             selector.element_id == id
                 && selector.terminal_kind(&element).is_some()
+                && (!selector.is_legacy() || legacy_root_scope && !duplicate_legacy_owner)
                 && selector.owner_is_ordinary(&state)
                 && selector.mode
                     == if scalar_mutation_resolver.is_some() {
@@ -5673,6 +5822,36 @@ fn evaluate_document_input_with_scalar_program(
             }
         }
 
+        let legacy_selector = selected_coordinate.filter(|selector| {
+            coordinate_attempts == 1
+                && selector.is_legacy()
+                && !entries_by_element_id.contains_key(&id)
+                // Match the Source/TypeScript root carrier: a scoped splice
+                // witness is not permission to admit synthesized same-slot root entries.
+                && !numeric_entries_by_element_id.get(&id).is_some_and(|entries| {
+                    entries.iter().any(|entry| entry.matches_parameter_key(selector.parameter_key()))
+                })
+                && !state.geometry_input_targets.contains_key(&id)
+        });
+        let legacy_source = legacy_selector
+            .and_then(|selector| selector.legacy_expression(&element))
+            .map(ToOwned::to_owned);
+        let legacy_selection = legacy_selector.zip(legacy_source.as_deref()).map(
+            |(selector, normalized_expression)| LegacyNumericBindingSelection {
+                element_id: &id,
+                binding_owner_id: &id,
+                parameter_key: selector.parameter_key(),
+                normalized_expression,
+                normalized_range_utf16: selector.legacy_operator_range(),
+                kind: if selector.consumes_legacy_operand() {
+                    LegacyNumericBindingSelectionKind::Consumed
+                } else {
+                    LegacyNumericBindingSelectionKind::Operator
+                },
+            },
+        );
+        let mut legacy_projection = None;
+        let mut legacy_observation = None;
         let mut coordinate_observation = None;
         let coordinate_error_count = selected_coordinate.map(|_| state.errors.len());
         let coordinate_was_published =
@@ -5690,9 +5869,23 @@ fn evaluate_document_input_with_scalar_program(
             if let Some(entries) = numeric_entries_by_element_id.get(&id) {
                 let resolver = active_scalar_binding_resolver
                     .expect("scalar_binding_resolver must exist when numeric bindings exist");
-                let outcome = if let Some(selector) = selected_coordinate
-                    .filter(|selector| coordinate_attempts == 1 && !selector.is_literal())
-                {
+                let outcome = if let Some(selection) = legacy_selection.clone() {
+                    apply_numeric_bindings_for_legacy_observation(
+                        &element,
+                        Some(entries),
+                        resolver,
+                        current_source_order,
+                        &mut state,
+                        None,
+                        selection,
+                    )
+                    .map(|(element, projection)| {
+                        legacy_projection = projection;
+                        element
+                    })
+                } else if let Some(selector) = selected_coordinate.filter(|selector| {
+                    coordinate_attempts == 1 && !selector.is_literal() && !selector.is_legacy()
+                }) {
                     apply_numeric_bindings_for_drawable_inspection(
                         &element,
                         Some(entries),
@@ -5722,6 +5915,14 @@ fn evaluate_document_input_with_scalar_program(
                         complete_attempt_and_continue!();
                     }
                 }
+            }
+        }
+
+        if let Some(selection) = legacy_selection {
+            if !numeric_entries_by_element_id.contains_key(&id) {
+                legacy_projection = numeric_binding_runtime::legacy_projection_without_bindings(
+                    &element, selection,
+                );
             }
         }
 
@@ -5969,7 +6170,7 @@ fn evaluate_document_input_with_scalar_program(
                     complete_attempt_and_continue!();
                 }
                 state.elements[index] = element.clone();
-                evaluate_element_by_type_with_literal_observer(
+                evaluate_element_by_type_with_numeric_observer(
                     id.clone(),
                     element,
                     local_variables,
@@ -5987,6 +6188,15 @@ fn evaluate_document_input_with_scalar_program(
                     (
                         &mut state,
                         literal_key.map(|key| (key, &mut literal_observation)),
+                        legacy_selector.zip(legacy_projection.as_ref()).map(
+                            |(selector, projection)| {
+                                (
+                                    selector.parameter_key(),
+                                    projection.parser_selection(),
+                                    &mut legacy_observation,
+                                )
+                            },
+                        ),
                     ),
                 )
             }
@@ -6010,6 +6220,16 @@ fn evaluate_document_input_with_scalar_program(
         {
             if let Some(observation) = coordinate_observation {
                 inspected_coordinate = Some(observation);
+            }
+            if let (Some(selector), Some(projection), Some(observation)) =
+                (legacy_selector, legacy_projection, legacy_observation)
+            {
+                inspected_legacy_coordinate = state
+                    .computed_geometry
+                    .get(&id)
+                    .and_then(|geometry| selector.legacy_terminal_value(geometry))
+                    .zip(projection.project_consumed_to_normalized(observation.consumed))
+                    .map(|(root, span)| (root, span, observation.value));
             }
             if let Some(observation) = literal_observation {
                 inspected_literal_coordinate = Some(observation);
@@ -6438,7 +6658,21 @@ fn evaluate_document_input_with_scalar_program(
     }
 
     let mut inspection_result = if let Some(selector) = drawable_inspection_selector.as_ref() {
-        if coordinate_attempts == 1 && selector.is_literal() {
+        if selector.is_legacy() {
+            inspected_legacy_coordinate
+                .filter(|_| {
+                    coordinate_attempts == 1
+                        && state
+                            .computed_geometry
+                            .get(&selector.element_id)
+                            .is_some_and(|point| {
+                                state.base_transformation_geometry.get(&selector.element_id)
+                                    == Some(point)
+                            })
+                })
+                .and_then(|(root, span, value)| selector.legacy_result(root, span, value))
+                .or_else(|| selector.unavailable())
+        } else if coordinate_attempts == 1 && selector.is_literal() {
             inspected_literal_coordinate
                 .and_then(|value| selector.literal_result(value))
                 .or_else(|| selector.unavailable())
@@ -6802,6 +7036,11 @@ fn evaluate_document_input_with_scalar_program(
         &state.computed_geometry_values,
     );
 
+    let generated_legacy_range_inspection_result = state
+        .local_loop_inspection
+        .as_ref()
+        .and_then(|request| request.generated_legacy_result(&state));
+
     EvaluationPayload {
         computed_geometry,
         mirror_copy_previews: state
@@ -6851,6 +7090,7 @@ fn evaluate_document_input_with_scalar_program(
         computed_scalar_bindings,
         computed_scalar_binding_versions,
         inspection_result,
+        generated_legacy_range_inspection_result,
         module_loop_inspection_batch_result: module_loop_inspection_batch
             .and_then(local_loop_inspection::ModuleLoopInspectionBatch::result),
         local_loop_inspection_result: state
