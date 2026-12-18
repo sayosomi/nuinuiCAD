@@ -12,7 +12,8 @@ import {
   createLazyScalarProgramEvaluator,
   finalizeScalarProgramEvaluation,
   createScalarProgramCollectionResolver,
-  type ScalarProgramEvaluation
+  type ScalarProgramEvaluation,
+  type ScalarProgramCollectionSnapshot
 } from "../scalars/declarationEvaluator";
 import {
   createIncrementalLinearMutationEvaluator,
@@ -113,6 +114,7 @@ export type LinearScalarBindingResolver = {
 };
 
 export type DocumentGeometryRuntime = {
+  resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined;
   resolveIterationGeometryProperty?: (
     reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>, sourceOrder: number
   ) => ScalarEvaluation;
@@ -854,7 +856,7 @@ export const createDocumentScalarBindingResolver = (
     resolveGeometryCollectionEndpoint,
     geometry?.serviceGeometryDemand,
     capture,
-    { statements, ...(iteration ? { iteration } : {}) }
+    { statements, resolveIterationRecord: geometry?.resolveIterationRecord, ...(iteration ? { iteration } : {}) }
   );
   const evaluator = makeEvaluator(inspection);
   const collectionResolver = evaluator.collectionResolver;
@@ -968,7 +970,8 @@ export const createDocumentLinearScalarBindingResolver = (
     resolveGeometryCollectionEndpoint,
     getEarlyDependencyVersionIds,
     geometry?.serviceGeometryDemand,
-    inspection
+    inspection,
+    geometry?.resolveIterationRecord
   );
   const collectionResolver = createScalarProgramCollectionResolver(
     { collectionValues },
@@ -976,7 +979,8 @@ export const createDocumentLinearScalarBindingResolver = (
     resolveGeometryProperty,
     resolveGeometryTarget,
     resolveGeometryCollectionLength,
-    evaluator.resolveCollectionSnapshot,
+    (valueId, sourceOrder, snapshots) => (snapshots ? undefined : geometry?.resolveIterationRecord?.(valueId)) ??
+      evaluator.resolveCollectionSnapshot(valueId, sourceOrder),
     resolveGeometryCollectionEndpoint
   );
   const evaluateOccurrenceIndex = (expression: TypedScalarExpression, sourceOrder: number,

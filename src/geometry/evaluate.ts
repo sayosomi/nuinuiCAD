@@ -422,7 +422,12 @@ export const evaluateElements = (
     ids.add(version.bindingId);
     frameInputIdsByOwner.set(owner.ownerStatementId, ids);
   }
+  const activeIterationRecordValues = new Map<string, string>();
   const geometryRuntime = {
+    resolveIterationRecord: (aliasValueId: string) => {
+      const memberValueId = activeIterationRecordValues.get(aliasValueId);
+      return memberValueId === undefined ? undefined : { valueId: memberValueId, localBindings: new Map<BindingId, ScalarEvaluation>() };
+    },
     resolveIterationGeometryProperty: (
       reference: Extract<TypedScalarExpression, { kind: "geometryProperty" }>, sourceOrder: number
     ) => resolveGeometryPropertyForEvaluation(reference, sourceOrder),
@@ -3016,6 +3021,32 @@ export const evaluateElements = (
       const moduleMutationOwner = options.moduleForGroupExecutionOwnerByElementId?.get((sourceElement ?? element).id);
       const iterationBindingId = mutationOwner?.iterationBindingId ?? moduleMutationOwner?.iterationBindingId ??
         `binding:iteration:${(sourceElement ?? element).id}`;
+
+      const wholeRecord = options.bindingVersions?.moduleLocalOptionalRecordIterations?.find(authority => {
+        const sourcePositions = options.scalarProgram?.collectionValues?.find(value => value.valueId === authority.sourceValueId);
+        return authority.elementId === sourceForGroup.id && sourceForGroup.id === element.id &&
+          authority.ownerId === moduleMutationOwner?.ownerStatementId && authority.iterationBindingId === iterationBindingId &&
+          authority.sourceValueId === forGroupElement.iterationSourceValueId &&
+          authority.source === forGroupElement.iterationSource && authority.sourceOrder === forGroupElement.iterationSourceOrder &&
+          forGroupElement.iterationElementValueType?.kind === "optional" &&
+          forGroupElement.iterationElementValueType.valueType.kind === "record" &&
+          forGroupElement.iterationElementValueType.valueType.identity === authority.typeIdentity &&
+          authority.memberValueIds.length === iterationValues.length &&
+          sourcePositions?.kind === "literal" && sourcePositions.members.length === iterationValues.length &&
+          sourcePositions.members.every((position, ordinal) =>
+            position.kind === "literal" && position.type.kind === "number" &&
+            position.value.kind === "number" && position.value.value === ordinal);
+      });
+      const installIterationRecord = (ordinal: number): void => {
+        if (!wholeRecord) return;
+        const member = wholeRecord.memberValueIds[ordinal];
+        activeIterationRecordValues.delete(wholeRecord.aliasValueId);
+        if (member !== undefined) activeIterationRecordValues.set(wholeRecord.aliasValueId, member);
+      };
+      const withIterationRecord = <T>(run: () => T): T => {
+        try { return run(); }
+        finally { if (wholeRecord) activeIterationRecordValues.delete(wholeRecord.aliasValueId); }
+      };
       const immutableForGroupPlan = options.bindingVersions?.immutableForGroups?.get(
         mutationOwner?.ownerStatementId ?? (sourceElement ?? element).id
       );
@@ -3670,6 +3701,7 @@ export const evaluateElements = (
             }
           } : {}),
           onIterationStart: (iterationIndex) => {
+            installIterationRecord(iterationIndex);
             if (hasGeometryMembers()) {
               installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
             }
@@ -3757,9 +3789,9 @@ export const evaluateElements = (
         });
         // Ordered scalar declarations run before their generated drawable.
         // Keep the same active member for the whole iteration, including Exit.
-        const outcome = hasGeometryMembers()
+        const outcome = withIterationRecord(() => hasGeometryMembers()
           ? withGeometryBinder(iterationBindingId, undefined, runOrderedForGroup)
-          : runOrderedForGroup();
+          : runOrderedForGroup());
         const completion = outcome === "completed" ? "complete" : "aborted";
         if (observeLocalRange && conditionRequest) {
           conditionFrame = undefined;
@@ -3829,29 +3861,32 @@ export const evaluateElements = (
           });
         }
         let checkedGeometryMember = false;
-        withGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), () => {
-          for (const generatedElement of generatedElements) {
-            const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
-            if (!templateElementId || !ownedTemplateIds.has(templateElementId)) continue;
-            const templateElement = elementsById.get(templateElementId);
-            runtimeElements.push(generatedElement);
-            runtimeElementsById.set(generatedElement.id, generatedElement);
-            if (templateElement) {
-              pushGeneratedVisibilityState(generatedElement, templateElement, element);
+        withIterationRecord(() => {
+          installIterationRecord(iterationIndex);
+          withGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), () => {
+            for (const generatedElement of generatedElements) {
+              const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
+              if (!templateElementId || !ownedTemplateIds.has(templateElementId)) continue;
+              const templateElement = elementsById.get(templateElementId);
+              runtimeElements.push(generatedElement);
+              runtimeElementsById.set(generatedElement.id, generatedElement);
+              if (templateElement) {
+                pushGeneratedVisibilityState(generatedElement, templateElement, element);
+              }
+              evaluateRuntimeElement(
+                generatedElement,
+                templateElement,
+                childAncestorIterationVariables,
+                childAncestorElementIdMap,
+                occurrencePath
+              );
+              evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
             }
-            evaluateRuntimeElement(
-              generatedElement,
-              templateElement,
-              childAncestorIterationVariables,
-              childAncestorElementIdMap,
-              occurrencePath
-            );
-            evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
-          }
-          commitGeometryCollectionCarries();
-          commitGeometryCarries();
-          if (localLoopCapture && geometryWitness) checkedGeometryMember = isCurrentGeometryWitness(iterationIndex);
-        }, geometryMemberIsExplicitNone(iterationIndex));
+            commitGeometryCollectionCarries();
+            commitGeometryCarries();
+            if (localLoopCapture && geometryWitness) checkedGeometryMember = isCurrentGeometryWitness(iterationIndex);
+          }, geometryMemberIsExplicitNone(iterationIndex));
+        });
         if (localLoopCapture) {
           if (geometryWitness && !checkedGeometryMember) localLoopCapture.finish("aborted");
           const witness = { route: "generic", terminal: "retired" } as const;
