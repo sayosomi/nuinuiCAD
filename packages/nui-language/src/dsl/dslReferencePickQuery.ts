@@ -109,6 +109,24 @@ export type DslReferencePickTarget = {
   selectionCount?: { min: number; max?: number };
 };
 
+/** The exact occupied cell of a concrete multiline Edge, not a draft
+ * marker or a whole-list edit. Borrow the compiled authored operand spans. */
+export const concreteEdgeOperandOrdinalAtPickTarget = (
+  compiled: CompiledDslDocument, target: DslReferencePickTarget
+): 0 | 1 | null => {
+  const anchor = target.sourceAnchor;
+  const statement = compiled.statements[anchor.statementIndex];
+  if (target.syntax !== "transformationTarget" || target.role !== "endpoint" || target.multiplicity !== "single" ||
+      statement?.kind !== "transformation" || statement.construction !== "edge" || statement.targets.length !== 2 ||
+      anchor.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
+      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId) return null;
+  const ordinal = statement.targetPhysicalSpans?.findIndex((span, index) =>
+    span?.sourceRevision === anchor.sourceRevision && span.segments.length === 1 &&
+    span.segments[0]?.from === target.range.from && span.segments[0]?.to === target.range.to &&
+    statement.targets[index]?.source !== "<?>");
+  return ordinal === 0 || ordinal === 1 ? ordinal : null;
+};
+
 export type DslReferencePickSemanticSnapshot = {
   sourceRevision: SourceRevision;
   sourceText?: string;
@@ -161,6 +179,7 @@ type NumericOperandTarget = {
 type ReferencePickTargetCandidate = {
   target: DslReferencePickTarget;
   exactStructuredMarker?: true;
+  exactActivationOnly?: true;
   /** The syntactic region that identifies this target during broad activation. */
   region: DslReferencePickRange;
 };
@@ -715,7 +734,19 @@ const transformationTargetFor = (
   const span = statement.targetSpan;
   if (exact.logicalPosition < span.start || exact.logicalPosition > span.end) return null;
   const range = physicalRangeForLogical(exact, span, position);
-  if (!range) return null;
+  if (!range) {
+    if (statement.construction !== "edge" || statement.targets.length !== 2) return null;
+    const matches = statement.targets.filter(target =>
+      exact.logicalPosition >= target.span.start && exact.logicalPosition <= target.span.end);
+    if (matches.length !== 1) return null;
+    const target = matches[0]!;
+    const operand = physicalRangeForLogical(exact, target.span, position);
+    if (!operand || source.normalizedSource.slice(operand.from, operand.to) !== target.source) return null;
+    return {
+      sourceAnchor: anchor, expectedGeometryInterface: "point", role: "endpoint", multiplicity: "single",
+      range: operand, syntax: "transformationTarget", selectionCount: { min: 1, max: 1 }
+    };
+  }
   const endpoint = statement.construction === "edge" || statement.construction === "extend";
   return {
     sourceAnchor: anchor,
@@ -1001,8 +1032,11 @@ const targetCandidateAt = (
   }
   const transformationTarget = transformationTargetFor(source, position, exact, compiled, anchor);
   if (transformationTarget) {
-    const candidateLine = lineRangeAt(source.normalizedSource, position);
-    return { target: transformationTarget, region: candidateLine };
+    if (authored?.kind === "transformation" && authored.construction === "edge" &&
+        transformationTarget.multiplicity === "single") {
+      return { target: transformationTarget, region: transformationTarget.range, exactActivationOnly: true };
+    }
+    return { target: transformationTarget, region: lineRangeAt(source.normalizedSource, position) };
   }
 
   const primary = dslCallAuthoringContextAt(source, position, {
@@ -1055,12 +1089,13 @@ const targetCandidatesOnLine = (
   const candidates: ReferencePickTargetCandidate[] = [];
   for (let probe = line.from; probe <= line.to; probe += 1) {
     const candidate = targetCandidateAt(source, probe, compiled, map, queryCache, lineStatements);
-    if (!candidate) continue;
+    if (!candidate || (candidate.exactActivationOnly &&
+        classifyDslCaretHit(candidate.target.range, position, source.normalizedSource.length) === "none")) continue;
     if (candidates.some((existing) => sameTarget(existing.target, candidate.target))) continue;
     candidates.push(candidate);
   }
   if (candidates.length === 1) {
-    return [{ ...candidates[0]!, region: line }];
+    return candidates[0]!.exactActivationOnly ? candidates : [{ ...candidates[0]!, region: line }];
   }
 
   // `10 +` has one empty operand and one concrete operand in the same named

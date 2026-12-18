@@ -16,6 +16,7 @@ import {
   moduleParameterIndexAtPickAnchor,
   moduleGeometryInterfaceTypeOfElement,
   transformationOwnerAllowedAtPickAnchor,
+  concreteEdgeOperandOrdinalAtPickTarget,
   type ModuleGeometryInterfaceType
 } from "@nuinuicad/nui-language";
 import {
@@ -1014,6 +1015,16 @@ export const referencePickCandidates = ({
   const candidates: ReferencePickCandidate[] = [];
   const targetDefinition = target ? moduleDefinitionForScope(namespace, target.sourceAnchor.scopeId) : null;
 
+  const edgeOrdinal = target ? concreteEdgeOperandOrdinalAtPickTarget(compiled, target) : null;
+  const siblingEdgeTargets = edgeOrdinal !== null && target
+    ? (compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? []).flatMap(recipe => {
+        const other = recipe.targets[1 - edgeOrdinal];
+        return recipe.sourceStatementId === target.sourceAnchor.statementId &&
+          recipe.sourceStatementIndex === target.sourceAnchor.statementIndex &&
+          recipe.operation.kind === "edge" && other ? [other] : [];
+      })
+    : [];
+
   // The same authored replacement can be shown by several executions of a
   // Module. A reference proven cyclic in any exact execution is not offered
   // through a second row for that same Source spelling.
@@ -1085,6 +1096,8 @@ export const referencePickCandidates = ({
       const options: ReferencePickCandidateOption[] = [];
       for (const selectedReference of references) {
         const selectedOccurrence = selectedReference.occurrenceIndex === undefined ? undefined : String(selectedReference.occurrenceIndex);
+        if (siblingEdgeTargets.some(sibling => sibling.ownerId === entry.runtimeElementId &&
+            (sibling.occurrenceIndex === undefined || sibling.occurrenceIndex === selectedOccurrence))) continue;
         {
           const selectedGeometry = geometry;
           const base = member ? `${member.receiver}.${member.name}` : selectedReference.base;
