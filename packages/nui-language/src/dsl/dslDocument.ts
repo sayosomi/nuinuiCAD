@@ -106,7 +106,7 @@ import {
   type UnassignedReferenceDraft
 } from "./dslUnassignedReferenceProjection";
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
-import { extendUnassignedDiagnostic, projectExtendUnassignedReference } from "./dslExtendUnassignedReference";
+import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
@@ -1183,29 +1183,29 @@ export const compileDslDocument = (
   const authored = options.preparsed ?? parseDslSnapshot(
     { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
   );
-  const extend = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectExtendUnassignedReference(
+  const rootStage = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectRootStageUnassignedReference(
     authored, options, (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed })
   );
-  if (extend) {
-    const phase = extend.draft.extendPhase!;
+  if (rootStage) {
+    const phase = rootStage.draft.rootStagePhase!;
     const graph = options.moduleRuntimeContext;
     const root = graph?.documentFor(graph.rootDocumentId);
-    const projected = extend.draft.compiled;
+    const projected = rootStage.draft.compiled;
     return {
       ...projected,
       document: null,
       statements: authored.statements,
       statementMap: buildStatementMap(authored.statements, sourceLines.length,
-        new Map([...extend.sourceElements].map(([index, element]) => [index, element.id])),
-        undefined, undefined, extend.stableIds),
-      sourceElementsByStatementIndex: extend.sourceElements,
-      sourceLexicalNamespace: extend.namespace,
+        new Map([...rootStage.sourceElements].map(([index, element]) => [index, element.id])),
+        undefined, undefined, rootStage.stableIds),
+      sourceElementsByStatementIndex: rootStage.sourceElements,
+      sourceLexicalNamespace: rootStage.namespace,
       moduleSemanticAnalysis: root?.moduleSemanticAnalysis,
       moduleRuntimeContext: graph,
-      ...(graph ? { graphUnassignedReferenceTargets: new Map([[extend.statementIndex, phase.slots]]) } : {}),
-      unassignedReferenceDraft: extend.draft,
-      diagnostics: phase.slots.map(slot => extendUnassignedDiagnostic(slot, extend.statementIndex,
-        authored.statements[extend.statementIndex]!.line))
+      ...(graph ? { graphUnassignedReferenceTargets: new Map([[rootStage.statementIndex, phase.slots]]) } : {}),
+      unassignedReferenceDraft: rootStage.draft,
+      diagnostics: phase.slots.map(slot => rootStageUnassignedDiagnostic(slot, rootStage.statementIndex,
+        authored.statements[rootStage.statementIndex]!.line))
     };
   }
   const transformCopyMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? authored.statements.flatMap((statement, statementIndex) =>

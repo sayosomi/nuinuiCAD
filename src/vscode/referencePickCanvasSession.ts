@@ -1,4 +1,4 @@
-import { extendPhaseSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
+import { rootStageSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
@@ -608,9 +608,9 @@ export const startVscodeReferencePickCanvasSession = ({
     : compiled;
   const candidateEvaluation = candidateSnapshot?.evaluation ?? evaluation;
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
-  const extendPhase = authoringDraft ? compiled.unassignedReferenceDraft?.extendPhase : undefined;
-  const extendSlot = extendPhase ? extendPhaseSlotForPick(compiled, target) : undefined;
-  const phaseOwners = extendSlot?.phase === "extendHeader" ? extendPhase?.endpointOwnerIds : extendPhase?.pointOwnerIds;
+  const rootStagePhase = authoringDraft ? compiled.unassignedReferenceDraft?.rootStagePhase : undefined;
+  const stageSlot = rootStagePhase ? rootStageSlotForPick(compiled, target) : undefined;
+  const phaseOwners = stageSlot?.phase === "stageHeader" ? rootStagePhase?.targetOwnerIds : rootStagePhase?.pointOwnerIds;
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
@@ -641,7 +641,7 @@ export const startVscodeReferencePickCanvasSession = ({
   if (candidateTarget.role === "numericPropertyBase" && !candidateTarget.numericProperty) {
     return { session: null, result: rejected("rejected") };
   }
-  const authoredSeeds = extendSlot?.phase === "extendHeader" ? [] : referencePickSeedReferences(request.targetProof, authoredRoles);
+  const authoredSeeds = stageSlot?.phase === "stageHeader" ? [] : referencePickSeedReferences(request.targetProof, authoredRoles);
   const canonicalizeSeeds = (seeds: readonly CanonicalGeometrySourceReference[]) =>
     seeds.map((seed) => candidateReferenceForSeed(seed, authorizedCandidateReferences, candidateCompiled, candidateTarget));
   const canonicalAuthoredSeeds = authoredSeeds ? canonicalizeSeeds(authoredSeeds) : null;
@@ -718,7 +718,7 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = extendPhase || temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
+  const browsable = rootStagePhase || temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);
   const session: VscodeReferencePickCanvasSession = {
     request,

@@ -1,4 +1,4 @@
-import { extendPhaseSlotForPick } from "@nuinuicad/nui-language";
+import { rootStageSlotForPick } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
@@ -518,8 +518,8 @@ const geometryForValueUse = (
   evaluation: EvaluationResult
 ): ComputedGeometry | undefined => {
   if (!context.target) return candidate.geometry;
-  const phase = context.compiled.unassignedReferenceDraft?.extendPhase;
-  if (phase && extendPhaseSlotForPick(context.compiled, context.target)?.phase === "extendPoint" &&
+  const phase = context.compiled.unassignedReferenceDraft?.rootStagePhase;
+  if (phase && rootStageSlotForPick(context.compiled, context.target)?.phase === "stagePoint" &&
       candidate.geometry.kind === "point" && entry.instancePath.length === 0 &&
       phase.pointOwnerIds.has(entry.sourceStatementId)) return candidate.geometry;
   // An exported owner crosses a completed Module invocation. Within its own

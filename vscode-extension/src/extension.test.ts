@@ -26703,13 +26703,13 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
         if (key === "header") {
           expect(started.candidateReferences).toEqual(expect.arrayContaining([{ base: "A", pointKey: "end" }, { base: "B", pointKey: "end" }]));
           expect(started.candidateReferences.every(reference => reference.pointKey === "start" || reference.pointKey === "end")).toBe(true);
-          const privateNames = request.graphSnapshot?.extendHeaderFrame?.evaluation.computedGeometry.map(item => item.name);
+          const privateNames = request.graphSnapshot?.stageHeaderFrame?.evaluation.computedGeometry.map(item => item.name);
           expect(privateNames).toEqual(expect.arrayContaining(["A", "B"]));
           expect(privateNames).not.toContain("After");
           expect(privateNames).not.toContain("AfterB");
-          expect(request.graphSnapshot?.extendHeaderFrame?.candidate.sourceText).toBe(text);
+          expect(request.graphSnapshot?.stageHeaderFrame?.candidate.sourceText).toBe(text);
         } else {
-          expect(request.graphSnapshot?.extendHeaderFrame).toBeUndefined();
+          expect(request.graphSnapshot?.stageHeaderFrame).toBeUndefined();
           expect(started.candidateReferences).toContainEqual({ base: "Later" });
           expect(started.candidateReferences).not.toContainEqual({ base: "After" });
         }
@@ -26778,7 +26778,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       await run();
       const started = await vi.waitFor(() => {
         const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
-        if (!message?.graphSnapshot?.extendHeaderFrame) throw new Error("No genuine private header receipt");
+        if (!message?.graphSnapshot?.stageHeaderFrame) throw new Error("No genuine private header receipt");
         return message.graphSnapshot.result;
       });
       await emit(started);
@@ -26807,7 +26807,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       await run();
       const request = await vi.waitFor(() => {
         const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
-        if (!message?.graphSnapshot?.extendHeaderFrame) throw new Error("No private stage from registered command");
+        if (!message?.graphSnapshot?.stageHeaderFrame) throw new Error("No private stage from registered command");
         return message;
       });
       const snapshot = request.graphSnapshot!;
@@ -26816,7 +26816,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
       const mounted = renderHook(() => useVSCodeReferencePickSession({
         api,
         currentContextFor: () => ({ source: snapshot.source, compiled: semantic.compiled,
-          evaluation: evaluationPayloadToResult(snapshot.extendHeaderFrame!.evaluation), evaluationIsCurrent: false,
+          evaluation: evaluationPayloadToResult(snapshot.stageHeaderFrame!.evaluation), evaluationIsCurrent: false,
           graph: { rootDocumentId: snapshot.rootDocumentId, sourceRevision: snapshot.source.sourceRevision,
             graphRevision, ready: true } }),
         currentReferencePickAuthorityFor: () => ({ documentVersion: doc.version, hostDocumentUri: request.documentUri, normalizedSource: text })
@@ -26958,6 +26958,302 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
           .toMatchObject({kind:"point",x:28,y:0});
       },saved);
     } finally { await rm(dir,{recursive:true,force:true}); }
+  });
+
+});
+
+
+describe("#2570 S2b2 registered mutation contract", () => {
+  const body = (operation: string) => [
+    "nui 1", "line A = segment(start:(0,0),end:(10,0))",
+    "line B = segment(start:(10,-10),end:(10,10))", operation,
+    "point Later = coordinate(x:28,y:0)", "point LaterB = coordinate(x:0,y:10)",
+    "point After = offset(from:A#end,dx:0,dy:0)",
+    "point AfterB = offset(from:B#end,dx:0,dy:0)", "point Kept = coordinate(x:90,y:14)", ""
+  ].join("\n");
+  const setupNative = async <R>(raw: string, key: string, value: string, action: (input: {
+    run: NonNullable<ReturnType<typeof commandHandlerFor>>;
+    replies: () => ExtensionToVscodeMessage[];
+    proof: { from: number; to: number };
+    doc: TestDocument; editor: TestEditor;
+    emit: (data: unknown) => Promise<void>;
+    patches: {from: number; to: number; text: string}[];
+    host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
+    rust: ReturnType<typeof createRustStdioParityClient>;
+    acknowledge: () => Promise<unknown>;
+  }) => Promise<R>) => {
+    const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2b2-")));
+    const root = join(dir, "root.nui");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(root, raw);
+      const doc = documentFor(root, `file://${root}`, raw);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const operation=raw.split("\n")[3]!;
+      const operationFrom=raw.indexOf(operation);
+      const from=operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
+      const to = from + value.length;
+      const anchor = doc.positionAt(from), active = doc.positionAt(to);
+      Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+      editor.selections = [editor.selection];
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const patches: {from: number; to: number; text: string}[] = [];
+      editor.edit.mockImplementation(async (callback, options) => {
+        expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range, text] = editor.editBuilder.replace.mock.calls[0]!;
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text };
+        patches.push(edit);
+        doc.setSourceText(doc.getText().slice(0, edit.from) + edit.text + doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      const canvas = panel = openPanelFor(editor);
+      canvas.webview.postMessage.mockResolvedValue(true);
+      const receive = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const emit = async (data: unknown) => {
+        for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
+      };
+      const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
+      await receive({ type: "webviewReady" });
+      await vi.waitFor(() => {
+        const s = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+        expect(s.status).toBe("current");
+      });
+      await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+      const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
+      if (!run) throw Error("Reference Pick was not registered");
+      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust,
+        acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
+      });
+    } finally {
+      panel?.dispose(); host.dispose(); registry.dispose(); await rust.dispose();
+      await rm(dir, {recursive:true,force:true});
+    }
+  };
+
+
+
+  it.each([
+   ["move [A, B](from: LaterB, to: Later)","to","Later","AfterB",38,0],
+   ["mirrorMove B(axis1: LaterB, axis2: Later)","axis2","Later","AfterB",7.737556561085974,3.6651583710407243],
+  ] as const)("control: registered Host and real Rust complete %s", async (operation,key,old,name,x,y) => {
+    const source=body(operation);
+    await setupNative(source,key,old,async ({doc,host,rust})=>{
+      const compiled=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+      if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("No complete registered Host snapshot");
+      const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+        buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(result.errors).toEqual([]);
+      const shape=result.computedGeometry.get(compiled.document.elements.find(e=>e.name===name)!.id);
+      if(shape?.kind!=="point") throw Error("Actual terminal dependent missing");
+      expect(shape.x).toBeCloseTo(x); expect(shape.y).toBeCloseTo(y);
+    });
+  });
+  it.each([
+    {key:"header-first", operation:"move <?>(from: <?>, to: <?>)", role:"geometry", type:"path"},
+    {key:"from", operation:"move <?>(from: <?>, to: <?>)", role:"geometry", type:"point"},
+    {key:"to", operation:"move A(from: LaterB, to: <?>)", role:"geometry", type:"point"},
+    {key:"header-first", operation:"mirrorMove <?>(axis1: <?>, axis2: <?>)", role:"geometry", type:"path"},
+    {key:"axis2", operation:"mirrorMove A(axis1: LaterB, axis2: <?>)", role:"geometry", type:"point"},
+  ])("$key in $operation has independent typed stage authority",async ({key,operation,role,type})=>{
+    const source=body(operation);
+    await setupNative(source,key,"<?>",async({run,doc,host,proof,replies,patches})=>{
+      const semantic=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
+      await run();
+      const start=await vi.waitFor(()=>{
+        const next=replies().findLast(x=>x.type==="referencePickStartRequest");
+        if(!next || next.type!=="referencePickStartRequest" || next.mode!=="target-bound" ||
+          next.targetProof?.range.from!==proof.from || !semantic)
+          throw new Error("MISSING EXACT REGISTERED STAGE PICK: "+JSON.stringify({key,proof,hasCurrentDraft:!!semantic,request:next,errors:mocks.showWarningMessage.mock.calls}));
+        return next;
+      },{timeout:700});
+      expect(start.targetProof).toMatchObject({range:proof,oldText:"<?>",role,expectedGeometryInterface:type,multiplicity:"single"});
+      expect(patches).toEqual([]); expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each([
+    { operation: "move", raw: "move [A, <?>](from: <?>, to: Later)", key: "from",
+      order: ["header-last", "from"], x: 66, y: -20 },
+    { operation: "move", raw: "move [A, <?>](from: <?>, to: Later)", key: "from",
+      order: ["from", "header-last"], x: 66, y: -20 },
+    { operation: "mirrorMove", raw: "mirrorMove [A, <?>](axis1: <?>, axis2: Later)", key: "axis1",
+      order: ["header-last", "axis1"], x: 10, y: 0 },
+    { operation: "mirrorMove", raw: "mirrorMove [A, <?>](axis1: <?>, axis2: Later)", key: "axis1",
+      order: ["axis1", "header-last"], x: 10, y: 0 }
+  ] as const)("preserves duplicate $operation owners and exact list ordinal in either order: $order", async ({
+    operation, raw, order, key, x, y
+  }) => {
+    const initial = body(raw);
+    await setupNative(initial,order[0],"<?>",async({run,replies,doc,host,rust,editor,emit,patches,acknowledge})=>{
+      let expected = initial;
+      let requestId: number | undefined;
+      for (const [turn, cell] of order.entries()) {
+        const before = doc.getText();
+        const prefix = cell === "header-last" ? "[A, " : key + ": ";
+        const from = before.indexOf(prefix + "<?>") + prefix.length;
+        const to = from + 3;
+        expect(before.slice(from,to)).toBe("<?>");
+        const anchor=doc.positionAt(from),active=doc.positionAt(to);
+        Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});
+        await acknowledge();
+        const semantic=await vi.waitFor(async()=>{
+          const snapshot=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,to);
+          if(!snapshot) throw new Error("No current scope for correct stage cell");
+          return snapshot;
+        });
+        const names=semantic.compiled.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name);
+        expect(names).toEqual(expect.arrayContaining(["Later","LaterB","Kept"]));
+        expect(names).not.toContain("After");
+        if (before.includes("[A, A]")) expect(names).toEqual(expect.arrayContaining(["B","AfterB"]));
+        else {expect(names).not.toContain("B");expect(names).not.toContain("AfterB");}
+        await run();
+        const request = await vi.waitFor(()=>{
+          const message = replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(!message?.graphSnapshot || message.requestId===requestId) throw new Error("Exact actionable registered stage frame missing");
+          return message;
+        });
+        requestId=request.requestId;
+        const header=cell==="header-last";
+        expect(request.targetProof).toMatchObject({ oldText:"<?>",range:{from,to},multiplicity:"single",
+          expectedGeometryInterface:header?"path":"point" });
+        expect(Boolean(request.graphSnapshot!.stageHeaderFrame)).toBe(header);
+        const wanted=header?"A":"LaterB";
+        const started=request.graphSnapshot!.result;
+        expect(started.candidateReferences).toContainEqual({base:wanted});
+        await emit(started);
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:wanted}]});
+        await vi.waitFor(()=>expect(patches[turn]).toEqual({from,to,text:wanted}));
+        expected=expected.slice(0,from)+wanted+expected.slice(to);
+        expect(doc.getText()).toBe(expected);
+      }
+      expect(expected).toContain(`${operation} [A, A]`);
+      const complete=await vi.waitFor(async()=>{
+        const candidate=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!candidate||!isLastGoodDslDocument(candidate)) throw new Error("No current checked completed stage");
+        return candidate;
+      });
+      const recipe=(complete.runtimeTransformationRecipes??complete.transformationRecipes)?.[0];
+      expect(recipe?.targets.map(target=>target.source)).toEqual(["A","A"]);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,
+        buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const point=evaluation.computedGeometry.get(complete.document.elements.find(element=>element.name==="After")!.id);
+      if(point?.kind!=="point") throw new Error("No changed dependent in actual Rust");
+      expect(point.x).toBeCloseTo(x);expect(point.y).toBeCloseTo(y);
+      expect(evaluation.computedGeometry.get(complete.document.elements.find(element=>element.name==="AfterB")!.id))
+        .toMatchObject({kind:"point",x:10,y:10});
+      expect(patches).toHaveLength(2);
+    });
+  });
+
+  it("preserves comments, CRLF, and the exact item when only the second target is picked", async ()=>{
+    const raw=body("move [A, <?>, A](from: LaterB, to: Later) // keep both A occurrences").replace(/\n/g,"\r\n");
+    await setupNative(raw,"header-last","<?>",async({run,replies,doc,emit,proof,patches})=>{
+      await run();
+      const request=await vi.waitFor(()=>{
+        const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!message?.graphSnapshot) throw new Error("Missing exact CRLF transformation cell");
+        return message;
+      });
+      const normalizedFrom=raw.slice(0,proof.from).replace(/\r\n/g,"\n").length;
+      expect(request.targetProof).toMatchObject({ oldText:"<?>",range:{from:normalizedFrom,to:normalizedFrom+3},multiplicity:"single" });
+      const started=request.graphSnapshot!.result;
+      expect(started.candidateReferences).toContainEqual({base:"B"});
+      await emit(started);
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
+      expect(doc.getText()).toBe(raw.replace("<?>","B"));
+    });
+  });
+
+  it("does not commit a reflected result from an invalid real axis",async()=>{
+    const raw=body("mirrorMove A(axis1: LaterB, axis2: <?>)").replace("x:0,y:10","x:28,y:0");
+    await setupNative(raw,"axis2","<?>",async({run,replies,doc,emit,patches,rust})=>{
+      await run();
+      const started=await vi.waitFor(()=>{
+        const message=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(!message?.graphSnapshot) throw new Error("Missing exact named axis point slot");
+        return message.graphSnapshot.result;
+      });
+      expect(started.candidateReferences).toContainEqual({base:"Later"});
+      await emit(started);
+      let rustError=false;
+      mocks.evaluateRust=async input=>{
+        const result=await rust.evaluateInput(input);
+        rustError ||= result.errors.length>0;
+        return result;
+      };
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"Later"}]});
+      await vi.waitFor(()=>expect(patches.length+mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(0));
+      expect(rustError).toBe(true);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(raw);
+    });
+  });
+
+  it.each([
+    { operation:"move", raw:"move <?>(from: LaterB, to: Later)", order:["A"], x:38,y:-10, bX:10,bY:10 },
+    { operation:"mirrorMove", raw:"mirrorMove <?>(axis1: LaterB, axis2: Later)", order:["A"],
+      x:14.072398190045249,y:11.402714932126695,bX:10,bY:10 },
+    { operation:"move", raw:"move [B, A, <?>](from: LaterB, to: Later)", order:["B","A","A"],x:66,y:-20,bX:38,bY:0 },
+    { operation:"mirrorMove", raw:"mirrorMove [B, A, <?>](axis1: LaterB, axis2: Later)", order:["B","A","A"],
+      x:10,y:0,bX:7.737556561085974,bY:3.6651583710407243 }
+  ] as const)("confirms $operation single value or nonpalindromic ordinal list $order",async({operation,raw,order,x,y,bX,bY})=>{
+    const source=body(raw);
+    await setupNative(source,"header-last","<?>",async({run,replies,doc,proof,emit,patches,host,rust})=>{
+      await run();
+      const request=await vi.waitFor(()=>{
+        const candidate=replies().findLast(message=>message.type==="referencePickStartRequest");
+        if(!candidate?.graphSnapshot?.stageHeaderFrame)throw new Error("No authoritative private marker frame");
+        return candidate;
+      });
+      expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>",syntax:"transformationTarget",multiplicity:"single"});
+      const started=request.graphSnapshot!.result;
+      expect(started.candidateReferences).toContainEqual({base:"A"});
+      await emit(started);
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:"A"}]});
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A"}]));
+      expect(doc.getText()).toBe(source.slice(0,proof.from)+"A"+source.slice(proof.to));
+      const complete=await vi.waitFor(async()=>{
+        const result=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!result||!isLastGoodDslDocument(result))throw new Error("Canonical whole-target edit did not compile");
+        return result;
+      });
+      const a=complete.document.elements.find(element=>element.name==="A")!;
+      const b=complete.document.elements.find(element=>element.name==="B")!;
+      expect(a.id).not.toBe(b.id);
+      const ownerIds={A:a.id,B:b.id};
+      const recipes=complete.runtimeTransformationRecipes??complete.transformationRecipes??[];
+      expect(recipes).toHaveLength(1);
+      expect(recipes[0]?.construction).toBe(operation);
+      expect(recipes[0]?.targets.map((target,ordinal)=>[ordinal,target.ownerId]))
+        .toEqual(order.map((name,ordinal)=>[ordinal,ownerIds[name]]));
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,
+        buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      for(const [name,wantX,wantY] of [["After",x,y],["AfterB",bX,bY]] as const){
+        const element=complete.document.elements.find(item=>item.name===name)!;
+        const result=evaluation.computedGeometry.get(element.id);
+        if(result?.kind!=="point")throw new Error("Missing production Rust dependent");
+        expect(result.x).toBeCloseTo(wantX);expect(result.y).toBeCloseTo(wantY);
+      }
+    });
   });
 
 });

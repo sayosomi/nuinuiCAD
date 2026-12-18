@@ -1,4 +1,4 @@
-import { extendPhaseSlotForPick } from "./referencePickDraftExecution";
+import { rootStageSlotForPick } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
@@ -288,8 +288,8 @@ export const planVscodeReferencePickSourceEdit = ({
   )) return null;
   if (!references.every((reference) => referenceMatchesTargetShape(targetProof, reference))) return null;
 
-  const extendSlot = extendPhaseSlotForPick(compiled, target);
-  const authoredSeeds = extendSlot?.phase === "extendHeader" ? [] : referencePickSeedReferences(targetProof, authoredRoles);
+  const stageSlot = rootStageSlotForPick(compiled, target);
+  const authoredSeeds = stageSlot?.phase === "stageHeader" ? [] : referencePickSeedReferences(targetProof, authoredRoles);
   const sourceKey = authoredRoles ? referencePickAuthoredReferenceKey : referencePickReferenceKey;
   const candidateKeys = new Set(allowedCandidateReferences.map(sourceKey));
   if (target.syntax === "transformationTarget" && (!authoredSeeds || authoredSeeds.some(reference =>
@@ -323,7 +323,7 @@ export const planVscodeReferencePickSourceEdit = ({
   if (replacement === null) return null;
   const exactGraphDraftSlot = requiresGraphDraftValidation && compiled.unassignedReferenceDraft &&
     compiled.graphUnassignedReferenceTargets && target.multiplicity === "single" &&
-    (target.syntax !== "transformationTarget" || extendSlot?.phase === "extendHeader");
+    (target.syntax !== "transformationTarget" || stageSlot?.phase === "stageHeader");
   if (!exactGraphDraftSlot && !unassignedDraftReplacementIsValid(source, compiled, target.range, replacement)) return null;
   const terminalHole = proveTerminalTangentLineHole(source, compiled, target, terminalGraphRoot);
   if (terminalGraphRoot && !terminalHole) return null;
@@ -343,7 +343,7 @@ export const planVscodeReferencePickSourceEdit = ({
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(isMultilineList || terminalHole || extendSlot ? { preserveWhitespace: true } : {})
+    ...(isMultilineList || terminalHole || stageSlot ? { preserveWhitespace: true } : {})
   };
 };
 

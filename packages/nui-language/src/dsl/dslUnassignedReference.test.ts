@@ -252,5 +252,5 @@ it.each([
   const parsed = parseDsl(text);
   const candidate = compileDslDocument(text, { stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `stage:${index}`])) });
-  expect(candidate.unassignedReferenceDraft?.extendPhase).toBeUndefined();
+  expect(candidate.unassignedReferenceDraft?.rootStagePhase).toBeUndefined();
 });
