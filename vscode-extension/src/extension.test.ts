@@ -20744,6 +20744,8 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2416-contrast-")));
     const rootPath = join(directory, "root.nui");
     const labelPath = join(directory, "label.nui");
+    const unrelatedRootPath = join(directory, "unrelated-root.nui");
+    const unrelatedLabelPath = join(directory, "unrelated-label.nui");
     const root = [
       "nui 1", 'import "./label.nui" as labels',
       "style Ink {", "  color: #FFFFFF,", "}",
@@ -20759,6 +20761,10 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     const document = documentFor(rootPath, `file://${rootPath}`, root);
     document.languageId = "nui";
     const hostDocument = document as unknown as vscode.TextDocument;
+    const unrelatedRoot = root.replace("./label.nui", "./unrelated-label.nui");
+    const unrelatedDocument = documentFor(unrelatedRootPath, `file://${unrelatedRootPath}`, unrelatedRoot);
+    unrelatedDocument.languageId = "nui";
+    const unrelatedHostDocument = unrelatedDocument as unknown as vscode.TextDocument;
     const editor = editorFor(document);
     const registry = createOpenDocumentAnalysisRegistry();
     const host = createVscodeModuleMultiDocumentHost(registry, true);
@@ -20766,6 +20772,8 @@ describe("VS Code Canvas theme warning lifecycle", () => {
     try {
       await writeFile(rootPath, root);
       await writeFile(labelPath, library);
+      await writeFile(unrelatedRootPath, unrelatedRoot);
+      await writeFile(unrelatedLabelPath, library);
       setup(false, editor, [document], undefined, () => host.start(),
         (context, focus) => activate(context, focus, registry));
       panel = openPanelFor(editor);
@@ -20789,17 +20797,101 @@ describe("VS Code Canvas theme warning lifecycle", () => {
         message: expect.stringContaining("Caption"),
         range: { start: { line: 3, character: 9 }, end: { line: 3, character: 16 } },
       }]);
-      await writeFile(labelPath, library.replace("#FFFFFF", "#111111"));
-      const before = host.diagnosticsStateFor(hostDocument).rootGeneration;
+      // The VS Code watcher callback returns void. Observe and await the real
+      // host operation it starts instead of polling for a generation change.
+      const lifecycle = host as unknown as {
+        savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void>;
+        readSavedSnapshot(uri: vscode.Uri): Promise<DependencySavedSourceSnapshot>;
+        retireRootStates(rootIds: readonly ReturnType<typeof canonicalVscodeDocumentId>[]): void;
+        activateRoot(document: vscode.TextDocument): Promise<void>;
+      };
+      mocks.textDocuments.push(unrelatedDocument);
+      emitDocumentOpen(unrelatedDocument);
+      await lifecycle.activateRoot(unrelatedHostDocument);
+      const rootState = host.diagnosticsStateFor(hostDocument);
+      const unrelatedState = host.diagnosticsStateFor(unrelatedHostDocument);
+      if (rootState.status !== "current" || rootState.owner !== "multi-document" ||
+          unrelatedState.status !== "current" || unrelatedState.owner !== "multi-document") {
+        throw new Error("Expected current graphs for the affected and unrelated roots");
+      }
+      const labelUri = vscode.Uri.file(labelPath);
+      const labelId = canonicalVscodeDocumentId(labelUri);
+      const beforeFingerprint = savedSourceFingerprintFromHost(
+        `sha256:${createHash("sha256").update(library).digest("hex")}`
+      );
+      expect(rootState.snapshot.graph.dependencyFingerprints.get(labelId)).toBe(beforeFingerprint);
+      expect(unrelatedState.snapshot.graph.dependencyFingerprints.has(labelId)).toBe(false);
+
+      const changes = vi.spyOn(lifecycle, "savedFileChanged");
+      const retire = vi.spyOn(lifecycle, "retireRootStates");
+      const activateSavedRoot = vi.spyOn(lifecycle, "activateRoot");
       const notify = mocks.savedFileWatchers.at(-1)?.change;
-      expect(notify).toBeTypeOf("function");
-      notify?.(vscode.Uri.file(labelPath));
-      await vi.waitFor(() => {
-        const current = host.diagnosticsStateFor(hostDocument);
-        expect(current).toMatchObject({ status: "current", owner: "multi-document" });
-        expect(current.rootGeneration).toBeGreaterThan(before);
-        expect(latestRootWarnings()).toEqual([]);
+      if (!notify) throw new Error("Expected saved file change watcher");
+      const notifyAndGetSettlement = (call: number): Promise<void> => {
+        notify(labelUri);
+        expect(changes).toHaveBeenNthCalledWith(call, labelUri, "change");
+        return changes.mock.results[call - 1]!.value;
+      };
+
+      const initialWarnings = latestRootWarnings();
+      await notifyAndGetSettlement(1);
+      expect(retire).not.toHaveBeenCalled();
+      expect(activateSavedRoot).not.toHaveBeenCalled();
+      expect(host.diagnosticsStateFor(hostDocument).rootGeneration).toBe(rootState.rootGeneration);
+      expect(host.diagnosticsStateFor(unrelatedHostDocument).rootGeneration).toBe(unrelatedState.rootGeneration);
+      expect(latestRootWarnings()).toEqual(initialWarnings);
+
+      const changedLibrary = library.replace("#FFFFFF", "#111111");
+      const changedFingerprint = savedSourceFingerprintFromHost(
+        `sha256:${createHash("sha256").update(changedLibrary).digest("hex")}`
+      );
+      await writeFile(labelPath, changedLibrary);
+      const readSavedSnapshot = lifecycle.readSavedSnapshot.bind(lifecycle);
+      let releaseRead!: () => void;
+      const holdRead = new Promise<void>(resolve => { releaseRead = resolve; });
+      let capturedRead!: (snapshot: DependencySavedSourceSnapshot) => void;
+      let rejectRead!: (error: unknown) => void;
+      const observedRead = new Promise<DependencySavedSourceSnapshot>((resolve, reject) => {
+        capturedRead = resolve;
+        rejectRead = reject;
       });
+      vi.spyOn(lifecycle, "readSavedSnapshot").mockImplementationOnce(async uri => {
+        try {
+          const snapshot = await readSavedSnapshot(uri);
+          capturedRead(snapshot);
+          await holdRead;
+          return snapshot;
+        } catch (error) {
+          rejectRead(error);
+          throw error;
+        }
+      });
+      const settlement = notifyAndGetSettlement(2);
+      try {
+        const observed = await Promise.race([observedRead, settlement.then(() => {
+          throw new Error("Saved file watcher completed without reading the changed file");
+        })]);
+        expect(observed).toMatchObject({ documentId: labelId, savedSourceFingerprint: changedFingerprint });
+        expect(retire).not.toHaveBeenCalled();
+        expect(activateSavedRoot).not.toHaveBeenCalled();
+        expect(host.diagnosticsStateFor(hostDocument).rootGeneration).toBe(rootState.rootGeneration);
+        expect(latestRootWarnings()).toEqual(initialWarnings);
+      } finally {
+        releaseRead();
+        await settlement;
+      }
+
+      expect(retire).toHaveBeenCalledExactlyOnceWith([canonicalVscodeDocumentId(hostDocument.uri)]);
+      expect(activateSavedRoot).toHaveBeenCalledExactlyOnceWith(hostDocument);
+      const current = host.diagnosticsStateFor(hostDocument);
+      expect(current).toMatchObject({ status: "current", owner: "multi-document" });
+      expect(current.rootGeneration).toBeGreaterThan(rootState.rootGeneration);
+      if (current.status !== "current" || current.owner !== "multi-document") {
+        throw new Error("Expected the rebuilt root to have a current graph");
+      }
+      expect(current.snapshot.graph.dependencyFingerprints.get(labelId)).toBe(changedFingerprint);
+      expect(host.diagnosticsStateFor(unrelatedHostDocument).rootGeneration).toBe(unrelatedState.rootGeneration);
+      expect(latestRootWarnings()).toEqual([]);
     } finally {
       panel?.dispose();
       host.dispose();
