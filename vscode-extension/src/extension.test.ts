@@ -7254,6 +7254,19 @@ describe("VS Code production document lifecycle", () => {
         emitDocumentChange(doc);
         return true;
       });
+      editor.edit.mockImplementation(async (callback, options) => {
+        expect(options).toEqual({undoStopBefore:true, undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range,text] = editor.editBuilder.replace.mock.calls[0]!;
+        const edit = {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
+        edits.push(edit);
+        doc.setSourceText(doc.getText().slice(0,edit.from)+edit.text+doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
       const canvas = panel = openPanelFor(editor);
       canvas.webview.postMessage.mockResolvedValue(true);
       const main = messageHandlerFor(canvas);
@@ -26228,13 +26241,27 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
       const patches: {from: number; to: number; text: string}[] = [];
+      editor.edit.mockImplementation(async (callback, options) => {
+        expect(options).toEqual({undoStopBefore:true, undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range,text] = editor.editBuilder.replace.mock.calls[0]!;
+        const edit = {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
+        patches.push(edit);
+        doc.setSourceText(doc.getText().slice(0,edit.from)+edit.text+doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      // Completed operands still take the ordinary editor command route.
       mocks.executeCommand.mockImplementation(async (name, args) => {
         if (name !== "editor.action.insertSnippet") return undefined;
         expect(args.ranges).toHaveLength(1);
-        const range = args.ranges[0];
-        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        const [range] = args.ranges;
+        const edit = {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text:args.snippet as string};
         patches.push(edit);
-        doc.setSourceText(doc.getText().slice(0, edit.from) + edit.text + doc.getText().slice(edit.to));
+        doc.setSourceText(doc.getText().slice(0,edit.from)+edit.text+doc.getText().slice(edit.to));
         doc.version++;
         emitDocumentChange(doc);
         return true;
@@ -27493,11 +27520,13 @@ describe("#2570 S2b2 registered mutation contract", () => {
         (context, focus) => {context.subscriptions.push(reg); activate(context, focus, reg);});
       mocks.showTextDocument.mockResolvedValue(editor);
       const patches:{from:number;to:number;text:string}[]=[];
-      mocks.executeCommand.mockImplementation(async(name,args)=>{
-        if(name!=="editor.action.insertSnippet")return undefined;
-        expect(args.ranges).toHaveLength(1);
-        const [range]=args.ranges;
-        const edit={from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text:args.snippet as string};
+      editor.edit.mockImplementation(async (callback, options) => {
+        expect(options).toEqual({undoStopBefore:true, undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range,text] = editor.editBuilder.replace.mock.calls[0]!;
+        const edit = {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
         patches.push(edit);
         doc.setSourceText(doc.getText().slice(0,edit.from)+edit.text+doc.getText().slice(edit.to));
         doc.version++;

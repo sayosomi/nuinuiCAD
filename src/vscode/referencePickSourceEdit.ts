@@ -339,20 +339,18 @@ export const planVscodeReferencePickSourceEdit = ({
     if (map.invalidContinuationLines.length || map.statements.length !== 1 ||
         map.statements[0]?.range.from !== 0 || map.statements[0]?.range.to !== candidate.length) return null;
   }
-  const authoredOwner = compiled.statements[target.sourceAnchor.statementIndex];
+  // Workbench snippet insertion can decline or mirror an already active
+  // snippet's placeholders. A proved draft marker is a literal one-cell
+  // document transaction, regardless of the construct that owns the slot.
   const literalDraftMarker = targetProof.oldText === "<?>" && exactGraphDraftSlot &&
-    (authoredOwner?.kind === "extract" && authoredOwner.declaration === "extract" ||
-      authoredOwner?.kind === "typedDeclaration" && !!compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId ||
-      authoredOwner?.kind === "element" && !!compiled.unassignedReferenceDraft?.missingScalarGeometryCoordinateId) &&
-    compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot=>
-      slot.range.from === target.range.from && slot.range.to === target.range.to);
-  const textMeasurementSlot = exactGraphDraftSlot && compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>
-    (slot.structuredSlot?.field === "lengthReceiver" || slot.textMeasurementAnchor) && slot.range.from === target.range.from && slot.range.to === target.range.to);
+    compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>
+      slot.range.from === target.range.from && slot.range.to === target.range.to &&
+      slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface);
   return {
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(isMultilineList || terminalHole || stageSlot || literalDraftMarker || textMeasurementSlot ? { preserveWhitespace: true } : {})
+    ...(isMultilineList || terminalHole || stageSlot || literalDraftMarker ? { preserveWhitespace: true } : {})
   };
 };
 
