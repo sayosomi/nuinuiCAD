@@ -2077,6 +2077,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const releasedIds = new Set<string>();
     const releasedElements = new Set<ElementId>();
     const completedPartElements: ElementId[] = [];
+    const completedLengthLabels: ElementId[] = [];
+    const lengthLabelIds = new Set([...(compiled.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) => {
+      const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      return id && slots.some(slot => slot.structuredSlot?.field === "lengthReceiver") ? [id] : [];
+    }));
     for (const id of previouslyExcluded) {
       const index = execution.statementMap.statementIndexByStatementId?.get(id);
       if (index === undefined) continue;
@@ -2085,6 +2090,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       releasedIds.add(id);
       const elementId = execution.statementMap.elementIdByStatementIndex.get(index);
       if (elementId) releasedElements.add(elementId);
+      if (lengthLabelIds.has(id)) {
+        if (!elementId || statement.kind !== "element" || statement.type !== "text") return false;
+        completedLengthLabels.push(elementId);
+      }
       if (statement.kind === "element" && (statement.extractPart?.declaration === "transformCopy" || statement.extractPart?.declaration === "extract")) {
         if (!elementId) return false;
         completedPartElements.push(elementId);
@@ -2133,7 +2142,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
     const completingAngle = !remaining.length ? compiled.unassignedReferenceDraft.missingAngleBindingId : undefined;
-    if (!completedPartElements.length && !stagePhase && !completingAngle) return true;
+    if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingAngle) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2194,6 +2203,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       return Boolean(enabled && observed &&
         !evaluated.errors.some(error => releasedElements.has(error.elementId)) &&
         !evaluated.geometryValueErrors?.some(error => releasedIds.has(error.occurrence.sourceStatementId)) &&
+        completedLengthLabels.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.get(id)?.kind === "text")) &&
         completedPartElements.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.has(id))) &&
         exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact());
     } catch {

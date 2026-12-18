@@ -275,6 +275,29 @@ describe("#2570 root Text anchor marker", () => {
   });
 });
 
+describe("#2570 Text interpolation length receiver", () => {
+  const refs = (text: string) => parseDsl(text).statements.flatMap(s => s.attrs.flatMap(a => a.structuredReferenceMarkers ?? []));
+  it("uses stable interpolation positions and exact receiver bytes", () => {
+    const input = fixture + 'text T = label(text: "literal <?> / ${<?>#length} / ${<?>#length}", anchor: A, size: 3)';
+    const markers = refs(input);
+    expect(markers).toHaveLength(2);
+    for (const marker of markers) {
+      expect(marker).toMatchObject({ field: "lengthReceiver", geometryInterface: "path" });
+      const [span] = marker.physicalSpan.segments;
+      expect(input.slice(span!.from, span!.to + 7)).toBe("<?>#length");
+    }
+    for (const index of [0,1]) {
+      const [span] = markers[index]!.physicalSpan.segments;
+      const filled = input.slice(0,span!.from)+"L"+input.slice(span!.to);
+      expect(refs(filled).map(marker=>marker.index)).toEqual([markers[1-index]!.index]);
+    }
+  });
+
+  it.each(["literal <?>", "${<?>}", "${<?>#x}", "${<?>#length + 1}"])("does not admit %s", raw => {
+    expect(refs(fixture + `text T = label(text: "${raw}", anchor: A, size: 3)`)).toEqual([]);
+  });
+});
+
 describe("#2570 Extract head markers", () => {
   it("keeps exact original part ordinals and maps only range fields to intentional holes", async () => {
     const { extractUnassignedSlotsFor } = await import("./dslUnassignedReference");

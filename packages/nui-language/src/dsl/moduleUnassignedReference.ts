@@ -1,3 +1,7 @@
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
+import { parseDslSourceReference } from "./dslReferenceTokens";
+import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import type { DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
@@ -12,7 +16,7 @@ export type GraphUnassignedReferenceTarget = {
   range: { from: number; to: number };
   phase?: "stageHeader" | "stagePoint";
   stageOrdinal?: number;
-  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right"; name?: string };
+  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver"; name?: string };
   exampleInstanceIds?: readonly string[];
 };
 
@@ -158,7 +162,28 @@ const resolveOrdinaryGraphUnassignedReferences = (
       context.graph.rootSource.sourceRevision !== authored.sourceRevision ||
       context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
       statement?.kind !== "element" || root.statements[index] !== statement) return [];
+  const hasLengthReceiver = statement.attrs.some(attribute =>
+    attribute.structuredReferenceMarkers?.some(marker => marker.field === "lengthReceiver"));
+  if (hasLengthReceiver && statement.attrs.some(attribute => attribute.unassignedReference)) return [];
   return statement.attrs.flatMap(attribute => {
+    if (attribute.structuredReferenceMarkers?.some(marker => marker.field === "lengthReceiver")) {
+      const scan = scanLabelTextTemplate(attribute.value, { start: 0, end: attribute.value.length });
+      if (!scan || scan.kind === "error" || scan.concatenated) return [];
+      for (const segment of scan.segments) {
+        if (segment.kind !== "hole") continue;
+        const content = attribute.value.slice(segment.contentSpan.start, segment.contentSpan.end);
+        if (content === `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#length`) continue;
+        const suffix = "#length";
+        if (!content.endsWith(suffix)) return [];
+        const parsed = parseDslSourceReference(content.slice(0, -suffix.length));
+        if (parsed.kind !== "valid" || parsed.reference.property !== null ||
+            parsed.reference.occurrenceIndex !== null || parsed.reference.path.absolute ||
+            parsed.reference.path.segments.length !== 1) return [];
+        const lookup = resolveSourceLexicalPath(root.sourceLexicalNamespace, index, parsed.reference.path);
+        if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
+            !isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(authored.statements[lookup.declaration.statementIndex]), "path")) return [];
+      }
+    }
     if (attribute.structuredReferenceMarkers?.length)
       return structuredGraphTargets(authored, attribute.key, attribute.structuredReferenceMarkers);
     const marker = attribute.unassignedReference;

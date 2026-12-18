@@ -119,7 +119,11 @@ order; each confirmed pick changes only that argument.
 
 A file-scope `text Note = label(text: "Note", anchor: <?>, size: 3)`
 can leave its anchor point for Reference Pick. A quoted `<?>` remains
-ordinary text, and the anchor marker does not change interpolation syntax.
+ordinary text. In a file-scope label interpolation such as
+`text Note = label(text: "${<?>#length}", anchor: A, size: 3)`,
+Reference Pick fills only the receiver, leaving `#length` unchanged.
+The receiver must support path length. A label with an unfilled receiver
+does not appear in the current drawing.
 
 A marker can also occupy one item of a named geometry-reference list, as in
 `line Edge = polyline(points: [<?>, Corner, <?>])`. In a Bézier construction,

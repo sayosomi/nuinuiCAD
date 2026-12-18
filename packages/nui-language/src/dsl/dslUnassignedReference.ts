@@ -1,3 +1,4 @@
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { createCadElement } from "../model/elementFactory";
 import { dslValueTypeForParameterDefinition, findParameterDefinition } from "../parameters/parameterDefinitions";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
@@ -87,6 +88,23 @@ export const structuredReferenceMarkersFor = (
   project: (span: DslSpan) => DslPhysicalSpan | null
 ): readonly DslStructuredReferenceMarker[] | undefined => {
   if (!attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return undefined;
+  if (!statement.enclosing && !statement.exported && !statement.extractPart && statement.type === "text" &&
+      statement.category === "text" && statement.construction === "label" && attr.key === "text") {
+    const scan = scanLabelTextTemplate(attr.value, { start: 0, end: attr.value.length });
+    if (!scan || scan.kind === "error" || scan.concatenated) return undefined;
+    const markers: DslStructuredReferenceMarker[] = [];
+    for (const [index, segment] of scan.segments.entries()) {
+      if (segment.kind !== "hole" || segment.stringOperand) continue;
+      const content = attr.value.slice(segment.contentSpan.start, segment.contentSpan.end);
+      if (content !== `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#length`) continue;
+      const start = attr.valueStart + segment.contentSpan.start;
+      const span = { start, end: start + UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length };
+      const physicalSpan = project(span);
+      if (!physicalSpan || physicalSpan.segments.length !== 1) return undefined;
+      markers.push({ index, field: "lengthReceiver", geometryInterface: "path", span, physicalSpan });
+    }
+    return markers.length ? markers : undefined;
+  }
   const operand = structuredOperand(statement, attr);
   if (!operand) return undefined;
   const markers: DslStructuredReferenceMarker[] = [];
@@ -233,6 +251,7 @@ export const unassignedReferenceBindingInput = (authored: ParseDslResult) => {
       }
       for (const marker of markers) publish(marker.span, marker.physicalSpan);
       if (statement.kind !== "element") return [];
+      if (markers.some(marker => marker.field === "lengthReceiver")) { removedPayload.add(attr.key); return []; }
       const operand = structuredOperand(statement, attr);
       const hidden = new Set(markers.map(marker => marker.index));
       const retained = operand?.entries.filter((_, index) => !hidden.has(index)) ?? [];

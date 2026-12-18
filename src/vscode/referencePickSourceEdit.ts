@@ -345,11 +345,13 @@ export const planVscodeReferencePickSourceEdit = ({
       authoredOwner?.kind === "typedDeclaration" && !!compiled.unassignedReferenceDraft?.missingAngleBindingId) &&
     compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot=>
       slot.range.from === target.range.from && slot.range.to === target.range.to);
+  const lengthReceiver = exactGraphDraftSlot && compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>
+    slot.structuredSlot?.field === "lengthReceiver" && slot.range.from === target.range.from && slot.range.to === target.range.to);
   return {
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(isMultilineList || terminalHole || stageSlot || literalDraftMarker ? { preserveWhitespace: true } : {})
+    ...(isMultilineList || terminalHole || stageSlot || literalDraftMarker || lengthReceiver ? { preserveWhitespace: true } : {})
   };
 };
 
