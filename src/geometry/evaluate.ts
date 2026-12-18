@@ -2766,15 +2766,6 @@ export const evaluateElements = (
     const inspectionErrorCount = selectedCoordinate ? errors.length : undefined;
     const previousInspectedGeometry = selectedCoordinate ? computedGeometry.get(element.id) : undefined;
     const numericEntriesForElement = numericBindingEntriesByElementId?.get((sourceElement ?? element).id);
-    // Only an exact root with an unmaterialized legacy operand is admitted.
-    // Generated and same-slot sidecars need independent carrier/frame evidence.
-    const legacySelected = legacySelector?.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
-      legacySelector.elementId === element.id && (element.type === "freePoint" ||
-        (element.type === "line" || element.type === "polyline" || element.type === "bezierCurve") && !linearMutationEnabled) &&
-      !element.parentGroupId && !sourceElement && !ancestorOccurrencePath.length && ++legacyAttempts === 1 &&
-      !numericEntriesForElement?.some(entry => entry.parameterKey === legacySelector.parameterKey)
-      ? legacySelector : undefined;
-    const legacyRaw = legacySelected ? getParameterValue(element, legacySelected.parameterKey) as NumericValue | undefined : undefined;
     const rawLiteralSlot = selectedCoordinate?.ownerKind === "drawableNumericLiteral"
       ? getParameterValue(element, selectedCoordinate.parameterKey) : undefined;
     const canObserveLiteral = selectedCoordinate?.ownerKind === "drawableNumericLiteral" &&
@@ -4184,13 +4175,6 @@ export const evaluateElements = (
 
     const mutationTargetIds = geometryMutationTargetIds(elementToEvaluate);
     const errorCountBeforeElementEvaluation = errors.length;
-    const legacyOperand = legacySelected ? getParameterValue(elementToEvaluate, legacySelected.parameterKey) as NumericValue | undefined : undefined;
-    const legacyOperator = typeof legacyOperand === "object" && typeof legacyRaw === "object" && legacySelected &&
-      legacyOperand.expression === legacyRaw.expression && !legacyRaw.resolvedReferences?.length && !legacyOperand.resolvedReferences?.length &&
-      legacyOperand.expression.length === legacySelected.rootSpan.end &&
-      (legacySelected.consumedOperand ? /^[0-9.(]/.test(legacyOperand.expression[legacySelected.targetSpan.start] ?? "") :
-        isNumericArithmeticOperator(legacyOperand.expression.slice(legacySelected.targetSpan.start, legacySelected.targetSpan.end)))
-      ? legacySelected : undefined;
     evaluateRuntimeDrawable(elementToEvaluate, {
       computedGeometry,
       resolveGeometrySnapshot: selectedTransformationGeometry,
@@ -4201,51 +4185,6 @@ export const evaluateElements = (
       disabledByGroupId,
       localVariables,
       elements: runtimeElements,
-      ...(legacyOperator ? { observeLegacyPointCoordinate: {
-        key: legacyOperator.parameterKey,
-        operator: legacyOperator.targetSpan,
-        ...(legacyOperator.consumedOperand ? { consumedOperand: true as const } : {}),
-        applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => {
-          const geometry = computedGeometry.get(elementToEvaluate.id);
-          const key = legacyOperator.parameterKey;
-          const polylineSlot = geometry?.kind === "polyline" ? legacyPolylineCoordinate(key) : undefined;
-          const polylinePoint = geometry?.kind === "polyline" && polylineSlot
-            ? (polylineSlot.index === 0 ? geometry.segments[0]?.start : geometry.segments[polylineSlot.index - 1]?.end)
-            : undefined;
-          const knot = geometry?.kind === "bezierCurve" ? legacyBezierCoordinate(key) : undefined;
-          let committedKnotValue: number | undefined;
-          if (geometry?.kind === "bezierCurve" && knot) {
-            const indices = geometry.intermediateSlotIds?.flatMap((id, index) => id === knot.id ? [index] : []) ?? [];
-            if (indices.length === 1) {
-              const index = indices[0]!;
-              const handles: unknown = "intermediateHandleParameters" in geometry &&
-                Array.isArray(geometry.intermediateHandleParameters) ? geometry.intermediateHandleParameters[index] : undefined;
-              if (handles && typeof handles === "object" && "slotId" in handles && handles.slotId === knot.id) {
-                if (knot.field === "point:x" || knot.field === "point:y") {
-                  const before = geometry.segments[index]?.end;
-                  const after = geometry.segments[index + 1]?.start;
-                  const anchorId = `${elementToEvaluate.id}:intermediate:${knot.id}`;
-                  const axis = knot.field === "point:x" ? "x" : "y";
-                  if (before?.elementId === anchorId && after?.elementId === anchorId &&
-                    Object.is(before[axis], after[axis])) committedKnotValue = before[axis];
-                } else {
-                  const handleValue: unknown = Reflect.get(handles, knot.field);
-                  if (typeof handleValue === "number" && Number.isFinite(handleValue)) committedKnotValue = handleValue;
-                }
-              }
-            }
-          }
-          const committedCoordinate = geometry?.kind === "point" && (key === "x" || key === "y") ? geometry[key] :
-            geometry?.kind === "line" && key === "startPoint:x" ? geometry.start.x :
-            geometry?.kind === "line" && key === "startPoint:y" ? geometry.start.y :
-            geometry?.kind === "line" && key === "endPoint:x" ? geometry.end.x :
-            geometry?.kind === "line" && key === "endPoint:y" ? geometry.end.y :
-            polylinePoint && polylineSlot ? polylinePoint[polylineSlot.axis] : committedKnotValue;
-          if (geometry && Object.is(committedCoordinate, coordinate)) {
-            legacyTerminal = { geometry, coordinate, ...reduction };
-          }
-        }
-      } } : {}),
       ...(selectedCoordinate?.ownerKind === "drawableNumericLiteral" && canObserveLiteral
         ? { observeLiteralNumericParameter: {
             key: selectedCoordinate.parameterKey,
@@ -5229,6 +5168,94 @@ export const evaluateElements = (
   if (geometryValueProgram.length > 0 && !linearMutationOrderingActive && !hasGeometryPropertyTimeline) {
     reorderPendingElements(pendingElements);
   }
+  // Only a selected request installs this dispatcher. The ordinary scheduler
+  // calls the same worker directly; its drawable evaluation carries no root
+  // legacy selector, source-value read, receipt state, or context spread.
+  const legacyRoot = legacySelector && elementsById.get(legacySelector.elementId);
+  const selectedRoot = legacyRoot && !legacyRoot.parentGroupId &&
+    legacySelector.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
+    (legacyRoot.type === "freePoint" ||
+      (legacyRoot.type === "line" || legacyRoot.type === "polyline" || legacyRoot.type === "bezierCurve") && !linearMutationEnabled) &&
+    !numericBindingEntriesByElementId?.get(legacyRoot.id)?.some(entry => entry.parameterKey === legacySelector.parameterKey)
+    ? legacySelector : undefined;
+  const evaluateScheduledElement = selectedRoot && legacyRoot ? (element: CadElement) => {
+    if (element.id !== legacyRoot.id) return evaluateRuntimeElement(element);
+    if (++legacyAttempts !== 1 || element !== legacyRoot) return evaluateRuntimeElement(element);
+    const selected = selectedRoot;
+    const legacyRaw = getParameterValue(element, selected.parameterKey) as NumericValue | undefined;
+    const ordinaryEvaluate = evaluateRuntimeDrawable;
+    let receipt: typeof legacyTerminal;
+    evaluateRuntimeDrawable = (runtime, context, registries) => {
+      if (runtime.id !== element.id) return ordinaryEvaluate(runtime, context, registries);
+      const previous = computedGeometry.get(runtime.id);
+      const errorCount = errors.length;
+      const legacyOperand = getParameterValue(runtime, selected.parameterKey) as NumericValue | undefined;
+      const legacyOperator = typeof legacyOperand === "object" && typeof legacyRaw === "object" &&
+        legacyOperand.expression === legacyRaw.expression && !legacyRaw.resolvedReferences?.length && !legacyOperand.resolvedReferences?.length &&
+        legacyOperand.expression.length === selected.rootSpan.end &&
+        (selected.consumedOperand ? /^[0-9.(]/.test(legacyOperand.expression[selected.targetSpan.start] ?? "") :
+          isNumericArithmeticOperator(legacyOperand.expression.slice(selected.targetSpan.start, selected.targetSpan.end)))
+        ? selected : undefined;
+      if (!legacyOperator) return ordinaryEvaluate(runtime, context, registries);
+      ordinaryEvaluate(runtime, {
+        ...context,
+        observeLegacyPointCoordinate: {
+          key: legacyOperator.parameterKey,
+          operator: legacyOperator.targetSpan,
+          ...(legacyOperator.consumedOperand ? { consumedOperand: true as const } : {}),
+          applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => {
+            const geometry = computedGeometry.get(runtime.id);
+            const key = legacyOperator.parameterKey;
+            const polylineSlot = geometry?.kind === "polyline" ? legacyPolylineCoordinate(key) : undefined;
+            const polylinePoint = geometry?.kind === "polyline" && polylineSlot
+              ? (polylineSlot.index === 0 ? geometry.segments[0]?.start : geometry.segments[polylineSlot.index - 1]?.end)
+              : undefined;
+            const knot = geometry?.kind === "bezierCurve" ? legacyBezierCoordinate(key) : undefined;
+            let committedKnotValue: number | undefined;
+            if (geometry?.kind === "bezierCurve" && knot) {
+              const indices = geometry.intermediateSlotIds?.flatMap((id, index) => id === knot.id ? [index] : []) ?? [];
+              if (indices.length === 1) {
+                const index = indices[0]!;
+                const handles: unknown = "intermediateHandleParameters" in geometry &&
+                  Array.isArray(geometry.intermediateHandleParameters) ? geometry.intermediateHandleParameters[index] : undefined;
+                if (handles && typeof handles === "object" && "slotId" in handles && handles.slotId === knot.id) {
+                  if (knot.field === "point:x" || knot.field === "point:y") {
+                    const before = geometry.segments[index]?.end;
+                    const after = geometry.segments[index + 1]?.start;
+                    const anchorId = `${runtime.id}:intermediate:${knot.id}`;
+                    const axis = knot.field === "point:x" ? "x" : "y";
+                    if (before?.elementId === anchorId && after?.elementId === anchorId &&
+                      Object.is(before[axis], after[axis])) committedKnotValue = before[axis];
+                  } else {
+                    const handleValue: unknown = Reflect.get(handles, knot.field);
+                    if (typeof handleValue === "number" && Number.isFinite(handleValue)) committedKnotValue = handleValue;
+                  }
+                }
+              }
+            }
+            const committedCoordinate = geometry?.kind === "point" && (key === "x" || key === "y") ? geometry[key] :
+              geometry?.kind === "line" && key === "startPoint:x" ? geometry.start.x :
+              geometry?.kind === "line" && key === "startPoint:y" ? geometry.start.y :
+              geometry?.kind === "line" && key === "endPoint:x" ? geometry.end.x :
+              geometry?.kind === "line" && key === "endPoint:y" ? geometry.end.y :
+              polylinePoint && polylineSlot ? polylinePoint[polylineSlot.axis] : committedKnotValue;
+            if (geometry && Object.is(committedCoordinate, coordinate)) {
+              receipt = { geometry, coordinate, ...reduction };
+            }
+          }
+        }
+      }, registries);
+      if (receipt && receipt.geometry !== previous && errors.length === errorCount) {
+        legacyTerminal = receipt;
+      }
+    };
+    try {
+      evaluateRuntimeElement(element);
+    } finally {
+      evaluateRuntimeDrawable = ordinaryEvaluate;
+    }
+  } : evaluateRuntimeElement;
+
   let evaluationPosition = 0;
   while (pendingElements.length > 0) {
     let element: CadElement;
@@ -5262,7 +5289,7 @@ export const evaluateElements = (
     // the owner's geometry. Statement positions are integer indexes, so the
     // half-step excludes the current declaration itself.
     evaluateReadyTransformationRecipes();
-    evaluateRuntimeElement(element);
+    evaluateScheduledElement(element);
     evaluateReadyTransformationRecipes();
   }
 
