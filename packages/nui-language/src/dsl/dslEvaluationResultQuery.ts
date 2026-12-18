@@ -4540,6 +4540,7 @@ export const isCurrentSelectedLegacyNumericInspectionSelector = (
 
 /** Internal generic-only target; not admitted by the Host or transport. */
 export type DslGeneratedLegacyRangeTarget = {
+  executionMode: "generic" | "ordered";
   ownerStatementId: string;
   ownerElementId: string;
   scopeId: string;
@@ -4555,7 +4556,7 @@ export const queryDslGeneratedLegacyRangeTarget = (
   const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
   const { statementMap, bindingVersions, bindingAnalysis } = compiled;
   if (!site || site.end - site.start !== 1 || !statementMap || !bindingVersions || !bindingAnalysis ||
-      compiled.moduleRuntimeContext || bindingVersions.requiresExecutionOrdering) return null;
+      compiled.moduleRuntimeContext) return null;
   const statement = compiled.statements[site.start];
   if (statement?.kind !== "element" || statement.type !== "freePoint" || !statement.enclosing) return null;
   const opening = statement.enclosing.statementIndex;
@@ -4586,6 +4587,32 @@ export const queryDslGeneratedLegacyRangeTarget = (
       binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId ||
       binder.declaredType?.kind !== "number" || binder.name !== slot.name ||
       !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
+  if (bindingVersions.requiresExecutionOrdering) {
+    // Global ordering does not imply this loop has an ordered scheduler Exit.
+    let remaining = maxInspectionNodes;
+    let orderedOwner = false;
+    for (const bindings of catalog.bindingsByEffectiveScopeAndName.get(scopeId)?.values() ?? []) {
+      for (const candidate of bindings) {
+        if (--remaining < 0) return null;
+        if (candidate.kind !== "typed" ||
+            compiled.statements[candidate.statementIndex]?.enclosing?.statementIndex !== opening) continue;
+        for (const id of bindingVersions.versionIdsByBindingId.get(candidate.id) ?? []) {
+          if (--remaining < 0) return null;
+          const version = bindingVersions.versionsById.get(id);
+          const owner = version?.control.ownerChain[0];
+          if (version?.scopeId === scopeId && version.control.ownerChain.length === 1 &&
+              owner?.kind === "forGroup" && owner.ownerStatementId === ownerStatementId && owner.scopeId === scopeId &&
+              (!owner.iterationBindingId || owner.iterationBindingId === iterationBindingId)) {
+            orderedOwner = true;
+            break;
+          }
+        }
+        if (orderedOwner) break;
+      }
+      if (orderedOwner) break;
+    }
+    if (!orderedOwner) return null;
+  }
   const source = selectLegacyCoordinateArithmeticTargetAtCaret(compiled, {
     sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
   }, template.id, site.local, site.offset);
@@ -4593,7 +4620,8 @@ export const queryDslGeneratedLegacyRangeTarget = (
   const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(site.start, source.key));
   if (!binding || binding.typedExpression || binding.expression !== source.expression ||
       !binding.references.some(reference => reference.bindingId === iterationBindingId && reference.physicalNameSpan)) return null;
-  return { ownerStatementId, ownerElementId, scopeId, iterationBindingId, templateStatementId, source: { ...source, key: source.key } };
+  return { executionMode: bindingVersions.requiresExecutionOrdering ? "ordered" : "generic",
+    ownerStatementId, ownerElementId, scopeId, iterationBindingId, templateStatementId, source: { ...source, key: source.key } };
 };
 
 /** Reads a terminal result only. Root is the final coordinate; the returned

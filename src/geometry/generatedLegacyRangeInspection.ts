@@ -25,7 +25,7 @@ export const generatedLegacyRangeTerminalSelector = (target: DslGeneratedLegacyR
   ownerStatementId: target.ownerStatementId,
   scopeId: target.scopeId,
   iterationBindingId: target.iterationBindingId,
-  requiresExecutionOrdering: false,
+  requiresExecutionOrdering: target.executionMode === "ordered",
   selected: { kind: "binder" }
 });
 
@@ -57,8 +57,9 @@ const span = (value: unknown): value is GeneratedLegacyRangeRow["span"] =>
   record(value, ["start", "end"]) && integer(value.start) && integer(value.end) && value.start < value.end;
 
 export const parseGeneratedLegacyRangeSelector = (value: unknown): GeneratedLegacyRangeSelector | undefined => {
-  if (!record(value, ["ownerElementId", "ownerStatementId", "ownerStatementIndex", "scopeId", "iterationBindingId",
+  if (!record(value, ["executionMode", "ownerElementId", "ownerStatementId", "ownerStatementIndex", "scopeId", "iterationBindingId",
     "templateElementId", "templateStatementId", "templateStatementIndex", "parameterKey", "normalizedExpression", "operatorSpan"]) ||
+      (value.executionMode !== "generic" && value.executionMode !== "ordered") ||
       !id(value.ownerElementId) || !id(value.ownerStatementId) || !id(value.templateElementId) ||
       !id(value.templateStatementId) || value.ownerElementId === value.templateElementId ||
       value.ownerStatementId === value.templateStatementId ||
@@ -77,7 +78,7 @@ export const parseGeneratedLegacyRangeSelector = (value: unknown): GeneratedLega
 export const sameGeneratedLegacyRangeSelector = (
   a: GeneratedLegacyRangeSelector | undefined, b: GeneratedLegacyRangeSelector | undefined
 ): boolean => a === b || !!a && !!b &&
-  a.ownerElementId === b.ownerElementId && a.ownerStatementId === b.ownerStatementId && a.ownerStatementIndex === b.ownerStatementIndex &&
+  a.executionMode === b.executionMode && a.ownerElementId === b.ownerElementId && a.ownerStatementId === b.ownerStatementId && a.ownerStatementIndex === b.ownerStatementIndex &&
   a.scopeId === b.scopeId && a.iterationBindingId === b.iterationBindingId &&
   a.templateElementId === b.templateElementId && a.templateStatementId === b.templateStatementId &&
   a.templateStatementIndex === b.templateStatementIndex && a.parameterKey === b.parameterKey &&
@@ -115,10 +116,11 @@ export const generatedLegacyRangeSelectorFor = (
   const templateStatementIndex = statement?.statementIndexByStatementId?.get(target.templateStatementId);
   if (!statement || ownerStatementIndex === undefined || templateStatementIndex === undefined ||
       target.source.sourceRevision !== compiled.spans.sourceMap.sourceRevision ||
+      target.executionMode !== (compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "generic") ||
       statement.elementIdByStatementIndex.get(ownerStatementIndex) !== target.ownerElementId ||
       statement.elementIdByStatementIndex.get(templateStatementIndex) !== target.source.elementId) return undefined;
   return parseGeneratedLegacyRangeSelector({
-    ownerElementId: target.ownerElementId, ownerStatementId: target.ownerStatementId, ownerStatementIndex,
+    executionMode: target.executionMode, ownerElementId: target.ownerElementId, ownerStatementId: target.ownerStatementId, ownerStatementIndex,
     scopeId: target.scopeId, iterationBindingId: target.iterationBindingId,
     templateElementId: target.source.elementId, templateStatementId: target.templateStatementId, templateStatementIndex,
     parameterKey: target.source.key, normalizedExpression: target.source.expression, operatorSpan: target.source.operatorSpan

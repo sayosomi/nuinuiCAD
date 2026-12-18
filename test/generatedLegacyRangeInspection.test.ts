@@ -1,23 +1,36 @@
 import { expect, it } from "vitest";
 import { queryDslGeneratedLegacyRangeTarget, readSelectedLegacyCoordinateArithmeticExcerpt } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
-import type { GeneratedLegacyRangeInspection } from "../src/geometry/generatedLegacyRangeInspection";
+import { generatedLegacyRangeSelectorFor, type GeneratedLegacyRangeInspection } from "../src/geometry/generatedLegacyRangeInspection";
+import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 
-it("#2152 retires only the selected generated template's real coordinate reductions", () => {
+it.each(["generic", "ordered"] as const)("#2152 retires the selected generated template after %s completion", (executionMode) => {
   for (const lateFailure of [false, true]) {
     const p = "  point P = coordinate(x: offset + i + 4, y: offset + i)";
     const same = "  point Same = coordinate(x: offset + i + 4, y: offset + i)";
-    const source = ["nui 1", "const offset: number = -12",
-      "for i in range(min: 0, max: 1, step: 1) {", p, same,
+    const ordered = executionMode === "ordered";
+    const ordering = ordered ? ["for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
+      "  next unrelated = unrelated + 1", "}"] : [];
+    const source = ["nui 1", "const offset: number = -12", ...ordering,
+      "for i in range(min: 0, max: 1, step: 1) {", ...(ordered ? ["  const localWitness: number = i"] : []), p, same,
       ...(lateFailure ? ["  point Broken = coordinate(x: 1 / 0, y: 0)"] : []), "}"].join("\n");
     const fixture = fixtureFromSource(source, true);
     const doc = fixture.compiled!.doc;
     const options = optionsFor(fixture);
-    expect(options.bindingVersions?.requiresExecutionOrdering).toBeUndefined();
+    expect(!!options.bindingVersions?.requiresExecutionOrdering).toBe(ordered);
     for (const [line, row] of [[3, p], [4, same]] as const) {
-      const target = queryDslGeneratedLegacyRangeTarget(doc, { line, character: row.indexOf("+") })!;
+      const target = queryDslGeneratedLegacyRangeTarget(doc, { line: line + ordering.length + Number(ordered), character: row.indexOf("+") })!;
+      expect(target.executionMode).toBe(executionMode);
       expect(target.source.key).toBe("x");
+      const selector = generatedLegacyRangeSelectorFor(doc, target)!;
+      const input = buildRustEvaluationInput(fixture.elements, { ...options, generatedLegacyRangeSelector: selector });
+      expect(input.inspectionSelector).toEqual({ mode: "generatedLegacyRange", selector });
+      expect(!!input.bindingVersions).toBe(ordered);
+      expect(generatedLegacyRangeSelectorFor(doc, { ...target, executionMode: ordered ? "generic" : "ordered" })).toBeUndefined();
+      expect(buildRustEvaluationInput(fixture.elements, { ...options, generatedLegacyRangeSelector: {
+        ...selector, executionMode: ordered ? "generic" : "ordered"
+      } }).inspectionSelector).toBeUndefined();
       expect(options.numericBindingEntries?.find(entry => entry.elementId === target.source.elementId && entry.parameterKey === "x"))
         .toMatchObject({ references: expect.any(Array) });
       expect(options.numericBindingEntries?.find(entry => entry.elementId === target.source.elementId && entry.parameterKey === "x")?.typedExpression).toBeUndefined();
@@ -61,6 +74,14 @@ it("#2152 refuses wrapped and carry range sites, and a mismatched terminal ident
       line, character: sourceLines[line]!.indexOf("+")
     })).toBeNull();
   }
+  const globallyOrdered = fixtureFromSource([...prefix,
+    "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
+    "  next unrelated = unrelated + 1", "}", header, p, "}"
+  ].join("\n"), true);
+  expect(optionsFor(globallyOrdered).bindingVersions?.requiresExecutionOrdering).toBe(true);
+  expect(queryDslGeneratedLegacyRangeTarget(globallyOrdered.compiled!.doc, {
+    line: 6, character: p.indexOf("+")
+  })).toBeNull();
   const fixture = fixtureFromSource([...prefix, header, p, "}"].join("\n"), true);
   const target = queryDslGeneratedLegacyRangeTarget(fixture.compiled!.doc, { line: 3, character: p.indexOf("+") })!;
   const opts = optionsFor(fixture);

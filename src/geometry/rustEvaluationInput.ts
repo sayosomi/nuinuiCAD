@@ -103,13 +103,19 @@ export const buildRustEvaluationInput = (
         options.scalarProgram?.collectionValues
       )
     : undefined;
-  const genericGenerated = options.generatedLegacyRangeSelector;
-  const selectedGenerated = genericGenerated && !options.inspectionSelector && !options.localLoopInspectionSelector &&
-    !options.moduleLoopInspectionBatchSelector && options.evaluationLimitIndex === undefined && !mutationPayload &&
-    !options.moduleMaterialization && !options.bindingVersions?.requiresExecutionOrdering &&
-    options.statementInfoByElementId?.get(genericGenerated.ownerElementId)?.statementIndex === genericGenerated.ownerStatementIndex &&
-    options.statementInfoByElementId?.get(genericGenerated.templateElementId)?.statementIndex === genericGenerated.templateStatementIndex
-    ? parseGeneratedLegacyRangeSelector(genericGenerated) : undefined;
+  const generated = parseGeneratedLegacyRangeSelector(options.generatedLegacyRangeSelector);
+  const generatedOrderedOwner = mutationPayload?.forGroupOwners.find(owner =>
+    owner.elementId === generated?.ownerElementId && owner.ownerStatementId === generated.ownerStatementId &&
+    owner.scopeId === generated.scopeId && owner.iterationBindingId === generated.iterationBindingId && !owner.moduleExecutionOwner);
+  const generatedCarry = mutationPayload?.immutableForGroups?.find(group => group.ownerStatementId === generated?.ownerStatementId);
+  const selectedGenerated = generated && !options.inspectionSelector && !options.localLoopInspectionSelector &&
+    !options.moduleLoopInspectionBatchSelector && options.evaluationLimitIndex === undefined &&
+    !options.moduleMaterialization && generated.executionMode === (options.bindingVersions?.requiresExecutionOrdering ? "ordered" : "generic") &&
+    (generated.executionMode === "generic" ? !mutationPayload : generatedOrderedOwner &&
+      !generatedCarry?.carries.length && !generatedCarry?.geometryCarries?.length && !generatedCarry?.collectionCarries?.length) &&
+    options.statementInfoByElementId?.get(generated.ownerElementId)?.statementIndex === generated.ownerStatementIndex &&
+    options.statementInfoByElementId?.get(generated.templateElementId)?.statementIndex === generated.templateStatementIndex
+    ? generated : undefined;
   const loop = parseLocalLoopInspectionSelector(options.localLoopInspectionSelector);
   const inspection = loop && options.evaluationLimitIndex === undefined &&
     !(loop.moduleInstanceId && loop.selected.kind === "binder") &&

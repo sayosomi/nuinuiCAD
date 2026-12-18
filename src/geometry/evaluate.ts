@@ -732,8 +732,13 @@ export const evaluateElements = (
   const generatedOwner = generatedTarget && elementsById.get(generatedTarget.ownerElementId);
   const generatedOwnerInfo = generatedOwner && options.statementInfoByElementId?.get(generatedOwner.id);
   const generatedTemplateInfo = generatedTemplate && options.statementInfoByElementId?.get(generatedTemplate.id);
+  const generatedOrderedOwner = generatedOwner && options.forGroupMutationOwnerByElementId?.get(generatedOwner.id);
   const admittedGenerated = generatedTarget && !inspectionSelector && !options.localLoopInspectionSelector &&
-    !options.moduleLoopInspectionBatchSelector && !options.moduleMaterialization && !linearMutationEnabled &&
+    !options.moduleLoopInspectionBatchSelector && !options.moduleMaterialization &&
+    generatedTarget.executionMode === (linearMutationEnabled ? "ordered" : "generic") &&
+    (generatedTarget.executionMode === "generic" || generatedOrderedOwner?.ownerStatementId === generatedTarget.ownerStatementId &&
+      generatedOrderedOwner.scopeId === generatedTarget.scopeId &&
+      (!generatedOrderedOwner.iterationBindingId || generatedOrderedOwner.iterationBindingId === generatedTarget.iterationBindingId)) &&
     options.evaluationLimitIndex === undefined && generatedOwner?.type === "forGroup" &&
     !generatedOwner.parentGroupId && !generatedOwner.iterationSource &&
     generatedTemplate?.type === "freePoint" && generatedTemplate.parentGroupId === generatedOwner.id &&
@@ -759,6 +764,15 @@ export const evaluateElements = (
   } : undefined;
   let generatedFrame: { elementId: string; ordinal: number; binder: number } | undefined;
   let pendingGenerated: (GeneratedLegacyRangeRow & { geometry: ComputedGeometry }) | undefined;
+  const retainGeneratedReceipt = (ordinal: number, expectedErrorCount: number | undefined) => {
+    if (pendingGenerated?.ordinal === ordinal && errors.length === expectedErrorCount && !generatedReceiptTruncated) {
+      const row = generatedLegacyRowForPayload(pendingGenerated);
+      generatedReceiptBytes += generatedEncoder!.encode(JSON.stringify(row)).length + 1;
+      if (generatedReceiptBytes > 1_048_576) generatedReceiptTruncated = true;
+      else generatedReceipts?.set(ordinal, pendingGenerated);
+    }
+    pendingGenerated = undefined;
+  };
   const localLoopRequest = options.localLoopInspectionSelector ??
     (admittedGenerated ? generatedLegacyRangeTerminalSelector(admittedGenerated) : undefined);
   const requestedBatch = !localLoopRequest && !inspectionSelector && options.evaluationLimitIndex === undefined &&
@@ -3584,6 +3598,12 @@ export const evaluateElements = (
         let childAncestorOccurrencePath: readonly ForGroupGeneratedOccurrenceStep[] = ancestorOccurrencePath;
         const frameInputs = frameInputIdsByOwner.get(mutationOwner.ownerStatementId);
         const localLoopCapture = beginLocalLoopCapture("ordered");
+        const collectOrderedGenerated = admittedGenerated?.executionMode === "ordered" &&
+          admittedGenerated.ownerElementId === element.id && mutationOwner.ownerStatementId === admittedGenerated.ownerStatementId &&
+          mutationOwner.scopeId === admittedGenerated.scopeId && iterationBindingId === admittedGenerated.iterationBindingId &&
+          !immutableForGroupPlan?.carries.length && !immutableForGroupPlan?.geometryCarries?.length &&
+          !immutableForGroupPlan?.geometryCollectionCarries?.length;
+        let generatedErrorsBeforeIteration: number | undefined;
         let observedExit = -1;
         let observedDeclaration: { iteration: number; value: ScalarEvaluation } | undefined;
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
@@ -3704,6 +3724,7 @@ export const evaluateElements = (
                 localLoopCapture.finish("aborted");
                 return;
               }
+              if (collectOrderedGenerated) retainGeneratedReceipt(context.iterationIndex, generatedErrorsBeforeIteration);
               const witness = { route: "ordered", terminal: "committed" } as const;
               const member = memberFor(prepared);
               const position = context.iterationValue;
@@ -3735,6 +3756,10 @@ export const evaluateElements = (
             }
           } : {}),
           onIterationStart: (iterationIndex) => {
+            if (collectOrderedGenerated) {
+              generatedErrorsBeforeIteration = errors.length;
+              pendingGenerated = undefined;
+            }
             if (hasGeometryMembers()) {
               installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
             }
@@ -3809,13 +3834,27 @@ export const evaluateElements = (
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, element);
           withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
-            evaluateRuntimeElement(
-              generatedElement,
-              templateElement,
-              childAncestorIterationVariables,
-              childAncestorElementIdMap,
-              childAncestorOccurrencePath
-            );
+            const selectedFrame = collectOrderedGenerated && !generatedReceiptTruncated &&
+              templateElement.id === admittedGenerated.source.elementId && childAncestorOccurrencePath.length === 1 &&
+              childAncestorOccurrencePath[0]?.templateForGroupId === sourceForGroup.id &&
+              childAncestorOccurrencePath[0]?.iterationIndex === context.iterationIndex && localLoopCapture?.budgetForNext() &&
+              generatedElement.id === forGroupGeneratedElementId({
+                forGroupId: element.id, templateElementId: templateElement.id, iterationIndex: context.iterationIndex
+              });
+            if (selectedFrame) generatedFrame = {
+              elementId: generatedElement.id, ordinal: context.iterationIndex, binder: context.iterationValue
+            };
+            try {
+              evaluateRuntimeElement(
+                generatedElement,
+                templateElement,
+                childAncestorIterationVariables,
+                childAncestorElementIdMap,
+                childAncestorOccurrencePath
+              );
+            } finally {
+              if (selectedFrame) generatedFrame = undefined;
+            }
             evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
           }, geometryMemberIsExplicitNone(context.iterationIndex));
           return "completed";
@@ -3950,16 +3989,7 @@ export const evaluateElements = (
           } else localLoopCapture.retire(iterationIndex, iterationVariable.value, witness,
             { kind: "success", value: member ?? { kind: "number", value: iterationVariable.value }, nodes: 1 }, member);
         }
-        if (collectGenerated) {
-          if (pendingGenerated?.ordinal === iterationIndex && errors.length === generatedErrorsBefore &&
-              !generatedReceiptTruncated) {
-            const row = generatedLegacyRowForPayload(pendingGenerated);
-            generatedReceiptBytes += new TextEncoder().encode(JSON.stringify(row)).length + 1;
-            if (generatedReceiptBytes > 1_048_576) generatedReceiptTruncated = true;
-            else generatedReceipts?.set(iterationIndex, pendingGenerated);
-          }
-          pendingGenerated = undefined;
-        }
+        if (collectGenerated) retainGeneratedReceipt(iterationIndex, generatedErrorsBefore);
       }
       if (observeLocalRange && conditionRequest) {
         conditionFrame = undefined;
@@ -5213,7 +5243,10 @@ export const evaluateElements = (
     if (sameLocalLoopInspectionSelector(terminal.selector, generatedLegacyRangeTerminalSelector(admittedGenerated))) {
       const rows = terminal.rows.flatMap(row => {
         const receipt = generatedReceipts.get(row.ordinal);
-        if (row.route !== "generic" || row.terminal !== "retired" || !receipt ||
+        const terminalMatches = admittedGenerated.executionMode === "ordered"
+          ? row.route === "ordered" && row.terminal === "committed"
+          : row.route === "generic" && row.terminal === "retired";
+        if (!terminalMatches || !receipt ||
             receipt.binder !== row.binder || computedGeometry.get(receipt.generatedElementId) !== receipt.geometry) return [];
         return [generatedLegacyRowForPayload(receipt)];
       });
