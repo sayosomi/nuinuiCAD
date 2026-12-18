@@ -3681,6 +3681,53 @@ fn ordered_enabled_drawable(
     true
 }
 
+// Select inspection work before the two document indexes. No-selector uses
+// the original inserts/filter-map with no duplicate discriminant or callback.
+fn numeric_inspection_element_index<const TRACK: bool>(
+    elements: &[Value],
+    mut duplicate: impl FnMut(&str),
+) -> HashMap<ElementId, usize> {
+    let mut index_by_id = HashMap::new();
+    for (index, element) in elements.iter().enumerate() {
+        if let Some(id) = element_id(element) {
+            if TRACK {
+                if index_by_id.insert(id, index).is_some() {
+                    if let Some(id) = element["id"].as_str() {
+                        duplicate(id);
+                    }
+                }
+            } else {
+                index_by_id.insert(id, index);
+            }
+        }
+    }
+    index_by_id
+}
+
+fn numeric_inspection_statement_index<const TRACK: bool>(
+    entries: Option<&Value>,
+    mut observe: impl FnMut(&str),
+) -> HashMap<ElementId, usize> {
+    entries
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let element_id = entry.get("elementId")?.as_str()?;
+                    if TRACK {
+                        observe(element_id);
+                    }
+                    Some((
+                        element_id.to_owned(),
+                        entry.get("statementIndex")?.as_u64()? as usize,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn evaluate_document_input_with_scalar_program(
     input: EvaluationInput,
     decoded: DecodedScalarPayloads,
@@ -3739,25 +3786,22 @@ fn evaluate_document_input_with_scalar_program(
     let drawing_modifiers = input
         .drawing_modifiers
         .unwrap_or_else(|| Value::Array(Vec::new()));
-    let mut element_index_by_id = HashMap::<ElementId, usize>::new();
-    for (index, element) in input.elements.iter().enumerate() {
-        if let Some(id) = element_id(element) {
-            if element_index_by_id.insert(id, index).is_some() {
-                let id = element["id"].as_str();
-                duplicate_legacy_owner |=
-                    drawable_inspection_selector
-                        .as_ref()
-                        .is_some_and(|selector| {
-                            selector.is_legacy() && id == Some(selector.element_id.as_str())
-                        });
+    let selected_legacy_element = drawable_inspection_selector
+        .as_ref()
+        .filter(|selector| selector.is_legacy())
+        .map(|selector| selector.element_id.as_str());
+    let element_index_by_id =
+        if selected_legacy_element.is_some() || generated_legacy_selector.is_some() {
+            numeric_inspection_element_index::<true>(&input.elements, |id| {
+                duplicate_legacy_owner |= selected_legacy_element == Some(id);
                 duplicate_generated_legacy_owner |=
                     generated_legacy_selector.as_ref().is_some_and(|selector| {
-                        id == Some(selector.owner_element_id.as_str())
-                            || id == Some(selector.template_element_id.as_str())
+                        id == selector.owner_element_id || id == selector.template_element_id
                     });
-            }
-        }
-    }
+            })
+        } else {
+            numeric_inspection_element_index::<false>(&input.elements, |_| {})
+        };
     let evaluation_indices = if let Some(order) = input.evaluation_order.as_ref() {
         let mut indices = Vec::with_capacity(evaluation_limit_index);
         let mut seen = HashSet::new();
@@ -3799,32 +3843,17 @@ fn evaluate_document_input_with_scalar_program(
         .and_then(|value| value.get("dependencyPlans"))
         .cloned();
     let mut generated_statement_matches = (0u8, 0u8);
-    let source_statement_indices = input
-        .source_statement_indices
-        .as_ref()
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    let element_id = entry.get("elementId")?.as_str()?;
-                    if let Some(selector) = generated_legacy_selector.as_ref() {
-                        if element_id == selector.owner_element_id {
-                            generated_statement_matches.0 =
-                                generated_statement_matches.0.saturating_add(1);
-                        } else if element_id == selector.template_element_id {
-                            generated_statement_matches.1 =
-                                generated_statement_matches.1.saturating_add(1);
-                        }
-                    }
-                    Some((
-                        element_id.to_owned(),
-                        entry.get("statementIndex")?.as_u64()? as usize,
-                    ))
-                })
-                .collect::<HashMap<_, _>>()
+    let source_statement_indices = if let Some(selector) = generated_legacy_selector.as_ref() {
+        numeric_inspection_statement_index::<true>(input.source_statement_indices.as_ref(), |id| {
+            if id == selector.owner_element_id {
+                generated_statement_matches.0 = generated_statement_matches.0.saturating_add(1);
+            } else if id == selector.template_element_id {
+                generated_statement_matches.1 = generated_statement_matches.1.saturating_add(1);
+            }
         })
-        .unwrap_or_default();
+    } else {
+        numeric_inspection_statement_index::<false>(input.source_statement_indices.as_ref(), |_| {})
+    };
     let instance_snapshots = input
         .module_materialization
         .as_ref()

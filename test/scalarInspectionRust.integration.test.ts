@@ -64,6 +64,43 @@ it("#2152 observes only the requested legacy operation in the real committed coo
   }
 });
 
+it("#2152 both runtime parsers stop observing above 20,000 actual tokens without changing geometry", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const [addends, unary, status] of [[9_900, "+", "ok"], [9_901, "", "unavailable"]] as const) {
+      // Parenthesize 100 shallow sums so the authored scalar frontend can
+      // compile this large legacy coordinate without a deep left spine.
+      const expression = unary + Array.from({ length: 100 }, (_, index) =>
+        `(${Array.from({ length: 99 + (index === 0 ? addends - 9_900 : 0) }, () => "1").join(" + ")})`).join(" + ");
+      const line = `point P = coordinate(x: ${expression}, y: 1)`;
+      const fixture = fixtureFromSource("nui 1\n" + line, true);
+      const doc = fixture.compiled!.doc;
+      const target = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: 1, character: line.indexOf(" + ") + 1 });
+      expect(target?.selector).toMatchObject({ ownerKind: "drawableLegacyNumeric", parameterKey: "x" });
+      const opts = optionsFor(fixture);
+      expect(opts.numericBindingEntries ?? []).toEqual([]);
+      const ordinaryTS = evaluateElementsReferencePayload(fixture.elements, opts);
+      const ordinaryRust = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts));
+      for (const ordinary of [ordinaryTS, ordinaryRust]) {
+        expect(ordinary.errors).toEqual([]);
+        expect(evaluationPayloadToResult(ordinary).computedGeometry.get(fixture.elements[0]!.id))
+          .toMatchObject({ kind: "point", x: addends, y: 1 });
+      }
+      const requested = { ...opts, inspectionSelector: target!.selector };
+      const { inspectionResult: ts, ...selectedTS } = evaluateElementsReferencePayload(fixture.elements, requested);
+      const { inspectionResult: native, ...selectedRust } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, requested));
+      expect(selectedTS).toEqual(ordinaryTS);
+      expect(selectedRust).toEqual(ordinaryRust);
+      expect(native).toMatchObject({ status });
+      expect(ts).toEqual(native);
+      if (status === "ok") expect(readDslSelectedLegacyNumericInspectionRow(doc, target!, native))
+        .toMatchObject({ expression: "1 + 1", value: { kind: "number", value: 2 } });
+    }
+  } finally { await rust.dispose(); }
+});
+
 it("#2152 keeps equal-valued generated frames distinct before a selected legacy observation", async () => {
   const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");

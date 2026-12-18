@@ -204,3 +204,32 @@ it.each(["generic", "ordered"] as const)("#2152 selects the actual binder when n
     }
   } finally { await rust.dispose(); }
 });
+
+it("#2152 refuses duplicate generated authority without modifying ordinary native indexing", async () => {
+  const row = "  point P = coordinate(x: offset + i + 4, y: 0)";
+  const fixture = fixtureFromSource([
+    "nui 1", "const offset: number = -12", "for i in range(min: 0, max: 1, step: 1) {", row, "}"
+  ].join("\n"), true);
+  const doc = fixture.compiled!.doc;
+  const target = queryDslGeneratedLegacyRangeTarget(doc, { line: 3, character: row.indexOf("+") })!;
+  const selector = generatedLegacyRangeSelectorFor(doc, target)!;
+  const opts = optionsFor(fixture);
+  const native = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as string
+  });
+  try {
+    const input = buildRustEvaluationInput(fixture.elements, opts);
+    const template = input.elements.find(element => element.id === selector.templateElementId)!;
+    const index = input.sourceStatementIndices!.find(entry => entry.elementId === selector.ownerElementId)!;
+    const valid = await native.evaluateInput({ ...input, inspectionSelector: { mode: "generatedLegacyRange", selector } });
+    expect(valid.generatedLegacyRangeInspectionResult?.rows).toHaveLength(2);
+    for (const malformed of [
+      { ...input, elements: [...input.elements, template] },
+      { ...input, sourceStatementIndices: [...input.sourceStatementIndices!, index] }
+    ]) {
+      const result = await native.evaluateInput({ ...malformed, inspectionSelector: { mode: "generatedLegacyRange", selector } });
+      expect(result).not.toHaveProperty("generatedLegacyRangeInspectionResult");
+      expect(result).toEqual(await native.evaluateInput(malformed));
+    }
+  } finally { await native.dispose(); }
+});

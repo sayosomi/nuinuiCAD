@@ -1,4 +1,4 @@
-import { queryDslGeneratedLegacyRangeTarget, prepareSelectedGeneratedLegacyCoordinateExcerpt } from "@nuinuicad/nui-language";
+import { queryDslGeneratedLegacyRangeTarget, prepareSelectedGeneratedLegacyCoordinateExcerpt, propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
 import { generatedLegacyRangeSelectorFor, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
 import { isSavedModuleRangeConstCaret, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
@@ -395,8 +395,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const setLoopResults = (
       result: Pick<LocalLoopInspectionResult, "rows" | "status" | "failed" | "unreached">,
       expression: string, memberType?: NonNullable<LocalLoopInspectionSelector["collection"]>["valueType"],
-      instances?: readonly LoopInstance[],
-      excerpts?: readonly string[]
+      instances?: readonly LoopInstance[]
     ) => {
       const notices = [
         ...(result.status === "truncated" ? [text.limit] : []),
@@ -426,7 +425,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
           const row = result.rows[index]!;
           const instance = instances?.[index];
           const prefix = instance ? `${instance.displayPath} · ` : "";
-          const success = successRowFor(row.value, { expression: excerpts?.[index] ?? expression });
+          const success = successRowFor(row.value, { expression });
           visible.push(publishableResult({
             ...success,
             ...(distinguish ? { documentationDetail: row.path
@@ -581,7 +580,19 @@ export const registerVscodeShowEvaluationResultFeature = ({
     ], geometryOffset, proof.semantic.sourceText.length);
     const legacy = higherPriorityTarget || graph ? null : queryDslSelectedLegacyNumericEvaluationResult(semantic, caret);
     const generated = higherPriorityTarget || legacy || graph ? null : queryDslGeneratedLegacyRangeTarget(semantic, caret);
-    const generatedSelector = generated ? generatedLegacyRangeSelectorFor(semantic, generated) : undefined;
+    const requestedGenerated = generated ? generatedLegacyRangeSelectorFor(semantic, generated) : undefined;
+    // A caret in an authored template does not select any particular iteration.
+    // Admit only a unique literal occurrence, not a surviving row from a batch.
+    const generatedOwner = requestedGenerated && semantic.sourceElementsByStatementIndex.get(requestedGenerated.ownerStatementIndex);
+    const singletonBinder = requestedGenerated && generatedOwner?.type === "forGroup" &&
+      generatedOwner.id === requestedGenerated.ownerElementId && !generatedOwner.iterationSource &&
+      typeof generatedOwner.min === "number" && generatedOwner.min === generatedOwner.max && Number.isFinite(generatedOwner.min) &&
+      typeof generatedOwner.step === "number" && Number.isFinite(generatedOwner.step) &&
+      generatedOwner.step > 0 && generatedOwner.min + generatedOwner.step > generatedOwner.max &&
+      !["min", "max", "step"].some(key => semantic.numericBindings?.has(
+        propertyBindingOccurrenceKey(requestedGenerated.ownerStatementIndex, key)))
+      ? generatedOwner.min + 0 : undefined;
+    const generatedSelector = singletonBinder !== undefined ? requestedGenerated : undefined;
     const target = higherPriorityTarget ?? (legacy ? { kind: "drawableLegacyNumeric" as const, value: legacy }
       : generated && generatedSelector ? { kind: "generatedLegacyRange" as const, value: generated } : null);
     if (!target) return setReason(text.unsupported);
@@ -620,21 +631,17 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
     if (target.kind === "generatedLegacyRange") {
       const result = evaluated.evaluation.generatedLegacyRangeInspectionResult;
-      if (!result || !sameGeneratedLegacyRangeSelector(generatedSelector, result.selector)) return setReason(text.noValue);
+      if (!result || result.status !== "complete" || !sameGeneratedLegacyRangeSelector(generatedSelector, result.selector) ||
+          singletonBinder === undefined || result.rows.length !== 1) return setReason(text.noValue);
+      const row = result.rows[0]!;
+      if (row.ordinal !== 0 || !Object.is(row.binder, singletonBinder)) return setReason(text.noValue);
       const excerptFor = prepareSelectedGeneratedLegacyCoordinateExcerpt(semantic, {
         sourceRevision: proof.semantic.sourceRevision, normalizedSource: proof.semantic.sourceText
       }, target.value.source);
-      if (!excerptFor) return setReason(text.noValue);
-      const excerpts: string[] = [];
-      const rows: LocalLoopInspectionResult["rows"][number][] = [];
-      for (const row of result.rows) {
-        const excerpt = excerptFor(row.span);
-        if (!excerpt) return setReason(text.noValue);
-        excerpts.push(excerpt.expression);
-        rows.push({ ordinal: row.ordinal, binder: row.binder, route: "generic", terminal: "retired", nodes: 0,
-          value: { kind: "number", value: row.value } });
-      }
-      return setLoopResults({ rows, status: result.status, failed: false, unreached: false }, "", undefined, undefined, excerpts);
+      const excerpt = excerptFor?.(row.span);
+      return excerpt
+        ? setResults([successRowFor({ kind: "number", value: row.value }, excerpt)])
+        : setReason(text.noValue);
     }
     if (target.kind === "localRange") {
       const result = evaluated.evaluation.localLoopInspectionResult;

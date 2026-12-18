@@ -201,6 +201,9 @@ export class Parser {
 
   /** Uses the existing parse once. Geometry/attempt publication is the caller's responsibility. */
   parseWithSelectedArithmeticReduction(operatorSpan: NumericArithmeticReductionSelection, consumedOperand = false) {
+    // Count the very tokens the runtime parser will consume, not authored
+    // tokens (materialization can change their number).
+    if (this.tokens.length > 20_000) return { value: this.parse() };
     const observation: SelectedArithmeticObservation = {
       operatorSpan, ...(consumedOperand ? { consumedOperand: true } : {})
     };

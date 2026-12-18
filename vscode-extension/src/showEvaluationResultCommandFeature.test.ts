@@ -3087,14 +3087,14 @@ it("#2152 shows and copies only the invoked legacy reduction through the registe
   }
 });
 
-it("#2152 reuses one real Rust attempt for each selected generated template and copies a retired row", async () => {
+it("#2152 reuses one real Rust attempt for each provable singleton and copies the retired row", async () => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   const lines = [
     "nui 1", "// 縫い代🧵",
     "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 3)",
-    "const offset: number = -12", "for i in range(min: 0, max: 1, step: 1) {",
+    "const offset: number = -12", "for i in range(min: 0, max: 0, step: 1) {",
     "  point P = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
     "  point Q = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
     "}"
@@ -3104,8 +3104,8 @@ it("#2152 reuses one real Rust attempt for each selected generated template and 
     request.mockImplementation(input => rust.evaluateInput(input));
     const owners = new Set<string>();
     for (const [line, token, expression, expected] of [
-      [6, "+ offset", "distance(A, B) + offset", ["-9", "-9"]],
-      [7, "+ i", "distance(A, B) + offset + i", ["-9", "-8"]]
+      [6, "+ offset", "distance(A, B) + offset", "-9"],
+      [7, "+ i", "distance(A, B) + offset + i", "-9"]
     ] as const) {
       fixture.editor.selection.active = { line, character: lines[line]!.indexOf(token) };
       await run();
@@ -3113,12 +3113,10 @@ it("#2152 reuses one real Rust attempt for each selected generated template and 
       if (requestSelector?.mode !== "generatedLegacyRange") throw new Error("expected exactly the generated request");
       owners.add(requestSelector.selector.templateElementId);
       const picker = pickers.at(-1)!;
-      expect(picker.items).toEqual(expected.map((raw, ordinal) => ({
-        label: raw, description: "= " + expression, detail: `Iteration ${ordinal + 1} (${ordinal})`, copy: raw
-      })));
-      picker.select(1);
+      expect(picker.items).toEqual([{ label: expected, description: "= " + expression, copy: expected }]);
+      picker.select(0);
       picker.accept();
-      expect(mocks.clipboard).toHaveBeenLastCalledWith(expected[1]);
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
     }
     expect(owners.size).toBe(2);
     expect(request).toHaveBeenCalledTimes(2);
@@ -3137,6 +3135,36 @@ it("#2152 reuses one real Rust attempt for each selected generated template and 
     expect(pickers.at(-1)!.items).toEqual([{ label: "Close", detail: expect.stringMatching(/no current evaluated value/i) }]);
     expect(request).toHaveBeenCalledTimes(3);
     expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+
+    for (const bounds of ["min: 0, max: 1, step: 1", "min: 0, max: offset + 12, step: 1"]) {
+      const ambiguousLines = lines.map(line => line.replace("min: 0, max: 0, step: 1", bounds));
+      const ambiguous = setup(ambiguousLines.join("\r\n"), "en", true, true, true);
+      ambiguous.fixture.editor.selection.active = { line: 6, character: lines[6]!.indexOf("+ offset") };
+      await ambiguous.run();
+      expect(ambiguous.request).not.toHaveBeenCalled();
+      const refusal = ambiguous.pickers.at(-1)!;
+      expect(refusal.items).toEqual([{ label: "Close", detail: expect.any(String) }]);
+      refusal.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+    }
+
+    request.mockImplementationOnce(async input => {
+      const actual = await rust.evaluateInput(input);
+      const result = actual.generatedLegacyRangeInspectionResult;
+      if (!result) throw new Error("missing real generated Rust result");
+      return { ...actual, generatedLegacyRangeInspectionResult: { ...result, status: "truncated" as const } };
+    });
+    await run();
+    expect(pickers.at(-1)!.items).toEqual([{ label: "Close", detail: expect.stringMatching(/no current evaluated value/i) }]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(2);
+
+    const failed = setup(lines.map(line => line.replace("y: i - offset", "y: 1 / 0")).join("\r\n"), "en", true, true, true);
+    failed.request.mockImplementation(input => rust.evaluateInput(input));
+    failed.fixture.editor.selection.active = { line: 6, character: lines[6]!.indexOf("+ offset") };
+    await failed.run();
+    expect(failed.request).toHaveBeenCalledOnce();
+    expect(failed.pickers.at(-1)!.items).toEqual([{ label: "Close", detail: expect.stringMatching(/no current evaluated value/i) }]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(2);
   } finally {
     await rust.dispose();
   }
@@ -3149,7 +3177,7 @@ it("#2152 displays one real ordered generated operator only for a scheduler-owne
   const point = "  point P = coordinate(x: offset + i + 4, y: 0)";
   const others = ["nui 1", "const offset: number = -12",
     "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {",
-    "  next unrelated = unrelated + 1", "}", "for i in range(min: 0, max: 1, step: 1) {"];
+    "  next unrelated = unrelated + 1", "}", "for i in range(min: 0, max: 0, step: 1) {"];
   try {
     const { fixture, run, request, pickers } = setup([...others, "  const localWitness: number = i", point, "}"].join("\n"),
       "en", true, true, true);
@@ -3162,16 +3190,15 @@ it("#2152 displays one real ordered generated operator only for a scheduler-owne
     });
     const picker = pickers.at(-1)!;
     expect(picker.items).toEqual([
-      { label: "-12", description: "= offset + i", detail: "Iteration 1 (0)", copy: "-12" },
-      { label: "-11", description: "= offset + i", detail: "Iteration 2 (1)", copy: "-11" }
+      { label: "-12", description: "= offset + i", copy: "-12" }
     ]);
-    picker.select(1);
+    picker.select(0);
     picker.accept();
-    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("-11");
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith("-12");
 
     for (const [name, column, expected] of [
-      ["offset", point.indexOf("offset"), ["-12", "-12"]],
-      ["i", point.indexOf("+ i") + 2, ["0", "1"]]
+      ["offset", point.indexOf("offset"), "-12"],
+      ["i", point.indexOf("+ i") + 2, "0"]
     ] as const) {
       request.mockClear();
       fixture.editor.selection.active = { line: 7, character: column };
@@ -3184,12 +3211,10 @@ it("#2152 displays one real ordered generated operator only for a scheduler-owne
       if (sent?.mode !== "generatedLegacyRange") throw Error("expected one generated request");
       expect(sent.selector).not.toHaveProperty("operatorSpan");
       const rawPicker = pickers.at(-1)!;
-      expect(rawPicker.items).toEqual(expected.map((raw, ordinal) => ({
-        label: raw, description: "= " + name, detail: `Iteration ${ordinal + 1} (${ordinal})`, copy: raw
-      })));
-      rawPicker.select(1);
+      expect(rawPicker.items).toEqual([{ label: expected, description: "= " + name, copy: expected }]);
+      rawPicker.select(0);
       rawPicker.accept();
-      expect(mocks.clipboard).toHaveBeenLastCalledWith(expected[1]);
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
     }
 
     request.mockClear();
