@@ -7,7 +7,7 @@ import { readDslLocalLoopCondition } from "@nuinuicad/nui-language";
 import { localLoopAncestorIds, localLoopMemberTypeMatches, localLoopMemberMatches, createNestedNumericLoopInspection, createLocalLoopExpressionProbe, createLocalLoopInspectionCapture, orderedRecordInspectionRootMatches, geometryInspectionRootMatches, type LocalLoopInspectionSelector, type LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
 import { acceptsDrawableNumericInspectionKey, getParameterValue } from "@nuinuicad/nui-language";
 import type { ScalarInspectionSelector } from "@nuinuicad/nui-language";
-import { createScalarInspectionCapture, isScalarInspectionSelector, type ScalarInspectionFrame } from "../scalars/scalarInspection";
+import { createScalarInspectionCapture, isScalarInspectionSelector, parseScalarInspectionResult, type ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
 import type {
   CadElement,
@@ -690,7 +690,8 @@ export const evaluateElements = (
     );
   };
   const inspectionSelector = isScalarInspectionSelector(options.inspectionSelector) ? options.inspectionSelector : undefined;
-  const inspection = inspectionSelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
+  const legacySelector = inspectionSelector?.ownerKind === "drawableLegacyNumeric" ? inspectionSelector : undefined;
+  const inspection = inspectionSelector && !legacySelector ? createScalarInspectionCapture(inspectionSelector, elementsById, undefined,
     inspectionSelector.mode === "ordered" ? (bindingId, consumerOrder, charge) => {
       if (!charge()) return false;
       const value = geometryCarryValues.get(bindingId);
@@ -715,6 +716,8 @@ export const evaluateElements = (
       }
       return matched;
     } : undefined) : undefined;
+  let legacyAttempts = 0;
+  let legacyTerminal: { geometry: ComputedGeometry; value: number; span: { start: number; end: number }; coordinate: number } | undefined;
   let publishedDrawableInspection: ScalarEvaluation | undefined;
   const localLoopRequest = options.localLoopInspectionSelector;
   const requestedBatch = !localLoopRequest && !inspectionSelector && options.evaluationLimitIndex === undefined &&
@@ -2698,6 +2701,14 @@ export const evaluateElements = (
     const inspectionErrorCount = selectedCoordinate ? errors.length : undefined;
     const previousInspectedGeometry = selectedCoordinate ? computedGeometry.get(element.id) : undefined;
     const numericEntriesForElement = numericBindingEntriesByElementId?.get((sourceElement ?? element).id);
+    // Only the exact root ordinary point is admitted by this slice. Sidecar
+    // and generated frame admission require their own source/runtime bridge.
+    const legacySelected = legacySelector?.mode === "ordinary" && !linearMutationEnabled &&
+      legacySelector.elementId === element.id && element.type === "freePoint" &&
+      !sourceElement && !ancestorOccurrencePath.length && ++legacyAttempts === 1 &&
+      !numericEntriesForElement?.some(entry => entry.parameterKey === legacySelector.parameterKey)
+      ? legacySelector : undefined;
+    const legacyRaw = legacySelected && element.type === "freePoint" ? element[legacySelected.parameterKey] : undefined;
     const rawLiteralSlot = selectedCoordinate?.ownerKind === "drawableNumericLiteral"
       ? getParameterValue(element, selectedCoordinate.parameterKey) : undefined;
     const canObserveLiteral = selectedCoordinate?.ownerKind === "drawableNumericLiteral" &&
@@ -3961,6 +3972,12 @@ export const evaluateElements = (
 
     const mutationTargetIds = geometryMutationTargetIds(elementToEvaluate);
     const errorCountBeforeElementEvaluation = errors.length;
+    const legacyOperand = legacySelected && elementToEvaluate.type === "freePoint" ? elementToEvaluate[legacySelected.parameterKey] : undefined;
+    const legacyOperator = typeof legacyOperand === "object" && typeof legacyRaw === "object" && legacySelected &&
+      legacyOperand.expression === legacyRaw.expression && !legacyRaw.resolvedReferences?.length && !legacyOperand.resolvedReferences?.length &&
+      legacyOperand.expression.length === legacySelected.rootSpan.end &&
+      /^[+-]$/.test(legacyOperand.expression.slice(legacySelected.targetSpan.start, legacySelected.targetSpan.end))
+      ? legacySelected : undefined;
     evaluateElement(elementToEvaluate, {
       computedGeometry,
       resolveGeometrySnapshot: selectedTransformationGeometry,
@@ -3971,6 +3988,16 @@ export const evaluateElements = (
       disabledByGroupId,
       localVariables,
       elements: runtimeElements,
+      ...(legacyOperator ? { observeLegacyPointCoordinate: {
+        key: legacyOperator.parameterKey,
+        operator: legacyOperator.targetSpan,
+        applied: (reduction: { span: { start: number; end: number }; value: number }, coordinate: number) => {
+          const geometry = computedGeometry.get(elementToEvaluate.id);
+          if (geometry?.kind === "point" && Object.is(geometry[legacyOperator.parameterKey], coordinate)) {
+            legacyTerminal = { geometry, coordinate, ...reduction };
+          }
+        }
+      } } : {}),
       ...(selectedCoordinate?.ownerKind === "drawableNumericLiteral" && canObserveLiteral
         ? { observeLiteralNumericParameter: {
             key: selectedCoordinate.parameterKey,
@@ -5053,7 +5080,16 @@ export const evaluateElements = (
     : undefined;
 
   let inspectionResult;
-  if (inspection && transformationInspection) {
+  if (legacySelector) {
+    const terminal = legacyTerminal;
+    inspectionResult = legacyAttempts === 1 && terminal &&
+      computedGeometry.get(legacySelector.elementId) === terminal.geometry
+      ? parseScalarInspectionResult({ selector: legacySelector, status: "ok",
+          ownerRoot: { kind: "number", value: terminal.coordinate },
+          nodes: [{ path: [], span: terminal.span, value: { kind: "number", value: terminal.value } }] })
+      : undefined;
+    inspectionResult ??= { selector: legacySelector, status: "unavailable", reason: "not-provable" } as const;
+  } else if (inspection && transformationInspection) {
     const committed = committedTransformationInspection;
     const survived = committed && committed.targets.every(target => isLineLikeGeometry(computedGeometry.get(target.ownerId))) &&
       committed.checkpoints.every(({ key, geometry }) => transformationStageGeometry.get(key) === geometry);

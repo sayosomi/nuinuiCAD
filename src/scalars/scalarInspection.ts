@@ -114,10 +114,13 @@ export const isScalarInspectionSelector = (value: unknown): value is ScalarInspe
       owners.add(target.ownerId);
     }
   } else if (drawable) {
-    if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" || typeof wire.elementId !== "string" || !wire.elementId ||
+    if (wire.ownerKind !== "drawableNumeric" && wire.ownerKind !== "drawableNumericLiteral" && wire.ownerKind !== "drawableLegacyNumeric" || typeof wire.elementId !== "string" || !wire.elementId ||
         !isDrawableNumericInspectionKey(wire.parameterKey)) return false;
     if (wire.ownerKind === "drawableNumericLiteral" &&
         (wire.rootSpan.start !== 0 || !sameSpan(wire.rootSpan, wire.targetSpan) || wire.targetPath.length)) return false;
+    if (wire.ownerKind === "drawableLegacyNumeric" &&
+        (wire.parameterKey !== "x" && wire.parameterKey !== "y" || wire.rootSpan.start !== 0 ||
+          wire.targetSpan.end !== wire.targetSpan.start + 1 || wire.targetPath.length)) return false;
   } else if (typeof wire.bindingId !== "string" || !wire.bindingId || !natural(wire.sourceOrder) ||
       wire.mode === "ordinary" && Object.hasOwn(wire, "statementId") ||
       wire.mode === "ordered" &&
@@ -362,7 +365,7 @@ export const createScalarInspectionCapture = (
     canObserveLiteral: () => selector.ownerKind === "drawableNumericLiteral" && geometryAttempts === 1 &&
       runtimeDrawableProof(elements)(selector.elementId),
     frame: (owner, root) => {
-      if (selector.ownerKind === "drawableNumericLiteral") return undefined;
+      if (selector.ownerKind === "drawableNumericLiteral" || selector.ownerKind === "drawableLegacyNumeric") return undefined;
       if (selector.mode === "transformation") {
         if (!("recipeId" in owner) || selector.recipeId !== owner.recipeId || selector.parameterKey !== owner.parameterKey ||
             geometryAttempts !== 1 || !firstGeometryFrame() || root.type?.kind !== "number") return undefined;
@@ -694,6 +697,16 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
       (selector.ownerKind !== undefined && ownerRoot.kind !== "number") ||
       !Array.isArray(nodes) || !nodes.length || nodes.length +
         (selector.mode === "transformation" ? selector.targets.length : 0) > MAX_NODES) return undefined;
+  if (selector.ownerKind === "drawableLegacyNumeric") {
+    const node: unknown = nodes[0];
+    if (nodes.length !== 1 || !keys(node, ["path", "span", "value"]) ||
+        !Array.isArray(node.path) || node.path.length || !spanValid(node.span) ||
+        node.span.start < selector.rootSpan.start || node.span.end > selector.rootSpan.end ||
+        node.span.start >= selector.targetSpan.start || node.span.end <= selector.targetSpan.end ||
+        !valueValid(node.value) || node.value.kind !== "number") return undefined;
+    return new TextEncoder().encode(JSON.stringify(value)).length <= MAX_BYTES
+      ? { selector, status, ownerRoot, nodes: [{ path: [], span: node.span, value: node.value }] } : undefined;
+  }
   let bytes = resultShellBytes(selector, ownerRoot);
   const seen = new Map<string, Value["kind"]>();
   // Geometry property evaluation can publish its actual scalar index subtree

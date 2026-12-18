@@ -92,7 +92,7 @@ export type DrawableNumericLiteralInspectionSelector = Omit<DrawableNumericInspe
 };
 
 export type ScalarInspectionSelector = DeclarationScalarInspectionSelector | DrawableNumericInspectionSelector |
-  DrawableNumericLiteralInspectionSelector | TransformationNumericInspectionSelector;
+  DrawableNumericLiteralInspectionSelector | SelectedLegacyNumericInspectionSelector | TransformationNumericInspectionSelector;
 
 export type ScalarInspectionNode = {
   path: readonly ScalarInspectionRole[];
@@ -4432,8 +4432,7 @@ export const queryDslDrawableNumericLiteralEvaluationResult = (
   return hit?.kind === "literal" ? hit.target : null;
 };
 
-/** Non-AST legacy address. Kept separate from the shared transport union
- * until both evaluator paths can validate and publish it. */
+/** Non-AST legacy address. Spans are normalized expression offsets. */
 export type SelectedLegacyNumericInspectionSelector = {
   ownerKind: "drawableLegacyNumeric";
   mode: "ordinary" | "ordered";
@@ -4512,10 +4511,10 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
  * row is the actual consumed child and need not equal that final value. */
 export const readDslSelectedLegacyNumericInspectionRow = (
   compiled: CompiledDslDocument, target: DslSelectedLegacyNumericEvaluationTarget,
-  result: SelectedLegacyNumericInspectionResult | undefined
+  result: ScalarInspectionResult | SelectedLegacyNumericInspectionResult | undefined
 ) => {
   const expected = legacyAdditiveSelector(compiled, target.source);
-  if (result?.status !== "ok" || !sameSelectedLegacySelector(target.selector, expected) ||
+  if (result?.status !== "ok" || result.selector.ownerKind !== "drawableLegacyNumeric" || !sameSelectedLegacySelector(target.selector, expected) ||
       !sameSelectedLegacySelector(result.selector, expected) ||
       result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) ||
       result.nodes.length !== 1) return null;
