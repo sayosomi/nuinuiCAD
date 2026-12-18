@@ -26528,7 +26528,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         " path ShowLate = from(source:Outer::Inner::Work.Last)",
         " export { Mid: ShowMid, Late: ShowLate }",
         "}", "const Settings: lib::Config = lib::Config(x:18)",
-        "example {"," instance Demo = Face(S:Settings)", " point Published = offset(from:Demo.Late#end,dx:3,dy:0)", "}"
+        "module Shadow() {", " group Outer {", "  group Inner {",
+        "   line Seed = segment(start:(220,90),end:(280,90))",
+        "   point CutEarly = coordinate(x:235,y:90)", "  }", " }", "}",
+        "example {", " instance Homonym = Shadow()", " instance Demo = Face(S:Settings)",
+        " point Published = offset(from:Demo.Late#end,dx:3,dy:0)", "}"
       ]:scope==="group"?["group Outer {"," group Inner {",...local.map(line=>"  "+line)," }","}"]:local)
     ].join("\n");
   };
@@ -26567,8 +26571,26 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             expectedGeometryInterface: hole === "source" ? "path" : "point" });
           const draft = snapshot?.compiled.unassignedReferenceDraft;
           expect(draft).toBeDefined();
-          expect(state.snapshot.formalOutput?.compiled?.unassignedReferenceDraft).toBeUndefined();
-          expect(state.snapshot.formalOutput?.diagnostics.some(item => item.severity === "error")).toBe(true);
+          if (scope === "module") {
+            const instanceId = (name: string) => auth.statementIdByStatementIndex.get(
+              artifacts.findIndex(item => item.kind === "moduleInstance" && item.name === name));
+            expect(instanceId("Demo")).toBeDefined();
+            expect(instanceId("Homonym")).toBeDefined();
+            expect(snapshot!.compiled.graphUnassignedReferenceTargets?.get(extract)?.[0]?.exampleInstanceIds)
+              .toEqual([instanceId("Demo")]);
+          }
+          // Direct-Example graphs publish a distinct formal snapshot; file/Group
+          // graphs use the same compiler with formal-output purpose.
+          const formal = state.snapshot.formalOutput ?? compileDslDocument(source, {
+            sourcePurpose: "formal-output",
+            sourceRevision: graph.rootSource.sourceRevision,
+            preparsed: auth.parsed,
+            assignedStatementIds: auth.statementIdByStatementIndex,
+            moduleRuntimeContext: compiled?.moduleRuntimeContext
+          });
+          if ("compiled" in formal) expect(formal.compiled?.unassignedReferenceDraft).toBeUndefined();
+          else expect(formal.unassignedReferenceDraft).toBeUndefined();
+          expect(formal.diagnostics.some(item => item.severity === "error")).toBe(true);
           const releasedHead = draft!.compiled.statementMap?.statementIndexByStatementId?.get(headId);
           if (hole === "source") {
             expect(releasedHead).toBeUndefined();
@@ -26595,8 +26617,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const payload=await rust.evaluateInput(runtime!.preparedRustEvaluation.input);
         expect(payload.errors).toEqual([]);
         const evaluated=payload.computedGeometry;
-        const pathAt=(start:number,end:number)=>evaluated.some(row=>row.kind==="joinedPath"&&
-          row.start.x===start&&row.start.y===4&&row.end.x===end&&row.end.y===4);
+        const pathAt = (start: number, end: number) => evaluated.some(row => row.kind === "joinedPath" &&
+          row.start?.x === start && row.start.y === 4 && row.end?.x === end && row.end.y === 4);
         const pointAt=(x:number,y:number)=>evaluated.some(row=>row.kind==="point"&&row.x===x&&row.y===y);
         expect(pointAt(18,24)).toBe(true);
         expect(pointAt(31,41)).toBe(true);
@@ -26606,7 +26628,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(pathAt(55,60)).toBe(hole==="complete");
         expect(pointAt(60,7)).toBe(hole==="complete");
         expect(pointAt(100,7)).toBe(hole!=="source");
-        if(scope==="module") expect(pointAt(103,4)).toBe(hole!=="source");
+        if (scope === "module") {
+          expect(pointAt(103, 4)).toBe(hole !== "source");
+          expect(pointAt(235, 90)).toBe(true);
+        }
       }, undefined, extractLibrary);
     }, 12_000);
 
@@ -26735,6 +26760,72 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await rm(directory, { recursive: true, force: true });
     }
   }, 15_000);
+
+
+  it.each(["Group", "Module"] as const)("#2628 Extract rejects missing Rust evidence for newly released %s consumer", async scope => {
+    const source = extractProbe(scope === "Group" ? "group" : "module", ["right"], true);
+    const from = extractSlotStart(source, "right");
+    await setupNative(source, from, "<?>", async rig => {
+      const { complete } = await startExtractPick(rig, "right");
+      let stripped = false;
+      mocks.evaluateRust = async input => {
+        const result = await rig.rust.evaluateInput(input);
+        const consumer = input.elements.find(element => element.name === "AfterMiddle");
+        if (consumer && !stripped) {
+          expect(result.errors).toEqual([]);
+          const part = input.elements.find(element => element.name === "Middle");
+          expect(result.computedGeometry.some(geometry => geometry.elementId === part?.id)).toBe(true);
+          expect(result.computedGeometry.find(geometry => geometry.elementId === consumer.id))
+            .toMatchObject({ kind: "point", x: 60, y: 7 });
+          stripped = true;
+          return { ...result, computedGeometry: result.computedGeometry.filter(geometry => geometry.elementId !== consumer.id) };
+        }
+        return result;
+      };
+      const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+      await complete();
+      await vi.waitFor(() => expect(stripped && (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore))
+        .toBe(true));
+      expect(rig.patches).toEqual([]);
+      expect(rig.doc.getText()).toBe(source);
+    }, undefined, extractLibrary);
+  });
+
+  it("#2628 Extract rechecks saved dependency and refuses the now-stale receipt", async () => {
+    const source = extractProbe("module", ["left"]);
+    await setupNative(source, extractSlotStart(source, "left"), "<?>", async rig => {
+      const { complete } = await startExtractPick(rig, "left");
+      let changedSavedDependency = false;
+      mocks.evaluateRust = async input => {
+        const result = await rig.rust.evaluateInput(input);
+        if (input.elements.some(element => element.name === "Middle") && !changedSavedDependency) {
+          expect(result.errors).toEqual([]);
+          await writeFile(rig.savedPath, extractLibrary.replace("31,y:41", "39,y:41"));
+          changedSavedDependency = true;
+        }
+        return result;
+      };
+      const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+      await complete();
+      await vi.waitFor(() => expect(changedSavedDependency &&
+        (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore ||
+          rig.replies().some(reply => reply.type === "referencePickCancelRequest"))).toBe(true));
+      expect(rig.patches).toEqual([]);
+      expect(rig.doc.getText()).toBe(source);
+    }, undefined, extractLibrary);
+  });
+
+  it("#2628 Extract refuses a head with two equally eligible same-file Example occurrences", async () => {
+    const source = extractProbe("module", ["right"], true).replace(" instance Demo = Face(S:Settings)",
+      " instance Demo = Face(S:Settings)\n instance AlsoDemo = Face(S:Settings)");
+    await setupNative(source, extractSlotStart(source, "right"), "<?>", async rig => {
+      const native = rig.doc as unknown as vscode.TextDocument;
+      expect(await rig.host.unassignedReferencePickSemanticSnapshotFor(native, rig.proof.to)).toBeNull();
+      await rig.run();
+      expect(rig.replies().some(reply => reply.type === "referencePickStartRequest")).toBe(false);
+      expect(rig.patches).toEqual([]);
+    }, undefined, extractLibrary);
+  });
 
   const moduleCopy = (src: string) => {
     const lines = src.trimEnd().split("\n");
