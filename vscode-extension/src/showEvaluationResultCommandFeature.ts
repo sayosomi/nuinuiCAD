@@ -598,7 +598,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
       loop ? { caret, selector: loop } : undefined,
       batch ? { caret, selector: batch,
         ...(selectedRoot ? {external:{artifact:selectedRoot.artifact,isCurrent:selectedRoot.isCurrent}} : {}) } : undefined,
-      selectedRoot ? document : undefined, declaration?.graphLineRead || declaration?.graphMappedRead ? caret : undefined);
+      selectedRoot ? document : undefined, declaration?.graphLineRead || declaration?.graphMappedRead || declaration?.graphGeneratedRead ? caret : undefined);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();

@@ -2790,6 +2790,66 @@ it("#2160 graph import selects the exact caller's mapped member and refuses a si
   }
 });
 
+it("#2160 graph generated line requires its actually observed ordinal and exact published path", async () => {
+  const lines = [
+    "nui 1", 'import "./parts.nui" as lib', "instance Imported = lib::Piece()",
+    "for i in range(min: 2, max: 4, step: 2) {",
+    "  line H = segment(start: (0, 10 * i), end: (10 + 10 * i, 10 * i))", "}",
+    "const Selected: number = H[0 + 1]#length",
+    "const First: number = H[0]#length"
+  ];
+  const harness = await graphSetup(lines.join("\n"), { language: "en", sources: new Map([["file:///tmp/parts.nui",
+    "nui 1\nexport module Piece() {\n  point P = coordinate(x: 0, y: 0)\n}"]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  try {
+    let copies = 0;
+    for (const [line, token, delta, expected] of [[6, "H", 0, "50"], [6, "[", 0, "50"],
+      [6, "#length", 1, "50"], [7, "#length", 1, "30"]] as const) {
+      const caret = { line, character: lines[line]!.indexOf(token) + delta };
+      harness.fixture.editor.selection.active = caret;
+      const compiled = harness.authority()?.graphAuthority?.compiled;
+      const target = queryDslEvaluationResult(compiled!, caret);
+      expect(target?.graphGeneratedRead?.templateId, `Source ${line}:${caret.character}`).toBeTruthy();
+      const options = buildEvaluationOptions({ compiledDocument: compiled!, evaluationLimitIndex: compiled!.document.evaluationLimitIndex });
+      const reference = evaluateElementsReference(compiled!.document.elements, { ...options, inspectionSelector: target?.selector });
+      expect(readDslEvaluationResult(target!, reference)).toEqual({ kind: "number", value: Number(expected) });
+      await harness.run();
+      const picker = harness.pickers.at(-1)!;
+      expect(picker.items[0]?.label).toMatch(new RegExp(`^${expected}( ?mm)?$`));
+      picker.select(0);
+      picker.accept();
+      copies++;
+      await vi.waitFor(() => {
+        expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+        expect(mocks.clipboard).toHaveBeenLastCalledWith(expected);
+      });
+    }
+    harness.fixture.editor.selection.active = { line: 6, character: lines[6]!.indexOf("+") };
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(4);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    harness.request.mockImplementationOnce(async input => {
+      const payload = await rust.evaluateInput(input);
+      return {
+        ...payload,
+        forGroupGeneratedRows: payload.forGroupGeneratedRows?.map(row => row.iterationIndex === 1
+          ? { ...row, occurrencePath: [{ templateForGroupId: row.forGroupId, iterationIndex: 0 }] }
+          : row)
+      };
+    });
+    harness.fixture.editor.selection.active = { line: 6, character: lines[6]!.indexOf("length") + 1 };
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(4);
+  } finally {
+    await rust.dispose();
+  }
+});
+
 it.each([false, true])("#2381 reads the defining saved Slot through import/re-export (forwarded=%s)", async forwarded => {
   const root = ["nui 1", 'import "./parts.nui" as lib', "instance Pattern = lib::Piece()",
     "const Probe: number = Pattern.SeamAllowance"].join("\n");

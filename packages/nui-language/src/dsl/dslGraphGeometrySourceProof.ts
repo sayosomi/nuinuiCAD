@@ -334,3 +334,68 @@ export const proveGraphRootMappedPointRead = (
   return { node, index: typed.index, brackets: target.occurrenceRange, occurrence, receiver, selectedModuleInstanceIds,
     property: node.property === "x" ? "x" as const : "y" as const };
 };
+
+/** Root-range template identity for a Graph-selected generated length. Only
+ * one real loop owns this first route; the evaluator supplies the ordinal. */
+export const proveGraphRootGeneratedLineRead = (
+  compiled: CompiledDslDocument, statementId: string, node: TypedScalarExpression
+) => {
+  const authority = graphReadAuthority(compiled);
+  if (!authority || node.kind !== "geometryProperty" || node.type?.kind !== "number" ||
+      node.property !== "length" || node.elementId !== null || !node.forGroupOccurrenceTemplateElementId ||
+      node.forGroupOccurrenceIndex?.type?.kind !== "number" || node.forGroupOccurrencePointKey !== undefined ||
+      node.forGroupInputBindingId !== undefined || node.geometryCarryBindingId !== undefined ||
+      node.geometryValueOccurrence !== undefined || node.geometryValueBinderId !== undefined ||
+      node.collectionValueId !== undefined || node.geometryCollectionPropertyArgument !== undefined ||
+      !finalStage(node.stagePath)) return null;
+  const { semantic, materialization, map, runtime, root } = authority;
+  const rootDoc = runtime.documentFor(root.documentId);
+  const namespace = compiled.sourceLexicalNamespace;
+  const consumer = map.statementIndexByStatementId?.get(statementId);
+  const version = compiled.bindingVersions?.versionsById.get(statementId);
+  if (!rootDoc || !namespace || consumer === undefined || rootDoc.statementIdByStatementIndex.get(consumer) !== statementId ||
+      map.statementIdByStatementIndex?.get(consumer) !== statementId ||
+      namespace.scopeIndex.scopeOfStatement.get(consumer) !== namespace.scopeIndex.rootScopeId ||
+      compiled.bindingVersions?.requiresExecutionOrdering !== true || version?.kind !== "declare" ||
+      version.bindingId !== bindingIdForStableStatementId(statementId) || version.initializer !== node ||
+      version.control.kind !== "linear" || version.control.ownerChain.length || version.initialState.kind === "poisoned") return null;
+  const site = semantic.rootScalarExpressionsByStatementId.get(statementId)?.expression;
+  const property = site?.geometryProperties.length === 1 ? site.geometryProperties[0] : undefined;
+  const authored = property?.target;
+  const templateId = node.forGroupOccurrenceTemplateElementId;
+  const index = node.forGroupOccurrenceIndex;
+  if (property?.resolution !== "resolved" || authored?.kind !== "forGroupOccurrenceProperty" ||
+      authored.statementId !== templateId || authored.category !== "line" || authored.pointKey !== undefined ||
+      authored.numericInputParameterKey !== undefined || !authored.index || !authored.occurrenceIndexSpan ||
+      !authored.occurrenceRange || !finalStage(authored.stagePath) ||
+      authored.identity?.documentId !== root.documentId || authored.identity.localIdentity !== authored.statementId ||
+      property.property !== node.property || authored.property !== node.property || property.geometryName !== node.elementName ||
+      !sameSpan(property.span, node.span) || !sameSpan(property.propertySpan, node.propertySpan) ||
+      !sameSpan(property.elementNameSpan, node.elementNameSpan) || !sameSpan(authored.index.ast.span, index.span) ||
+      !sameSpan(authored.occurrenceIndexSpan, index.span) || authored.occurrenceRange.start < node.elementNameSpan.end ||
+      authored.occurrenceRange.end >= node.propertySpan.start || authored.occurrenceRange.start >= index.span.start ||
+      authored.occurrenceRange.end <= index.span.end ||
+      rootDoc.statementIdByStatementIndex.get(authored.statementIndex) !== templateId ||
+      map.statementIdByStatementIndex?.get(authored.statementIndex) !== templateId ||
+      map.elementIdByStatementIndex.get(authored.statementIndex) !== templateId ||
+      materialization.originByRuntimeElementId.has(templateId) ||
+      !Number.isFinite(node.targetSourceOrder) || node.targetSourceOrder! < 0 ||
+      node.targetSourceOrder !== compiled.scalarExecutionPositionByRuntimeElementId?.get(templateId)) return null;
+  const template = compiled.sourceElementsByStatementIndex.get(authored.statementIndex);
+  const scope = namespace.scopeIndex.scopes.get(namespace.scopeIndex.scopeOfStatement.get(authored.statementIndex) ?? "");
+  const statementInfo = map.byElementId.get(templateId);
+  const parentIndex = statementInfo?.enclosing?.statementIndex;
+  const loop = parentIndex === undefined ? undefined : compiled.sourceElementsByStatementIndex.get(parentIndex);
+  const loopStatement = parentIndex === undefined ? undefined : compiled.statements[parentIndex];
+  if (template?.type !== "line" || template.id !== templateId || scope?.kind !== "forGroup" ||
+      scope.parentId !== namespace.scopeIndex.rootScopeId || statementInfo?.kind !== "element" ||
+      statementInfo.statementIndex !== authored.statementIndex || statementInfo.sourceRevision !== root.sourceRevision ||
+      parentIndex === undefined || scope.openingStatementIndex !== parentIndex ||
+      loop?.type !== "forGroup" || template.parentGroupId !== loop.id ||
+      rootDoc.statementIdByStatementIndex.get(parentIndex) !== loop.id ||
+      map.elementIdByStatementIndex.get(parentIndex) !== loop.id ||
+      materialization.originByRuntimeElementId.has(loop.id) || loopStatement?.kind !== "element" ||
+      loopStatement.type !== "forGroup" || !loopStatement.payloadSpans.min || !loopStatement.payloadSpans.max ||
+      !loopStatement.payloadSpans.step || loopStatement.forCarries?.length) return null;
+  return { node, index, brackets: authored.occurrenceRange, templateId, loopId: loop.id };
+};

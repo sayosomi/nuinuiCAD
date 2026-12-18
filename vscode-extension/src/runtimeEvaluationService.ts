@@ -72,7 +72,7 @@ type CapturedDocument = {
   session: NuiLanguageSession;
   inspectionSelector?: ScalarInspectionSelector;
   graphLineInspection?: NonNullable<DslEvaluationResultTarget["graphLineRead"]>;
-  graphMappedInspection?: true;
+  graphIndexedInspection?: true;
   localLoopInspectionSelector?: LocalLoopInspectionSelector;
   moduleLoopInspectionBatchSelector?: ModuleLoopInspectionBatchSelector;
   selectedModuleInstanceIds?: readonly string[];
@@ -109,7 +109,7 @@ export const sameSelectedModuleInstances = (left?: readonly string[], right?: re
 const sameCapturedDocument = (left: CapturedDocument, right: CapturedDocument): boolean =>
   left.session === right.session && left.compiled === right.compiled && sameProof(left.proof, right.proof) &&
   left.allowRustFallback === right.allowRustFallback &&
-  left.graphMappedInspection === right.graphMappedInspection &&
+  left.graphIndexedInspection === right.graphIndexedInspection &&
   sameSelectedModuleInstances(left.selectedModuleInstanceIds, right.selectedModuleInstanceIds) &&
   sameScalarInspectionSelector(left.inspectionSelector, right.inspectionSelector) &&
   sameLocalLoopInspectionSelector(left.localLoopInspectionSelector, right.localLoopInspectionSelector) &&
@@ -272,7 +272,7 @@ export class NuiRuntimeEvaluationService {
     const requested = request.inspectionSelector;
     const graphLineCallerId = requested?.ownerKind === undefined ? requested?.graphLineCallerId : undefined;
     let graphLineInspection: CapturedDocument["graphLineInspection"];
-    let graphMappedInspection: true | undefined;
+    let graphIndexedInspection: true | undefined;
     if (request.graphSelectedCaret || graphLineCallerId) {
       if (!graph || !request.graphSelectedCaret) return undefined;
       // Re-select just this Source role from the captured compiler artifact.
@@ -284,9 +284,9 @@ export class NuiRuntimeEvaluationService {
             !sameSelectedModuleInstances(selected, canonical.graphLineRead.selectedModuleInstanceIds)) return undefined;
         graphLineInspection = canonical.graphLineRead;
       } else {
-        if (!canonical.graphMappedRead || graphLineCallerId ||
-            !sameSelectedModuleInstances(selected, canonical.graphMappedRead.selectedModuleInstanceIds)) return undefined;
-        graphMappedInspection = true;
+        if (!(canonical.graphMappedRead || canonical.graphGeneratedRead) || graphLineCallerId ||
+            !sameSelectedModuleInstances(selected, canonical.graphMappedRead?.selectedModuleInstanceIds)) return undefined;
+        graphIndexedInspection = true;
       }
     }
 
@@ -306,7 +306,7 @@ export class NuiRuntimeEvaluationService {
       allowRustFallback: !graph && request.allowRustFallback !== false,
       ...(request.inspectionSelector ? { inspectionSelector: request.inspectionSelector } : {}),
       ...(graphLineInspection ? { graphLineInspection } : {}),
-      ...(graphMappedInspection ? { graphMappedInspection } : {}),
+      ...(graphIndexedInspection ? { graphIndexedInspection } : {}),
       ...(localLoopInspectionSelector ? { localLoopInspectionSelector } : {}),
       ...(moduleLoopInspectionBatchSelector ? {moduleLoopInspectionBatchSelector} : {}),
       ...(selected ? { selectedModuleInstanceIds: [...selected] } : {})
@@ -357,7 +357,7 @@ export class NuiRuntimeEvaluationService {
         !evaluation.conditionInactiveElementIds?.has(id)));
 
     if (!prepared.rustEligible) {
-      if (captured.graphLineInspection || captured.graphMappedInspection) return undefined;
+      if (captured.graphLineInspection || captured.graphIndexedInspection) return undefined;
       const mode = options.bindingVersions?.requiresExecutionOrdering === true ? "ordered" : "ordinary";
       if (selector && !transformation && selector.mode !== mode) return undefined;
       const evaluation = evaluateElementsReference(elements, options);
