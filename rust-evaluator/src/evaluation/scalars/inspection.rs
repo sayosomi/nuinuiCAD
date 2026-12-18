@@ -386,6 +386,14 @@ enum DrawableNumericKey {
     Distance,
     Ratio,
     FontSize,
+    #[serde(rename = "startPoint:x")]
+    StartPointX,
+    #[serde(rename = "startPoint:y")]
+    StartPointY,
+    #[serde(rename = "endPoint:x")]
+    EndPointX,
+    #[serde(rename = "endPoint:y")]
+    EndPointY,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -409,6 +417,10 @@ impl DrawableNumericInspectionSelector {
             DrawableNumericKey::Distance => "distance",
             DrawableNumericKey::Ratio => "ratio",
             DrawableNumericKey::FontSize => "fontSize",
+            DrawableNumericKey::StartPointX => "startPoint:x",
+            DrawableNumericKey::StartPointY => "startPoint:y",
+            DrawableNumericKey::EndPointX => "endPoint:x",
+            DrawableNumericKey::EndPointY => "endPoint:y",
         }
     }
 
@@ -424,7 +436,16 @@ impl DrawableNumericInspectionSelector {
         if !self.is_legacy() || self.terminal_kind(element).is_none() {
             return None;
         }
-        let slot = element.get(self.parameter_key())?;
+        let key = self.parameter_key();
+        let slot = if let Some((anchor, axis)) = key.split_once(':') {
+            let anchor = element.get(anchor)?;
+            if anchor.get("mode").and_then(Value::as_str) != Some("coordinate") {
+                return None;
+            }
+            anchor.get(axis)?
+        } else {
+            element.get(key)?
+        };
         let expression = slot.get("expression")?.as_str()?;
         if slot.get("kind").and_then(Value::as_str) != Some("expression")
             || expression.len() > MAX_BYTES
@@ -434,6 +455,31 @@ impl DrawableNumericInspectionSelector {
         }
         let operator = expression.encode_utf16().nth(self.target_span.start)?;
         matches!(operator, 43 | 45 | 42 | 47).then_some(expression)
+    }
+
+    pub(crate) fn legacy_terminal_value(&self, geometry: &Value) -> Option<f64> {
+        let key = self.parameter_key();
+        if let Some((anchor, axis)) = key.split_once(':') {
+            // A successful selected operand is provisional until both actual
+            // endpoints of the committed segment have finite coordinates.
+            for endpoint in ["start", "end"] {
+                for coordinate in ["x", "y"] {
+                    geometry
+                        .get(endpoint)?
+                        .get(coordinate)?
+                        .as_f64()
+                        .filter(|n| n.is_finite())?;
+                }
+            }
+            let endpoint = match anchor {
+                "startPoint" => "start",
+                "endPoint" => "end",
+                _ => return None,
+            };
+            geometry.get(endpoint)?.get(axis)?.as_f64()
+        } else {
+            geometry.get(key)?.as_f64()
+        }
     }
 
     pub(crate) fn legacy_operator_range(&self) -> std::ops::Range<usize> {
@@ -474,10 +520,18 @@ impl DrawableNumericInspectionSelector {
     pub(crate) fn terminal_kind(&self, element: &Value) -> Option<&'static str> {
         let key = self.parameter_key();
         if self.is_legacy() {
-            return (element_type(element) == Some("freePoint")
-                && matches!(key, "x" | "y")
-                && element.get("parentGroupId").map_or(true, Value::is_null))
-            .then_some("point");
+            if !element.get("parentGroupId").map_or(true, Value::is_null) {
+                return None;
+            }
+            return match (element_type(element)?, key) {
+                ("freePoint", "x" | "y") => Some("point"),
+                ("line", "startPoint:x" | "startPoint:y" | "endPoint:x" | "endPoint:y")
+                    if self.mode == InspectionMode::Ordinary =>
+                {
+                    Some("line")
+                }
+                _ => None,
+            };
         }
         match (element_type(element)?, key) {
             ("freePoint", "x" | "y") | ("polarOffsetPoint", "angleDeg" | "distance") => {
@@ -525,6 +579,7 @@ impl DrawableNumericInspectionSelector {
         let selector = Self::deserialize(input).ok()?;
         if selector.root_span.end as u64 > MAX_SAFE_INTEGER
             || !selector.root_span.contains(selector.target_span)
+            || !selector.is_legacy() && selector.parameter_key().contains(':')
             || selector.is_literal()
                 && (selector.root_span.start != 0
                     || selector.root_span != selector.target_span
@@ -532,7 +587,10 @@ impl DrawableNumericInspectionSelector {
             || selector.is_legacy()
                 && (selector.root_span.start != 0
                     || !selector.target_path.is_empty()
-                    || !matches!(selector.parameter_key(), "x" | "y")
+                    || !matches!(
+                        selector.parameter_key(),
+                        "x" | "y" | "startPoint:x" | "startPoint:y" | "endPoint:x" | "endPoint:y"
+                    )
                     || selector.target_span.end - selector.target_span.start != 1
                     || selector.root_span.start == selector.target_span.start
                     || selector.root_span.end == selector.target_span.end)

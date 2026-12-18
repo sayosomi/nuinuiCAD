@@ -173,8 +173,8 @@ use line_copy_move_evaluator::{
 };
 use line_division_point_evaluator::evaluate_line_division_point;
 use line_evaluators::{
-    evaluate_angle_length_line, evaluate_arc_line, evaluate_line, evaluate_polyline,
-    evaluate_three_point_arc_line,
+    evaluate_angle_length_line, evaluate_arc_line, evaluate_line,
+    evaluate_line_with_legacy_observation, evaluate_polyline, evaluate_three_point_arc_line,
 };
 use line_geometry_input::{
     decode_geometry_collection_nodes, decode_geometry_input_targets,
@@ -1975,7 +1975,7 @@ fn evaluate_element_by_type(
 }
 
 type LegacyCoordinateObserver<'a> = (
-    FreePointAxis,
+    &'static str,
     LegacyNumericSelection,
     &'a mut Option<LegacyNumericObservation>,
 );
@@ -2049,7 +2049,12 @@ fn evaluate_element_by_type_with_numeric_observer(
             evaluate_materialized_element(&element, &id, &local_variables, state)
         }
         Some("freePoint") => {
-            if let Some((axis, selection, observed)) = legacy_observer {
+            if let Some((key @ ("x" | "y"), selection, observed)) = legacy_observer {
+                let axis = if key == "x" {
+                    FreePointAxis::X
+                } else {
+                    FreePointAxis::Y
+                };
                 *observed = evaluate_free_point_with_legacy_observation(
                     &element,
                     &local_variables,
@@ -2079,7 +2084,19 @@ fn evaluate_element_by_type_with_numeric_observer(
         }
         Some("bezierBulgePoint") => evaluate_bezier_bulge_point(&element, &local_variables, state),
         Some("intersectionPoint") => evaluate_intersection_point(&element, &local_variables, state),
-        Some("line") => evaluate_line(&element, &local_variables, state),
+        Some("line") => {
+            if let Some((key, selection, observed)) = legacy_observer {
+                *observed = evaluate_line_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    key,
+                    selection,
+                );
+            } else {
+                evaluate_line(&element, &local_variables, state);
+            }
+        }
         Some("polyline") => evaluate_polyline(&element, &local_variables, state),
         Some("angleLengthLine") => evaluate_angle_length_line(&element, &local_variables, state),
         Some("commonTangentLine") => evaluate_common_tangent_line(&element, state),
@@ -6074,11 +6091,7 @@ fn evaluate_document_input_with_scalar_program(
                         legacy_selector.zip(legacy_projection.as_ref()).map(
                             |(selector, projection)| {
                                 (
-                                    if selector.parameter_key() == "x" {
-                                        FreePointAxis::X
-                                    } else {
-                                        FreePointAxis::Y
-                                    },
+                                    selector.parameter_key(),
                                     projection.parser_selection(),
                                     &mut legacy_observation,
                                 )
@@ -6114,8 +6127,7 @@ fn evaluate_document_input_with_scalar_program(
                 inspected_legacy_coordinate = state
                     .computed_geometry
                     .get(&id)
-                    .and_then(|point| point.get(selector.parameter_key()))
-                    .and_then(Value::as_f64)
+                    .and_then(|geometry| selector.legacy_terminal_value(geometry))
                     .zip(projection.project_consumed_to_normalized(observation.consumed))
                     .map(|(root, span)| (root, span, observation.value));
             }

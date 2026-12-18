@@ -761,3 +761,103 @@ fn drawable_legacy_dispatch_refuses_unproven_same_slot_root_sidecars() {
         }))
     );
 }
+
+#[test]
+fn drawable_legacy_root_segment_observes_exact_committed_anchor_axes() {
+    use crate::evaluation::evaluate_document;
+    let expr = |source| json!({"kind":"expression","expression":source});
+    let line = json!({
+        "id":"l","name":"Line","type":"line","activity":"visible",
+        "startPoint":{"mode":"coordinate","x":expr("2 + 3 + 4"),"y":expr("1 + 6 + 2")},
+        "endPoint":{"mode":"coordinate","x":expr("4 + 4 + 1"),"y":expr("3 + 4 + 8")}
+    });
+    let addr = |axis, at| {
+        json!({
+            "ownerKind":"drawableLegacyNumeric","mode":"ordinary","elementId":"l","parameterKey":axis,
+            "rootSpan":{"start":0,"end":9},"targetSpan":{"start":at,"end":at+1},"targetPath":[]
+        })
+    };
+    let evaluate = |request| evaluate_document(serde_json::from_value(request).unwrap()).unwrap();
+    let baseline = evaluate(json!({"elements":[line.clone()]}));
+    assert!(baseline.errors.is_empty());
+    assert_eq!(
+        baseline.computed_geometry[0]["start"]["x"].as_f64(),
+        Some(9.0)
+    );
+    assert_eq!(
+        baseline.computed_geometry[0]["end"]["y"].as_f64(),
+        Some(15.0)
+    );
+    for (axis, at, root, child, end) in [
+        ("startPoint:x", 2, 9.0, 5.0, 5),
+        ("startPoint:y", 2, 9.0, 7.0, 5),
+        ("endPoint:x", 2, 9.0, 8.0, 5),
+        ("endPoint:y", 2, 15.0, 7.0, 5),
+        ("endPoint:y", 6, 15.0, 15.0, 9),
+    ] {
+        let selector = addr(axis, at);
+        let result = evaluate(json!({"elements":[line.clone()],"inspectionSelector":selector}));
+        assert!(result.errors.is_empty());
+        assert_eq!(result.computed_geometry, baseline.computed_geometry);
+        assert_eq!(
+            result.inspection_result,
+            Some(json!({
+                "selector":selector, "status":"ok","ownerRoot":{"kind":"number","value":root},
+                "nodes":[{"path":[],"span":{"start":0,"end":end},"value":{"kind":"number","value":child}}]
+            }))
+        );
+    }
+
+    let selector = addr("startPoint:x", 2);
+    let negative = [
+        ("/startPoint/x", json!(9), true),
+        ("/startPoint/x", json!(null), false),
+        ("/startPoint/x", expr(" 2 +3+4  "), true),
+        ("/startPoint/y", expr("1/0"), false),
+        ("/endPoint/y", expr("1/0"), false),
+        ("/endPoint/y", json!(null), false),
+    ];
+    for (pointer, operand, committed) in negative {
+        let mut changed = line.clone();
+        *changed.pointer_mut(pointer).unwrap() = operand;
+        let actual = evaluate(json!({"elements":[changed],"inspectionSelector":selector}));
+        assert_eq!(!actual.computed_geometry.is_empty(), committed, "{pointer}");
+        assert_eq!(
+            actual.inspection_result,
+            Some(json!({
+                "selector":selector,"status":"unavailable","reason":"not-provable"
+            }))
+        );
+    }
+    for owner_kind in ["drawableNumeric", "drawableNumericLiteral"] {
+        let mut wrong = selector.clone();
+        wrong["ownerKind"] = json!(owner_kind);
+        assert!(
+            evaluate(json!({"elements":[line.clone()],"inspectionSelector":wrong}))
+                .inspection_result
+                .is_none()
+        );
+    }
+
+    let mut ordered = selector.clone();
+    ordered["mode"] = json!("ordered");
+    let ordered_result = evaluate(json!({
+        "elements":[line.clone()], "inspectionSelector":ordered,
+        "bindingVersions":{"versions":[],"elementSourceOrders":[{"elementId":"l","sourceOrder":0}]}
+    }));
+    assert_eq!(ordered_result.computed_geometry, baseline.computed_geometry);
+    assert_eq!(
+        ordered_result.inspection_result,
+        Some(json!({
+            "selector":ordered,"status":"unavailable","reason":"not-provable"
+        }))
+    );
+
+    let wrong = addr("x", 2);
+    assert_eq!(
+        evaluate(json!({"elements":[line],"inspectionSelector":wrong})).inspection_result,
+        Some(json!({
+            "selector":wrong,"status":"unavailable","reason":"not-provable"
+        }))
+    );
+}

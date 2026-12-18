@@ -1,13 +1,19 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-use super::errors::geometry_error;
+use super::errors::{geometry_error, numeric_error};
 use super::geometry_value_kernels::{
     direct_arc_geometry_kernel, polar_line_geometry_kernel, segment_geometry_kernel,
     through_arc_geometry_kernel, StructuralArcLine, StructuralPoint,
 };
-use super::numeric_expression::evaluate_numeric_or_push;
-use super::point_anchor::{anchor_reference_element_id, computed_point, point_anchor_or_error};
+use super::numeric_expression::{
+    evaluate_numeric_or_push, numeric_value_with_observation, LegacyNumericObservation,
+    LegacyNumericSelection,
+};
+use super::point_anchor::{
+    anchor_reference_element_id, computed_point, point_anchor_or_error,
+    point_anchor_or_error_with_coordinate_evaluator,
+};
 use super::types::{element_id, element_name, insert_geometry, EvaluationState, Point};
 
 pub(crate) fn evaluate_line(
@@ -15,32 +21,99 @@ pub(crate) fn evaluate_line(
     local_variables: &(HashMap<String, f64>, HashMap<String, String>),
     state: &mut EvaluationState,
 ) {
-    let Some(start_anchor) = element.get("startPoint") else {
-        return;
+    evaluate_segment(element, state, |name, anchor, state| {
+        point_anchor_or_error(
+            element,
+            anchor,
+            name,
+            state,
+            &local_variables.0,
+            &local_variables.1,
+        )
+    });
+}
+
+/// Connect a single already-proven parser selection to the actual coordinate
+/// arm of the chosen anchor. Neither the sibling coordinate nor endpoint is
+/// re-evaluated or used as a fallback.
+pub(crate) fn evaluate_line_with_legacy_observation(
+    element: &Value,
+    local_variables: &(HashMap<String, f64>, HashMap<String, String>),
+    state: &mut EvaluationState,
+    key: &'static str,
+    selection: LegacyNumericSelection,
+) -> Option<LegacyNumericObservation> {
+    let (selected_anchor, selected_axis) = match key {
+        "startPoint:x" => ("start", "x"),
+        "startPoint:y" => ("start", "y"),
+        "endPoint:x" => ("end", "x"),
+        "endPoint:y" => ("end", "y"),
+        _ => {
+            evaluate_line(element, local_variables, state);
+            return None;
+        }
     };
-    let Some(end_anchor) = element.get("endPoint") else {
-        return;
-    };
-    let Some(start) = point_anchor_or_error(
-        element,
-        start_anchor,
-        "start",
-        state,
-        &local_variables.0,
-        &local_variables.1,
-    ) else {
-        return;
-    };
-    let Some(end) = point_anchor_or_error(
-        element,
-        end_anchor,
-        "end",
-        state,
-        &local_variables.0,
-        &local_variables.1,
-    ) else {
-        return;
-    };
+    let mut selection = Some(selection);
+    let mut capture = None;
+    evaluate_segment(element, state, |name, anchor, state| {
+        if name != selected_anchor {
+            return point_anchor_or_error(
+                element,
+                anchor,
+                name,
+                state,
+                &local_variables.0,
+                &local_variables.1,
+            );
+        }
+        point_anchor_or_error_with_coordinate_evaluator(
+            element,
+            anchor,
+            name,
+            state,
+            |axis, value, state| {
+                if axis != selected_axis {
+                    return evaluate_numeric_or_push(
+                        value,
+                        state,
+                        element,
+                        &local_variables.0,
+                        &local_variables.1,
+                    );
+                }
+                match numeric_value_with_observation(
+                    value,
+                    state,
+                    element,
+                    &local_variables.0,
+                    &local_variables.1,
+                    selection.take()?,
+                ) {
+                    Ok((number, observation)) => {
+                        capture = observation;
+                        Some(number)
+                    }
+                    Err(error) => {
+                        numeric_error(state, element, error);
+                        None
+                    }
+                }
+            },
+        )
+    })?;
+    capture
+}
+
+#[inline]
+fn evaluate_segment(
+    element: &Value,
+    state: &mut EvaluationState,
+    mut resolve_anchor: impl FnMut(&'static str, &Value, &mut EvaluationState) -> Option<Point>,
+) -> Option<()> {
+    let start_anchor = element.get("startPoint")?;
+    let end_anchor = element.get("endPoint")?;
+    let start = resolve_anchor("start", start_anchor, state)?;
+    let end = resolve_anchor("end", end_anchor, state)?;
     let structural = segment_geometry_kernel(
         StructuralPoint {
             x: start.x,
@@ -67,6 +140,7 @@ pub(crate) fn evaluate_line(
             "endTangentAngleDeg": structural.end_tangent_angle_deg
         }),
     );
+    Some(())
 }
 
 pub(crate) fn evaluate_polyline(
