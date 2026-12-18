@@ -162,6 +162,12 @@ Group. References outside it can still be affected by the operation once
 it is complete. A Group in a single ordinary `example` supports the same pick
 constraints. The Example remains excluded from formal output.
 
+A direct numeric declaration such as `const Turn: number = angle(<?>, B)`
+can leave either point argument unassigned in a file or ordinary Group.
+Pick a named point in either order. The unfinished declaration and its
+dependent geometry are held back; an independent drawing can still be edited.
+This does not apply to nested expressions or to output.
+
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also
 works in the supported single-geometry and structured slots of a same-file

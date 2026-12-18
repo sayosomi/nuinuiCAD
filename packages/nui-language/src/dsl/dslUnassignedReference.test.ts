@@ -310,3 +310,38 @@ describe("#2570 Extract head markers", () => {
     expect(extractUnassignedSlotsFor(parsed,index)).toEqual([]);
   });
 });
+
+describe("#2570 direct angle authoring carrier", () => {
+  const source = (expression: string, consumer = "point Read = coordinate(x:V+1,y:0)") =>
+    ["nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
+      "line L = segment(start:A,end:B)", `const V: number = ${expression}`, consumer,
+      "point Keep = coordinate(x:25,y:80)"].join("\n");
+
+  it.each(["angle(<?>, B)", "angle(A, <?>)", "angle(<?>, <?>)"])("admits only intended point cells: %s", async expression => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const { compileDslDocument } = await import("./dslDocument");
+    const text = source(expression);
+    const current = compileFreshCanonicalText(text, true).currentCompiled;
+    expect(current.document).toBeNull();
+    const draft = current.unassignedReferenceDraft?.compiled;
+    expect(draft?.document?.elements.map(element => element.name)).toEqual(["A","B","L","Keep"]);
+    expect([...current.graphUnassignedReferenceTargets!.values()].flat().every(slot =>
+      text.slice(slot.range.from, slot.range.to) === "<?>" && slot.geometryInterface === "point")).toBe(true);
+    expect(compileDslDocument(text,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true})
+      .unassignedReferenceDraft).toBeUndefined();
+  });
+
+  it.each([
+    "angle(<?>, Missing)", "angle(<?>, L)", 'angle("<?>", B)', "angle(<?>, B) + 1",
+    "angle(A,<?>#length)", "angle(<?> + A,B)", "angle(<?>,)", "pathDistance(path:L,point1:<?>,point2:B)"
+  ])("refuses unproved operands or sibling bindings: %s", async expression => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    expect(compileFreshCanonicalText(source(expression), true).currentCompiled.unassignedReferenceDraft).toBeUndefined();
+  });
+
+  it("refuses unproven consumers rather than removing a visible declaration", async () => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const text = source("angle(<?>, B)", 'text Read = label(text: "value", anchor:A, size:V)');
+    expect(compileFreshCanonicalText(text, true).currentCompiled.unassignedReferenceDraft).toBeUndefined();
+  });
+});

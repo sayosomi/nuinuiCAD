@@ -810,8 +810,10 @@ export const analyzeTypedDeclarations = ({
   nonProgramBindingIds,
   prepareScalarExpression,
   additionalRecordPropertyResolver,
-  additionalRecordValueResolver
+  additionalRecordValueResolver,
+  analysisOnlyMissingInitializerIndex
 }: {
+  analysisOnlyMissingInitializerIndex?: number;
   statements: readonly DslStatement[];
   stableStatementIdByIndex: ReadonlyMap<number, string>;
   reconciledContainers: ReconciledCadContainerInput;
@@ -1108,7 +1110,9 @@ export const analyzeTypedDeclarations = ({
   const diagnosticStatementFor = (binding: Binding) =>
     additionalInitializerByBindingId.get(binding.id)?.computedSource ?? statements[sourceStatementIndexFor(binding)];
   const analyzesInitializer = (bindingId: BindingId, resolutionMode: string | undefined) =>
-    resolutionMode !== "preResolvedOnly" || additionalInitializerByBindingId.has(bindingId);
+    (analysisOnlyMissingInitializerIndex === undefined ||
+      catalog.bindings.find(binding => binding.id === bindingId)?.statementIndex !== analysisOnlyMissingInitializerIndex) &&
+    (resolutionMode !== "preResolvedOnly" || additionalInitializerByBindingId.has(bindingId));
   const isScalarTypedBinding = (binding: Binding): boolean =>
     binding.kind === "typed" && scalarExpressionTypeOfDslValueType(binding.declaredType) !== null;
 

@@ -1,3 +1,4 @@
+import { isUnassignedAnglePointName } from "@nuinuicad/nui-language";
 import { rootStageSlotForPick } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
@@ -2039,7 +2040,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const targets = compiled?.graphUnassignedReferenceTargets;
     const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
     if (!targets || !compiled.unassignedReferenceDraft || !artifact || !document.getText() ||
-        artifact.source !== graph.rootSource || !edit.replacement) return false;
+        artifact.source !== graph.rootSource || !edit.replacement ||
+        compiled.unassignedReferenceDraft.missingAngleBindingId && !isUnassignedAnglePointName(edit.replacement)) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
@@ -2130,7 +2132,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
-    if (!completedPartElements.length && !stagePhase) return true;
+    const completingAngle = !remaining.length ? compiled.unassignedReferenceDraft.missingAngleBindingId : undefined;
+    if (!completedPartElements.length && !stagePhase && !completingAngle) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2179,6 +2182,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             if (!same(stage[key], point) || !same(stage[other], base[other])) return false;
           }
         }
+      }
+      if (completingAngle) {
+        const scalar = evaluated.computedScalarBindings?.get(completingAngle);
+        if (evaluated.errors.length || evaluated.geometryValueErrors?.length ||
+            scalar?.status !== "ok" || scalar.value.kind !== "number" || !Number.isFinite(scalar.value.value)) return false;
       }
       const enabled = evaluated.effectiveEnabledElementIds;
       const observed = evaluated.evaluatedElementIds;

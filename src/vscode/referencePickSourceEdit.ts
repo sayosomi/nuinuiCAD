@@ -340,15 +340,16 @@ export const planVscodeReferencePickSourceEdit = ({
         map.statements[0]?.range.from !== 0 || map.statements[0]?.range.to !== candidate.length) return null;
   }
   const authoredOwner = compiled.statements[target.sourceAnchor.statementIndex];
-  const extractMarker = targetProof.oldText === "<?>" && exactGraphDraftSlot &&
-    authoredOwner?.kind === "extract" && authoredOwner.declaration === "extract" &&
+  const literalDraftMarker = targetProof.oldText === "<?>" && exactGraphDraftSlot &&
+    (authoredOwner?.kind === "extract" && authoredOwner.declaration === "extract" ||
+      authoredOwner?.kind === "typedDeclaration" && !!compiled.unassignedReferenceDraft?.missingAngleBindingId) &&
     compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot=>
       slot.range.from === target.range.from && slot.range.to === target.range.to);
   return {
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(isMultilineList || terminalHole || stageSlot || extractMarker ? { preserveWhitespace: true } : {})
+    ...(isMultilineList || terminalHole || stageSlot || literalDraftMarker ? { preserveWhitespace: true } : {})
   };
 };
 

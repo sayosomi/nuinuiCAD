@@ -17,6 +17,8 @@ export type UnassignedReferenceDraft = {
   compiled: CompiledDslDocument;
   excludedStatementIds: ReadonlySet<string>;
   rootStagePhase?: RootStageUnassignedPhase;
+  /** Authored binding retained for analysis only until its direct Angle operands are complete. */
+  missingAngleBindingId?: import("../scalars/bindingCatalog").BindingId;
 };
 
 type Compile = (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument;
