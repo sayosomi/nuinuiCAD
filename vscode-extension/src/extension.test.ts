@@ -27273,7 +27273,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const editor = editorFor(doc);
       const operation=raw.split("\n").find(line=>/^(?:move|mirrorMove|edge)\s/.test(line))!;
       const operationFrom=raw.indexOf(operation);
-      const from=operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
+      const from=key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
       const to = from + value.length;
       const anchor = doc.positionAt(from), active = doc.positionAt(to);
       Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
@@ -27543,6 +27543,63 @@ describe("#2570 S2b2 registered mutation contract", () => {
         if(result?.kind!=="point")throw new Error("Missing production Rust dependent");
         expect(result.x).toBeCloseTo(wantX);expect(result.y).toBeCloseTo(wantY);
       }
+    });
+  });
+
+  it.each([["root", 0], ["module", 1]] as const)("#2609 starts and commits concrete multiline %s Edge endpoint %i", async (mode, ordinal) => {
+    const old = ordinal === 0 ? "Outer::Seam::A#end" : "Seam::B#start";
+    const replacement = ordinal === 0 ? "C" : "D";
+    const endpoint = ordinal === 0 ? "end" : "start";
+    const sibling = ordinal === 0 ? "B" : "A";
+    const source = [
+      "nui 1", ...(mode === "module" ? ["module Draft() {"] : []),
+      "group Outer {", "group Seam {",
+      "line A = segment(start: (0,0),end: (10,0))",
+      "line B = segment(start: (8,-2),end: (8,6))",
+      "line C = segment(start: (0,2),end: (10,2))",
+      "line D = segment(start: (6,-2),end: (6,6))",
+      "edge [", "  Outer::Seam::A#end, // preserve", "  Seam::B#start", "](index: 0)",
+      "point After = offset(from: " + (ordinal === 0 ? "C" : "A") + "#end, dx: 0, dy: 0)",
+      "}", "}", ...(mode === "module" ? ["}", "example {", "instance Demo = Draft()", "}"] : [])
+    ].join("\n");
+    await setupNative(source, "concrete-edge", old, async ({ run, replies, proof, doc, host, emit, patches, rust }) => {
+      await run();
+      const request = await vi.waitFor(() => {
+        const next = replies().findLast(item => item.type === "referencePickStartRequest");
+        if (!next || next.mode !== "target-bound") throw new Error("Expected a current endpoint Pick frame: " +
+          JSON.stringify({ mode: next?.mode, targetProof: next?.targetProof, warnings: mocks.showWarningMessage.mock.calls }));
+        return next;
+      });
+      expect(request.targetProof).toMatchObject({ range: proof, oldText: old, role: "endpoint", multiplicity: "single" });
+      const before = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+      if (!before || !isLastGoodDslDocument(before)) throw new Error("Expected the current concrete Edge snapshot");
+      const beforeEvaluation = evaluationPayloadToResult(await rust.evaluate(before.document.elements,
+        buildEvaluationOptions({ compiledDocument: before, evaluationLimitIndex: undefined })));
+      const started = startVscodeReferencePickCanvasSession({
+        request, authoritativeDocumentUri: doc.uri.toString(), authoritativeDocumentVersion: doc.version,
+        source: { normalizedSource: before.spans.sourceMap.source, sourceRevision: before.spans.sourceMap.sourceRevision },
+        compiled: before, evaluation: beforeEvaluation, evaluationIsCurrent: true
+      }).result;
+      if (started.status !== "started") throw new Error("Concrete Edge Canvas session: " + started.status);
+      expect(started.candidateReferences.some(ref => ref.base.split("::").at(-1) === sibling)).toBe(false);
+      const selected = started.candidateReferences.find(ref => ref.base.split("::").at(-1) === replacement && ref.pointKey === endpoint);
+      expect(selected).toBeDefined();
+      await emit(started);
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [selected] });
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: selected!.base + "#" + endpoint }]));
+      expect(doc.getText()).toBe(source.replace(old, selected!.base + "#" + endpoint));
+      const compiled = await vi.waitFor(async () => {
+        const value = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if (!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source !== doc.getText()) {
+          throw new Error("Expected the edited exact Edge snapshot");
+        }
+        return value;
+      });
+      const evaluation = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+      expect(evaluation.errors).toEqual([]);
+      const after = compiled.document.elements.find(element => element.name === "After")!;
+      expect(evaluation.computedGeometry.get(after.id)).toMatchObject({ kind: "point", x: ordinal === 0 ? 8 : 6, y: ordinal === 0 ? 2 : 0 });
     });
   });
 
