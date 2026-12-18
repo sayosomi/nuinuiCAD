@@ -3,7 +3,7 @@ import { createRustStdioParityClient } from "../../test/evaluationParitySupport"
 import { createLanguageAnalysisSession } from "./languageAnalysisSession";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
-import { compileDslDocument, createModuleRuntimeContext, queryDslEvaluationResult, queryDslLocalImmutablePointEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, queryDslEvaluationResult, queryDslLocalImmutablePointEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -2591,6 +2591,59 @@ it("#2160 presents one real Graph line value and verifies before dispatch, publi
     expect(harness.request).toHaveBeenCalledTimes(4);
     expect(harness.pickers.at(-1)?.items.map(row => row.label)).toEqual(["Close"]);
     expect(mocks.clipboard.mock.calls).toEqual([["5"], ["15"]]);
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each([
+  { calls: ["instance Only = Local(size: 5)"], callerCount: 1, expected: "5" },
+  { calls: ["instance Only = Wrapper()"], callerCount: 2, expected: "13" },
+  { calls: ["instance Only(visible: false) = Local(size: 5)"], callerCount: 1, expected: "5" },
+  { calls: ["instance Only(enabled: false) = Local(size: 5)"], callerCount: 0, expected: null },
+  { calls: ["instance Only = Local(size: 0)"], callerCount: 1, expected: null },
+  { calls: ["instance First = Local(size: 5)", "instance Second = Local(size: 13)"], callerCount: 0, expected: null },
+  { calls: ["instance First = Local(size: 5)", "instance Second(enabled: false) = Local(size: 13)"],
+    callerCount: 0, expected: null },
+  { calls: [], callerCount: 0, expected: null }
+])("#2160 local definition selects only one proven Graph execution ($calls)", async ({ calls, callerCount, expected }) => {
+  const declaration = "  const Measured: number = L#length";
+  const source = [
+    "nui 1", 'import "./parts.nui" as lib', "module Local(size: number) {",
+    "  point Terminal = coordinate(x: size, y: 0 / size)",
+    "  line L = segment(start: (0, 0), end: Terminal)", declaration, "}",
+    "module Wrapper() {", "  instance Child = Local(size: 13)", "}", ...calls
+  ].join("\n");
+  const library = "nui 1\nexport module Placeholder() {\n  point P = coordinate(x: 0, y: 0)\n}";
+  const harness = await graphSetup(source, { language: "en", sources: new Map([["file:///tmp/parts.nui", library]]) });
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !binary) throw new Error("Missing immutable Rust stdio provision");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  harness.request.mockImplementation(input => rust.evaluateInput(input));
+  try {
+    const caret = { line: 5, character: declaration.indexOf("length") + 1 };
+    harness.fixture.editor.selection.active = caret;
+    const compiled = harness.authority()?.graphAuthority?.compiled;
+    const target = queryDslEvaluationResult(compiled!, caret);
+    expect(target?.graphLineRead?.selectedModuleInstanceIds.length ?? 0, calls.join(" / ")).toBe(callerCount);
+    if (target?.graphLineRead && target.selector && compiled) {
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex });
+      const evaluated = evaluateElementsReference(compiled.document.elements, {
+        ...options, inspectionSelector: target.selector, graphLineInspection: target.graphLineRead
+      });
+      expect(readDslEvaluationResult(target, evaluated)).toEqual(expected === null ? null : { kind: "number", value: Number(expected) });
+    }
+    await harness.run();
+    expect(harness.request).toHaveBeenCalledTimes(callerCount ? 1 : 0);
+    const wire = harness.request.mock.calls.at(-1)?.[0];
+    expect(wire?.moduleMaterialization?.selectedGraphLineProof?.instanceIds.length ?? 0).toBe(callerCount);
+    const picker = harness.pickers.at(-1)!;
+    expect(picker.items.map(row => row.label)).toEqual([expected === null ? "Close" : expected + " mm"]);
+    if (expected !== null) {
+      picker.select(0);
+      picker.accept();
+      await vi.waitFor(() => expect(mocks.clipboard.mock.calls).toEqual([[expected]]));
+    } else expect(mocks.clipboard).not.toHaveBeenCalled();
   } finally {
     await rust.dispose();
   }

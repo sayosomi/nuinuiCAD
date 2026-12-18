@@ -1,4 +1,4 @@
-import { proveGraphLineRead } from "./dslGraphGeometrySourceProof";
+import { proveGraphDefinitionLineRead, proveGraphLineRead } from "./dslGraphGeometrySourceProof";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
 import { proveModuleInstance, proveModuleScalarBinding, proveModuleScalarExportIdentity, sameRuntimePath } from "./dslModuleScalarSourceProof";
@@ -2989,6 +2989,23 @@ const queryModuleLocal = (compiled: CompiledDslDocument, site: NonNullable<Retur
     moduleScalarBindingIdFor(selected.path, definition.statementId, statementId),
     moduleScalarDeclarationVersionIdFor(selected.path, definition.statementId, statementId), type, statementIndex);
   if (!binding || binding.initializer.span.start < initializer.start || binding.initializer.span.end > initializer.end) return null;
+  const rootNode = binding.initializer;
+  if (runtime && rootNode.kind === "geometryProperty" && rootNode.property === "length") {
+    const proofToken = declarationHit ? statement.nameSpan : rootNode.propertySpan;
+    if (classifyDslCaretHit(caretSpan(proofToken), local, logical.logicalText.length) !== "none") {
+      const graphLineRead = proveGraphDefinitionLineRead(compiled, definition, statementId, rootNode, selected);
+      const physical = graphLineRead && physicalSpanForLogicalRange(map, logical, proofToken);
+      const token = physical && physical.segments.length === 1 ? physical.segments[0] : undefined;
+      if (!graphLineRead || !token || classifyDslCaretHit(token, offset, map.source.length) === "none") return null;
+      return {
+        owner: binding.proof, token, graphLineRead, selectedModuleInstanceIds: graphLineRead.selectedModuleInstanceIds,
+        expression: logical.logicalText.slice(rootNode.span.start, rootNode.span.end), requiresExecutionOrdering: true,
+        selector: { mode: "ordered", bindingId: binding.proof.bindingId, sourceOrder: binding.version.sourceOrder,
+          rootSpan: rootNode.span, targetPath: [], targetSpan: rootNode.span, graphLineCallerId: graphLineRead.callerInstanceId,
+          versionId: binding.proof.versionId, statementId: binding.proof.statementId }
+      };
+    }
+  }
   const match = declarationHit ? { node: binding.initializer, tokenSpan: statement.nameSpan, path: [] }
     : selectionForInitializer(compiled, logical.logicalText, initializer, binding.initializer, local);
   if (!match || !primitive(match.node.type?.kind)) return null;

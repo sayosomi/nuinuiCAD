@@ -1,5 +1,7 @@
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import type { TypedScalarExpression } from "../scalars/typedExpressionAst";
+import { moduleScalarBindingIdFor, moduleScalarDeclarationVersionIdFor } from "../scalars/moduleScalarRuntime";
+import type { ModuleDefinitionSemantic } from "./moduleSemanticTypes";
 import type { CompiledDslDocument } from "./dslDocument";
 import { proveModuleInstance, sameRuntimePath } from "./dslModuleScalarSourceProof";
 import type { DslSpan } from "./dslTypes";
@@ -15,15 +17,7 @@ type Selection =
   | { kind: "property"; span: DslSpan }
   | { kind: "builtinArgument"; span: DslSpan; slot: number };
 
-/** A host-side proof for an existing canonical node, not a selector or evaluation receipt.
- * The caller must still validate the exact current Graph and observed terminal outcome.
- */
-export const proveGraphLineRead = (
-  compiled: CompiledDslDocument,
-  statementId: string,
-  node: TypedScalarExpression,
-  selection: Selection
-) => {
+const graphReadAuthority = (compiled: CompiledDslDocument) => {
   const runtime = compiled.moduleRuntimeContext;
   const semantic = compiled.moduleSemanticAnalysis;
   const materialization = compiled.moduleMaterialization;
@@ -35,6 +29,42 @@ export const proveGraphLineRead = (
       runtime.graph.nodes.get(root.documentId)?.artifact.source !== root ||
       root.normalizedSource !== compiled.spans.sourceMap.source || root.sourceRevision !== map.sourceRevision ||
       root.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return null;
+  return { runtime, semantic, materialization, root, map };
+};
+
+const makeReceipt = (
+  materialization: NonNullable<CompiledDslDocument["moduleMaterialization"]>,
+  node: TypedScalarExpression, selection: Selection,
+  carrier: { elementId: string; callerInstanceId: string; ids: readonly string[];
+    backingSource: QualifiedIdentity; backing: "root" | "module" },
+  version: { bindingId: string; sourceOrder: number }
+) => Object.freeze({
+  node, selection: Object.freeze({ ...selection, span: Object.freeze({ ...selection.span }) }),
+  elementId: carrier.elementId, callerInstanceId: carrier.callerInstanceId,
+  selectedModuleInstanceIds: Object.freeze([...carrier.ids]),
+  backingSource: Object.freeze({ ...carrier.backingSource }), backing: carrier.backing, stagePath: Object.freeze(["final"] as const),
+  bindingId: version.bindingId, sourceOrder: version.sourceOrder,
+  acceptsExactFrame: (artifact: CompiledDslDocument["moduleMaterialization"], candidate: TypedScalarExpression) =>
+    artifact === materialization && candidate === node
+});
+
+const plainLength = (node: TypedScalarExpression): node is Extract<TypedScalarExpression, { kind: "geometryProperty" }> =>
+  node.kind === "geometryProperty" && node.property === "length" && !!node.elementId && finalStage(node.stagePath) &&
+  !node.collectionValueId && !node.geometryCollectionPropertyArgument && !node.geometryValueOccurrence &&
+  !node.geometryValueBinderId && !node.geometryCarryBindingId && !node.forGroupOccurrenceTemplateElementId;
+
+/** A host-side proof for an existing canonical node, not a selector or evaluation receipt.
+ * The caller must still validate the exact current Graph and observed terminal outcome.
+ */
+export const proveGraphLineRead = (
+  compiled: CompiledDslDocument,
+  statementId: string,
+  node: TypedScalarExpression,
+  selection: Selection
+) => {
+  const authority = graphReadAuthority(compiled);
+  if (!authority) return null;
+  const { runtime, semantic, materialization, root, map } = authority;
   const index = map.statementIndexByStatementId?.get(statementId);
   const statement = index === undefined ? undefined : compiled.statements[index];
   const version = compiled.bindingVersions?.versionsById.get(statementId);
@@ -49,9 +79,7 @@ export const proveGraphLineRead = (
 
   let source;
   let elementId: string;
-  if (selection.kind === "property" && node.kind === "geometryProperty" && node.property === "length" &&
-      node.elementId && finalStage(node.stagePath) && !node.geometryCollectionPropertyArgument &&
-      !node.geometryValueOccurrence && !node.geometryCarryBindingId && !node.forGroupOccurrenceTemplateElementId) {
+  if (selection.kind === "property" && plainLength(node) && node.elementId) {
     const sites = site.geometryProperties;
     if (sites.length !== 1) return null;
     const property = sites[0]!;
@@ -96,14 +124,8 @@ export const proveGraphLineRead = (
   const origin = materialization.originByRuntimeElementId.get(elementId);
   const path = origin?.runtimeInstancePath;
   const backingIdentity = materialization.runtimeIdentityByElementId.get(elementId);
-  const receipt = (backingSource: QualifiedIdentity, ids: readonly string[], backing: "root" | "module") => Object.freeze({
-    node, selection: Object.freeze({ ...selection, span: Object.freeze({ ...selection.span }) }),
-    elementId, callerInstanceId: caller.id, selectedModuleInstanceIds: Object.freeze([...ids]),
-    backingSource: Object.freeze({ ...backingSource }), backing, stagePath: Object.freeze(["final"] as const),
-    bindingId: version.bindingId, sourceOrder: version.sourceOrder,
-    acceptsExactFrame: (artifact: CompiledDslDocument["moduleMaterialization"], candidate: TypedScalarExpression) =>
-      artifact === materialization && candidate === node
-  });
+  const receipt = (backingSource: QualifiedIdentity, ids: readonly string[], backing: "root" | "module") =>
+    makeReceipt(materialization, node, selection, { elementId, callerInstanceId: caller.id, ids, backingSource, backing }, version);
   // A forwarded parameter can point back into the root. Its geometry does not
   // inherit the caller's identity, enabled state, or terminal outcome.
   if (!origin && !backingIdentity && entry.exported.backingTarget) {
@@ -142,4 +164,52 @@ export const proveGraphLineRead = (
   if (!sameIdentity(origin.moduleDefinitionIdentity, parentDefinition)) return null;
   if (!origin.sourceIdentity) return null;
   return receipt(origin.sourceIdentity, ids, "module");
+};
+
+
+/** Definition-local Source borrows the already proven unique runtime path,
+ * never a nearby declaration, another instance or a public-name guess. */
+export const proveGraphDefinitionLineRead = (
+  compiled: CompiledDslDocument, definition: ModuleDefinitionSemantic, statementId: string,
+  node: TypedScalarExpression, selected: { path: readonly string[]; ids: readonly string[] }
+) => {
+  const authority = graphReadAuthority(compiled);
+  if (!authority || !plainLength(node) || !node.elementId) return null;
+  const { runtime, materialization, root, map } = authority;
+  const rootDoc = runtime.documentFor(root.documentId);
+  if (definition.identity?.documentId !== root.documentId || definition.identity.localIdentity !== definition.statementId ||
+      rootDoc?.moduleSemanticAnalysis.definitionsByStatementId.get(definition.statementId) !== definition ||
+      rootDoc.statementIdByStatementIndex.get(definition.statementIndex) !== definition.statementId || !selected.ids.length ||
+      selected.ids.length !== selected.path.length || definition.localScalars.length + selected.ids.length + 1 > 20_000) return null;
+  const index = map.statementIndexByStatementId?.get(statementId);
+  if (index === undefined || rootDoc.statementIdByStatementIndex.get(index) !== statementId ||
+      map.statementIdByStatementIndex?.get(index) !== statementId) return null;
+  const local = definition.localScalars.find(local => local.statementId === statementId && local.statementIndex === index);
+  const ast = local?.initializer;
+  const property = ast?.geometryProperties.length === 1 ? ast.geometryProperties[0] : undefined;
+  const target = property?.target;
+  if (!property || !ast || property.resolution !== "resolved" || target?.kind !== "sourceGeometryProperty" ||
+      target.category !== "line" || target.property !== "length" || property.property !== "length" || !finalStage(target.stagePath) ||
+      target.pointKey !== undefined || target.identity?.documentId !== root.documentId ||
+      target.identity.localIdentity !== target.statementId ||
+      rootDoc.statementIdByStatementIndex.get(target.statementIndex) !== target.statementId ||
+      !sameSpan(ast.ast.span, node.span) || !sameSpan(property.span, node.span) ||
+      !sameSpan(property.propertySpan, node.propertySpan) || !sameSpan(property.elementNameSpan, node.elementNameSpan)) return null;
+  const versionId = moduleScalarDeclarationVersionIdFor(selected.path, definition.statementId, statementId);
+  const version = compiled.bindingVersions?.versionsById.get(versionId);
+  if (version?.kind !== "declare" || version.initializer !== node || version.id !== versionId ||
+      version.bindingId !== moduleScalarBindingIdFor(selected.path, definition.statementId, statementId) ||
+      version.control.kind !== "linear" || version.control.ownerChain.length ||
+      version.initialState.kind === "poisoned") return null;
+  const backing = materialization.originByRuntimeElementId.get(node.elementId);
+  const backingIdentity = materialization.runtimeIdentityByElementId.get(node.elementId);
+  const expectedPath = [...selected.path, target.statementId];
+  if (backing?.kind !== "moduleBody" || backingIdentity?.kind !== "moduleBody" ||
+      backing.sourceStatementIndex !== target.statementIndex || backing.sourceStatementId !== target.statementId ||
+      !sameIdentity(backing.sourceIdentity, target.identity) || !sameIdentity(backing.moduleDefinitionIdentity, definition.identity) ||
+      !sameRuntimePath(backing.runtimeInstancePath, selected.path) || !sameRuntimePath(backingIdentity.path, expectedPath) ||
+      node.elementId !== materializedRuntimeElementId("moduleBody", expectedPath)) return null;
+  return makeReceipt(materialization, node, { kind: "property", span: node.propertySpan }, {
+    elementId: node.elementId, callerInstanceId: selected.ids[0]!, ids: selected.ids, backingSource: target.identity, backing: "module"
+  }, version);
 };
