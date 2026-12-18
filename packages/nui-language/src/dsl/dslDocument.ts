@@ -106,7 +106,7 @@ import {
   type UnassignedReferenceDraft
 } from "./dslUnassignedReferenceProjection";
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
-import { projectAngleUnassignedReference } from "./dslAngleUnassignedReference";
+import { projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
@@ -394,7 +394,7 @@ export type CompiledDslDocument = {
 };
 
 export type CompileDslDocumentOptions = {
-  skipAngleUnassignedDraft?: true;
+  skipScalarGeometryUnassignedDraft?: true;
   assignedIntermediateIds?: ReadonlyMap<number, readonly string[]>;
   /** Internal slice gate for #2320 root scalar declarations; remove at cutover. */
   stagedRootScalarReferenceRoles?: true;
@@ -1210,24 +1210,24 @@ export const compileDslDocument = (
         authored.statements[rootStage.statementIndex]!.line))
     };
   }
-  if (!options.skipAngleUnassignedDraft && options.sourcePurpose !== "formal-output" &&
-      authored.statements.some(item => item.kind === "typedDeclaration" && /^angle\s*\(/u.test(item.initializer) &&
+  if (!options.skipScalarGeometryUnassignedDraft && options.sourcePurpose !== "formal-output" &&
+      authored.statements.some(item => item.kind === "typedDeclaration" && /^(?:angle|pathDistance)\s*\(/u.test(item.initializer) &&
         item.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) {
     const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: undefined,
-      skipAngleUnassignedDraft: true });
-    const angle = projectAngleUnassignedReference(authored, options, base,
+      skipScalarGeometryUnassignedDraft: true });
+    const scalarGeometry = projectScalarGeometryUnassignedReference(authored, options, base,
       (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed }));
-    if (angle) return {
+    if (scalarGeometry) return {
       ...base,
       document: null,
       statementMap: buildStatementMap(authored.statements, sourceLines.length,
         new Map([...base.sourceElementsByStatementIndex].map(([index, element]) => [index, element.id])),
-        undefined, undefined, angle.ids),
+        undefined, undefined, scalarGeometry.ids),
       moduleSemanticAnalysis: options.moduleRuntimeContext?.documentFor(options.moduleRuntimeContext.rootDocumentId)?.moduleSemanticAnalysis,
       moduleRuntimeContext: options.moduleRuntimeContext,
-      graphUnassignedReferenceTargets: new Map([[angle.index, angle.slots]]),
-      unassignedReferenceDraft: angle.draft,
-      diagnostics: angle.slots.map(slot => rootStageUnassignedDiagnostic(slot, angle.index, authored.statements[angle.index]!.line))
+      graphUnassignedReferenceTargets: new Map([[scalarGeometry.index, scalarGeometry.slots]]),
+      unassignedReferenceDraft: scalarGeometry.draft,
+      diagnostics: scalarGeometry.slots.map(slot => rootStageUnassignedDiagnostic(slot, scalarGeometry.index, authored.statements[scalarGeometry.index]!.line))
     };
   }
   const extractHeadMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? (() => {

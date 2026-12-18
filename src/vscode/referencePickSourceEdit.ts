@@ -342,7 +342,7 @@ export const planVscodeReferencePickSourceEdit = ({
   const authoredOwner = compiled.statements[target.sourceAnchor.statementIndex];
   const literalDraftMarker = targetProof.oldText === "<?>" && exactGraphDraftSlot &&
     (authoredOwner?.kind === "extract" && authoredOwner.declaration === "extract" ||
-      authoredOwner?.kind === "typedDeclaration" && !!compiled.unassignedReferenceDraft?.missingAngleBindingId) &&
+      authoredOwner?.kind === "typedDeclaration" && !!compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId) &&
     compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot=>
       slot.range.from === target.range.from && slot.range.to === target.range.to);
   const lengthReceiver = exactGraphDraftSlot && compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>

@@ -1,6 +1,7 @@
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import { analyzeTypedDeclarations } from "../scalars/typedDeclarationAnalysis";
+import { BUILTIN_FUNCTIONS } from "../scalars/builtinFunctions";
 import { compileNumericBindings } from "../scalars/numericBindingCompiler";
 import { parsePropertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
@@ -17,9 +18,9 @@ import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedRe
 
 const simpleScalar = /^[+\-*/().\s\p{ID_Continue}]+$/u;
 const plainGeometryOperand = /^(?:[\p{ID_Start}_][\p{ID_Continue}]*(?:#(?:start|end))?|\(\s*[-+]?\d+(?:\.\d+)?\s*,\s*[-+]?\d+(?:\.\d+)?\s*\))$/u;
-export const isUnassignedAnglePointName = (value: string) => /^[\p{ID_Start}_][\p{ID_Continue}]*$/u.test(value);
+export const isUnassignedScalarGeometryName = (value: string) => /^[\p{ID_Start}_][\p{ID_Continue}]*$/u.test(value);
 
-export const projectAngleUnassignedReference = (
+export const projectScalarGeometryUnassignedReference = (
   authored: ParseDslResult, options: CompileDslDocumentOptions, base: CompiledDslDocument,
   compile: (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument
 ) => {
@@ -38,24 +39,35 @@ export const projectAngleUnassignedReference = (
   if (declarations.length !== 1) return;
   const { item, index } = declarations[0]!;
   const initial = item.payloadSpans?.initializer;
-  const open = /^angle\s*\(/u.exec(item.initializer);
+  const open = /^(angle|pathDistance)\s*\(/u.exec(item.initializer);
   const logical = authored.sourceMap.statements.find(s => s.range.from === item.documentRange?.from);
   if (!initial || !open || !logical) return;
   const close = matchingDslDelimiter(item.initializer, open[0].length - 1);
   if (close !== item.initializer.length - 1) return;
   const { args, errors } = scanCallArgs(item.initializer, { start: open[0].length, end: close });
-  if (errors.length || args.length !== 2) return;
+  const builtin = open[1] === "pathDistance" ? "pathDistance" : "angle";
+  const signatures = BUILTIN_FUNCTIONS.get(builtin)?.signatures;
+  const signature = signatures?.[0];
+  if (errors.length || signatures?.length !== 1 || !signature || args.length !== signature.parameters.length) return;
   const slots: GraphUnassignedReferenceTarget[] = [];
   const retainedOperands = new Set<number>();
-  for (const [ordinal, arg] of args.entries()) {
-    if (arg.key !== null || arg.optionalSpan) return;
+  const seen = new Set<number>();
+  for (const [indexInSource, arg] of args.entries()) {
+    const ordinal = signature.callingStyle === "named"
+      ? signature.parameters.findIndex(parameter => parameter.name === arg.key)
+      : arg.key === null ? indexInSource : -1;
+    if (ordinal < 0 || seen.has(ordinal) || arg.optionalSpan) return;
+    seen.add(ordinal);
+    const geometryInterface = signature.parameters[ordinal]?.type;
+    if (geometryInterface !== "point" && geometryInterface !== "path") return;
     if (arg.value !== marker) {
-      if (!isUnassignedAnglePointName(arg.value)) return;
+      if (!isUnassignedScalarGeometryName(arg.value)) return;
       const reference = parseDslSourceReference(arg.value);
       if (reference.kind !== "valid") return;
       const resolution = resolveSourceLexicalPath(namespace, index, reference.reference.path);
       if (resolution.kind !== "resolved" || resolution.declaration.statement.kind !== "element" ||
-          resolution.declaration.statement.category !== "point") return;
+          (geometryInterface === "point" ? resolution.declaration.statement.category !== "point" :
+            resolution.declaration.statement.category !== "line" || resolution.declaration.statement.construction !== "segment")) return;
       retainedOperands.add(resolution.declaration.statementIndex);
       continue;
     }
@@ -64,7 +76,7 @@ export const projectAngleUnassignedReference = (
     const range = physicalSpan?.segments[0];
     if (!physicalSpan || physicalSpan.segments.length !== 1 || !range ||
         authored.sourceMap.source.slice(range.from, range.to) !== marker) return;
-    slots.push({ label: `angle ${ordinal + 1}`, role: "geometry", geometryInterface: "point",
+    slots.push({ label: arg.key ?? `angle ${ordinal + 1}`, role: "geometry", geometryInterface,
       logicalSpan, physicalSpan, range, structuredSlot: { index: ordinal } });
   }
   if (!slots.length || base.diagnostics.some(d => d.severity === "warning" || d.severity === "error" &&
@@ -156,5 +168,5 @@ export const projectAngleUnassignedReference = (
     const actual = retainedBindings?.graph.edgesByFromBindingId.get(reader)?.map(edge => edge.toBindingId) ?? [];
     if (expected.length !== actual.length || expected.some((id, i) => id !== actual[i])) return;
   }
-  return { index, slots, ids, draft: { compiled, excludedStatementIds: excluded, missingAngleBindingId: initialBinding.id } };
+  return { index, slots, ids, draft: { compiled, excludedStatementIds: excluded, missingScalarGeometryBindingId: initialBinding.id } };
 };

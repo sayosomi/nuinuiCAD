@@ -1155,7 +1155,11 @@ A direct numeric declaration such as `const Turn: number = angle(<?>, B)`
 can leave either point argument unassigned in a file or ordinary Group.
 Pick a named point in either order. The unfinished declaration and its
 dependent geometry are held back; an independent drawing can still be edited.
-This does not apply to nested expressions or to output.
+A direct numeric `pathDistance(path: <?>, point1: A, point2: B)` declaration
+also accepts markers in its named path and point arguments. A pick resolves
+only that argument; the final pick is rejected if the points cannot be
+located on the path. These rules do not apply to nested expressions or to
+output.
 
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also

@@ -356,7 +356,7 @@ describe("#2570 direct angle authoring carrier", () => {
 
   it.each([
     "angle(<?>, Missing)", "angle(<?>, L)", 'angle("<?>", B)', "angle(<?>, B) + 1",
-    "angle(A,<?>#length)", "angle(<?> + A,B)", "angle(<?>,)", "pathDistance(path:L,point1:<?>,point2:B)"
+    "angle(A,<?>#length)", "angle(<?> + A,B)", "angle(<?>,)", "pathDistance(path:L,point1:<?>,point3:B)"
   ])("refuses unproved operands or sibling bindings: %s", async expression => {
     const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
     expect(compileFreshCanonicalText(source(expression), true).currentCompiled.unassignedReferenceDraft).toBeUndefined();
@@ -371,5 +371,37 @@ describe("#2570 direct angle authoring carrier", () => {
     const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
     const text = source("angle(<?>, B)", 'text Read = label(text: "value", anchor:A, size:V)');
     expect(compileFreshCanonicalText(text, true).currentCompiled.unassignedReferenceDraft).toBeUndefined();
+  });
+});
+
+describe("#2570 direct pathDistance authoring carrier", () => {
+  const prelude = ["nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
+    "line L = segment(start:A,end:B)"];
+  it("uses canonical named roles and exact spans regardless of source order", async () => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const source = [...prelude, "const Reading: number = pathDistance(point2:<?>,path:<?>,point1:<?>)"].join("\n");
+    const draft = compileFreshCanonicalText(source,true).currentCompiled;
+    const cells = [...draft.graphUnassignedReferenceTargets!.values()].flat();
+    expect(cells.map(cell => [cell.label,cell.geometryInterface,cell.structuredSlot?.index,
+      source.slice(cell.range.from,cell.range.to)])).toEqual([
+      ["point2","point",2,"<?>"],["path","path",0,"<?>"],["point1","point",1,"<?>"]
+    ]);
+  });
+  it.each([
+    "const Reading: number = pathDistance(point1:A,path:A,point2:<?>)",
+    "const Reading: number = pathDistance(point1:L,path:<?>,point2:B)",
+    "const Reading: number = pathDistance(point1:Missing,path:<?>,point2:B)",
+    "const Reading: number = pathDistance(point1:A,point1:B,path:<?>)",
+    "const Reading: number = pathDistance(point1:A,point2:B,unused:<?>)",
+    "const Reading: number = pathDistance(L,A,<?>)",
+    "const Reading: number = pathDistance(point1:A,path:L,point2:<?>#end)",
+    "const Reading: number = pathDistance(point1:A,path:L,point2:<?>) + 1",
+    "example {\n const Reading: number = pathDistance(point1:A,path:L,point2:<?>)\n}",
+    "module M() {\n const Reading: number = pathDistance(point1:A,path:L,point2:<?>)\n}"
+  ])("does not authorize invalid or unproved path carrier: %s", async body => {
+    const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
+    const draft = compileFreshCanonicalText([...prelude,body].join("\n"),true).currentCompiled;
+    expect(draft.unassignedReferenceDraft).toBeUndefined();
+    expect(draft.graphUnassignedReferenceTargets).toBeUndefined();
   });
 });

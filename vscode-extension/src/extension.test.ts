@@ -28103,14 +28103,28 @@ describe("#2570 same-Group registered stage authority", () => {
 
 });
 
-it.each([0, 1] as const)("#2570 direct angle marker registered Pick fills order %i", async first => {
+it.each([
+  { expression: "angle(<?>,<?>)", slots: ["0", "1"], replacements: ["A", "B"], expected: 1 },
+  { expression: "angle(<?>,<?>)", slots: ["1", "0"], replacements: ["B", "A"], expected: 1 },
+  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)",
+    slots: ["path", "point1", "point2"], replacements: ["L", "A", "B"], expected: 41 },
+  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)",
+    slots: ["point2", "path", "point1"], replacements: ["B", "L", "A"], expected: 41 },
+  { expression: "pathDistance(point2:<?>, path:<?>, point1:<?>)",
+    slots: ["point1", "point2", "path"], replacements: ["A", "B", "L"], expected: 41 },
+  { expression: "pathDistance(point2:<?>, path:L, point1:A)",
+    slots: ["point2"], replacements: ["Off"], expected: null },
+  { expression: "pathDistance(point2:A, path:<?>, point1:A)",
+    slots: ["path"], replacements: ["ZeroLength"], expected: null }
+])("#2570 direct scalar marker registered Pick: $expression $slots $replacements", async ({expression,slots,replacements,expected}) => {
   const source = [
     "nui 1", "const V: number = 99", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:40,y:0)",
-    "group G {", " const V: number = angle(<?>,<?>)", " const Pass: number = V + 1",
+    "line L = segment(start:A,end:B)", "line ZeroLength = segment(start:A,end:A)", "point Off = coordinate(x:10,y:10)",
+    "group G {", ` const V: number = ${expression}`, " const Pass: number = V + 1",
     " point Out = coordinate(x:Pass,y:3)", " point Tail = offset(from:Out,dx:1,dy:1)",
     " point Keep = coordinate(x:25,y:80)", "}", "const Independent: number = V + 2",
     "point Other = coordinate(x:Independent,y:1)", ""
-  ].join("\n");
+  ].filter(line => !line.startsWith("line ZeroLength") || replacements.includes("ZeroLength")).join("\n");
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-angle-2570-"));
   const path = join(folder, "root.nui");
   const doc = documentFor(path, `file://${path}`, source);
@@ -28164,10 +28178,12 @@ it.each([0, 1] as const)("#2570 direct angle marker registered Pick fills order 
     expect(draft?.document?.elements.some(element => element.name === "Other")).toBe(true);
     expect(draft?.document?.elements.some(element => element.name === "Tail" || element.name === "Out")).toBe(false);
     let prior: number | undefined;
-    for (const ordinal of [first,1-first]) {
+    for (const [step, slot] of slots.entries()) {
       await handle({type:"webviewAuthoritativeDocumentReady", documentVersion:doc.version});
       const sourceNow = doc.getText();
-      const from = edits.length ? sourceNow.indexOf("<?>") : ordinal === 0 ? sourceNow.indexOf("<?>") : sourceNow.lastIndexOf("<?>");
+      const from = slot === "0" || slot === "1" ? (edits.length ? sourceNow.indexOf("<?>")
+        : slot === "0" ? sourceNow.indexOf("<?>") : sourceNow.lastIndexOf("<?>"))
+        : sourceNow.indexOf(`${slot}:<?>`) + slot.length + 1;
       const anchor = doc.positionAt(from), active = doc.positionAt(from + 3);
       Object.assign(editor.selection, {anchor, active, start:anchor, end:active, isEmpty:false});
       editor.selections = [editor.selection];
@@ -28179,12 +28195,31 @@ it.each([0, 1] as const)("#2570 direct angle marker registered Pick fills order 
         return message;
       });
       prior = request.requestId;
-      expect(request.targetProof).toMatchObject({expectedGeometryInterface:"point",oldText:"<?>",range:{from,to:from+3}});
+      expect(request.targetProof).toMatchObject({expectedGeometryInterface:slot === "path" ? "path" : "point",oldText:"<?>",range:{from,to:from+3}});
       const result = request.graphSnapshot!.result;
-      const replacement = ordinal === 0 ? "A" : "B";
+      const replacement = replacements[step]!;
       expect(result.candidateReferences).toContainEqual({base:replacement});
       await emit(result);
+      const beforeErrorCount = mocks.showErrorMessage.mock.calls.length;
+      const invalidIssues: string[] = [];
+      if (expected === null) {
+        mocks.evaluateRust = async input => {
+          const result = await rust.evaluateInput(input);
+          for (const binding of result.computedScalarBindings ?? []) {
+            if (binding.evaluation.status === "error") invalidIssues.push(binding.evaluation.issueCode);
+          }
+          return result;
+        };
+      }
       await emit({...result,status:"confirmed",resultKind:"geometry",references:[{base:replacement}]});
+      if (expected === null) {
+        await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(beforeErrorCount));
+        expect(invalidIssues).toContain(replacement === "Off"
+          ? "evaluation-path-distance-off-source-point2" : "evaluation-path-distance-invalid-source");
+        expect(doc.getText()).toBe(sourceNow);
+        expect(edits).toEqual([]);
+        return;
+      }
       await vi.waitFor(() => expect(doc.getText()).toBe(sourceNow.slice(0,from)+replacement+sourceNow.slice(from+3)));
       expect(edits.at(-1)).toEqual({from,to:from+3,replacement});
       const after = doc.getText();
@@ -28203,7 +28238,7 @@ it.each([0, 1] as const)("#2570 direct angle marker registered Pick fills order 
     expect(actual.errors).toEqual([]);
     expect([...actual.computedGeometry.values()].filter(e=>e.name==="Other"||e.name==="Keep"||e.name==="Out"))
       .toEqual(expect.arrayContaining([expect.objectContaining({name:"Other",x:101,y:1}),
-        expect.objectContaining({name:"Keep",x:25,y:80}),expect.objectContaining({name:"Out",x:1,y:3})]));
+        expect.objectContaining({name:"Keep",x:25,y:80}),expect.objectContaining({name:"Out",x:expected,y:3})]));
   } finally {
     canvas.dispose();
     await rust.dispose();

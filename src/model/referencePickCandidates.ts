@@ -1,4 +1,4 @@
-import { isUnassignedAnglePointName, rootStageSlotForPick } from "@nuinuicad/nui-language";
+import { isUnassignedScalarGeometryName, rootStageSlotForPick } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
@@ -1087,10 +1087,11 @@ export const referencePickCandidates = ({
       reference = { ...reference, occurrenceIndex: candidateGeometry.generatedOccurrenceIndex };
     }
 
+    if (target && compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId &&
+        (reference.pointKey || reference.authoredMember || reference.occurrenceIndex !== undefined ||
+          !isUnassignedScalarGeometryName(reference.base) ||
+          (target.expectedGeometryInterface === "point" ? geometry.kind !== "point" : geometry.kind === "point"))) continue;
     if (target?.expectedGeometryInterface === "point" && target.role !== "numericPropertyBase") {
-      if (compiled.unassignedReferenceDraft?.missingAngleBindingId &&
-          (geometry.kind !== "point" || reference.pointKey || reference.authoredMember ||
-            reference.occurrenceIndex !== undefined || !isUnassignedAnglePointName(reference.base))) continue;
       const pointOptions = selectablePointsForGeometry(geometry, elementsById)
         .filter((point) =>
           target.role !== "endpoint" ||

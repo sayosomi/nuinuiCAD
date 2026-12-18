@@ -223,4 +223,4 @@ export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLaye
 
 export { rootStageSlotForPick } from "./dsl/dslRootStageUnassignedReference";
 
-export { isUnassignedAnglePointName } from "./dsl/dslAngleUnassignedReference";
+export { isUnassignedScalarGeometryName } from "./dsl/dslAngleUnassignedReference";
