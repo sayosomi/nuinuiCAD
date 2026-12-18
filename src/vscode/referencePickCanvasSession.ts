@@ -574,6 +574,7 @@ export const startVscodeReferencePickCanvasSession = ({
   const siblingOwner = stageSlot?.stageOrdinal !== undefined
     ? edgeOwners?.get(1 - stageSlot.stageOrdinal) : undefined;
   const phaseOwners = stageSlot?.phase === "stageHeader" ? rootStagePhase?.targetOwnerIds : rootStagePhase?.pointOwnerIds;
+  const moduleStage = authoringDraft ? compiled.unassignedReferenceDraft?.moduleExtendTo : undefined;
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
@@ -584,7 +585,10 @@ export const startVscodeReferencePickCanvasSession = ({
         if (!statementId || !phaseOwners.has(statementId) || statementId === siblingOwner) return false;
       }
       if (!exampleInstances) return true;
-      return referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances);
+      if (!referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances)) return false;
+      if (!moduleStage) return true;
+      const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+      return !!origin && moduleStage.pointOwnerIds.has(origin.sourceStatementId);
     });
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   if (candidateSnapshot && !candidateSnapshot.terminalGraphRoot && proveTerminalTangentLineHole(source, compiled, target)) {
@@ -679,7 +683,7 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = rootStagePhase || temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
+  const browsable = rootStagePhase || moduleStage || temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);
   const session: VscodeReferencePickCanvasSession = {
     request,

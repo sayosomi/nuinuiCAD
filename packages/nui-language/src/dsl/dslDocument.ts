@@ -108,6 +108,7 @@ import {
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
 import { projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
+import { projectModuleExtendToDraft } from "./moduleExtendUnassignedReferenceProjection";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
@@ -1214,6 +1215,31 @@ const compileDslDocumentInternal = (
       unassignedReferenceDraft: rootStage.draft,
       diagnostics: phase.slots.map(slot => rootStageUnassignedDiagnostic(slot, rootStage.statementIndex,
         authored.statements[rootStage.statementIndex]!.line))
+    };
+  }
+  const moduleExtend = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectModuleExtendToDraft(
+    authored, options, (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed })
+  );
+  if (moduleExtend) {
+    const context = options.moduleRuntimeContext!;
+    const projected = moduleExtend.draft.compiled;
+    return {
+      ...projected,
+      // Projected recipe indexes belong to the execution draft, never to the
+      // authored Source view used for caret ownership.
+      transformationRecipes: undefined,
+      runtimeTransformationRecipes: undefined,
+      document: null, statements: authored.statements,
+      statementMap: buildStatementMap(authored.statements, sourceLines.length, new Map(),
+        undefined, undefined, moduleExtend.ids),
+      sourceElementsByStatementIndex: new Map(),
+      sourceLexicalNamespace: moduleExtend.namespace,
+      moduleSemanticAnalysis: context.documentFor(context.rootDocumentId)?.moduleSemanticAnalysis,
+      moduleRuntimeContext: context,
+      graphUnassignedReferenceTargets: new Map([[moduleExtend.statementIndex, [moduleExtend.marker]]]),
+      unassignedReferenceDraft: moduleExtend.draft,
+      diagnostics: [rootStageUnassignedDiagnostic(moduleExtend.marker, moduleExtend.statementIndex,
+        authored.statements[moduleExtend.statementIndex]!.line)]
     };
   }
   const markedCoordinate = authored.statements.findIndex(item => {

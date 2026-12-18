@@ -1,0 +1,224 @@
+import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
+import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
+import { typedDependencyEndpointId, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
+import { collectTransformationPrefixDeclarationsForSource } from "./dslCompiler";
+import type { CompiledDslDocument, CompileDslDocumentOptions } from "./dslDocument";
+import { parseDslAuthoredTransformationTarget } from "./dslReferenceTokens";
+import { exactRootStageUnassignedSlots } from "./dslRootStageUnassignedReference";
+import type { ParseDslResult } from "./dslTypes";
+import { projectUnassignedAuthoredStatements } from "./dslUnassignedReferenceProjection";
+import { projectStatementIndexMap } from "./exampleSourceProjection";
+import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { createModuleRuntimeContext } from "./moduleRuntimeContext";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
+
+export type ModuleExtendToDraft = {
+  ownerStatementId: string;
+  moduleStatementId: string;
+  exampleInstanceId: string;
+  targetOwnerStatementId: string;
+  endpoint: "start" | "end";
+  predecessorStatementId?: string;
+  pointOwnerIds: ReadonlySet<string>;
+};
+
+export const projectModuleExtendToDraft = (
+  authored: ParseDslResult,
+  options: CompileDslDocumentOptions,
+  compile: (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument
+) => {
+  const context = options.moduleRuntimeContext;
+  const root = context?.documentFor(context.rootDocumentId);
+  if (options.sourcePurpose === "formal-output" || !options.stagedRootScalarReferenceRoles || !context?.graph.valid ||
+      context.analysis.graph !== context.graph || root?.source.kind !== "root-current" ||
+      root.source !== context.graph.rootSource || root.source.normalizedSource !== authored.sourceMap.source ||
+      root.source.sourceRevision !== authored.sourceRevision || root.statements !== authored.statements ||
+      authored.diagnostics.some(item => item.severity === "error")) return;
+
+  const ids = root.statementIdByStatementIndex;
+  const pending = authored.statements.flatMap((statement, index) => {
+    if (statement.kind !== "transformation" || statement.construction !== "extend") return [];
+    const slots = exactRootStageUnassignedSlots(statement, authored);
+    const slot = slots[0];
+    if (slots.length !== 1 || !slot || slot.phase !== "stagePoint" || slot.label !== "to") return [];
+    let parent = statement.enclosing;
+    while (parent && parent.branch === "then" && authored.statements[parent.statementIndex]?.kind === "group") {
+      parent = authored.statements[parent.statementIndex]?.enclosing;
+    }
+    const moduleIndex = parent?.statementIndex;
+    return parent?.branch === "then" && moduleIndex !== undefined &&
+      authored.statements[moduleIndex]?.kind === "moduleDefinition" ? [{ statement, index, moduleIndex, slot }] : [];
+  });
+  const entry = pending[0];
+  if (!entry || pending.length !== 1) return;
+  const { statement, index, moduleIndex, slot } = entry;
+  const ownerStatementId = ids.get(index);
+  const moduleStatementId = ids.get(moduleIndex);
+  const definition = moduleStatementId ? root.moduleSemanticAnalysis.definitionsByStatementId.get(moduleStatementId) : undefined;
+  if (!ownerStatementId || !moduleStatementId || definition?.identity?.documentId !== context.rootDocumentId ||
+      !definition.bodyStatementIds.includes(ownerStatementId)) return;
+  const bodyIds = new Set(definition.bodyStatementIds);
+
+  const instances = root.moduleSemanticAnalysis.instances.filter(instance =>
+    instance.callee?.definitionIdentity?.documentId === context.rootDocumentId &&
+    instance.callee.definitionIdentity.localIdentity === moduleStatementId);
+  const instance = instances[0];
+  const authoredInstance = instance && authored.statements[instance.statementIndex];
+  const exampleIndex = authoredInstance?.enclosing?.statementIndex;
+  if (instances.length !== 1 || !instance || instance.calleeResolution !== "resolved" ||
+      instance.identity?.documentId !== context.rootDocumentId || instance.identity.localIdentity !== instance.statementId ||
+      authoredInstance?.kind !== "moduleInstance" || authoredInstance.enclosing?.branch !== "then" || exampleIndex === undefined ||
+      authored.statements[exampleIndex]?.kind !== "example" || authored.statements[exampleIndex]?.enclosing) return;
+  const exampleInstanceId = instance.statementId;
+
+  const target = parseDslAuthoredTransformationTarget(statement.targets[0]!.source);
+  if (!target || (target.property !== "start" && target.property !== "end") || target.occurrenceIndex !== null) return;
+  const namespace = root.sourceLexicalNamespace;
+  const lookup = resolveSourceLexicalPath(namespace, index, target.path);
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
+      !bodyIds.has(lookup.declaration.statementId) || lookup.declaration.statementIndex >= index) return;
+  const targetOwnerStatementId = lookup.declaration.statementId;
+  const endpoint = target.property;
+  const originalIndices = new Map([...ids].map(([i, id]) => [id, i]));
+  const prefixes = collectTransformationPrefixDeclarationsForSource({
+    statements: authored.statements, stableStatementIdByIndex: ids, sourceNamespace: namespace, stagedAuthoredEndpoint: true
+  }).get(targetOwnerStatementId) ?? [];
+  const ownPrefix = transformationPrefixName(index);
+  if (prefixes.filter(prefix => prefix.occurrenceIndex === undefined && prefix.stagePath.length === 1 &&
+      prefix.stagePath[0] === ownPrefix).length !== 1) return;
+  const predecessorStage = resolveTransformationStageSelection({
+    ownerId: targetOwnerStatementId, recipes: [], stageDeclarations: prefixes, members: [], useStatementIndex: index
+  }).stagePath;
+  const predecessorIndex = [...ids.keys()].find(i => transformationPrefixName(i) === predecessorStage[0]);
+  const predecessorStatementId = predecessorIndex === undefined ? undefined : ids.get(predecessorIndex);
+  if (!predecessorStatementId && (predecessorStage.length !== 1 || predecessorStage[0] !== "base")) return;
+
+  const project = (excluded: ReadonlySet<string>) => {
+    const retained = projectUnassignedAuthoredStatements(authored, ids, excluded);
+    if (!retained) return;
+    const assigned = projectStatementIndexMap(ids, retained.indexes);
+    if (!assigned) return;
+    const graph = projectAuthoringRootOnSavedGraph(context.graph, retained.parsed, assigned, [moduleDeclarationContributor]);
+    if (!graph || graph.dependencyFingerprints !== context.graph.dependencyFingerprints) return;
+    const projection = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, {
+      stagedRootScalarReferenceRoles: true
+    }));
+    if (!projection.valid) return;
+    const result = compile(retained.parsed, {
+      ...options, assignedStatementIds: assigned,
+      assignedElementIds: projectStatementIndexMap(options.assignedElementIds, retained.indexes),
+      assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, retained.indexes),
+      moduleRuntimeContext: projection
+    });
+    if (!result.document || !result.typedDependencyGraph || result.diagnostics.some(item => item.severity === "error") ||
+        result.bindingIssueDiagnostics?.some(item => item.severity === "error") ||
+        [...assigned].some(([i, id]) => result.statementMap?.statementIdByStatementIndex?.get(i) !== id)) return;
+    return result;
+  };
+
+  const excluded = new Set([ownerStatementId]);
+  const baseline = project(excluded);
+  const graph = baseline?.typedDependencyGraph;
+  const materialization = baseline?.moduleMaterialization;
+  const baselineMap = baseline?.statementMap;
+  if (!baseline || !baselineMap || !graph || !materialization) return;
+  const origins = materialization.originByRuntimeElementId;
+  const inInstance = (origin: NonNullable<ReturnType<typeof origins.get>>) =>
+    origin.kind === "moduleBody" && origin.sourceDocumentId === context.rootDocumentId &&
+    origin.moduleDefinitionIdentity?.documentId === context.rootDocumentId &&
+    origin.moduleDefinitionIdentity.localIdentity === moduleStatementId &&
+    origin.instancePath.length === 1 && origin.instancePath[0] === exampleInstanceId;
+  const targetMatches = [...origins].filter(([, origin]) => origin.sourceStatementId === targetOwnerStatementId &&
+    origin.sourceDocumentId === context.rootDocumentId);
+  const winner = targetMatches[0];
+  if (!winner || targetMatches.length !== 1 || !inInstance(winner[1]) ||
+      baseline.document?.elements.find(element => element.id === winner[0])?.type !== "line") return;
+  const [runtimeTarget] = winner;
+  const recipes = baseline.runtimeTransformationRecipes ?? [];
+  const byRecipeEndpointId = new Map(recipes.map(recipe => [`recipe:${recipe.id}`, recipe]));
+  const authoredOwner = (ep: TypedDependencyEndpoint) => {
+    if (ep.kind === "element") {
+      const owner = sourceOwnerForRuntimeElementId({ ...baseline, statementMap: baselineMap }, ep.id);
+      return owner?.origin && inInstance(owner.origin) ? owner.sourceStatementId : undefined;
+    }
+    if (ep.kind !== "transformation-recipe") return;
+    const recipe = byRecipeEndpointId.get(ep.id);
+    return recipe?.runtimeInstancePath?.length === 1 && recipe.runtimeInstancePath[0] === exampleInstanceId ? recipe.sourceStatementId : undefined;
+  };
+  const queue: TypedDependencyEndpoint[] = [];
+  // The baseline keeps the same authored statements/IDs except the hole. Any
+  // non-input read on this branch authored after the missing write must not
+  // silently rebind to the earlier checkpoint in the ordinary editor frame.
+  for (const edge of graph.edges) {
+    const { from, to } = edge;
+    if (edge.reason || to.kind !== "geometry-stage" || to.ownerId !== runtimeTarget ||
+        to.stagePath[0] === "input" || (from.kind === "geometry-stage" && from.ownerId === runtimeTarget)) continue;
+    const sourceId = authoredOwner(from);
+    const sourceIndex = sourceId ? originalIndices.get(sourceId) : undefined;
+    if (sourceIndex === undefined) return;
+    if (sourceIndex > index) queue.push(from);
+  }
+  // Later writes on the same branch must be withheld even if they have no
+  // operands of their own other than the writer selector.
+  const laterPrefixIds = new Map([...ids].flatMap(([i, id]) =>
+    i > index && authored.statements[i]?.kind === "transformation" ? [[transformationPrefixName(i), id] as const] : []));
+  const laterStageIds = new Set(prefixes.flatMap(prefix => {
+    const id = prefix.occurrenceIndex === undefined && prefix.stagePath.length === 1
+      ? laterPrefixIds.get(prefix.stagePath[0]!) : undefined;
+    return id ? [id] : [];
+  }));
+  const seen = new Set<string>();
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const ep = queue[cursor]!;
+    const key = typedDependencyEndpointId(ep);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (ep.kind !== "geometry-stage" && ep.kind !== "module-occurrence") {
+      const sourceId = authoredOwner(ep);
+      if (!sourceId || !bodyIds.has(sourceId) || sourceId === targetOwnerStatementId) return;
+      excluded.add(sourceId);
+    }
+    for (const edge of graph.reverseByEndpointId.get(key) ?? []) if (!edge.reason) queue.push(edge.from);
+  }
+  if ([...laterStageIds].some(id => !excluded.has(id)) ||
+      (predecessorStatementId && excluded.has(predecessorStatementId)) ||
+      definition.exports.some(item => item.exportedStatementId === targetOwnerStatementId || excluded.has(item.exportedStatementId))) return;
+
+  const independent = excluded.size === 1 ? baseline : project(excluded);
+  const independentDocument = independent?.document;
+  const independentOrigins = independent?.moduleMaterialization?.originByRuntimeElementId;
+  if (!independent || !independentDocument || !independentOrigins) return;
+  const targetElement = independentDocument.elements.find(element => element.id === runtimeTarget);
+  if (!targetElement || targetElement.visibleFromScalar) return;
+  const independentRecipes = independent.runtimeTransformationRecipes ?? [];
+  const retainedRecipes = recipes.filter(recipe => !recipe.sourceStatementId || !excluded.has(recipe.sourceStatementId));
+  const recipeIdentity = (recipe: (typeof recipes)[number]) => JSON.stringify([
+    recipe.sourceStatementId, recipe.runtimeInstancePath, recipe.construction, recipe.enabled,
+    recipe.targets.map(item => [item.ownerId, item.occurrenceIndex, item.endpointKey])
+  ]);
+  if (independentRecipes.length !== retainedRecipes.length ||
+      retainedRecipes.some((recipe, i) => recipeIdentity(recipe) !== recipeIdentity(independentRecipes[i]!))) return;
+  const independentIds = new Set(independentDocument.elements.map(element => element.id));
+  const pointOwnerIds = new Set([...independentOrigins].flatMap(([runtimeId, origin]) => {
+    const ownerIndex = originalIndices.get(origin.sourceStatementId);
+    const item = ownerIndex !== undefined && authored.statements[ownerIndex];
+    return inInstance(origin) && item && item.kind === "element" && item.category === "point" &&
+      independentIds.has(runtimeId) ? [origin.sourceStatementId] : [];
+  }));
+  if (!pointOwnerIds.size) return;
+  const moduleExtendTo: ModuleExtendToDraft = { ownerStatementId, moduleStatementId, exampleInstanceId,
+    targetOwnerStatementId, endpoint, ...(predecessorStatementId ? { predecessorStatementId } : {}), pointOwnerIds };
+  const marker: GraphUnassignedReferenceTarget = { ...slot, exampleInstanceIds: [exampleInstanceId] };
+  return {
+    statementIndex: index, marker, ids, namespace,
+    draft: {
+      compiled: { ...independent, document: { ...independentDocument,
+        elements: independentDocument.elements.map(element => element.id === runtimeTarget
+          ? { ...element, visible: false, activity: "hidden" as const } : element)
+      } },
+      excludedStatementIds: excluded, moduleExtendTo
+    }
+  };
+};
