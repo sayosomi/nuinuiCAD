@@ -1178,6 +1178,12 @@ const sourceElementsFor = (compiled: {
 export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
+): CompiledDslDocument => compileDslDocumentInternal(source, options);
+
+const compileDslDocumentInternal = (
+  source: string,
+  options: CompileDslDocumentOptions,
+  unassignedGraphBindingOnly = false
 ): CompiledDslDocument => {
   options = { ...options, stagedRootScalarReferenceRoles: true };
   const normalized = source.replace(/\r\n/g, "\n");
@@ -1269,7 +1275,7 @@ export const compileDslDocument = (
     });
   })() : [];
   const graphDraftContext = options.moduleRuntimeContext;
-  if (options.sourcePurpose !== "formal-output" && graphDraftContext &&
+  if (options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext &&
       (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length) &&
       (!graphDraftContext.isolatedRootTransformCopyDiagnostic || extractHeadMarkers.length)) {
     const extractHeadOwners = new Set(extractHeadMarkers.map(marker => marker.statementIndex));
@@ -1285,7 +1291,7 @@ export const compileDslDocument = (
         if (slots.length) targets.set(index, slots);
       }
       if (targets.size) {
-        const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: undefined });
+        const base = compileDslDocumentInternal(normalized, { ...options, preparsed: authored }, true);
         const draft = projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, options,
           (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
         if (draft) {
@@ -1596,8 +1602,14 @@ export const compileDslDocument = (
     parsed.statements.every(
       (statement, statementIndex) => !sourceNamespaceRequiresIdentity(statement) || stableStatementIdByIndex.has(statementIndex)
     );
-  const graphRoot = (options.moduleRuntimeContext?.valid || options.moduleRuntimeContext?.isolatedRootTransformCopyDiagnostic)
-    ? options.moduleRuntimeContext.documentFor(options.moduleRuntimeContext.rootDocumentId) : undefined;
+  // The private graph-draft binding pass can recover exact saved Record
+  // types from the authored graph even before its markers are filled.
+  // Runtime materialization below still requires a valid execution context.
+  const bindingGraphContext = options.moduleRuntimeContext;
+  const graphRoot = bindingGraphContext && (bindingGraphContext.valid || bindingGraphContext.isolatedRootTransformCopyDiagnostic ||
+      unassignedGraphBindingOnly && bindingGraphContext.graph.valid &&
+      bindingGraphContext.analysis.graph === bindingGraphContext.graph)
+    ? bindingGraphContext.documentFor(bindingGraphContext.rootDocumentId) : undefined;
   const graphNamespace = graphRoot?.source.kind === "root-current" &&
     graphRoot.source.normalizedSource === normalized && graphRoot.source.sourceRevision === parsed.sourceRevision &&
     stableStatementIdByIndex && [...graphRoot.statementIdByStatementIndex].every(([index, id]) => stableStatementIdByIndex.get(index) === id)
@@ -1714,7 +1726,8 @@ export const compileDslDocument = (
   }) ?? false;
   const moduleRuntimeContext = (() => {
     const candidate = options.moduleRuntimeContext;
-    if (!(candidate?.valid || candidate?.isolatedRootTransformCopyDiagnostic) || !stableStatementIdByIndex || !sourceLexicalNamespace) return undefined;
+    if (unassignedGraphBindingOnly || !(candidate?.valid || candidate?.isolatedRootTransformCopyDiagnostic) ||
+        !stableStatementIdByIndex || !sourceLexicalNamespace) return undefined;
     const root = candidate.documentFor(candidate.rootDocumentId);
     if (!root || root.source.kind !== "root-current" ||
         root.source.normalizedSource !== normalized ||

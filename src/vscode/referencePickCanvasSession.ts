@@ -1,5 +1,5 @@
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
-import { rootStageSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
+import { rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
@@ -584,9 +584,7 @@ export const startVscodeReferencePickCanvasSession = ({
         if (!statementId || !phaseOwners.has(statementId) || statementId === siblingOwner) return false;
       }
       if (!exampleInstances) return true;
-      const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
-      return origin?.kind === "moduleBody" && origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
-        origin.instancePath.length === 1 && exampleInstances.has(origin.instancePath[0]!);
+      return referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances);
     });
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   if (candidateSnapshot && !candidateSnapshot.terminalGraphRoot && proveTerminalTangentLineHole(source, compiled, target)) {
