@@ -3402,17 +3402,41 @@ describe("VS Code production document lifecycle", () => {
       let heldReplacementObservation: Extract<VscodeToExtensionMessage, { type: "canvasObservationPublication" }> | undefined;
       let holdOrdinaryDefinitionResponse = false;
       let heldOrdinaryDefinitionResponse: Extract<VscodeToExtensionMessage, { type: "canvasSourceDefinitionResult" }> | undefined;
+      let transportSequence = 0;
+      const trackDelivery = (delivery: Promise<void>) => {
+        transportSequence += 1;
+        const tracked = delivery.catch(error => { errors.push(error); });
+        pending.add(tracked);
+        void tracked.then(() => pending.delete(tracked));
+      };
       const postToView = (message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
-        queueMicrotask(() => act(() => {
-          window.dispatchEvent(new MessageEvent("message", { data }));
-          if (message.type === "canvasReferenceCopyProofResult") deliveredProofGenerations.push(message.generation);
+        trackDelivery(Promise.resolve().then(() => {
+          act(() => {
+            window.dispatchEvent(new MessageEvent("message", { data }));
+            if (message.type === "canvasReferenceCopyProofResult") deliveredProofGenerations.push(message.generation);
+          });
         }));
       };
+      const settleDeliveredTransport = async () => {
+        // A delivery can create a reply, and a React commit can publish a
+        // new frame/proof. A single Promise.all snapshot misses both.
+        for (let turn = 0; turn < 100; turn++) {
+          const before = transportSequence;
+          await act(async () => { await Promise.all([...pending]); });
+          if (pending.size === 0 && before === transportSequence) return;
+        }
+        throw new Error("Canvas transport did not reach quiescence");
+      };
+      let pendingCopyOpenDelivery: ((message: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyOpen" }>) => void) | undefined;
       let holdBatchCollect = false;
       let heldBatchCollect: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyCollectBatch" }> | undefined;
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
+        if (message.type === "canvasReferenceCopyOpen" && pendingCopyOpenDelivery) {
+          pendingCopyOpenDelivery(message);
+          return Promise.resolve(true);
+        }
         if (holdBatchCollect && message.type === "canvasReferenceCopyCollectBatch") {
           heldBatchCollect = message;
           return Promise.resolve(true);
@@ -3486,9 +3510,7 @@ describe("VS Code production document lifecycle", () => {
           const delivery = emptyCopyProbe && wire.type === "canvasLayerVisibilityEdit"
             ? (async () => { for (const listener of layerHandlers) await listener(wire); })()
             : handle(wire);
-          const request = delivery.catch(error => { errors.push(error); });
-          pending.add(request);
-          void request.then(() => pending.delete(request));
+          trackDelivery(delivery);
         }
       };
       setVscodeWebviewApi(api);
@@ -5718,7 +5740,12 @@ describe("VS Code production document lifecycle", () => {
           }
           if (message.type === "multiDocumentGraphPublication") {
             return { type: message.type, status: message.status, version: message.documentVersion,
-              graph: message.status === "current" ? message.graph.revision : undefined };
+              graph: message.status === "current" ? message.graph.revision : undefined,
+              root: message.status === "current" ? message.graph.rootDocumentId : undefined,
+              hostDocumentUri: message.hostDocumentUri };
+          }
+          if (message.type === "replaceTextDocument" || message.type === "commitText") {
+            return { type: message.type, version: message.documentVersion, hostDocumentUri: message.hostDocumentUri };
           }
           if (message.type === "canvasReferenceCopyOpen" || message.type === "canvasReferenceCopyFinish" ||
               message.type === "canvasReferenceCopyCancel" || message.type === "canvasReferenceCopyLeaf" ||
@@ -5799,7 +5826,8 @@ describe("VS Code production document lifecycle", () => {
             }
 
             phase = "accepted by Webview";
-            await vi.waitFor(() => {
+            await settleDeliveredTransport();
+            const currentMenuContext = () => vi.waitFor(() => {
               const latest = currentProof();
               expect(latest.generation).toBeGreaterThanOrEqual(proof.generation);
               expect(toView.slice(afterEditViewOffset)).toContainEqual(expect.objectContaining({
@@ -5809,13 +5837,40 @@ describe("VS Code production document lifecycle", () => {
               expect(deliveredProofGenerations.slice(afterEditDeliveryOffset)).toContain(latest.generation);
               // Resample the Webview's public context, not the previous menu's dataset.
               fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
-              expect(JSON.parse(viewport.dataset.vscodeContext!)).toMatchObject({
+              const context = JSON.parse(viewport.dataset.vscodeContext!);
+              expect(context).toMatchObject({
                 "nuinuiCAD.canvasCanCopyReference": true,
                 "nuinuiCAD.canvasReferenceCopyGeneration": latest.generation
               });
+              expect(pending.size).toBe(0);
+              return context;
             });
+            if (imported && publicMultiCopyProbe) {
+              phase = "retired Open delivery";
+              const obsoleteContext = await currentMenuContext();
+              const storedOpen: { message?: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyOpen" }> } = {};
+              pendingCopyOpenDelivery = message => { storedOpen.message = message; };
+              try { await act(async () => { await command(obsoleteContext); }); }
+              finally { pendingCopyOpenDelivery = undefined; }
+              const obsolete = storedOpen.message;
+              if (!obsolete) throw new Error("Expected the registered command to send its Open");
+              await select(subjects[0]!.id);
+              await select(current.id);
+              await settleDeliveredTransport();
+              const retiredOffset = toHost.length;
+              postToView(obsolete);
+              await settleDeliveredTransport();
+              expect(toHost.slice(retiredOffset)).toContainEqual({
+                type: "canvasReferenceCopyCancel", requestId: obsolete.requestId, generation: obsolete.generation
+              });
+              expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+              expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
+              // The same selection needs a fresh monotonic permission after
+              // its A→B→A roundtrip; no retry of the retired command.
+              expect(currentProof().generation).toBeGreaterThan(obsolete.generation);
+            }
             phase = "current clipboard write";
-            await openAndChoose(current.literal);
+            await openAndChoose(current.literal, await currentMenuContext());
             written += 1;
             await vi.waitFor(() => {
               expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
