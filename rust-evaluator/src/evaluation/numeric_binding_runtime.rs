@@ -1124,15 +1124,15 @@ pub(crate) enum LegacyNumericBindingSelectionKind {
     Operator,
 }
 
-pub(crate) fn apply_numeric_bindings_for_legacy_observation(
+pub(crate) fn apply_numeric_bindings_for_legacy_observation<'a>(
     element: &Value,
     entries: Option<&Vec<ValidatedNumericBinding>>,
     resolver: &dyn ScalarDocumentBindingResolver,
     current_source_order: Option<usize>,
     state: &mut EvaluationState,
     geometry_element_ids: Option<&HashMap<String, String>>,
-    selection: LegacyNumericBindingSelection<'_>,
-) -> Result<(Value, Option<LegacyNumericSelection>), Vec<DependencyError>> {
+    selection: LegacyNumericBindingSelection<'a>,
+) -> Result<(Value, Option<LegacyNumericBindingProjection<'a>>), Vec<DependencyError>> {
     let mut projection = LegacySpliceProjection::new(element, selection);
     let materialized = apply_numeric_bindings_with_inspection::<true>(
         element,
@@ -1148,6 +1148,84 @@ pub(crate) fn apply_numeric_bindings_for_legacy_observation(
     Ok((materialized, selected))
 }
 
+/// Bounded witness returned only with successful materialization of this slot.
+/// Byte coordinates accepted here must be from the corresponding parser call.
+pub(crate) struct LegacyNumericBindingProjection<'a> {
+    normalized_expression: &'a str,
+    actual_range: Range<usize>,
+    actual_len: usize,
+    kind: LegacyNumericBindingSelectionKind,
+    splices: Vec<LegacySpliceBoundary>,
+}
+
+struct LegacySpliceBoundary {
+    original: Range<usize>,
+    replacement_len: usize,
+}
+
+impl LegacyNumericBindingProjection<'_> {
+    pub(crate) fn parser_selection(&self) -> LegacyNumericSelection {
+        match self.kind {
+            LegacyNumericBindingSelectionKind::Consumed => {
+                LegacyNumericSelection::Consumed(self.actual_range.clone())
+            }
+            LegacyNumericBindingSelectionKind::Operator => {
+                LegacyNumericSelection::Operator(self.actual_range.clone())
+            }
+        }
+    }
+
+    pub(crate) fn project_consumed_to_normalized(
+        &self,
+        mut consumed: Range<usize>,
+    ) -> Option<Range<usize>> {
+        if consumed.start >= consumed.end || consumed.end > self.actual_len {
+            return None;
+        }
+        match self.kind {
+            LegacyNumericBindingSelectionKind::Consumed if consumed != self.actual_range => {
+                return None;
+            }
+            LegacyNumericBindingSelectionKind::Operator
+                if consumed.start > self.actual_range.start
+                    || consumed.end < self.actual_range.end =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        // Invert the actual splice order. Each inverse restores the coordinate
+        // system in which the previous splice's recorded boundaries were used.
+        for splice in self.splices.iter().rev() {
+            let inserted_end = splice.original.start.checked_add(splice.replacement_len)?;
+            let reverse = |boundary: usize| {
+                if boundary <= splice.original.start {
+                    Some(boundary)
+                } else if boundary < inserted_end {
+                    // A cut inside a rewritten number has no authored boundary.
+                    None
+                } else {
+                    splice.original.end.checked_add(boundary - inserted_end)
+                }
+            };
+            consumed = reverse(consumed.start)?..reverse(consumed.end)?;
+        }
+        // Both endpoints must be UTF-8 boundaries in the verified normalized
+        // expression, not just character indices or JS UTF-16 offsets.
+        let left = self
+            .normalized_expression
+            .get(..consumed.start)?
+            .encode_utf16()
+            .count();
+        let count = self
+            .normalized_expression
+            .get(consumed)?
+            .encode_utf16()
+            .count();
+        Some(left..left + count)
+    }
+}
+
 struct LegacySpliceProjection<'a> {
     selection: LegacyNumericBindingSelection<'a>,
     range: Range<usize>,
@@ -1155,6 +1233,7 @@ struct LegacySpliceProjection<'a> {
     current_len: usize,
     matched_entry: bool,
     invalid: bool,
+    splices: Vec<LegacySpliceBoundary>,
 }
 
 impl<'a> LegacySpliceProjection<'a> {
@@ -1175,6 +1254,7 @@ impl<'a> LegacySpliceProjection<'a> {
             current_len: source.len(),
             matched_entry: false,
             invalid: false,
+            splices: Vec::new(),
         })
     }
 
@@ -1236,12 +1316,16 @@ impl<'a> LegacySpliceProjection<'a> {
         };
         if let Some(range) = replace {
             self.range = range;
+            self.splices.push(LegacySpliceBoundary {
+                original: start..end,
+                replacement_len: literal_len,
+            });
         } else {
             self.invalid = true;
         }
     }
 
-    fn finish(self, element: &Value) -> Option<LegacyNumericSelection> {
+    fn finish(self, element: &Value) -> Option<LegacyNumericBindingProjection<'a>> {
         let materialized = numeric_expression(element, self.selection.parameter_key)?;
         if self.invalid
             || materialized.len() != self.current_len
@@ -1251,13 +1335,12 @@ impl<'a> LegacySpliceProjection<'a> {
         {
             return None;
         }
-        Some(match self.selection.kind {
-            LegacyNumericBindingSelectionKind::Consumed => {
-                LegacyNumericSelection::Consumed(self.range)
-            }
-            LegacyNumericBindingSelectionKind::Operator => {
-                LegacyNumericSelection::Operator(self.range)
-            }
+        Some(LegacyNumericBindingProjection {
+            normalized_expression: self.selection.normalized_expression,
+            actual_range: self.range,
+            actual_len: self.current_len,
+            kind: self.selection.kind,
+            splices: self.splices,
         })
     }
 }
@@ -1717,8 +1800,7 @@ mod tests {
     #[test]
     fn legacy_projection_follows_the_same_validated_generated_splices_once() {
         use LegacyNumericBindingSelectionKind::{Consumed, Operator};
-        let source = "distance(点😀, B)
- + offset + i";
+        let source = "distance(点😀, B)\r\n + offset + i";
         let occurrence = |needle: &str| {
             let start = source.rfind(needle).unwrap();
             let left = source[..start].encode_utf16().count();
@@ -1788,19 +1870,51 @@ mod tests {
                 selection,
             )
         };
-        let output = "distance(点😀, B)
- + -12 + 3";
+        let output = "distance(点😀, B)\r\n + -12 + 3";
         let first = output.rfind(" + 3").unwrap();
         let (value, selection) = eval(select(0..offsets.end, Consumed), &resolver).unwrap();
         assert_eq!(numeric_expression(&value, "x"), Some(output));
+        let selection = selection.unwrap();
         assert!(
-            matches!(selection, Some(LegacyNumericSelection::Consumed(range)) if range == (0..first))
+            matches!(selection.parser_selection(), LegacyNumericSelection::Consumed(range) if range == (0..first))
         );
+        assert_eq!(
+            selection.project_consumed_to_normalized(0..first),
+            Some(0..offsets.end)
+        );
+        assert!(selection
+            .project_consumed_to_normalized(0..output.len())
+            .is_none());
         assert_eq!(*resolver.calls.borrow(), ["i", "offset"]);
         let (_, selection) = eval(select(occurrence("+"), Operator), &resolver).unwrap();
+        let selection = selection.unwrap();
         assert!(
-            matches!(selection, Some(LegacyNumericSelection::Operator(range)) if range == (first + 1..first + 2))
+            matches!(selection.parser_selection(), LegacyNumericSelection::Operator(range) if range == (first + 1..first + 2))
         );
+        assert_eq!(
+            selection.project_consumed_to_normalized(0..output.len()),
+            Some(0..iteration.end)
+        );
+        let inside_replacement = output.find("-12").unwrap() + 1;
+        assert!(selection
+            .project_consumed_to_normalized(inside_replacement..output.len())
+            .is_none());
+        let middle_of_emoji = output.find('😀').unwrap() + 1;
+        assert!(selection
+            .project_consumed_to_normalized(middle_of_emoji..output.len())
+            .is_none());
+
+        let first_plus = source.find('+').unwrap();
+        let first_plus = source[..first_plus].encode_utf16().count();
+        let (_, first_op) = eval(select(first_plus..first_plus + 1, Operator), &resolver).unwrap();
+        let first_op = first_op.unwrap();
+        assert_eq!(
+            first_op.project_consumed_to_normalized(0..first),
+            Some(0..offsets.end)
+        );
+        assert!(first_op
+            .project_consumed_to_normalized(0..inside_replacement)
+            .is_none());
         for (range, kind) in [
             (offsets.clone(), Consumed),
             (offsets.start + 1..iteration.end, Consumed),
@@ -1809,6 +1923,38 @@ mod tests {
         ] {
             assert!(eval(select(range, kind), &resolver).unwrap().1.is_none());
         }
+        // Use the actual point coordinate parser to obtain both ranges,
+        // rather than deriving the displayed reduction from an operator token.
+        use super::super::point_anchor::computed_point;
+        use super::super::point_evaluators::{
+            evaluate_free_point_with_legacy_observation, FreePointAxis,
+        };
+        let variables = (HashMap::new(), HashMap::new());
+        for (projection, expected, normalized_end) in [
+            (first_op, -7.0, offsets.end),
+            (selection, -4.0, iteration.end),
+        ] {
+            let mut eval_state = state(generated.clone());
+            for (id, x, y) in [("点😀", 0.0, 0.0), ("B", 3.0, 4.0)] {
+                eval_state
+                    .computed_geometry
+                    .insert(id.to_owned(), computed_point(id, id, x, y));
+            }
+            let actual = evaluate_free_point_with_legacy_observation(
+                &value,
+                &variables,
+                &mut eval_state,
+                FreePointAxis::X,
+                projection.parser_selection(),
+            )
+            .unwrap();
+            assert_eq!(actual.value, expected);
+            assert_eq!(
+                projection.project_consumed_to_normalized(actual.consumed),
+                Some(0..normalized_end),
+            );
+        }
+
         let mut wrong_owner = select(occurrence("+"), Operator);
         wrong_owner.binding_owner_id = "not-p";
         assert!(eval(wrong_owner, &resolver).unwrap().1.is_none());
