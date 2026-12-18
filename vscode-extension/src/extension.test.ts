@@ -24519,24 +24519,35 @@ it("#2171 shows only the selected public scalar or authored argument through nat
 
 it.each([
   "registered Refactor", "registered command", "accept from Refactor", "cancel", "identical instances",
-  "different instances", "changed Source", "changed dependency", "same-file only"
+  "different instances", "changed Source", "changed dependency", "same-file only",
+  "shared caller parameter", "equal caller parameter values", "different caller parameter values"
 ] as const)("#2621 converts from an authored Module group: %s", async entry => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2621-native-")));
   const path = join(folder, "root.nui");
   const library = join(folder, "library.nui");
   const imported = entry !== "same-file only";
+  const parameterBasis = entry.endsWith("caller parameter") || entry.endsWith("caller parameter values");
+  const sameDelta = entry === "shared caller parameter" || entry === "equal caller parameter values";
+  const differs = entry === "different instances" || entry === "different caller parameter values";
+  const primaryBasis = parameterBasis ? "BaseParam" : "Notch";
   const raw = [
     "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
     "point Notch = coordinate(x: 40, y: 50)",
     "module Other() {", "  group EarParts {", "    point Notch = coordinate(x: 80, y: 90)", "  }", "}",
-    "export module Ear(Shift: number) {", "  group EarParts {",
-    "    point Notch = coordinate(x: Shift, y: 2)",
+    ...(parameterBasis ? [
+      "point CallerFirst = coordinate(x: 3, y: 2)",
+      `point CallerSecond = coordinate(x: ${sameDelta ? 3 : 4}, y: 2)`
+    ] : []),
+    `export module Ear(${parameterBasis ? "BaseParam: point" : "Shift: number"}) {`, "  group EarParts {",
+    ...(parameterBasis ? [] : ["    point Notch = coordinate(x: Shift, y: 2)"]),
     "    point Target = coordinate(", "      x: 10, // preserve nearby text", "      y: 5,", "    )",
-    "    line Witness = segment(start: Notch, end: Target)", "  }",
+    `    line Witness = segment(start: ${primaryBasis}, end: Target)`, "  }",
     "  export { Witness: EarParts::Witness }", "}",
-    "example {", "  instance Sample = Ear(Shift: 3)",
-    ...(entry === "identical instances" || entry === "different instances"
-      ? [`  instance SampleOther = Ear(Shift: ${entry === "identical instances" ? 3 : 4})`] : []),
+    "example {", `  instance Sample = Ear(${parameterBasis ? "BaseParam: CallerFirst" : "Shift: 3"})`,
+    ...(parameterBasis
+      ? [`  instance SampleOther = Ear(BaseParam: ${entry === "shared caller parameter" ? "CallerFirst" : "CallerSecond"})`]
+      : entry === "identical instances" || entry === "different instances"
+        ? [`  instance SampleOther = Ear(Shift: ${entry === "identical instances" ? 3 : 4})`] : []),
     "  instance Decoy = Other()", ...(imported ? ["  instance External = lib::Marker(Base: (0, 0))"] : []), "}"
   ].join("\n");
   const document = documentFor(path, `file://${path}`, raw);
@@ -24572,7 +24583,7 @@ it.each([
     const compiled = snapshot?.compiled;
     if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Expected exact graph");
     const target = compiled.document.elements.find(item => item.name === "Target");
-    const notch = compiled.document.elements.find(item => item.name === "Notch" &&
+    const notch = compiled.document.elements.find(item => parameterBasis ? item.name === "CallerFirst" : item.name === "Notch" &&
       compiled.moduleMaterialization?.originByRuntimeElementId.get(item.id)?.moduleDefinitionStatementId ===
       (target && compiled.moduleMaterialization?.originByRuntimeElementId.get(target.id)?.moduleDefinitionStatementId));
     if (!target || !notch) throw new Error("Expected materialized Ear points");
@@ -24603,7 +24614,7 @@ it.each([
       }
     });
     expect(candidates.find(item => item.elementId === notch.id)?.options).toContainEqual(expect.objectContaining({
-      kind: "point", point: expect.objectContaining({ x: 3, y: 2 }), reference: { base: "Notch" }
+      kind: "point", point: expect.objectContaining({ x: 3, y: 2 }), reference: { base: primaryBasis }
     }));
     const command = "nuinuiCAD.convertPointToXYOffset";
     const provider = mocks.codeActionRegistrations.find(item => item.providedCodeActionKinds.includes("refactor.rewrite"))!
@@ -24623,7 +24634,7 @@ it.each([
 
     mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string; label?: string }[]) => {
       expect(editor.edit).not.toHaveBeenCalled();
-      expect(items.filter(item => item.label === "Notch")).toHaveLength(1);
+      expect(items.filter(item => item.label === primaryBasis)).toHaveLength(1);
       expect(items.some(item => item.label === "Target")).toBe(false);
       if (entry === "cancel") return undefined;
       if (entry === "changed Source") {
@@ -24632,16 +24643,16 @@ it.each([
       } else if (entry === "changed dependency") {
         await writeFile(library, "nui 1\nexport module Marker(Base: point) { point Anchor = coordinate(x: 999, y: 999) }\n");
       }
-      return items.find(item => item.kind === "base" && item.label === "Notch");
+      return items.find(item => item.kind === "base" && item.label === primaryBasis);
     });
     const invoke = entry === "accept from Refactor" && action && "command" in action && typeof action.command === "object"
       ? action.command.command : command;
     await commandHandlerFor(invoke)!();
-    if (entry === "different instances") {
+    if (differs) {
       expect(mocks.showQuickPick).not.toHaveBeenCalled();
       expect(mocks.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("every current Module instance"));
     } else expect(mocks.showQuickPick).toHaveBeenCalledOnce();
-    if (entry === "cancel" || entry === "different instances" || entry === "changed Source" || entry === "changed dependency") {
+    if (entry === "cancel" || differs || entry === "changed Source" || entry === "changed dependency") {
       expect(editor.edit).not.toHaveBeenCalled();
       expect(document.getText()).toBe(raw);
       return;
@@ -24653,7 +24664,7 @@ it.each([
     expect(document.offsetAt(range.start)).toBe(raw.indexOf("    point Target"));
     expect(document.offsetAt(range.end)).toBe(raw.indexOf("    line Witness"));
     expect(replacement).toMatch(/point Target = offset\(/);
-    expect(replacement).toContain("from: Notch");
+    expect(replacement).toContain(`from: ${primaryBasis}`);
     expect(replacement).toContain("dx: 7");
     expect(replacement).toContain("dy: 3");
     expect(replacement).toContain("// preserve nearby text");
@@ -24672,7 +24683,7 @@ it.each([
     const actual = await evaluatePreparedRust(editedPrepared, input => rust.evaluateInput(input));
     expect(actual.errors).toEqual([]);
     const newTargets = edited.document.elements.filter(item => item.name === "Target");
-    expect(newTargets).toHaveLength(entry === "identical instances" ? 2 : 1);
+    expect(newTargets).toHaveLength(entry === "identical instances" || sameDelta ? 2 : 1);
     for (const { id } of newTargets) expect(actual.computedGeometry.get(id)).toMatchObject({ kind: "point", x: 10, y: 5 });
   } finally {
     try { for (const subscription of context?.subscriptions ?? []) subscription.dispose(); }

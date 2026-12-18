@@ -547,7 +547,8 @@ export const moduleCoordinateConversionFor = (
   if (!pickTarget) return null;
   const options = referencePickCandidates({
     compiled, evaluation: snapshot.evaluation, target: pickTarget, includeHidden: true,
-    excludeCyclicSourceReferences: true, stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles
+    excludeCyclicSourceReferences: true, stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles,
+    retainModuleParameterBindings: true
   });
   const currentTargets = new Set(targets.map(row => row.runtimeElementId));
   const maps = all.map(({ runtimePath }) => {
@@ -558,14 +559,17 @@ export const moduleCoordinateConversionFor = (
       for (const option of candidate.options) {
         if (option.kind !== "point") continue;
         const anchorId = anchorReferenceElementId(option.anchor);
-        const origin = anchorId && materialized.originByRuntimeElementId.get(anchorId);
-        const basePath = origin && (origin.runtimeInstancePath ?? origin.instancePath);
-        if (!anchorId || currentTargets.has(anchorId) || !basePath ||
-            basePath.length < runtimePath.length ||
+        if (!anchorId || currentTargets.has(anchorId)) continue;
+        const origin = materialized.originByRuntimeElementId.get(anchorId);
+        // An authored parameter belongs to its receiving occurrence even
+        // when the point itself is evaluated in the caller's scope.
+        const parameter = option.moduleParameterBinding;
+        const basePath = parameter?.instancePath ?? origin?.runtimeInstancePath ?? origin?.instancePath;
+        if (!basePath || (parameter ? basePath.length !== runtimePath.length : basePath.length < runtimePath.length) ||
             !runtimePath.every((part, index) => basePath[index] === part)) continue;
         const text = sourceReferenceText(option.reference, compiled.stagedRootScalarReferenceRoles);
         if (!text || !Number.isFinite(option.point.x) || !Number.isFinite(option.point.y)) continue;
-        const key = pointCandidateKey(option);
+        const key = JSON.stringify([pointCandidateKey(option), option.moduleParameterBinding?.stagePath ?? null]);
         const admitted = admittedIdentity.get(text);
         if (admitted && admitted !== key) ambiguous.add(text);
         else {

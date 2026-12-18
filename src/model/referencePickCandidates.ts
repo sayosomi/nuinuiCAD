@@ -65,6 +65,11 @@ export type ReferencePickPointOption = {
   anchor: PointAnchor;
   point: ComputedPoint;
   reference: CanonicalGeometrySourceReference;
+  /** Exact receiving occurrence, not the caller drawable's origin. Opt-in. */
+  moduleParameterBinding?: {
+    instancePath: readonly string[];
+    stagePath?: readonly string[];
+  };
 };
 
 export type ReferencePickGeometryOption = {
@@ -553,7 +558,8 @@ const parameterOptionsFor = ({
   evaluation,
   target,
   definitionId,
-  elementsById
+  elementsById,
+  retainModuleParameterBindings
 }: {
   candidate: PickCandidateGeometry;
   compiled: CompiledDslDocument;
@@ -561,13 +567,18 @@ const parameterOptionsFor = ({
   target: DslReferencePickTarget;
   definitionId: string;
   elementsById: Map<ElementId, CadElement>;
+  retainModuleParameterBindings?: true;
 }): ReferencePickCandidateOption[] => {
   if (target.syntax === "transformationTarget") return [];
   const bindings = compiled.moduleGeometryRuntime?.parameterBindingsByDrawableId?.get(candidate.templateElement.id) ?? [];
   const ownerId = candidate.geometry.elementId;
   const rootId = compiled.moduleRuntimeContext?.rootDocumentId;
   const options = new Map<string, ReferencePickCandidateOption>();
-  const add = (option: ReferencePickCandidateOption) => options.set(referencePickCandidateOptionKey(option), option);
+  const add = (option: ReferencePickCandidateOption) => {
+    const key = referencePickCandidateOptionKey(option);
+    const binding = option.kind === "point" ? option.moduleParameterBinding : undefined;
+    options.set(binding ? JSON.stringify([key, binding]) : key, option);
+  };
   for (const binding of bindings) {
     const parameter = binding.parameter;
     if (parameter.definitionStatementId !== definitionId ||
@@ -616,7 +627,13 @@ const parameterOptionsFor = ({
         if (target.role === "endpoint" && (!pointKey || !isLineEndpointPointKey(pointKey))) continue;
         if (pointKey && !binding.pointKey && !isLineEndpointPointKey(pointKey)) continue;
         const pointReference = binding.pointKey || !pointKey ? reference : { ...reference, pointKey };
-        add({ kind: "point", label: sourceReferenceText(pointReference)!, reference: pointReference, anchor: point.anchor, point: point.point });
+        add({
+          kind: "point", label: sourceReferenceText(pointReference)!, reference: pointReference,
+          anchor: point.anchor, point: point.point,
+          ...(retainModuleParameterBindings ? { moduleParameterBinding: {
+            instancePath: binding.instancePath, stagePath: binding.stagePath
+          } } : {})
+        });
       }
     } else if (!binding.pointKey && isModuleGeometryInterfaceAssignable(binding.geometryType, target.expectedGeometryInterface)) {
       add({ kind: "geometry", label, reference });
@@ -962,7 +979,8 @@ export const referencePickCandidates = ({
   target,
   excludeCyclicSourceReferences,
   includeHidden = false,
-  stagedAuthoredMembers
+  stagedAuthoredMembers,
+  retainModuleParameterBindings
 }: {
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
@@ -972,6 +990,8 @@ export const referencePickCandidates = ({
   /** Semantic consumers may reference hidden geometry; visual pickers retain the default filter. */
   includeHidden?: boolean;
   stagedAuthoredMembers?: true;
+  /** Preserve distinct receiving occurrences for semantic consumers. */
+  retainModuleParameterBindings?: true;
 }): ReferencePickCandidate[] => {
   const document = compiled.document;
   const namespace = compiled.sourceLexicalNamespace;
@@ -1062,7 +1082,10 @@ export const referencePickCandidates = ({
       generatedRootReference !== null
     )) continue;
     const parameterOptions = target && targetDefinition
-      ? parameterOptionsFor({ candidate: candidateGeometry, compiled, evaluation, target, definitionId: targetDefinition, elementsById })
+      ? parameterOptionsFor({
+        candidate: candidateGeometry, compiled, evaluation, target, definitionId: targetDefinition, elementsById,
+        retainModuleParameterBindings
+      })
       : [];
     reference ??= generatedRootReference;
     if (!reference) {
