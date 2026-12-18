@@ -21,8 +21,11 @@ import type { ScalarExpressionResolvedGeometryProperty } from "./typedExpression
 import type { TransformationStageSelection } from "../dsl/transformationRecipes";
 import { parseDslReferenceToken } from "../dsl/dslReferenceTokens";
 import { resolveModuleLexicalDeclaration } from "../dsl/moduleLexicalResolution";
-import type { SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPath, type SourceLexicalNamespaceIndex } from "../dsl/sourceLexicalNamespaceIndex";
+import { resolveRecordMember } from "../dsl/recordSemanticAnalysis";
 import { scopeChain } from "./lexicalScopeIndex";
+import type { BindingCatalog } from "./bindingCatalog";
+import type { ScalarExpressionType } from "./types";
 
 export type GeometryPropertyResolutionIssue = {
   span: { start: number; end: number };
@@ -47,6 +50,13 @@ export type TypedGeometryPropertyResolutionContext = {
   ) => Extract<ScalarExpressionResolvedGeometryProperty, { kind: "geometryValueForBinder" }> | null | undefined;
   pendingAuthoredModuleProperties?: ReadonlyMap<number, Extract<ScalarExpressionResolvedGeometryProperty, { kind: "pendingAuthoredModuleProperty" }>>;
   nameContext?: ElementNameContext;
+  /** Proven result constraint at this initializer root. Not a constraint on its children. */
+  expectedInitializerType?: ScalarExpressionType | null;
+  /** Canonical lexical/nominal evidence for diagnostics on rejected authored access. */
+  authoredRecordDiagnostics?: {
+    namespace: SourceLexicalNamespaceIndex;
+    catalog: Pick<BindingCatalog, "scopeIndex" | "sourceNamespaceBindingResolver" | "bindingsById">;
+  };
   /** Closed frontend hook for geometry values not represented in the current
    * document's CadElement list, such as a document-qualified Module export. */
   additionalGeometryPropertyResolver?: (input: {
@@ -189,8 +199,65 @@ export const resolveGeometryPropertyMetadata = (
         }
       }
       if (receiver.kind !== "reference" || receiver.localArgumentDotSpan || first?.kind !== "geometry") {
-        reject(leading && leading.kind !== "index" ? leading.markerRange : receiver.span);
+        const span = leading && leading.kind !== "index" ? leading.markerRange : receiver.span;
+        // Keep the original read rejected. On a non-optional member chain,
+        // check the declaration-backed geometry and the same property table
+        // used by the successful '#' route before giving a spelling example.
+        if (input === expression && context?.expectedInitializerType?.kind === "number" &&
+            receiver.kind === "reference" && !receiver.localArgumentDotSpan && !localBinders.has(receiver.name) &&
+            member && postfix.every(part => part.kind === "member" && !part.optional)) {
+          const names = postfix.flatMap(part => part.kind === "member" ? [part.name] : []);
+          for (const memberCount of [0, 1] as const) {
+            const geometryNames = names.slice(memberCount);
+            if (!geometryNames.length) continue;
+            const elementId = context?.resolveAuthoredGeometryReceiver?.(receiver, memberCount ? member : undefined);
+            const element = elementId == null ? undefined : elementsById.get(elementId);
+            const targetOrder = element && sourceOrderByElementId.get(element.id);
+            const useOrder = context?.currentSourceOrder;
+            if (!element || targetOrder === undefined || useOrder === undefined ||
+                (targetOrder === useOrder || (targetOrder > useOrder && !context?.allowLaterAuthoredGeometryReceiver))) continue;
+            const property = sourceNumericGeometryPropertyForStaticTarget(
+              numericGeometryStaticTargetForElementInDocument(element, elements), geometryNames
+            );
+            if (!property) continue;
+            const reference = `${receiver.name}.${names.join(".")}`;
+            const correction = `${receiver.name}${memberCount ? `.${member.name}` : ""}#${geometryNames.join("#")}`;
+            geometryPropertyReferences.set(input.span.start, null);
+            issues.push({ span, message: `図形の属性には「#」を使います。${reference} → ${correction}`,
+              presentation: { key: "diagnostic.reference-separator-geometry-property", parameters: { reference, correction } } });
+            return;
+          }
+        }
+        reject(span);
         return;
+      }
+      if (!member && !receiver.localArgumentDotSpan && !localBinders.has(receiver.name) &&
+          first.kind === "geometry" && !first.optional && postfix.length === 1 &&
+          context?.authoredRecordDiagnostics && context.currentSourceOrder !== undefined) {
+        const { namespace, catalog } = context.authoredRecordDiagnostics;
+        const record = resolveSourceLexicalPath(namespace, context.currentSourceOrder, parseDslReferenceToken(receiver.name));
+        const analysis = namespace.recordSemanticAnalysis;
+        const value = record.kind === "resolved" && record.declaration.kind === "recordValue"
+          ? analysis?.valuesByStatementId.get(record.declaration.statementId) : undefined;
+        const definition = value?.typeIdentity && value.declaredValueType?.kind === "record"
+          ? analysis?.definitionsByStatementId.get(value.typeIdentity) : undefined;
+        const field = definition && resolveRecordMember(definition,
+          identity => analysis?.definitionsByStatementId.get(identity), first.name);
+        const expectedKind = input === expression ? context.expectedInitializerType?.kind : undefined;
+        if ((expectedKind === "number" || expectedKind === "boolean" || expectedKind === "string") &&
+            field?.type?.kind === expectedKind && !field.property) {
+          const correction = `${receiver.name}.${first.name}`;
+          const scopeId = catalog.scopeIndex.scopeOfStatement.get(context.currentSourceOrder) ?? catalog.scopeIndex.rootScopeId;
+          const resolved = catalog.sourceNamespaceBindingResolver?.(correction, context.currentSourceOrder, scopeId);
+          if (resolved?.kind === "resolved" && resolved.declarationKind === "recordValue" &&
+              catalog.bindingsById.get(resolved.bindingId)?.kind === "typed") {
+            const reference = `${receiver.name}#${first.name}`;
+            geometryPropertyReferences.set(input.span.start, null);
+            issues.push({ span: receiver.nameSpan, message: `レコードのフィールドには「.」を使います。${reference} → ${correction}`,
+              presentation: { key: "diagnostic.reference-separator-record-field", parameters: { reference, correction } } });
+            return;
+          }
+        }
       }
       const selectors: Array<string | number> = [];
       for (const part of postfix.slice(member ? 1 : 0)) {

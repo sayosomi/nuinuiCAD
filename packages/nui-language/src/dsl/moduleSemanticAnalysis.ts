@@ -3497,8 +3497,57 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           return semantic(null, part.kind === "undefined" ? "undefined" : "invalid", null, derivedRole);
         }
       }
-      addLocal(statementIndex, issue("invalid-source-reference", baseSpan,
-        "geometry の member 参照には公開された instance geometry または名前付き生成部品が必要です。"));
+      // This is a rejected member access, not a compatibility route. Only
+      // suggest an anchor if the same lexical receiver and the target role
+      // prove that the corresponding geometry property actually exists.
+      const receiverOwned = receiver.kind === "resolved" &&
+        moduleOwnerIndexOf(statements, receiver.declaration.statementIndex) === ownerIndex;
+      const directMember = !authoredMember.optional && !pointKey && reference.occurrenceIndex === null &&
+        authoredOperand?.postfix?.length === 1;
+      const marker = authoredMember.markerRange;
+      const replaceMarker = (separator: string) => `${trimmed.slice(0, marker.start)}${separator}${trimmed.slice(marker.end)}`;
+      if (receiverOwned && receiver.declaration.kind === "group" && directMember) {
+        const childPath = { ...path, segments: [...path.segments, authoredMember.name] };
+        const child = ownerIndex === null
+          ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, childPath, { authoredRolePath: true })
+          : resolveModuleLexicalPath(lookupIndex, ownerIndex, childPath);
+        if (child.kind === "resolved" && child.declaration.kind === "geometry" &&
+            child.declaration.statement.kind === "element" &&
+            moduleOwnerIndexOf(statements, child.declaration.statementIndex) === ownerIndex) {
+          const childTarget = declarationGeometryTarget(child.declaration, stableStatementIdByIndex);
+          const compatible = childTarget && (options.expectedInterfaceType
+            ? isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(child.declaration.statement), options.expectedInterfaceType)
+            : childTarget.geometryKind === expected);
+          if (compatible) {
+            const correction = replaceMarker("::");
+            addLocal(statementIndex, issue("invalid-source-reference", baseSpan,
+              `グループ内の参照には「::」を使います。${trimmed} → ${correction}`, {
+              presentation: { key: "diagnostic.reference-separator-namespace", parameters: { reference: trimmed, correction } }
+            }));
+            return semantic(null, "invalid", null, derivedRole);
+          }
+        }
+      }
+      const target = receiverOwned && receiver.declaration.kind === "geometry" &&
+        receiver.declaration.statement.kind === "element"
+        ? declarationGeometryTarget(receiver.declaration, stableStatementIdByIndex)
+        : null;
+      const member = authoredMember.name;
+      if (target && directMember && expected === "point" &&
+          role !== "lineReference" && role !== "lineReferenceList" &&
+          (role !== "lineEndpointReference" || isLineEndpointPointKey(member)) &&
+          isDerivedPointKeyForGeometryCategory(target.category, member)) {
+        const correction = replaceMarker("#");
+        addLocal(statementIndex, issue("invalid-source-reference", baseSpan,
+          `図形の属性には「#」を使います。${trimmed} → ${correction}`, {
+          presentation: { key: "diagnostic.reference-separator-geometry-property", parameters: { reference: trimmed, correction } }
+        }));
+      } else {
+        addLocal(statementIndex, issue("invalid-source-reference", baseSpan,
+          "geometry の member 参照には公開された instance geometry または名前付き生成部品が必要です。", {
+          presentation: { key: "diagnostic.invalid-source-reference", parameters: { reference: trimmed } }
+        }));
+      }
       return semantic(null, "invalid", null, derivedRole);
     }
     if (generatedPart && authoredMember?.kind === "member") {
@@ -3506,16 +3555,37 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     const qualified = memberExport ?? (rootedGeometry || authoredOperand ? null
       : resolveQualifiedModuleExport(lookupIndex, ownerIndex, base, semanticSpan, reference.pathRange.start));
-    const rejectLexicalMember = () => {
+    const rejectLexicalMember = (proven: boolean) => {
       const markerEnd = baseSpan.end - path.segments.at(-1)!.length;
       const marker = { start: markerEnd - 2, end: markerEnd };
+      const correction = proven
+        ? `${trimmed.slice(0, marker.start - semanticSpan.start)}.${trimmed.slice(marker.end - semanticSpan.start)}`
+        : null;
       addLocal(statementIndex, issue("geometry-member-requires-dot", marker,
-        "公開された instance geometry または名前付き生成部品には . を使用してください。"));
+        correction ? `公開メンバーや生成部品の参照には「.」を使います。${trimmed} → ${correction}`
+          : `公開メンバーまたは生成部品として「${trimmed}」を解決できません。`, {
+          presentation: correction
+            ? { key: "diagnostic.reference-separator-member", parameters: { reference: trimmed, correction } }
+            : { key: "diagnostic.invalid-source-reference", parameters: { reference: trimmed } }
+        }));
       return semantic(null, "invalid", null, derivedRole);
     };
     const legacyBareMember = input.stagedRootScalarReferenceRoles && !authoredOperand &&
       !pointKey && reference.occurrenceIndex === null && path.segments.length > 1;
-    if (legacyBareMember && qualified?.kind === "deferred") return rejectLexicalMember();
+    if (legacyBareMember && qualified?.kind === "deferred") {
+      const exported = qualifiedScalarExportFor(qualified);
+      if (exported?.kind === "private") {
+        const markerEnd = baseSpan.end - path.segments.at(-1)!.length;
+        addLocal(statementIndex, issue("geometry-member-requires-dot", { start: markerEnd - 2, end: markerEnd },
+          `Module member「${trimmed}」はexportされていません。`, {
+          presentation: { key: "diagnostic.module-private-member", parameters: { target: trimmed } }
+        }));
+        return semantic(null, "invalid", null, derivedRole);
+      }
+      const expectedInterface = options.expectedInterfaceType ?? (expected === "point" ? "point" : "path");
+      return rejectLexicalMember(exported?.kind === "geometry" &&
+        isModuleGeometryInterfaceAssignable(exported.interfaceType, expectedInterface));
+    }
     if (qualified?.kind === "deferred") {
       if (inputMembers[0] === "input") {
         addLocal(statementIndex, issue(
@@ -3642,7 +3712,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         ? resolveAuthoredSourceGeometryDeclaration(sourceNamespace, lookupIndex,
             { ...path, segments: path.segments.slice(0, -1) }, path.segments.at(-1)!)
         : null;
-      if (legacyBareMember || legacyPartHead?.statementId === lexicalLookup.declaration.statementId) return rejectLexicalMember();
+      if (legacyBareMember || legacyPartHead?.statementId === lexicalLookup.declaration.statementId) {
+        const part = legacyPartHead?.statementId === lexicalLookup.declaration.statementId
+          ? declarationGeometryTarget(lexicalLookup.declaration, stableStatementIdByIndex) : null;
+        return rejectLexicalMember(Boolean(part && (options.expectedInterfaceType
+          ? isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(lexicalLookup.declaration.statement), options.expectedInterfaceType)
+          : part.geometryKind === expected)));
+      }
     }
     const occurrenceCandidates = reference.occurrenceIndex !== null && inputMembers[0] !== "input" &&
       !path.absolute && path.segments.length === 1 && lexicalLookup.kind === "undefined"

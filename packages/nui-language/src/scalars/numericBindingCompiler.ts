@@ -840,9 +840,11 @@ export const compileNumericBindings = ({
           {
             currentElement: candidate.elementId ? byId.get(candidate.elementId) : undefined,
             nameContext,
+            expectedInitializerType: { kind: "number" },
             currentSourceOrder: candidate.statementIndex,
             allowLaterAuthoredGeometryReceiver: stagedRootScalarReferenceRoles,
             allowDirectAuthoredCollectionLength: stagedRootScalarReferenceRoles,
+            authoredRecordDiagnostics: stagedRootScalarReferenceRoles && sourceNamespace ? { namespace: sourceNamespace, catalog: bindingAnalysis.catalog } : undefined,
             resolveAuthoredGeometryReceiver: stagedRootScalarReferenceRoles && sourceNamespace
               ? (receiver, member) => {
                   const declaration = resolveAuthoredSourceGeometryDeclaration(sourceNamespace, candidate.statementIndex,
