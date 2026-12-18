@@ -3574,6 +3574,27 @@ export const evaluateElements = (
         } else if (!observed) capture.retire(ordinal, binder, witness, { kind: "unreached" });
         else capture.retire(ordinal, binder, witness, observed.status === "ok" ? { kind: "budget" } : { kind: "failed" });
       };
+      // Bind generated inspection only for the admitted owner. Otherwise the
+      // scheduler and iteration body call the original evaluator directly.
+      const observeGeneratedDrawable = admittedGenerated?.ownerElementId === element.id
+        ? (capture: NonNullable<ReturnType<typeof beginLocalLoopCapture>>):
+          typeof evaluateRuntimeElement => (drawable, template, bindings, ids, path) => {
+          const step = path?.length === 1 ? path[0] : undefined;
+          const binder = bindings?.at(-1);
+          const selected = admittedGenerated && !generatedReceiptTruncated && template?.id === admittedGenerated.source.elementId &&
+            step?.templateForGroupId === sourceForGroup.id && binder?.bindingId === iterationBindingId &&
+            !generatedFrame && capture.budgetForNext() &&
+            drawable.id === forGroupGeneratedElementId({
+              forGroupId: element.id, templateElementId: template.id, iterationIndex: step.iterationIndex
+            });
+          if (!selected) return evaluateRuntimeElement(drawable, template, bindings, ids, path);
+          generatedFrame = { elementId: drawable.id, ordinal: step.iterationIndex, binder: binder.value };
+          try {
+            evaluateRuntimeElement(drawable, template, bindings, ids, path);
+          } finally {
+            generatedFrame = undefined;
+          }
+        } : undefined;
       if (linearMutationResolver && mutationOwner) {
         if (!options.statementInfoByElementId) {
           throw new Error("evaluateElements: forGroup mutation requires compiled generated statement mapping");
@@ -3604,6 +3625,27 @@ export const evaluateElements = (
           !immutableForGroupPlan?.carries.length && !immutableForGroupPlan?.geometryCarries?.length &&
           !immutableForGroupPlan?.geometryCollectionCarries?.length;
         let generatedErrorsBeforeIteration: number | undefined;
+        const evaluateGeneratedDrawable = collectOrderedGenerated && localLoopCapture && observeGeneratedDrawable
+          ? observeGeneratedDrawable(localLoopCapture) : evaluateRuntimeElement;
+        const startIteration = (iterationIndex: number) => {
+            if (hasGeometryMembers()) {
+              installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
+            }
+            for (const entry of geometryValueProgram) {
+              if (!entry.frameOwnerIds?.includes(mutationOwner.ownerStatementId)) continue;
+              const key = geometryValueOccurrenceKey(entry.occurrence);
+              computedGeometryValues.delete(key);
+              attemptedGeometryMapOccurrences.delete(key);
+              for (let index = geometryValueErrors.length - 1; index >= 0; index -= 1) {
+                if (geometryValueOccurrenceKey(geometryValueErrors[index]!.occurrence) === key) geometryValueErrors.splice(index, 1);
+              }
+            }
+        };
+        const startGeneratedIteration = collectOrderedGenerated ? (iterationIndex: number) => {
+          generatedErrorsBeforeIteration = errors.length;
+          pendingGenerated = undefined;
+          startIteration(iterationIndex);
+        } : startIteration;
         let observedExit = -1;
         let observedDeclaration: { iteration: number; value: ScalarEvaluation } | undefined;
         let expressionProbe: ReturnType<typeof createLocalLoopExpressionProbe> | undefined;
@@ -3755,24 +3797,7 @@ export const evaluateElements = (
               expressionProbe = undefined;
             }
           } : {}),
-          onIterationStart: (iterationIndex) => {
-            if (collectOrderedGenerated) {
-              generatedErrorsBeforeIteration = errors.length;
-              pendingGenerated = undefined;
-            }
-            if (hasGeometryMembers()) {
-              installGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), geometryMemberIsExplicitNone(iterationIndex));
-            }
-            for (const entry of geometryValueProgram) {
-              if (!entry.frameOwnerIds?.includes(mutationOwner.ownerStatementId)) continue;
-              const key = geometryValueOccurrenceKey(entry.occurrence);
-              computedGeometryValues.delete(key);
-              attemptedGeometryMapOccurrences.delete(key);
-              for (let index = geometryValueErrors.length - 1; index >= 0; index -= 1) {
-                if (geometryValueOccurrenceKey(geometryValueErrors[index]!.occurrence) === key) geometryValueErrors.splice(index, 1);
-              }
-            }
-          },
+          onIterationStart: startGeneratedIteration,
         ...(frameInputs || immutableForGroupPlan?.geometryCarries?.length || immutableForGroupPlan?.geometryCollectionCarries?.length ? {
           onIterationComplete: (frame, context, incomingBindings) => {
               if (frameInputs) {
@@ -3834,27 +3859,13 @@ export const evaluateElements = (
           runtimeElementsById.set(generatedElement.id, generatedElement);
           pushGeneratedVisibilityState(generatedElement, templateElement, element);
           withGeometryBinder(iterationBindingId, geometryMemberAt(context.iterationIndex), () => {
-            const selectedFrame = collectOrderedGenerated && !generatedReceiptTruncated &&
-              templateElement.id === admittedGenerated.source.elementId && childAncestorOccurrencePath.length === 1 &&
-              childAncestorOccurrencePath[0]?.templateForGroupId === sourceForGroup.id &&
-              childAncestorOccurrencePath[0]?.iterationIndex === context.iterationIndex && localLoopCapture?.budgetForNext() &&
-              generatedElement.id === forGroupGeneratedElementId({
-                forGroupId: element.id, templateElementId: templateElement.id, iterationIndex: context.iterationIndex
-              });
-            if (selectedFrame) generatedFrame = {
-              elementId: generatedElement.id, ordinal: context.iterationIndex, binder: context.iterationValue
-            };
-            try {
-              evaluateRuntimeElement(
-                generatedElement,
-                templateElement,
-                childAncestorIterationVariables,
-                childAncestorElementIdMap,
-                childAncestorOccurrencePath
-              );
-            } finally {
-              if (selectedFrame) generatedFrame = undefined;
-            }
+            evaluateGeneratedDrawable(
+              generatedElement,
+              templateElement,
+              childAncestorIterationVariables,
+              childAncestorElementIdMap,
+              childAncestorOccurrencePath
+            );
             evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
           }, geometryMemberIsExplicitNone(context.iterationIndex));
           return "completed";
@@ -3893,9 +3904,19 @@ export const evaluateElements = (
         ? new Set(forGroupElement.iterationRecordProjection.fields.filter((field) => field.type.kind === "number").map((field) => field.bindingId))
         : undefined;
       const localLoopCapture = beginLocalLoopCapture("generic");
-      const collectGenerated = admittedGenerated?.ownerElementId === element.id;
+      const collectGenerated = admittedGenerated?.ownerElementId === element.id &&
+        admittedGenerated.iterationBindingId === iterationBindingId && localLoopCapture;
+      const evaluateGeneratedDrawable = collectGenerated && observeGeneratedDrawable
+        ? observeGeneratedDrawable(collectGenerated) : evaluateRuntimeElement;
+      const evaluateGeneratedIteration: typeof withGeometryBinder = collectGenerated ? (id, member, run, explicitNone) => {
+        const iterationErrors = errors.length;
+        const result = withGeometryBinder(id, member, run, explicitNone);
+        // Receipt is still provisional: final publication joins the collector's
+        // actual retired row with the surviving point.
+        retainGeneratedReceipt(pendingGenerated?.ordinal ?? -1, iterationErrors);
+        return result;
+      } : withGeometryBinder;
       for (const [iterationIndex, variableValue] of iterationValues.entries()) {
-        const generatedErrorsBefore = collectGenerated ? errors.length : undefined;
         const { generatedElements, rows, templateElementIdByGeneratedId, iterationVariable, occurrencePath } = expandForGroupIteration({
           elements,
           forGroup: element,
@@ -3935,7 +3956,7 @@ export const evaluateElements = (
           });
         }
         let checkedGeometryMember = false;
-        withGeometryBinder(iterationBindingId, geometryMemberAt(iterationIndex), () => {
+        evaluateGeneratedIteration(iterationBindingId, geometryMemberAt(iterationIndex), () => {
           for (const generatedElement of generatedElements) {
             const templateElementId = templateElementIdByGeneratedId.get(generatedElement.id);
             if (!templateElementId || !ownedTemplateIds.has(templateElementId)) continue;
@@ -3945,24 +3966,13 @@ export const evaluateElements = (
             if (templateElement) {
               pushGeneratedVisibilityState(generatedElement, templateElement, element);
             }
-            const selectedFrame = admittedGenerated && !generatedReceiptTruncated &&
-              sourceForGroup.id === admittedGenerated.ownerElementId &&
-              iterationBindingId === admittedGenerated.iterationBindingId && templateElement?.id === admittedGenerated.source.elementId &&
-              occurrencePath.length === 1 && occurrencePath[0]?.templateForGroupId === sourceForGroup.id &&
-              occurrencePath[0]?.iterationIndex === iterationIndex && localLoopCapture?.budgetForNext() &&
-              generatedElement.id === forGroupGeneratedElementId({ forGroupId: element.id, templateElementId, iterationIndex });
-            if (selectedFrame) generatedFrame = { elementId: generatedElement.id, ordinal: iterationIndex, binder: iterationVariable.value };
-            try {
-              evaluateRuntimeElement(
-                generatedElement,
-                templateElement,
-                childAncestorIterationVariables,
-                childAncestorElementIdMap,
-                occurrencePath
-              );
-            } finally {
-              if (selectedFrame) generatedFrame = undefined;
-            }
+            evaluateGeneratedDrawable(
+              generatedElement,
+              templateElement,
+              childAncestorIterationVariables,
+              childAncestorElementIdMap,
+              occurrencePath
+            );
             evaluateReadyTransformationRecipes(childAncestorElementIdMap, scalarBindingLookupFor(childAncestorIterationVariables));
           }
           commitGeometryCollectionCarries();
@@ -3989,7 +3999,6 @@ export const evaluateElements = (
           } else localLoopCapture.retire(iterationIndex, iterationVariable.value, witness,
             { kind: "success", value: member ?? { kind: "number", value: iterationVariable.value }, nodes: 1 }, member);
         }
-        if (collectGenerated) retainGeneratedReceipt(iterationIndex, generatedErrorsBefore);
       }
       if (observeLocalRange && conditionRequest) {
         conditionFrame = undefined;
