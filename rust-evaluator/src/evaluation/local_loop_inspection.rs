@@ -1768,6 +1768,7 @@ impl LocalLoopInspection {
     pub(super) fn begin_generated_frame(
         &mut self,
         owner: &str,
+        route: Route,
         binding: &str,
         ordinal: usize,
         binder: f64,
@@ -1780,16 +1781,21 @@ impl LocalLoopInspection {
             && self.rows.len() < self.limits.rows
             && self
                 .invocation
-                .is_some_and(|(route, count)| route == Route::Generic && ordinal < count)
+                .is_some_and(|(actual, count)| actual == route && ordinal < count)
             && ordinal == self.seen;
         if let Some(request) = &mut self.generated_legacy {
-            request.begin_frame(owner, binding, ordinal, binder, errors, budget);
+            request.begin_frame((owner, route), binding, ordinal, binder, errors, budget);
         }
     }
 
-    pub(super) fn retire_generated_frame(&mut self, errors: usize) {
+    pub(super) fn retire_generated_frame(&mut self, owner: &str, route: Route, errors: usize) {
         if let Some(request) = &mut self.generated_legacy {
-            request.retire(self.valid.then(|| self.rows.last()).flatten(), errors);
+            request.retire(
+                owner,
+                route,
+                self.valid.then(|| self.rows.last()).flatten(),
+                errors,
+            );
         }
     }
 

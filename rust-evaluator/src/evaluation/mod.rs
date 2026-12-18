@@ -3726,9 +3726,7 @@ fn evaluate_document_input_with_scalar_program(
         .inspection_selector
         .as_ref()
         .filter(|_| {
-            input.evaluation_limit_index.is_none()
-                && input.module_materialization.is_none()
-                && binding_versions.is_none()
+            input.evaluation_limit_index.is_none() && input.module_materialization.is_none()
         })
         .and_then(generated_legacy_range_inspection::GeneratedLegacySelector::parse);
     let mut duplicate_generated_legacy_owner = false;
@@ -3853,12 +3851,13 @@ fn evaluate_document_input_with_scalar_program(
         .filter(|selector| {
             !duplicate_generated_legacy_owner
                 && generated_statement_matches == (1, 1)
+                && selector.admits_execution(binding_versions.as_ref())
                 && selector.admits(&input.elements, &elements_by_id, &source_statement_indices)
         })
         .and_then(|selector| {
             let mut terminal = local_loop_inspection::LocalLoopInspection::parse(
                 &selector.binder_packet(),
-                false,
+                selector.is_ordered(),
             )?;
             terminal.generated_legacy = Some(
                 generated_legacy_range_inspection::GeneratedLegacyRangeInspection::new(selector)?,

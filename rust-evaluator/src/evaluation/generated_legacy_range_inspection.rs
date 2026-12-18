@@ -7,10 +7,11 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::local_loop_inspection::bounded_json_bytes;
+use super::local_loop_inspection::{bounded_json_bytes, Route};
 use super::numeric_binding_runtime::{
     LegacyNumericBindingSelection, LegacyNumericBindingSelectionKind, ValidatedNumericBinding,
 };
+use super::scalars::ValidatedBindingVersions;
 use super::types::{element_type, EvaluationState, ForGroupGeneratedOccurrenceStep};
 
 const MAX_BYTES: usize = 1_048_576;
@@ -20,6 +21,7 @@ const MAX_OBSERVATION_WORK: usize = 20_000;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct GeneratedLegacySelector {
+    execution_mode: ExecutionMode,
     pub(super) owner_element_id: String,
     owner_statement_id: String,
     owner_statement_index: usize,
@@ -31,6 +33,13 @@ pub(super) struct GeneratedLegacySelector {
     pub(super) parameter_key: String,
     normalized_expression: String,
     operator_span: WireSpan,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ExecutionMode {
+    Generic,
+    Ordered,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -75,9 +84,53 @@ impl GeneratedLegacySelector {
             "mode":"localRange","selector":{
                 "ownerElementId":self.owner_element_id, "ownerStatementId":self.owner_statement_id,
                 "scopeId":self.scope_id, "iterationBindingId":self.iteration_binding_id,
-                "requiresExecutionOrdering":false, "selected":{"kind":"binder"}
+                "requiresExecutionOrdering":self.is_ordered(), "selected":{"kind":"binder"}
             }
         })
+    }
+
+    pub(super) fn is_ordered(&self) -> bool {
+        matches!(self.execution_mode, ExecutionMode::Ordered)
+    }
+
+    pub(super) fn admits_execution(&self, versions: Option<&ValidatedBindingVersions>) -> bool {
+        if !self.is_ordered() {
+            return versions.is_none();
+        }
+        let Some(versions) = versions else {
+            return false;
+        };
+        let Some(owner) = versions
+            .for_group_owners_by_element_id
+            .get(&self.owner_element_id)
+        else {
+            return false;
+        };
+        let orders = versions
+            .element_source_orders
+            .get(&self.owner_element_id)
+            .zip(
+                versions
+                    .element_source_orders
+                    .get(&self.template_element_id),
+            );
+        !owner.module_execution_owner
+            && owner.record_projection.is_none()
+            && owner.owner_statement_id == self.owner_statement_id
+            && owner.scope_id == self.scope_id
+            && owner.iteration_binding_id == self.iteration_binding_id
+            // Compiler statement indices and scheduler source orders are
+            // different domains. Statement indices are checked separately.
+            && orders.is_some_and(|(&start, &child)| start < child && child < owner.exit_source_order)
+            && versions
+                .immutable_for_groups
+                .get(&self.owner_statement_id)
+                .map_or(true, |plan| {
+                    plan.carries.is_empty()
+                        && plan.geometry_carries.is_empty()
+                        && plan.collection_carries.is_empty()
+                        && plan.geometry_collection_carries.is_empty()
+                })
     }
 
     pub(super) fn admits(
@@ -91,6 +144,9 @@ impl GeneratedLegacySelector {
             element_type(owner) == Some("forGroup")
                 && owner.get("parentGroupId").map_or(true, Value::is_null)
                 && owner.get("iterationSource").is_none()
+                && owner.get("carries").map_or(true, |value| {
+                    value.is_null() || value.as_array().is_some_and(Vec::is_empty)
+                })
         }) && get(&self.template_element_id).is_some_and(|template| {
             element_type(template) == Some("freePoint")
                 && template["parentGroupId"].as_str() == Some(self.owner_element_id.as_str())
@@ -182,9 +238,14 @@ impl GeneratedLegacyRangeInspection {
         })
     }
 
+    pub(super) fn matches_owner_route(&self, owner: &str, route: Route) -> bool {
+        owner == self.selector.owner_element_id
+            && self.selector.is_ordered() == (route == Route::Ordered)
+    }
+
     pub(super) fn begin_frame(
         &mut self,
-        owner: &str,
+        (owner, route): (&str, Route),
         iteration_binding: &str,
         ordinal: usize,
         binder: f64,
@@ -194,7 +255,7 @@ impl GeneratedLegacyRangeInspection {
         if !budget
             || self.truncated
             || self.rows.len() >= MAX_ROWS
-            || owner != self.selector.owner_element_id
+            || !self.matches_owner_route(owner, route)
             || iteration_binding != self.selector.iteration_binding_id
             || self.frame.is_some()
             || !binder.is_finite()
@@ -310,7 +371,20 @@ impl GeneratedLegacyRangeInspection {
         });
     }
 
-    pub(super) fn retire(&mut self, terminal: Option<&Value>, error_count: usize) {
+    pub(super) fn retire(
+        &mut self,
+        owner: &str,
+        route: Route,
+        terminal: Option<&Value>,
+        error_count: usize,
+    ) {
+        if !self.matches_owner_route(owner, route) {
+            return;
+        }
+        let (route, terminal_kind) = match route {
+            Route::Generic => ("generic", "retired"),
+            Route::Ordered => ("ordered", "committed"),
+        };
         let Some(frame) = self.frame.take() else {
             return;
         };
@@ -322,8 +396,8 @@ impl GeneratedLegacyRangeInspection {
                     && row["binder"]
                         .as_f64()
                         .is_some_and(|value| value.to_bits() == frame.binder.to_bits())
-                    && row["route"] == "generic"
-                    && row["terminal"] == "retired"
+                    && row["route"] == route
+                    && row["terminal"] == terminal_kind
             })
         {
             return;
@@ -422,7 +496,7 @@ mod tests {
             }]},
             "scalarExpressionPayload":{"numericBindings":[sidecar("p"),sidecar("twin")]},
             "inspectionSelector":{"mode":"generatedLegacyRange","selector":{
-                "ownerElementId":"loop","ownerStatementId":"loop","ownerStatementIndex":2,
+                "executionMode":"generic","ownerElementId":"loop","ownerStatementId":"loop","ownerStatementIndex":2,
                 "scopeId":"for:loop","iterationBindingId":"binding:iteration:loop",
                 "templateElementId":"p","templateStatementId":"p","templateStatementIndex":3,
                 "parameterKey":"x","normalizedExpression":expression,"operatorSpan":{"start":7,"end":8}
@@ -474,6 +548,94 @@ mod tests {
             failing.generated_legacy_range_inspection_result.unwrap()["rows"],
             json!([])
         );
+    }
+
+    fn ordered_fixture(late_failure: bool) -> Value {
+        let mut request = fixture(late_failure);
+        request.as_object_mut().unwrap().remove("scalarProgram");
+        request["inspectionSelector"]["selector"]["executionMode"] = json!("ordered");
+        request["bindingVersions"] = json!({
+            "versions":[
+                {
+                    "versionId":"version:offset","statementId":"version:offset","kind":"declare",
+                    "bindingId":"binding:offset","bindingKind":"const","declaredType":{"kind":"number"},
+                    "sourceOrder":2,"scopeId":"root",
+                    "control":{"scopeId":"root","ownerChain":[],"kind":"linear"},
+                    "initialState":{"kind":"uncomputed"},
+                    "initializer":{"kind":"numberLiteral","span":{"start":0,"end":3},"value":-12,"type":{"kind":"number"}}
+                },
+                {
+                    "versionId":"version:local","statementId":"version:local","kind":"declare",
+                    "bindingId":"binding:local","bindingKind":"const","declaredType":{"kind":"number"},
+                    "sourceOrder":12, "scopeId":"for:loop","scopeExitSourceOrder":16,
+                    "control":{"scopeId":"for:loop","scopeExitSourceOrder":16,"kind":"forGroup",
+                        "ownerChain":[{"kind":"forGroup","ownerStatementId":"loop","scopeId":"for:loop","exitSourceOrder":16}]},
+                    "initialState":{"kind":"uncomputed"},
+                    "initializer":{"kind":"reference","span":{"start":0,"end":1},"nameSpan":{"start":0,"end":1},
+                        "name":"i","bindingId":"binding:iteration:loop","type":{"kind":"number"}}
+                }
+            ],
+            "forGroupOwners":[{"ownerStatementId":"loop","elementId":"loop","scopeId":"for:loop",
+                "exitSourceOrder":16,"iterationBindingId":"binding:iteration:loop"}],
+            "elementSourceOrders":[{"elementId":"loop","sourceOrder":9},
+                {"elementId":"p","sourceOrder":13},{"elementId":"twin","sourceOrder":14}]
+        });
+        if late_failure {
+            request["bindingVersions"]["elementSourceOrders"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"elementId":"bad","sourceOrder":15}));
+        }
+        request
+    }
+
+    #[test]
+    fn actual_ordered_exit_exposes_only_the_committed_carry_free_owner() {
+        for late_failure in [false, true] {
+            let request = ordered_fixture(late_failure);
+            let mut baseline = request.clone();
+            baseline
+                .as_object_mut()
+                .unwrap()
+                .remove("inspectionSelector");
+            let normal = evaluate(baseline);
+            let actual = evaluate(request.clone());
+            assert_eq!(actual.computed_geometry, normal.computed_geometry);
+            assert!(actual.local_loop_inspection_result.is_none());
+            let result = actual.generated_legacy_range_inspection_result.unwrap();
+            assert_eq!(
+                result["selector"],
+                request["inspectionSelector"]["selector"]
+            );
+            assert_eq!(result["status"], "complete");
+            let rows = result["rows"].as_array().unwrap();
+            if late_failure {
+                assert_eq!(actual.errors.len(), 2);
+                assert!(rows.is_empty());
+            } else {
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0]["generatedElementId"], "p@loop:0");
+                assert_eq!(rows[0]["value"].as_f64(), Some(-12.0));
+                assert_eq!(rows[1]["generatedElementId"], "p@loop:1");
+                assert_eq!(rows[1]["coordinate"].as_f64(), Some(-7.0));
+                assert_eq!(rows[1]["value"].as_f64(), Some(-11.0));
+            }
+        }
+        let mut wrong_mode = ordered_fixture(false);
+        wrong_mode["inspectionSelector"]["selector"]["executionMode"] = json!("generic");
+        assert!(evaluate(wrong_mode)
+            .generated_legacy_range_inspection_result
+            .is_none());
+
+        let mut no_owner = ordered_fixture(false);
+        no_owner["bindingVersions"]["versions"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        no_owner["bindingVersions"]["forGroupOwners"] = json!([]);
+        assert!(evaluate(no_owner)
+            .generated_legacy_range_inspection_result
+            .is_none());
     }
 
     #[test]

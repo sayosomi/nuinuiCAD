@@ -149,6 +149,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.begin_generated_frame(
                         &template_for_group_id,
+                        local_loop_inspection::Route::Generic,
                         &iteration_binding_id,
                         iteration_index,
                         variable_value,
@@ -287,6 +288,8 @@ impl<'a> GenericForGroupRuntime<'a> {
                         },
                     );
                     request.retire_generated_frame(
+                        &template_for_group_id,
+                        local_loop_inspection::Route::Generic,
                         state.errors.len() + state.geometry_value_errors.len(),
                     );
                 }
