@@ -114,6 +114,50 @@ it("#2152 keeps equal-valued generated frames distinct before a selected legacy 
   }
 });
 
+it("#2152 observes the exact legacy segment endpoint and axis only after line commit", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  try {
+    for (const operand of ["2 + 3 + 4", "2 / 0"]) {
+      const axes = ["2 + 3 + 4", "6 - 1 + 4", "1 + 6 + 2", operand];
+      const segment = `line P = segment(start: (${axes[0]}, ${axes[1]}), end: (${axes[2]}, ${axes[3]}))`;
+      const fixture = fixtureFromSource("nui 1\n" + segment, true);
+      const options = optionsFor(fixture);
+      const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+      expect(baseline.errors).toHaveLength(operand === "2 / 0" ? 1 : 0);
+      expect(options.numericBindingEntries ?? []).toEqual([]);
+      for (const [i, slot, excerpt, value] of [
+        [0, "startPoint:x", "2 + 3", 5], [1, "startPoint:y", "6 - 1", 5],
+        [2, "endPoint:x", "1 + 6", 7], [3, "endPoint:y", "2 + 3", 5]
+      ] as const) {
+        if (i === 3 && operand === "2 / 0") continue;
+        const expression = axes[i]!;
+        const expressionOffset = i === 3 ? segment.lastIndexOf(expression) : segment.indexOf(expression);
+        const selected = queryDslSelectedLegacyNumericEvaluationResult(fixture.compiled!.doc, {
+          line: 1, character: expressionOffset + expression.search(/[+-]/)
+        });
+        if (!selected) throw new Error(`missing exact named coordinate ${slot}`);
+        expect(selected.selector.parameterKey).toBe(slot);
+        const requested = { ...options, inspectionSelector: selected.selector };
+        const { inspectionResult, ...normal } = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, requested));
+        expect(normal).toEqual(baseline);
+        expect(inspectionResult).toEqual(evaluateElementsReferencePayload(fixture.elements, requested).inspectionResult);
+        const row = readDslSelectedLegacyNumericInspectionRow(fixture.compiled!.doc, selected, inspectionResult);
+        if (operand === "2 / 0") {
+          expect(inspectionResult).toMatchObject({ status: "unavailable" });
+          expect(row).toBeNull();
+        } else {
+          expect(inspectionResult).toMatchObject({ status: "ok", ownerRoot: { kind: "number", value: 9 } });
+          expect(row).toMatchObject({ expression: excerpt, value: { kind: "number", value } });
+        }
+      }
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
 it("#1943 observes the actual Rust move for compound input and a carrier-relative coordinate", async () => {
   const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
