@@ -28655,7 +28655,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
     "line Upper = segment(start: (30, 55), end: (75, 55))",
-    "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right, Upper])"
+    "line Preview = mirrorCopy(axis1: (0, 0), axis2: (30, 30), baseLines: [Right, Upper])"
   ] : !moduleExample ? [
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
@@ -28764,7 +28764,12 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         if (message.type !== "rustEvaluationResponse") continue;
         const payload = message.payload as EvaluationPayload;
         const hit = payload.mirrorCopyPreviews?.find(preview =>
-          preview.preview.groups.some(group => group.segments[0]?.start.x === -20 && group.segments[0]?.start.y === 10));
+          preview.preview.groups.some(group => {
+            const point = group.segments[0]?.start;
+            return point && (fitMirror
+              ? Math.abs(point.x - 10) < 1e-8 && Math.abs(point.y - 20) < 1e-8
+              : point.x === -20 && point.y === 10);
+          }));
         if (hit && moduleExample) expect(payload.mirrorCopyPreviews).toContainEqual(expect.objectContaining({
           preview: expect.objectContaining({ groups: expect.arrayContaining([expect.objectContaining({
             segments: expect.arrayContaining([expect.objectContaining({ start: expect.objectContaining({ x: -70 }) })])
@@ -28795,11 +28800,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       });
       await vi.waitFor(() => {
         const fitted = useCadUiStore.getState().canvasViewport;
-        expect(fitted.panX).toBeCloseTo(0);
-        expect(fitted.panY).toBeCloseTo(32.5 * fitted.zoom);
-        // Both reflected groups must contribute; without Upper, minX would
-        // be -40 instead of -75 even though the original Upper is visible.
-        expect(fitted.zoom).toBeCloseTo((500 - 64) / 150);
+        // The diagonal reflection gives Right the unique minX (10) and
+        // Upper the unique maxY (75). Neither source stroke supplies these.
+        expect(fitted.panX).toBeCloseTo(-42.5 * fitted.zoom);
+        expect(fitted.panY).toBeCloseTo(42.5 * fitted.zoom);
+        expect(fitted.zoom).toBeCloseTo((400 - 64) / 65);
       });
       expect(useCadUiStore.getState().selectedElementIds).toEqual(selectBefore);
       expect(editor.edit).not.toHaveBeenCalled();
