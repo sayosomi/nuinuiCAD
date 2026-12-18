@@ -15699,10 +15699,10 @@ describe("VS Code production document lifecycle", () => {
       emitDocumentChange(a);
       for (const listener of mocks.documentSaveListeners) listener(a);
       await currentGraph(a);
-      expect(graphMessages(previewA)).toEqual(expect.arrayContaining([
+      await vi.waitFor(() => expect(graphMessages(previewA)).toEqual(expect.arrayContaining([
         expect.objectContaining({ status: "building", documentVersion: 2 }),
         expect.objectContaining({ status: "current", documentVersion: 2 })
-      ]));
+      ])));
       expect(graphMessages(previewA)).not.toEqual(expect.arrayContaining([expect.objectContaining({ status: "unavailable" })]));
       expect(observations).toEqual(expect.arrayContaining(["graphBuildStarted", "currentGraphPrepared"]));
 
