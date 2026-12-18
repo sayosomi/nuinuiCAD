@@ -768,3 +768,34 @@ it("#1967 Pick and Copy use the public alias of the exact grouped runtime origin
   const rewritten = source.replace("sources: [First.Visible]", `sources: [${authored(second)}]`);
   expect(compileSource(rewritten, true).diagnostics.filter(row => row.severity === "error")).toEqual([]);
 });
+
+it.each(["root", "module"] as const)("#2607 keeps legal endpoint choices and drops only cyclic dependencies in %s", mode => {
+  const source = [
+    "nui 1", ...(mode === "module" ? ["module Draft() {"] : []),
+    "group Piece {",
+    "line Safe = segment(start: (0, 0), end: (20, 0))",
+        "group Sibling {", "extract Cut(source: Safe, parts: [Top: start..end])", "}",
+    "group Closed {", "transformCopy Seed(startPoint: (0,2), parts: [Part: Safe])", "}",
+    "curve Outline = bezier(", "  start: Closed::Seed.Part#start,", "  end: (20, 10),", "  startAngle: 10, startLength: 2, endAngle: 0, endLength: 2", ")",
+    "extract Cut(source: Outline, parts: [Top: start..end])",
+    "line Further = offset(sources: [Cut.Top], distance: 2, side: @right)",
+    "}", ...(mode === "module" ? ["}", "example {", "instance DraftA = Draft()", "instance DraftB = Draft()", "}"] : [])
+  ].join("\n");
+  const compiled = compileSource(source, true);
+  expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("missing current cycle Pick fixture");
+  const evaluation = evaluateElements(compiled.document.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+  }));
+  expect([...evaluation.errors]).toEqual([]);
+  const target = targetAt(source, compiled, "start: Closed::Seed.Part#start", "start: ");
+  const get = (target: ReturnType<typeof targetAt> | null) =>
+    referencePickCandidates({ compiled, evaluation, target, stagedAuthoredMembers: true })
+      .flatMap(candidate => candidate.options.map(option => option.reference));
+  const options = get(target);
+  expect(options).toContainEqual(expect.objectContaining({ pointKey: "start", base: expect.stringMatching(/(?:^|::)Safe$/) }));
+  expect(options).toContainEqual(expect.objectContaining({ pointKey: "start", authoredMember: { receiver: expect.stringMatching(/Sibling::Cut$/), name: "Top" } }));
+  expect(options.some(ref => /(?:^|::)(Outline|Further)$/.test(ref.base) ||
+    (ref.authoredMember?.name === "Top" && !ref.authoredMember.receiver.includes("Sibling")))).toBe(false);
+  if (mode === "root") expect(get(null).some(ref => ref.authoredMember?.name === "Top")).toBe(true);
+});

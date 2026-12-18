@@ -27240,6 +27240,72 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
 });
 
 
+it("#2607 registered Module endpoint Pick omits the extract that depends on its own curve", async () => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2607-")));
+  const root = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const operand = "Closed::Seed.Part#start";
+  const source = [
+    "nui 1", 'import "./library.nui" as lib', "instance External = lib::Public()",
+    "module Draft() {", "group Piece {",
+    "line Safe = segment(start: (0, 0), end: (20, 0))",
+    "group Closed {", "transformCopy Seed(startPoint: (0,2), parts: [Part: Safe])", "}",
+    "curve Outline = bezier(", "  start: " + operand + ",", "  end: (20, 10),", "  startAngle: 10, startLength: 2, endAngle: 0, endLength: 2", ")",
+    "extract Cut(source: Outline, parts: [Top: start..end])",
+    "group Sibling {", "extract Cut(source: Safe, parts: [Top: start..end])", "}",
+    "}", "}", "example {", "instance Demo = Draft()", "}"
+  ].join("\n");
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const host = createVscodeModuleMultiDocumentHost(registry, true);
+  const rust = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+  });
+  let panel: TestPanel | undefined;
+  try {
+    await writeFile(root, source);
+    await writeFile(library, "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n");
+    const doc = documentFor(root, `file://${root}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const at = doc.positionAt(source.indexOf(operand) + 2);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    mocks.evaluateRust = rust.evaluateInput;
+    setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+      (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+    const canvas = panel = openPanelFor(editor);
+    canvas.webview.postMessage.mockResolvedValue(true);
+    const receive = messageHandlerFor(canvas);
+    await receive({ type: "webviewReady" });
+    const native = doc as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", owner: "multi-document" }));
+    await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
+    await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!();
+    const request = await vi.waitFor(() => {
+      const messages = canvas.webview.postMessage.mock.calls.map(([message]) => message as ExtensionToVscodeMessage);
+      const start = messages.findLast(message => message.type === "referencePickStartRequest");
+      if (!start || start.mode !== "target-bound") throw new Error("Missing registered point Pick");
+      return start;
+    });
+    expect(request.graphSnapshot, "registered Host must publish the actual saved Graph Pick snapshot").toBeDefined();
+    const started = request.graphSnapshot!.result;
+    if (started.status !== "started") throw new Error("Point Pick failed: " + started.status);
+    expect(started.candidateReferences).toContainEqual(expect.objectContaining({
+      authoredMember: { receiver: expect.stringMatching(/Sibling::Cut$/), name: "Top" }, pointKey: "start"
+    }));
+    expect(started.candidateReferences.some(ref => ref.authoredMember?.name === "Top" &&
+      !ref.authoredMember.receiver.includes("Sibling"))).toBe(false);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(doc.getText()).toBe(source);
+  } finally {
+    panel?.dispose();
+    host.dispose();
+    registry.dispose();
+    await rust.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 describe("#2570 S2b2 registered mutation contract", () => {
   const body = (operation: string) => [
     "nui 1", "line A = segment(start:(0,0),end:(10,0))",
@@ -29518,3 +29584,52 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     await rm(folder, { recursive: true, force: true });
   }
 }, 15_000);
+
+it("#2608 Shorten Reference changes only the receiver of a generated Module part", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2608-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const prefix = "Outer::Closed::Copy";
+  const tail = ".Part#start";
+  const source = [
+    "nui 1", 'import "./library.nui" as lib', "instance External = lib::Public()",
+    "module Draft() {", "group Outer {",
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+    "line Base = segment(start: A, end: B)", "group Closed {",
+    "transformCopy Copy(startPoint: A, endPoint: B, parts: [Part: Base])", "}",
+    "curve Probe = bezier(start: " + prefix + tail + ", end: A, startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
+    "}", "export { Probe: Outer::Probe }", "}", "instance Cut = Draft()"
+  ].join("\n");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(library, "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n");
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const from = source.indexOf(prefix + tail);
+    const at = doc.positionAt(from + prefix.length + 2);
+    const editor = editorFor(doc);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = doc as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: "multi-document", documentVersion: doc.version
+    }));
+    await commandHandlerFor("nuinuiCAD.shortenReference")!();
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: doc.positionAt(from), end: doc.positionAt(from + prefix.length) }, "Closed::Copy"
+    );
+  } finally {
+    try {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+});

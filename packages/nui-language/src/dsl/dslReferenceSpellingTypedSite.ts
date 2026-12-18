@@ -36,7 +36,7 @@ import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import type { ModuleBodyStatementSemantic, ModuleDefinitionSemantic, ModuleGeometryConstructionSemantic, ModuleRecordValueExpressionSemantic, ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
-import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 
 const sameSpan = (a: DslSpan, b: DslSpan): boolean => a.start === b.start && a.end === b.end;
 
@@ -2142,6 +2142,75 @@ const moduleBodyEntryAt = (
       body[low + 1]?.statementIndex !== useIndex &&
       (!entry.identity || entry.identity.documentId === documentId && entry.identity.localIdentity === statementId)
     ? entry : null;
+};
+
+/** Prove the authored generated part against the current closed Module's
+ * typed endpoint slot. Shorten its receiver, not the member or property. */
+export const localModuleGeneratedEndpointSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (use.kind !== "element" || use.construction !== "bezier" || !use.enclosing ||
+      use.extractPart || use.sourceRevision !== source.sourceRevision || !compiled.document ||
+      !map || map.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
+      (compiled.moduleRuntimeContext && (!compiled.moduleRuntimeContext.valid ||
+        analysis.documentId !== compiled.moduleRuntimeContext.rootDocumentId))) return null;
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
+  if (ownerIndex === null) return null;
+  const ownerId = map.statementIdByStatementIndex?.get(ownerIndex);
+  const id = map.statementIdByStatementIndex?.get(useIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  if (!ownerId || !id || !owner || owner.statementIndex !== ownerIndex ||
+      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
+      map.statementIndexByStatementId?.get(id) !== useIndex) return null;
+  const boundary = namespace.scopeIndex.scopes.get(owner.bodyScopeId);
+  const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  if (boundary?.kind !== "module" || boundary.openingStatementIndex !== ownerIndex ||
+      referenceSpellingGroupPath(compiled, namespace, useScope, boundary.id, false) === null) return null;
+  const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, id, use.kind, analysis.documentId);
+  const sites = (entry?.geometryReferences ?? []).flatMap(slot => {
+    const original = slot.reference;
+    const target = original.target;
+    if (slot.runtimeOnly || (slot.parameterKey !== "startPoint" && slot.parameterKey !== "endPoint") ||
+        original.resolution !== "resolved" || original.role !== "derivedPoint" || original.coordinate !== null ||
+        original.expectedGeometryKind !== "point" || target?.kind !== "sourceGeometry" || target.geometryKind !== "line" ||
+        !original.nameSpan || !sameSpan(slot.span, original.span) || target.stagePath?.length !== 1 ||
+        target.stagePath[0] !== "final" ||
+        (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
+        map.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+        map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex) return [];
+    const reference = parseDslAuthoredGeometryOperandReference(original.source);
+    const selectors = reference?.postfix;
+    const member = selectors?.[0];
+    if (!reference || reference.path.absolute || reference.occurrenceIndex !== null || selectors?.length !== 2 ||
+        member?.kind !== "member" || member.optional ||
+        (reference.property !== "start" && reference.property !== "end") || reference.property !== target.pointKey ||
+        original.nameSpan.start !== slot.span.start + member.nameRange.start ||
+        original.nameSpan.end !== slot.span.start + member.nameRange.end) return [];
+    const full = exactPhysicalSpan(compiled.spans, use, slot.span);
+    const span = full?.segments[0];
+    if (!span || full?.sourceRevision !== source.sourceRevision || full.segments.length !== 1 ||
+        source.normalizedSource.slice(span.from, span.to) !== original.source) return [];
+    const resolve = (path: DslReferencePath) => {
+      if (path.absolute) return null;
+      const receiver = resolveSourceLexicalPath(namespace, useIndex, path, { authoredRolePath: true });
+      if (receiver.kind !== "resolved" || receiver.declaration.statement.kind !== "extract" ||
+          receiver.declaration.statement.declaration !== "transformCopy" ||
+          moduleOwnerIndexOf(compiled.statements, receiver.declaration.statementIndex) !== ownerIndex) return null;
+      const part = resolveSourceGeneratedPart(namespace, receiver.declaration, member.name);
+      return part.kind === "resolved" && part.declaration.statementIndex === target.statementIndex &&
+        part.declaration.statementId === target.statementId ? receiver.declaration : null;
+    };
+    const declaration = resolve(reference.path);
+    if (!declaration) return [];
+    const range = { from: span.from + reference.pathRange.start, to: span.from + reference.pathRange.end };
+    if (source.normalizedSource.slice(range.from, range.to) !== reference.pathText) return [];
+    return [{ span, reference, range, declaration, closedScopeId: boundary.id, terminalNamespace: undefined,
+      candidateProof: (path: DslReferencePath) => resolve(path) === declaration }];
+  });
+  return selectDslCaretTarget(sites, caret, source.normalizedSource.length);
 };
 
 /** M1: borrow the authored fromPoint slot of an ordinary point offset in

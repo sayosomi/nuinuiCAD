@@ -695,3 +695,42 @@ describe("#2320 authored spelling edits keep member and endpoint suffixes", () =
     }
   });
 });
+
+it("#2608 shortens an exact generated endpoint receiver in a closed Module with a saved import", async () => {
+  const long = "Outer::Closed::Copy";
+  const short = "Closed::Copy";
+  const sourceFor = (receiver: string, shadow = false) => [
+    "nui 1", 'import "./lib.nui" as lib', "instance External = lib::Shape()",
+    "module Draft() {", "group Outer {", ...local.slice(0, 4),
+    ...(shadow ? ["transformCopy Copy(startPoint: A, endPoint: C, parts: [Part: AB])"] : []),
+    "group Closed {", "transformCopy Copy(startPoint: A, endPoint: B, parts: [Part: AB])", "}",
+    "curve Probe = bezier(start: " + receiver + ".Part#start, end: C, startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
+    "}", "export { Probe: Outer::Probe }", "}", "instance Cut = Draft()"
+  ].join("\n");
+  const partTarget = (compiled: Compiled) => {
+    const owner = compiled.moduleSemanticAnalysis?.definitions.find(x => x.name === "Draft");
+    const slot = owner?.bodyStatements.flatMap(x => x.geometryReferences)
+      .find(x => x.parameterKey === "startPoint" && x.reference.source.endsWith(".Part#start"));
+    const target = slot?.reference.target;
+    expect(target).toMatchObject({ kind: "sourceGeometry", pointKey: "start", stagePath: ["final"] });
+    if (target?.kind !== "sourceGeometry") throw new Error("expected the generated source part");
+    const part = compiled.statements[target.statementIndex];
+    expect(part?.kind).toBe("element");
+    if (part?.kind !== "element") throw new Error("missing source part");
+    expect(part.extractPart?.declaration).toBe("transformCopy");
+    return { index: target.statementIndex, head: part.extractPart?.declarationIndex };
+  };
+  const { source, compiled } = await compileGraph(sourceFor(long, true));
+  const from = source.normalizedSource.indexOf(long + ".Part#start");
+  const expected = { from, to: from + long.length, expectedText: long, newText: short };
+  for (const caret of [from + 1, from + long.length + 2, from + long.length + 8]) {
+    expect(queryDslReferenceSpellingEdits(source, compiled, caret).shorten).toEqual(expected);
+  }
+  const edited = source.normalizedSource.slice(0, expected.from) + short + source.normalizedSource.slice(expected.to);
+  expect(edited).toBe(sourceFor(short, true));
+  const { compiled: recompiled } = await compileGraph(edited);
+  const { compiled: wrong } = await compileGraph(sourceFor("Copy", true));
+  expect(partTarget(recompiled)).toEqual(partTarget(compiled));
+  expect(partTarget(wrong)).not.toEqual(partTarget(compiled));
+  expect(queryDslReferenceSpellingEdits({ ...source, sourceRevision: 18 }, compiled, from)).toEqual({});
+});

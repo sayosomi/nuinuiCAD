@@ -1120,6 +1120,30 @@ const typedDependencyEdgeIsActive = (
   });
 };
 
+/** Canonical geometry stages that would carry a dependency back to an
+ * authored drawable. Match the compiler's static cycle admission and index. */
+export const typedGeometryStagesDependingOnDrawables = (
+  graph: TypedDependencyGraph,
+  drawableIds: readonly ElementId[]
+): ReadonlySet<string> => {
+  const branches: TypedDependencyBranchSelection = new Map();
+  const reachedStages = new Set<string>();
+  const queue = drawableIds.map(id => `element:${id}`);
+  const seen = new Set(queue);
+  for (let i = 0; i < queue.length; i++) {
+    for (const edge of graph.reverseByEndpointId.get(queue[i]!) ?? []) {
+      if (edge.reason || !typedDependencyEdgeIsActive(edge, branches)) continue;
+      const source = edge.from;
+      const key = endpointId(source);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (source.kind === "geometry-stage") reachedStages.add(source.id);
+      queue.push(key);
+    }
+  }
+  return reachedStages;
+};
+
 export const typedDependencyBindingHasActiveGeometryPrerequisite = (
   graph: TypedDependencyGraph,
   bindingId: BindingId,

@@ -23,7 +23,8 @@ import {
   formatDslReferencePath,
   parseDslReferenceToken,
   resolveSourceLexicalPathSegments,
-  transformationStageKey
+  transformationStageKey,
+  typedGeometryStagesDependingOnDrawables
 } from "@nuinuicad/nui-language";
 import {
   resolveSourceLexicalPath,
@@ -512,6 +513,21 @@ const referenceWithPointKey = (
   return { ...reference, pointKey: anchor.pointKey };
 };
 
+const stageForValueUse = (
+  entry: ReferencePickExecutionEntry, context: CandidateContext, target: DslReferencePickTarget
+): readonly string[] | undefined => {
+  // An exported owner crosses a completed Module invocation. Within its own
+  // definition, the ordinary compiler source-use binding selects the prefix.
+  const targetModule = moduleDefinitionForScope(context.namespace, target.sourceAnchor.scopeId);
+  if (entry.origin?.kind === "moduleBody" && entry.origin.moduleDefinitionStatementId !== targetModule) {
+    return ["final"];
+  }
+  const select = context.namespace.geometryArraySemanticAnalysis?.resolveGeometryStageSelection;
+  if (!select) return undefined;
+  return select({ statementId: entry.sourceStatementId, statementIndex: entry.sourceStatementIndex,
+    useStatementIndex: target.sourceAnchor.statementIndex, members: [] }).stagePath;
+};
+
 const geometryForValueUse = (
   candidate: PickCandidateGeometry,
   entry: ReferencePickExecutionEntry,
@@ -523,16 +539,8 @@ const geometryForValueUse = (
   if (phase && rootStageSlotForPick(context.compiled, context.target)?.phase === "stagePoint" &&
       candidate.geometry.kind === "point" && entry.instancePath.length === 0 &&
       phase.pointOwnerIds.has(entry.sourceStatementId)) return candidate.geometry;
-  // An exported owner crosses a completed Module invocation. Within its own
-  // definition, the ordinary compiler source-use binding selects the prefix.
-  const targetModule = moduleDefinitionForScope(context.namespace, context.target.sourceAnchor.scopeId);
-  if (entry.origin?.kind === "moduleBody" && entry.origin.moduleDefinitionStatementId !== targetModule) {
-    return candidate.geometry;
-  }
-  const select = context.namespace.geometryArraySemanticAnalysis?.resolveGeometryStageSelection;
-  if (!select) return undefined;
-  const { stagePath } = select({ statementId: entry.sourceStatementId, statementIndex: entry.sourceStatementIndex,
-    useStatementIndex: context.target.sourceAnchor.statementIndex, members: [] });
+  const stagePath = stageForValueUse(entry, context, context.target);
+  if (!stagePath) return undefined;
   const runtimeOwnerId = candidate.geometry.elementId;
   if (stagePath.length === 1 && stagePath[0] === "final") return candidate.geometry;
   if (stagePath.length === 1 && stagePath[0] === "base") return evaluation.preMutationGeometry?.get(runtimeOwnerId);
@@ -1013,6 +1021,23 @@ export const referencePickCandidates = ({
           recipe.operation.kind === "edge" && other ? [other] : [];
       })
     : [];
+
+  // The same authored replacement can be shown by several executions of a
+  // Module. A reference proven cyclic in any exact execution is not offered
+  // through a second row for that same Source spelling.
+  const blockedAuthoredReferences = new Set<string>();
+  const graph = compiled.typedDependencyGraph;
+  const dependents = target && target.syntax !== "transformationTarget" && graph
+    ? typedGeometryStagesDependingOnDrawables(graph, [...entriesByRuntimeId.values()].flatMap(entry =>
+        entry.sourceStatementId === target.sourceAnchor.statementId &&
+        entry.sourceStatementIndex === target.sourceAnchor.statementIndex &&
+        (!entry.origin || entry.origin.sourceDocumentId === materialization?.rootDocumentId)
+          ? [entry.runtimeElementId] : []))
+    : null;
+  const referenceReceiverKey = (ref: CanonicalGeometrySourceReference) =>
+    JSON.stringify([ref.base, ref.authoredMember?.receiver, ref.authoredMember?.name,
+      ref.occurrenceIndex === undefined ? "" : String(ref.occurrenceIndex)]);
+
   for (const candidateGeometry of geometries) {
     const { templateElement: element } = candidateGeometry;
     let { geometry } = candidateGeometry;
@@ -1090,6 +1115,12 @@ export const referencePickCandidates = ({
       continue;
     }
 
+    if (target && dependents?.size && candidateGeometry.generatedOccurrenceIndex === undefined) {
+      const stage = stageForValueUse(entry, context, target);
+      if (stage && dependents.has(transformationStageKey(entry.runtimeElementId, undefined, stage))) {
+        blockedAuthoredReferences.add(referenceReceiverKey(reference));
+      }
+    }
     const selectedGeometry = geometryForValueUse(candidateGeometry, entry, context, evaluation);
     if (!selectedGeometry) continue;
     geometry = selectedGeometry;
@@ -1152,5 +1183,9 @@ export const referencePickCandidates = ({
     });
   }
 
-  return candidates;
+  if (blockedAuthoredReferences.size === 0) return candidates;
+  return candidates.flatMap(candidate => {
+    const options = candidate.options.filter(option => !blockedAuthoredReferences.has(referenceReceiverKey(option.reference)));
+    return options.length ? [{ ...candidate, options }] : [];
+  });
 };
