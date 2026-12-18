@@ -98,24 +98,35 @@ export const projectAngleUnassignedReference = (
   const numeric = compileNumericBindings({ statements: authored.statements, elements, elementIdByStatementIndex,
     bindingAnalysis: bindings, spans: base.spans, sourceNamespace: namespace, stagedRootScalarReferenceRoles: true });
   if (numeric.diagnostics.length) return;
+  // Index each edge once. Enumerating the full document for every newly
+  // affected owner turns ordinary long dependency chains into quadratic work.
+  const addReader = <T,>(readers: Map<T, Set<T>>, target: T, reader: T) => {
+    const current = readers.get(target) ?? new Set<T>();
+    current.add(reader);
+    readers.set(target, current);
+  };
+  const bindingReaders = new Map<typeof initialBinding.id, Set<typeof initialBinding.id>>();
+  for (const [reader, links] of bindings.graph.edgesByFromBindingId) {
+    for (const link of links) addReader(bindingReaders, link.toBindingId, reader);
+  }
+  const statementReaders = new Map<number, Set<number>>();
+  for (const edge of graph.edges) {
+    if (!edge.reason) addReader(statementReaders, edge.to.statementIndex, edge.from.statementIndex);
+  }
   const affected = new Set<number>();
   const affectedBindings = new Set([initialBinding.id]);
   for (const id of affectedBindings) {
-    const binding = bindings.catalog.bindings.find(candidate => candidate.id === id);
+    const binding = bindings.catalog.bindingsById.get(id);
     if (!binding) return;
     affected.add(binding.statementIndex);
-    for (const [reader, links] of bindings.graph.edgesByFromBindingId) {
-      if (links.some(link => link.toBindingId === id)) affectedBindings.add(reader);
-    }
+    for (const reader of bindingReaders.get(id) ?? []) affectedBindings.add(reader);
     for (const use of numeric.consumerReferencesByBindingId.get(id) ?? []) {
       const owner = parsePropertyBindingOccurrenceKey(use.occurrenceKey);
       if (!owner) return;
       affected.add(owner.statementIndex);
     }
   }
-  for (const at of affected) for (const edge of graph.edges) {
-    if (edge.to.statementIndex === at && !edge.reason) affected.add(edge.from.statementIndex);
-  }
+  for (const at of affected) for (const reader of statementReaders.get(at) ?? []) affected.add(reader);
   if ([...retainedOperands].some(operand => affected.has(operand))) return;
   const excluded = new Set<string>();
   for (const at of affected) {

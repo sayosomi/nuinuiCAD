@@ -1111,7 +1111,7 @@ export const analyzeTypedDeclarations = ({
     additionalInitializerByBindingId.get(binding.id)?.computedSource ?? statements[sourceStatementIndexFor(binding)];
   const analyzesInitializer = (bindingId: BindingId, resolutionMode: string | undefined) =>
     (analysisOnlyMissingInitializerIndex === undefined ||
-      catalog.bindings.find(binding => binding.id === bindingId)?.statementIndex !== analysisOnlyMissingInitializerIndex) &&
+      catalog.bindingsById.get(bindingId)?.statementIndex !== analysisOnlyMissingInitializerIndex) &&
     (resolutionMode !== "preResolvedOnly" || additionalInitializerByBindingId.has(bindingId));
   const isScalarTypedBinding = (binding: Binding): boolean =>
     binding.kind === "typed" && scalarExpressionTypeOfDslValueType(binding.declaredType) !== null;
