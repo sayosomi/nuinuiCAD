@@ -190,6 +190,12 @@ Module's drawing declaration viewed through a direct Example instance.
 Candidate references belong to that defining Module, not a same-named
 drawing elsewhere in the Example.
 
+In a file without imports, a single ordinary root segment's point marker can
+coexist with either an independent file-scope `angle` operand marker or an
+independent root `edge` endpoint marker. Either owner can be completed first.
+Only its proved dependents are released; the other marker stays unfilled.
+Cross-dependent operations are not admitted by this composition.
+
 A marker means the drawing is incomplete, not that the argument has a default.
 While editing, the Canvas shows only geometry proved independent of the
 unfilled references. An affected Module export is unavailable during editing;

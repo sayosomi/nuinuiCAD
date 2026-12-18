@@ -2063,13 +2063,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const targets = compiled?.graphUnassignedReferenceTargets;
     const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
     if (!targets || !compiled.unassignedReferenceDraft || !artifact || !document.getText() ||
-        artifact.source !== graph.rootSource || !edit.replacement ||
-        (compiled.unassignedReferenceDraft.missingScalarGeometryBindingId || compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId) &&
-        !isUnassignedScalarGeometryName(edit.replacement)) return false;
+        artifact.source !== graph.rootSource || !edit.replacement) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
+    const beforeDraft = compiled.unassignedReferenceDraft;
+    const bindingOwner = beforeDraft.missingScalarGeometryOwnerStatementId;
+    if ((beforeDraft.missingScalarGeometryBindingId || beforeDraft.missingScalarGeometryCoordinateId) &&
+        (!bindingOwner || bindingOwner === target.sourceAnchor.statementId) &&
+        !isUnassignedScalarGeometryName(edit.replacement)) return false;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled) return false;
     const valid = await this.verifySavedUnassignedPickGraph(document, state.snapshot);
@@ -2123,7 +2126,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         completedPartElements.push(elementId);
       }
     }
-    const stagePhase = !remaining.length ? compiled.unassignedReferenceDraft.rootStagePhase : undefined;
+    const oldStage = beforeDraft.rootStagePhase;
+    const stagePhase = oldStage && oldStage.ownerStatementId === target.sourceAnchor.statementId &&
+      oldStage.ownerStatementId !== completed.unassignedReferenceDraft?.rootStagePhase?.ownerStatementId ? oldStage : undefined;
     const recipes = stagePhase ? execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [] : [];
     const recipe = recipes[0];
     const operation = recipe?.operation;
@@ -2169,7 +2174,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const completingScalarGeometry = pendingScalarGeometry &&
       pendingScalarGeometry !== completed.unassignedReferenceDraft?.missingScalarGeometryBindingId
       ? pendingScalarGeometry : undefined;
-    const completingCoordinate = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId : undefined;
+    const completingCoordinate = beforeDraft.missingScalarGeometryCoordinateId &&
+      (!bindingOwner || bindingOwner === target.sourceAnchor.statementId) &&
+      beforeDraft.missingScalarGeometryCoordinateId !== completed.unassignedReferenceDraft?.missingScalarGeometryCoordinateId
+      ? beforeDraft.missingScalarGeometryCoordinateId : undefined;
     if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingScalarGeometry && !completingCoordinate) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;

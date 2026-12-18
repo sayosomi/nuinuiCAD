@@ -1190,6 +1190,8 @@ export const compileDslDocument = (
   );
   if (rootStage) {
     const phase = rootStage.draft.rootStagePhase!;
+    const graphTargets = new Map<number, readonly GraphUnassignedReferenceTarget[]>([[rootStage.statementIndex, phase.slots]]);
+    if (rootStage.ordinarySlots) graphTargets.set(rootStage.ordinarySlots.index, rootStage.ordinarySlots.slots);
     const graph = options.moduleRuntimeContext;
     const root = graph?.documentFor(graph.rootDocumentId);
     const projected = rootStage.draft.compiled;
@@ -1204,10 +1206,10 @@ export const compileDslDocument = (
       sourceLexicalNamespace: rootStage.namespace,
       moduleSemanticAnalysis: root?.moduleSemanticAnalysis,
       moduleRuntimeContext: graph,
-      ...(graph ? { graphUnassignedReferenceTargets: new Map([[rootStage.statementIndex, phase.slots]]) } : {}),
+      ...(graph ? { graphUnassignedReferenceTargets: graphTargets } : {}),
       unassignedReferenceDraft: rootStage.draft,
-      diagnostics: phase.slots.map(slot => rootStageUnassignedDiagnostic(slot, rootStage.statementIndex,
-        authored.statements[rootStage.statementIndex]!.line))
+      diagnostics: [...graphTargets].flatMap(([index, slots]) =>
+        slots.map(slot => rootStageUnassignedDiagnostic(slot, index, authored.statements[index]!.line)))
     };
   }
   const markedCoordinate = authored.statements.findIndex(item => {
