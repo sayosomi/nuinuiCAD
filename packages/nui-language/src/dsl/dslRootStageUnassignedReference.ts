@@ -17,6 +17,7 @@ export type RootStageUnassignedPhase = {
   ownerStatementId: string;
   construction: "edge" | "extend" | "move" | "mirrorMove";
   directGroupStatementId?: string;
+  exampleStatementId?: string;
   /** Private selection geometry only; never the current Canvas or Output. */
   headerCandidate: CompiledDslDocument;
   targetOwnerIds: ReadonlySet<string>;
@@ -106,11 +107,29 @@ export const projectRootStageUnassignedReference = (
   const directGroup = statement.enclosing?.statementIndex;
   if (!slots.length || !options.stagedRootScalarReferenceRoles) return;
   const ordinaryGroups = new Set<number>();
+  const stageContainers = new Set<number>();
+  let exampleIndex: number | undefined;
+  let ancestor = statement.enclosing;
+  while (ancestor) {
+    const index = ancestor.statementIndex;
+    const declaration = authored.statements[index];
+    if (declaration?.kind === "example" && !declaration.enclosing && ancestor.branch === "then") {
+      exampleIndex = index;
+      break;
+    }
+    if (declaration?.kind !== "group" || ancestor.branch !== "then" || index >= statementIndex) break;
+    ancestor = declaration.enclosing;
+  }
   for (const [index, item] of authored.statements.entries()) {
     const parent = item.enclosing;
-    if (parent && (parent.branch !== "then" || !ordinaryGroups.has(parent.statementIndex))) return;
+    if (parent && (parent.branch !== "then" || !stageContainers.has(parent.statementIndex))) return;
+    if (item.kind === "example" && index === exampleIndex && directGroup !== exampleIndex) {
+      stageContainers.add(index);
+      continue;
+    }
     if (item.kind === "group" && directGroup !== undefined) {
       ordinaryGroups.add(index);
+      stageContainers.add(index);
       continue;
     }
     if (item.kind === "blockEnd" && parent && directGroup !== undefined) continue;
@@ -128,7 +147,8 @@ export const projectRootStageUnassignedReference = (
   const stableIds = root?.statementIdByStatementIndex ?? options.assignedStatementIds;
   const ownerStatementId = stableIds?.get(statementIndex);
   const directGroupStatementId = directGroup === undefined ? undefined : stableIds?.get(directGroup);
-  if ((directGroup !== undefined && !directGroupStatementId) || !stableIds || !ownerStatementId || authored.statements.some((item, index) => item.kind !== "version" && item.kind !== "blockEnd" && !stableIds.has(index))) return;
+  const exampleStatementId = exampleIndex === undefined ? undefined : stableIds?.get(exampleIndex);
+  if ((exampleIndex !== undefined && !exampleStatementId) || (directGroup !== undefined && !directGroupStatementId) || !stableIds || !ownerStatementId || authored.statements.some((item, index) => item.kind !== "version" && item.kind !== "blockEnd" && !stableIds.has(index))) return;
   const namespace = root?.sourceLexicalNamespace ?? buildSourceLexicalNamespaceIndex(authored.statements, stableIds, {
     stagedAuthoredEndpoint: options.stagedRootScalarReferenceRoles
   });
@@ -276,7 +296,8 @@ export const projectRootStageUnassignedReference = (
   return {
     statementIndex, stableIds, namespace, sourceElements,
     draft: { compiled: independentCandidate, excludedStatementIds: affected,
-      rootStagePhase: { ownerStatementId, construction, ...(directGroupStatementId ? { directGroupStatementId } : {}), headerCandidate: headerCandidate.compiled, targetOwnerIds, pointOwnerIds, slots,
+      rootStagePhase: { ownerStatementId, construction, ...(directGroupStatementId ? { directGroupStatementId } : {}),
+        ...(exampleStatementId ? { exampleStatementId } : {}), headerCandidate: headerCandidate.compiled, targetOwnerIds, pointOwnerIds, slots,
         ...(edgeKnownOwnersByOrdinal ? { edgeKnownOwnersByOrdinal } : {}) } }
   };
 };

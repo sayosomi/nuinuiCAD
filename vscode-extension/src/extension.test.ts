@@ -27736,15 +27736,15 @@ describe("#2570 S2b2 registered mutation contract", () => {
   });
 
 describe("#2570 same-Group registered stage authority", () => {
-  const body = (operation: string) => [
-    "nui 1", "group Outer {", "  group Inner {",
+  const body = (operation: string, inExample = false) => [
+    "nui 1", ...(inExample ? ["example {"] : []), "group Outer {", "  group Inner {",
     "    line A = segment(start:(0,0),end:(10,0))",
     "    point Prior = offset(from:A#end,dx:0,dy:0)", "    "+operation,
     "    point To = coordinate(x:28,y:0)", "    point OwnAfter = offset(from:A#end,dx:0,dy:0)",
     "  }", "  point ParentPoint = coordinate(x:52,y:0)", "  group Sibling {", "    line A = segment(start:(0,10),end:(10,10))",
     "    point SiblingAfter = offset(from:A#end,dx:0,dy:0)", "  }", "}",
     "point OutsideAfter = offset(from:Outer::Inner::A#end,dx:0,dy:0)",
-    "point RootPoint = coordinate(x:75,y:0)", ""
+    ...(inExample ? ["}"] : []), "point RootPoint = coordinate(x:75,y:0)", ""
   ].join("\n");
   const setupNative = async <R>(raw: string, key: string, value: string, action: (input: {
     run: NonNullable<ReturnType<typeof commandHandlerFor>>;
@@ -27891,11 +27891,13 @@ describe("#2570 same-Group registered stage authority", () => {
       expect(patches).toEqual([]); expect(doc.getText()).toBe(source);
     });
   });
-  it.each([["header","to"],["to","header"]] as const)("completes same-immediate Group in either order: %j",async(first,second)=>{
-    const source=body("extend <?>(to: <?>)");
+  it.each([[false,"header","to"],[false,"to","header"],[true,"header","to"],[true,"to","header"]] as const)(
+    "completes same-immediate Group (Example=%s) in either order: %s / %s",async(inExample,first,second)=>{
+    const source=body("extend <?>(to: <?>)", inExample);
     await setupNative(source,first,"<?>",async({run,doc,host,rust,replies,emit,patches,editor,acknowledge})=>{
       let priorRequest:number|undefined;
       let firstGroup:string|undefined;
+      let firstExample:string|undefined;
       for(const [turn,key] of [first,second].entries()){
         const before=doc.getText();
         const prefix=key==="header"?"extend ":"to: ";
@@ -27915,7 +27917,14 @@ describe("#2570 same-Group registered stage authority", () => {
         const group=draft.rootStagePhase!.directGroupStatementId;
         expect(group).toBeTruthy();
         if(firstGroup)expect(group).toBe(firstGroup);else firstGroup=group;
-        expect(compileDslDocument(before,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true}).document).toBeNull();
+        const example=draft.rootStagePhase!.exampleStatementId;
+        if(inExample){
+          expect(example).toBeTruthy();
+          if(firstExample)expect(example).toBe(firstExample);else firstExample=example;
+        }else expect(example).toBeUndefined();
+        const outputBefore=compileDslDocument(before,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true}).document;
+        if(inExample)expect(outputBefore?.elements.map(e=>e.name)).toEqual(["RootPoint"]);
+        else expect(outputBefore).toBeNull();
         await run();
         const request=await vi.waitFor(()=>{
           const message=replies().findLast(item=>item.type==="referencePickStartRequest");
@@ -27943,6 +27952,19 @@ describe("#2570 same-Group registered stage authority", () => {
       expect(point("OutsideAfter")).toMatchObject({x:28,y:0});
       expect(point("SiblingAfter")).toMatchObject({x:10,y:10});
       expect(patches).toHaveLength(2);
+      if(inExample){
+        const output=compileDslDocument(doc.getText(),{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true});
+        expect(output.document?.elements.map(e=>e.name)).toEqual(["RootPoint"]);
+      }
+    });
+  });
+
+  it("does not publish a Group stage frame with a second Example", async() => {
+    const source = body("extend <?>(to: To)", true) + "example {\n  point Other = coordinate(x:10,y:14)\n}\n";
+    await setupNative(source, "header", "<?>", async({doc, host, proof, patches}) => {
+      expect(source.slice(proof.from,proof.to)).toBe("<?>");
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to)).toBeNull();
+      expect(patches).toEqual([]);
     });
   });
 

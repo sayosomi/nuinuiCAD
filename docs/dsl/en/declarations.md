@@ -159,7 +159,8 @@ endpoints of other segments that happen to overlap.
 A single `extend` also supports markers inside an ordinary Group. The
 segment and destination point must both belong directly to that same
 Group. References outside it can still be affected by the operation once
-it is complete.
+it is complete. A Group in a single ordinary `example` supports the same pick
+constraints. The Example remains excluded from formal output.
 
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also

@@ -2104,11 +2104,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const completedGroupIndex = authored?.enclosing?.statementIndex;
       const completedGroupId = completedGroupIndex === undefined ? undefined
         : execution.statementMap.statementIdByStatementIndex?.get(completedGroupIndex);
+      let exampleAncestor = authored?.enclosing;
+      while (exampleAncestor && execution.statements[exampleAncestor.statementIndex]?.kind === "group") {
+        exampleAncestor = execution.statements[exampleAncestor.statementIndex]?.enclosing;
+      }
+      const exampleIndex = exampleAncestor?.statementIndex;
+      const completedExampleId = exampleIndex === undefined || execution.statements[exampleIndex]?.kind !== "example"
+        ? undefined : execution.statementMap.statementIdByStatementIndex?.get(exampleIndex);
       const isExtend = stagePhase.construction === "extend";
       const isEdge = stagePhase.construction === "edge";
       const selectsEndpoint = isExtend || isEdge;
       if ((completedGroupIndex !== undefined && !completedGroupId) ||
-          completedGroupId !== stagePhase.directGroupStatementId || recipes.length !== 1 || recipe?.sourceStatementId !== stagePhase.ownerStatementId ||
+          completedGroupId !== stagePhase.directGroupStatementId || completedExampleId !== stagePhase.exampleStatementId || recipes.length !== 1 || recipe?.sourceStatementId !== stagePhase.ownerStatementId ||
           recipe.construction !== stagePhase.construction || operation?.kind !== stagePhase.construction ||
           !recipe.enabled || !recipe.stageName || authored?.kind !== "transformation" ||
           !recipe.targets.length || recipe.targets.length !== authored.targets.length ||
