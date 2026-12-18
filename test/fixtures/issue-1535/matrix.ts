@@ -37,13 +37,15 @@ for (const site of sites) for (const position of breaks) for (const f of familie
 for (const site of sites) for (const boundary of ["indent", "blank", "doc", "declaration", "unknown", "brace", "eof"]) {
   const start = site === "const" ? "const bad: number =" : "  next state =";
   const lead = site === "const" ? prefix : prefix + "for i in range(min: 0, max: 0, step: 1) carry state: number = 0 {\n";
-  const tail = boundary === "indent" ? ` 1\n${site === "const" ? "" : "  "}+ 2`
+  const tail = boundary === "indent" ? " 1\n\t+ 2"
     : boundary === "blank" ? " 1 +\n\n2"
     : boundary === "doc" ? " 1 +\n/// intact documentation"
     : boundary === "unknown" ? " 1 +\nbogus statement"
     : " 1 +";
   const eof = boundary === "eof";
-  const source = eof ? lead + start + tail
+  const source = boundary === "indent" && site === "const"
+    ? prefix + "group G {\n  " + start + tail + "\n}\nconst intact: number = 20"
+    : eof ? lead + start + tail
     : boundary === "brace" ? (site === "const" ? prefix + "group G {\n" + start + tail : lead + start + tail) + "\n}\nconst intact: number = 20"
     : site === "next" ? lead + start + tail + "\n  const intact: number = 20\n}"
     : lead + start + tail + "\nconst intact: number = 20";

@@ -636,6 +636,13 @@ describe("nui source formatting query", () => {
     ].join("\n"));
   });
 
+  it("keeps an operator-leading RHS attached when formatting an equal-prefix input", () => {
+    const source = ["group G {", "  const a: number = 5", "  - 3", "  const intact: number = 20", "}"].join("\n");
+    const formatted = formatText(source);
+    expect(formatted).toBe(["group G {", "  const a: number = 5", "    - 3", "  const intact: number = 20", "}"].join("\n"));
+    expect(format(formatted)).toEqual([]);
+  });
+
   it("leaves incomplete calls and missing values unchanged while formatting independent safe statements", () => {
     const missingValue = "const broken: number = helper(first: , second: 2)";
     const incomplete = "const unfinished: number = helper(first: 1,\nsecond: 2";
