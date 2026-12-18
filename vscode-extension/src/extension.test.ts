@@ -28602,3 +28602,167 @@ it.each([
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+it.each(["root", "same-file Module Example"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2558-host-canvas-")));
+  const root = join(folder, "root.nui");
+  const lib = join(folder, "lib.nui");
+  const source = (kind === "root" ? [
+    "nui 1",
+    "line Right = segment(start: (20, 10), end: (40, 10))",
+    "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])"
+  ] : [
+    "nui 1", 'import "./lib.nui" as lib', "module Face() {",
+    "  point AxisStart = coordinate(x: 0, y: 0)",
+    "  point AxisEnd = coordinate(x: 0, y: 30)",
+    "  line Right = segment(start: (20, 10), end: (40, 10))",
+    "  line Preview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Right])",
+    "}", "example {", "  instance Own = Face()", "  instance External = lib::Neighbor()", "}"
+  ]).join("\n");
+  const libSource = ["nui 1", "export module Neighbor() {",
+    "  point AxisStart = coordinate(x: 0, y: 0)",
+    "  point AxisEnd = coordinate(x: 0, y: 30)",
+    "  line Other = segment(start: (70, 10), end: (90, 10))",
+    "  line ExternalPreview = mirrorCopy(axis1: AxisStart, axis2: AxisEnd, baseLines: [Other])",
+    "}", ""].join("\n");
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+  const native = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+  const graph = createVscodeModuleMultiDocumentHost(registry, true);
+  const previousApi = vscodeWebviewApi();
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
+  } as DOMRect);
+  const context = new Proxy({}, {
+    get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+    set: () => true
+  }) as CanvasRenderingContext2D;
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+  let mounted: ReturnType<typeof render> | undefined;
+  let panel: TestPanel | undefined;
+  const pending = new Set<Promise<void>>();
+  const errors: unknown[] = [];
+  try {
+    await writeFile(root, source);
+    if (kind !== "root") await writeFile(lib, libSource);
+    const doc = documentFor(root, `file://${root}`, source);
+    const editor = editorFor(doc);
+    doc.languageId = "nui";
+    mocks.evaluateRust = vi.fn(native.evaluateInput);
+    copyTestReferenceRoles.staged = true;
+    setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
+      ctx.subscriptions.push(registry);
+      activate(ctx, focus, registry);
+    });
+    panel = openPanelFor(editor);
+    const handle = messageHandlerFor(panel);
+    const toView: ExtensionToVscodeMessage[] = [];
+    const toHost: VscodeToExtensionMessage[] = [];
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      toView.push(message);
+      const data = JSON.parse(JSON.stringify(message));
+      queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+      return Promise.resolve(true);
+    });
+    const api: VscodeWebviewApi = { postMessage: message => {
+      toHost.push(message);
+      const request = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
+      pending.add(request);
+      void request.then(() => pending.delete(request));
+    } };
+    setVscodeWebviewApi(api);
+    useCadDocumentStore.setState(initialCadDocumentState());
+    useCadUiStore.setState(initialCadUiState());
+    const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+      "../../src/vscode/VSCodeApp.tsx?issue2558-real-canvas"
+    );
+    mounted = render(createElement(VSCodeApp, { api }));
+    const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+    expect(viewport).toBeTruthy();
+    Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+    const owner = await vi.waitFor(() => {
+      for (const message of [...toView].reverse()) {
+        if (message.type !== "rustEvaluationResponse") continue;
+        const payload = message.payload as EvaluationPayload;
+        const hit = payload.mirrorCopyPreviews?.find(preview =>
+          preview.preview.groups.some(group => group.segments[0]?.start.x === -20));
+        if (hit && kind !== "root") expect(payload.mirrorCopyPreviews).toContainEqual(expect.objectContaining({
+          preview: expect.objectContaining({ groups: expect.arrayContaining([expect.objectContaining({
+            segments: expect.arrayContaining([expect.objectContaining({ start: expect.objectContaining({ x: -70 }) })])
+          })]) })
+        }));
+        if (hit && useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(hit.elementId)) {
+          expect(payload.computedGeometry.some(geometry => geometry.elementId === hit.elementId)).toBe(false);
+          return hit.elementId;
+        }
+      }
+      throw Error(JSON.stringify({
+        toHost: toHost.map(m => m.type), errors: errors.map(String),
+        diagnostics: mocks.diagnosticCollections[0]?.entries.get(doc.uri.toString()),
+        graph: toView.filter(m => m.type === "multiDocumentGraphPublication").map(m => m.status === "current"
+          ? { valid: m.graph.valid, diagnostics: m.graph.diagnostics, runtime: m.canvasRuntime && { identityOnly: m.canvasRuntime.identityOnly,
+            rust: m.canvasRuntime.preparedRustEvaluation?.rustEligible } } : m.status)
+      }));
+    }, { timeout: 3000 });
+    const click = async (x: number) => {
+      const p = worldToScreen({ x, y: 10 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { clientX: p.x, clientY: p.y, pointerId: 2558, button: 0, buttons: 1 });
+        fireEvent.pointerUp(viewport, { clientX: p.x, clientY: p.y, pointerId: 2558, button: 0, buttons: 0 });
+        await Promise.all([...pending]);
+      });
+    };
+    if (kind !== "root") {
+      await click(-80);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+    }
+    await click(-30);
+    await vi.waitFor(() => expect(toHost.findLast(message => message.type === "canvasObservationPublication"))
+      .toMatchObject({ snapshot: { selectedElementIds: [owner], nativeSelection: { containsReadOnlyOrdinary: true } } }));
+    await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasSelectionReadOnly")).toBe(true));
+    fireEvent.contextMenu(viewport);
+    const canvasContext = JSON.parse(viewport.dataset.vscodeContext ?? "{}");
+    expect(canvasContext["nuinuiCAD.canvasCanCopyReference"]).not.toBe(true);
+    expect(canvasContext["nuinuiCAD.canvasSelectionReadOnly"]).toBe(true);
+    const writes = mocks.writeReferenceClipboard.mock.calls.length;
+    const beforeEdit = editor.edit.mock.calls.length;
+    await act(async () => {
+      await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
+      await commandHandlerFor("nuinuiCAD.duplicateAsSnapshot")!();
+      fireEvent.keyDown(viewport, { key: "Delete" });
+      await Promise.all([...pending]);
+    });
+    expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(writes);
+    expect(editor.edit).toHaveBeenCalledTimes(beforeEdit);
+    mocks.showTextDocument.mockResolvedValue(editor);
+    await act(async () => {
+      await commandHandlerFor("nuinuiCAD.goToSourceDefinition")!();
+      await Promise.all([...pending]);
+    });
+    const at = source.indexOf("Preview = mirrorCopy");
+    await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledWith(
+      expect.objectContaining({ start: doc.positionAt(at), end: doc.positionAt(at + "Preview".length) }),
+      expect.anything()
+    ));
+    expect(toView).toContainEqual(expect.objectContaining({ type: "canvasSourceDefinitionRequest", selectedRuntimeElementId: owner }));
+    expect(doc.getText()).toBe(source);
+    expect(errors).toEqual([]);
+  } finally {
+    copyTestReferenceRoles.staged = false;
+    mounted?.unmount();
+    await Promise.allSettled([...pending]);
+    panel?.dispose();
+    graph.dispose();
+    registry.dispose();
+    await native.dispose();
+    if (previousApi) setVscodeWebviewApi(previousApi);
+    width.mockRestore(); height.mockRestore(); bounds.mockRestore(); getContext.mockRestore();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await rm(folder, { recursive: true, force: true });
+  }
+}, 15_000);

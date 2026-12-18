@@ -2254,7 +2254,10 @@ its stroke and reports a fill warning on the mirror declaration.
 
 The Canvas uses the same per-source stroke and fill when Canvas fills are shown.
 Each reflected contour is painted separately; a width-zero stroke does not
-suppress its fill. Reflections remain display-only, including their interiors.
+suppress its fill. Reflections remain display-only, except that a current visible nonzero-width
+Canvas stroke may be selected solely to navigate to the mirrorCopy declaration
+(F12). Its interior is not a selection target. This applies to root declarations
+and same-file Module Examples, not to an imported Module definition.
 When Geometry
 Names is enabled, one display-only label shows the declaration name at the
 start of the first visible nonempty reflected group. Output Preview and
@@ -2263,8 +2266,8 @@ SVG/PDF/print fill eligible closed contours in the existing fill path; a
 Group with a selected output Layer. Owner activity and every source element's
 semantic visibility still gate the reflection. It does not use the source element's output Layer or
 Canvas-only filters. Reflected primitives have no geometry identity and are
-unavailable to geometry references, `path` values, transformations, selection,
-dragging, Reference Pick, or geometry completion. The obsolete pure initializer `const X: path =
+unavailable to geometry references, `path` values, transformations, editing,
+dragging, Reference Pick, reference copy, or geometry completion. The obsolete pure initializer `const X: path =
 mirrorCopy(...)` and references to the preview name are rejected with explicit
 Source diagnostics. Source, axis, parameter, Module, group membership, enabled,
 and visible changes follow canonical dependencies and gates; failed evaluation

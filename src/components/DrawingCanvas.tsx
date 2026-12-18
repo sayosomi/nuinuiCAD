@@ -46,7 +46,8 @@ import {
   hitTestCanvasGeometryAll,
   hitTestLineCandidates,
   hitTestLineMeasurementCandidates,
-  sampleBezierCurveScreenPoints
+  sampleBezierCurveScreenPoints,
+  samplePathSegmentScreenPoints
 } from "./DrawingCanvasHitTest";
 import type { LineMeasurementCandidate } from "./DrawingCanvasHitTest";
 import type { ScreenPoint } from "./DrawingCanvasHitTest";
@@ -895,7 +896,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     polylines,
     points,
     visibleElementIds,
-    selectionEligibleElementIds,
+    selectionEligibleElementIds: geometrySelectionEligibleIds,
     overlayLines,
     overlayPoints,
     overlayArcs,
@@ -933,6 +934,35 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ? hostAdapter.draggableSourceProof : undefined,
     resolveImageSourceUrl: retainedImageSourceUrl ?? hostAdapter.resolveImageSourceUrl
   });
+  // These are navigation hit paths, never computed geometry or Pick inputs.
+  const mirrorNavigation = useMemo(() => {
+    const paths: NonNullable<Parameters<typeof hitTestCanvasGeometryAll>[0]["mirrorPreviewLines"]>[number][] = [];
+    const identities = new Map<ElementId, CanvasIdentityCandidate>();
+    if (!evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) || evaluationState?.status === "failed" ||
+        evaluationState?.status === "evaluating" || !evaluation.mirrorCopyPreviews?.size) return { paths, identities };
+    const owners = new Map(elements.map(owner => [owner.id, owner]));
+    for (const [id, preview] of evaluation.mirrorCopyPreviews) {
+      const owner = owners.get(id);
+      if (owner?.type !== "symmetricCopyLine" || hostAdapter.runtimeElementIds?.has(id) ||
+          previewElementIds.has(id) || evaluation.errors.some(error => error.elementId === id)) continue;
+      const screenPaths = visibleMirrorCopyPreviewGroups(id, preview, visibleElementIds)
+        .filter(group => Number.isFinite(group.stroke?.widthPx) && group.stroke.widthPx > 0)
+        .flatMap(group => group.segments.map(segment =>
+          samplePathSegmentScreenPoints(segment, point => worldToScreen(point, viewportSize, canvasViewport))));
+      const first = screenPaths[0]?.[0];
+      if (!first) continue;
+      paths.push({ elementId: id, name: owner.name, paths: screenPaths });
+      identities.set(id, { elementId: id, kind: "line", name: owner.name, representativeScreen: first });
+    }
+    return { paths, identities };
+  }, [canvasViewport, compiledDocumentRevision, elements, evaluation, evaluationState, hostAdapter.runtimeElementIds,
+    previewElementIds, viewportSize, visibleElementIds]);
+  const selectionEligibleElementIds = useMemo(() => mirrorNavigation.identities.size
+    ? new Set([...geometrySelectionEligibleIds, ...mirrorNavigation.identities.keys()])
+    : geometrySelectionEligibleIds, [geometrySelectionEligibleIds, mirrorNavigation.identities]);
+  const canvasReadOnlyIds = useMemo(() => mirrorNavigation.identities.size
+    ? new Set([...(hostAdapter.runtimeElementIds ?? []), ...mirrorNavigation.identities.keys()])
+    : hostAdapter.runtimeElementIds, [hostAdapter.runtimeElementIds, mirrorNavigation.identities]);
   const mirrorCopyPreviewLabels = useMemo<MirrorCopyPreviewLabel[]>(() => {
     if (!showCanvasGeometryNames) return [];
     const elementById = new Map(elements.map((element) => [element.id, element]));
@@ -1250,9 +1280,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const isFilledInterior = useMemo(() => canvasFillInteriorHitTest(
     canvasFills, viewportSize, canvasViewport, () => canvasRef.current?.getContext("2d") ?? null
   ), [canvasFills, viewportSize, canvasViewport]);
-  const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false) => hitTestCanvasGeometryAll({
+  const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false, includeNavigation = false) => hitTestCanvasGeometryAll({
     screen,
     ...(!canvasModalMode ? { paintRank: canvasPaintOrder.rankById } : {}),
+    ...(includeNavigation && !canvasModalMode ? { mirrorPreviewLines: mirrorNavigation.paths } : {}),
     ...(includeFilledInterior && showCanvasFills && !canvasModalMode &&
       evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ? { isFilledInterior } : {}),
     ...(includeGenerated && generatedAndAuthoredHitOverlays ? generatedAndAuthoredHitOverlays : {
@@ -1266,7 +1297,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       texts: interactiveOverlayTexts,
       points: interactiveOverlayPoints
     })
-  }), [canvasModalMode, canvasPaintOrder, compiledDocumentRevision, evaluationState, isFilledInterior, showCanvasFills, generatedAndAuthoredHitOverlays, interactiveOverlayArcs, interactiveOverlayCurves, interactiveOverlayImages,
+  }), [canvasModalMode, canvasPaintOrder, mirrorNavigation.paths, compiledDocumentRevision, evaluationState, isFilledInterior, showCanvasFills, generatedAndAuthoredHitOverlays, interactiveOverlayArcs, interactiveOverlayCurves, interactiveOverlayImages,
     interactiveOverlayJoinedPaths, interactiveOverlayLines, interactiveOverlayOffsetLines, interactiveOverlayPoints,
     interactiveOverlayPolylines, interactiveOverlayTexts]);
   const generatedIdentityCandidatesById = useMemo(() => new Map(computedOverlayIdentityCandidates
@@ -1275,10 +1306,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const identityCandidatesForHits = useCallback(
     (hits: readonly { elementId: ElementId }[], includeGenerated = false) => hits.flatMap((hit) => {
       const candidate = interactiveOverlayIdentityCandidatesById.get(hit.elementId) ??
-        (includeGenerated ? generatedIdentityCandidatesById.get(hit.elementId) : undefined);
+        (includeGenerated ? generatedIdentityCandidatesById.get(hit.elementId) : undefined) ??
+        mirrorNavigation.identities.get(hit.elementId);
       return candidate ? [candidate] : [];
     }),
-    [generatedIdentityCandidatesById, interactiveOverlayIdentityCandidatesById]
+    [generatedIdentityCandidatesById, interactiveOverlayIdentityCandidatesById, mirrorNavigation.identities]
   );
   const reusableDragEvaluation = useCallback((snapshotElements: typeof elements) => {
     if (evaluationState?.isStale) return undefined;
@@ -2261,7 +2293,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       if (!pointer) return;
       const namedCandidates: CanvasIdentityCandidate[] = [];
       const seen = new Set<ElementId>();
-      for (const candidate of identityCandidatesForHits(hitCandidatesAt(pointer, true, true), true)) {
+      for (const candidate of identityCandidatesForHits(hitCandidatesAt(pointer, true, true, true), true)) {
         if (seen.has(candidate.elementId)) continue;
         if (!candidate?.name) continue;
         seen.add(candidate.elementId);
@@ -2284,8 +2316,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
   useEffect(() => {
     if (!evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)) return;
-    useCadUiStore.getState().setCanvasSelectionEligibility(elements, selectionEligibleElementIds, hostAdapter.runtimeElementIds);
-  }, [compiledDocumentRevision, elements, evaluationState, hostAdapter.runtimeElementIds, selectionEligibleElementIds]);
+    useCadUiStore.getState().setCanvasSelectionEligibility(elements, selectionEligibleElementIds, canvasReadOnlyIds);
+  }, [canvasReadOnlyIds, compiledDocumentRevision, elements, evaluationState, selectionEligibleElementIds]);
 
   useEffect(() => {
     const previous = canvasInvalidationInputsRef.current;
@@ -2758,7 +2790,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const selectionMode = selectionModeFor(intent);
     const includeGenerated = allowGenerated && !intent.pointerReleased;
     const shortClick = Math.max(movement, deferredBlank?.peakHeldDistance ?? 0) < POINT_DRAG_THRESHOLD_PX;
-    const allHits = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick);
+    const allHits = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick, !selectStaleReference && shortClick);
     const hitCandidates = confirmedElementId ? allHits.filter(candidate => candidate.elementId === confirmedElementId) : allHits;
     // A successful drag biases the next grip, not an ordinary short
     // click. Keep the original candidate order for the pointerup menu.
@@ -2768,7 +2800,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     );
     const frontmostCandidate = hitCandidates[0];
     if (frontmostCandidate && !intent.pointerReleased && showCanvasFills &&
-        hitCandidatesAt(screen, includeGenerated).length === 0) {
+        hitCandidatesAt(screen, includeGenerated, false, !selectStaleReference && shortClick).length === 0) {
       focusCanvas();
       // Until release, keep the same rectangle gesture as an unfilled interior.
       // Reuse the ordinary click candidates, but never create a copy/drag proof
@@ -3857,7 +3889,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           generated.visibilityToken &&
           generatedHitEligibility?.get(generated.elementId)?.visibilityToken === generated.visibilityToken) {
         const screen = screenPointForPointerEvent({ currentTarget: event.currentTarget, clientX, clientY });
-        const hits = hitCandidatesAt(screen, true, true);
+        const hits = hitCandidatesAt(screen, true, true, true);
         if (hits[0]?.elementId !== generated.elementId) return;
         const candidates = identityCandidatesForHits(hits, true);
         if (candidates.length > 1) openOverlapSession(screen, candidates, generated.selectionMode);

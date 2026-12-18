@@ -341,10 +341,15 @@ export const clearCanvasSelection = (recordHistory = false) => {
   clearTransientSelectionUi();
 };
 
+// Display-only mirror owners opt in on their drawn stroke, not through bulk
+// selection or keyboard traversal of the document's element order.
+const implicitCanvasSelectionElements = (elements: readonly CadElement[]) =>
+  elements.filter(element => element.type !== "symmetricCopyLine");
+
 export const selectElementByOffset = (offset: number, recordHistory = false) => {
   const { elements } = useCadDocumentStore.getState();
   const { selectedElementId } = useCadUiStore.getState();
-  const selectableIds = selectionEligibleElementIds(elements);
+  const selectableIds = selectionEligibleElementIds(implicitCanvasSelectionElements(elements));
   const selectableOutlineElements = visibleOutlineElements(elements, useCadUiStore.getState().groupFoldById)
     .filter((element) => selectableIds.has(element.id));
   const nextElementId = elementIdByOffset(
@@ -364,7 +369,7 @@ export const canvasMembersInDeclarationOrder = (
   requested?: ReadonlySet<ElementId>
 ): CanvasSelectionMember[] => {
   const state = useCadUiStore.getState();
-  const ordinary = selectionEligibleElementIds(elements);
+  const ordinary = selectionEligibleElementIds(implicitCanvasSelectionElements(elements));
   const generatedByTemplate = new Map<ElementId, Array<Extract<CanvasSelectionMember, { kind: "generated" }>>>();
   for (const [id, proof] of state.generatedCanvasSelectionEligibility ?? []) {
     if (!proof.visibilityToken || (requested && !requested.has(id))) continue;
@@ -416,14 +421,21 @@ export const selectAllElements = (recordHistory = false, activeElements?: readon
 export const extendSelectionByOffset = (offset: number, recordHistory = false) => {
   const { elements } = useCadDocumentStore.getState();
   const { selectedElementId, selectionAnchorElementId } = useCadUiStore.getState();
-  const selectableIds = selectionEligibleElementIds(elements);
+  const implicitElements = implicitCanvasSelectionElements(elements);
+  const selectableIds = selectionEligibleElementIds(implicitElements);
   const visibleElements = visibleOutlineElements(elements, useCadUiStore.getState().groupFoldById)
     .filter((element) => selectableIds.has(element.id));
   const nextElementId = elementIdByOffset(visibleElements, selectedElementId, offset);
   if (!nextElementId) return;
 
   const anchorId = selectionAnchorElementId ?? selectedElementId ?? elements[0]?.id ?? nextElementId;
-  mutateCanvasSelection(recordHistory, () => useCadUiStore.getState().setSelectedElementRange(anchorId, nextElementId));
+  const implicitAnchor = elements.some(element => element.id === anchorId && element.type === "symmetricCopyLine")
+    ? nextElementId : anchorId;
+  const selectedElementIds = selectionRangeIds(implicitElements, implicitAnchor, nextElementId);
+  if (!selectedElementIds.length) return;
+  mutateCanvasSelection(recordHistory, () => useCadUiStore.getState().applySelection(elements, {
+    selectedElementId: nextElementId, selectedElementIds, selectionAnchorElementId: implicitAnchor
+  }));
   clearTransientSelectionUi();
 };
 

@@ -2,6 +2,7 @@ import type {
   ComputedArcLine,
   ComputedBezierCurve,
   ComputedJoinedPath,
+  ComputedGeometryValueOffsetLineSegment,
   ComputedLine,
   ComputedOffsetLine,
   ComputedPolyline,
@@ -105,29 +106,33 @@ export const sampleArcLineScreenPoints = (
   });
 };
 
+export const samplePathSegmentScreenPoints = (
+  segment: ComputedGeometryValueOffsetLineSegment,
+  worldToScreen: (point: ScreenPoint) => ScreenPoint
+) => {
+  if (segment.kind === "line") {
+    return [worldToScreen(segment.start), worldToScreen(segment.end)];
+  }
+  if (segment.kind === "bezier") {
+    return Array.from({ length: CURVE_HIT_STEPS + 1 }, (_, index) =>
+      worldToScreen(cubicPointAt(segment, index / CURVE_HIT_STEPS))
+    );
+  }
+  const stepCount = Math.max(1, Math.ceil((Math.abs(segment.sweepAngleDeg) / 360) * ARC_HIT_STEPS));
+  return Array.from({ length: stepCount + 1 }, (_, index) => {
+    const angleDeg = segment.startAngleDeg + (segment.sweepAngleDeg * index) / stepCount;
+    const angleRad = degreesToRadians(angleDeg);
+    return worldToScreen({
+      x: segment.center.x + Math.cos(angleRad) * segment.radius,
+      y: segment.center.y + Math.sin(angleRad) * segment.radius
+    });
+  });
+};
+
 export const sampleOffsetLineScreenPoints = (
   line: ComputedOffsetLine | ComputedJoinedPath,
   worldToScreen: (point: ScreenPoint) => ScreenPoint
-) =>
-  line.segments.flatMap((segment) => {
-    if (segment.kind === "line") {
-      return [worldToScreen(segment.start), worldToScreen(segment.end)];
-    }
-    if (segment.kind === "bezier") {
-      return Array.from({ length: CURVE_HIT_STEPS + 1 }, (_, index) =>
-        worldToScreen(cubicPointAt(segment, index / CURVE_HIT_STEPS))
-      );
-    }
-    const stepCount = Math.max(1, Math.ceil((Math.abs(segment.sweepAngleDeg) / 360) * ARC_HIT_STEPS));
-    return Array.from({ length: stepCount + 1 }, (_, index) => {
-      const angleDeg = segment.startAngleDeg + (segment.sweepAngleDeg * index) / stepCount;
-      const angleRad = degreesToRadians(angleDeg);
-      return worldToScreen({
-        x: segment.center.x + Math.cos(angleRad) * segment.radius,
-        y: segment.center.y + Math.sin(angleRad) * segment.radius
-      });
-    });
-  });
+) => line.segments.flatMap(segment => samplePathSegmentScreenPoints(segment, worldToScreen));
 
 export const samplePolylineScreenPoints = (
   polyline: ComputedPolyline,
@@ -249,6 +254,7 @@ type CanvasGeometryHitTestInput = {
   points: Array<{ point: ComputedPoint; screen: ScreenPoint }>;
   isFilledInterior?: (elementId: ElementId, screen: ScreenPoint) => boolean;
   paintRank?: ReadonlyMap<ElementId, number>;
+  mirrorPreviewLines?: readonly { elementId: ElementId; name: string; paths: ScreenPoint[][] }[];
 };
 
 export const hitTestCanvasGeometryAll = ({
@@ -263,7 +269,8 @@ export const hitTestCanvasGeometryAll = ({
   texts = [],
   points,
   isFilledInterior,
-  paintRank
+  paintRank,
+  mirrorPreviewLines = []
 }: CanvasGeometryHitTestInput): CanvasGeometryHitCandidate[] => {
   const candidates: Array<CanvasGeometryHitCandidate & { arrayIndex: number }> = [];
   const ordinary = (kind: CanvasIdentityKind) => kind !== "point" && kind !== "image";
@@ -324,6 +331,11 @@ export const hitTestCanvasGeometryAll = ({
     const item = images[index]!;
     if (pointInPolygon(screen, item.corners)) {
       add({ elementId: item.image.elementId, kind: "image", name: item.image.name ?? "" }, index);
+    }
+  }
+  for (const [index, preview] of mirrorPreviewLines.entries()) {
+    if (preview.paths.some(path => distanceToPolyline(screen, path) <= LINE_HIT_DISTANCE_PX)) {
+      add({ elementId: preview.elementId, kind: "line", name: preview.name }, index);
     }
   }
   candidates.sort((a, b) => paintRank && ordinary(a.kind) && ordinary(b.kind)

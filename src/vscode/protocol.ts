@@ -182,7 +182,8 @@ export const vscodeCanvasContextDataFor = (
   referenceCopy?: { generation: number; documentUri: string; incarnationId: string },
   generatedSelection?: Pick<CanvasGeneratedSelectionProof, "generation" | "hostDocumentUri" | "incarnationId" | "canDefine">,
   multiCopy?: { generation: number; documentUri: string; incarnationId: string },
-  ordinaryDefinition?: { generation: number; documentUri: string; incarnationId: string }
+  ordinaryDefinition?: { generation: number; documentUri: string; incarnationId: string },
+  selectionReadOnly = false
 ): string => vscodeWebviewContextDataFor(kind, {
   ...((kind === "element" || kind === "staleReferenceCopy") && referenceCopy ? {
     "nuinuiCAD.canvasCanCopyReference": true,
@@ -202,6 +203,7 @@ export const vscodeCanvasContextDataFor = (
     "nuinuiCAD.canvasOrdinaryDefinitionIncarnation": ordinaryDefinition.incarnationId
   } : {}),
   "nuinuiCAD.canvasHasSelection": hasSelection,
+  ...(selectionReadOnly ? { "nuinuiCAD.canvasSelectionReadOnly": true } : {}),
   ...(generatedSelection ? {
     "nuinuiCAD.canvasHasGeneratedSelection": true,
     "nuinuiCAD.canvasCanDefineGeneratedSelection": generatedSelection.canDefine,
