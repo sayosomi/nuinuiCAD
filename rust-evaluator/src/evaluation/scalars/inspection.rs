@@ -400,7 +400,7 @@ enum DrawableNumericKey {
 #[serde(untagged)]
 enum DrawableNumericParameterKey {
     Fixed(DrawableNumericKey),
-    Polyline(String),
+    Compound(String),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -419,7 +419,7 @@ impl DrawableNumericInspectionSelector {
     pub(crate) fn parameter_key(&self) -> &str {
         let key = match &self.parameter_key {
             DrawableNumericParameterKey::Fixed(key) => key,
-            DrawableNumericParameterKey::Polyline(key) => return key,
+            DrawableNumericParameterKey::Compound(key) => return key,
         };
         match key {
             DrawableNumericKey::X => "x",
@@ -448,7 +448,9 @@ impl DrawableNumericInspectionSelector {
             return None;
         }
         let key = self.parameter_key();
-        let slot = if let Some((anchor, axis)) = key.split_once(':') {
+        let slot = if super::super::bezier_evaluator::is_legacy_bezier_knot_slot(key) {
+            super::super::bezier_evaluator::legacy_bezier_knot_operand(element, key)?
+        } else if let Some((anchor, axis)) = key.split_once(':') {
             let (anchor, axis) = if let Some((ordinal, axis)) =
                 super::super::line_evaluators::legacy_polyline_slot(key)
             {
@@ -476,6 +478,9 @@ impl DrawableNumericInspectionSelector {
 
     pub(crate) fn legacy_terminal_value(&self, geometry: &Value) -> Option<f64> {
         let key = self.parameter_key();
+        if super::super::bezier_evaluator::is_legacy_bezier_knot_slot(key) {
+            return super::super::bezier_evaluator::committed_bezier_knot_operand(geometry, key);
+        }
         if let Some((index, axis)) = super::super::line_evaluators::legacy_polyline_slot(key) {
             return super::super::line_evaluators::committed_polyline_coordinate(
                 geometry, index, axis,
@@ -547,6 +552,12 @@ impl DrawableNumericInspectionSelector {
             }
             return match (element_type(element)?, key) {
                 ("freePoint", "x" | "y") => Some("point"),
+                ("bezierCurve", key)
+                    if self.mode == InspectionMode::Ordinary
+                        && super::super::bezier_evaluator::is_legacy_bezier_knot_slot(key) =>
+                {
+                    Some("bezierCurve")
+                }
                 ("polyline", key)
                     if self.mode == InspectionMode::Ordinary
                         && super::super::line_evaluators::legacy_polyline_slot(key).is_some() =>
@@ -589,7 +600,7 @@ impl DrawableNumericInspectionSelector {
         if id.is_empty() || id.len() > MAX_BYTES {
             return None;
         }
-        if fields.get("parameterKey")?.as_str()?.len() > 32 {
+        if fields.get("parameterKey")?.as_str()?.len() > 180 {
             return None;
         }
         let route = fields.get("targetPath")?.as_array()?;
@@ -612,9 +623,10 @@ impl DrawableNumericInspectionSelector {
             || !selector.root_span.contains(selector.target_span)
             || match &selector.parameter_key {
                 DrawableNumericParameterKey::Fixed(_) => false,
-                DrawableNumericParameterKey::Polyline(key) => {
+                DrawableNumericParameterKey::Compound(key) => {
                     !selector.is_legacy()
-                        || super::super::line_evaluators::legacy_polyline_slot(key).is_none()
+                        || (super::super::line_evaluators::legacy_polyline_slot(key).is_none()
+                            && !super::super::bezier_evaluator::is_legacy_bezier_knot_slot(key))
                 }
             }
             || !selector.is_legacy() && selector.parameter_key().contains(':')
@@ -632,6 +644,9 @@ impl DrawableNumericInspectionSelector {
                         selector.parameter_key(),
                     )
                     .is_none()
+                        && !super::super::bezier_evaluator::is_legacy_bezier_knot_slot(
+                            selector.parameter_key(),
+                        )
                     || selector.target_span.end - selector.target_span.start != 1
                     || selector.root_span.start == selector.target_span.start
                     || selector.root_span.end == selector.target_span.end)

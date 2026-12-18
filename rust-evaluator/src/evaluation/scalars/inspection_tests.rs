@@ -980,3 +980,118 @@ fn drawable_legacy_root_polyline_observes_exact_vertex_through_committed_zero_le
         }))
     );
 }
+
+#[test]
+fn drawable_legacy_bezier_knot_requires_exact_unique_stable_slot_and_final_curve() {
+    use crate::evaluation::evaluate_document;
+    let expr = |value| json!({"kind":"expression","expression":value});
+    let knot = |id, x| {
+        json!({
+            "id":id,"point":{"mode":"coordinate","x":expr(x),"y":2},
+            "handleAngleDeg":expr("10 + 1 + 4"),
+            "incomingHandleLength":expr("1 + 2 + 1"),
+            "outgoingHandleLength":expr("1 + 3 + 1"),
+        })
+    };
+    let curve = json!({
+        "id":"c","name":"Curve","type":"bezierCurve","activity":"visible",
+        "startPoint":{"mode":"coordinate","x":0,"y":0},"endPoint":{"mode":"coordinate","x":20,"y":0},
+        "startHandleAngleDeg":0,"startHandleLength":2,"endHandleAngleDeg":0,"endHandleLength":2,
+        "intermediatePoints":[knot("knot-a","2 + 3 + 4"),knot("knot-b","1 + 6 + 2")]
+    });
+    let address = |key, width, plus| {
+        json!({
+            "ownerKind":"drawableLegacyNumeric","mode":"ordinary","elementId":"c","parameterKey":key,
+            "rootSpan":{"start":0,"end":width},"targetSpan":{"start":plus,"end":plus+1},"targetPath":[]
+        })
+    };
+    let evaluate = |request| evaluate_document(serde_json::from_value(request).unwrap()).unwrap();
+    let baseline = evaluate(json!({"elements":[curve.clone()]}));
+    assert!(baseline.errors.is_empty());
+    assert_eq!(
+        baseline.computed_geometry[0]["intermediateSlotIds"],
+        json!(["knot-a", "knot-b"])
+    );
+    assert_eq!(
+        baseline.computed_geometry[0]["segments"][0]["end"]["x"].as_f64(),
+        Some(9.0)
+    );
+    assert_eq!(
+        baseline.computed_geometry[0]["segments"][1]["end"]["x"].as_f64(),
+        Some(9.0)
+    );
+    for (key, width, plus, root, first, end) in [
+        ("intermediate:knot-a:point:x", 9, 2, 9.0, 5.0, 5),
+        ("intermediate:knot-b:point:x", 9, 2, 9.0, 7.0, 5),
+        ("intermediate:knot-b:point:x", 9, 6, 9.0, 9.0, 9),
+        ("intermediate:knot-b:handleAngleDeg", 10, 3, 15.0, 11.0, 6),
+        (
+            "intermediate:knot-a:incomingHandleLength",
+            9,
+            2,
+            4.0,
+            3.0,
+            5,
+        ),
+        (
+            "intermediate:knot-b:outgoingHandleLength",
+            9,
+            2,
+            5.0,
+            4.0,
+            5,
+        ),
+    ] {
+        let selector = address(key, width, plus);
+        let actual = evaluate(json!({"elements":[curve.clone()],"inspectionSelector":selector}));
+        assert_eq!(actual.computed_geometry, baseline.computed_geometry);
+        assert_eq!(
+            actual.inspection_result,
+            Some(json!({
+                "selector":selector,"status":"ok","ownerRoot":{"kind":"number","value":root},
+                "nodes":[{"path":[],"span":{"start":0,"end":end},"value":{"kind":"number","value":first}}]
+            }))
+        );
+    }
+    let target = address("intermediate:knot-a:point:x", 9, 2);
+    for (path, bad, committed) in [
+        ("/intermediatePoints/1/id", json!("knot-a"), true),
+        ("/intermediatePoints/0/point/y", expr("1/0"), false),
+        (
+            "/intermediatePoints/1/outgoingHandleLength",
+            expr("1/0"),
+            false,
+        ),
+        ("/endHandleLength", expr("1/0"), false),
+    ] {
+        let mut changed = curve.clone();
+        *changed.pointer_mut(path).unwrap() = bad;
+        let actual = evaluate(json!({"elements":[changed],"inspectionSelector":target}));
+        assert_eq!(!actual.computed_geometry.is_empty(), committed, "{path}");
+        assert_eq!(
+            actual.inspection_result,
+            Some(json!({
+                "selector":target,"status":"unavailable","reason":"not-provable"
+            }))
+        );
+    }
+    let mut overflow = curve.clone();
+    overflow["intermediatePoints"][1]["outgoingHandleLength"] =
+        json!({"kind":"expression","expression":"9".repeat(310)});
+    let actual = evaluate(json!({"elements":[overflow],"inspectionSelector":target}));
+    assert_eq!(actual.computed_geometry.len(), 1);
+    assert_eq!(
+        actual.inspection_result,
+        Some(json!({
+            "selector":target,"status":"unavailable","reason":"not-provable"
+        }))
+    );
+    let missing = address("intermediate:unknown:point:x", 9, 2);
+    let actual = evaluate(json!({"elements":[curve],"inspectionSelector":missing}));
+    assert_eq!(
+        actual.inspection_result,
+        Some(json!({
+            "selector":missing,"status":"unavailable","reason":"not-provable"
+        }))
+    );
+}

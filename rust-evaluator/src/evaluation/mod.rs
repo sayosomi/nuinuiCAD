@@ -141,7 +141,7 @@ use activity::{
     effective_activity_by_runtime, effective_drawing_modifier_resolution_by_runtime,
     effective_drawing_modifier_runtime_by_element_id, effective_drawing_modifier_stroke_by_runtime,
 };
-use bezier_evaluator::evaluate_bezier_curve;
+use bezier_evaluator::{evaluate_bezier_curve, evaluate_bezier_curve_with_legacy_observation};
 use bezier_feature_point_evaluator::{evaluate_bezier_bulge_point, evaluate_bezier_extreme_point};
 use common_tangent_evaluator::evaluate_common_tangent_line;
 use conditional_dependency_runtime::{
@@ -2120,7 +2120,19 @@ fn evaluate_element_by_type_with_numeric_observer(
         Some("cornerRadiusArcLine") => {
             evaluate_corner_radius_arc_line(&element, &local_variables, state)
         }
-        Some("bezierCurve") => evaluate_bezier_curve(&element, &local_variables, state),
+        Some("bezierCurve") => {
+            if let Some((key, selection, observed)) = legacy_observer {
+                *observed = evaluate_bezier_curve_with_legacy_observation(
+                    &element,
+                    &local_variables,
+                    state,
+                    key,
+                    selection,
+                );
+            } else {
+                evaluate_bezier_curve(&element, &local_variables, state);
+            }
+        }
         Some("offsetLine") => evaluate_offset_line(&element, &local_variables, state),
         Some("joinedPath") => evaluate_joined_path(&element, state),
         Some("splitLine") => evaluate_split_line(&element, &local_variables, state),
