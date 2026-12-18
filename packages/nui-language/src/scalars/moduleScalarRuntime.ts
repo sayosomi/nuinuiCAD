@@ -8567,7 +8567,19 @@ export const compileModuleScalarRuntime = ({
       if (selected) return { kind: "target", target: selected };
     }
     const lowered = moduleGeometryRuntime.resolveBuiltinTarget(reference.target, path, "point");
-    if (!lowered) return undefined;
+    if (!lowered) {
+      const inherited = moduleGeometryRuntime.coordinateAliasForReference?.(reference, path);
+      if (inherited) {
+        const caller = inherited.path.length ? contextsByKey.get(pathKey(inherited.path)) : undefined;
+        if ((inherited.path.length && !caller) || !inherited.coordinate.x || !inherited.coordinate.y) return undefined;
+        return {
+          kind: "coordinate",
+          x: lowerGeometryValueScalar(inherited.coordinate.x, caller),
+          y: lowerGeometryValueScalar(inherited.coordinate.y, caller)
+        };
+      }
+      return undefined;
+    }
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {

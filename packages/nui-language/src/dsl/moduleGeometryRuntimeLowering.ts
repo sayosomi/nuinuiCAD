@@ -32,7 +32,7 @@ import { parseDslAuthoredGeometryOperandReference } from "./dslReferenceTokens";
 export type GeometryAlias =
   | Extract<GeometryInputTarget, { kind: "geometryCarry" }>
   | { kind: "line"; elementId: ElementId; interfaceType?: "line" | "path"; stagePath?: readonly string[] }
-  | { kind: "point"; anchor: PointAnchor; coordinate?: ModulePointCoordinateSemantic; stagePath?: readonly string[] }
+  | { kind: "point"; anchor: PointAnchor; coordinate?: ModulePointCoordinateSemantic; coordinatePath?: readonly string[]; stagePath?: readonly string[] }
   | { kind: "value"; occurrence: GeometryValueOccurrence; geometryType: "point" | "line"; interfaceType: "point" | "line" | "path"; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "mappedValue"; occurrence: GeometryValueOccurrence; geometryType: "point" | "line"; interfaceType: "point" | "line" | "path"; source: Exclude<GeometryAlias, { kind: "collectionIndex" }>; mapValueId: string; binderId: string; executionPosition: number; pointKey?: string; stagePath?: readonly string[] }
   | { kind: "forGroupOccurrence"; templateElementId: ElementId; geometryType: "point" | "line" | "path"; targetSourceOrder: number; index: ModuleScalarExpressionSemantic | null; indexPath?: readonly string[]; templateOwnerPath?: readonly string[]; bindingInstancePath?: readonly string[]; pointKey?: string; stagePath?: readonly string[] }
@@ -992,7 +992,7 @@ export const lowerReference = (
   rootRecordValuesByStatementId: ReadonlyMap<string, ModuleRecordValueSemantic> = new Map(),
   recordCollectionLookup?: RecordCollectionLookup
 ): GeometryAlias | undefined => {
-  if (reference.coordinate) return { kind: "point", anchor: coordinateAnchor(reference.coordinate, statement), coordinate: reference.coordinate };
+  if (reference.coordinate) return { kind: "point", anchor: coordinateAnchor(reference.coordinate, statement), coordinate: reference.coordinate, coordinatePath: currentPath };
   if (!reference.target) return undefined;
   const base = sourceAliasForTarget(reference.target, currentPath, contextsByPath, materialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
   return base;

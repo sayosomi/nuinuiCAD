@@ -135,6 +135,9 @@ export type ModuleGeometryRuntimeCompilation = {
     currentPath: readonly string[]
   ) => RuntimeGeometryInputTarget | null;
   resolveInputTarget?: (target: ModuleGeometrySourceTarget, instancePath: readonly string[]) => RuntimeGeometryInputTarget | null;
+  coordinateAliasForReference?: (
+    reference: ModuleGeometryReferenceSemantic, instancePath: readonly string[]
+  ) => { coordinate: ModulePointCoordinateSemantic; path: readonly string[] } | undefined;
   coordinateForReference: (
     reference: ModuleGeometryReferenceSemantic,
     instancePath: readonly string[]
@@ -722,6 +725,14 @@ export const buildModuleGeometryRuntime = ({
     return alias ? propertyForAlias(alias, target.property, elementsById) : undefined;
   };
 
+  const coordinateAliasForReference: NonNullable<ModuleGeometryRuntimeCompilation["coordinateAliasForReference"]> = (reference, instancePath) => {
+    if (!reference.target) return undefined;
+    const alias = sourceAliasForTarget(reference.target, instancePath, contextsByPath, moduleMaterialization,
+      exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+    return alias?.kind === "point" && alias.coordinate && alias.coordinatePath
+      ? { coordinate: alias.coordinate, path: alias.coordinatePath } : undefined;
+  };
+
   const coordinateForReference = (reference: ModuleGeometryReferenceSemantic, instancePath: readonly string[]) => {
     if (reference.coordinate) return reference.coordinate;
     if (!reference.target) return undefined;
@@ -885,6 +896,7 @@ export const buildModuleGeometryRuntime = ({
     resolveGeometryCollectionIndexPoint,
     resolveGeometryCollectionIndexLine,
     coordinateForReference,
+    coordinateAliasForReference,
     resolveGeometryArrayAliasesForValueId: geometryArrayRuntime.resolveGeometryArrayAliasesForValueId,
     resolveGeometryArrayCollectionForValueId: geometryArrayRuntime.resolveGeometryArrayCollectionForValueId
   };
