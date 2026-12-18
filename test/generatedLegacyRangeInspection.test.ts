@@ -1,9 +1,9 @@
-import { expect, it } from "vitest";
+import { expect, inject, it, vi } from "vitest";
 import { queryDslGeneratedLegacyRangeTarget, prepareSelectedGeneratedLegacyCoordinateExcerpt } from "@nuinuicad/nui-language";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { generatedLegacyRangeSelectorFor, type GeneratedLegacyRangeInspection } from "../src/geometry/generatedLegacyRangeInspection";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
-import { fixtureFromSource, optionsFor } from "./evaluationParitySupport";
+import { createRustStdioParityClient, fixtureFromSource, optionsFor } from "./evaluationParitySupport";
 
 it.each(["generic", "ordered"] as const)("#2152 retires the selected generated template after %s completion", (executionMode) => {
   for (const lateFailure of [false, true]) {
@@ -103,8 +103,6 @@ it("#2152 refuses wrapped and carry range sites, and a mismatched terminal ident
 });
 
 it.each(["generic", "ordered"] as const)("#2152 generated arithmetic in %s matches actual Rust", async executionMode => {
-  const { inject } = await import("vitest");
-  const { createRustStdioParityClient } = await import("./evaluationParitySupport");
   const binary = inject("rustStdioParityBinaryPath" as never) as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
   try {
@@ -155,5 +153,54 @@ it.each(["generic", "ordered"] as const)("#2152 generated arithmetic in %s match
     expect(failedPayload.errors.length).toBeGreaterThan(0);
     expect(generatedLegacyRangeInspectionResult?.rows).toEqual([]);
     expect(failedPayload).toEqual(await rust.evaluateInput(buildRustEvaluationInput(failed.elements, opts)));
+  } finally { await rust.dispose(); }
+});
+
+it.each(["generic", "ordered"] as const)("#2152 selects the actual binder when normalized geometry IDs contain i (%s)", async executionMode => {
+  const ordered = executionMode === "ordered";
+  const prefix = ["nui 1", "// 縫い代🧵", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 3)",
+    "const offset: number = -12", ...(ordered ? [
+      "for j in range(min: 0, max: 0, step: 1) carry unrelated: number = 0 {", "  next unrelated = unrelated + 1", "}"
+    ] : []), "for i in range(min: 0, max: 1, step: 1) {", ...(ordered ? ["  const localWitness: number = i"] : [])];
+  const row = "  point P = coordinate(x: distance(A, B) + offset + i, y: i - offset)";
+  const clock = vi.spyOn(Date, "now").mockReturnValue(parseInt("mxsikdti", 36));
+  let fixture: ReturnType<typeof fixtureFromSource>;
+  try { fixture = fixtureFromSource([...prefix, row, "}"].join("\r\n"), true); } finally { clock.mockRestore(); }
+  const doc = fixture.compiled!.doc;
+  const opts = optionsFor(fixture);
+  const template = fixture.elements.find(element => element.name === "P")!;
+  const x = opts.numericBindingEntries?.find(entry => entry.elementId === template.id && entry.parameterKey === "x");
+  expect(x?.typedExpression).toBeUndefined();
+  expect(x?.expression).toContain("freePoint-mxsikdti-");
+  expect(x?.references.map(reference => reference.name)).toEqual(["offset", "i"]);
+  expect(x?.references[1]?.expressionStart).toBe(x!.expression.length - 1);
+  const binary = inject("rustStdioParityBinaryPath" as never) as string;
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    const baseline = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, opts));
+    expect(baseline.errors).toEqual([]);
+    for (const [character, excerpt, expected] of [
+      [row.indexOf("+ i"), "distance(A, B) + offset + i", [-9, -8]],
+      [row.indexOf("+ i") + 2, "i", [0, 1]]
+    ] as const) {
+      const target = queryDslGeneratedLegacyRangeTarget(doc, { line: prefix.length, character })!;
+      expect(target.executionMode).toBe(executionMode);
+      const selector = generatedLegacyRangeSelectorFor(doc, target)!;
+      const rows: Parameters<GeneratedLegacyRangeInspection["complete"]>[0]["rows"][number][] = [];
+      evaluateElementsReferencePayload(fixture.elements, { ...opts, generatedLegacyRangeInspection: {
+        target, complete: result => rows.push(...result.rows)
+      } });
+      const native = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, { ...opts, generatedLegacyRangeSelector: selector }));
+      const { generatedLegacyRangeInspectionResult: observed, ...ordinary } = native;
+      expect(ordinary).toEqual(baseline);
+      const map = doc.spans.sourceMap;
+      const read = prepareSelectedGeneratedLegacyCoordinateExcerpt(doc, {
+        sourceRevision: map.sourceRevision, normalizedSource: map.source
+      }, target.source)!;
+      for (const captured of [rows, observed?.rows]) {
+        expect(captured?.map(item => item.value)).toEqual(expected);
+        expect(captured?.map(item => read(item.span)?.expression)).toEqual([excerpt, excerpt]);
+      }
+    }
   } finally { await rust.dispose(); }
 });
