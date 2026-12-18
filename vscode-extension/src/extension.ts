@@ -6072,6 +6072,7 @@ export const activate = (
   });
   const coordinatePointConversionFeature: VscodeCoordinatePointConversionFeature = registerVscodeCoordinatePointConversionFeature({
     sourceToOffset: coordinateOffsetConversionFeature.sourceToOffset,
+    readModuleSourceAuthority: readSourceConversionAuthority,
     languageAnalysisSessionFor,
     rustProcessOwner,
     ensureCanvas: (document): CoordinatePointConversionCanvasEndpoint | null => {

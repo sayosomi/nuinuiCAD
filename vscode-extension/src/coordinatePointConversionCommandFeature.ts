@@ -3,6 +3,8 @@ import {
   applyCoordinatePointConversionPlan,
   canConvertSourceCoordinatePoint,
   coordinatePointConversionTargetEligibility,
+  moduleAbsoluteCoordinateAt,
+  moduleCoordinateConversionFor,
   planCoordinatePointConversion,
   type CoordinatePointConversionPlan,
   type CoordinatePointConversionSkip
@@ -14,7 +16,7 @@ import {
   type CoordinatePointConversionSessionOrigin
 } from "../../src/commands/coordinatePointConversionSession";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
-import type { CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
+import { isLastGoodDslDocument, type CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
 import { queryDslCanvasSourceTarget, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
@@ -28,6 +30,10 @@ import {
   presentCoordinatePointConversionResult,
   type CoordinatePointConversionOutputTarget
 } from "./coordinatePointConversionPresentation";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
+import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
+import { proveCoordinateOffsetConversion } from "../../src/geometry/coordinateOffsetConversionProof";
+import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { nativeShowQuickPick } from "./nativeQuickInput";
 import { canonicalVscodeDocumentId } from "./multiDocumentHost";
 import type {
@@ -53,7 +59,15 @@ export type CoordinatePointConversionCanvasEndpoint = {
   selectionGeneration?: number;
 };
 
+type ModuleSourceAuthority = {
+  compiled: CompiledDslDocument;
+  sourceRevision: number;
+  isCurrent: () => boolean;
+  savedDependenciesAreCurrent: () => Promise<boolean>;
+};
+
 export type CoordinatePointConversionFeatureHost = {
+  readModuleSourceAuthority?: (document: vscode.TextDocument) => ModuleSourceAuthority | null;
   sourceToOffset?: (editor: vscode.TextEditor, isCurrent: () => boolean) =>
     Promise<"applied" | "not-relative-coordinate" | "rejected">;
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
@@ -324,13 +338,14 @@ const projectSourceCoordinateTarget = (compiled: CompiledDslDocument, source: So
 };
 
 export const sourceCoordinateRefactorsAt = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number) => {
+  const moduleAbsolute = moduleAbsoluteCoordinateAt(compiled, source, position) !== null;
   const owner = queryDslCanvasSourceTarget({ source, compiled, position });
   const sourceIndex = owner?.sourceStatementIndex;
   const statement = sourceIndex === undefined ? undefined : compiled.statements[sourceIndex];
   const targetId = sourceIndex === undefined ? undefined : compiled.statementMap?.elementIdByStatementIndex.get(sourceIndex);
   const absolute = targetId !== undefined && canConvertSourceCoordinatePoint(compiled, targetId);
   if (absolute || sourceIndex === undefined || statement?.kind !== "element" || statement.type !== "freePoint" ||
-      statement.construction !== "coordinate") return { xy: absolute, absolute };
+      statement.construction !== "coordinate") return { xy: absolute || moduleAbsolute, absolute };
 
   // Reuse only precomputed, exact-current axis sites. A scalar-only
   // coordinate is not an XY offer; execution still owns the entire proof.
@@ -387,6 +402,7 @@ const sourceTargetResolutionFor = async (
 
 export const registerVscodeCoordinatePointConversionFeature = ({
   sourceToOffset,
+  readModuleSourceAuthority,
   languageAnalysisSessionFor,
   rustProcessOwner,
   ensureCanvas,
@@ -1026,6 +1042,61 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     }
   };
 
+  const convertModuleCoordinate = async (
+    editor: vscode.TextEditor, raw: string, authority: ModuleSourceAuthority,
+    owner: NonNullable<ReturnType<typeof moduleAbsoluteCoordinateAt>>, stillCurrent: () => boolean
+  ): Promise<void> => {
+    const { compiled } = authority;
+    const version = editor.document.version;
+    const current = () => stillCurrent() && authority.isCurrent() && editor.document.getText() === raw;
+    const saved = async () => current() && await authority.savedDependenciesAreCurrent() && current();
+    const report = (key: Parameters<typeof presentationText>[0]) => {
+      if (stillCurrent()) presentWithoutWaiting(() => vscode.window.showErrorMessage(presentationText(key)));
+    };
+    if (!isLastGoodDslDocument(compiled)) return report("coordinatePointConversion.revalidation.evaluationUnavailable");
+    const transport: RustEvaluationTransport = input =>
+      rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
+    try {
+      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
+      const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      }));
+      if (!prepared.rustEligible) return report("coordinatePointConversion.revalidation.evaluationUnavailable");
+      const evaluation = await evaluatePreparedRust(prepared, transport);
+      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
+      const conversion = moduleCoordinateConversionFor({
+        document: { sourceText: normalizedSourceFor(raw), doc: compiled, docText: compiled.spans.sourceMap.source,
+          diagnostics: compiled.diagnostics, bindingIssueDiagnostics: compiled.bindingIssueDiagnostics ?? [],
+          typedDependencyGraph: compiled.typedDependencyGraph },
+        evaluation
+      }, owner);
+      if (!conversion) return report("coordinatePointConversion.revalidation.evaluationUnavailable");
+      if (!conversion.bases.length) return report("coordinatePointConversion.revalidation.moduleBaseMismatch");
+      const selected = await nativeShowQuickPick(conversion.bases.map(({ text }) => ({
+        label: text, kind: "base" as const, baseKey: text,
+        description: presentationText("coordinatePointConversion.picker.legalCandidate")
+      })), {
+        placeHolder: presentationText("coordinatePointConversion.picker.xyPlaceholder"),
+        matchOnDescription: true, matchOnDetail: true
+      });
+      if (!selected) return;
+      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
+      const plan = conversion.plan(selected.baseKey);
+      if (!plan || await proveCoordinateOffsetConversion(plan.proof, transport, current) !== "proven") {
+        return report("coordinatePointConversion.revalidation.moduleBaseMismatch");
+      }
+      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
+      if (!await applySourceLineSplices(editor, version, raw, [plan.splice])) {
+        return report("coordinatePointConversion.revalidation.documentChanged");
+      }
+      presentWithoutWaiting(() => vscode.window.showInformationMessage(coordinatePointConversionTranslatorFor(displayLanguageFor())(
+        "coordinatePointConversion.applied", { count: 1 }
+      )));
+    } catch {
+      report("coordinatePointConversion.revalidation.evaluationUnavailable");
+    }
+  };
+
   const convertFromSource = async (mode: "xy" | "angle-distance"): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
     if (!isSupportedSourceEditor(editor)) return;
@@ -1046,6 +1117,17 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     let resolution: SourceTargetResolution | null;
     try {
       const session = languageAnalysisSessionFor(document);
+      if (mode === "xy" && readModuleSourceAuthority) {
+        const authority = readModuleSourceAuthority(document);
+        const raw = document.getText();
+        const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority?.sourceRevision ?? -1 };
+        const owner = authority && moduleAbsoluteCoordinateAt(authority.compiled, source,
+          normalizedOffsetFromRaw(raw, document.offsetAt(caret)));
+        if (owner && authority) {
+          await convertModuleCoordinate(editor, raw, authority, owner, stillCurrent);
+          return;
+        }
+      }
       if (mode === "xy" && sourceToOffset) {
         // The legacy picker is only valid for a positively identified
         // absolute coordinate. Do not make that existing route depend on
