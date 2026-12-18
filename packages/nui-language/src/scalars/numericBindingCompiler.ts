@@ -29,7 +29,8 @@ import {
 import { buildPlacementRefsByStatementIndex } from "../dsl/dslPrintLayoutPlacementIndex";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { getParameterValue } from "../parameters/parameterAccess";
-import { isNumericExpression, legacyNumericNormalizationProjection, makeNumericExpression } from "../geometry/numericExpressions";
+import { isNumericExpression, makeNumericExpression } from "../geometry/numericExpressions";
+import { legacyNumericNormalizationProjection } from "../geometry/numericExpressionNormalizationInternal";
 import type { BindingAnalysis } from "./bindingAnalysis";
 import type { BindingId } from "./bindingCatalog";
 import { resolveReferencesAtSites, type BindingResolution, type SiteReferenceRequest } from "./bindingResolution";

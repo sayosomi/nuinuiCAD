@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
-import { legacyNumericNormalizationProjection } from "./numericExpressions";
+import { expect, expectTypeOf, it } from "vitest";
+import * as language from "../index";
+import { legacyNumericNormalizationProjection } from "./numericExpressionNormalizationInternal";
 
 it("#2587 projects repeated actual replacement events and refuses unproven intervals", () => {
   const name = "長い測定対象点の名前で正規化して短くなる位置として選ぶ終点";
@@ -20,4 +21,11 @@ it("#2587 projects repeated actual replacement events and refuses unproven inter
   }])).toBeNull();
   expect(legacyNumericNormalizationProjection(source, normalized, occurrences.slice(0, -1))).toBeNull();
   expect(legacyNumericNormalizationProjection(source, normalized.replace("point-2", "foreign"), occurrences)).toBeNull();
+});
+
+it("#2587 leaves normalization tracing out of the public root API", () => {
+  expectTypeOf(language.lowerAuthoredGeometryNumeric).parameters.toEqualTypeOf<[source: string]>();
+  expect(language.lowerAuthoredGeometryNumeric.length).toBe(1);
+  expect(language).not.toHaveProperty("legacyNumericNormalizationProjection");
+  expect(language).not.toHaveProperty("lowerAuthoredGeometryNumericWithDeletions");
 });
