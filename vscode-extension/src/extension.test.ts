@@ -24519,13 +24519,14 @@ it("#2171 shows only the selected public scalar or authored argument through nat
 
 it.each([
   "registered Refactor", "registered command", "accept from Refactor", "cancel", "identical instances",
-  "different instances", "changed Source", "changed dependency"
+  "different instances", "changed Source", "changed dependency", "same-file only"
 ] as const)("#2621 converts from an authored Module group: %s", async entry => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2621-native-")));
   const path = join(folder, "root.nui");
   const library = join(folder, "library.nui");
+  const imported = entry !== "same-file only";
   const raw = [
-    "nui 1", 'import "./library.nui" as lib',
+    "nui 1", ...(imported ? ['import "./library.nui" as lib'] : []),
     "point Notch = coordinate(x: 40, y: 50)",
     "module Other() {", "  group EarParts {", "    point Notch = coordinate(x: 80, y: 90)", "  }", "}",
     "export module Ear(Shift: number) {", "  group EarParts {",
@@ -24536,7 +24537,7 @@ it.each([
     "example {", "  instance Sample = Ear(Shift: 3)",
     ...(entry === "identical instances" || entry === "different instances"
       ? [`  instance SampleOther = Ear(Shift: ${entry === "identical instances" ? 3 : 4})`] : []),
-    "  instance Decoy = Other()", "  instance External = lib::Marker(Base: (0, 0))", "}"
+    "  instance Decoy = Other()", ...(imported ? ["  instance External = lib::Marker(Base: (0, 0))"] : []), "}"
   ].join("\n");
   const document = documentFor(path, `file://${path}`, raw);
   document.languageId = "nui";
@@ -24562,7 +24563,7 @@ it.each([
     context = setupAuthoredNativeGraph(editor, document);
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
-      status: "current", owner: "multi-document", documentVersion: 1
+      status: "current", owner: imported ? "multi-document" : "local", documentVersion: 1
     }));
     const snapshot = await host.languageSemanticSnapshotFor(native);
     const state = host.diagnosticsStateFor(native);
@@ -24661,7 +24662,7 @@ it.each([
     document.version++;
     emitDocumentChange(document);
     await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
-      status: "current", owner: "multi-document", documentVersion: document.version
+      status: "current", owner: imported ? "multi-document" : "local", documentVersion: document.version
     }));
     const edited = (await host.languageSemanticSnapshotFor(native))?.compiled;
     if (!edited || !isLastGoodDslDocument(edited)) throw new Error("Edited graph did not compile");

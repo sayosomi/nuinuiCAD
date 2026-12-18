@@ -6034,7 +6034,7 @@ export const activate = (
   handleExtractModuleDocumentChange = extractModuleFeature.handleDocumentChange;
   handleExtractModuleDocumentClose = extractModuleFeature.handleDocumentClose;
 
-  const readSourceConversionAuthority = (document: vscode.TextDocument) => {
+  const readSourceConversionAuthority = (document: vscode.TextDocument, includeLocalModuleGraph = false) => {
     const host = activeVscodeMultiDocumentHost();
     const session = openDocumentAnalysis.peek(document);
     const version = document.version;
@@ -6044,7 +6044,11 @@ export const activate = (
       state.documentVersion !== version || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
     const sourceRevision = session.getSourceRevision();
     const graph = state.owner === "multi-document" ? state.snapshot : undefined;
-    const compiled = graph ? graph.compiled : currentCompiledSemanticSnapshotFor(session)?.compiled;
+    const publication = includeLocalModuleGraph && state.owner === "local"
+      ? host.captureReferenceSpellingPublication(document, raw) : null;
+    const localPublication = publication?.owner === "local" ? publication : undefined;
+    const localGraph = localPublication?.moduleCompiled;
+    const compiled = graph ? graph.compiled : localGraph ?? currentCompiledSemanticSnapshotFor(session)?.compiled;
     if (!compiled || compiled.spans.sourceMap.source !== normalizedSourceFor(raw) ||
       compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
       (graph && !compiled.moduleRuntimeContext)) return null;
@@ -6056,7 +6060,8 @@ export const activate = (
       if (current.status !== "current" || current.documentVersion !== version ||
         current.rootGeneration !== state.rootGeneration || current.owner !== state.owner) return false;
       return graph ? current.owner === "multi-document" && current.snapshot === graph
-        : currentCompiledSemanticSnapshotFor(session)?.compiled === compiled;
+        : localGraph ? localPublication?.moduleCompiledIsCurrent?.() === true
+          : currentCompiledSemanticSnapshotFor(session)?.compiled === compiled;
     };
     return {
       compiled, sourceRevision, isCurrent,
@@ -6072,7 +6077,7 @@ export const activate = (
   });
   const coordinatePointConversionFeature: VscodeCoordinatePointConversionFeature = registerVscodeCoordinatePointConversionFeature({
     sourceToOffset: coordinateOffsetConversionFeature.sourceToOffset,
-    readModuleSourceAuthority: readSourceConversionAuthority,
+    readModuleSourceAuthority: document => readSourceConversionAuthority(document, true),
     languageAnalysisSessionFor,
     rustProcessOwner,
     ensureCanvas: (document): CoordinatePointConversionCanvasEndpoint | null => {
@@ -6312,8 +6317,8 @@ export const activate = (
           exactSource(snapshot.compiled) ? snapshot.compiled : null;
         const host = includeGraphCoordinates ? activeVscodeMultiDocumentHost() : undefined;
         const publication = host?.captureReferenceSpellingPublication(document, rawSource) ?? null;
-        const graphCoordinateCompiled = publication?.owner === "multi-document" && exactSource(publication.compiled)
-          ? publication.compiled : undefined;
+        const graphCandidate = publication?.owner === "multi-document" ? publication.compiled : publication?.moduleCompiled;
+        const graphCoordinateCompiled = exactSource(graphCandidate) ? graphCandidate : undefined;
         const spellingAuthority = includeGraphCoordinates
           ? readReferenceSpellingAuthority(document, rawSource, compiled, publication) ?? undefined : undefined;
         return compiled || graphCoordinateCompiled ? { rawSource, source, compiled, graphCoordinateCompiled, spellingAuthority } : null;
