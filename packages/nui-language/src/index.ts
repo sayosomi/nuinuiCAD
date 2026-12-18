@@ -225,4 +225,5 @@ export { rootStageSlotForPick } from "./dsl/dslRootStageUnassignedReference";
 
 export { isUnassignedScalarGeometryName } from "./dsl/dslAngleUnassignedReference";
 
-export { selectLegacyPointAdditiveTarget, type SelectedLegacyPointAdditiveTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
+export { readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget, type SelectedLegacyPointAdditiveTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
+export { createSelectedNumericSpanProjection } from "./geometry/selectedNumericSpanProjection";

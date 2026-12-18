@@ -277,11 +277,11 @@ export const materializeNumericBindingElement = (
     }
     if (entryFailed) continue;
     materialized = setParameterValue(materialized, entry.parameterKey, { kind: "expression", expression });
-    const operatorSpan = spliceTrace?.finish(expression);
-    if (operatorSpan && selectedTarget) {
+    const projected = spliceTrace?.finish(expression);
+    if (projected && selectedTarget) {
       const applied = getParameterValue(materialized, entry.parameterKey) as NumericValue | undefined;
       if (applied && isNumericExpression(applied) && applied.expression === expression) {
-        legacyAdditiveOperator = { runtimeElementId: element.id, key: selectedTarget.key, expression, operatorSpan };
+        legacyAdditiveOperator = { runtimeElementId: element.id, key: selectedTarget.key, expression, ...projected };
       }
     }
   }

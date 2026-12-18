@@ -1,3 +1,4 @@
+import { createSelectedNumericSpanProjection } from "./selectedNumericSpanProjection";
 import type { CadElement, ElementId, NumericValue, PointAnchor } from "../types/geometry";
 import { derivedPointLabel } from "../model/pointAnchors";
 import { elementNameTokensForContext, elementQualifiedName } from "../model/elementNames";
@@ -259,23 +260,7 @@ export const traceSelectedNumericMeasurementNames = (
     edits.push({ start: name.start, end: name.end, replacementLength: name.elementId.length });
   }
   if (expression !== compiled) return null;
-  const offset = (position: number) => {
-    if (!Number.isSafeInteger(position) || position < 0 || position > authored.length) return null;
-    const before = authored.charCodeAt(position - 1);
-    const after = authored.charCodeAt(position);
-    if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) return null;
-    // A boundary inside a rewritten name cannot prove a source child.
-    if (edits.some(edit => edit.start < position && position < edit.end)) return null;
-    return edits.reduce((mapped, edit) => edit.end <= position
-      ? mapped + edit.replacementLength - (edit.end - edit.start) : mapped, position);
-  };
-  return {
-    project: (span: { start: number; end: number }) => {
-      const start = offset(span.start);
-      const end = offset(span.end);
-      return start === null || end === null || start >= end ? null : { start, end };
-    }
-  };
+  return createSelectedNumericSpanProjection(authored, compiled, edits);
 };
 
 export const normalizeNumericExpressionInput = (

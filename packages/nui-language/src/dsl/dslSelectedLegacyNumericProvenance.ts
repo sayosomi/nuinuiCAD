@@ -68,13 +68,14 @@ export const proveSelectedLegacyPointCoordinate = (
     names.sort((a, b) => a.start - b.start);
   }
   const trace = traceSelectedNumericMeasurementNames(authored, value.expression, names);
-  return trace && { sourceSpan, authored, normalized: value.expression, project: trace.project };
+  return trace && { sourceSpan, authored, normalized: value.expression, ...trace };
 };
 
 export type SelectedLegacyPointAdditiveTarget = {
   elementId: string;
   key: "x" | "y";
   sourceRevision: SourceSnapshot["sourceRevision"];
+  sourceOffset: number;
   expression: string;
   operator: "+" | "-";
   operatorSpan: { start: number; end: number };
@@ -92,12 +93,48 @@ export const selectLegacyPointAdditiveTarget = (
   sourceOffset: number
 ): SelectedLegacyPointAdditiveTarget | null => {
   const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, elementId, key);
-  if (!proof || !Number.isSafeInteger(sourceOffset) ||
+  if (!proof) return null;
+  return targetFromProof(proof, snapshot, elementId, key, sourceOffset);
+};
+
+const targetFromProof = (
+  proof: NonNullable<ReturnType<typeof proveSelectedLegacyPointCoordinate>>,
+  snapshot: SourceSnapshot,
+  elementId: string,
+  key: "x" | "y",
+  sourceOffset: number
+): SelectedLegacyPointAdditiveTarget | null => {
+  if (!Number.isSafeInteger(sourceOffset) ||
       sourceOffset < proof.sourceSpan.from || sourceOffset >= proof.sourceSpan.to) return null;
   const local = sourceOffset - proof.sourceSpan.from;
   const operator = proof.authored[local];
   if (operator !== "+" && operator !== "-") return null;
   const operatorSpan = proof.project({ start: local, end: local + 1 });
   if (!operatorSpan || proof.normalized.slice(operatorSpan.start, operatorSpan.end) !== operator) return null;
-  return { elementId, key, sourceRevision: snapshot.sourceRevision, expression: proof.normalized, operator, operatorSpan };
+  return { elementId, key, sourceRevision: snapshot.sourceRevision, sourceOffset, expression: proof.normalized, operator, operatorSpan };
+};
+
+
+/** Reads an already observed normalized reduction from the exact current Source.
+ * Values/terminal success are verified by the caller, not inferred from text. */
+export const readSelectedLegacyPointAdditiveExcerpt = (
+  compiled: CompiledDslDocument,
+  snapshot: SourceSnapshot,
+  target: SelectedLegacyPointAdditiveTarget,
+  normalizedReductionSpan: { start: number; end: number }
+) => {
+  if (target.sourceRevision !== snapshot.sourceRevision) return null;
+  const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, target.elementId, target.key);
+  if (!proof) return null;
+  const current = targetFromProof(proof, snapshot, target.elementId, target.key, target.sourceOffset);
+  if (!current || current.expression !== target.expression || current.operator !== target.operator ||
+      current.operatorSpan.start !== target.operatorSpan.start || current.operatorSpan.end !== target.operatorSpan.end ||
+      normalizedReductionSpan.start >= current.operatorSpan.start ||
+      normalizedReductionSpan.end <= current.operatorSpan.end) return null;
+  const authored = proof.reverseProject(normalizedReductionSpan);
+  if (!authored) return null;
+  return {
+    expression: proof.authored.slice(authored.start, authored.end),
+    sourceSpan: { from: proof.sourceSpan.from + authored.start, to: proof.sourceSpan.from + authored.end }
+  };
 };

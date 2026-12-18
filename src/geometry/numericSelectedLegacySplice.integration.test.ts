@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import {
-  emptyDocument, selectLegacyPointAdditiveTarget, type ScalarEvaluation
+  emptyDocument, readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget, type ScalarEvaluation
 } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { buildNumericBindingRuntimeEntries, materializeNumericBindingElement } from "./numericBindingRuntime";
@@ -67,10 +67,10 @@ it("#2152 projects each actual generated sidecar splice into the same runtime pa
         { target, sourceRevision: snapshot.sourceRevision, runtimeElementId: clone.id, ...overrides }
       );
 
-    for (const [target, expectedOffset, expected] of [
-      [firstTarget, normalizedMeasurement.length + 1, -9],
-      [secondTarget, normalizedMeasurement.length + 7, -9 + iteration],
-      [yTarget, 2, iteration + 12]
+    for (const [target, expectedOffset, expected, expectedExcerpt] of [
+      [firstTarget, normalizedMeasurement.length + 1, -9, "distance(A, B) + offset"],
+      [secondTarget, normalizedMeasurement.length + 7, -9 + iteration, "distance(A, B) + offset + i"],
+      [yTarget, 2, iteration + 12, "i - offset"]
     ] as const) {
       const result = materialize(target);
       if (!result.ok || result.element.type !== "freePoint") throw Error("materialization failed");
@@ -84,6 +84,23 @@ it("#2152 projects each actual generated sidecar splice into the same runtime pa
       });
       expect(parsed.additiveReduction?.value).toBe(expected);
       expect(parsed.value).toBe(target.key === "x" ? -9 + iteration : iteration + 12);
+      const consumed = parsed.additiveReduction!.span;
+      const normalized = projected.projectConsumedToNormalized(consumed)!;
+      const excerpt = readSelectedLegacyPointAdditiveExcerpt(doc, snapshot, target, normalized)!;
+      expect(excerpt.expression).toBe(expectedExcerpt);
+      expect(snapshot.normalizedSource.slice(excerpt.sourceSpan.from, excerpt.sourceSpan.to)).toBe(expectedExcerpt);
+      expect(readSelectedLegacyPointAdditiveExcerpt(doc, snapshot, { ...target, key: target.key === "x" ? "y" : "x" }, normalized)).toBeNull();
+      expect(readSelectedLegacyPointAdditiveExcerpt(doc, {
+        ...snapshot, sourceRevision: snapshot.sourceRevision + 1
+      }, target, normalized)).toBeNull();
+      if (target.key === "x") {
+        // The first normalized geometry ID begins at 9; its interior cannot
+        // map back to even a partial authored A operand.
+        expect(readSelectedLegacyPointAdditiveExcerpt(doc, snapshot, target, { ...normalized, start: 10 })).toBeNull();
+      } else {
+        // End in the middle of the inserted -12, after the real authored minus.
+        expect(projected.projectConsumedToNormalized({ ...consumed, end: consumed.end - 1 })).toBeNull();
+      }
     }
 
     for (const rejected of [
