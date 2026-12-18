@@ -2040,13 +2040,22 @@ a Layer. The builtin `default` is not
 publishable. This public slot creates no value export or drawable. It is
 available only as a Layer selector on an instance in `print` and `svg`.
 
-A relative path such as `Outline::Corner` can traverse ordinary Groups owned
-by the Module. The target cannot be a Group itself, a parameter, a nested
-instance’s member, an index or property, an expression, or a declaration
-inside a conditional or loop. The same declaration cannot be published
-twice. Placement within the Module is independent of declaration order;
-same-name mapping and a trailing comma are allowed. An absent or empty
+A relative declaration path such as `Outline::Corner` can traverse ordinary
+Groups owned by the Module. The same declaration cannot be published twice.
+Same-name mapping and a trailing comma are allowed. An absent or empty
 block publishes nothing.
+
+An explicit ordinary mapping may also publish an existing geometry operand,
+such as a generated named part, a public member of a nested instance, an
+endpoint, or a selected geometry occurrence. The right side must resolve in
+the table's ordinary Module scope and retains the exact `point`, `line`, or
+`path` type, source owner, and stage of the equivalent geometry read at that
+position. Index expressions evaluate in the defining instance; an invalid
+index does not select a different item. A whole collection, a Group, a scalar
+attribute, a preview-only drawable, and a construction or compound expression
+are not direct geometry exports. To construct a new value or explicitly widen
+its type, use a typed `const`. An operand export is read-only: it does not add
+a drawable or create another writable alias of an existing drawable.
 
 Callers use the public name, for example `foo.角`. An explicit reference to
 a private member gets the dedicated `module-private-member` visibility
@@ -2056,8 +2065,9 @@ The public entry and its internal target have separate source identities.
 Go to Definition from an external use lands on the entry’s left side; the
 right-side path segments resolve to their internal declarations. Find
 References and Rename on a public name use the public slot and its external
-uses, including external mutation selectors, not the backing name. Find
-References and Rename on an internal declaration use its internal references,
+uses (including mutation selectors where permitted for named drawables), not
+the backing name. Find References and Rename on an internal declaration use
+its internal references,
 including the relevant right-side export path segment, and never change the
 public slot or its external uses. A shorthand identifier has both identities.
 At that token, Go to Definition, Find References, Rename, and Hover select the
@@ -2066,7 +2076,8 @@ only the public name expands `Old` to `New: Old`; renaming only the backing
 name expands it to `Old: New`. Layer equivalents preserve both `layer`
 keywords in the expanded mapping. Formatting preserves the authored form.
 An export entry is not an executable declaration and does not create a new
-value, drawable, or runtime identity.
+drawable. A geometry-operand entry reads the existing value through its own
+public slot; the slot and the actual geometry owner remain distinct.
 
 The old Module member declaration modifier is not supported. File-level
 `export module`, `export record`, and `export alias::Name` are unchanged.

@@ -2823,6 +2823,15 @@ For a simple unqualified name, `export { Edge }` is shorthand for
 `export { Edge: Edge }`. Explicit and shorthand entries can be mixed;
 qualified targets still need the explicit mapping. Public names are unique in
 their own namespace; a declaration may appear only once.
+
+The right side of an explicit mapping can also be a geometry reference, such
+as `Outline::Cut.top`, `Inner.Edge`, `Seam#start`, or `Stitch[index]#end`.
+It has the same scope, stage, and `point` / `line` / `path` type as an ordinary
+read at the export table. Indexes use the defining instance's evaluated
+values. These exports do not add drawables and cannot be used as mutation
+targets. An invalid selection does not fall back to another item. Use a typed
+`const` to construct a new value or to widen a type explicitly; a scalar
+attribute or a whole collection is not a direct geometry reference export.
 An absent or empty block publishes nothing. The old `export` declaration prefix
 is not used for Module members.
 
