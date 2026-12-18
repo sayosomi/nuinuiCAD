@@ -974,3 +974,31 @@ it.each([["values[0]", 7], ["Use.paths[0]#length", 6]] as const)(
     expect(result.computedGeometry.get(point.id)).toMatchObject({ kind: "point", x: expected, y: 0 });
   }
 );
+
+it.each(["root", "module"] as const)("#2609 targets exactly one existing endpoint in a multiline %s edge", mode => {
+  const first = "Outer::Seam::A#end";
+  const second = "Seam::B#start";
+  const source = [
+    "nui 1", ...(mode === "module" ? ["module Draft() {"] : []),
+    "group Outer {", "group Seam {",
+    "line A = segment(start: (0, 0), end: (10, 0))",
+    "line B = segment(start: (8, -2), end: (8, 6))",
+    "edge [", "  " + first + ", // preserve", "  " + second, "](index: 0)",
+    "}", "}", ...(mode === "module" ? ["}", "instance Demo = Draft()"] : [])
+  ].join("\n");
+  const compiled = compileWithIds(source, 17, true);
+  expectNoCompilerErrors(compiled);
+  for (const operand of [first, second]) {
+    const from = source.indexOf(operand);
+    for (const offset of [0, 2, operand.indexOf("#") + 1]) {
+      const target = queryAt(source, compiled, from + offset);
+      expect(target).toMatchObject({
+        range: { from, to: from + operand.length }, role: "endpoint", expectedGeometryInterface: "point",
+        syntax: "transformationTarget", multiplicity: "single", selectionCount: { min: 1, max: 1 }
+      });
+      expect(target?.sourceAnchor.statementIndex).toBe(compiled.statements.findIndex(x => x.kind === "transformation"));
+    }
+  }
+  expect(queryAt(source, compiled, source.indexOf("preserve"))?.role).not.toBe("endpoint");
+  expect(queryAt(source, compiled, source.indexOf("index:") + 7)?.role).not.toBe("endpoint");
+});

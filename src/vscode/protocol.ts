@@ -14,6 +14,7 @@ import type { NormalizedSourceRange } from "@nuinuicad/nui-language";
 import type {
   DslCanvasRevealDegradation,
   DslCanvasRevealFailureReason,
+  DslCanvasRevealHiddenLayer,
   DslCanvasRevealSourceTarget
 } from "@nuinuicad/nui-language";
 import type { DslRevealRuntimeNavigationProjection } from "@nuinuicad/nui-language";
@@ -270,7 +271,7 @@ export type VscodeDocumentChangeReason = "edit" | "undo" | "redo";
 
 export type VscodeCanvasNavigationResult =
   | { type: "canvasNavigationResult"; requestId: number; status: "resolved"; degradations: readonly DslCanvasRevealDegradation[] }
-  | { type: "canvasNavigationResult"; requestId: number; status: "failed"; reason: DslCanvasRevealFailureReason }
+  | { type: "canvasNavigationResult"; requestId: number; status: "failed"; reason: DslCanvasRevealFailureReason; hiddenLayers?: readonly DslCanvasRevealHiddenLayer[] }
   | { type: "canvasNavigationResult"; requestId: number; status: "focused" };
 
 export type VscodeCanvasNavigationRequest =

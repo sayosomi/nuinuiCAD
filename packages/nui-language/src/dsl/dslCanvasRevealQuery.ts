@@ -20,6 +20,12 @@ export type DslCanvasRevealFailureReason =
   | "no-target"
   | "no-revealable-runtime-target";
 
+export type DslCanvasRevealHiddenLayer = {
+  id: string;
+  label: string;
+  control?: { kind: "individual" | "named"; label: string };
+};
+
 export type DslCanvasRevealRuntimeOmissionCause =
   | "hidden"
   | "disabled"

@@ -1,6 +1,7 @@
 import type {
   DslCanvasRevealDegradation,
   DslCanvasRevealFailureReason,
+  DslCanvasRevealHiddenLayer,
   DslCanvasRevealOwnerFallbackCause,
   DslCanvasRevealRuntimeOmissionCause
 } from "@nuinuicad/nui-language";
@@ -24,6 +25,7 @@ export type RevealInCanvasPresentationOutcome =
   | {
       status: "failed";
       reason: RevealInCanvasHostFailureReason;
+      hiddenLayers?: readonly DslCanvasRevealHiddenLayer[];
     };
 
 export type RevealInCanvasNotification = {
@@ -47,6 +49,18 @@ const revealInCanvasTranslationCatalog = {
   "reveal.failure.no-revealable-runtime-target": {
     en: "No current Canvas geometry can be revealed for this source target.",
     ja: "このソース対象に対応する、現在 Canvas で表示可能なジオメトリがありません。"
+  },
+  "reveal.failure.hidden-layer": {
+    en: "The geometry is hidden by the following layer settings: {layers}.",
+    ja: "レイヤー設定で図形が非表示になっています: {layers}。"
+  },
+  "reveal.failure.enable-layers": {
+    en: "Turn on {controls} to reveal it.",
+    ja: "{controls}をオンにしてください。"
+  },
+  "reveal.failure.named-layer-control": {
+    en: "the name setting for {label}",
+    ja: "{label}の名前設定"
   },
   "reveal.failure.analysis-unavailable": {
     en: "Reveal in Canvas is unavailable because source analysis is not ready.",
@@ -117,6 +131,21 @@ export const revealInCanvasNotificationFor = (
 ): RevealInCanvasNotification | null => {
   const translator = createTranslator(revealInCanvasTranslationCatalog, resolveLocale(displayLanguage));
   if (outcome.status === "failed") {
+    const layers = outcome.hiddenLayers;
+    if (outcome.reason === "no-revealable-runtime-target" && layers?.length) {
+      const ja = resolveLocale(displayLanguage) === "ja";
+      const quote = (label: string) => ja ? `「${label}」` : `“${label}”`;
+      const join = (labels: string[]) => labels.join(ja ? "、" : ", ");
+      const text = translator("reveal.failure.hidden-layer", {
+        layers: join(layers.map(layer => quote(layer.label)))
+      });
+      const instructions = layers.every(layer => layer.control) ? translator("reveal.failure.enable-layers", {
+        controls: join([...new Set(layers.flatMap(({ control }) => control ?
+          [control.kind === "named" ? translator("reveal.failure.named-layer-control", { label: quote(control.label) })
+            : quote(control.label)] : []))])
+      }) : undefined;
+      return { severity: "error", message: instructions ? `${text}${ja ? "" : " "}${instructions}` : text };
+    }
     return {
       severity: "error",
       message: translator(`reveal.failure.${outcome.reason}`)
