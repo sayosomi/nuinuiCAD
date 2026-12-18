@@ -3,7 +3,7 @@ import {
   emptyDocument, readSelectedLegacyCoordinateArithmeticExcerpt, selectLegacyCoordinateArithmeticTarget, type ScalarEvaluation
 } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
-import { buildNumericBindingRuntimeEntries, materializeNumericBindingElement } from "./numericBindingRuntime";
+import { buildNumericBindingRuntimeEntries, materializeNumericBindingElement, materializeSelectedLegacyNumericBindingElement } from "./numericBindingRuntime";
 import { evaluateNumericValue } from "./numericExpressionsRuntime";
 import { forGroupGeneratedElementId } from "./forGroupExpansion";
 import type { ComputedGeometry } from "../types/geometry";
@@ -62,9 +62,9 @@ it("#2152 projects each actual generated sidecar splice into the same runtime pa
       return { status: "ok", type: { kind: "number" }, value: { kind: "number", value: ref.name === "offset" ? -12 : iteration } };
     };
     const materialize = (target: typeof firstTarget, overrides: { runtimeElementId?: string; sourceRevision?: number } = {}) =>
-      materializeNumericBindingElement(
-        clone, entries, resolve, undefined, undefined, undefined, undefined, undefined, point, undefined, undefined,
-        { target, sourceRevision: snapshot.sourceRevision, runtimeElementId: clone.id, ...overrides }
+      materializeSelectedLegacyNumericBindingElement(
+        { target, sourceRevision: snapshot.sourceRevision, runtimeElementId: clone.id, ...overrides },
+        clone, entries, resolve, undefined, undefined, undefined, undefined, undefined, point
       );
 
     for (const [target, expectedOffset, expected, expectedExcerpt] of [
@@ -137,13 +137,48 @@ it("#2152 declines an inspection if a later sidecar on the same element fails", 
   const y = entries.find(entry => entry.parameterKey === "y")!;
   const malformedY = { ...y, references: [{ ...y.references[0]!, expressionEnd: 0 }, ...y.references.slice(1)] };
   let lookups = 0;
-  const rejected = materializeNumericBindingElement(
+  const rejected = materializeSelectedLegacyNumericBindingElement(
+    { target, sourceRevision: snapshot.sourceRevision, runtimeElementId: point.id },
     point, [x, malformedY],
     () => { lookups++; return { status: "ok", type: { kind: "number" }, value: { kind: "number", value: 1 } }; },
-    undefined, undefined, undefined, undefined, undefined, point, undefined, undefined,
-    { target, sourceRevision: snapshot.sourceRevision, runtimeElementId: point.id }
+    undefined, undefined, undefined, undefined, undefined, point
   );
   expect(lookups).toBeGreaterThan(x.references.length);
   expect(rejected.ok).toBe(false);
   expect(rejected).not.toHaveProperty("legacyArithmeticOperator");
+
+  const yTarget = selectLegacyCoordinateArithmeticTarget(doc, snapshot, point.id, "y", snapshot.normalizedSource.indexOf("- offset"))!;
+  const success = (id: string): ScalarEvaluation => ({ status: "ok", type: { kind: "number" },
+    value: { kind: "number", value: id === y.references[0]!.bindingId ? 2 : -12 } });
+  for (const { input, selection, recoverable, expectedCalls, errorCount } of [
+    { input: [x, y], selection: yTarget, recoverable: true,
+      expectedCalls: [x.references[1]!.bindingId, y.references[1]!.bindingId, y.references[0]!.bindingId], errorCount: 1 },
+    { input: [x, y], selection: target, recoverable: true,
+      expectedCalls: [x.references[1]!.bindingId, y.references[1]!.bindingId, y.references[0]!.bindingId], errorCount: 1 },
+    { input: [{ ...x, references: [{ ...x.references[1]!, expressionEnd: 0 }] }, y], selection: yTarget,
+      recoverable: false, expectedCalls: [x.references[1]!.bindingId], errorCount: 1 },
+    { input: [x, malformedY], selection: yTarget, recoverable: true,
+      expectedCalls: [x.references[1]!.bindingId, y.references[1]!.bindingId, y.references[0]!.bindingId], errorCount: 2 },
+    { input: [x, x, y], selection: target, recoverable: false,
+      expectedCalls: [...x.references].reverse().map(ref => ref.bindingId), errorCount: 1 }
+  ]) {
+    const control = (selected: boolean) => {
+      const calls: string[] = [];
+      const resolver = (id: string): ScalarEvaluation => {
+        calls.push(id);
+        return recoverable && calls.length === 1
+          ? { status: "ok", type: { kind: "boolean" }, value: { kind: "boolean", value: true } }
+          : success(id);
+      };
+      const result = selected ? materializeSelectedLegacyNumericBindingElement(
+        { target: selection, sourceRevision: snapshot.sourceRevision, runtimeElementId: point.id }, point, input, resolver
+      ) : materializeNumericBindingElement(point, input, resolver);
+      return { calls, result };
+    };
+    const ordinary = control(false);
+    expect(ordinary.calls).toEqual(expectedCalls);
+    expect(ordinary.result.ok).toBe(false);
+    if (!ordinary.result.ok) expect(ordinary.result.errors).toHaveLength(errorCount);
+    expect(control(true)).toEqual(ordinary);
+  }
 });

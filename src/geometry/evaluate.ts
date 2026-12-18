@@ -81,6 +81,7 @@ import {
 import {
   groupNumericBindingRuntimeEntriesByElement,
   materializeNumericBindingElement,
+  materializeSelectedLegacyNumericBindingElement,
   type NumericBindingRuntimeEntry,
   type TransformationNumericBindingRuntimeEntry
 } from "./numericBindingRuntime";
@@ -3638,8 +3639,9 @@ export const evaluateElements = (
             if (runtime.id !== frame.elementId || source?.id !== target.elementId ||
                 !entries?.some(entry => entry.parameterKey === target.key && entry.references.length && !entry.typedExpression) ||
                 !spendGeneratedInspectionWork?.(target.expression)) return ordinaryMaterialize(...args);
-            args[11] = { target, sourceRevision: target.sourceRevision, runtimeElementId: frame.elementId };
-            const result = ordinaryMaterialize(...args);
+            const result = materializeSelectedLegacyNumericBindingElement(
+              { target, sourceRevision: target.sourceRevision, runtimeElementId: frame.elementId }, ...args
+            );
             if (result.ok) splice = result.legacyArithmeticOperator;
             return result;
           };
