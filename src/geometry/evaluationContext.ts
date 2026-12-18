@@ -10,7 +10,7 @@ import type {
 } from "../types/geometry";
 import { elementDisplayName } from "@nuinuicad/nui-language";
 import { resolveDerivedPoint } from "../model/pointAnchors";
-import { evaluateNumericValue } from "./numericExpressions";
+import { evaluateNumericValue, evaluateSelectedNumericValue } from "./numericExpressions";
 import type { ComputedGeometryValueEntry } from "./evaluationTypes";
 import { geometryValuePoint } from "./geometryValueKernels";
 import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
@@ -122,19 +122,15 @@ export const numericError = (
   observation?: SelectedNumericObservation
 ) => {
   void computedGeometryValues;
-  const result = evaluateNumericValue({
-    value,
-    computedGeometry,
-    elementsById,
-    localVariables,
-    localVariableNames,
-    currentElement: element,
-    elements,
-    ...(observation?.consumedOperand ? { selectedConsumedValue: observation.operator }
-      : observation ? { selectedArithmeticOperator: observation.operator } : undefined)
-  });
+  const operands = { value, computedGeometry, elementsById, localVariables, localVariableNames,
+    currentElement: element, elements };
+  const result: ReturnType<typeof evaluateSelectedNumericValue> = observation
+    ? evaluateSelectedNumericValue(operands, observation.operator, observation.consumedOperand)
+    : evaluateNumericValue(operands);
   if (result.value !== undefined) {
-    if (observation && result.arithmeticReduction) observation.record(result.arithmeticReduction);
+    if (observation && result.arithmeticReduction) {
+      observation.record(result.arithmeticReduction);
+    }
     return result.value;
   }
 

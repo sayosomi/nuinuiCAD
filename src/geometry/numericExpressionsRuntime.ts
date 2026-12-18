@@ -335,19 +335,7 @@ export const numericComputedGeometrySupportsProperty = (
     property
   );
 
-export const evaluateNumericValue = ({
-  value,
-  computedGeometry,
-  baseTransformationGeometry,
-  transformationStageGeometry,
-  elementsById,
-  localVariables,
-  localVariableNames,
-  currentElement,
-  elements,
-  selectedArithmeticOperator,
-  selectedConsumedValue
-}: {
+type NumericEvaluationArgs = {
   value: NumericValue;
   computedGeometry: Map<ElementId, ComputedGeometry>;
   baseTransformationGeometry?: ReadonlyMap<ElementId, ComputedGeometry>;
@@ -357,9 +345,23 @@ export const evaluateNumericValue = ({
   localVariableNames?: Map<string, string>;
   currentElement?: CadElement;
   elements?: CadElement[];
-  selectedArithmeticOperator?: NumericArithmeticReductionSelection;
-  selectedConsumedValue?: NumericArithmeticReductionSelection;
-}): { value?: number; error?: NumericExpressionError; arithmeticReduction?: NumericArithmeticReduction } => {
+};
+type NumericEvaluation = { value?: number; error?: NumericExpressionError };
+type NumericParserConstructor = new (...args: ConstructorParameters<typeof Parser>) => Pick<Parser, "parse">;
+
+// Bind the parser constructor before evaluating a numeric operand. The normal
+// evaluator always uses Parser directly; only the selected lane wraps it.
+const createNumericEvaluator = (Parser: NumericParserConstructor) => ({
+  value,
+  computedGeometry,
+  baseTransformationGeometry,
+  transformationStageGeometry,
+  elementsById,
+  localVariables,
+  localVariableNames,
+  currentElement,
+  elements
+}: NumericEvaluationArgs): NumericEvaluation => {
   if (!isNumericExpression(value)) return { value };
 
   try {
@@ -556,11 +558,7 @@ export const evaluateNumericValue = ({
       if (length <= EPSILON) throw new Error(`${line.name} は長さ0のため点線距離を計算できません。`);
       return Math.abs(dx * (line.start.y - point.y) - (line.start.x - point.x) * dy) / length;
     }, (name) => localVariables?.get(name));
-    return selectedArithmeticOperator
-      ? parser.parseWithSelectedArithmeticReduction(selectedArithmeticOperator)
-      : selectedConsumedValue
-        ? parser.parseWithSelectedArithmeticReduction(selectedConsumedValue, true)
-        : { value: parser.parse() };
+    return { value: parser.parse() };
   } catch (error) {
     const typedError = error as Error & { dependencyId?: ElementId; dependencyName?: string };
     return {
@@ -571,6 +569,31 @@ export const evaluateNumericValue = ({
       }
     };
   }
+};
+
+export const evaluateNumericValue = createNumericEvaluator(Parser);
+
+export const evaluateSelectedNumericValue = (
+  options: NumericEvaluationArgs,
+  interval: NumericArithmeticReductionSelection,
+  consumedOperand = false
+): NumericEvaluation & { arithmeticReduction?: NumericArithmeticReduction } => {
+  let reduction: NumericArithmeticReduction | undefined;
+  // Composition is important: the selected parser calls its own parse()
+  // internally, so overriding it on the original instance would recurse.
+  class SelectedParser {
+    private readonly parser: Parser;
+    constructor(...args: ConstructorParameters<typeof Parser>) {
+      this.parser = new Parser(...args);
+    }
+    parse() {
+      const observed = this.parser.parseWithSelectedArithmeticReduction(interval, consumedOperand);
+      reduction = observed.arithmeticReduction;
+      return observed.value;
+    }
+  }
+  const result = createNumericEvaluator(SelectedParser)(options);
+  return reduction && result.value !== undefined ? { ...result, arithmeticReduction: reduction } : result;
 };
 
 type ResolveTextReferencesArgs = {

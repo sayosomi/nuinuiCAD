@@ -4,7 +4,7 @@ import {
 } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { buildNumericBindingRuntimeEntries, materializeNumericBindingElement, materializeSelectedLegacyNumericBindingElement } from "./numericBindingRuntime";
-import { evaluateNumericValue } from "./numericExpressionsRuntime";
+import { evaluateSelectedNumericValue } from "./numericExpressionsRuntime";
 import { forGroupGeneratedElementId } from "./forGroupExpansion";
 import type { ComputedGeometry } from "../types/geometry";
 
@@ -79,10 +79,9 @@ it("#2152 projects each actual generated sidecar splice into the same runtime pa
       expect(projected.key).toBe(target.key);
       expect(projected.operatorSpan).toEqual({ start: expectedOffset, end: expectedOffset + 1 });
       if (target.key !== "x" && target.key !== "y") throw Error("not a free point axis");
-      const parsed = evaluateNumericValue({
-        value: result.element[target.key], computedGeometry, elementsById: new Map(),
-        selectedArithmeticOperator: projected.operatorSpan
-      });
+      const parsed = evaluateSelectedNumericValue({
+        value: result.element[target.key], computedGeometry, elementsById: new Map()
+      }, projected.operatorSpan);
       expect(parsed.arithmeticReduction?.value).toBe(expected);
       expect(parsed.value).toBe(target.key === "x" ? -9 + iteration : iteration + 12);
       const consumed = parsed.arithmeticReduction!.span;
