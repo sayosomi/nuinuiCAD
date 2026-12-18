@@ -180,7 +180,9 @@ export const resolveModuleExportTable = <T, D>(
   const targetIds = new Set<string>();
   let invalid = false;
   for (const [entryIndex, entry] of block.entries.entries()) {
-    if (entry.unassignedDraftExcluded) continue;
+    // The declaration table does not resolve a geometry operand or use its
+    // first lexical segment as an implicit backing declaration.
+    if (entry.unassignedDraftExcluded || entry.referenceOperand) continue;
     const isLayer = entry.layerKeywordSpan !== undefined;
     if (isLayer !== (entry.publicLayerKeywordSpan !== undefined)) {
       invalid = true;

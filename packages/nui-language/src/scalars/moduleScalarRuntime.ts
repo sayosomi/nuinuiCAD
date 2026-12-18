@@ -9320,6 +9320,25 @@ export const compileModuleScalarRuntime = ({
   for (const context of contextsByKey.values()) {
     if (contextIsDisabled(context) || !contextIsReachable(context)) continue;
     for (const value of context.definition.localGeometryValues) addGeometryValueProgramEntry(value, context);
+    for (const exported of context.definition.exports) {
+      if (exported.kind !== "geometry" || exported.backingTarget?.kind !== "collectionIndex") continue;
+      const read = exported.sourceSlot?.geometryOperand;
+      if (!read) continue;
+      const position = runtimeEventPositionForValue(context.path, exported.exportedStatementIndex);
+      const target = read.expectedGeometryKind === "point"
+        ? lowerGeometryValuePoint(read, context, position)
+        : lowerGeometryValuePath(read, context, position);
+      if (target?.kind !== "target") continue;
+      geometryValueProgramEntries.push({
+        sourceStatementId: exported.exportedStatementId,
+        sourceStatementIndex: exported.exportedStatementIndex,
+        declaredInterfaceType: exported.interfaceType,
+        occurrence: { sourceStatementId: exported.exportedStatementId, instancePath: [...context.path] },
+        sourceExecutionPosition: position,
+        executionPosition: position,
+        construction: { kind: "reference", target: target.target }
+      });
+    }
     const recordAnalysis = sourceNamespaceForContext(context)?.recordSemanticAnalysis ?? undefined;
     for (const recordValue of context.definition.recordValues) {
       if (!recordValue.target || !recordValue.valueExpression || !recordValue.value.typeIdentity) continue;

@@ -494,6 +494,17 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     for (const slot of definition.sourceExportEntries ?? []) {
       if (slot.namePhysicalSpan?.sourceRevision !== compiled.spans.sourceMap.sourceRevision) continue;
       addPhysical(slot.namePhysicalSpan, publicSlotTarget(slot, definition.statementId), true);
+      if (slot.geometryOperand) {
+        const target = slot.geometryOperand.target;
+        if (target?.kind === "collectionIndex" && indexById.get(slot.targetStatementId) === slot.targetStatementIndex) {
+          const source = { kind: "moduleSource", statementId: slot.targetStatementId } as const;
+          addPhysical(nameSpanFor(compiled, slot.targetStatementIndex), source, true);
+          add(slot.blockStatementIndex, target.nameSpan, source);
+        } else {
+          addGeometryReference(compiled, slot.blockStatementIndex, slot.geometryOperand, add, addSourceTarget);
+        }
+        continue;
+      }
       for (const [i, targetId] of slot.declarationStatementIds.entries()) {
         const targetIndex = indexById.get(targetId);
         const range = slot.targetSegmentPhysicalSpans?.[i];
