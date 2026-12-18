@@ -565,7 +565,8 @@ impl ScalarMutationResolver<'_> {
                                     selected_generated_occurrence
                                 } else {
                                     selected_target.as_ref().is_some_and(|target| {
-                                        target.statement_id == next && target.for_group_template_element_id.is_none()
+                                        target.statement_id == next
+                                            && target.for_group_template_element_id.is_none()
                                     })
                                 }),
                         );

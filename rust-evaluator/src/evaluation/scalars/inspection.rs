@@ -1125,7 +1125,10 @@ impl InspectionSelector {
             };
             match selection.get("generatedNextTemplateId") {
                 Some(value) => {
-                    let Some(id) = value.as_str().filter(|id| !id.is_empty() && id.len() <= MAX_BYTES) else {
+                    let Some(id) = value
+                        .as_str()
+                        .filter(|id| !id.is_empty() && id.len() <= MAX_BYTES)
+                    else {
                         return;
                     };
                     parts.saturating_add(id.len())

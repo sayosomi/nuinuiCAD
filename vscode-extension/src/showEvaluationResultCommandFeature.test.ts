@@ -5100,14 +5100,32 @@ it.each([false,true])("#2160 registered Source proves only the last committed di
     });
     await harness.run();
     expect(harness.request).toHaveBeenCalledTimes(1);
-    expect(selectedRust?.inspectionResult).toEqual(selected.inspectionResult);
     const picker = harness.pickers.at(-1)!;
     if (lateFailure) {
+      expect(selectedRust?.inspectionResult).toEqual(selected.inspectionResult);
       expect(picker.items.map(i => i.label)).toEqual(["Close"]);
       picker.select(0);
       picker.accept();
       expect(mocks.clipboard).not.toHaveBeenCalled();
     } else {
+      const tsInspection = selected.inspectionResult;
+      const rustInspection = selectedRust?.inspectionResult;
+      expect(rustInspection?.status).toBe("ok");
+      if (tsInspection?.status !== "ok" || rustInspection?.status !== "ok") {
+        throw new Error("missing successful selected inspection");
+      }
+      expect(rustInspection.selector).toEqual(tsInspection.selector);
+      expect(tsInspection.nodes).toHaveLength(1);
+      expect(rustInspection.nodes).toHaveLength(1);
+      const tsNode = tsInspection.nodes[0]!;
+      const rustNode = rustInspection.nodes[0]!;
+      expect(rustNode.path).toEqual(tsNode.path);
+      expect(rustNode.span).toEqual(tsNode.span);
+      for (const result of [rustInspection.ownerRoot, rustNode.value]) {
+        expect(result.kind).toBe("number");
+        if (result.kind !== "number") throw new Error("missing selected angle");
+        expect(result.value).toBeCloseTo(expectAngle, 10);
+      }
       expect(picker.items).toHaveLength(1);
       const label = picker.items[0]!.label;
       expect(Number(label)).toBeCloseTo(expectAngle, 9);
