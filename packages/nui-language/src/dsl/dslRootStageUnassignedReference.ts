@@ -15,10 +15,12 @@ import { buildSourceLexicalNamespaceIndex, resolveSourceLexicalPath } from "./so
 
 export type RootStageUnassignedPhase = {
   ownerStatementId: string;
-  construction: "extend" | "move" | "mirrorMove";
+  construction: "edge" | "extend" | "move" | "mirrorMove";
   /** Private selection geometry only; never the current Canvas or Output. */
   headerCandidate: CompiledDslDocument;
   targetOwnerIds: ReadonlySet<string>;
+  /** Exact known Edge operand owners; a marker cannot pick either of a sibling's endpoints. */
+  edgeKnownOwnersByOrdinal?: ReadonlyMap<number, string>;
   pointOwnerIds: ReadonlySet<string>;
   slots: readonly GraphUnassignedReferenceTarget[];
 };
@@ -38,7 +40,11 @@ export const exactRootStageUnassignedSlots = (statement: StageStatement, authore
       statement.targets[0]?.span.end !== statement.targetSpan.end))) return [];
   const params = layout.pointParameters;
   const named = params.map(key => statement.attrs.filter(attr => attr.key === key));
-  if (statement.attrs.length !== params.length || named.some(matches => matches.length !== 1)) return [];
+  if (statement.construction === "edge") {
+    const index = statement.attrs[0];
+    if (statement.targets.length !== 2 || statement.attrs.length !== 1 ||
+        index?.key !== "index" || index.value !== "0") return [];
+  } else if (statement.attrs.length !== params.length || named.some(matches => matches.length !== 1)) return [];
   const slots: GraphUnassignedReferenceTarget[] = [];
   const collect = (value: string, logicalSpan: { start: number; end: number },
     physicalSpan: GraphUnassignedReferenceTarget["physicalSpan"] | null | undefined,
@@ -94,7 +100,7 @@ export const projectRootStageUnassignedReference = (
   if (operations.length !== 1 || !operation) return;
   const { index: statementIndex, statement } = operation;
   const construction = statement.construction;
-  if (construction !== "extend" && construction !== "move" && construction !== "mirrorMove") return;
+  if (construction !== "edge" && construction !== "extend" && construction !== "move" && construction !== "mirrorMove") return;
   const slots = exactRootStageUnassignedSlots(statement, authored);
   if (!slots.length || !options.stagedRootScalarReferenceRoles ||
       authored.statements.some(item => item.enclosing ||
@@ -145,21 +151,25 @@ export const projectRootStageUnassignedReference = (
     if (id && original < statementIndex && item?.kind === "element" && item.construction === "segment" &&
         item.category === "line" && source?.type === "line") targetOwnerIds.add(id);
   }
-  if (!targetOwnerIds.size) return;
+  if (targetOwnerIds.size < (construction === "edge" ? 2 : 1)) return;
   const affected = new Set<string>([ownerStatementId]);
+  const edgeKnownOwnersByOrdinal = construction === "edge" ? new Map<number, string>() : undefined;
+  const selectsEndpoint = construction === "extend" || construction === "edge";
   for (const [ordinal, operand] of statement.targets.entries()) {
     if (slots.some(slot => slot.phase === "stageHeader" && slot.stageOrdinal === ordinal)) {
       for (const owner of targetOwnerIds) affected.add(owner);
       continue;
     }
     const ordinary = parseDslSourceReference(operand.source);
-    const target = construction === "extend" ? parseDslAuthoredTransformationTarget(operand.source)
+    const target = selectsEndpoint ? parseDslAuthoredTransformationTarget(operand.source)
       : ordinary.kind === "valid" ? ordinary.reference : null;
     if (!target || target.path.absolute || target.path.segments.length !== 1 || target.occurrenceIndex !== null ||
-        (construction === "extend" ? target.property !== "start" && target.property !== "end" : target.property !== null)) return;
+        (selectsEndpoint ? target.property !== "start" && target.property !== "end" : target.property !== null)) return;
     const lookup = resolveSourceLexicalPath(namespace, statementIndex, target.path);
     if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
         !targetOwnerIds.has(lookup.declaration.statementId)) return;
+    if (edgeKnownOwnersByOrdinal && [...edgeKnownOwnersByOrdinal.values()].includes(lookup.declaration.statementId)) return;
+    edgeKnownOwnersByOrdinal?.set(ordinal, lookup.declaration.statementId);
     affected.add(lookup.declaration.statementId);
   }
   const possibleWrites = new Set(affected);
@@ -237,8 +247,8 @@ export const projectRootStageUnassignedReference = (
     const item = authored.statements[original];
     if (id && !affected.has(id) && item?.kind === "element" && item.category === "point") pointOwnerIds.add(id);
   }
-  if (!pointOwnerIds.size) return;
-  for (const attribute of statement.attrs) {
+  if (!pointOwnerIds.size && construction !== "edge") return;
+  for (const attribute of construction === "edge" ? [] : statement.attrs) {
     if (slots.some(slot => slot.phase === "stagePoint" && slot.label === attribute.key)) continue;
     const accepted = parseDslSourceReference(attribute.value);
     if (accepted.kind !== "valid" || accepted.reference.path.absolute || accepted.reference.path.segments.length !== 1 ||
@@ -249,6 +259,7 @@ export const projectRootStageUnassignedReference = (
   return {
     statementIndex, stableIds, namespace, sourceElements,
     draft: { compiled: independentCandidate, excludedStatementIds: affected,
-      rootStagePhase: { ownerStatementId, construction, headerCandidate: headerCandidate.compiled, targetOwnerIds, pointOwnerIds, slots } }
+      rootStagePhase: { ownerStatementId, construction, headerCandidate: headerCandidate.compiled, targetOwnerIds, pointOwnerIds, slots,
+        ...(edgeKnownOwnersByOrdinal ? { edgeKnownOwnersByOrdinal } : {}) } }
   };
 };

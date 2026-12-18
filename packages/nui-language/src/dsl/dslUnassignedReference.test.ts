@@ -254,3 +254,23 @@ it.each([
     assignedStatementIds: new Map(parsed.statements.map((_, index) => [index, `stage:${index}`])) });
   expect(candidate.unassignedReferenceDraft?.rootStagePhase).toBeUndefined();
 });
+
+describe("#2570 root Text anchor marker", () => {
+  it("recognizes only the exact named geometry value, not literal Text", () => {
+    const source = fixture + 'text Note = label(text: "literal <?>", anchor: <?>, size: 3)';
+    expect(marked(source)).toEqual([{name:"Note",key:"anchor",text:token,physical:[token],
+      kind:"unassignedReference",geometryInterface:"point",role:"geometry"}]);
+  });
+
+  it.each([
+    'text Note = label(text: "literal <?>", size: 3)',
+    'text Note = label(text: "literal <?>", anchor: (0,0), size: 3)',
+    'text Note = label(text: "literal <?>", anchor: "<?>" , size: 3)',
+    'text Note = label(text: "${<?>#length}", anchor: (0,0), size: 3)',
+    'text Note = label(text: "sample", anchor: (0,0), size: <?>)',
+    'group G {\n  text Note = label(text: "sample", anchor: <?>, size: 3)\n}',
+    'module M() {\n  text Note = label(text: "sample", anchor: <?>, size: 3)\n}'
+  ])("does not widen Text or an unrelated optional slot: %s", statement => {
+    expect(marked(fixture+statement)).toEqual([]);
+  });
+});

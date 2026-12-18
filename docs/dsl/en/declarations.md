@@ -117,6 +117,10 @@ to fill in. Select either marker in Source and use Reference Pick to replace
 it with a compatible Canvas reference. You can fill the markers in either
 order; each confirmed pick changes only that argument.
 
+A file-scope `text Note = label(text: "Note", anchor: <?>, size: 3)`
+can leave its anchor point for Reference Pick. A quoted `<?>` remains
+ordinary text, and the anchor marker does not change interpolation syntax.
+
 A marker can also occupy one item of a named geometry-reference list, as in
 `line Edge = polyline(points: [<?>, Corner, <?>])`. In a Bézier construction,
 it can occupy the `point` field of a `knot` while its numeric fields remain
@@ -139,6 +143,11 @@ a marker may stand in for the target, one target-list item, or either of the
 operation's two named point operands. For example, in
 `move [Guide, <?>](from: <?>, to: Destination)`, a pick fills only its selected
 slot. The other list items keep their order, including repeated targets.
+
+For a single ordinary root `edge [<?>, <?>](index: 0)`, each list item
+must be an endpoint of a different eligible segment. After one endpoint is
+chosen, the other pick excludes both endpoints of that same segment, not
+endpoints of other segments that happen to overlap.
 
 The same marker can be used for required single-geometry arguments in a
 Module call resolved in the same file or through a saved import. It also
