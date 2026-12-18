@@ -5234,7 +5234,13 @@ export const evaluateElements = (
                     forGroupId: graphCarryRoot.id, templateElementId: template, iterationIndex
                   });
                   if (activeForGroupElementIdMap.get(template) === exact && computedGeometry.has(exact)) {
-                    const row = forGroupGeneratedRows.findLast(row => row.generatedElementId === exact);
+                    let row: (typeof forGroupGeneratedRows)[number] | undefined;
+                    for (let index = forGroupGeneratedRows.length - 1; index >= 0; --index) {
+                      const candidate = forGroupGeneratedRows[index];
+                      if (candidate?.generatedElementId !== exact) continue;
+                      row = candidate;
+                      break;
+                    }
                     // This owner runs at the scheduled root of a Module
                     // caller, not as an occurrence of another for-group.
                     committed = row?.templateElementId === template && row.forGroupId === graphCarryRoot.id &&
