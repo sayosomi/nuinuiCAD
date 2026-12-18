@@ -160,7 +160,7 @@ export const proveSelectedLegacyPointCoordinate = (
   return trace && { key, sourceSpan, authored, normalized: value.expression, ...trace };
 };
 
-export type SelectedLegacyPointAdditiveTarget = {
+export type SelectedLegacyCoordinateArithmeticTarget = {
   elementId: string;
   key: LegacyCoordinateKey;
   sourceRevision: SourceSnapshot["sourceRevision"];
@@ -171,29 +171,29 @@ export type SelectedLegacyPointAdditiveTarget = {
 };
 
 /** Resolves an exact normalized-source caret inside the already selected coordinate.
- * Unary +/- candidates are deliberately not classified here: only the actual
- * runtime binary reduction may admit a value for the interval.
+ * Unary and binary signs share the authored token. Only the actual parser
+ * invocation identifies which operator consumed the selected interval.
  */
-export const selectLegacyPointAdditiveTarget = (
+export const selectLegacyCoordinateArithmeticTarget = (
   compiled: CompiledDslDocument,
   snapshot: SourceSnapshot,
   elementId: string,
   key: LegacyCoordinateKey,
   sourceOffset: number
-): SelectedLegacyPointAdditiveTarget | null => {
+): SelectedLegacyCoordinateArithmeticTarget | null => {
   const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, elementId, key);
   if (!proof) return null;
   return targetFromProof(proof, snapshot, elementId, key, sourceOffset);
 };
 
 /** Command caret path: resolves the one axis with one bounded list walk. */
-export const selectLegacyCoordinateAdditiveTargetAtCaret = (
+export const selectLegacyCoordinateArithmeticTargetAtCaret = (
   compiled: CompiledDslDocument,
   snapshot: SourceSnapshot,
   elementId: string,
   logicalOffset: number,
   physicalOffset: number
-): SelectedLegacyPointAdditiveTarget | null => {
+): SelectedLegacyCoordinateArithmeticTarget | null => {
   const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, elementId, undefined, logicalOffset);
   return proof && targetFromProof(proof, snapshot, elementId, proof.key, physicalOffset);
 };
@@ -204,7 +204,7 @@ const targetFromProof = (
   elementId: string,
   key: LegacyCoordinateKey,
   sourceOffset: number
-): SelectedLegacyPointAdditiveTarget | null => {
+): SelectedLegacyCoordinateArithmeticTarget | null => {
   if (!Number.isSafeInteger(sourceOffset) ||
       sourceOffset < proof.sourceSpan.from || sourceOffset >= proof.sourceSpan.to) return null;
   const local = sourceOffset - proof.sourceSpan.from;
@@ -218,10 +218,10 @@ const targetFromProof = (
 
 /** Reads an already observed normalized reduction from the exact current Source.
  * Values/terminal success are verified by the caller, not inferred from text. */
-export const prepareSelectedLegacyPointAdditiveExcerpt = (
+export const prepareSelectedLegacyCoordinateArithmeticExcerpt = (
   compiled: CompiledDslDocument,
   snapshot: SourceSnapshot,
-  target: SelectedLegacyPointAdditiveTarget
+  target: SelectedLegacyCoordinateArithmeticTarget
 ) => {
   if (target.sourceRevision !== snapshot.sourceRevision) return null;
   const proof = proveSelectedLegacyPointCoordinate(compiled, snapshot, target.elementId, target.key);
@@ -230,7 +230,9 @@ export const prepareSelectedLegacyPointAdditiveExcerpt = (
   if (!current || current.expression !== target.expression || current.operator !== target.operator ||
       current.operatorSpan.start !== target.operatorSpan.start || current.operatorSpan.end !== target.operatorSpan.end) return null;
   return (normalizedReductionSpan: { start: number; end: number }) => {
-    if (normalizedReductionSpan.start >= current.operatorSpan.start || normalizedReductionSpan.end <= current.operatorSpan.end) return null;
+    if (normalizedReductionSpan.start > current.operatorSpan.start ||
+        normalizedReductionSpan.end <= current.operatorSpan.end ||
+        normalizedReductionSpan.start === current.operatorSpan.start && current.operator !== "+" && current.operator !== "-") return null;
     const authored = proof.reverseProject(normalizedReductionSpan);
     if (!authored) return null;
     return {
@@ -240,9 +242,9 @@ export const prepareSelectedLegacyPointAdditiveExcerpt = (
   };
 };
 
-export const readSelectedLegacyPointAdditiveExcerpt = (
+export const readSelectedLegacyCoordinateArithmeticExcerpt = (
   compiled: CompiledDslDocument,
   snapshot: SourceSnapshot,
-  target: SelectedLegacyPointAdditiveTarget,
+  target: SelectedLegacyCoordinateArithmeticTarget,
   normalizedReductionSpan: { start: number; end: number }
-) => prepareSelectedLegacyPointAdditiveExcerpt(compiled, snapshot, target)?.(normalizedReductionSpan) ?? null;
+) => prepareSelectedLegacyCoordinateArithmeticExcerpt(compiled, snapshot, target)?.(normalizedReductionSpan) ?? null;

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import {
-  emptyDocument, readSelectedLegacyPointAdditiveExcerpt, selectLegacyPointAdditiveTarget, type ScalarEvaluation
+  emptyDocument, readSelectedLegacyCoordinateArithmeticExcerpt, selectLegacyCoordinateArithmeticTarget, type ScalarEvaluation
 } from "@nuinuicad/nui-language";
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { buildNumericBindingRuntimeEntries, materializeNumericBindingElement } from "./numericBindingRuntime";
@@ -45,12 +45,12 @@ it("#2152 projects each actual generated sidecar splice into the same runtime pa
   const first = snapshot.normalizedSource.indexOf("+ offset");
   const second = snapshot.normalizedSource.indexOf("+ i");
   const y = snapshot.normalizedSource.indexOf("- offset");
-  expect(selectLegacyPointAdditiveTarget(doc, snapshot, point.id, "y", first)).toBeNull();
-  expect(selectLegacyPointAdditiveTarget(doc, snapshot, point.id, "x", first + 1)).toBeNull();
-  expect(selectLegacyPointAdditiveTarget(doc, snapshot, point.id, "x", snapshot.normalizedSource.indexOf("-12"))).toBeNull();
-  const firstTarget = selectLegacyPointAdditiveTarget(doc, snapshot, point.id, "x", first)!;
-  const secondTarget = selectLegacyPointAdditiveTarget(doc, snapshot, point.id, "x", second)!;
-  const yTarget = selectLegacyPointAdditiveTarget(doc, snapshot, point.id, "y", y)!;
+  expect(selectLegacyCoordinateArithmeticTarget(doc, snapshot, point.id, "y", first)).toBeNull();
+  expect(selectLegacyCoordinateArithmeticTarget(doc, snapshot, point.id, "x", first + 1)).toBeNull();
+  expect(selectLegacyCoordinateArithmeticTarget(doc, snapshot, point.id, "x", snapshot.normalizedSource.indexOf("-12"))).toBeNull();
+  const firstTarget = selectLegacyCoordinateArithmeticTarget(doc, snapshot, point.id, "x", first)!;
+  const secondTarget = selectLegacyCoordinateArithmeticTarget(doc, snapshot, point.id, "x", second)!;
+  const yTarget = selectLegacyCoordinateArithmeticTarget(doc, snapshot, point.id, "y", y)!;
 
   for (const iteration of [0, 1]) {
     const clone = { ...point, id: forGroupGeneratedElementId({
@@ -74,29 +74,30 @@ it("#2152 projects each actual generated sidecar splice into the same runtime pa
     ] as const) {
       const result = materialize(target);
       if (!result.ok || result.element.type !== "freePoint") throw Error("materialization failed");
-      const projected = result.legacyAdditiveOperator!;
+      const projected = result.legacyArithmeticOperator!;
       expect(projected.runtimeElementId).toBe(clone.id);
       expect(projected.key).toBe(target.key);
       expect(projected.operatorSpan).toEqual({ start: expectedOffset, end: expectedOffset + 1 });
+      if (target.key !== "x" && target.key !== "y") throw Error("not a free point axis");
       const parsed = evaluateNumericValue({
         value: result.element[target.key], computedGeometry, elementsById: new Map(),
-        selectedAdditiveOperator: projected.operatorSpan
+        selectedArithmeticOperator: projected.operatorSpan
       });
-      expect(parsed.additiveReduction?.value).toBe(expected);
+      expect(parsed.arithmeticReduction?.value).toBe(expected);
       expect(parsed.value).toBe(target.key === "x" ? -9 + iteration : iteration + 12);
-      const consumed = parsed.additiveReduction!.span;
+      const consumed = parsed.arithmeticReduction!.span;
       const normalized = projected.projectConsumedToNormalized(consumed)!;
-      const excerpt = readSelectedLegacyPointAdditiveExcerpt(doc, snapshot, target, normalized)!;
+      const excerpt = readSelectedLegacyCoordinateArithmeticExcerpt(doc, snapshot, target, normalized)!;
       expect(excerpt.expression).toBe(expectedExcerpt);
       expect(snapshot.normalizedSource.slice(excerpt.sourceSpan.from, excerpt.sourceSpan.to)).toBe(expectedExcerpt);
-      expect(readSelectedLegacyPointAdditiveExcerpt(doc, snapshot, { ...target, key: target.key === "x" ? "y" : "x" }, normalized)).toBeNull();
-      expect(readSelectedLegacyPointAdditiveExcerpt(doc, {
+      expect(readSelectedLegacyCoordinateArithmeticExcerpt(doc, snapshot, { ...target, key: target.key === "x" ? "y" : "x" }, normalized)).toBeNull();
+      expect(readSelectedLegacyCoordinateArithmeticExcerpt(doc, {
         ...snapshot, sourceRevision: snapshot.sourceRevision + 1
       }, target, normalized)).toBeNull();
       if (target.key === "x") {
         // The first normalized geometry ID begins at 9; its interior cannot
         // map back to even a partial authored A operand.
-        expect(readSelectedLegacyPointAdditiveExcerpt(doc, snapshot, target, { ...normalized, start: 10 })).toBeNull();
+        expect(readSelectedLegacyCoordinateArithmeticExcerpt(doc, snapshot, target, { ...normalized, start: 10 })).toBeNull();
       } else {
         // End in the middle of the inserted -12, after the real authored minus.
         expect(projected.projectConsumedToNormalized({ ...consumed, end: consumed.end - 1 })).toBeNull();
@@ -110,10 +111,10 @@ it("#2152 projects each actual generated sidecar splice into the same runtime pa
       materialize({ ...firstTarget, elementId: a }),
       materialize({ ...firstTarget, operatorSpan: { start: normalizedMeasurement.length + 3, end: normalizedMeasurement.length + 4 } })
     ]) {
-      expect(rejected.ok && rejected.legacyAdditiveOperator).toBeUndefined();
+      expect(rejected.ok && rejected.legacyArithmeticOperator).toBeUndefined();
     }
     const untouched = materializeNumericBindingElement(clone, entries, resolve);
-    expect(untouched).not.toHaveProperty("legacyAdditiveOperator");
+    expect(untouched).not.toHaveProperty("legacyArithmeticOperator");
   }
 });
 
@@ -127,7 +128,7 @@ it("#2152 declines an inspection if a later sidecar on the same element fails", 
   const doc = compiled.doc;
   const point = doc.document.elements.find(element => element.name === "P")!;
   const snapshot = { normalizedSource: doc.spans.sourceMap.source, sourceRevision: doc.spans.sourceMap.sourceRevision };
-  const target = selectLegacyPointAdditiveTarget(doc, snapshot, point.id, "x", snapshot.normalizedSource.indexOf("+ i"))!;
+  const target = selectLegacyCoordinateArithmeticTarget(doc, snapshot, point.id, "x", snapshot.normalizedSource.indexOf("+ i"))!;
   const entries = buildNumericBindingRuntimeEntries({
     numericBindings: doc.numericBindings!,
     elementIdByStatementIndex: doc.statementMap.elementIdByStatementIndex
@@ -144,5 +145,5 @@ it("#2152 declines an inspection if a later sidecar on the same element fails", 
   );
   expect(lookups).toBeGreaterThan(x.references.length);
   expect(rejected.ok).toBe(false);
-  expect(rejected).not.toHaveProperty("legacyAdditiveOperator");
+  expect(rejected).not.toHaveProperty("legacyArithmeticOperator");
 });

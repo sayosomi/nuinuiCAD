@@ -2,7 +2,7 @@ import { isNumericArithmeticOperator, legacyBezierCoordinate } from "@nuinuicad/
 import {
   generatedLegacyRangeTerminalSelector, generatedLegacyRowForPayload, type GeneratedLegacyRangeInspection, type GeneratedLegacyRangeRow, type GeneratedLegacyRangeSelector
 } from "./generatedLegacyRangeInspection";
-import type { MaterializedLegacyAdditiveOperator } from "./numericSelectedLegacySplice";
+import type { MaterializedLegacyArithmeticOperator } from "./numericSelectedLegacySplice";
 import { parseModuleLoopInspectionBatchSelector, sameLocalLoopInspectionSelector } from "../scalars/localLoopInspectionPayload";
 import { moduleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import { createModuleLoopInspectionBatchCapture } from "../scalars/localLoopInspectionBatch";
@@ -2758,7 +2758,7 @@ export const evaluateElements = (
       ancestorOccurrencePath[0]?.iterationIndex === generatedFrame.ordinal &&
       numericEntriesForElement?.some(entry => entry.parameterKey === admittedGenerated.source.key &&
         entry.references.length && !entry.typedExpression) ? admittedGenerated.source : undefined;
-    let generatedSplice: MaterializedLegacyAdditiveOperator | undefined;
+    let generatedSplice: MaterializedLegacyArithmeticOperator | undefined;
     const rawLiteralSlot = selectedCoordinate?.ownerKind === "drawableNumericLiteral"
       ? getParameterValue(element, selectedCoordinate.parameterKey) : undefined;
     const canObserveLiteral = selectedCoordinate?.ownerKind === "drawableNumericLiteral" &&
@@ -2814,7 +2814,7 @@ export const evaluateElements = (
         errors.push(...materialized.errors);
         return;
       }
-      generatedSplice = materialized.legacyAdditiveOperator;
+      generatedSplice = materialized.legacyArithmeticOperator;
       element = materialized.element;
       runtimeElementsById.set(element.id, element);
     }

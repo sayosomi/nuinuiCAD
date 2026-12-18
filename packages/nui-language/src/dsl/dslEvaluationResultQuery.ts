@@ -1,7 +1,7 @@
 import { isNumericArithmeticOperator } from "../geometry/numericExpressionParser";
 import {
-  selectLegacyCoordinateAdditiveTargetAtCaret, type LegacyCoordinateKey, proveSelectedLegacyPointCoordinate, readSelectedLegacyPointAdditiveExcerpt,
-  type SelectedLegacyPointAdditiveTarget
+  selectLegacyCoordinateArithmeticTargetAtCaret, type LegacyCoordinateKey, proveSelectedLegacyPointCoordinate, readSelectedLegacyCoordinateArithmeticExcerpt,
+  type SelectedLegacyCoordinateArithmeticTarget
 } from "./dslSelectedLegacyNumericProvenance";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import type { MultiDocumentSourceArtifact } from "../document/multiDocumentImportGraph";
@@ -4445,7 +4445,7 @@ export type SelectedLegacyNumericInspectionSelector = {
 };
 export type DslSelectedLegacyNumericEvaluationTarget = {
   selector: SelectedLegacyNumericInspectionSelector;
-  source: SelectedLegacyPointAdditiveTarget;
+  source: SelectedLegacyCoordinateArithmeticTarget;
 };
 export type SelectedLegacyNumericInspectionResult = {
   selector: SelectedLegacyNumericInspectionSelector;
@@ -4462,8 +4462,8 @@ export type SelectedLegacyNumericInspectionResult = {
   }
 );
 
-const legacyAdditiveSelector = (
-  compiled: CompiledDslDocument, source: SelectedLegacyPointAdditiveTarget
+const legacyArithmeticSelector = (
+  compiled: CompiledDslDocument, source: SelectedLegacyCoordinateArithmeticTarget
 ): SelectedLegacyNumericInspectionSelector => ({
   ownerKind: "drawableLegacyNumeric",
   mode: compiled.bindingVersions?.requiresExecutionOrdering ? "ordered" : "ordinary",
@@ -4503,11 +4503,11 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
   let work = maxInspectionBytes;
   const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
   if (!site || !compiled.statementMap) return null;
-  let hit: SelectedLegacyPointAdditiveTarget | undefined;
+  let hit: SelectedLegacyCoordinateArithmeticTarget | undefined;
   for (let index = site.start; index < site.end; index++) {
     const id = compiled.statementMap.elementIdByStatementIndex.get(index);
     if (!id || !admitsRootLegacyCoordinateInspection(compiled, id)) continue;
-    const source = selectLegacyCoordinateAdditiveTargetAtCaret(compiled, {
+    const source = selectLegacyCoordinateArithmeticTargetAtCaret(compiled, {
       sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
     }, id, site.local, site.offset);
     if (!source || !admitsRootLegacyCoordinateInspection(compiled, id, source.key)) continue;
@@ -4515,7 +4515,7 @@ export const queryDslSelectedLegacyNumericEvaluationResult = (
     hit = source;
   }
   const source = hit ?? null;
-  return source && { source, selector: legacyAdditiveSelector(compiled, source) };
+  return source && { source, selector: legacyArithmeticSelector(compiled, source) };
 };
 
 /** Re-prove only the selected compiled root slot before the Host prepares an
@@ -4545,7 +4545,7 @@ export type DslGeneratedLegacyRangeTarget = {
   scopeId: string;
   iterationBindingId: string;
   templateStatementId: string;
-  source: SelectedLegacyPointAdditiveTarget & { key: "x" | "y" };
+  source: SelectedLegacyCoordinateArithmeticTarget & { key: "x" | "y" };
 };
 
 export const queryDslGeneratedLegacyRangeTarget = (
@@ -4586,7 +4586,7 @@ export const queryDslGeneratedLegacyRangeTarget = (
       binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId ||
       binder.declaredType?.kind !== "number" || binder.name !== slot.name ||
       !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
-  const source = selectLegacyCoordinateAdditiveTargetAtCaret(compiled, {
+  const source = selectLegacyCoordinateArithmeticTargetAtCaret(compiled, {
     sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
   }, template.id, site.local, site.offset);
   if (!source || (source.key !== "x" && source.key !== "y")) return null;
@@ -4603,7 +4603,7 @@ export const readDslSelectedLegacyNumericInspectionRow = (
   result: ScalarInspectionResult | SelectedLegacyNumericInspectionResult | undefined
 ) => {
   if (!admitsRootLegacyCoordinateInspection(compiled, target.source.elementId, target.source.key)) return null;
-  const expected = legacyAdditiveSelector(compiled, target.source);
+  const expected = legacyArithmeticSelector(compiled, target.source);
   if (result?.status !== "ok" || result.selector.ownerKind !== "drawableLegacyNumeric" || !sameSelectedLegacySelector(target.selector, expected) ||
       !sameSelectedLegacySelector(result.selector, expected) ||
       result.ownerRoot.kind !== "number" || !Number.isFinite(result.ownerRoot.value) ||
@@ -4611,7 +4611,7 @@ export const readDslSelectedLegacyNumericInspectionRow = (
   const node = result.nodes[0]!;
   if (node.path.length !== 0 || node.value.kind !== "number" || !Number.isFinite(node.value.value)) return null;
   const map = compiled.spans.sourceMap;
-  const excerpt = readSelectedLegacyPointAdditiveExcerpt(compiled, {
+  const excerpt = readSelectedLegacyCoordinateArithmeticExcerpt(compiled, {
     sourceRevision: map.sourceRevision, normalizedSource: map.source
   }, target.source, node.span);
   return excerpt && { ...excerpt, value: node.value };

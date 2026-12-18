@@ -527,7 +527,7 @@ impl DrawableNumericInspectionSelector {
             || !owner_root.is_finite()
             || !child.is_finite()
             || !self.root_span.contains(span)
-            || span.start >= self.target_span.start
+            || span.start > self.target_span.start
             || self.target_span.end >= span.end
             || self.bound()?.checked_add(256)? > MAX_BYTES
         {
@@ -648,7 +648,6 @@ impl DrawableNumericInspectionSelector {
                             selector.parameter_key(),
                         )
                     || selector.target_span.end - selector.target_span.start != 1
-                    || selector.root_span.start == selector.target_span.start
                     || selector.root_span.end == selector.target_span.end)
             || selector.bound()? > MAX_BYTES
         {

@@ -129,10 +129,10 @@ export const numericError = (
     localVariableNames,
     currentElement: element,
     elements,
-    ...(observation ? { selectedAdditiveOperator: observation.operator } : undefined)
+    ...(observation ? { selectedArithmeticOperator: observation.operator } : undefined)
   });
   if (result.value !== undefined) {
-    if (observation && result.additiveReduction) observation.record(result.additiveReduction);
+    if (observation && result.arithmeticReduction) observation.record(result.arithmeticReduction);
     return result.value;
   }
 

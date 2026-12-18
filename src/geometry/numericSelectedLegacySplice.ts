@@ -1,14 +1,14 @@
-import { createSelectedNumericSpanProjection, type SelectedLegacyPointAdditiveTarget } from "@nuinuicad/nui-language";
+import { createSelectedNumericSpanProjection, type SelectedLegacyCoordinateArithmeticTarget } from "@nuinuicad/nui-language";
 
 export type SelectedLegacySpliceRequest = {
-  target: SelectedLegacyPointAdditiveTarget;
-  sourceRevision: SelectedLegacyPointAdditiveTarget["sourceRevision"];
+  target: SelectedLegacyCoordinateArithmeticTarget;
+  sourceRevision: SelectedLegacyCoordinateArithmeticTarget["sourceRevision"];
   runtimeElementId: string;
 };
 
-export type MaterializedLegacyAdditiveOperator = {
+export type MaterializedLegacyArithmeticOperator = {
   runtimeElementId: string;
-  key: SelectedLegacyPointAdditiveTarget["key"];
+  key: SelectedLegacyCoordinateArithmeticTarget["key"];
   expression: string;
   operatorSpan: { start: number; end: number };
   projectConsumedToNormalized: (span: { start: number; end: number }) => { start: number; end: number } | null;
@@ -16,7 +16,7 @@ export type MaterializedLegacyAdditiveOperator = {
 
 /** Only created for an exact selected entry. The caller supplies successful
  * splice events from the existing materialization, in execution order. */
-export const traceSelectedLegacySplices = (target: SelectedLegacyPointAdditiveTarget) => {
+export const traceSelectedLegacySplices = (target: SelectedLegacyCoordinateArithmeticTarget) => {
   let { start, end } = target.operatorSpan;
   let previousStart = target.expression.length;
   const edits: { start: number; end: number; replacementLength: number }[] = [];

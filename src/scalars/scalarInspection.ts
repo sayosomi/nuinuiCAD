@@ -702,7 +702,7 @@ export const parseScalarInspectionResult = (value: unknown): ScalarInspectionRes
     if (nodes.length !== 1 || !keys(node, ["path", "span", "value"]) ||
         !Array.isArray(node.path) || node.path.length || !spanValid(node.span) ||
         node.span.start < selector.rootSpan.start || node.span.end > selector.rootSpan.end ||
-        node.span.start >= selector.targetSpan.start || node.span.end <= selector.targetSpan.end ||
+        node.span.start > selector.targetSpan.start || node.span.end <= selector.targetSpan.end ||
         !valueValid(node.value) || node.value.kind !== "number") return undefined;
     return new TextEncoder().encode(JSON.stringify(value)).length <= MAX_BYTES
       ? { selector, status, ownerRoot, nodes: [{ path: [], span: node.span, value: node.value }] } : undefined;

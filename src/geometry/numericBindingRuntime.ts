@@ -25,7 +25,7 @@ import { numericLiteralForExpression } from "@nuinuicad/nui-language";
 import type { ScalarInspectionFrame } from "../scalars/scalarInspection";
 import { runtimeIssueMessage } from "../scalars/runtimeIssueMessages";
 import {
-  traceSelectedLegacySplices, type MaterializedLegacyAdditiveOperator, type SelectedLegacySpliceRequest
+  traceSelectedLegacySplices, type MaterializedLegacyArithmeticOperator, type SelectedLegacySpliceRequest
 } from "./numericSelectedLegacySplice";
 
 export type NumericBindingRuntimeEntry = {
@@ -152,7 +152,7 @@ type NumericBindingOptionalMemberResolveFn = (
 ) => ScalarEvaluation;
 
 export type NumericMaterializationResult =
-  | { ok: true; element: CadElement; legacyAdditiveOperator?: MaterializedLegacyAdditiveOperator }
+  | { ok: true; element: CadElement; legacyArithmeticOperator?: MaterializedLegacyArithmeticOperator }
   | { ok: false; errors: DependencyError[] };
 
 const mappingFailure = (element: CadElement, parameterKey: string) =>
@@ -213,14 +213,14 @@ export const materializeNumericBindingElement = (
     (canonicalSourceElement ?? element).id === selectedLegacySplice.target.elementId
     ? selectedLegacySplice.target : undefined;
   let selectedEntrySeen = false;
-  let legacyAdditiveOperator: MaterializedLegacyAdditiveOperator | undefined;
+  let legacyArithmeticOperator: MaterializedLegacyArithmeticOperator | undefined;
   for (const entry of entries) {
     const selectedSlot = selectedTarget && entry.parameterKey === selectedTarget.key;
     const selectedEntry = selectedSlot && !selectedEntrySeen &&
       entry.elementId === selectedTarget.elementId && entry.expression === selectedTarget.expression;
     if (selectedSlot) {
       selectedEntrySeen = true;
-      legacyAdditiveOperator = undefined;
+      legacyArithmeticOperator = undefined;
     }
     let entryFailed = false;
     // Generated clones may remap normalized geometry tokens. Validate typed
@@ -281,12 +281,12 @@ export const materializeNumericBindingElement = (
     if (projected && selectedTarget) {
       const applied = getParameterValue(materialized, entry.parameterKey) as NumericValue | undefined;
       if (applied && isNumericExpression(applied) && applied.expression === expression) {
-        legacyAdditiveOperator = { runtimeElementId: element.id, key: selectedTarget.key, expression, ...projected };
+        legacyArithmeticOperator = { runtimeElementId: element.id, key: selectedTarget.key, expression, ...projected };
       }
     }
   }
   if (errors.length > 0) return { ok: false, errors };
-  return legacyAdditiveOperator
-    ? { ok: true, element: materialized, legacyAdditiveOperator }
+  return legacyArithmeticOperator
+    ? { ok: true, element: materialized, legacyArithmeticOperator }
     : { ok: true, element: materialized };
 };

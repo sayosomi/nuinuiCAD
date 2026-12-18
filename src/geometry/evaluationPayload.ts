@@ -529,7 +529,8 @@ export const evaluationPayloadToResult = (
 ): EvaluationResultWithDrawingModifierInspection => ({
   ...inspectionFieldFor(payload.inspectionResult),
   ...localLoopInspectionFieldFor(payload.localLoopInspectionResult),
-  ...generatedLegacyRangeFieldFor(payload.generatedLegacyRangeInspectionResult),
+  ...(payload.generatedLegacyRangeInspectionResult === undefined ? {}
+    : generatedLegacyRangeFieldFor(payload.generatedLegacyRangeInspectionResult)),
   ...moduleLoopInspectionBatchFieldFor(payload.moduleLoopInspectionBatchResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
   mirrorCopyPreviews: new Map((payload.mirrorCopyPreviews ?? []).map(({ elementId, preview }) => [elementId, preview])),

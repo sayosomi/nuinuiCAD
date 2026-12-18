@@ -134,21 +134,21 @@ describe("#2152 same-parse additive reduction", () => {
     const expression = "distance(A, B) + -12 + 1";
     let calls = 0;
     const measurement = () => { calls++; return 3; };
-    expect(parser(expression, measurement).parseWithSelectedAdditiveReduction({ start: 15, end: 16 }))
-      .toEqual({ value: -8, additiveReduction: { span: { start: 0, end: 20 }, value: -9 } });
+    expect(parser(expression, measurement).parseWithSelectedArithmeticReduction({ start: 15, end: 16 }))
+      .toEqual({ value: -8, arithmeticReduction: { span: { start: 0, end: 20 }, value: -9 } });
     expect(calls).toBe(1);
-    expect(parser(expression, measurement).parseWithSelectedAdditiveReduction({ start: 21, end: 22 }))
-      .toEqual({ value: -8, additiveReduction: { span: { start: 0, end: 24 }, value: -8 } });
+    expect(parser(expression, measurement).parseWithSelectedArithmeticReduction({ start: 21, end: 22 }))
+      .toEqual({ value: -8, arithmeticReduction: { span: { start: 0, end: 24 }, value: -8 } });
     expect(calls).toBe(2);
     expect(parser(expression).parse()).toBe(-8);
   });
 
   it("does not observe wrong ranges, unary signs, or a finite child of an invalid root", () => {
-    expect(parser("2 + -3").parseWithSelectedAdditiveReduction({ start: 2, end: 4 })).toEqual({ value: -1 });
-    expect(parser("2 + -3").parseWithSelectedAdditiveReduction({ start: 4, end: 5 })).toEqual({ value: -1 });
-    expect(() => parser("2 + 3 + 1 / 0").parseWithSelectedAdditiveReduction({ start: 2, end: 3 })).toThrow();
-    expect(() => parser("2 + 3 4").parseWithSelectedAdditiveReduction({ start: 2, end: 3 })).toThrow();
+    expect(parser("2 + -3").parseWithSelectedArithmeticReduction({ start: 2, end: 4 })).toEqual({ value: -1 });
+    expect(parser("2 + -3").parseWithSelectedArithmeticReduction({ start: 4, end: 5 })).toEqual({ value: -1 });
+    expect(() => parser("2 + 3 + 1 / 0").parseWithSelectedArithmeticReduction({ start: 2, end: 3 })).toThrow();
+    expect(() => parser("2 + 3 4").parseWithSelectedArithmeticReduction({ start: 2, end: 3 })).toThrow();
     expect(parser("2 + 3 + distance(A, B)", () => Infinity)
-      .parseWithSelectedAdditiveReduction({ start: 2, end: 3 })).toEqual({ value: Infinity });
+      .parseWithSelectedArithmeticReduction({ start: 2, end: 3 })).toEqual({ value: Infinity });
   });
 });
