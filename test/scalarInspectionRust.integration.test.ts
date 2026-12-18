@@ -64,6 +64,56 @@ it("#2152 observes only the requested legacy operation in the real committed coo
   }
 });
 
+it("#2152 keeps equal-valued generated frames distinct before a selected legacy observation", async () => {
+  const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: provided });
+  const source = [
+    "nui 1", "// 縫い代🧵",
+    "point A = coordinate(x: 0, y: 0)",
+    "point B = coordinate(x: 0, y: 3)",
+    "const offset: number = -12",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  point P = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
+    "  point Q = coordinate(x: distance(A, B) + offset + i, y: i - offset)",
+    "}"
+  ].join("\r\n");
+  try {
+    const fixture = fixtureFromSource(source, true);
+    const options = optionsFor(fixture);
+    const templates = fixture.elements.filter(element => element.name === "P" || element.name === "Q");
+    expect(templates).toHaveLength(2);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    for (const template of templates) {
+      const entry = wire.scalarExpressionPayload?.numericBindings?.find(binding =>
+        binding.elementId === template.id && binding.parameterKey === "x");
+      expect(entry?.references).toHaveLength(2);
+      expect(entry).not.toHaveProperty("typedExpression");
+    }
+    for (const payload of [
+      evaluateElementsReferencePayload(fixture.elements, options),
+      await rust.evaluateInput(wire)
+    ]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload).not.toHaveProperty("inspectionResult");
+      const result = evaluationPayloadToResult(payload);
+      const all = new Set<string>();
+      for (const template of templates) {
+        const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id) ?? [];
+        expect(rows.map(row => row.occurrencePath.map(step => step.iterationIndex))).toEqual([[0], [1]]);
+        for (const row of rows) all.add(row.generatedElementId);
+        expect(rows.map(row => result.computedGeometry.get(row.generatedElementId))).toEqual([
+          expect.objectContaining({ kind: "point", x: -9, y: 12 }),
+          expect.objectContaining({ kind: "point", x: -8, y: 13 })
+        ]);
+      }
+      expect(all.size).toBe(4);
+    }
+  } finally {
+    await rust.dispose();
+  }
+});
+
 it("#1943 observes the actual Rust move for compound input and a carrier-relative coordinate", async () => {
   const provided = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof provided !== "string" || !isAbsolute(provided)) throw new Error("missing immutable Rust stdio binary");
