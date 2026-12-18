@@ -2704,7 +2704,7 @@ export const evaluateElements = (
     // Only an exact root with an unmaterialized legacy operand is admitted.
     // Generated and same-slot sidecars need independent carrier/frame evidence.
     const legacySelected = legacySelector?.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
-      legacySelector.elementId === element.id && (element.type === "freePoint" || element.type === "line") &&
+      legacySelector.elementId === element.id && (element.type === "freePoint" || element.type === "line" && !linearMutationEnabled) &&
       !element.parentGroupId && !sourceElement && !ancestorOccurrencePath.length && ++legacyAttempts === 1 &&
       !numericEntriesForElement?.some(entry => entry.parameterKey === legacySelector.parameterKey)
       ? legacySelector : undefined;

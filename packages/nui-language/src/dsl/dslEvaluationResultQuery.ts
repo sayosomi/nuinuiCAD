@@ -4486,7 +4486,8 @@ const admitsRootLegacyCoordinateInspection = (compiled: CompiledDslDocument, id:
   const statement = compiled.statements[index];
   const element = compiled.sourceElementsByStatementIndex.get(index);
   return statement?.kind === "element" && statement.enclosing === null &&
-    element?.id === id && !element.parentGroupId && (element.type === "freePoint" || element.type === "line");
+    element?.id === id && !element.parentGroupId &&
+    (element.type === "freePoint" || element.type === "line" && !compiled.bindingVersions?.requiresExecutionOrdering);
 };
 
 /** Internal selected-source query. The caller must check existing typed and
