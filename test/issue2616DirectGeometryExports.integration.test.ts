@@ -471,3 +471,55 @@ it("exports distinct public members of an instance parameter with the ordinary p
     await client.dispose();
   }
 });
+
+it("exports record fields and construction inputs with the ordinary per-instance read", async () => {
+  const { queryDslDefinition } = await import("@nuinuicad/nui-language");
+  const source = [
+    "nui 1", "record Box(P: point, Q: point)",
+    "module Reads(Via: Box) {",
+    " const Local: Box = Via",
+    " point FirstRead = offset(from: Via.P, dx: 0, dy: 0)",
+    " point SecondRead = offset(from: Via.Q, dx: 0, dy: 0)",
+    " point LocalRead = offset(from: Local.Q, dx: 0, dy: 0)",
+    " point Shifted = offset(from: Via.P, dx: 5, dy: 0)",
+    " point OriginRead = offset(from: Shifted#input#from, dx: 0, dy: 0)",
+    " export { Origin: Shifted#input#from, OriginRead, First: Via.P, Second: Via.Q, Copy: Local.Q, FirstRead, SecondRead, CopyRead: LocalRead }", "}",
+    "point A = coordinate(x: 3, y: 4)", "point B = coordinate(x: 20, y: 9)",
+    "const Forward: Box = Box(P: A, Q: B)", "const Reverse: Box = Box(P: B, Q: A)",
+    "instance X = Reads(Via: Forward)", "instance Y = Reads(Via: Reverse)",
+    ...["X","Y"].flatMap(instance=>["Origin","OriginRead","First","Second","Copy","FirstRead","SecondRead","CopyRead"].map(name=>
+      "point "+instance+name+" = offset(from: "+instance+"."+name+", dx: 0, dy: 0)"))
+  ].join("\n");
+  const current = fixtureFromSource(source,true);
+  const compiled = current.compiled!.currentCompiled;
+  expect(compiled.diagnostics.filter(row=>row.severity==="error")).toEqual([]);
+  const definition = compiled.moduleSemanticAnalysis?.definitions.find(row=>row.name==="Reads");
+  expect(definition?.exports.find(row=>row.name==="First")).toMatchObject({
+    kind:"geometry",interfaceType:"point",backingTarget:{kind:"recordFieldValue",fieldName:"P",record:{kind:"recordParameter",parameterIndex:0}}
+  });
+  const rhs = source.indexOf("Via.P",source.indexOf("export { Origin"));
+  const parameter = source.indexOf("Via: Box");
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  expect(queryDslDefinition({source:{normalizedSource:source,sourceRevision},semantic:{compiled,sourceRevision},
+    position:rhs+1})?.declarationRange).toEqual({from:parameter,to:parameter+"Via".length});
+  for (const name of ["Local", "Shifted"]) {
+    const from = source.indexOf(name);
+    expect(queryDslDefinition({source:{normalizedSource:source,sourceRevision},semantic:{compiled,sourceRevision},
+      position:source.indexOf(name,source.indexOf("export { Origin"))+1})?.declarationRange).toEqual({from,to:from+name.length});
+  }
+  const options = optionsFor(current);
+  const client = createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath")});
+  try {
+    for (const payload of [evaluateElementsReferencePayload(current.elements,options),await client.evaluate(current.elements,options)]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const point = (name: string) => result.computedGeometry.get(current.elements.find(item=>item.name===name)!.id);
+      for (const [name,x,y] of [["XOrigin",3,4],["YOrigin",20,9],["XFirst",3,4],["XSecond",20,9],["XCopy",20,9],["YFirst",20,9],["YSecond",3,4],["YCopy",3,4]] as const) {
+        expect(point(name)).toMatchObject({kind:"point",x,y});
+        expect(point(name+"Read")).toMatchObject({kind:"point",x,y});
+      }
+    }
+  } finally {
+    await client.dispose();
+  }
+});

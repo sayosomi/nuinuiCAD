@@ -13,7 +13,7 @@ import {
   type DslModuleParsedStatement
 } from "./dslModuleParser";
 import type { DslDiagnosticPresentation, DslModuleExportEntry, DslSpan } from "./dslTypes";
-import { readDslReferencePathSegments, parseDslSourceReference, parseDslAuthoredGeometryOperandReference } from "./dslReferenceTokens";
+import { readDslReferencePathSegments, parseDslSourceReference, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference } from "./dslReferenceTokens";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { IDENTIFIER_PATTERN } from "../scalars/literalScanner";
 
@@ -384,7 +384,7 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     const bareDeclaration = parsed.kind === "valid" && !parsed.reference.path.absolute &&
       parsed.reference.pathRange.end === text.length && segments.kind === "valid" && segments.end === targetSpan.end;
     const operand = !bareDeclaration && !layerKeywordSpan && !shorthand
-      ? parseDslAuthoredGeometryOperandReference(text) ??
+      ? parseDslAuthoredConstructionInputReference(text) ?? parseDslAuthoredGeometryOperandReference(text) ??
         (parsed.kind === "valid" && parsed.reference.occurrenceIndex !== null && parsed.reference.property === null
           ? parsed.reference : null)
       : null;

@@ -207,7 +207,8 @@ const sourceTarget = (target: ModuleSourceTarget | ModuleRecordSourceTarget | nu
     definitionStatementId: target.definitionStatementId,
     parameterIndex: target.parameterIndex
   }};
-  if (target.kind === "recordField") return sourceTarget(target.record);
+  if (target.kind === "recordField" || target.kind === "recordFieldValue") return sourceTarget(target.record);
+  if (target.kind === "constructionInput") return { kind: "moduleSource", statementId: target.ownerStatementId };
   if (target.kind === "deferredModuleRecordExport") return { kind: "moduleSource", statementId: target.exportedStatementId };
   if (target.kind === "collectionValueLength") return { kind: "moduleSource", statementId: target.statementId };
   if (target.kind === "collectionValue") return { kind: "moduleSource", statementId: target.statementId };

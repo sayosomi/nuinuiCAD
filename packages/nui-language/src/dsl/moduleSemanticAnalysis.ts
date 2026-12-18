@@ -331,6 +331,12 @@ const moduleExportOperandKey = (target: ModuleGeometrySourceTarget, ownerId: Sta
     selector.ast, selector.references.map(reference => reference.target), selector.geometryProperties.map(property => property.target)
   ];
   const path = target.kind === "parameter" ? [target.definitionStatementId, target.parameterIndex]
+    : target.kind === "recordFieldValue" ? [ownerId, target.record.kind,
+      target.record.kind === "recordParameter" ? target.record.parameterIndex
+        : target.record.kind === "deferredModuleRecordExport" ? target.record.exportedIdentity ?? target.record.exportedStatementId
+        : target.record.kind === "recordCollectionIndex" ? scalarSelector(target.record.index) : undefined,
+      target.fieldPath ?? [target.field], target.collectionIndex]
+    : target.kind === "constructionInput" ? [target.ownerStatementId, target.parameterKey]
     : target.kind === "instanceViewMember" ? [target.definitionStatementId, target.parameterIndex,
       target.producerDocumentId, target.producerDefinitionStatementId, target.sourceSlot.blockStatementId, target.sourceSlot.entryIndex]
     : target.kind === "deferredModuleExport" ? [target.instanceIdentity ?? target.instanceStatementId, target.exportedIdentity ?? target.exportName]
@@ -8042,16 +8048,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       ? sourceNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.get(target.collectionValueId) ??
         sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(target.collectionValueId)
       : undefined;
-    const parameterOwner = (target?.kind === "parameter" || target?.kind === "instanceViewMember") &&
-      definition.statementId === target.definitionStatementId &&
-      definition.parameters.some(item => item.parameterIndex === target.parameterIndex) ? definition : undefined;
-    // This is the parameter's authored defining Module, not a standalone
-    // geometry declaration; the backing target still carries the real slot.
-
-    const backingIndex = target && "statementIndex" in target ? target.statementIndex
-      : target?.kind === "deferredModuleExport" ? target.instanceStatementIndex : backingCollection?.statementIndex ?? parameterOwner?.statementIndex;
-    const backingId = target && "statementId" in target ? target.statementId
-      : target?.kind === "deferredModuleExport" ? target.instanceStatementId : backingCollection?.statementId ?? parameterOwner?.statementId;
+    // Field projections retain their complete typed path. Only the source
+    // location comes from the owning record or parameter declaration.
+    const owner = target?.kind === "recordFieldValue" ? target.record : target;
+    const parameterOwner = (owner?.kind === "parameter" || owner?.kind === "instanceViewMember" || owner?.kind === "recordParameter") &&
+      definition.statementId === owner.definitionStatementId &&
+      definition.parameters.some(item => item.parameterIndex === owner.parameterIndex) ? definition : undefined;
+    const backing = owner && "statementIndex" in owner ? owner
+      : owner && "instanceStatementIndex" in owner ? { statementIndex: owner.instanceStatementIndex, statementId: owner.instanceStatementId }
+      : owner?.kind === "constructionInput" && owner.sourceTarget
+        ? { statementIndex: owner.ownerStatementIndex, statementId: owner.ownerStatementId }
+      : backingCollection ?? parameterOwner;
+    const backingIndex = backing?.statementIndex;
+    const backingId = backing?.statementId;
     const interfaceType = reference?.valueType && isDslGeometryValueType(reference.valueType) ? reference.valueType.kind
       : target && "pointKey" in target && target.pointKey ? "point"
       : target?.kind === "collectionIndex" ? target.elementInterfaceType
