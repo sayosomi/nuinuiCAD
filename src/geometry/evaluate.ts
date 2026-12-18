@@ -2449,7 +2449,9 @@ export const evaluateElements = (
           "closed" in geometry && geometry.closed === true) ?? undefined;
         if (!value) appendGeometryValueError(entry, "transformCopy geometry value construction produced no transformed segments.");
       } else {
-        appendGeometryValueError(entry, "transformCopy member source is unavailable or invalid.");
+        appendGeometryValueError(entry, entry.declaredInterfaceType === "point"
+          ? "transformCopy member source is unavailable or invalid."
+          : "transformCopy member source is unavailable or non-line-like.");
         return;
       }
     } else if (entry.construction.kind === "mirrorCopy") {

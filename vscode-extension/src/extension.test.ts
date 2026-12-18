@@ -27400,7 +27400,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   });
 
-  it.each([["startPoint","From","To","point"],["Bottom","B","A","path"]] as const)(
+  it.each([["startPoint","From","To","point"],["Bottom","B","A","path"],["Bottom","B","From","path"]] as const)(
     "complete saved graph: registered Pick precisely replaces %s", async (key,old,chosen,type) => {
       await setupNative(complete,key,old,async ({run,replies,proof,doc,emit,patches})=>{
         await run();
@@ -27433,10 +27433,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it.each([
     ["missing linear source", "Bottom: Missing"],
-    ["wrong geometry type", "Bottom: From"],
+    ["scalar source", "Bottom: Distance"],
     ["unassigned scalar", "Bottom: B"]
   ] as const)("does not hide an unrelated error on the same %s copy", async (name, bottom) => {
     const invalid = holes.replace("Bottom: <?>", bottom)
+      .replace("transformCopy Copy(", "const Distance: number = 10\ntransformCopy Copy(")
       .replace("endPoint: <?>,", name === "unassigned scalar" ? "endPoint: To, scale: <?>," : "endPoint: To,");
     await setupNative(invalid, "Top", "<?>", async ({ run, replies, doc, proof, host, patches }) => {
       expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();

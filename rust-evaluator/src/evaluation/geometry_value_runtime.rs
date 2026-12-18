@@ -3801,7 +3801,7 @@ fn evaluate_geometry_value_leaf(
                     append_geometry_value_error(
                         state,
                         entry,
-                        "transformCopy member source is unavailable or invalid.",
+                        "transformCopy member source is unavailable or non-line-like.",
                     );
                     return;
                 };
