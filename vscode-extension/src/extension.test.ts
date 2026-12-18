@@ -28878,12 +28878,14 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(errors).toEqual([]);
       return;
     }
-    const click = async (x: number, y = 10) => {
+    const click = async (x: number, y = 10, acknowledgeHostFocus = true) => {
       const p = worldToScreen({ x, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
       await act(async () => {
-        panel!.active = true;
-        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
-        emitPanelViewState(panel!);
+        if (acknowledgeHostFocus) {
+          panel!.active = true;
+          mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+          emitPanelViewState(panel!);
+        }
         viewport.focus();
         fireEvent.pointerDown(viewport, { clientX: p.x, clientY: p.y, pointerId: 2558, button: 0, buttons: 1 });
         fireEvent.pointerUp(viewport, { clientX: p.x, clientY: p.y, pointerId: 2558, button: 0, buttons: 0 });
@@ -28935,6 +28937,55 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       };
       const a = await expectExternal("A", 10);
       expect(await expectExternal("B", 65)).not.toBe(a);
+      const externalSelection = useCadUiStore.getState().selectedElementId;
+      const focusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const hostTab = (active: boolean) => {
+        panel!.active = active;
+        mocks.activeTabInput = active ? new mocks.TabInputWebview("nuinuiCAD.canvas") : new mocks.TabInputText(doc.uri);
+        emitPanelViewState(panel!);
+      };
+      const requests = () => toView.filter(message => message.type === "canvasSourceDefinitionRequest");
+      const probe = () => commandHandlerFor("nuinuiCAD.goToSourceDefinitionFromCanvasShortcut")!();
+      try {
+        // After jumping to B, the Workbench routes a Canvas F12 before the
+        // active-tab acknowledgement has arrived on the Extension Host.
+        await act(async () => { hostTab(false); await Promise.all([...pending]); });
+        await click(-80, 10, false);
+        expect(useCadUiStore.getState().selectedElementIds).toEqual([a]);
+        const before = requests().length;
+        editor.revealRange.mockClear();
+        await act(async () => { await probe(); await Promise.all([...pending]); });
+        await vi.waitFor(() => expect(toHost).toContainEqual(expect.objectContaining({
+          type: "canvasSourceDefinitionShortcutProof", selection: expect.objectContaining({ runtimeElementId: a })
+        })));
+        expect(requests()).toHaveLength(before);
+        expect(editor.revealRange).not.toHaveBeenCalled();
+        await act(async () => { hostTab(true); await Promise.all([...pending]); });
+        const start = source.indexOf("instance A = lib::") + "instance A = lib::".length;
+        await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledWith(
+          expect.objectContaining({ start: doc.positionAt(start), end: doc.positionAt(start + "Neighbor".length) }),
+          expect.anything()
+        ));
+        expect(requests()).toHaveLength(before + 1);
+        expect(requests().at(-1)).toMatchObject({ selectedRuntimeElementId: a });
+
+        // A later click before acknowledgment invalidates the earlier key.
+        await act(async () => { hostTab(false); await Promise.all([...pending]); });
+        await click(-80, 65, false);
+        const proofCount = toHost.filter(message => message.type === "canvasSourceDefinitionShortcutProof").length;
+        await act(async () => { await probe(); await Promise.all([...pending]); });
+        await vi.waitFor(() => expect(toHost.filter(message => message.type === "canvasSourceDefinitionShortcutProof"))
+          .toHaveLength(proofCount + 1));
+        expect(toHost.findLast(message => message.type === "canvasSourceDefinitionShortcutProof")).toMatchObject({
+          selection: { runtimeElementId: externalSelection }
+        });
+        await click(-80, 10, false);
+        editor.revealRange.mockClear();
+        await act(async () => { hostTab(true); await Promise.all([...pending]); });
+        expect(requests()).toHaveLength(before + 1);
+        expect(editor.revealRange).not.toHaveBeenCalled();
+        await expectExternal("B", 65);
+      } finally { focusSpy.mockRestore(); }
       const writes = mocks.writeReferenceClipboard.mock.calls.length;
       fireEvent.contextMenu(viewport);
       expect(JSON.parse(viewport.dataset.vscodeContext ?? "{}")["nuinuiCAD.canvasCanCopyReference"]).not.toBe(true);

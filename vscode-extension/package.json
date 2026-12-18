@@ -223,6 +223,12 @@
         "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyCopy && !nuinuiCAD.canvasCanCopyReference && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainPrivateCopy && !nuinuiCAD.canvasCanExplainMultiCopy && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
+        "command": "nuinuiCAD.goToSourceDefinitionFromCanvasShortcut",
+        "key": "f12",
+        "mac": "f12",
+        "when": "activeWebviewPanelId == 'nuinuiCAD.canvas' && !inputFocus && !terminalFocus && !nuinuiCAD.webviewEditableFocus"
+      },
+      {
         "command": "nuinuiCAD.explainEmptyCanvasDefinitionShortcut",
         "key": "f12",
         "mac": "f12",

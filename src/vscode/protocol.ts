@@ -363,6 +363,11 @@ export type VscodeToExtensionMessage =
   | VscodeCanvasThemeToExtensionMessage
   | VscodeReferencePickToExtensionMessage
   | {
+      type: "canvasSourceDefinitionShortcutProof";
+      probeId: number;
+      selection: { documentVersion: number; runtimeElementId: string; selectionGeneration: number } | null;
+    }
+  | {
       type: "canvasSourceDefinitionResult";
       requestId: number;
       generatedGeneration?: number;
@@ -514,7 +519,8 @@ export type ExtensionToVscodeMessage =
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
-  | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string }
+  | { type: "canvasSourceDefinitionShortcutProbe"; probeId: number; documentVersion: number }
+  | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string; shortcutProbeId?: number }
   | CanvasGeneratedDefinitionConfirm
   | VscodeCanvasNavigationRequest
   | VscodeInlineModuleSelectionRequest

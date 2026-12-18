@@ -908,6 +908,13 @@ export const activate = (
   const canvasCoordinatePointCreationAvailabilityContextKey = "nuinuiCAD.canvasCoordinatePointCreationAvailable";
   let canvasSourceHandoffSession: DocumentSession | null = null;
   let lastActiveCanvasSession: DocumentSession | null = null;
+  let definitionShortcutProbeSequence = 0;
+  let pendingDefinitionShortcut: {
+    session: DocumentSession;
+    probeId: number;
+    documentVersion: number;
+    selection?: { runtimeElementId: string; selectionGeneration: number };
+  } | null = null;
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
   const explicitUnusedItemsByUri = new Map<string, {
@@ -1406,7 +1413,10 @@ export const activate = (
 
   let emptyCopyWindowFocused = vscode.window.state.focused;
   const emptyCopyWindowFocusListener = vscode.window.onDidChangeWindowState(({ focused }) => {
-    if (!focused) for (const watch of hiddenDragObservers) watch.retire();
+    if (!focused) {
+      pendingDefinitionShortcut = null;
+      for (const watch of hiddenDragObservers) watch.retire();
+    }
     if (focused === emptyCopyWindowFocused) return;
     emptyCopyWindowFocused = focused;
     if (!focused) {
@@ -4759,6 +4769,7 @@ export const activate = (
         lastActiveCanvasSession = session;
       }
       flushPendingCanvasFocus(session);
+      completeCanvasDefinitionShortcut();
       handleInlineModuleCanvasViewStateChange();
       handleExtractModuleCanvasViewStateChange();
       updateCoordinatePointCreationContext();
@@ -5070,6 +5081,19 @@ export const activate = (
         });
         return;
       }
+      if (message.type === "canvasSourceDefinitionShortcutProof") {
+        const pending = pendingDefinitionShortcut;
+        if (!pending || pending.session !== session || pending.probeId !== message.probeId) return;
+        const proof = message.selection;
+        if (!proof || proof.documentVersion !== pending.documentVersion ||
+            !Number.isSafeInteger(proof.selectionGeneration) || !proof.runtimeElementId) {
+          pendingDefinitionShortcut = null;
+          return;
+        }
+        pending.selection = proof;
+        completeCanvasDefinitionShortcut();
+        return;
+      }
       if (message.type === "canvasObservationPublication") {
         const previousSelection = ordinaryDefinitionObservation(session)?.nativeSelection;
         const accepted = observationFeature.acceptCanvasPublication({
@@ -5090,6 +5114,7 @@ export const activate = (
           updateCanvasReferenceCopyContext();
         }
         handleExtractModuleCanvasObservationPublication(session.document);
+        if (accepted) completeCanvasDefinitionShortcut();
         return;
       }
       if (message.type === "inlineModuleCanvasTargetsPublication") {
@@ -6479,7 +6504,8 @@ export const activate = (
     void session.panel.webview.postMessage({ type: "canvasCommand", commandId } satisfies ExtensionToVscodeMessage);
   };
 
-  const goToSourceDefinition = (context?: unknown): void => {
+  const goToSourceDefinition = (context?: unknown, shortcutProbeId?: number): void => {
+    pendingDefinitionShortcut = null;
     const session = canvasSessionForCommand();
     if (
       !session ||
@@ -6597,8 +6623,55 @@ export const activate = (
     };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
+      ...(shortcutProbeId === undefined ? {} : { shortcutProbeId }),
       ...(generated ? { generatedGeneration: generated.generation }
         : { selectionGeneration: selectedCapability!.generation, selectedRuntimeElementId: ordinaryElementId! })
+    } satisfies ExtensionToVscodeMessage);
+  };
+
+  const completeCanvasDefinitionShortcut = (): void => {
+    const ticket = pendingDefinitionShortcut;
+    if (!ticket) return;
+    const { session, documentVersion, selection } = ticket;
+    if (!session.panel.visible || sessions.get(session.documentUri, "canvas") !== session ||
+        session.document.version !== documentVersion || session.authoritativeDocumentVersion !== documentVersion ||
+        session.inFlightCanvasHistory !== null || canvasSourceHandoffSession !== null ||
+        canvasRefusalGateFor(session, "overlap") !== undefined) {
+      pendingDefinitionShortcut = null;
+      return;
+    }
+    if (!selection || !session.panel.active || canvasSessionForCommand() !== session) return;
+    const observation = ordinaryDefinitionObservation(session);
+    const actual = observation?.nativeSelection;
+    if (!actual || actual.generation < selection.selectionGeneration) return;
+    if (actual.generation !== selection.selectionGeneration || actual.containsGenerated ||
+        observation?.selectedElementIds.length !== 1 || observation.selectedElementIds[0] !== selection.runtimeElementId) {
+      pendingDefinitionShortcut = null;
+      return;
+    }
+    goToSourceDefinition(undefined, ticket.probeId);
+  };
+
+  const goToSourceDefinitionFromCanvasShortcut = (): void => {
+    pendingDefinitionShortcut = null;
+    const active = canvasSessionForCommand();
+    if (active?.panel.active && (active.generatedSelection || canvasRefusalGateFor(active, "overlap") !== undefined ||
+        canvasMissingDefinitionFor(active) || (ordinaryDefinitionObservation(active)?.nativeSelection?.count ?? 0) > 1)) {
+      goToSourceDefinition();
+      return;
+    }
+    const visible = sessions.valuesForSurface("canvas").filter(session => session.panel.visible);
+    // The Workbench can route a key before its active editor update reaches
+    // the extension. Only the one visible Canvas paired with that same Source
+    // can accept a probe while the two surfaces are exchanging focus.
+    const session = active?.panel.active ? active : visible.length === 1 && visible[0] === lastActiveCanvasSession &&
+      vscode.window.activeTextEditor?.document === visible[0]?.document ? visible[0] : undefined;
+    if (!session?.webviewReady || session.authoritativeDocumentVersion !== session.document.version) return;
+    const probeId = ++definitionShortcutProbeSequence;
+    const documentVersion = session.document.version;
+    pendingDefinitionShortcut = { session, probeId, documentVersion };
+    void session.panel.webview.postMessage({
+      type: "canvasSourceDefinitionShortcutProbe", probeId, documentVersion
     } satisfies ExtensionToVscodeMessage);
   };
 
@@ -6797,6 +6870,9 @@ export const activate = (
     "nuinuiCAD.goToSourceDefinition",
     goToSourceDefinition
   );
+  const goToSourceDefinitionShortcutCommand = vscode.commands.registerCommand(
+    "nuinuiCAD.goToSourceDefinitionFromCanvasShortcut", goToSourceDefinitionFromCanvasShortcut
+  );
   const revealInCanvasCommand = vscode.commands.registerCommand(
     "nuinuiCAD.revealInCanvas",
     revealInCanvas
@@ -6872,6 +6948,7 @@ export const activate = (
     explainEmptyCanvasCopyShortcutCommand,
     explainEmptyCanvasDefinitionShortcutCommand,
     goToSourceDefinitionCommand,
+    goToSourceDefinitionShortcutCommand,
     generatedDefinitionFocusListener,
     emptyCopyWindowFocusListener,
     revealInCanvasCommand,
@@ -6924,6 +7001,7 @@ export const activate = (
   const handleActiveCanvasTabChange = (groupsChanged?: vscode.TabGroupChangeEvent) => {
     observeGeneratedDefinitionFocus(undefined, groupsChanged);
     updateActiveCanvasTabContext();
+    completeCanvasDefinitionShortcut();
   };
   const activeCanvasTabContextListeners = vscode.Disposable.from(
     vscode.window.tabGroups.onDidChangeTabs(() => handleActiveCanvasTabChange()),

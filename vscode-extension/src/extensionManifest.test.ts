@@ -1115,7 +1115,7 @@ describe("VS Code extension manifest keybindings", () => {
     const manifest = await readManifest();
     const keybindings = manifest.contributes?.keybindings ?? [];
 
-    expect(keybindings).toHaveLength(33);
+    expect(keybindings).toHaveLength(34);
     expect(keybindings).toContainEqual({
       command: "nuinuiCAD.stepSourceValueForward.keybinding",
       key: "ctrl+shift+.",
@@ -1315,6 +1315,12 @@ describe("VS Code extension manifest keybindings", () => {
         when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && nuinuiCAD.canvasCanExplainEmptyCopy && !nuinuiCAD.canvasCanCopyReference && !nuinuiCAD.canvasCanExplainOverlap && !nuinuiCAD.canvasCanExplainPrivateCopy && !nuinuiCAD.canvasCanExplainMultiCopy && !terminalFocus && !inputFocus && !nuinuiCAD.webviewEditableFocus"
       },
       {
+        command: "nuinuiCAD.goToSourceDefinitionFromCanvasShortcut",
+        key: "f12",
+        mac: "f12",
+        when: "activeWebviewPanelId == 'nuinuiCAD.canvas' && !inputFocus && !terminalFocus && !nuinuiCAD.webviewEditableFocus"
+      },
+      {
         command: "nuinuiCAD.explainEmptyCanvasDefinitionShortcut",
         key: "f12",
         mac: "f12",
@@ -1350,7 +1356,7 @@ describe("VS Code extension manifest keybindings", () => {
     const denseLetterBindings = expectedNewBindings.filter(({ command }) =>
       command !== "nuinuiCAD.pickReferenceFromCanvas" && command !== "nuinuiCAD.goToSourceDefinition" &&
       command !== "nuinuiCAD.copyCanvasReference" && command !== "nuinuiCAD.explainEmptyCanvasCopyShortcut" &&
-      command !== "nuinuiCAD.explainEmptyCanvasDefinitionShortcut" &&
+      command !== "nuinuiCAD.explainEmptyCanvasDefinitionShortcut" && command !== "nuinuiCAD.goToSourceDefinitionFromCanvasShortcut" &&
       command !== "nuinuiCAD.zoomInCanvas" && command !== "nuinuiCAD.zoomOutCanvas"
     );
     expect(denseLetterBindings.every(({ key, mac }) =>

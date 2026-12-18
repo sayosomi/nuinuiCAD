@@ -1854,6 +1854,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [canvasSelectionEligibleElementIds, compiledDocumentRevision, elements, sourceRevision, sourceText, tryApplyPendingCanvasSelectionRestore]);
 
   const nativeSelectionGenerationRef = useRef(0);
+  const nativeDefinitionShortcutProbe = useRef<number | null>(null);
+  useEffect(() => {
+    const invalidate = () => { nativeDefinitionShortcutProbe.current = null; };
+    window.addEventListener("blur", invalidate);
+    return () => window.removeEventListener("blur", invalidate);
+  }, []);
   const currentSelectionGeneration = useCallback(() => nativeSelectionGenerationRef.current, []);
   useLayoutEffect(() => useCadUiStore.subscribe((current, previous) => {
     if (current.selectionSubject === previous.selectionSubject &&
@@ -3087,7 +3093,27 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
               : pending.range.from === message.localRange?.from && pending.range.to === message.localRange?.to) &&
             currentGeneratedDefinitionProof(message.generation) !== null
         });
+      } else if (message.type === "canvasSourceDefinitionShortcutProbe") {
+        nativeDefinitionShortcutProbe.current = null;
+        const state = useCadUiStore.getState();
+        const id = state.selectedElementId;
+        const version = message.documentVersion;
+        const selection = latestHostDocumentVersionRef.current === version && document.hasFocus() &&
+          canvasFocusRef.current === document.activeElement && canvasHistoryInFlightRef.current === null &&
+          !drawingCanvasRef.current?.hasProvisionalOverlap?.() && state.selectionSubject.kind === "elements" &&
+          state.selectedElementIds.length === 1 && id && state.canvasSelectionEligibleElementIds?.has(id)
+          ? { documentVersion: version, runtimeElementId: id, selectionGeneration: nativeSelectionGenerationRef.current }
+          : null;
+        if (selection) {
+          nativeDefinitionShortcutProbe.current = message.probeId;
+          publishCanvasObservation(version);
+        }
+        api.postMessage({ type: "canvasSourceDefinitionShortcutProof", probeId: message.probeId, selection });
       } else if (message.type === "canvasSourceDefinitionRequest") {
+        const shortcutProbeIsCurrent = message.shortcutProbeId === undefined ||
+          (nativeDefinitionShortcutProbe.current === message.shortcutProbeId && document.hasFocus() &&
+            canvasFocusRef.current === document.activeElement);
+        if (message.shortcutProbeId !== undefined) nativeDefinitionShortcutProbe.current = null;
         lastGeneratedDefinitionRequest.current = null;
         const expectedDocumentVersion = latestHostDocumentVersionRef.current;
         const generatedGeneration = message.generatedGeneration;
@@ -3096,7 +3122,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const currentSelection = useCadUiStore.getState();
         const singleOrdinary = currentSelection.selectionSubject.kind === "elements" &&
           canvasSelectionMemberCount(currentSelection.selectionSubject, currentSelection.selectedElementIds.length) === 1;
-        if (expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null ||
+        if (!shortcutProbeIsCurrent || expectedDocumentVersion === null || canvasHistoryInFlightRef.current !== null ||
             drawingCanvasRef.current?.hasProvisionalOverlap?.() ||
             (generatedGeneration !== undefined ? !generatedProof :
               message.selectionGeneration !== nativeSelectionGenerationRef.current)) {
