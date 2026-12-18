@@ -188,7 +188,10 @@ Module call resolved in the same file or through a saved import. It also
 works in the supported single-geometry and structured slots of a same-file
 Module's drawing declaration viewed through a direct Example instance.
 Candidate references belong to that defining Module, not a same-named
-drawing elsewhere in the Example.
+drawing elsewhere in the Example. From that Module you can also pick a
+public geometry export of a saved imported Module invoked directly in its
+body, such as `In.Out`. This does not expose private geometry of the imported
+Module or instances from another outer placement.
 
 A marker means the drawing is incomplete, not that the argument has a default.
 While editing, the Canvas shows only geometry proved independent of the
