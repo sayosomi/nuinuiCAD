@@ -681,6 +681,7 @@ export const createLazyScalarProgramEvaluator = (
   inspection?: ScalarInspectionCapture,
   context?: {
     statements: ReadonlyMap<BindingId, ScalarProgramStatement>;
+    resolveIterationRecord?: (valueId: string) => ScalarProgramCollectionSnapshot | undefined;
     iteration?: {
       activeIterationBindingIds: ReadonlySet<BindingId>;
       lookupOutsideFrame: (bindingId: BindingId) => ScalarEvaluation;
@@ -782,7 +783,7 @@ export const createLazyScalarProgramEvaluator = (
     resolveGeometryProperty,
     resolveGeometryTarget,
     resolveCollectionLength,
-    undefined,
+    context?.resolveIterationRecord,
     resolveGeometryCollectionEndpoint
   );
 

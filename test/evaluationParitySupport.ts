@@ -12,6 +12,7 @@ import { buildRustEvaluationInput, type EvaluateDocumentInput } from "../src/geo
 import { RustEvaluationProcess } from "../src/node/rustEvaluationProcess";
 import { runtimeScalarDiagnostics } from "../src/scalars/runtimeScalarDiagnostics";
 import type { EvaluateElementsOptions } from "../src/geometry/evaluate";
+import { measureParity, type ParityTimingSpan } from "./parityTimingTrace";
 
 export type EvaluationFixture = {
   elements: CadElement[];
@@ -67,6 +68,7 @@ const builtFixtureExecutables = new Set<string>();
 
 export type RustFixtureExecutionOptions = {
   prebuiltBinaryPath?: string;
+  trace?: ParityTimingSpan;
 };
 
 const validatePrebuiltFixtureBinary = (path: unknown): string => {
@@ -94,50 +96,82 @@ export const evaluateWithRustOptions = (
   options: EvaluateElementsOptions,
   executionOptions: RustFixtureExecutionOptions = {}
 ): EvaluationPayload => {
-  if (executionOptions.prebuiltBinaryPath !== undefined) {
-    const executable = validatePrebuiltFixtureBinary(executionOptions.prebuiltBinaryPath);
-    const input = buildRustEvaluationInput(elements, options);
-    const output = execFileSync(executable, [], {
-      encoding: "utf8",
-      input: JSON.stringify(input),
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 15_000,
-      killSignal: "SIGKILL"
+  const trace = executionOptions.trace;
+  const evaluate = (executable: string) => {
+    const input = measureParity(trace, "rust-input", () => buildRustEvaluationInput(elements, options));
+    const serialized = measureParity(trace, "json-serialize", () => JSON.stringify(input));
+    // The child selector is reserved for this invocation, not ambient configuration
+    // that another suite or a legacy helper invocation may inherit.
+    let env = trace?.childEnv();
+    if (!env && (process.env.NUINUICAD_PARITY_CHILD_TRACE_DIR !== undefined ||
+        process.env.NUINUICAD_PARITY_CHILD_TRACE_ID !== undefined)) {
+      env = { ...process.env };
+      delete env.NUINUICAD_PARITY_CHILD_TRACE_DIR;
+      delete env.NUINUICAD_PARITY_CHILD_TRACE_ID;
+    }
+    const output = measureParity(trace, "one-shot-exec", () => {
+      try {
+        const result = execFileSync(executable, [], {
+          encoding: "utf8", input: serialized, maxBuffer: 64 * 1024 * 1024,
+          timeout: 15_000, killSignal: "SIGKILL", ...(env ? { env } : {})
+        });
+        trace?.event("child-exit", "observed", { status: 0, stderr: "unknown" });
+        return result;
+      } catch (error) {
+        if (trace && error && typeof error === "object") {
+          const result = error as NodeJS.ErrnoException & { status?: number | null; signal?: string | null; stderr?: string | Buffer };
+          trace.event("child-exit", "observed", {
+            status: result.status ?? null, signal: result.signal ?? "unknown", code: result.code ?? "unknown",
+            stderrBytes: typeof result.stderr === "string" ? Buffer.byteLength(result.stderr) : result.stderr?.length ?? 0
+          });
+        }
+        throw error;
+      }
     });
-    return JSON.parse(output) as EvaluationPayload;
+    return measureParity(trace, "json-parse", () => JSON.parse(output) as EvaluationPayload);
+  };
+  const recordBinary = (route: "legacy" | "prebuilt", executable: string) => {
+    if (!trace) return;
+    // Metadata only; no read/hash of the executable on the input path.
+    try {
+      const { size, ino, dev, mtimeMs } = statSync(executable);
+      trace.event("binary", "observed", { route, path: executable, size, ino, dev, mtimeMs });
+    } catch { trace.event("binary", "unknown", { route, path: executable }); }
+  };
+  if (executionOptions.prebuiltBinaryPath !== undefined) {
+    const executable = measureParity(trace, "binary-validate", () => validatePrebuiltFixtureBinary(executionOptions.prebuiltBinaryPath));
+    recordBinary("prebuilt", executable);
+    return evaluate(executable);
   }
 
   const cargoManifest = join(repoRoot, "rust-evaluator", "Cargo.toml");
   const targetPath = resolve(repoRoot, process.env.CARGO_TARGET_DIR ?? "rust-evaluator/target");
   const executableName = process.platform === "win32" ? "evaluate_fixture.exe" : "evaluate_fixture";
   const cargoExecutable = join(targetPath, "debug", "examples", executableName);
-  const buildExample = () => {
+  const buildExample = (reason: "initial" | "enoent") => measureParity(trace, `cargo-build-${reason}`, () => {
     execFileSync("cargo", ["build", "--quiet", "--manifest-path", cargoManifest, "--example", "evaluate_fixture"], {
       cwd: repoRoot, timeout: 120_000, stdio: "inherit"
     });
     builtFixtureExecutables.add(cargoExecutable);
-  };
-  if (!builtFixtureExecutables.has(cargoExecutable)) buildExample();
+  });
+  if (!builtFixtureExecutables.has(cargoExecutable)) buildExample("initial");
 
-  const directory = mkdtempSync(join(tmpdir(), "nuinuicad-fixture-parity-"));
+  const directory = measureParity(trace, "snapshot-create", () => mkdtempSync(join(tmpdir(), "nuinuicad-fixture-parity-")));
   const snapshot = join(directory, executableName);
+  const copy = () => measureParity(trace, "snapshot-copy", () =>
+    copyFileSync(cargoExecutable, snapshot, constants.COPYFILE_FICLONE));
   try {
-    try {
-      copyFileSync(cargoExecutable, snapshot, constants.COPYFILE_FICLONE);
-    } catch (error) {
+    try { copy(); }
+    catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       // Another worker's Cargo build can briefly replace the shared link.
-      buildExample();
-      copyFileSync(cargoExecutable, snapshot, constants.COPYFILE_FICLONE);
+      buildExample("enoent");
+      copy();
     }
-    const input = buildRustEvaluationInput(elements, options);
-    const output = execFileSync(snapshot, [], {
-      encoding: "utf8", input: JSON.stringify(input), maxBuffer: 64 * 1024 * 1024,
-      timeout: 15_000, killSignal: "SIGKILL"
-    });
-    return JSON.parse(output) as EvaluationPayload;
+    recordBinary("legacy", snapshot);
+    return evaluate(snapshot);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    measureParity(trace, "snapshot-cleanup", () => rmSync(directory, { recursive: true, force: true }));
   }
 };
 

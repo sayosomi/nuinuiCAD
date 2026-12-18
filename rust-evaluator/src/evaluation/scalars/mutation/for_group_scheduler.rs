@@ -8,6 +8,7 @@ use super::*;
 use crate::evaluation::conditional_dependency_runtime::ConditionalDependencyGraph;
 use crate::evaluation::for_group::PreparedForGroupIterations;
 use crate::evaluation::geometry_value_runtime::evaluate_geometry_value_program_parts;
+use crate::evaluation::local_loop_inspection::Route as InspectionRoute;
 use crate::evaluation::scalar_expression_runtime::{
     evaluate_document_typed_expression, lookup_for_group_geometry_property_observed,
     lookup_geometry_property, lookup_geometry_value_binder_property,
@@ -760,7 +761,7 @@ impl ScalarMutationResolver<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn run_for_group<F>(
+    pub(crate) fn run_for_group<const GENERATED: bool, F>(
         &mut self,
         element_id: &str,
         environment: &mut ForGroupExecutionEnvironment<ScalarEvaluation>,
@@ -926,6 +927,43 @@ impl ScalarMutationResolver<'_> {
             }
             if active_iteration != Some(context.iteration_index) {
                 active_iteration = Some(context.iteration_index);
+                if let Some(alias) = &owner.whole_record_alias {
+                    self.active_whole_record_iteration_aliases
+                        .remove(&alias.alias_value_id);
+                    if alias.member_value_ids.len() == plan.iteration_values.len() {
+                        if let Some(member_value_id) =
+                            alias.member_value_ids.get(context.iteration_index)
+                        {
+                            self.active_whole_record_iteration_aliases
+                                .insert(alias.alias_value_id.clone(), member_value_id.clone());
+                        }
+                    }
+                }
+                if GENERATED {
+                    if let Some(request) = state.local_loop_inspection.as_mut().filter(|request| {
+                        request.generated_legacy.as_ref().is_some_and(|capture| {
+                            capture.matches_owner_route(
+                                &owner.owner_statement_id,
+                                InspectionRoute::Ordered,
+                            )
+                        })
+                    }) {
+                        if let Some(LoopRead::Iteration(actual_binder)) =
+                            environment.read_current_binder(context.iteration_binding_id)
+                        {
+                            if actual_binder.to_bits() == context.iteration_value.to_bits() {
+                                request.begin_generated_frame(
+                                    &owner.owner_statement_id,
+                                    InspectionRoute::Ordered,
+                                    context.iteration_binding_id,
+                                    context.iteration_index,
+                                    actual_binder,
+                                    state.errors.len() + state.geometry_value_errors.len(),
+                                );
+                            }
+                        }
+                    }
+                }
                 if let Some((projection, bindings, snapshots)) = &record_snapshot {
                     let fields = projection
                         .fields
@@ -1049,6 +1087,13 @@ impl ScalarMutationResolver<'_> {
                         state.geometry_value_binders.get(&plan.iteration_binding_id),
                         |id| environment.read_current_local(id),
                     );
+                    if GENERATED {
+                        request.retire_generated_frame(
+                            &owner.owner_statement_id,
+                            InspectionRoute::Ordered,
+                            state.errors.len() + state.geometry_value_errors.len(),
+                        );
+                    }
                 }
             }
             execute_statement(self, environment, context, state)
@@ -1064,6 +1109,10 @@ impl ScalarMutationResolver<'_> {
             if let Some(previous) = previous {
                 state.geometry_value_binders.insert(binding_id, previous);
             }
+        }
+        if let Some(alias) = &owner.whole_record_alias {
+            self.active_whole_record_iteration_aliases
+                .remove(&alias.alias_value_id);
         }
         self.pop_loop_conditional_results();
         if graph_carry.is_some() {

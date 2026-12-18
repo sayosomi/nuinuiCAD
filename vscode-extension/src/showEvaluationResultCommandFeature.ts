@@ -1,3 +1,5 @@
+import { queryDslGeneratedLegacyRangeTarget, prepareSelectedGeneratedLegacyCoordinateExcerpt, propertyBindingOccurrenceKey } from "@nuinuicad/nui-language";
+import { generatedLegacyRangeSelectorFor, sameGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "../../src/geometry/generatedLegacyRangeInspection";
 import { isSavedModuleRangeConstCaret, queryDslLocalModuleRangeConstInstances, queryDslSavedModuleRangeConstInstances } from "@nuinuicad/nui-language";
 import { localLoopInspectionSelectorFor, type LocalLoopInspectionResult, type LocalLoopInspectionSelector } from "../../src/scalars/localLoopInspectionCapture";
 import { orderedModuleLoopBatchRows, sameLocalLoopInspectionSelector, sameModuleLoopInspectionBatchSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../../src/scalars/localLoopInspectionPayload";
@@ -6,6 +8,7 @@ import {
   queryDslConditionEvaluationResult,
   queryDslDrawableNumericEvaluationResult,
   queryDslDrawableNumericLiteralEvaluationResult,
+  queryDslSelectedLegacyNumericEvaluationResult,
   queryDslTransformationNumericEvaluationResult,
   queryDslEvaluationResult,
   queryDslLocalRangeInspectionSite,
@@ -19,6 +22,7 @@ import {
   readDslConditionEvaluationResult,
   readDslEvaluationResult,
   readDslDrawableNumericLiteralInspectionRows,
+  readDslSelectedLegacyNumericInspectionRow,
   readDslScalarInspectionRows,
   readDslTransformationNumericInspection,
   geometryValueOccurrenceKey,
@@ -214,6 +218,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     captured: Capture; selector?: ScalarInspectionSelector; allowRustFallback: boolean;
     loop?: LocalLoopInspectionSelector;
     batch?: ModuleLoopInspectionBatchSelector;
+    generated?: GeneratedLegacyRangeSelector;
     externalDocument?: vscode.TextDocument;
     selectedModuleInstanceIds?: readonly string[];
     waiter: () => boolean; joinable: boolean; result: Promise<NuiRuntimeEvaluationSnapshot | undefined>;
@@ -260,7 +265,8 @@ export const registerVscodeShowEvaluationResultFeature = ({
     localLoopInspection?: { caret: { line: number; character: number }; selector: LocalLoopInspectionSelector },
     moduleLoopInspection?: NonNullable<Parameters<ReturnType<typeof createNuiRuntimeEvaluationService>["evaluateCurrent"]>[0]["moduleLoopInspection"]>,
     externalDocument?: vscode.TextDocument,
-    graphSelectedCaret?: { line: number; character: number }
+    graphSelectedCaret?: { line: number; character: number },
+    generatedLegacyRange?: { caret: { line: number; character: number }; selector: GeneratedLegacyRangeSelector }
   ): NonNullable<typeof flight> => {
     const service = createNuiRuntimeEvaluationService({
       rustProcessOwner,
@@ -294,6 +300,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
         ...(graphSelectedCaret ? { graphSelectedCaret } : {}),
         ...(localLoopInspection ? { localLoopInspection } : {}),
         ...(moduleLoopInspection ? { moduleLoopInspection } : {}),
+        ...(generatedLegacyRange ? { generatedLegacyRange } : {}),
         ...(selectedModuleInstanceIds ? { selectedModuleInstanceIds } : {})
       });
       if (graph && (!evaluated || !await verify())) {
@@ -311,7 +318,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     });
     const active = {
       captured, selector, allowRustFallback, waiter, joinable: true, result, selectedModuleInstanceIds,
-      loop: localLoopInspection?.selector, batch: moduleLoopInspection?.selector, externalDocument
+      loop: localLoopInspection?.selector, batch: moduleLoopInspection?.selector, generated: generatedLegacyRange?.selector, externalDocument
     };
     flight = active;
     return active;
@@ -563,7 +570,7 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const batch = moduleSites && parseModuleLoopInspectionBatchSelector({
       kind:"module-instances", instances:moduleSites.map(localLoopInspectionSelectorFor)
     }) || undefined;
-    const target = local ? { kind: "localRange" as const, value: local }
+    const higherPriorityTarget = local ? { kind: "localRange" as const, value: local }
       : batch ? {kind:"moduleLoopBatch" as const, expression:moduleSites![0]!.expression}
       : geometryOffset === undefined ? scalarTarget : selectDslEvaluationResultCandidate([
       ...(namedDrawable ? [{ kind: "namedDrawable" as const, value: namedDrawable }] : []),
@@ -573,17 +580,38 @@ export const registerVscodeShowEvaluationResultFeature = ({
       ...(ordinaryOperand ? [{ kind: "ordinaryOperand" as const, value: ordinaryOperand }] : []),
       ...(scalarTarget ? [scalarTarget] : [])
     ], geometryOffset, proof.semantic.sourceText.length);
+    const legacy = higherPriorityTarget || graph ? null : queryDslSelectedLegacyNumericEvaluationResult(semantic, caret);
+    const generated = higherPriorityTarget || legacy || graph ? null : queryDslGeneratedLegacyRangeTarget(semantic, caret);
+    const requestedGenerated = generated ? generatedLegacyRangeSelectorFor(semantic, generated) : undefined;
+    // A caret in an authored template does not select any particular iteration.
+    // Admit only a unique literal occurrence, not a surviving row from a batch.
+    const generatedOwner = requestedGenerated && semantic.sourceElementsByStatementIndex.get(requestedGenerated.ownerStatementIndex);
+    const singletonBinder = requestedGenerated && generatedOwner?.type === "forGroup" &&
+      generatedOwner.id === requestedGenerated.ownerElementId && !generatedOwner.iterationSource &&
+      typeof generatedOwner.min === "number" && Number.isFinite(generatedOwner.min) &&
+      typeof generatedOwner.max === "number" && Number.isFinite(generatedOwner.max) && generatedOwner.min <= generatedOwner.max &&
+      typeof generatedOwner.step === "number" && Number.isFinite(generatedOwner.step) &&
+      generatedOwner.step > 0 && generatedOwner.min + generatedOwner.step > generatedOwner.max &&
+      !["min", "max", "step"].some(key => semantic.numericBindings?.has(
+        propertyBindingOccurrenceKey(requestedGenerated.ownerStatementIndex, key)))
+      ? generatedOwner.min + 0 : undefined;
+    const generatedSelector = singletonBinder !== undefined ? requestedGenerated : undefined;
+    const target = higherPriorityTarget ?? (legacy ? { kind: "drawableLegacyNumeric" as const, value: legacy }
+      : generated && generatedSelector ? { kind: "generatedLegacyRange" as const, value: generated } : null);
     if (!target) return setReason(text.unsupported);
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction" || target.kind === "ordinaryOperand";
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
-    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" && !loop && !batch;
-    const selector = geometryTarget || target.kind === "localRange" || target.kind === "moduleLoopBatch" ? undefined : target.value.selector;
+    const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" &&
+      target.kind !== "drawableLegacyNumeric" && !generatedSelector && !loop && !batch;
+    const selector = geometryTarget || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
+      target.kind === "generatedLegacyRange" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
 
     while (flight && (!flight.joinable || !sameCapture(flight.captured, proof) ||
       flight.allowRustFallback !== allowRustFallback || !sameScalarInspectionSelector(flight.selector, selector) ||
       !sameLocalLoopInspectionSelector(flight.loop, loop) ||
       !sameModuleLoopInspectionBatchSelector(flight.batch, batch) ||
+      !sameGeneratedLegacyRangeSelector(flight.generated, generatedSelector) ||
       flight.externalDocument !== (selectedRoot ? document : undefined) ||
       !sameSelectedModuleInstances(flight.selectedModuleInstanceIds, selectedModuleInstanceIds))) {
       await flight.result;
@@ -598,11 +626,26 @@ export const registerVscodeShowEvaluationResultFeature = ({
       loop ? { caret, selector: loop } : undefined,
       batch ? { caret, selector: batch,
         ...(selectedRoot ? {external:{artifact:selectedRoot.artifact,isCurrent:selectedRoot.isCurrent}} : {}) } : undefined,
-      selectedRoot ? document : undefined, declaration?.graphLineRead || declaration?.graphMappedRead || declaration?.graphGeneratedRead ? caret : undefined);
+      selectedRoot ? document : undefined, declaration?.graphLineRead || declaration?.graphMappedRead || declaration?.graphGeneratedRead ? caret : undefined,
+      generatedSelector ? { caret, selector: generatedSelector } : undefined);
     active.waiter = selectionIsCurrent;
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
+    if (target.kind === "generatedLegacyRange") {
+      const result = evaluated.evaluation.generatedLegacyRangeInspectionResult;
+      if (!result || result.status !== "complete" || !sameGeneratedLegacyRangeSelector(generatedSelector, result.selector) ||
+          singletonBinder === undefined || result.rows.length !== 1) return setReason(text.noValue);
+      const row = result.rows[0]!;
+      if (row.ordinal !== 0 || !Object.is(row.binder, singletonBinder)) return setReason(text.noValue);
+      const excerptFor = prepareSelectedGeneratedLegacyCoordinateExcerpt(semantic, {
+        sourceRevision: proof.semantic.sourceRevision, normalizedSource: proof.semantic.sourceText
+      }, target.value.source);
+      const excerpt = excerptFor?.(row.span);
+      return excerpt
+        ? setResults([successRowFor({ kind: "number", value: row.value }, excerpt)])
+        : setReason(text.noValue);
+    }
     if (target.kind === "localRange") {
       const result = evaluated.evaluation.localLoopInspectionResult;
       return result && sameLocalLoopInspectionSelector(loop, result.selector)
@@ -657,6 +700,10 @@ export const registerVscodeShowEvaluationResultFeature = ({
     if (target.kind === "drawableNumericLiteral") {
       const rows = readDslDrawableNumericLiteralInspectionRows(semantic, target.value, evaluated.evaluation.inspectionResult);
       const selected = rows?.[0];
+      return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
+    }
+    if (target.kind === "drawableLegacyNumeric") {
+      const selected = readDslSelectedLegacyNumericInspectionRow(semantic, target.value, evaluated.evaluation.inspectionResult);
       return selected ? setResults([successRowFor(selected.value, { expression: selected.expression })]) : setReason(text.noValue);
     }
     if (target.kind === "drawableNumeric") {

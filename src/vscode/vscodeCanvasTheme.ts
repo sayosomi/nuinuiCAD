@@ -593,5 +593,17 @@ export const resolveVSCodeCanvasTheme = (styles: CssVariableSource): CanvasTheme
   };
 };
 
+/** Colors for stale-copy chrome only; the drawing surface keeps its original theme. */
+export const staleCopyStatusColors = (theme: CanvasTheme): { edge: string; text: string } => {
+  const background = parseCssColor(theme.background) ?? parseCssColor(LEGACY_CANVAS_THEME.background)!;
+  const contrastingNeutral = (color: RgbaColor): string =>
+    relativeLuminance(color) > 0.179 ? "#000000" : "#ffffff";
+  const edge = strengthenContrast(theme.warning, contrastingNeutral(background), formatAdjustedColor(background), 3);
+  const edgeColor = parseCssColor(edge);
+  const visibleEdge = edgeColor ? compositeCssColorOver(edgeColor, background) : background;
+  return { edge: edgeColor ? formatAdjustedColor(visibleEdge) : contrastingNeutral(background),
+    text: edgeColor ? contrastingNeutral(visibleEdge) : contrastingNeutral(parseCssColor(contrastingNeutral(background))!) };
+};
+
 export const readVSCodeCanvasTheme = (): CanvasTheme =>
   resolveVSCodeCanvasTheme(window.getComputedStyle(document.documentElement));

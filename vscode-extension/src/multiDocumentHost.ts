@@ -6,6 +6,7 @@ import {
   type CanvasErrorShape, type CanvasShapeHistory
 } from "../../src/model/canvasOccurrencePresentation";
 import type { StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
+import { exactStaleCanvasOperandContinuation, startStaleCanvasOperandContinuity } from "./staleCanvasOperandContinuity";
 import type { ElementId, EvaluationResult } from "../../src/types/geometry";
 import { prepareRustEvaluation, type PreparedRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -345,6 +346,8 @@ type LastGoodCanvasRuntime = {
   document: vscode.TextDocument;
   documentVersion: number;
   observationsAreCurrent: () => boolean;
+  rawSource: string;
+  operandContinuity?: ReturnType<typeof startStaleCanvasOperandContinuity>;
 };
 
 type SavedDependencyLoadResult = Awaited<ReturnType<MultiDocumentSavedSourceLoader["loadSavedDependency"]>>;
@@ -721,10 +724,30 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (!supportedDocument(event.document)) return;
         const changedId = this.documentIdForUri(event.document.uri);
         if (this.openDocumentFor(changedId) !== event.document || !this.openDocumentAnalysis.isOpen(event.document)) return;
+        const history = event.reason !== undefined && (
+          event.reason === vscode.TextDocumentChangeReason?.Undo || event.reason === vscode.TextDocumentChangeReason?.Redo);
+        const lastGood = this.lastGoodCanvasRuntimeByRootId.get(changedId);
+        if (lastGood?.document === event.document && lastGood.operandContinuity !== null) {
+          const edit = {
+            version: event.document.version, source: event.document.getText(), changes: event.contentChanges ?? [],
+            isHistoryReplay: history
+          };
+          // VS Code also emits same-version metadata-only notifications (e.g. dirty changes).
+          const metadataOnly = !edit.isHistoryReplay && edit.changes.length === 0 &&
+            (lastGood.operandContinuity
+              ? lastGood.operandContinuity.witness.snapshot(edit.version, edit.source) !== null
+              : edit.version === lastGood.documentVersion &&
+                edit.source === lastGood.rawSource);
+          if (!metadataOnly) {
+            if (lastGood.operandContinuity) {
+              if (!lastGood.operandContinuity.witness.observe(edit)) lastGood.operandContinuity = null;
+            } else {
+              lastGood.operandContinuity = startStaleCanvasOperandContinuity(lastGood.compiled, lastGood.documentVersion, lastGood.rawSource, edit);
+            }
+          }
+        }
         const state = this.rootByDocumentId.get(changedId);
-        if (state) state.historyDocumentVersion = event.reason !== undefined && (
-          event.reason === vscode.TextDocumentChangeReason?.Undo || event.reason === vscode.TextDocumentChangeReason?.Redo
-        ) ? event.document.version : undefined;
+        if (state) state.historyDocumentVersion = history ? event.document.version : undefined;
         try {
           this.syncSession(event.document, changedId);
         } catch (error) {
@@ -3232,10 +3255,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     state.graph = graph;
     state.compiled = compiled;
     state.staleReferenceContinuity = undefined;
+    const operand = staleCanvasRuntime && lastGood?.document === document ? lastGood.operandContinuity : undefined;
+    const operandSnapshot = operand?.witness.snapshot(documentVersion, document.getText());
+    const witnessedOperand = compiled && operand && operandSnapshot &&
+      exactStaleCanvasOperandContinuation(operand, compiled, operandSnapshot) ? operandSnapshot : undefined;
+    const adjacent = lastGood && documentVersion === lastGood.documentVersion + 1 &&
+      graph.rootSource.sourceRevision === lastGood.runtime.rootSourceRevision + 1;
     if (staleCanvasRuntime && lastGood && compiled && lastGood.document === document &&
-        documentVersion === lastGood.documentVersion + 1 &&
-        graph.rootSource.sourceRevision === lastGood.runtime.rootSourceRevision + 1 &&
-        lastGood.observationsAreCurrent()) {
+        (adjacent || witnessedOperand) && lastGood.observationsAreCurrent()) {
       const observationsAreCurrent = this.captureStaleReferenceObservations(graph);
       const isCurrent = (): boolean => {
         const session = this.openDocumentAnalysis.peek(document);
@@ -3245,11 +3272,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           state.diagnosticsStatus === "current" && state.graphRevision === graphRevision &&
           session?.getSourceRevision() === graph.rootSource.sourceRevision &&
           normalizedSourceFor(session.getSource()) === graph.rootSource.normalizedSource &&
-          observationsAreCurrent() && lastGood.observationsAreCurrent();
+          observationsAreCurrent() && lastGood.observationsAreCurrent() &&
+          (adjacent || witnessedOperand?.isCurrent() === true);
       };
       state.staleReferenceContinuity = {
         oldCompiled: lastGood.compiled, currentCompiled: compiled,
-        oldPrepared: lastGood.runtime.preparedRustEvaluation, isCurrent
+        oldPrepared: lastGood.runtime.preparedRustEvaluation, isCurrent,
+        ...(!adjacent && witnessedOperand ? { sourceTransition: {
+          kind: "witnessed-root-segment-operand",
+          previousSourceRevision: lastGood.runtime.rootSourceRevision,
+          currentSourceRevision: graph.rootSource.sourceRevision,
+          witness: witnessedOperand
+        } } : {})
       };
     }
     const rootNode = graph.nodes.get(state.documentId);
@@ -3274,7 +3308,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       canvasRuntime.preparedRustEvaluation.rustEligible
     ) {
       this.lastGoodCanvasRuntimeByRootId.set(state.documentId, {
-        runtime: canvasRuntime, compiled, document, documentVersion,
+        runtime: canvasRuntime, compiled, document, documentVersion, rawSource,
         observationsAreCurrent: this.captureStaleReferenceObservations(graph)
       });
     }

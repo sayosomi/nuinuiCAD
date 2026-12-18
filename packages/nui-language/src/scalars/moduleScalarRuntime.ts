@@ -58,7 +58,7 @@ import {
   type BindingId,
   type BindingSeed
 } from "./bindingCatalog";
-import { buildBindingControlMetadata, type BindingControlMetadata, type BindingControlOwner, type ModuleRecordIterationAuthority, type ModuleOptionalRecordCallerAuthority, type ModuleRequiredRecordCallerAuthority, type ImmutableCollectionCarry, type ImmutableForGroupPlan, type ImmutableGeometryCollectionCarry, type ImmutableGeometryCarryTargetPlan } from "./bindingVersions";
+import { buildBindingControlMetadata, type BindingControlMetadata, type BindingControlOwner, type ModuleRecordIterationAuthority, type ModuleLocalOptionalRecordIteration, type ModuleOptionalRecordCallerAuthority, type ModuleRequiredRecordCallerAuthority, type ImmutableCollectionCarry, type ImmutableForGroupPlan, type ImmutableGeometryCollectionCarry, type ImmutableGeometryCarryTargetPlan } from "./bindingVersions";
 import type { LexicalScopeIndex } from "./lexicalScopeIndex";
 import {
   lowerScalarProgram,
@@ -208,6 +208,7 @@ export type ModuleScalarRuntimeCompilation = {
   materializedTextTemplates: readonly MaterializedTextTemplateSource[];
   materializedStylePaintSites: readonly MaterializedStylePaintSite[];
   rootOptionalTextHolesByStatementIndex: ReadonlyMap<number, readonly LoweredRootOptionalTextHole[]>;
+  moduleLocalOptionalRecordIterations: readonly ModuleLocalOptionalRecordIteration[];
   moduleRecordIterationAuthority: readonly ModuleRecordIterationAuthority[];
   moduleRequiredRecordCallerAuthority: readonly ModuleRequiredRecordCallerAuthority[];
   moduleOptionalRecordCallerAuthority: readonly ModuleOptionalRecordCallerAuthority[];
@@ -9554,6 +9555,8 @@ export const compileModuleScalarRuntime = ({
     ...(scalarProgram.collectionValues ?? []).map((value) => value.valueId),
     ...geometryCollectionNodesByValueId.keys()
   ]);
+  const moduleLocalOptionalRecordIterations: ModuleLocalOptionalRecordIteration[] = [];
+  const explicitNoneIterationMembers: ScalarProgramCollection[] = [];
   const moduleRecordIterationAuthority: ModuleRecordIterationAuthority[] = [];
   const usedRequiredModuleRecordCallers = new Set<string>();
   const materializedForGroupCollectionSourcesByElementId = new Map<ElementId, MaterializedForGroupCollectionSource>();
@@ -9621,9 +9624,63 @@ export const compileModuleScalarRuntime = ({
     if (!materializedCollectionValueIds.has(iterationSourceValueId)) continue;
     const iterationElementType = scalarExpressionTypeOfDslValueType(valueType.elementType);
     const recordRead = moduleRecordReads.get(entry.runtimeElementId);
+    let wholeRecordNominal: typeof valueType.elementType | undefined;
     const nominal = recordRead?.optionalMemberValueIds ? dslRequiredValueTypeOf(valueType.elementType) : valueType.elementType;
     const typeIdentity = nominal?.kind === "record" ? nominal.identity : undefined;
     const iteration = context.iterations.get(body.statementId);
+    if (iteration && !context.parentKey && context.definitionDocumentId === context.instanceDocumentId &&
+        lookup.kind === "resolved" && lookup.declaration.statement.kind === "typedDeclaration" &&
+        lookup.declaration.statement.enclosing?.statementIndex === context.definition.statementIndex &&
+        entry.statement.enclosing?.statementIndex === context.definition.statementIndex &&
+        lookup.declaration.statementIndex < body.statementIndex &&
+        isDslOptionalValueType(valueType.elementType) && valueType.elementType.valueType.kind === "record") {
+      const localSource = sourceNamespace.geometryArraySemanticAnalysis?.genericValuesByStatementId.get(sourceValueId);
+      const nominal = localSource && dslRequiredValueTypeOf(localSource.valueType.elementType);
+      const nominalId = nominal?.kind === "record" ? nominal.identity : undefined;
+      const localRecords = sourceNamespace.recordSemanticAnalysis;
+      const authoredStatements = moduleRuntimeContext?.documentFor(context.definitionDocumentId)?.statements ?? statements;
+      if (nominalId && localSource?.value?.kind === "literal" && localRecords) {
+        const aliases = [...localRecords.valuesByStatementId.values()].filter(alias =>
+          authoredStatements[alias.statementIndex]?.enclosing?.statementIndex === body.statementIndex &&
+          alias.reference?.iterationStatementId === body.statementId && alias.reference.targetTypeIdentity === nominalId &&
+          alias.typeIdentity === nominalId && isDslOptionalValueType(alias.declaredValueType) &&
+          alias.declaredValueType.valueType.kind === "record" && alias.declaredValueType.valueType.identity === nominalId &&
+          alias.constructor === null && alias.valueExpression === null);
+        const members = localSource.value.members.map((member, ordinal) => {
+          const slot = inlineRecordCollectionMemberId(sourceValueId, 0, ordinal);
+          const valueId = recordValueCollectionIdFor(context.path, slot);
+          if (member.sourceText.trim() === "none") {
+            return { valueId, explicitNone: true };
+          }
+          const value = member.target.kind === "recordValue" && member.target.statementId === slot
+            ? localRecords.valuesByStatementId.get(slot) : undefined;
+          return value?.constructor && value.inlineCollectionMember?.collectionStatementId === sourceValueId &&
+            value.typeIdentity === nominalId && materializedCollectionValueIds.has(valueId) ? { valueId, explicitNone: false } : undefined;
+        });
+        if (aliases.length === 1 && members.every(member => member !== undefined)) {
+          const alias = aliases[0]!;
+          const aliasValueId = recordValueCollectionIdFor(context.path, alias.statementId);
+          const graph = scalarProgram.collectionValues ?? [];
+          const leftAliasIds = new Set(graph.filter(value => value.kind === "alias" && value.targetValueId === aliasValueId).map(value => value.valueId));
+          if (graph.some(value => value.kind === "coalesce" && leftAliasIds.has(value.leftValueId))) {
+            wholeRecordNominal = localSource.valueType.elementType;
+            for (const member of members) {
+              if (!member.explicitNone || materializedCollectionValueIds.has(member.valueId)) continue;
+              explicitNoneIterationMembers.push({ valueId: member.valueId, kind: "none" });
+              materializedCollectionValueIds.add(member.valueId);
+            }
+            moduleLocalOptionalRecordIterations.push({
+              elementId: entry.runtimeElementId, ownerId: moduleOwnerIdFor(context.path, body.statementId),
+              iterationBindingId: iteration.id, instancePath: context.path, definitionId: context.definition.statementId,
+              authoredLoopId: body.statementId, sourceStatementId: sourceValueId, sourceValueId: iterationSourceValueId,
+              source: entry.statement.forSource, sourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
+              aliasStatementId: alias.statementId, aliasValueId,
+              typeIdentity: nominalId, memberValueIds: members.map(member => member.valueId)
+            });
+          }
+        }
+      }
+    }
     const fields = typeIdentity && recordRead && iteration ? [...recordRead.fields.values()] : undefined;
     if (fields && typeIdentity && recordRead && iteration) {
       if (!recordRead.optionalMemberValueIds) usedRequiredModuleRecordCallers.add(recordRead.callerSourceValueId);
@@ -9640,11 +9697,14 @@ export const compileModuleScalarRuntime = ({
     materializedForGroupCollectionSourcesByElementId.set(entry.runtimeElementId, {
       iterationSourceValueId,
       iterationSourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
-      iterationElementValueType: valueType.elementType,
+      iterationElementValueType: wholeRecordNominal ?? valueType.elementType,
       ...(fields && typeIdentity ? { iterationRecordProjection: { typeIdentity, fields, ...(recordRead?.optionalMemberValueIds ? { optionalMemberValueIds: recordRead.optionalMemberValueIds } : {}) } } : {}),
       ...(iterationElementType ? { iterationElementType } : {}),
       ...(rootOptionalGeometryArgument ? { rootOptionalGeometryArgument } : {})
     });
+  }
+  if (explicitNoneIterationMembers.length) {
+    scalarProgram.collectionValues = [...scalarProgram.collectionValues ?? [], ...explicitNoneIterationMembers];
   }
   const sourceOrderByStatementIndex = new Map(eventOrderByStatementIndex);
   let nextSourceOrder = events.length;
@@ -10256,6 +10316,7 @@ export const compileModuleScalarRuntime = ({
     materializedTextTemplates,
     materializedStylePaintSites,
     rootOptionalTextHolesByStatementIndex,
+    moduleLocalOptionalRecordIterations,
     moduleRecordIterationAuthority,
     moduleRequiredRecordCallerAuthority: [...requiredModuleRecordCallers.values()].filter(caller => usedRequiredModuleRecordCallers.has(caller.sourceValueId)),
     moduleOptionalRecordCallerAuthority: [...optionalModuleRecordCallers.values()],

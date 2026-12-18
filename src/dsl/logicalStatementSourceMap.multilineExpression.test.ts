@@ -28,7 +28,8 @@ describe("#1535 bare RHS logical boundaries", () => {
     expect(mapFor(`next result = 1 ${op}\n2`).statements.map(s => s.logicalText)).toEqual([`next result = 1 ${op} 2`]);
   });
   it.each([
-    ["\t ", "\t  ", true], [" \t", " \t\t", true], ["\t", "  ", false], ["  ", "\t  ", false], ["  ", "  ", false]
+    ["\t ", "\t  ", true], [" \t", " \t\t", true], ["\t", "  ", false], ["  ", "\t  ", false],
+    ["  ", " ", false], ["  ", "  ", true]
   ])("compares exact declaration prefix %j with %j", (owner, continuation, joins) => {
     const map = mapFor(`${owner}const result: number = 1\n${continuation}+ 2`);
     expect(map.statements.length).toBe(joins ? 1 : 2);

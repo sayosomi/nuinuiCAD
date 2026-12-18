@@ -7900,19 +7900,27 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
+  it.each(["#2582 atomic", "#2582 rapid", "#2582 settled", "#2582 CRLF", "#2582 undo", "#2582 outside", "#2582 gap", "#2582 end", "original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
     const rootPath = join(folder, "stage8.nui");
     const libraryPath = join(folder, "mini_lib.nui");
     const original = "nui 1\n\nimport \"./mini_lib.nui\" as lib\n\npoint Base = coordinate(x: 0, y: 0)\ninstance N = lib::Marker(origin: Base)\nline Visible = segment(start: Base, end: (80, 0))\nline Probe = segment(start: Visible#start, end: (120, 0))\n";
     const overflow = variant === "overflow";
     const pendingScenario = variant.startsWith("pending ");
-    const source = variant === "non-overlap" ? original.replace("(120, 0)", "(120, 40)") :
+    const editSlotCase = variant.startsWith("#2582 ");
+    const oldOperand = variant === "#2582 end" ? "Visible#end" : "Visible#start";
+    const warmSource = variant === "#2582 end"
+      ? original.replace("start: Visible#start, end: (120, 0)", "start: (120, 0), end: Visible#end")
+      : original;
+    const lfSource = editSlotCase ? warmSource + "point Ordinary = coordinate(x: 50, y: -20)\n" : variant === "non-overlap" ? original.replace("(120, 0)", "(120, 40)") :
       variant === "two proven" || pendingScenario
         ? original.replace("line Probe", "line Sibling = segment(start: Base, end: (60, 0))\nline Probe")
         : overflow ? original + Array.from({ length: 23 }, (_, i) =>
           `line Probe${i + 1} = segment(start: Visible#start, end: (120, 0))\n`).join("") : original;
-    const broken = overflow ? source.replaceAll("Visible#start", "Missing") : source.replace("Visible#start", "Missing");
+    const source = variant === "#2582 CRLF"
+      ? lfSource.replace("\n\n", "\n// 縫い代🧵\n").replaceAll("\n", "\r\n")
+      : lfSource;
+    const broken = overflow ? source.replaceAll("Visible#start", "Missing") : source.replace(oldOperand, "Missing");
     const library = "nui 1\n\nexport module Marker(origin: point) {\n  point Tip = offset(from: origin, dx: 10, dy: 20)\n  export {\n    Tip: Tip,\n  }\n}\n";
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
@@ -7998,14 +8006,45 @@ describe("VS Code production document lifecycle", () => {
       mounted = render(createElement(VSCodeApp, { api }), nativeBoundary ? { container: nativeBoundary } : undefined);
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
       Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
-      const changeSource = async (text: string) => act(async () => {
+      const changeSource = async (text: string, change?: { rangeOffset: number; rangeLength: number; text: string }, reason?: number) => act(async () => {
         doc.version += 1;
         doc.isDirty = true;
         doc.setSourceText(text);
-        emitDocumentChange(doc);
+        emitDocumentChange(doc, reason, change ? [change] : undefined);
       });
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
-      await changeSource(broken);
+      const replace = async (oldText: string, text: string, reason?: number) => {
+        const previous = doc.getText();
+        const rangeOffset = previous.indexOf(oldText);
+        expect(rangeOffset).toBeGreaterThanOrEqual(0);
+        await changeSource(previous.slice(0, rangeOffset) + text + previous.slice(rangeOffset + oldText.length),
+          { rangeOffset, rangeLength: oldText.length, text }, reason);
+      };
+      if (editSlotCase) {
+        if (variant === "#2582 atomic") {
+          await replace(oldOperand, "Missing");
+        } else if (variant === "#2582 undo") {
+          await replace(oldOperand, "Missing");
+          await replace("Missing", "MissingX");
+          await replace("MissingX", "Missing", 1); // native Undo of the second edit
+        } else {
+          await replace(oldOperand, "MissingX");
+          if (variant === "#2582 settled") {
+            await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
+              type: "multiDocumentGraphPublication", documentVersion: doc.version, status: "current"
+            })));
+          }
+          if (variant === "#2582 outside") {
+            await replace("x: 50", "x: 51");
+            await replace("x: 51", "x: 50");
+          }
+          if (variant === "#2582 gap") doc.version += 1;
+          await replace("MissingX", "Missing");
+        }
+        expect(doc.getText()).toBe(broken);
+      } else {
+        await changeSource(broken);
+      }
       await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
         type: "rustEvaluationResponse", staleIncarnationId: expect.any(String)
       })));
@@ -8073,11 +8112,26 @@ describe("VS Code production document lifecycle", () => {
       const optionsMenu = () => screen.queryByRole("listbox", { name: "Choose geometry to copy" });
       const candidateRequests = () => requests.filter(m => m.type === "canvasReferenceCopyStaleCandidates");
       const candidateReplies = () => replies.filter(m => m.type === "canvasReferenceCopyStaleCandidatesResult");
-      await click(10, 20);
+      await click(editSlotCase ? 10.6 : 10, editSlotCase ? 19.9 : 20);
+      if (variant === "#2582 outside" || variant === "#2582 gap" || variant === "#2582 undo") {
+        await vi.waitFor(() => expect(mounted!.container.querySelector("[data-stale-reference-copy-refused]")).not.toBeNull());
+        expect(cue()).toBeNull();
+        await open();
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        expect(useCadUiStore.getState().selectedElementIds).toEqual(before.selectedElementIds);
+        expect(requests.some(message => message.type === "canvasCommit" || message.type === "canvasHistoryRequest")).toBe(false);
+        expect(doc.getText()).toBe(broken);
+        return;
+      }
       await assertSelection(tip, "unobstructed imported point");
       await open();
       await chooseReference("N.Tip", "Body");
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("N.Tip");
+      if (editSlotCase) {
+        expect(doc.getText()).toBe(broken);
+        expect(requests.some(message => message.type === "canvasCommit" || message.type === "canvasHistoryRequest")).toBe(false);
+        return;
+      }
       mocks.writeReferenceClipboard.mockClear();
 
       await click(100, variant === "non-overlap" ? 100 / 3 : 0);
@@ -8455,6 +8509,10 @@ describe("VS Code production document lifecycle", () => {
         emitDocumentChange(doc);
       });
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
+      const staleIndicator = () => mounted!.container.querySelector("[data-stale-reference-copy-indicator]");
+      const normalBackground = viewport.style.getPropertyValue("--canvas-background");
+      expect(normalBackground).not.toBe("");
+      expect(staleIndicator()).toBeNull();
       await changeSource(broken);
       await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
         type: "rustEvaluationResponse", staleIncarnationId: expect.any(String)
@@ -8462,6 +8520,9 @@ describe("VS Code production document lifecycle", () => {
       const oldPublication = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
         message.status === "current" && message.canvasRuntime?.staleForCurrent);
       if (oldPublication?.type !== "multiDocumentGraphPublication" || oldPublication.status !== "current") throw Error("missing stale frame");
+      await vi.waitFor(() => expect(staleIndicator()).not.toBeNull());
+      expect(viewport.style.getPropertyValue("--canvas-background")).toBe(normalBackground);
+      expect(mounted!.container.querySelector('[role="status"]')?.textContent).toMatch(/Unverified/i);
       const oldElements = oldPublication.canvasRuntime!.preparedRustEvaluation.input.elements;
       const visible = oldElements.find(element => element.name === "Visible")!.id;
       const tip = oldElements.find(element => element.name === "Tip")!.id;
@@ -8530,6 +8591,7 @@ describe("VS Code production document lifecycle", () => {
       viewport.focus();
       await act(async () => { fireEvent.keyDown(viewport, { key: "Escape" }); });
       expect(cue()).toBeNull();
+      expect(staleIndicator()).not.toBeNull();
       await click(10, 20);
       await assertSelection(tip, "after selecting the imported point");
       await open();
@@ -8608,6 +8670,8 @@ describe("VS Code production document lifecycle", () => {
       await changeSource(source);
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
       expect(cue()).toBeNull();
+      expect(staleIndicator()).toBeNull();
+      expect(viewport.style.getPropertyValue("--canvas-background")).toBe(normalBackground);
       expect(useCadUiStore.getState().selectedElementIds).toEqual(before.selectedElementIds);
       expect(requests.some(message => message.type === "canvasCommit" || message.type === "canvasHistoryRequest")).toBe(false);
       expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(3);
@@ -10343,6 +10407,7 @@ describe("VS Code production document lifecycle", () => {
           message.retainedErrorGeometry?.some(element => element.elementId === dependentId))).toBe(true));
         await vi.waitFor(async () => expect(JSON.stringify(await hover())).toMatch(/5(?:\.0+)? mm/));
         expect((JSON.stringify(await hover("Dependent")) ?? "").replaceAll(String.fromCharCode(92), "")).not.toContain("128.06 mm");
+        expect(mounted!.container.querySelector("[data-stale-reference-copy-indicator]")).toBeNull();
         expect(errors).toEqual([]);
         return;
       }

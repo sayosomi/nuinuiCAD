@@ -2,7 +2,7 @@ import type { CadElement, NumericValue } from "../types/geometry";
 import { pointAnchorForElement } from "../model/pointAnchors";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
 import { EPSILON } from "./bezierMath";
-import { dependencyError, geometryError, getComputedPointOrError, getPointAnchorOrError, numericError } from "./evaluationContext";
+import { dependencyError, geometryError, getComputedPointOrError, getPointAnchorOrError, numericError, numericErrorWithObservation } from "./evaluationContext";
 import { pointAtDistanceFromEndpoint, isLineLikeGeometryInput, tangentAtPointOnLineLikeGeometry } from "./linePaths";
 import { findLineIntersections } from "./lineIntersections";
 import { resolveLineGeometryInput } from "./lineGeometryInput";
@@ -73,8 +73,20 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
 
   switch (element.type) {
       case "freePoint": {
-        const x = evaluateNumber(element.x);
-        const y = evaluateNumber(element.y);
+        const selected = context.observeLegacyPointCoordinate;
+        let selectedReduction: Parameters<NonNullable<typeof selected>["applied"]>[0] | undefined;
+        const observation = selected ? {
+          operator: selected.operator,
+          ...(selected.consumedOperand ? { consumedOperand: true as const } : {}),
+          record: (reduction: NonNullable<typeof selectedReduction>) => { selectedReduction = reduction; }
+        } : undefined;
+        const observe = observation ? numericErrorWithObservation(observation) : undefined;
+        const readSelected = observe && ((value: Parameters<typeof numericError>[1]) => observe(
+          element, value, computedGeometry, elementsById, errors, localVariableValues, localVariableNames,
+          disabledByGroupId, elements, computedGeometryValues
+        ));
+        const x = readSelected && selected?.key === "x" ? readSelected(element.x) : evaluateNumber(element.x);
+        const y = readSelected && selected?.key === "y" ? readSelected(element.y) : evaluateNumber(element.y);
         if (x === undefined || y === undefined) break;
 
         const structural = coordinateGeometryKernel(x, y);
@@ -84,6 +96,9 @@ export const evaluatePointElement = (element: CadElement, context: ElementEvalua
           name: element.name,
           ...structural
         });
+        // A successful reduction in one operand is provisional until both
+        // coordinates were read and this invocation installed its point.
+        if (selected && selectedReduction) selected.applied(selectedReduction, selected.key === "x" ? x : y);
         const observer = context.observeLiteralNumericParameter;
         if (observer?.key === "x") observer.applied(x);
         if (observer?.key === "y") observer.applied(y);

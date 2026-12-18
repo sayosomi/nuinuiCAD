@@ -14,7 +14,7 @@ import type { BezierLikeSegment } from "./bezierMath";
 import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
 import { getParameterValue } from "@nuinuicad/nui-language";
 import { Parser, tokenize } from "@nuinuicad/nui-language";
-import type { NumericExpressionMeasurementFunctionName } from "@nuinuicad/nui-language";
+import type { NumericArithmeticReduction, NumericArithmeticReductionSelection, NumericExpressionMeasurementFunctionName } from "@nuinuicad/nui-language";
 import { isNumericExpression, normalizeNumericExpressionInput } from "@nuinuicad/nui-language";
 import type { NumericExpressionError } from "@nuinuicad/nui-language";
 import {
@@ -335,17 +335,7 @@ export const numericComputedGeometrySupportsProperty = (
     property
   );
 
-export const evaluateNumericValue = ({
-  value,
-  computedGeometry,
-  baseTransformationGeometry,
-  transformationStageGeometry,
-  elementsById,
-  localVariables,
-  localVariableNames,
-  currentElement,
-  elements
-}: {
+type NumericEvaluationArgs = {
   value: NumericValue;
   computedGeometry: Map<ElementId, ComputedGeometry>;
   baseTransformationGeometry?: ReadonlyMap<ElementId, ComputedGeometry>;
@@ -355,7 +345,23 @@ export const evaluateNumericValue = ({
   localVariableNames?: Map<string, string>;
   currentElement?: CadElement;
   elements?: CadElement[];
-}): { value?: number; error?: NumericExpressionError } => {
+};
+type NumericEvaluation = { value?: number; error?: NumericExpressionError };
+type NumericParserConstructor = new (...args: ConstructorParameters<typeof Parser>) => Pick<Parser, "parse">;
+
+// Bind the parser constructor before evaluating a numeric operand. The normal
+// evaluator always uses Parser directly; only the selected lane wraps it.
+const createNumericEvaluator = (Parser: NumericParserConstructor) => ({
+  value,
+  computedGeometry,
+  baseTransformationGeometry,
+  transformationStageGeometry,
+  elementsById,
+  localVariables,
+  localVariableNames,
+  currentElement,
+  elements
+}: NumericEvaluationArgs): NumericEvaluation => {
   if (!isNumericExpression(value)) return { value };
 
   try {
@@ -563,6 +569,31 @@ export const evaluateNumericValue = ({
       }
     };
   }
+};
+
+export const evaluateNumericValue = createNumericEvaluator(Parser);
+
+export const evaluateSelectedNumericValue = (
+  options: NumericEvaluationArgs,
+  interval: NumericArithmeticReductionSelection,
+  consumedOperand = false
+): NumericEvaluation & { arithmeticReduction?: NumericArithmeticReduction } => {
+  let reduction: NumericArithmeticReduction | undefined;
+  // Composition is important: the selected parser calls its own parse()
+  // internally, so overriding it on the original instance would recurse.
+  class SelectedParser {
+    private readonly parser: Parser;
+    constructor(...args: ConstructorParameters<typeof Parser>) {
+      this.parser = new Parser(...args);
+    }
+    parse() {
+      const observed = this.parser.parseWithSelectedArithmeticReduction(interval, consumedOperand);
+      reduction = observed.arithmeticReduction;
+      return observed.value;
+    }
+  }
+  const result = createNumericEvaluator(SelectedParser)(options);
+  return reduction && result.value !== undefined ? { ...result, arithmeticReduction: reduction } : result;
 };
 
 type ResolveTextReferencesArgs = {

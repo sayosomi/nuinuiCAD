@@ -1,3 +1,4 @@
+import { parseGeneratedLegacyRangeSelector, type GeneratedLegacyRangeSelector } from "./generatedLegacyRangeInspection";
 import { moduleLoopMaterializationCensus, type ModuleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import type { LocalLoopInspectionSelector } from "../scalars/localLoopInspectionCapture";
 import { parseLocalLoopInspectionSelector, parseModuleLoopInspectionBatchSelector, type ModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
@@ -47,7 +48,8 @@ const isGeometryInputTargetList = (
 
 export type EvaluateDocumentInput = {
   inspectionSelector?: ScalarInspectionSelector | { mode: "localRange"; selector: LocalLoopInspectionSelector } |
-    {mode: "moduleLoopBatch"; selector: ModuleLoopInspectionBatchSelector};
+    {mode: "moduleLoopBatch"; selector: ModuleLoopInspectionBatchSelector} |
+    {mode: "generatedLegacyRange"; selector: GeneratedLegacyRangeSelector};
   elements: CadElement[];
   evaluationOrder?: readonly ElementId[];
   transformationRecipes?: readonly import("@nuinuicad/nui-language").TransformationRecipe[] | {
@@ -112,6 +114,29 @@ export const buildRustEvaluationInput = (
         options.scalarProgram?.collectionValues
       )
     : undefined;
+  const generated = options.generatedLegacyRangeSelector &&
+    parseGeneratedLegacyRangeSelector(options.generatedLegacyRangeSelector);
+  const admittedGenerated = generated && !options.inspectionSelector && !options.localLoopInspectionSelector &&
+    !options.moduleLoopInspectionBatchSelector && options.evaluationLimitIndex === undefined &&
+    !options.moduleMaterialization && generated.executionMode === (options.bindingVersions?.requiresExecutionOrdering ? "ordered" : "generic") &&
+    options.statementInfoByElementId?.get(generated.ownerElementId)?.statementIndex === generated.ownerStatementIndex &&
+    options.statementInfoByElementId?.get(generated.templateElementId)?.statementIndex === generated.templateStatementIndex
+    ? generated : undefined;
+  let selectedGenerated: GeneratedLegacyRangeSelector | undefined;
+  if (admittedGenerated?.executionMode === "ordered" && mutationPayload) {
+    const generatedOrderedOwner = mutationPayload.forGroupOwners.find(owner =>
+      owner.elementId === admittedGenerated.ownerElementId && owner.ownerStatementId === admittedGenerated.ownerStatementId &&
+      owner.scopeId === admittedGenerated.scopeId && owner.iterationBindingId === admittedGenerated.iterationBindingId &&
+      !owner.moduleExecutionOwner);
+    if (generatedOrderedOwner) {
+      const carry = mutationPayload.immutableForGroups?.find(group => group.ownerStatementId === admittedGenerated.ownerStatementId);
+      if (!carry?.carries.length && !carry?.geometryCarries?.length && !carry?.collectionCarries?.length) {
+        selectedGenerated = admittedGenerated;
+      }
+    }
+  } else if (admittedGenerated?.executionMode === "generic" && !mutationPayload) {
+    selectedGenerated = admittedGenerated;
+  }
   const loop = parseLocalLoopInspectionSelector(options.localLoopInspectionSelector);
   const inspection = loop && options.evaluationLimitIndex === undefined &&
     !(loop.moduleInstanceId && loop.selected.kind === "binder") &&
@@ -138,7 +163,8 @@ export const buildRustEvaluationInput = (
     : undefined;
   return {
     elements,
-    ...(inspection ? { inspectionSelector: inspection }
+    ...(selectedGenerated ? { inspectionSelector: { mode: "generatedLegacyRange" as const, selector: selectedGenerated } } :
+      inspection ? { inspectionSelector: inspection }
       : batch && loopInspectionCensus ? {inspectionSelector: {mode: "moduleLoopBatch" as const, selector: batch}}
       : isScalarInspectionSelector(options.inspectionSelector) ? { inspectionSelector: options.inspectionSelector } : {}),
     ...(options.evaluationOrder ? { evaluationOrder: options.evaluationOrder } : {}),
