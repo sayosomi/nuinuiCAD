@@ -2701,11 +2701,11 @@ export const evaluateElements = (
     const inspectionErrorCount = selectedCoordinate ? errors.length : undefined;
     const previousInspectedGeometry = selectedCoordinate ? computedGeometry.get(element.id) : undefined;
     const numericEntriesForElement = numericBindingEntriesByElementId?.get((sourceElement ?? element).id);
-    // Only the exact root ordinary point is admitted by this slice. Sidecar
-    // and generated frame admission require their own source/runtime bridge.
-    const legacySelected = legacySelector?.mode === "ordinary" && !linearMutationEnabled &&
+    // Only an exact root with an unmaterialized legacy operand is admitted.
+    // Generated and same-slot sidecars need independent carrier/frame evidence.
+    const legacySelected = legacySelector?.mode === (linearMutationEnabled ? "ordered" : "ordinary") &&
       legacySelector.elementId === element.id && element.type === "freePoint" &&
-      !sourceElement && !ancestorOccurrencePath.length && ++legacyAttempts === 1 &&
+      !element.parentGroupId && !sourceElement && !ancestorOccurrencePath.length && ++legacyAttempts === 1 &&
       !numericEntriesForElement?.some(entry => entry.parameterKey === legacySelector.parameterKey)
       ? legacySelector : undefined;
     const legacyRaw = legacySelected && element.type === "freePoint" ? element[legacySelected.parameterKey] : undefined;

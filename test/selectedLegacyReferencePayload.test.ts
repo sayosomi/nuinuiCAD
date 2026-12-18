@@ -27,3 +27,35 @@ it("#2152 publishes the exact ordinary child only after its point succeeds", () 
     }
   }
 });
+
+it("#2152 does not admit a compiler-typed root in either mode or a legacy point nested in a group", () => {
+  const bodies = [
+    { prefix: ["const n: number = 5"], point: "point P = coordinate(x: 2 + n + 4, y: 0)", ordered: false, typed: true },
+    { prefix: [
+      "for i in range(min: 0, max: 0, step: 1) carry n: number = 0 {",
+      "  next n = n + 1", "}"
+    ], point: "point P = coordinate(x: 2 + n + 4, y: 0)", ordered: true, typed: true },
+    { prefix: ["group G {"], point: "  point P = coordinate(x: 2 + 3 + 4, y: 0)", suffix: ["}"], ordered: false, typed: false }
+  ];
+  for (const { prefix, point, suffix, ordered, typed } of bodies) {
+    const fixture = fixtureFromSource(["nui 1", ...prefix, point, ...suffix ?? []].join("\n"), true);
+    const options = optionsFor(fixture);
+    const doc = fixture.compiled!.doc;
+    const element = fixture.elements.find(element => element.name === "P")!;
+    expect(!!options.bindingVersions?.requiresExecutionOrdering).toBe(ordered);
+    expect(!!options.numericBindingEntries?.find(entry => entry.elementId === element.id &&
+      entry.parameterKey === "x")?.typedExpression).toBe(typed);
+    const target = queryDslSelectedLegacyNumericEvaluationResult(doc, { line: prefix.length + 1, character: point.indexOf("+") });
+    if (typed) expect(target).toBeNull();
+    const { inspectionResult, ...actual } = evaluateElementsReferencePayload(fixture.elements, {
+      ...options,
+      inspectionSelector: target?.selector ?? {
+        ownerKind: "drawableLegacyNumeric", mode: ordered ? "ordered" : "ordinary",
+        elementId: element.id, parameterKey: "x", rootSpan: { start: 0, end: 9 },
+        targetSpan: { start: 2, end: 3 }, targetPath: []
+      }
+    });
+    expect(actual).toEqual(evaluateElementsReferencePayload(fixture.elements, options));
+    expect(inspectionResult).toMatchObject({ status: "unavailable" });
+  }
+});
