@@ -4080,7 +4080,10 @@ it("#2320 carries authored endpoint recipes through a saved Module graph without
   // artifact is rejected semantically because Edge is not a member owner.
   const invalid = expect.objectContaining({
     code: "module-semantic-invalid",
-    presentation: { key: "diagnostic.invalid-source-reference" },
+    presentation: {
+      key: "diagnostic.reference-separator-geometry-property",
+      parameters: { reference: "Guide.end", correction: "Guide#end" }
+    },
     location: expect.objectContaining({ source: expect.objectContaining({
       documentId: library.documentId,
       savedSourceFingerprint: legacyLibrary.savedSourceFingerprint
