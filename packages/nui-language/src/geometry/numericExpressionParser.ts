@@ -6,7 +6,9 @@ import type { NumericExpressionReference } from "./numericExpressionTypes";
 
 export type NumericExpressionMeasurementFunctionName = "distance" | "angle" | "lineDistance";
 export type NumericExpressionFunctionName = NumericExpressionMeasurementFunctionName | "sqrt";
-type ArithmeticOperator = "+" | "-" | "*" | "/";
+export type ArithmeticOperator = "+" | "-" | "*" | "/";
+export const isNumericArithmeticOperator = (token: unknown): token is ArithmeticOperator =>
+  token === "+" || token === "-" || token === "*" || token === "/";
 type ComparisonOperator = ">" | ">=" | "<" | "<=" | "==" | "!=";
 type LogicalOperator = "&&" | "||";
 
@@ -255,24 +257,34 @@ export class Parser {
       const operator = this.consumeOperator();
       const right = this.parseTerm();
       value = operator === "+" ? value + right : value - right;
-      if (observation && firstToken && token && token.start === observation.operatorSpan.start &&
-          token.end === observation.operatorSpan.end && Number.isFinite(value)) {
-        const lastToken = this.tokens[this.index - 1]!;
-        observation.reduction = { span: { start: firstToken.start, end: lastToken.end }, value };
-      }
+      if (observation) this.observeArithmeticReduction(observation, firstToken, token, value);
     }
     return value;
   }
 
   private parseTerm() {
+    const observation = this.additiveObservation;
+    const firstToken = observation ? this.tokens[this.index] : undefined;
     let value = this.parseFactor();
     while (this.peekOperator("*") || this.peekOperator("/")) {
+      const token = observation ? this.tokens[this.index] : undefined;
       const operator = this.consumeOperator();
       const right = this.parseFactor();
       if (operator === "/" && right === 0) throw new Error("0で割ることはできません。");
       value = operator === "*" ? value * right : value / right;
+      if (observation) this.observeArithmeticReduction(observation, firstToken, token, value);
     }
     return value;
+  }
+
+  private observeArithmeticReduction(
+    observation: NonNullable<Parser["additiveObservation"]>,
+    first: Token | undefined, operator: Token | undefined, value: number
+  ) {
+    if (!first || !operator || operator.start !== observation.operatorSpan.start ||
+        operator.end !== observation.operatorSpan.end || !Number.isFinite(value)) return;
+    const last = this.tokens[this.index - 1];
+    if (last) observation.reduction = { span: { start: first.start, end: last.end }, value };
   }
 
   private parseFactor(): number {

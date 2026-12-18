@@ -3034,6 +3034,52 @@ it("#2154 shows one record-field row and copies only its value on the registered
   expect(mocks.clipboard).toHaveBeenCalledTimes(7);
 });
 
+it("#2152 shows and copies only the invoked legacy reduction through the registered real Rust command", async () => {
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("Missing immutable Rust stdio binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  const lines = [
+    "nui 1", "// 縫い代🧵",
+    "point P = coordinate(x: 2 + 3 + 4, y: 4 + 3 + 2)",
+    "line L = segment(start: (2 + 3 + 4, 0), end: (4 + 3 + 2, 10))",
+    "line Q = polyline(points: [(2 + 3 + 4, 9), (4 + 3 + 2, 9), (12, 10 + 6)])",
+    "point Terms = coordinate(x: 8 + 6 * 4 / 2, y: 0)"
+  ];
+  try {
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true, true, true);
+    request.mockImplementation(input => rust.evaluateInput(input));
+    for (const [line, operand, slot, excerpt, value] of [
+      [2, "2 + 3 + 4", "x", "2 + 3", "5"],
+      [2, "4 + 3 + 2", "y", "4 + 3", "7"],
+      [3, "4 + 3 + 2", "endPoint:x", "4 + 3", "7"],
+      [4, "4 + 3 + 2", "points:1:x", "4 + 3", "7"],
+      [5, "*", "x", "6 * 4", "24"], [5, "/", "x", "6 * 4 / 2", "12"]
+    ] as const) {
+      fixture.editor.selection.active = { line, character: lines[line]!.indexOf(operand) + (operand === "*" || operand === "/" ? 0 : operand.indexOf("+")) };
+      await run();
+      expect(request.mock.lastCall?.[0].inspectionSelector).toMatchObject({
+        ownerKind: "drawableLegacyNumeric", parameterKey: slot
+      });
+      const picker = pickers.at(-1)!;
+      expect(picker.items).toEqual([{ label: value, description: "= " + excerpt, copy: value }]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+    }
+    expect(request).toHaveBeenCalledTimes(6);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+    await run();
+    const stale = pickers.at(-1)!;
+    stale.select(0);
+    fixture.doc.version += 1;
+    stale.accept();
+    expect(request).toHaveBeenCalledTimes(7);
+    expect(mocks.clipboard).toHaveBeenCalledTimes(6);
+  } finally {
+    await rust.dispose();
+  }
+});
+
 it("#2168 shows the reached record read through the registered command and real Rust, not its producer expression", async () => {
   const lines = ["nui 1", "record Size(value: number)", "record Pair(size: Size)",
     'record Config(amount: number = 12, label: string = "") {', "  const doubled: number = self.amount * 2", "}",

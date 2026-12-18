@@ -1,3 +1,4 @@
+import { isNumericArithmeticOperator } from "../geometry/numericExpressionParser";
 import {
   selectLegacyCoordinateAdditiveTargetAtCaret, type LegacyCoordinateKey, proveSelectedLegacyPointCoordinate, readSelectedLegacyPointAdditiveExcerpt,
   type SelectedLegacyPointAdditiveTarget
@@ -4533,7 +4534,7 @@ export const isCurrentSelectedLegacyNumericInspectionSelector = (
   const span = proof.reverseProject(selector.targetSpan);
   if (!span || span.end !== span.start + 1) return false;
   const operator = proof.authored.slice(span.start, span.end);
-  return (operator === "+" || operator === "-") &&
+  return isNumericArithmeticOperator(operator) &&
     proof.normalized.slice(selector.targetSpan.start, selector.targetSpan.end) === operator;
 };
 

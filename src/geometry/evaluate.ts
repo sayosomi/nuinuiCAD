@@ -1,3 +1,4 @@
+import { isNumericArithmeticOperator } from "@nuinuicad/nui-language";
 import { parseModuleLoopInspectionBatchSelector } from "../scalars/localLoopInspectionPayload";
 import { moduleLoopMaterializationCensus } from "./moduleLoopMaterializationCensus";
 import { createModuleLoopInspectionBatchCapture } from "../scalars/localLoopInspectionBatch";
@@ -3977,7 +3978,7 @@ export const evaluateElements = (
     const legacyOperator = typeof legacyOperand === "object" && typeof legacyRaw === "object" && legacySelected &&
       legacyOperand.expression === legacyRaw.expression && !legacyRaw.resolvedReferences?.length && !legacyOperand.resolvedReferences?.length &&
       legacyOperand.expression.length === legacySelected.rootSpan.end &&
-      /^[+-]$/.test(legacyOperand.expression.slice(legacySelected.targetSpan.start, legacySelected.targetSpan.end))
+      isNumericArithmeticOperator(legacyOperand.expression.slice(legacySelected.targetSpan.start, legacySelected.targetSpan.end))
       ? legacySelected : undefined;
     evaluateElement(elementToEvaluate, {
       computedGeometry,

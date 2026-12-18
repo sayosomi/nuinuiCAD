@@ -1,3 +1,4 @@
+import { isNumericArithmeticOperator, type ArithmeticOperator } from "../geometry/numericExpressionParser";
 import { coordinateComponent, splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import type { DslSpan } from "./dslTypes";
 import { getParameterValue } from "../parameters/parameterAccess";
@@ -128,7 +129,7 @@ export type SelectedLegacyPointAdditiveTarget = {
   sourceRevision: SourceSnapshot["sourceRevision"];
   sourceOffset: number;
   expression: string;
-  operator: "+" | "-";
+  operator: ArithmeticOperator;
   operatorSpan: { start: number; end: number };
 };
 
@@ -171,7 +172,7 @@ const targetFromProof = (
       sourceOffset < proof.sourceSpan.from || sourceOffset >= proof.sourceSpan.to) return null;
   const local = sourceOffset - proof.sourceSpan.from;
   const operator = proof.authored[local];
-  if (operator !== "+" && operator !== "-") return null;
+  if (!isNumericArithmeticOperator(operator)) return null;
   const operatorSpan = proof.project({ start: local, end: local + 1 });
   if (!operatorSpan || proof.normalized.slice(operatorSpan.start, operatorSpan.end) !== operator) return null;
   return { elementId, key, sourceRevision: snapshot.sourceRevision, sourceOffset, expression: proof.normalized, operator, operatorSpan };
