@@ -125,6 +125,8 @@ export type CanvasHostAdapter = {
   canonicalElements: CadElement[];
   /** Runtime-only IDs are real Canvas candidates, not ephemeral creation previews. */
   runtimeElementIds?: ReadonlySet<ElementId>;
+  /** Current Host-proved runtime-only mirror IDs, for ordinary navigation selection only. */
+  directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
   evaluationLimitIndex: number | undefined;
   compiledDocumentRevision: number;
   canvasTheme: CanvasTheme;

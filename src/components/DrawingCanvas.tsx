@@ -947,12 +947,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const owners = new Map(elements.map(owner => [owner.id, owner]));
     for (const id of evaluation.mirrorCopyPreviews.keys()) {
       const owner = owners.get(id);
-      if (!owner || hostAdapter.runtimeElementIds?.has(id) || previewElementIds.has(id)) continue;
+      if (!owner || previewElementIds.has(id) ||
+          (hostAdapter.runtimeElementIds?.has(id) && !hostAdapter.directExternalMirrorNavigationIds?.has(id))) continue;
       const groups = navigableMirrorCopyPreviewGroups(owner, evaluation, visibleElementIds);
       if (groups.length) groupsByOwner.set(id, { name: owner.name, groups });
     }
     return groupsByOwner;
-  }, [currentMirrorFrame, elements, evaluation, hostAdapter.runtimeElementIds, previewElementIds, visibleElementIds]);
+  }, [currentMirrorFrame, elements, evaluation, hostAdapter.directExternalMirrorNavigationIds,
+    hostAdapter.runtimeElementIds, previewElementIds, visibleElementIds]);
   // These are navigation hit paths, never computed geometry or Pick inputs.
   const mirrorNavigation = useMemo(() => {
     const paths: NonNullable<Parameters<typeof hitTestCanvasGeometryAll>[0]["mirrorPreviewLines"]>[number][] = [];

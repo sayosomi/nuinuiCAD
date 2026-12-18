@@ -2511,6 +2511,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       elements: canvasPresentation.elements,
       canonicalElements: canvasPresentation.canonicalElements,
       runtimeElementIds: runtimeOnlyElementIds,
+      directExternalMirrorNavigationIds: graphSourceEditingIsCurrent && !graphFramePinned && !canvasPresentation.isPinned
+        ? multiDocumentRuntimePresentation?.directExternalMirrorNavigationIds : undefined,
       evaluationLimitIndex: canvasPresentation.evaluationLimitIndex,
       compiledDocumentRevision: presentationCompiledDocumentRevision,
       canvasTheme,
@@ -3095,6 +3097,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       postCoordinatePointCreationClick,
       multiDocumentRuntimePresentation,
       presentationCompiledDocumentRevision,
+      graphSourceEditingIsCurrent,
       runtimeOnlyElementIds,
       selectedElementId,
       selectedElementIds,
