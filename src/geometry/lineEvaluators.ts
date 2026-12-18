@@ -98,20 +98,34 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           axis: slot.axis, operator: selected.operator,
           record: (value: NonNullable<typeof reduction>) => { reduction = value; }
         } : undefined;
-        const points = element.points.map((point, index) => getPointAnchorOrError(
-          element,
-          point,
-          `point${index + 1}`,
-          computedGeometry,
-          elementsById,
-          errors,
-          localVariableValues,
-          localVariableNames,
-          disabledByGroupId,
-          undefined,
-          computedGeometryValues,
-          slot?.index === index ? observation : undefined
-        ));
+        const points = observation
+          ? element.points.map((point, index) => getPointAnchorOrError(
+            element,
+            point,
+            `point${index + 1}`,
+            computedGeometry,
+            elementsById,
+            errors,
+            localVariableValues,
+            localVariableNames,
+            disabledByGroupId,
+            undefined,
+            computedGeometryValues,
+            slot?.index === index ? observation : undefined
+          ))
+          : element.points.map((point, index) => getPointAnchorOrError(
+            element,
+            point,
+            `point${index + 1}`,
+            computedGeometry,
+            elementsById,
+            errors,
+            localVariableValues,
+            localVariableNames,
+            disabledByGroupId,
+            undefined,
+            computedGeometryValues
+          ));
         if (points.some((point) => !point)) break;
         const resolvedPoints = points as ComputedPoint[];
         const segments = resolvedPoints.slice(0, -1).map((start, index) => {
@@ -513,22 +527,38 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           localVariableValues,
           localVariableNames
         );
-        const intermediatePoints = element.intermediatePoints.map((intermediate, index) =>
-          getPointAnchorOrError(
-            element,
-            intermediate.point,
-            `intermediate:${intermediate.id}`,
-            computedGeometry,
-            elementsById,
-            errors,
-            localVariableValues,
-            localVariableNames,
-            disabledByGroupId,
-            undefined,
-            computedGeometryValues,
-            index === ordinal ? coordinateObservation : undefined
+        const intermediatePoints = coordinateObservation
+          ? element.intermediatePoints.map((intermediate, index) =>
+            getPointAnchorOrError(
+              element,
+              intermediate.point,
+              `intermediate:${intermediate.id}`,
+              computedGeometry,
+              elementsById,
+              errors,
+              localVariableValues,
+              localVariableNames,
+              disabledByGroupId,
+              undefined,
+              computedGeometryValues,
+              index === ordinal ? coordinateObservation : undefined
+            )
           )
-        );
+          : element.intermediatePoints.map((intermediate) =>
+            getPointAnchorOrError(
+              element,
+              intermediate.point,
+              `intermediate:${intermediate.id}`,
+              computedGeometry,
+              elementsById,
+              errors,
+              localVariableValues,
+              localVariableNames,
+              disabledByGroupId,
+              undefined,
+              computedGeometryValues
+            )
+          );
         if (!start || !end || intermediatePoints.some((point) => !point)) {
           break;
         }
@@ -569,41 +599,71 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           localVariableValues,
           localVariableNames
         );
-        const intermediateHandles = element.intermediatePoints.map((intermediate, index) => ({
-          angleDeg: numericError(
-            element,
-            intermediate.handleAngleDeg,
-            computedGeometry,
-            elementsById,
-            errors,
-            localVariableValues,
-            localVariableNames,
-            undefined, undefined, undefined,
-            index === ordinal && slot?.field === "handleAngleDeg" ? observation : undefined
-          ),
-          incomingLength: numericError(
-            element,
-            intermediate.incomingHandleLength,
-            computedGeometry,
-            elementsById,
-            errors,
-            localVariableValues,
-            localVariableNames,
-            undefined, undefined, undefined,
-            index === ordinal && slot?.field === "incomingHandleLength" ? observation : undefined
-          ),
-          outgoingLength: numericError(
-            element,
-            intermediate.outgoingHandleLength,
-            computedGeometry,
-            elementsById,
-            errors,
-            localVariableValues,
-            localVariableNames,
-            undefined, undefined, undefined,
-            index === ordinal && slot?.field === "outgoingHandleLength" ? observation : undefined
-          )
-        }));
+        const intermediateHandles = observation && !axis
+          ? element.intermediatePoints.map((intermediate, index) => ({
+            angleDeg: numericError(
+              element,
+              intermediate.handleAngleDeg,
+              computedGeometry,
+              elementsById,
+              errors,
+              localVariableValues,
+              localVariableNames,
+              undefined, undefined, undefined,
+              index === ordinal && slot?.field === "handleAngleDeg" ? observation : undefined
+            ),
+            incomingLength: numericError(
+              element,
+              intermediate.incomingHandleLength,
+              computedGeometry,
+              elementsById,
+              errors,
+              localVariableValues,
+              localVariableNames,
+              undefined, undefined, undefined,
+              index === ordinal && slot?.field === "incomingHandleLength" ? observation : undefined
+            ),
+            outgoingLength: numericError(
+              element,
+              intermediate.outgoingHandleLength,
+              computedGeometry,
+              elementsById,
+              errors,
+              localVariableValues,
+              localVariableNames,
+              undefined, undefined, undefined,
+              index === ordinal && slot?.field === "outgoingHandleLength" ? observation : undefined
+            )
+          }))
+          : element.intermediatePoints.map((intermediate) => ({
+            angleDeg: numericError(
+              element,
+              intermediate.handleAngleDeg,
+              computedGeometry,
+              elementsById,
+              errors,
+              localVariableValues,
+              localVariableNames
+            ),
+            incomingLength: numericError(
+              element,
+              intermediate.incomingHandleLength,
+              computedGeometry,
+              elementsById,
+              errors,
+              localVariableValues,
+              localVariableNames
+            ),
+            outgoingLength: numericError(
+              element,
+              intermediate.outgoingHandleLength,
+              computedGeometry,
+              elementsById,
+              errors,
+              localVariableValues,
+              localVariableNames
+            )
+          }));
         if (
           startHandleAngleDeg === undefined ||
           startHandleLength === undefined ||

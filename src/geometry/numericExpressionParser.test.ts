@@ -143,9 +143,11 @@ describe("#2152 same-parse additive reduction", () => {
     expect(parser(expression).parse()).toBe(-8);
   });
 
-  it("does not observe wrong ranges, unary signs, or a finite child of an invalid root", () => {
+  it("observes an authored unary sign but not wrong ranges or a finite child of an invalid root", () => {
     expect(parser("2 + -3").parseWithSelectedArithmeticReduction({ start: 2, end: 4 })).toEqual({ value: -1 });
-    expect(parser("2 + -3").parseWithSelectedArithmeticReduction({ start: 4, end: 5 })).toEqual({ value: -1 });
+    expect(parser("2 + -3").parseWithSelectedArithmeticReduction({ start: 4, end: 5 })).toEqual({
+      value: -1, arithmeticReduction: { span: { start: 4, end: 6 }, value: -3 }
+    });
     expect(() => parser("2 + 3 + 1 / 0").parseWithSelectedArithmeticReduction({ start: 2, end: 3 })).toThrow();
     expect(() => parser("2 + 3 4").parseWithSelectedArithmeticReduction({ start: 2, end: 3 })).toThrow();
     expect(parser("2 + 3 + distance(A, B)", () => Infinity)
