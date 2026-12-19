@@ -34649,6 +34649,148 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   }
 }, 15_000);
 
+it.each([
+  { fixture: "unplaced/bare anchor", occurrences: 0, tail: "", refactor: true, name: "seam::box::left_top", result: "left_top" },
+  { fixture: "unplaced/vector anchor", occurrences: 0, tail: " - (-5, 5)", refactor: false, name: "seam::box::left_top", result: "left_top" },
+  { fixture: "one instance/bare anchor", occurrences: 1, tail: "", refactor: true, name: "seam::box::left_top", result: "left_top" },
+  { fixture: "one instance/vector anchor", occurrences: 1, tail: " - (-5, 5)", refactor: false, name: "seam::box::left_top", result: "left_top" },
+  { fixture: "two instances/bare anchor", occurrences: 2, tail: "", refactor: false, name: "seam::box::left_top", result: "left_top" },
+  { fixture: "two instances/vector anchor", occurrences: 2, tail: " - (-5, 5)", refactor: true, name: "seam::box::left_top", result: "left_top" },
+  { fixture: "different local point shadows shortest suffix", occurrences: 2, tail: "", refactor: false, name: "seam::box::left_top", result: "box::left_top", outsideBox: true },
+  { fixture: "already shortest", occurrences: 1, tail: " - (-5, 5)", refactor: false, name: "left_top", result: null },
+  { fixture: "shorter suffixes bind other points", occurrences: 1, tail: "", refactor: false, name: "seam::box::left_top", result: null, outsideSeam: true },
+  { fixture: "unapproved vector form", occurrences: 1, tail: " + (-5, 5)", refactor: false, name: "seam::box::left_top", result: null },
+  { fixture: "stale Source", occurrences: 1, tail: "", refactor: true, name: "seam::box::left_top", result: "left_top", stale: "source" },
+  { fixture: "stale saved dependency", occurrences: 1, tail: "", refactor: false, name: "seam::box::left_top", result: "left_top", stale: "dependency" },
+  { fixture: "file-root control", occurrences: 0, tail: " - (-5, 5)", refactor: false, name: "seam::box::left_top", result: "left_top", root: true }
+])("#2709 registered Shorten Reference: $fixture", async ({
+  occurrences, tail, refactor, name, result, outsideBox, outsideSeam, stale, root
+}) => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2709-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const dependency = "nui 1\nexport module Public() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
+  const label = (reference: string) => `text Test = label(anchor: ${reference}${tail}, text: "Tag", size: 2) // exact remainder`;
+  const sourceFor = (reference: string) => [
+    "nui 1", 'import "./library.nui" as lib', "instance External = lib::Public()",
+    ...(root ? [] : ["module Draft(X: number) {"]),
+    "group Face {", "group seam {",
+    "point left_top = coordinate(x: -51, y: 9)",
+    "group box {", `point left_top = coordinate(x: ${root ? "4" : "X"}, y: 9)`,
+    ...(!outsideBox && !outsideSeam ? [label(reference)] : []), "}",
+    ...(outsideBox ? [label(reference)] : []), "}",
+    ...(outsideSeam ? ["point left_top = coordinate(x: -71, y: 34)",
+      "group box {", "point left_top = coordinate(x: -81, y: 43)", "}", label(reference)] : []),
+    "group Sibling {", "point left_top = coordinate(x: -81, y: 27)", "}", "}",
+    ...(root ? [] : ["}", ...Array.from({ length: occurrences }, (_, i) => `instance Draft${i} = Draft(X: ${4 + 10 * i})`)])
+  ].join("\n");
+  const source = sourceFor(name);
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(library, dependency);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const from = source.indexOf("anchor: ") + "anchor: ".length;
+    const at = doc.positionAt(from + 1);
+    const editor = editorFor(doc);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = doc as unknown as vscode.TextDocument;
+    const current = () => host.diagnosticsStateFor(native);
+    const capture = async () => {
+      await vi.waitFor(() => expect(current()).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: doc.version,
+        snapshot: { compiled: { document: expect.any(Object) }, graph: { valid: true } }
+      }));
+      const state = current();
+      const compiled = state.status === "current" && state.owner === "multi-document" ? state.snapshot.compiled : null;
+      if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Expected current graph-backed compiler product");
+      return compiled;
+    };
+    const original = await capture();
+    const provider = mocks.codeActionRegistrations
+      .find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const offers = (provider.provideCodeActions(native, undefined as never,
+      { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: undefined },
+      { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[])
+      .filter(action => action.command?.command === "nuinuiCAD.shortenReference");
+    expect(offers).toHaveLength(result ? 1 : 0);
+    const before = current();
+    if (stale === "source") {
+      doc.setSourceText(source + "\n// new Source");
+      doc.version += 1;
+      emitDocumentChange(doc);
+    } else if (stale === "dependency") {
+      await writeFile(library, dependency.replace("20, y:", "30, y:"));
+      expect(current()).toEqual(before); // no watcher has replaced the stale publication
+    }
+    await commandHandlerFor("nuinuiCAD.shortenReference")!(...(refactor ? offers[0]!.command!.arguments ?? [] : []));
+    if (!result || stale) {
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(stale === "source" ? source + "\n// new Source" : source);
+      if (stale) expect(mocks.showInformationMessage).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^Cannot verify the reference/));
+      return;
+    }
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: doc.positionAt(from), end: doc.positionAt(from + name.length) }, result
+    );
+    const [range, replacement] = editor.editBuilder.replace.mock.calls[0]!;
+    const candidate = source.slice(0, doc.offsetAt(range.start)) + replacement + source.slice(doc.offsetAt(range.end));
+    expect(candidate).toBe(sourceFor(result));
+    expect(await readFile(library, "utf8")).toBe(dependency);
+
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    try {
+      const project = async (compiled: typeof original) => {
+        const { elements, evaluationLimitIndex } = compiled.document;
+        const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex });
+        const prepared = prepareRustEvaluation(elements, options);
+        expect(prepared.rustEligible).toBe(true);
+        const labels = elements.filter(element => element.type === "text" && element.name?.split("::").at(-1) === "Test");
+        const anchors = (evaluation: ReturnType<typeof evaluateElementsReference>) => labels.map((element, i) => {
+          const row = evaluation.computedGeometry.get(element.id);
+          expect(row).toMatchObject({ kind: "text", text: "Tag", anchor: {
+            x: 4 + i * 10 + (tail ? 5 : 0), y: tail ? 4 : 9
+          } });
+          return [element.id, row];
+        });
+        expect(labels).toHaveLength(root ? 1 : occurrences);
+        const reference = evaluateElementsReference(elements, options);
+        const native = await evaluatePreparedRust(prepared, rust.evaluateInput);
+        expect(reference.errors).toEqual([]);
+        expect(native.errors).toEqual([]);
+        return { reference: anchors(reference), native: anchors(native) };
+      };
+      const beforeEdit = await project(original);
+      // Deliver one extension edit, then one native Undo in the registered
+      // Host test double. Exact bytes and current evaluated label IDs/anchors
+      // must agree across both publications.
+      for (const [text, reason] of [[candidate, undefined], [source, 1]] as const) {
+        doc.setSourceText(text);
+        doc.version += 1;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason);
+        expect(doc.getText()).toBe(text);
+        expect(await project(await capture())).toEqual(beforeEdit);
+      }
+    } finally {
+      rust.dispose();
+    }
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 it("#2608 Shorten Reference changes only the receiver of a generated Module part", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2608-"));
   const path = join(folder, "root.nui");

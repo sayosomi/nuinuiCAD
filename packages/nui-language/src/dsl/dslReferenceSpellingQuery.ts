@@ -5,7 +5,7 @@ import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImporte
 import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleSuppliedArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
-import { localModuleRecipeSpellingSiteAt, localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleGeneratedEndpointSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, localModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
+import { localModuleRecipeSpellingSiteAt, localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleLabelAnchorSpellingSiteAt, localModuleGeneratedEndpointSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, localModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt, referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -67,6 +67,8 @@ export const queryDslReferenceSpellingEdits = (
       ? (use.attrs.some(attr => attr.key === "from" && attr.value.endsWith("#input#from"))
           ? constructionPointSpellingSiteAt(source, compiled, useIndex, caret)
           : null) ?? (use.enclosing ? localModuleBodyPointOffsetSpellingSiteAt(source, compiled, use, useIndex, caret) : null)
+    : use?.kind === "element" && use.construction === "label" && use.enclosing
+      ? localModuleLabelAnchorSpellingSiteAt(source, compiled, use, useIndex, caret)
     : use?.kind === "element" && use.construction === "bezier" && use.enclosing
       ? localModuleGeneratedEndpointSpellingSiteAt(source, compiled, use, useIndex, caret)
     : use?.kind === "element" && use.type === "forGroup" && use.forSource
@@ -129,7 +131,8 @@ export const queryDslReferenceSpellingEdits = (
       : map.elementIdByStatementIndex.get(lookup.declaration.statementIndex) !== geometry?.targetId) return undefined;
     return { ...range, expectedText: reference.pathText, newText };
   };
-  const expand = provenEdit({ absolute: closedScopeId === undefined, segments });
+  const expand = special && "shortenOnly" in special ? undefined :
+    provenEdit({ absolute: closedScopeId === undefined, segments });
   let shorten: DslReferenceSpellingEdit | undefined;
   // A shorter suffix cannot be longer in characters than a suffix that
   // includes it. Try just this declaration's relative path suffixes.

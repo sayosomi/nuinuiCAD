@@ -2144,6 +2144,94 @@ const moduleBodyEntryAt = (
     ? entry : null;
 };
 
+/** Only the authored ordinary point used by a static Module label, not
+ * the synthesized offset value or any one materialized occurrence. */
+export const localModuleLabelAnchorSpellingSiteAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
+) => {
+  const map = compiled.statementMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  if (use.kind !== "element" || use.category !== "text" || use.construction !== "label" ||
+      use.extractPart || use.sourceRevision !== source.sourceRevision || !compiled.document ||
+      !map || map.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
+      (compiled.moduleRuntimeContext && (!compiled.moduleRuntimeContext.valid ||
+        analysis.documentId !== compiled.moduleRuntimeContext.rootDocumentId))) return null;
+  const ids = map.statementIdByStatementIndex;
+  if (!ids) return null;
+  const useScope = namespace.scopeIndex.scopeOfStatement.get(useIndex);
+  if (!useScope || namespace.scopeIndex.scopes.get(useScope)?.kind !== "group") return null;
+  const ownerIndex = moduleOwnerIndexOf(compiled.statements, useIndex);
+  if (ownerIndex === null) return null;
+  const ownerId = ids.get(ownerIndex);
+  const useId = ids.get(useIndex);
+  const owner = ownerId ? analysis.definitionsByStatementId.get(ownerId) : undefined;
+  if (!ownerId || !useId || !owner || owner.statementIndex !== ownerIndex ||
+      map.statementIndexByStatementId?.get(ownerId) !== ownerIndex ||
+      map.statementIndexByStatementId?.get(useId) !== useIndex ||
+      referenceSpellingGroupPath(compiled, namespace, useScope, owner.bodyScopeId, false) === null) return null;
+
+  const authoredSpan = attributeValueSpan(use, "anchor");
+  const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, useId, use.kind, analysis.documentId);
+  const slots = authoredSpan && entry?.geometryReferences.filter(site =>
+    !site.runtimeOnly && site.parameterKey === "anchor" && sameSpan(site.span, authoredSpan));
+  const anchor = slots?.length === 1 ? slots[0]?.reference : undefined;
+  if (!authoredSpan || !anchor || anchor.resolution !== "resolved" || anchor.role !== "pointReference" ||
+      anchor.expectedGeometryKind !== "point" || anchor.coordinate !== null ||
+      !sameSpan(anchor.span, authoredSpan)) return null;
+
+  let point = anchor;
+  if (anchor.target?.kind === "geometryValue") {
+    const target = anchor.target;
+    const value = analysis.geometryValuesByStatementId.get(target.statementId);
+    const offset = value?.construction;
+    if (target.statementIndex !== useIndex || target.ownerModuleDefinitionStatementId !== ownerId ||
+        target.declaredInterfaceType !== "point" || !value?.inlinePointOffset || value.statementIndex !== useIndex ||
+        value.ownerModuleDefinitionStatementId !== ownerId || value.ownerModuleDefinitionStatementIndex !== ownerIndex ||
+        offset?.kind !== "offsetPoint" || !sameSpan(offset.span, authoredSpan) ||
+        offset.from.span.start !== authoredSpan.start ||
+        !/^\s*-\s*\(/u.test(anchor.source.slice(offset.from.span.end - authoredSpan.start))) return null;
+    point = offset.from;
+  }
+  const target = point.target;
+  if (point.resolution !== "resolved" || point.role !== "pointReference" ||
+      point.expectedGeometryKind !== "point" || point.coordinate !== null ||
+      !point.nameSpan || !sameSpan(point.nameSpan, point.span) ||
+      target?.kind !== "sourceGeometry" || target.geometryKind !== "point" || target.pointKey !== undefined ||
+      target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
+      (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
+      moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
+      ids.get(target.statementIndex) !== target.statementId ||
+      map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex) return null;
+
+  const physical = exactPhysicalSpan(compiled.spans, use, point.nameSpan);
+  const range = physical?.segments[0];
+  if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+      source.normalizedSource.slice(range.from, range.to) !== point.source ||
+      classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+  const parsed = parseDslSourceReference(point.source);
+  if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.path.moduleBody ||
+      parsed.reference.pathText !== point.source || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null || parsed.reference.postfix?.length) return null;
+  const input = { sourceNamespace: namespace, stableStatementIdByIndex: ids, parameterOverlays: [{
+    bodyScopeId: owner.bodyScopeId, value: owner,
+    parameters: owner.parameters.map(parameter => ({ index: parameter.parameterIndex, name: parameter.name, value: parameter }))
+  }] };
+  const resolve = (path: DslReferencePath) => {
+    const lookup = resolveModuleLexicalPath(input, useIndex, path);
+    return lookup.kind === "resolved" ? lookup.declaration : null;
+  };
+  const declaration = resolve(parsed.reference.path);
+  if (declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
+      declaration.statement.category !== "point" || declaration.statement.extractPart ||
+      declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex) return null;
+  return { reference: parsed.reference, range, declaration, closedScopeId: owner.bodyScopeId,
+    terminalNamespace: undefined, shortenOnly: true as const,
+    // A plain path to the same declaration at the same lookup position
+    // preserves the compiler's final stage; never add a stage selector.
+    candidateProof: (path: DslReferencePath) => !path.absolute && !path.moduleBody && resolve(path) === declaration };
+};
+
 /** Prove the authored generated part against the current closed Module's
  * typed endpoint slot. Shorten its receiver, not the member or property. */
 export const localModuleGeneratedEndpointSpellingSiteAt = (
