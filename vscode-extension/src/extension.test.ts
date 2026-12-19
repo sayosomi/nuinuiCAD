@@ -27925,6 +27925,160 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, dependency);
   });
 
+  const moduleAngleInput = (depth: number, ordinal: number, calls: readonly string[], fixedOverride?: string) => {
+    const fixed = fixedOverride ?? "B";
+    const expression = ordinal === 0 ? `angle(<?>, ${fixed})` : `angle(${fixed}, <?>)`;
+    return [
+      "nui 1", 'import "./lib.nui" as lib',
+      "point A = coordinate(x: -25,y: 4)",
+      "module Draft() {",
+      "group Sibling {", "  point A = coordinate(x: 31,y: 17)", "}",
+      ...Array.from({ length: depth }, (_, index) => `group Level${index} {`),
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 20)",
+      `const Turn: number = ${expression}`,
+      "point After = coordinate(x: Turn, y: 12)",
+      "const Measured: number = After#x",
+      "point Tail = coordinate(x: Measured+3, y: 17)",
+      "point C = coordinate(x: Turn,y:0)", "line MeasuredLine = segment(start:A,end:C)",
+      'text MeasuredLength = label(text: "${MeasuredLine#length}",anchor:B,size:3)',
+      "instance Follower = lib::Follow(X: Turn)", "point Kept = coordinate(x: 8,y: 11)",
+      ...Array.from({ length: depth }, () => "}"), "}",
+      "example {", ...calls, "instance Saved = lib::Mark()", "}", ""
+    ].join("\n");
+  };
+  const moduleAngleLibrary = library + "export module Follow(X: number) {\n point FollowingPoint = coordinate(x:X,y:14)\n}\n";
+  it.each([[0, 0, 90], [1, 1, 270], [2, 0, 90], [2, 1, 270]] as const)(
+    "#2628 saved Module angle uses the exact direct occurrence at depth %s, operand %s",
+    async (depth, ordinal, angle) => {
+      const fixed = depth === 2 && ordinal === 1 ? "Level0::Level1::B" : undefined;
+      const source = moduleAngleInput(depth, ordinal, ["instance Live = Draft()"], fixed);
+      const completed = source.replace("<?>", "A");
+      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, proof, run, replies, patches, emit, undo, acknowledge, savedPath }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const current = host.diagnosticsStateFor(native);
+        if (current.status !== "current" || current.owner !== "multi-document") throw Error("No current saved graph");
+        expect(current.snapshot.formalOutput?.compiled?.unassignedReferenceDraft).toBeUndefined();
+        const authored = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
+        const draft = authored?.compiled.unassignedReferenceDraft;
+        if (!authored || !draft || !isLastGoodDslDocument(draft.compiled)) throw Error("Expected exact Module angle draft");
+        expect(authored.compiled.document).toBeNull();
+        expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(current.snapshot.graph.dependencyFingerprints);
+        expect([...draft.excludedStatementIds].map(id => {
+          const at = authored.compiled.statementMap?.statementIndexByStatementId?.get(id);
+          return at === undefined ? undefined : authored.compiled.statements[at]?.name;
+        }).sort()).toEqual(["After", "C", "Follower", "Measured", "MeasuredLength", "MeasuredLine", "Tail", "Turn"]);
+        const evaluate = async (compiled: LastGoodDslDocument) => {
+          const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+            buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+          expect(result.errors).toEqual([]);
+          return [...result.computedGeometry.values()];
+        };
+        const before = await evaluate(draft.compiled);
+        expect(before.filter(g => g.name === "A").map(g => g.kind === "point" ? [g.x, g.y] : undefined))
+          .toEqual(expect.arrayContaining([[-25, 4], [0, 0], [31, 17]]));
+        expect(before.some(g => g.name === "After" || g.name === "Tail")).toBe(false);
+        const open = async (prior?: number) => {
+          await run();
+          return vi.waitFor(() => {
+            const req = replies().findLast(message => message.type === "referencePickStartRequest");
+            const result = req?.graphSnapshot?.result;
+            if (req?.mode !== "target-bound" || result?.status !== "started" || result.requestId === prior)
+              throw Error("Expected current target-bound Module angle");
+            expect(req.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: "point" });
+            expect(result.candidateReferences.map(r => sourceReferenceText(r, true)).sort()).toEqual(["A", "B", "Kept"]);
+            return result;
+          });
+        };
+        let session = await open();
+        const submit = (base: string) => emit({ ...session, status: "confirmed", resultKind: "geometry", references: [{ base }] });
+        if (depth === 2 && ordinal === 0) {
+          await emit(session);
+          await submit("Sibling::A");
+          expect(patches).toEqual([]);
+          session = await open(session.requestId);
+          await emit(session);
+          await emit({ ...session, status: "canceled" });
+          await submit("A");
+          expect(patches).toEqual([]);
+          session = await open(session.requestId);
+        }
+        await emit(session);
+        await submit("A");
+        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+        expect(doc.getText()).toBe(completed);
+        const compiled = await vi.waitFor(async () => {
+          const value = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source !== completed)
+            throw Error("Expected exact completed Module angle");
+          return value;
+        });
+        const after = await evaluate(compiled);
+        expect(after.find(g => g.name === "After")).toMatchObject({ kind: "point", x: angle, y: 12 });
+        expect(after.find(g => g.name === "Tail")).toMatchObject({ kind: "point", x: angle+3, y: 17 });
+        expect(after.find(g => g.name === "MeasuredLength")).toMatchObject({ kind: "text", text: String(angle) });
+        expect(after.find(g => g.name === "FollowingPoint")).toMatchObject({ kind: "point", x: angle, y: 14 });
+        expect(after.filter(g => !["After", "Tail", "C", "MeasuredLength", "MeasuredLine", "FollowingPoint"].includes(g.name)))
+          .toEqual(before);
+        await undo();
+        expect(doc.getText()).toBe(source);
+        if (depth === 2 && ordinal === 0) {
+          await vi.waitFor(async () => expect((await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to))
+            ?.compiled.unassignedReferenceDraft).toBeDefined());
+          await acknowledge();
+          session = await open(session.requestId);
+          await emit(session);
+          await writeFile(savedPath, (await readFile(savedPath, "utf8")) + "// saved dependency changed\n");
+          await submit("A");
+          expect(patches).toEqual([{ ...proof, text: "A" }]);
+          expect(doc.getText()).toBe(source);
+        }
+      }, undefined, undefined, moduleAngleLibrary);
+      if (depth === 2 && ordinal === 1) {
+        await setupNative(completed, source.indexOf("<?>"), "A", async ({ doc, host, rust }) => {
+          const current = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+          if (!current || !isLastGoodDslDocument(current)) throw Error("Expected current reopened Module");
+          const result = evaluationPayloadToResult(await rust.evaluate(current.document.elements,
+            buildEvaluationOptions({ compiledDocument: current, evaluationLimitIndex: undefined })));
+          expect(result.errors).toEqual([]);
+          expect([...result.computedGeometry.values()].find(g => g.name === "After"))
+            .toMatchObject({ kind: "point", x: 270, y: 12 });
+        }, undefined, undefined, moduleAngleLibrary);
+      }
+    });
+
+  it.each([
+    ["two direct calls", 2, ["instance Live = Draft()", "instance Second = Draft()"], undefined],
+    ["only a grouped call", 2, ["group Nested {", "instance Live = Draft()", "}"], undefined],
+    ["a deeper Module Group", 3, ["instance Live = Draft()"], undefined],
+    ["an operand in another owner", 2, ["instance Live = Draft()"], "Sibling::A"],
+  ] as const)("#2628 saved Module angle rejects %s", async (_, depth, calls, fixed) => {
+    const source = moduleAngleInput(depth, 0, calls, fixed);
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      await run();
+      expect(replies().some(message => message.type === "referencePickStartRequest" && message.graphSnapshot)).toBe(false);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    }, undefined, undefined, moduleAngleLibrary);
+  });
+
+  it("#2628 saved Module angle does not activate a mixed ordinary marker", async () => {
+    const source = moduleAngleInput(2, 0, ["instance Live = Draft()"])
+      .replace("point Kept = coordinate", "line Mixed = segment(start: <?>, end: B)\npoint Kept = coordinate");
+    const markers = Array.from(source.matchAll(/<\?>/g)).map(match => match.index!);
+    expect(markers).toHaveLength(2);
+    await setupNative(source, markers[0]!, "<?>", async ({ doc, host, editor, run, replies, patches }) => {
+      for (const from of markers) {
+        const anchor = doc.positionAt(from), active = doc.positionAt(from + 3);
+        Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+        expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, from + 3)).toBeNull();
+        await run();
+        expect(replies().some(message => message.type === "referencePickStartRequest" && message.graphSnapshot)).toBe(false);
+      }
+      expect(patches).toEqual([]);
+    }, undefined, undefined, moduleAngleLibrary);
+  });
+
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
     ...[false, true].flatMap(example => [0, 1, 2].map(depth =>

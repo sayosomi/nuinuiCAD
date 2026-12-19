@@ -1,3 +1,4 @@
+import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -266,6 +267,10 @@ export const resolveGraphUnassignedReferences = (
 ): GraphUnassignedReferenceTarget[] => {
   const statement = authored.statements[index];
   if (!statement) return [];
+  if (statement.kind === "typedDeclaration") {
+    const angle = moduleAngleMarkerFor(authored, context, index);
+    return angle ? [angle.slot] : [];
+  }
   if (statement.kind === "moduleInstance") return resolveModuleUnassignedArguments(authored, context, index);
   const slots = statement.kind === "extract" ? resolveExtractHeadUnassignedReferences(authored, context, index)
     : statement.kind === "element"

@@ -1318,7 +1318,8 @@ const compileDslDocumentInternal = (
       for (const [index, statement] of authored.statements.entries()) {
         if (statement.kind === "moduleInstance" ? !statement.arguments.some(arg => arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
           : statement.kind === "extract" ? !extractHeadOwners.has(index)
-            : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;
+            : statement.kind === "typedDeclaration" ? !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
+              : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
       }

@@ -9,6 +9,8 @@ import {
 } from "./moduleUnassignedReference";
 import { createModuleRuntimeContext, type ModuleRuntimeContext, type ModuleRuntimeDocument } from "./moduleRuntimeContext";
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
+import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
+import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { ParseDslResult } from "./dslTypes";
@@ -117,8 +119,8 @@ const pathDistanceClosureForModuleSegment = (
  * segment marker. Once admitted, each ordinary authored scalar read of this
  * exact Module contributes to the transitive closure, including geometry
  * builtins and numeric properties in consumers downstream of that distance. */
-const authoredModuleScalarEdges = (root: ModuleRuntimeDocument, closure: ScalarClosure) => {
-  const definition = root.moduleSemanticAnalysis.definitionsByStatementId.get(closure.definitionId);
+const authoredModuleScalarEdges = (root: ModuleRuntimeDocument, definitionId: string, includeAdditionalConsumers = false) => {
+  const definition = root.moduleSemanticAnalysis.definitionsByStatementId.get(definitionId);
   const edges: { consumer: string; producer: string; key: string }[] = [];
   if (!definition) return edges;
   const ids = root.statementIdByStatementIndex;
@@ -152,6 +154,15 @@ const authoredModuleScalarEdges = (root: ModuleRuntimeDocument, closure: ScalarC
   for (const statement of definition.bodyStatements) {
     if (ids.get(statement.statementIndex) !== statement.statementId) continue;
     for (const site of statement.scalarExpressions) add(statement.statementId, site.expression);
+    if (includeAdditionalConsumers) {
+      for (const site of statement.textTemplateHoles) add(statement.statementId, site.expression);
+      const instance = root.moduleSemanticAnalysis.instancesByStatementId.get(statement.statementId);
+      if (instance?.callerModuleDefinitionStatementId === definitionId && instance.statementIndex === statement.statementIndex) {
+        for (const binding of instance.parameterBindings) {
+          if (binding.state === "supplied" && binding.value?.kind === "scalar") add(statement.statementId, binding.value.expression);
+        }
+      }
+    }
   }
   return edges;
 };
@@ -174,11 +185,19 @@ export const projectGraphUnassignedReferenceDraft = (
   const copySeeds = new Set<number>();
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
-  const markerRanges: { from: number; to: number; lengthReceiver: boolean }[] = [];
+  const markerRanges: { from: number; to: number; allowsScalarMarkerDiagnostic: boolean }[] = [];
+  let moduleAngle: ReturnType<typeof moduleAngleMarkerFor>;
   let solePointMarker: { index: number; marker: GraphUnassignedReferenceTarget } | undefined;
   for (const [index, statement] of authored.statements.entries()) {
-    if (statement.kind !== "moduleInstance" && statement.kind !== "element" && statement.kind !== "extract") continue;
-    const markers = resolveGraphUnassignedReferences(authored, context, index);
+    if (statement.kind !== "moduleInstance" && statement.kind !== "element" && statement.kind !== "extract" &&
+        statement.kind !== "typedDeclaration") continue;
+    const angle = statement.kind === "typedDeclaration" ? moduleAngleMarkerFor(authored, context, index) : undefined;
+    if (angle) {
+      if (moduleAngle) return;
+      moduleAngle = angle;
+    }
+    const markers = statement.kind === "typedDeclaration" ? angle ? [angle.slot] : []
+      : resolveGraphUnassignedReferences(authored, context, index);
     if (markers.length) {
       if (markers.length === 1 && markers[0]!.label === "start" && statement.kind === "element") {
         solePointMarker = { index, marker: markers[0]! };
@@ -195,7 +214,8 @@ export const projectGraphUnassignedReferenceDraft = (
         seeds.add(id);
         if (statement.kind === "extract" && statement.declaration === "transformCopy") copySeeds.add(index);
       }
-      markerRanges.push(...markers.map(marker => ({ ...marker.range, lengthReceiver: marker.structuredSlot?.field === "lengthReceiver" })));
+      markerRanges.push(...markers.map(marker => ({ ...marker.range,
+        allowsScalarMarkerDiagnostic: !!angle || marker.structuredSlot?.field === "lengthReceiver" })));
     }
   }
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
@@ -259,7 +279,8 @@ export const projectGraphUnassignedReferenceDraft = (
       extractOwners.set(index, { id, members: [...members.values()].map(member => member.id) });
     }
   }
-  if (!seeds.size || authored.unassignedReferenceStatementIndexes?.some(index => {
+  if (!seeds.size || (moduleAngle && (seeds.size !== 1 || markerRanges.length !== 1)) ||
+      authored.unassignedReferenceStatementIndexes?.some(index => {
     const id = oldIds.get(index);
     return !id || !seeds.has(id);
   }) || root.moduleSemanticAnalysis.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
@@ -267,7 +288,7 @@ export const projectGraphUnassignedReferenceDraft = (
       diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
         markerRanges.some(marker =>
           (diagnostic.code === "invalid-source-reference" ||
-            marker.lengthReceiver && diagnostic.code === "module-unexpected-token") &&
+            marker.allowsScalarMarkerDiagnostic && diagnostic.code === "module-unexpected-token") &&
           segment.from >= marker.from && segment.to <= marker.to))))) return;
   const moduleEdges = importedUnassignedModuleGeometryEdges(context);
   if (!moduleEdges) return;
@@ -283,7 +304,8 @@ export const projectGraphUnassignedReferenceDraft = (
   const authoredEdges = authoredGeometryEdges(context);
   const scalarClosure = seeds.size === 1 && markerRanges.length === 1 && solePointMarker
     ? pathDistanceClosureForModuleSegment(authored, root, solePointMarker.index, solePointMarker.marker) : null;
-  const scalarEdges = scalarClosure ? authoredModuleScalarEdges(root, scalarClosure) : [];
+  const scalarDefinitionId = moduleAngle?.definitionId ?? scalarClosure?.definitionId;
+  const scalarEdges = scalarDefinitionId ? authoredModuleScalarEdges(root, scalarDefinitionId, !!moduleAngle) : [];
   if (scalarClosure && !scalarEdges.some(edge => edge.consumer === scalarClosure.distanceId &&
       edge.producer === scalarClosure.railId)) return;
   for (const { producer, consumer } of scalarEdges) link(producer, consumer);
@@ -318,6 +340,7 @@ export const projectGraphUnassignedReferenceDraft = (
       }
     }
   }
+  if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
   const indexById = root.statementMap.statementIndexByStatementId;
   if (!indexById) return;
   for (const id of excluded) {
@@ -356,7 +379,7 @@ export const projectGraphUnassignedReferenceDraft = (
     JSON.stringify(authoredEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort())) return;
 
   const projectedDocument = projectedContext.documentFor(projectedContext.rootDocumentId);
-  if (scalarClosure && (!projectedDocument || JSON.stringify(authoredModuleScalarEdges(projectedDocument, scalarClosure).map(edge => edge.key).sort()) !==
+  if (scalarDefinitionId && (!projectedDocument || JSON.stringify(authoredModuleScalarEdges(projectedDocument, scalarDefinitionId, !!moduleAngle).map(edge => edge.key).sort()) !==
       JSON.stringify(scalarEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort()))) return;
 
   const exportKeys = (value: typeof root.moduleSemanticAnalysis, omit?: ReadonlySet<string>) => value.definitions.flatMap(definition =>
@@ -438,6 +461,15 @@ export const projectGraphUnassignedReferenceDraft = (
           !isModuleGeometryInterfaceAssignable(value.declaredInterfaceType, input.pointKey ? "path" : expected) ||
           graph.geometryValueExecutionPositionByOccurrence.get(key) !== value.executionPosition) return;
     }
+  }
+  if (moduleAngle) {
+    const instanceId = moduleAngle.slot.exampleInstanceIds?.[0];
+    const instance = instanceId && root.moduleSemanticAnalysis.instancesByStatementId.get(instanceId);
+    if (!instance) return;
+    return { compiled: projected, excludedStatementIds: excluded, missingScalarGeometryOwnerStatementId: moduleAngle.scalarId,
+      missingScalarGeometryBindingId: moduleScalarBindingIdFor(context.runtimePathForInstance([], instance),
+        moduleAngle.definitionId, moduleAngle.scalarId),
+      moduleAnglePointOwners: new Set(moduleAngle.allowedPointIds.filter(id => !excluded.has(id))) };
   }
   return { compiled: projected, excludedStatementIds: excluded };
 };
