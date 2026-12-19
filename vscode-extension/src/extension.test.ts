@@ -32493,3 +32493,145 @@ it.each(["round trip", "stale dependency", "duplicate", "imported"] as const)("#
     await rm(folder,{recursive:true,force:true});
   }
 }, 18000);
+
+
+describe("#2643 registered Source Value Step on authored drawable boolean fields", () => {
+  const savedLibrary = [
+    "nui 1", "export record Config(x:number, flag:boolean)",
+    "export module Parts() {", " point Local = coordinate(x:12,y:6)", " export { Out: Local }", "}"
+  ].join("\n");
+  const cases = [
+    { scope: "Module", construction: "from", key: "visible", literal: "false" },
+    { scope: "Module", construction: "offset", key: "visible", literal: "true", backward: true, selection: "token" },
+    { scope: "Module", construction: "from", key: "enabled", literal: "false", backward: true, selection: "token" },
+    { scope: "Module", construction: "offset", key: "enabled", literal: "true" },
+    { scope: "Group", construction: "from", key: "visible", literal: "false", selection: "token" },
+    { scope: "Group", construction: "offset", key: "enabled", literal: "true", backward: true },
+    { scope: "Instance", construction: "from", key: "visible", literal: "false" },
+    { scope: "Instance", construction: "offset", key: "enabled", literal: "true", backward: true, selection: "token" },
+    { scope: "Module", construction: "offset", key: "enabled", literal: "false", selection: "partial", noEdit: true },
+    { scope: "Module", construction: "offset", key: "enabled", literal: "false", selection: "comment", noEdit: true },
+    { scope: "Module", construction: "offset", key: "visible", literal: "Cfg.flag", noEdit: true },
+    { scope: "Module", construction: "offset", key: "enabled", literal: "not(false)", noEdit: true },
+    { scope: "Module", construction: "offset", key: "enabled", literal: '"false"', noEdit: true },
+    { scope: "Module", construction: "offset", key: "visibl", literal: "false", noEdit: true },
+    { scope: "Module", construction: "offset", key: "enabled", literal: "false", stale: "saved", noEdit: true },
+    { scope: "Module", construction: "offset", key: "enabled", literal: "true", stale: "selection", noEdit: true },
+    { scope: "Local", construction: "offset", key: "enabled", literal: "false" },
+  ] as const;
+  type BooleanStepCase = {
+    scope: "Module" | "Group" | "Instance" | "Local";
+    construction: "from" | "offset"; key: string; literal: string;
+    selection?: "token" | "partial" | "comment";
+    backward?: boolean; noEdit?: true; stale?: "saved" | "selection";
+  };
+
+  it.each<BooleanStepCase>(cases)("$scope $construction $key=$literal ($selection, $stale)", async ({
+    scope, construction, key, literal, selection, backward, noEdit, stale
+  }) => {
+    const local = scope === "Local", fileGroup = scope === "Group", instance = scope === "Instance";
+    const option = `${key}: ${literal}`;
+    const constructionInput = construction === "from" ? "source: In.Out" : "from: A, dx: 1, dy: 2";
+    const body = [
+      "group Outer {", "  group Inner {",
+      ...local ? [] : ["    instance In = lib::Parts()"],
+      "    point A = coordinate(x: " + (local ? "23" : fileGroup ? "Settings.x" : "Cfg.x") + ", y: 7)",
+      `    point Target = ${construction}(${constructionInput}${instance ? "" : ", " + option}) // false`,
+      "  }", "}"
+    ];
+    const source = ["nui 1", ...local ? [] : [
+      'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x:23,flag:false)"
+    ], ...fileGroup ? body : [
+      local ? "module Panel() {" : "export module Panel(Cfg:lib::Config) {", ...body, "}",
+      "module Other() {", "  point Target = coordinate(x:99,y:99,enabled:false)", "}",
+      "example {", `  instance Demo${instance ? "(" + option + ")" : ""} = Panel(${local ? "" : "Cfg:Settings"})`,
+      "  instance OtherDemo = Other()", "}"
+    ]].join("\n");
+    const comment = source.indexOf("// false");
+    const from = source.indexOf(option, instance ? source.indexOf("instance Demo") : 0) + key.length + 2;
+    expect(source.slice(from, from + literal.length)).toBe(literal);
+    const startOffset = selection === "comment" ? comment + 4 : selection ? from : from + 1;
+    const endOffset = selection === "token" ? from + literal.length : selection === "partial" ? from + 2 : startOffset;
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2643-")));
+    const root = join(directory, "root.nui"), library = join(directory, "lib.nui");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    try {
+      await writeFile(root, source);
+      if (!local) await writeFile(library, savedLibrary);
+      const doc = documentFor(root, `file://${root}`, source);
+      doc.languageId = "nui";
+      const native = doc as unknown as vscode.TextDocument;
+      const editor = editorFor(doc);
+      const anchor = doc.positionAt(startOffset), active = doc.positionAt(endOffset);
+      Object.assign(editor.selection, { start: anchor, end: active, anchor, active, isEmpty: startOffset === endOffset });
+      editor.selections = [editor.selection];
+      const edits: Array<{ from: number; to: number; text: string }> = [];
+      editor.edit.mockImplementation(async (apply, options) => {
+        expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
+        apply({ replace: (range: vscode.Range, text: string) => {
+          const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text };
+          edits.push(edit);
+          const before = doc.getText();
+          doc.setSourceText(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
+        } });
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native).status).toBe("current"));
+
+      if (!noEdit && !local) {
+        const current = await host.languageSemanticSnapshotFor(native);
+        expect(current?.compiled.moduleRuntimeContext?.graph.dependencyFingerprints.size).toBe(1);
+        expect(current?.compiled.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+        if (scope === "Module") {
+          const owner = current!.compiled.moduleSemanticAnalysis?.definitions.find(def => def.name === "Panel");
+          const index = current!.compiled.statements.findIndex(row => row.kind === "element" && row.name === "Target");
+          expect(owner?.bodyStatementIds).toContain(current!.compiled.statementMap?.statementIdByStatementIndex?.get(index));
+          expect(current!.compiled.sourceElementsByStatementIndex.has(index)).toBe(false);
+        }
+      }
+      const lookup = vi.spyOn(host, "languageSemanticSnapshotFor");
+      if (stale) {
+        const currentSaved = host.isSavedGraphSnapshotCurrent.bind(host);
+        vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args) => {
+          if (stale === "saved") await writeFile(library, savedLibrary.replace("x:12", "x:13"));
+          else {
+            const moved = doc.positionAt(0);
+            editor.selection = { ...editor.selection, start: moved, end: moved, anchor: moved, active: moved };
+            editor.selections = [editor.selection];
+          }
+          return currentSaved(...args);
+        });
+      }
+      const command = commandHandlerFor(backward
+        ? "nuinuiCAD.stepSourceValueBackward.keybinding" : "nuinuiCAD.stepSourceValueForward");
+      if (!command) throw Error("Missing registered Source Value Step");
+      await command();
+      expect(mocks.executeCommand.mock.calls.some(([command]) => String(command).startsWith("editor.action.inPlaceReplace"))).toBe(false);
+      if (noEdit) {
+        if (stale) expect(lookup).toHaveBeenCalledExactlyOnceWith(native);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(source);
+      } else {
+        const replacement = literal === "false" ? "true" : "false";
+        expect(edits).toEqual([{ from, to: from + literal.length, text: replacement }]);
+        expect(doc.getText()).toBe(source.slice(0, from) + replacement + source.slice(from + literal.length));
+        expect([doc.offsetAt(editor.selection.start), doc.offsetAt(editor.selection.end)]).toEqual([from, from + replacement.length]);
+        expect(lookup.mock.calls).toHaveLength(scope === "Module" || instance ? 1 : 0);
+        doc.setSourceText(source);
+        doc.version++;
+        emitDocumentChange(doc, 1);
+        expect(doc.getText()).toBe(source);
+      }
+      expect(await readFile(root, "utf8")).toBe(source);
+    } finally {
+      host.dispose();
+      registry.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

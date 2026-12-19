@@ -29,7 +29,8 @@ import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } fro
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { resolveParameterTargetAt } from "./dslParameterSpans";
-import { findParameterDefinition } from "../parameters/parameterDefinitions";
+import { commonParameterDefinitionFor, findParameterDefinition } from "../parameters/parameterDefinitions";
+import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { findNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
@@ -210,6 +211,18 @@ export const queryDslSourceValueStep = ({
     if (!statementContainsSelection(statement.physicalSpan.segments, selection)) continue;
     return typedPlan(source, compiled, statement, statementIndex, selection, direction) ??
       elementPlan(source, compiled, statement, statementIndex, selection, direction);
+  }
+  return null;
+};
+
+const authoredDrawableModuleIndex = (compiled: CompiledDslDocument, statement: DslStatement, index: number) => {
+  for (let enclosing = statement.enclosing, child = index; enclosing;) {
+    if (enclosing.branch !== "then" || enclosing.statementIndex >= child) return null;
+    const parent = compiled.statements[enclosing.statementIndex];
+    if (parent?.kind === "moduleDefinition") return enclosing.statementIndex;
+    if (parent?.kind !== "group") return null;
+    child = enclosing.statementIndex;
+    enclosing = parent.enclosing;
   }
   return null;
 };
@@ -559,6 +572,53 @@ export const queryDslSourceValueStepIntent = (
       if (definition && definition.kind !== "number") return custom(hasStatementError() ? null :
         elementPlan(source, compiled, statement, index, selection, direction));
       return nativeAt(target);
+    }
+
+    // A Module's authored drawable is not an entry in the runtime-backed
+    // Source element map. Admit only the common schema's own literal gates,
+    // using the current source body and exact token, not a runtime occurrence.
+    if (!element && !statement.extractPart && isGeometryDeclarationCategory(statement.category) && statement.type) {
+      const moduleIndex = authoredDrawableModuleIndex(compiled, statement, index);
+      const spec = constructionFor(statement.category, statement.construction);
+      if (moduleIndex !== null && spec?.elementType === statement.type) {
+        const options = statement.attrs.filter(attribute => {
+          if (attribute.key !== "enabled" && attribute.key !== "visible") return false;
+          const argument = [...spec.args, ...commonArgSpecs].find(arg => arg.arg === attribute.key);
+          return argument && !argument.special &&
+            commonParameterDefinitionFor(argument.parameterKey ?? argument.arg)?.kind === "boolean" &&
+            inSpan({ start: attribute.valueStart, end: attribute.valueEnd });
+        });
+        const option = options[0];
+        if (option) {
+          const span = { start: option.valueStart, end: option.valueEnd };
+          const range = physicalEditRange(compiled, statement, span);
+          const token = logical.logicalText.slice(span.start, span.end);
+          if (options.length !== 1 || statement.attrs.filter(attr => attr.key === option.key).length !== 1 ||
+              (token !== "false" && token !== "true") || !range ||
+              !containsSelection(range, selection, source.normalizedSource.length)) return { kind: "noop" };
+          const context = compiled.moduleRuntimeContext;
+          if (!context && compiled.statements.some(item => item.kind === "import")) return { kind: "none", needsGraph: true };
+          const ids = compiled.statementMap?.statementIdByStatementIndex;
+          const statementId = ids?.get(index);
+          const moduleId = ids?.get(moduleIndex);
+          if (!statementId || !moduleId) return { kind: "noop" };
+          const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+          const owner = analysis?.definitionsByStatementId.get(moduleId);
+          const body = owner?.bodyStatements.filter(item => item.statementId === statementId);
+          if (!owner || owner.statementIndex !== moduleIndex || body?.length !== 1 ||
+              body[0]?.statementIndex !== index || body[0].statementKind !== "element") return { kind: "noop" };
+          if (context) {
+            const root = context.documentFor(context.rootDocumentId);
+            if (!context.valid || !context.graph.valid || context.analysis.graph !== context.graph ||
+                !root || root.source !== context.graph.rootSource || root.source.kind !== "root-current" ||
+                root.source.sourceRevision !== source.sourceRevision || root.source.normalizedSource !== source.normalizedSource ||
+                root.statements[index] !== statement || root.statementIdByStatementIndex.get(index) !== statementId ||
+                root.statementIdByStatementIndex.get(moduleIndex) !== moduleId ||
+                owner.identity?.documentId !== root.documentId || body[0].identity?.documentId !== root.documentId) return { kind: "noop" };
+          }
+          return finiteAt(span, ["false", "true"]);
+        }
+      }
     }
   }
 
