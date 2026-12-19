@@ -1,8 +1,8 @@
-import type { CoordinateOffsetConversionPlan } from "@nuinuicad/nui-language";
-import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { formatPolarConversionNumber as numericLiteral, type CoordinateOffsetConversionPlan } from "@nuinuicad/nui-language";
+import { compileFreshCanonicalText, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
-import { degreesToRadians } from "./evaluateGeometryPrimitives";
+import { evaluateElements } from "./evaluate";
 import { EPSILON } from "./bezierMath";
 import type { EvaluationResult } from "./evaluationTypes";
 
@@ -44,7 +44,59 @@ const matches = (left: unknown, right: unknown, geometry = false, field = ""): b
   return Object.is(left, right);
 };
 
-export type CoordinateOffsetRuntimeProof = "proven" | "stale" | "rust-unavailable" | "runtime-mismatch";
+type PointDelta = { x: number; y: number };
+
+export type ApproximatePolarProof = {
+  status: "approximate";
+  original: PointDelta;
+  rust: PointDelta;
+  reference: PointDelta;
+};
+
+export type CoordinateOffsetRuntimeProof = "proven" | "stale" | "rust-unavailable" | "runtime-mismatch" | ApproximatePolarProof;
+
+const provePolarDisplacement = async (
+  values: NonNullable<CoordinateOffsetConversionPlan["pointPolar"]>, transport: RustEvaluationTransport, isCurrent: () => boolean
+): Promise<CoordinateOffsetRuntimeProof> => {
+  const { x, y, angle, distance } = values;
+  if (![x, y, angle, distance].every(Number.isFinite)) return "runtime-mismatch";
+  // A read-only, independent evaluator input, never a drawing or Source edit
+  // in the user's document. Using a runtime negative zero (not a JSON -0
+  // literal) makes addition reveal both signs of zero as well as all other
+  // components. Reparse the same angle and distance text that will be written.
+  const witness = compileFreshCanonicalText([
+    "nui 1", "const zero: number = 0", "point Origin = coordinate(x: -zero, y: -zero)",
+    `point Original = offset(from: Origin, dx: ${numericLiteral(x)}, dy: ${numericLiteral(y)})`,
+    `point Candidate = polar(from: Origin, angle: ${numericLiteral(angle)}, distance: ${numericLiteral(distance)})`
+  ].join("\n"), true);
+  if (witness.status === "fatal" || witness.doc.diagnostics.length || witness.doc.bindingIssueDiagnostics?.length) return "runtime-mismatch";
+  const options = buildEvaluationOptions({ compiledDocument: witness.doc, evaluationLimitIndex: undefined });
+  const elements = witness.doc.document.elements;
+  const prepared = prepareRustEvaluation(elements, options);
+  if (!prepared.rustEligible) return "rust-unavailable";
+  const extract = (result: EvaluationResult, name: string): PointDelta | null => {
+    const id = elements.find(element => element.name === name)?.id;
+    const point = id ? result.computedGeometry.get(id) : null;
+    return !result.errors.length && !result.warnings.length && point?.kind === "point" &&
+      Number.isFinite(point.x) && Number.isFinite(point.y) ? { x: point.x, y: point.y } : null;
+  };
+  const rustEvaluation = await evaluatePreparedRust(prepared, transport);
+  if (!isCurrent()) return "stale";
+  const referenceEvaluation = evaluateElements(elements, options);
+  const negativeZero = { x: -0, y: -0 };
+  const original = { x, y };
+  const rust = extract(rustEvaluation, "Candidate");
+  const reference = extract(referenceEvaluation, "Candidate");
+  if (!rust || !reference || ![rustEvaluation, referenceEvaluation].every(result =>
+    matches(extract(result, "Origin"), negativeZero) && matches(extract(result, "Original"), original))) return "runtime-mismatch";
+  if (matches(rust, original) && matches(reference, original)) return "proven";
+  // Refuse a candidate that zeroes or crosses an originally nonzero component.
+  const acceptable = (candidate: PointDelta) => (["x", "y"] as const).every(key =>
+    sameMeasure(original[key], candidate[key], key) &&
+    (original[key] === 0 || Math.sign(original[key]) === Math.sign(candidate[key])));
+  return acceptable(rust) && acceptable(reference)
+    ? { status: "approximate", original, rust, reference } : "runtime-mismatch";
+};
 export const proveCoordinateOffsetConversion = async (
   plan: Pick<CoordinateOffsetConversionPlan, "before" | "candidate" | "statementIndex" | "statementId" | "pointPolar">, transport: RustEvaluationTransport, isCurrent: () => boolean
 ): Promise<CoordinateOffsetRuntimeProof> => {
@@ -55,15 +107,9 @@ export const proveCoordinateOffsetConversion = async (
     return prepared.rustEligible ? evaluatePreparedRust(prepared, transport) : null;
   };
   if (!isCurrent()) return "stale";
-  if (plan.pointPolar) {
-    // A dormant Module may have no runtime occurrences to compare. Do not
-    // accept a lossy displacement just because its Example did not run.
-    const { x, y, angle, distance } = plan.pointPolar;
-    const radians = degreesToRadians(angle);
-    if (!sameMeasure(x, Math.cos(radians) * distance, "x") ||
-        !sameMeasure(y, Math.sin(radians) * distance, "y")) return "runtime-mismatch";
-  }
   try {
+    const displacement = plan.pointPolar ? await provePolarDisplacement(plan.pointPolar, transport, isCurrent) : "proven";
+    if (typeof displacement === "string" && displacement !== "proven") return displacement;
     const before = await run(plan.before);
     if (!isCurrent()) return "stale";
     if (!before) return "rust-unavailable";
@@ -104,31 +150,48 @@ export const proveCoordinateOffsetConversion = async (
     if (!plan.pointPolar) return matches(views(before, beforeTargets), views(after, afterTargets)) ? "proven" : "runtime-mismatch";
     const partition = (result: EvaluationResult, rewritten: ReadonlySet<string>) => {
       const { computedGeometry, computedGeometryValues, transformationStageGeometry, preMutationGeometry,
-        geometryMutationExecutions, mirrorCopyPreviews, instanceBaseGeometry, forGroupGeneratedRows, ...rest } = result;
-      return { rest, geometry: [computedGeometry, computedGeometryValues, transformationStageGeometry,
-        preMutationGeometry, geometryMutationExecutions, mirrorCopyPreviews, instanceBaseGeometry], generated: forGroupGeneratedRows?.map(row => ({
+        mirrorCopyPreviews, instanceBaseGeometry, forGroupGeneratedRows, ...rest } = result;
+      return { rest, computedGeometry, computedGeometryValues, transformationStageGeometry, preMutationGeometry,
+        mirrorCopyPreviews, instanceBaseGeometry, generated: forGroupGeneratedRows?.map(row => ({
           ...row, elementType: rewritten.has(row.generatedElementId) ? undefined : row.elementType
         })) };
     };
     const a = partition(before, beforeTargets), b = partition(after, afterTargets);
-    // Require the same runtime owners and keep ordinary geometry that does
-    // not depend on this Source point bitwise equal.
-    if (!matches(beforeTargets, afterTargets)) return "runtime-mismatch";
+    if (!matches(beforeTargets, afterTargets) || !matches(a.rest, b.rest) || !matches(a.generated, b.generated)) return "runtime-mismatch";
+
+    const approximate = typeof displacement !== "string";
+    if (approximate) {
+      const resolved = [...beforeTargets].filter(id => before.evaluatedElementIds?.has(id) || before.computedGeometry.has(id));
+      if (!resolved.length || resolved.some(id => before.computedGeometry.get(id)?.kind !== "point" ||
+        after.computedGeometry.get(id)?.kind !== "point")) return "runtime-mismatch";
+    }
+    // Roundoff is allowed only on known dependents. Unknown ownership in a
+    // staging/value/presentation map means exact comparison, not a blanket
+    // tolerance for every field of the whole evaluation.
     const affected = new Set(beforeTargets);
     const dependencies = plan.before.typedDependencyGraph?.edges ?? [];
     for (;;) {
       const size = affected.size;
       for (const edge of dependencies) if (affected.has(edge.to.id) ||
         (edge.to.kind === "geometry-stage" && affected.has(edge.to.ownerId))) affected.add(edge.from.id);
-      for (const row of before.forGroupGeneratedRows ?? [])
+      for (const row of before.forGroupGeneratedRows ?? []) {
         if (affected.has(row.templateElementId)) affected.add(row.generatedElementId);
+      }
       if (affected.size === size) break;
     }
-    for (const [id, geometry] of before.computedGeometry) {
-      if (!affected.has(id) && !matches(geometry, after.computedGeometry.get(id))) return "runtime-mismatch";
-    }
-    return matches(a.rest, b.rest) && matches(a.geometry, b.geometry, true) &&
-      matches(a.generated, b.generated) ? "proven" : "runtime-mismatch";
+    const rowMatch = <K, V>(left: ReadonlyMap<K, V> | undefined, right: ReadonlyMap<K, V> | undefined,
+      compare: (key: K, value: V, other: V) => boolean) =>
+      left === undefined || right === undefined ? left === right :
+        left.size === right.size && [...left].every(([key, value]) => right.has(key) && compare(key, value, right.get(key)!));
+    const measure = (left: unknown, right: unknown, id: string) => matches(left, right, approximate && affected.has(id));
+    return rowMatch(a.computedGeometry, b.computedGeometry, (id, x, y) => measure(x, y, id)) &&
+      rowMatch(a.preMutationGeometry, b.preMutationGeometry, (id, x, y) => measure(x, y, id)) &&
+      rowMatch(a.transformationStageGeometry, b.transformationStageGeometry, (_key, x, y) => measure(x, y, x.elementId)) &&
+      rowMatch(a.computedGeometryValues, b.computedGeometryValues, (id, x, y) => measure(x, y, id)) &&
+      rowMatch(a.mirrorCopyPreviews, b.mirrorCopyPreviews, (id, x, y) => measure(x, y, id)) &&
+      rowMatch(a.instanceBaseGeometry, b.instanceBaseGeometry, (_id, x, y) => x.length === y.length &&
+        x.every((geometry, i) => measure(geometry, y[i], geometry.elementId)))
+      ? displacement : "runtime-mismatch";
   } catch {
     return isCurrent() ? "rust-unavailable" : "stale";
   }

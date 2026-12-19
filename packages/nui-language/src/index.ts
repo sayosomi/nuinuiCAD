@@ -214,7 +214,7 @@ export {
   planCoordinateOffsetConversion,
   moduleCoordinatePointStatementAt,
   prepareModuleCoordinatePointOffset,
-  canConvertXyOffsetToPolarAt,
+  canConvertXyOffsetToPolarAt, formatPolarConversionNumber, isXyOffsetAt,
   planXyOffsetToPolar,
   type CoordinateOffsetConversionPlan,
   type CoordinateOffsetDirection

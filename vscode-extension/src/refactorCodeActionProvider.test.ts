@@ -209,7 +209,9 @@ describe("VS Code Refactor Code Action provider", () => {
           expect(actions.map(({ title, kind, command }) => [title, kind, command])).toEqual(
             rows.map(({ v: [en, ja, kind, command, fixedTicket], index }) => {
               const title = `nuinuiCAD: ${locale === "ja" ? ja : en}`;
-              const ticket = (index >= 6 && index < 9) || (index === 5 && line === 2) ? conversion : fixedTicket;
+              const ticket = index === 5 && line === 2
+                ? { ...conversion, kind: "nuinuiCAD.xyOffsetToPolar", anchor: conversion.caret }
+                : index >= 6 && index < 9 ? conversion : fixedTicket;
               return [title, kind, { title, command, ...(ticket ? { arguments: [ticket] } : {}) }];
             })
           );

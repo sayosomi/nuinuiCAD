@@ -1,4 +1,4 @@
-import type { GeometryConstConversionTicket } from "./geometryConstConversionCommandFeature";
+import { polarConversionTicketFrom, type PolarConversionTicket } from "./coordinateOffsetConversionCommandFeature";
 import * as vscode from "vscode";
 import {
   applyCoordinatePointConversionPlan,
@@ -18,7 +18,7 @@ import {
 } from "../../src/commands/coordinatePointConversionSession";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import { isLastGoodDslDocument, type CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
-import { queryDslCanvasSourceTarget, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { isXyOffsetAt, queryDslCanvasSourceTarget, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
   createNuiRuntimeEvaluationService,
@@ -69,7 +69,7 @@ type ModuleSourceAuthority = {
 
 export type CoordinatePointConversionFeatureHost = {
   readModuleSourceAuthority?: (document: vscode.TextDocument) => ModuleSourceAuthority | null;
-  sourceToPolar?: (editor: vscode.TextEditor, isCurrent: () => boolean, ticket?: GeometryConstConversionTicket) =>
+  sourceToPolar?: (editor: vscode.TextEditor, isCurrent: () => boolean, ticket?: PolarConversionTicket) =>
     Promise<"applied" | "not-relative-coordinate" | "rejected">;
   sourceToOffset?: (editor: vscode.TextEditor, isCurrent: () => boolean) =>
     Promise<"applied" | "not-relative-coordinate" | "rejected">;
@@ -1101,7 +1101,7 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     }
   };
 
-  const convertFromSource = async (mode: "xy" | "angle-distance", ticket?: GeometryConstConversionTicket): Promise<void> => {
+  const convertFromSource = async (mode: "xy" | "angle-distance", ticket?: PolarConversionTicket): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
     if (!isSupportedSourceEditor(editor)) return;
     const document = editor.document;
@@ -1144,7 +1144,11 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         const position = normalizedOffsetFromRaw(raw, document.offsetAt(caret));
         const absolute = !!snapshot && sourceCoordinateRefactorsAt(snapshot.compiled, source, position).absolute;
         if (!stillCurrent() || document.getText() !== raw) return;
-        if (ticket || !absolute) {
+        const polarAuthority = mode === "angle-distance" && !ticket && !absolute ? readModuleSourceAuthority?.(document) : undefined;
+        const directlyEditable = mode === "xy" ? !absolute : polarAuthority
+          ? isXyOffsetAt({ ...source, sourceRevision: polarAuthority.sourceRevision }, polarAuthority.compiled, position)
+          : Boolean(snapshot && isXyOffsetAt(source, snapshot.compiled, position));
+        if (ticket || directlyEditable) {
           const direct = await directConversion(editor, stillCurrent, ticket);
           if (ticket || direct !== "not-relative-coordinate" || !stillCurrent()) return;
         }
@@ -1188,7 +1192,9 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         convertFromCanvas("xy");
       } else return convertFromSource("xy");
     }),
-    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, (ticket?: GeometryConstConversionTicket) => {
+    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, (argument?: unknown) => {
+      const ticket = polarConversionTicketFrom(argument);
+      if (ticket === "malformed") return;
       if (ticket) return convertFromSource("angle-distance", ticket);
       if (activeCanvasEndpoint()) {
         sourceInteractionEpoch += 1;

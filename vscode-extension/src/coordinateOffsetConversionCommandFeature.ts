@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { planCoordinateOffsetConversion, planXyOffsetToPolar, type CompiledDslDocument, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
-import { proveCoordinateOffsetConversion } from "../../src/geometry/coordinateOffsetConversionProof";
+import { proveCoordinateOffsetConversion, type ApproximatePolarProof } from "../../src/geometry/coordinateOffsetConversionProof";
 import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { conversionTicketFor, type GeometryConstConversionTicket } from "./geometryConstConversionCommandFeature";
 import { createVscodeRangeForNormalized, normalizedOffsetFromRaw, normalizedSourceFor } from "./sourceOffsetAdapter";
@@ -8,6 +8,34 @@ import { createVscodeRangeForNormalized, normalizedOffsetFromRaw, normalizedSour
 export const VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID = "nuinuiCAD.convertPointToCoordinate";
 export const coordinateOffsetConversionTitle = (language: string) =>
   language.toLowerCase().startsWith("ja") ? "座標点に変換" : "Convert Point to Coordinate";
+
+const polarTicketKind = "nuinuiCAD.xyOffsetToPolar";
+export type PolarConversionTicket = GeometryConstConversionTicket & { kind: typeof polarTicketKind; anchor: number };
+export const polarConversionTicketFor = (editor: vscode.TextEditor): PolarConversionTicket => ({
+  ...conversionTicketFor(editor), kind: polarTicketKind, anchor: editor.document.offsetAt(editor.selection.anchor)
+});
+
+export const polarConversionTicketFrom = (value: unknown): PolarConversionTicket | "malformed" | undefined => {
+  if (!value || typeof value !== "object" || !("kind" in value) || value.kind !== polarTicketKind) return undefined;
+  const ticket = value as Partial<PolarConversionTicket>;
+  return typeof ticket.uri === "string" && [ticket.version, ticket.caret, ticket.anchor].every(n =>
+    typeof n === "number" && Number.isSafeInteger(n) && n >= 0) ? ticket as PolarConversionTicket : "malformed";
+};
+
+const confirmApproximatePolar = async (proof: ApproximatePolarProof, ja: boolean): Promise<boolean> => {
+  const number = (value: number) => Object.is(value, -0) ? "-0" : String(value);
+  const pair = ({ x, y }: { x: number; y: number }) => `(${number(x)}, ${number(y)})`;
+  const engineDelta = pair(proof.reference) === pair(proof.rust) ? "" :
+    ja ? `\n参照評価での変換後: ${pair(proof.reference)}` : `\nConverted in the reference evaluator: ${pair(proof.reference)}`;
+  const detail = ja
+    ? `移動量 (dx, dy): ${pair(proof.original)} → ${pair(proof.rust)}（実評価）${engineDelta}\n\n基準点は変えません。後で基準点を動かすと、丸めによる座標差や条件分岐に影響することがあります。`
+    : `Displacement (dx, dy): ${pair(proof.original)} → ${pair(proof.rust)} (runtime)${engineDelta}\n\nThe same base point is kept. Moving it later can change coordinates or conditional results because of rounding.`;
+  const proceed = ja ? "近似で変換" : "Convert Approximately";
+  return await vscode.window.showWarningMessage(
+    ja ? "移動量が完全には一致しません。近似で変換しますか？" : "The displacements are not identical. Convert approximately?",
+    { modal: true, detail }, proceed
+  ) === proceed;
+};
 
 type Host = {
   activeSourceEditor: () => vscode.TextEditor | undefined;
@@ -32,7 +60,7 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
   let disposed = false;
   const execute = async (
     direction: CoordinateOffsetDirection | "to-polar", editor: vscode.TextEditor | undefined, outerCurrent: () => boolean,
-    ticket?: GeometryConstConversionTicket
+    ticket?: GeometryConstConversionTicket | PolarConversionTicket
   ): Promise<Disposition> => {
     const request = ++epoch;
     if (disposed || !writable(editor) || !outerCurrent()) return "rejected";
@@ -60,7 +88,8 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
       void vscode.window.showInformationMessage(message[reason]);
     };
     if (editor.selections.length !== 1 || (ticket &&
-      (ticket.uri !== captured.uri || ticket.version !== captured.version || ticket.caret !== captured.caret))) {
+      (ticket.uri !== captured.uri || ticket.version !== captured.version || ticket.caret !== captured.caret ||
+        ("anchor" in ticket && ticket.anchor !== anchor)))) {
       inform("stale");
       return "rejected";
     }
@@ -99,10 +128,26 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
       };
       if (!await saved()) return fail("stale");
       const proof = await proveCoordinateOffsetConversion(proposal.plan, host.transport, active);
-      if (proof !== "proven") return fail(proof === "stale" ? "stale" : proof === "rust-unavailable" ? "rust" : proofFailure);
+      if (typeof proof === "string" && proof !== "proven") {
+        return fail(proof === "stale" ? "stale" : proof === "rust-unavailable" ? "rust" : proofFailure);
+      }
       if (!await saved()) return fail("stale");
+      if (typeof proof !== "string") {
+        if (!await confirmApproximatePolar(proof, ja)) return "rejected";
+        if (!await saved()) return fail("stale");
+      }
       const rangeFor = createVscodeRangeForNormalized(document, raw);
-      const replacements = proposal.plan.edits.map(edit => ({ edit, range: rangeFor(edit) }));
+      const edits = proposal.plan.edits;
+      const start = edits[0]!.from, end = edits[edits.length - 1]!.to;
+      const normalized = source.normalizedSource;
+      const replacements = direction === "to-polar" ? [{
+        edit: {
+          newText: proposal.plan.candidate.spans.sourceMap.source.slice(start, end + edits.reduce(
+            (delta, edit) => delta + edit.newText.length - edit.expectedText.length, 0)),
+          expectedText: normalized.slice(start, end)
+        },
+        range: rangeFor({ from: start, to: end })
+      }] : edits.map(edit => ({ edit, range: rangeFor(edit) }));
       if (!active() || replacements.some(({ edit, range }) => normalizedSourceFor(document.getText(range)) !== edit.expectedText)) {
         return fail("stale");
       }
@@ -125,7 +170,7 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
   return {
     sourceToOffset: (editor: vscode.TextEditor, stillCurrent: () => boolean) =>
       execute("to-offset", editor, stillCurrent),
-    sourceToPolar: (editor: vscode.TextEditor, stillCurrent: () => boolean, ticket?: GeometryConstConversionTicket) =>
+    sourceToPolar: (editor: vscode.TextEditor, stillCurrent: () => boolean, ticket?: PolarConversionTicket) =>
       execute("to-polar", editor, stillCurrent, ticket),
     dispose: () => { disposed = true; epoch += 1; reverse.dispose(); activeEditor.dispose(); selection.dispose(); }
   };

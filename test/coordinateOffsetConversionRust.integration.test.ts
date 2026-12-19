@@ -635,8 +635,11 @@ it("#2640 preserves base movement, downstream curve, and exact authored IDs in T
       compiled.doc, caret, caret);
     if (result.status !== "planned") throw Error(JSON.stringify(result));
     const { plan } = result;
-    expect(await proveCoordinateOffsetConversion(plan, input => rust.evaluateInput(input), () => true)).toBe("proven");
-    expect(plan.candidate.spans.sourceMap.source).toContain("polar(from: B, angle: 233.13010235415598, distance: 5)");
+    const proof = await proveCoordinateOffsetConversion(plan, input => rust.evaluateInput(input), () => true);
+    expect(proof).toMatchObject({ status: "approximate", original: { x: -3, y: -4 } });
+    if (typeof proof === "string") throw Error("Expected an explicit approximation");
+    expect([proof.rust, proof.reference].some(p => p.x !== -3 || p.y !== -4)).toBe(true);
+    expect(plan.candidate.spans.sourceMap.source).toContain("polar(from: B, angle: -126.86989764584402, distance: 5)");
     if (movedPolarSource) expect(plan.candidate.spans.sourceMap.source).toBe(movedPolarSource);
     else movedPolarSource = plan.candidate.spans.sourceMap.source.replace("x: 2,", "x: 12,");
     expect(plan.candidate.statementMap.statementIdByStatementIndex).toEqual(plan.before.statementMap.statementIdByStatementIndex);
@@ -660,4 +663,48 @@ it("#2640 preserves base movement, downstream curve, and exact authored IDs in T
       }
     }
   }
+});
+
+it.each([
+  { dx: "1", dy: "0", state: "proven" },
+  { dx: "3", dy: "1", state: "proven" },
+  { dx: "3", dy: "-1", state: "proven" },
+  { dx: "0", dy: "0", state: "proven" },
+  { dx: "1", dy: "-0.0000000000000001", state: "either" },
+  { dx: "1", dy: "1", state: "approximate" },
+  { dx: "-3", dy: "-4", state: "approximate" },
+  { dx: "0", dy: "1", state: "approximate" },
+  { dx: "0", dy: "-0", state: "signed zero" }
+])("#2640 displacement independent of base: $dx, $dy", async ({dx, dy, state}) => {
+  const source = ["nui 1", "point B = coordinate(x: 0, y: 2)", `point Target = offset(from: B, dx: ${dx}, dy: ${dy})`].join("\n");
+  const compiled = compileFreshCanonicalText(source, true);
+  if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
+  const caret = source.indexOf("Target");
+  const proposal = planXyOffsetToPolar({ normalizedSource: source, sourceRevision: compiled.doc.spans.sourceMap.sourceRevision },
+    compiled.doc, caret, caret);
+  if (proposal.status !== "planned") throw Error(JSON.stringify(proposal));
+  const proof = await proveCoordinateOffsetConversion(proposal.plan, rust.evaluateInput, () => true);
+  if (state === "approximate") {
+    expect(proof).toMatchObject({status: "approximate", original: {x: Number(dx), y: Number(dy)}});
+  } else if (state === "either") {
+    expect(proposal.plan.pointPolar!.angle).toBeLessThan(0);
+    expect(proof === "proven" || typeof proof === "object").toBe(true);
+    if (typeof proof === "object") expect(proof.rust.y).toBeLessThan(0);
+    // On the moved base the previously hidden small component remains real.
+    const moved = compileFreshCanonicalText(proposal.plan.candidate.spans.sourceMap.source.replace("y: 2", "y: 0"), true);
+    if (moved.status === "fatal") throw Error(JSON.stringify(moved.diagnostics));
+    await compareTargetPoints(moved.doc, [[1, -1e-16]]);
+    const prepared = prepareRustEvaluation(moved.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: moved.doc, evaluationLimitIndex: undefined
+    }));
+    const result = await evaluatePreparedRust(prepared, rust.evaluateInput);
+    expect(result.computedGeometry.get(moved.doc.document.elements.find(e => e.name === "Target")!.id))
+      .toMatchObject({kind: "point", x: 1, y: expect.any(Number)});
+    const movedPoint = result.computedGeometry.get(moved.doc.document.elements.find(e => e.name === "Target")!.id);
+    expect(movedPoint?.kind === "point" && movedPoint.y < 0).toBe(true);
+  } else if (state === "signed zero") {
+    // A transport or evaluator that erases this sign cannot call it exact.
+    expect(proposal.plan.candidate.spans.sourceMap.source).toContain("angle: -0");
+    expect(proof).toBe("runtime-mismatch");
+  } else expect(proof).toBe("proven");
 });

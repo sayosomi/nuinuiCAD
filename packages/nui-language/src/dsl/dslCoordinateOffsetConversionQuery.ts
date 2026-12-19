@@ -816,20 +816,37 @@ export const planCoordinateOffsetConversion = (
     statementId: call.id, edits, affectedStatementIndices: affected } };
 };
 
+/** Shortest JS round-trip digits, expanded to the current DSL's decimal
+ * literal syntax without losing a very small signed component. */
+export const formatPolarConversionNumber = (value: number): string => {
+  if (Object.is(value, -0)) return "-0";
+  const text = String(value);
+  const [mantissa, exponent] = text.split("e");
+  if (exponent === undefined || mantissa === undefined) return text;
+  const sign = mantissa.startsWith("-") ? "-" : "";
+  const [whole, fraction = ""] = mantissa.slice(sign.length).split(".");
+  const digits = whole! + fraction;
+  const point = whole!.length + Number(exponent);
+  return sign + (point <= 0 ? "0." + "0".repeat(-point) + digits : point >= digits.length
+    ? digits + "0".repeat(point - digits.length) : digits.slice(0, point) + "." + digits.slice(point));
+};
+
+const numericLiteralAt = (call: PointCall, key: string): number | undefined => {
+  const ast = expression(call, key);
+  if (ast?.kind === "numberLiteral") return ast.value;
+  if (ast?.kind === "unary" && ast.operator === "-" && ast.operand.kind === "numberLiteral") return -ast.operand.value;
+  return undefined;
+};
+
 const polarInputs = (call: PointCall) => {
-  const literal = (key: string): number | undefined => {
-    const ast = expression(call, key);
-    if (ast?.kind === "numberLiteral") return ast.value;
-    if (ast?.kind === "unary" && ast.operator === "-" && ast.operand.kind === "numberLiteral") return -ast.operand.value;
-    return undefined;
-  };
-  const x = literal("dx"), y = literal("dy");
+  const x = numericLiteralAt(call, "dx"), y = numericLiteralAt(call, "dy");
   if (x === undefined || y === undefined || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const distance = Math.hypot(x, y);
   if (!Number.isFinite(distance)) return null;
-  const theta = distance === 0 ? 0 : Math.atan2(y, x) * 180 / Math.PI;
-  const positive = theta < 0 ? theta + 360 : theta;
-  return { x, y, distance, angle: positive === 360 ? 0 : positive };
+  // Keep the signed angle instead of adding 360: that addition can round a
+  // small, nonzero clockwise angle to exactly 360/0.
+  const angle = Math.atan2(y, x) * 180 / Math.PI;
+  return { x, y, distance, angle };
 };
 
 const xyCallAt = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number) => {
@@ -847,9 +864,12 @@ const polarBaseKey = (call: PointCall): string | null => {
     ? comparable(reference.target) : null;
 };
 
-export const canConvertXyOffsetToPolarAt = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number) => {
+export const isXyOffsetAt = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number) =>
+  xyCallAt(source, compiled, caret) !== null;
+
+export const canConvertXyOffsetToPolarAt = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number = caret) => {
   const call = xyCallAt(source, compiled, caret);
-  return !!call && !!polarInputs(call) && !!polarBaseKey(call);
+  return !!call && xyCallAt(source, compiled, anchor)?.index === call.index && !!polarInputs(call) && !!polarBaseKey(call);
 };
 
 export const planXyOffsetToPolar = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number):
@@ -868,7 +888,7 @@ export const planXyOffsetToPolar = (source: SourceSnapshot, compiled: CompiledDs
   const edits: CoordinateOffsetEdit[] = [];
   for (const [span, newText] of [
     [call.nameSpan, "polar"], [dx.key, "angle"], [dy.key, "distance"],
-    [dx.value, String(polar.angle)], [dy.value, String(polar.distance)]
+    [dx.value, formatPolarConversionNumber(polar.angle)], [dy.value, formatPolarConversionNumber(polar.distance)]
   ] as const) {
     const physical = exactPhysicalSpan(compiled.spans, call.statement, span);
     const piece = physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1
@@ -891,6 +911,7 @@ export const planXyOffsetToPolar = (source: SourceSnapshot, compiled: CompiledDs
     ? comparable(doc.typedDependencyGraph.edges.map(edge => comparable(edge)).sort()) : null;
   const oldEdges = edges(compiled);
   if (!other || other.construction !== "polar" || other.moduleDefinitionId !== call.moduleDefinitionId ||
+    !Object.is(numericLiteralAt(other, "angle"), polar.angle) || !Object.is(numericLiteralAt(other, "distance"), polar.distance) ||
     base !== polarBaseKey(other) || !oldEdges || oldEdges !== edges(next) ||
     moduleInterfaceKey(compiled) !== moduleInterfaceKey(next) || !sameGraphInterface(compiled, next)) return reject("proof");
   const affected = affectedClosure(compiled, call.index);
