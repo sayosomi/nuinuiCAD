@@ -28257,12 +28257,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  it.each(["ordinary-first", "angle-first"] as const)("#2627 mixed Module angle audit %s", async order => {
+  const mixedAngleCases = (["ordinary-first", "angle-first"] as const)
+    .flatMap(order => [false, true].map(withLength => ({ order, withLength })));
+  it.each(mixedAngleCases)("#2627 mixed Module angle audit ($order, length=$withLength)", async ({ order, withLength }) => {
     const raw = [
       "nui 1", 'import "./lib.nui" as lib',
       "module Pattern() {", "group Outer {", "group Inner {",
       "point SeamStart = coordinate(x:7,y:0)", "point SeamEnd = coordinate(x:17,y:0)",
       "line Seam = segment(start:<?>,end:SeamEnd)",
+      ...(withLength ? ["const SeamLength: number = Seam#length", "point SeamRead = coordinate(x:SeamLength,y:54)"] : []),
       "point PinA = coordinate(x:27,y:3)", "point PinB = coordinate(x:27,y:13)",
       "const Tilt: number = angle(<?>,PinB)", "point Read = coordinate(x:Tilt,y:31)",
       "point Kept = coordinate(x:36,y:39)", "}", "}", "}",
@@ -28302,7 +28305,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         });
         if (!isLastGoodDslDocument(draft)) throw Error("invalid draft");
         const before = await controls(draft, rust);
-        expect(before.some(e=>e.name==="Seam")).toBe(patches.length===1 && order==="ordinary-first");
+        const seamReleased = patches.length===1 && order==="ordinary-first";
+        expect(before.some(e=>e.name==="Seam")).toBe(seamReleased);
+        expect(before.some(e=>e.name==="SeamRead")).toBe(withLength && seamReleased);
         expect(before.some(e=>e.name==="Read")).toBe(patches.length===1 && order==="angle-first");
         await run();
         const result = await vi.waitFor(() => {
@@ -28331,6 +28336,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const result = await controls(completed, rust);
       expect(result.find(shape=>shape.name==="Seam")).toMatchObject({start:{x:7,y:0},end:{x:17,y:0}});
       expect(result.find(shape=>shape.name==="Read")).toMatchObject({x:90,y:31});
+      if (withLength) expect(result.find(shape=>shape.name==="SeamRead")).toMatchObject({x:10,y:54});
       await undo(); expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
       await undo(); expect(doc.getText()).toBe(raw);
       const from = at(raw, choices[0][0]), to = from+3;
@@ -28353,14 +28359,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(doc.getText()).toBe(raw);
     });
   });
-  it.each(["start:<?>", "angle(<?>"] as const)("#2627 mixed Module angle audit rejects a shared downstream consumer (%s)", async at => {
+  const unsupportedMixedAngleCases = (["start:<?>", "angle(<?>"] as const)
+    .flatMap(at => (["shared", "unsupported-scalar"] as const).map(reason => ({ at, reason })));
+  it.each(unsupportedMixedAngleCases)("#2627 mixed Module angle audit rejects $reason ($at)", async ({ at, reason }) => {
     const source = [
       "nui 1", 'import "./lib.nui" as lib',
       "module Pattern() {", "group Outer {",
       "point A = coordinate(x:7,y:0)", "point B = coordinate(x:17,y:0)",
       "point C = coordinate(x:27,y:13)", "line Seam = segment(start:<?>,end:B)",
       "const Tilt: number = angle(<?>,C)", "point Read = coordinate(x:Tilt,y:31)",
-      "line Shared = segment(start:Read,end:Seam#end)", "}", "}",
+      ...(reason === "shared" ? ["line Shared = segment(start:Read,end:Seam#end)"] :
+        ["const SeamLength: number = Seam#length+1", "point SeamRead = coordinate(x:SeamLength,y:54)"]),
+      "}", "}",
       "example {", "instance Current = Pattern()", "instance Neighbor = lib::Mark()", "}", ""
     ].join("\n");
     await setupNative(source, source.indexOf(at)+6, "<?>", async ({ doc, host, proof, run, replies, patches }) => {

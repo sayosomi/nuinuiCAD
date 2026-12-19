@@ -42,11 +42,12 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
 
 type ScalarClosure = {
   definitionId: string;
-  distanceId: string;
+  readerId: string;
+  kind: "pathDistance" | "length";
   railId: string;
 };
 
-const pathDistanceClosureForModuleSegment = (
+const scalarClosureForModuleSegment = (
   authored: ParseDslResult, root: ModuleRuntimeDocument, index: number, marker: GraphUnassignedReferenceTarget
 ): ScalarClosure | null => {
   const segment = authored.statements[index];
@@ -98,8 +99,20 @@ const pathDistanceClosureForModuleSegment = (
     const expr = value.initializer;
     if (root.statementIdByStatementIndex.get(value.statementIndex) !== value.statementId ||
         scopes.scopeOfStatement.get(value.statementIndex) !== scope || statement?.kind !== "typedDeclaration" ||
-        statement.exported || value.type?.kind !== "number" ||
-        expr?.ast.kind !== "call" || expr.ast.name !== "pathDistance" || expr.geometryBuiltinArguments.length !== 3 ||
+        statement.exported || value.type?.kind !== "number") return false;
+    const ast = expr?.ast;
+    if (expr && ast?.kind === "referenceAccess" && ast.postfix.length === 1 &&
+        ast.postfix[0]?.kind === "geometry" && !ast.postfix[0].optional &&
+        ast.postfix[0].name === "length" && expr.geometryProperties.length === 1) {
+      const property = expr.geometryProperties[0];
+      const target = property?.target;
+      return property?.resolution === "resolved" && property.property === "length" &&
+        target?.kind === "sourceGeometryProperty" && target.category === "line" && target.property === "length" &&
+        !target.pointKey && target.statementIndex === index && target.statementId === railId &&
+        target.identity?.documentId === root.documentId && target.identity.localIdentity === railId &&
+        target.stagePath?.length === 1 && target.stagePath[0] === "final";
+    }
+    if (expr?.ast.kind !== "call" || expr.ast.name !== "pathDistance" || expr.geometryBuiltinArguments.length !== 3 ||
         !expr.geometryBuiltinArguments.every(arg => arg.builtinName === "pathDistance")) return false;
     const path = expr.geometryBuiltinArguments.find(arg => arg.argumentIndex === 0 && arg.expectedGeometryType === "path");
     const p1 = expr.geometryBuiltinArguments.find(arg => arg.argumentIndex === 1 && arg.expectedGeometryType === "point");
@@ -111,11 +124,12 @@ const pathDistanceClosureForModuleSegment = (
       target.stagePath?.length === 1 && target.stagePath[0] === "final" &&
       !!p1 && !!p2 && !!pointId(p1.reference) && !!pointId(p2.reference);
   });
-  return readers.length === 1 ? { definitionId: definition.statementId, distanceId: readers[0]!.statementId, railId } : null;
+  return readers.length === 1 ? { definitionId: definition.statementId, readerId: readers[0]!.statementId, railId,
+    kind: readers[0]!.initializer?.ast.kind === "call" ? "pathDistance" : "length" } : null;
 };
 
 /** Source-side scalar edges survive even when none of this Module can yet be
- * materialized. Only the separately proven pathDistance can admit the
+ * materialized. Only a separately proven pathDistance or whole length read can admit the
  * segment marker. Once admitted, each ordinary authored scalar read of this
  * exact Module contributes to the transitive closure, including geometry
  * builtins and numeric properties in consumers downstream of that distance. */
@@ -306,7 +320,11 @@ export const projectGraphUnassignedReferenceDraft = (
           (diagnostic.code === "invalid-source-reference" ||
             marker.allowsScalarMarkerDiagnostic && diagnostic.code === "module-unexpected-token") &&
           segment.from >= marker.from && segment.to <= marker.to))))) return;
-  const moduleEdges = importedUnassignedModuleGeometryEdges(context, !!moduleAngle);
+  const scalarClosure = seeds.size === 1 && markerRanges.length === 1 && solePointMarker
+    ? scalarClosureForModuleSegment(authored, root, solePointMarker.index, solePointMarker.marker) : null;
+  const lengthClosure = scalarClosure?.kind === "length" ? scalarClosure : null;
+  const includeAdditionalConsumers = Boolean(moduleAngle || lengthClosure);
+  const moduleEdges = importedUnassignedModuleGeometryEdges(context, includeAdditionalConsumers);
   if (!moduleEdges) return;
   const consumers = new Map<string, Set<string>>();
   const link = (producer: string, consumer: string) => {
@@ -318,11 +336,9 @@ export const projectGraphUnassignedReferenceDraft = (
     if (exportDocumentId === context.rootDocumentId) link(exportStatementId, consumerId);
   }
   const authoredEdges = authoredGeometryEdges(context);
-  const scalarClosure = seeds.size === 1 && markerRanges.length === 1 && solePointMarker
-    ? pathDistanceClosureForModuleSegment(authored, root, solePointMarker.index, solePointMarker.marker) : null;
   const scalarDefinitionId = moduleAngle?.definitionId ?? scalarClosure?.definitionId;
-  const scalarEdges = scalarDefinitionId ? authoredModuleScalarEdges(root, scalarDefinitionId, !!moduleAngle) : [];
-  if (scalarClosure && !scalarEdges.some(edge => edge.consumer === scalarClosure.distanceId &&
+  const scalarEdges = scalarDefinitionId ? authoredModuleScalarEdges(root, scalarDefinitionId, includeAdditionalConsumers) : [];
+  if (scalarClosure && !scalarEdges.some(edge => edge.consumer === scalarClosure.readerId &&
       edge.producer === scalarClosure.railId)) return;
   for (const { producer, consumer } of scalarEdges) link(producer, consumer);
   for (const { producer, consumer } of authoredEdges) link(producer, consumer);
@@ -356,7 +372,12 @@ export const projectGraphUnassignedReferenceDraft = (
       return closure;
     };
     const angleReaders = reach(moduleAngle.scalarId);
-    if ([...reach(mixedOrdinaryId)].some(id => angleReaders.has(id))) return;
+    const ordinaryReaders = reach(mixedOrdinaryId);
+    if ([...ordinaryReaders].some(id => angleReaders.has(id))) return;
+    // After the angle edit, any scalar users of the remaining segment must
+    // still be representable by the standalone segment projection.
+    if (scalarEdges.some(edge => ordinaryReaders.has(edge.producer)) &&
+        (!ordinaryMarker || !scalarClosureForModuleSegment(authored, root, ordinaryMarker.index, ordinaryMarker.marker))) return;
   }
   const excluded = seeds;
   const queue = [...seeds];
@@ -408,7 +429,7 @@ export const projectGraphUnassignedReferenceDraft = (
     JSON.stringify(authoredEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort())) return;
 
   const projectedDocument = projectedContext.documentFor(projectedContext.rootDocumentId);
-  if (scalarDefinitionId && (!projectedDocument || JSON.stringify(authoredModuleScalarEdges(projectedDocument, scalarDefinitionId, !!moduleAngle).map(edge => edge.key).sort()) !==
+  if (scalarDefinitionId && (!projectedDocument || JSON.stringify(authoredModuleScalarEdges(projectedDocument, scalarDefinitionId, includeAdditionalConsumers).map(edge => edge.key).sort()) !==
       JSON.stringify(scalarEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort()))) return;
 
   const exportKeys = (value: typeof root.moduleSemanticAnalysis, omit?: ReadonlySet<string>) => value.definitions.flatMap(definition =>
@@ -419,7 +440,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const projectedRoot = projectedContext.analysisFor(projectedContext.rootDocumentId);
   if (!projectedRoot || JSON.stringify(exportKeys(root.moduleSemanticAnalysis, excluded)) !==
     JSON.stringify(exportKeys(projectedRoot))) return;
-  const retainedModuleEdges = importedUnassignedModuleGeometryEdges(projectedContext, !!moduleAngle);
+  const retainedModuleEdges = importedUnassignedModuleGeometryEdges(projectedContext, includeAdditionalConsumers);
   if (!retainedModuleEdges ||
       JSON.stringify(retainedModuleEdges) !== JSON.stringify(moduleEdges.filter(edge => !excluded.has(edge.consumerId)))) return;
   const projected = compile(parsed, {
@@ -499,6 +520,16 @@ export const projectGraphUnassignedReferenceDraft = (
       missingScalarGeometryBindingId: moduleScalarBindingIdFor(context.runtimePathForInstance([], instance),
         moduleAngle.definitionId, moduleAngle.scalarId),
       moduleAnglePointOwners: new Set(moduleAngle.allowedPointIds.filter(id => !excluded.has(id))) };
+  }
+  if (lengthClosure) {
+    const instanceId = solePointMarker?.marker.exampleInstanceIds?.[0];
+    const instance = instanceId && root.moduleSemanticAnalysis.instancesByStatementId.get(instanceId);
+    if (!instance) return;
+    return { compiled: projected, excludedStatementIds: excluded, moduleLengthClosure: {
+      definitionId: lengthClosure.definitionId,
+      readerBindingId: moduleScalarBindingIdFor(context.runtimePathForInstance([], instance),
+        lengthClosure.definitionId, lengthClosure.readerId)
+    } };
   }
   return { compiled: projected, excludedStatementIds: excluded };
 };
