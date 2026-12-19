@@ -212,6 +212,8 @@ export {
 
 export {
   planCoordinateOffsetConversion,
+  moduleCoordinatePointStatementAt,
+  prepareModuleCoordinatePointOffset,
   type CoordinateOffsetConversionPlan,
   type CoordinateOffsetDirection
 } from "./dsl/dslCoordinateOffsetConversionQuery";
