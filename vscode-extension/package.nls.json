@@ -42,6 +42,7 @@
   "command.webview.hideCanvasGrid.title": "Hide Grid",
   "command.webview.canvasGridSettings.title": "Grid Settings…",
   "command.findUnusedItems.title": "Find Unused Items",
+  "command.copySourceGeometryReference.title": "Copy Geometry Reference from Source",
   "command.showEvaluationResult.title": "Show Evaluation Result",
   "command.generateRandomNumber.title": "Generate Random Number",
   "command.canvasUndo.title": "nuinuiCAD: Undo Canvas Transition",

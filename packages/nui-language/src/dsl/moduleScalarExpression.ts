@@ -670,6 +670,9 @@ const resolveAndTypecheck = ({
                 builtinName: definition.name,
                 argumentIndex: canonicalArgumentIndex,
                 span: sourceArgument.span,
+                ...(signature.callingStyle === "named" && canonicalArgumentIndex >= 0 && argument.kind === "named" &&
+                  node.args.filter(arg => arg.kind === "named" && arg.name === argument.name).length === 1
+                  ? { labelSpan: argument.nameSpan } : {}),
                 expectedGeometryType,
                 ...(hasEndpointKey ? { endpointKey: endpointKey as "start" | "end" } : {}),
                 reference
