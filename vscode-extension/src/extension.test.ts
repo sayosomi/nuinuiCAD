@@ -27483,8 +27483,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
-  it.each([0, 1, 2])("#2670 preserves the authored pathDistance closure for a Module segment hole at Group depth %s",
-    async depth => {
+  const moduleSegmentDistanceCases = [0, 1, 2].flatMap(depth => [false, true].map(withLength => ({ depth, withLength })));
+  it.each(moduleSegmentDistanceCases)("#2670 preserves the authored pathDistance closure ($depth, length=$withLength)",
+    async ({ depth, withLength }) => {
       const source = [
         "nui 1", 'import "./lib.nui" as lib',
         "module Draft() {", ...Array.from({ length: depth }, (_, index) => `group Level${index} {`),
@@ -27492,6 +27493,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "point Off = coordinate(x: 0, y: 5)",
         "line Rail = segment(start: <?>, end: B)",
         "const Dist: number = pathDistance(point2: B, path: Rail, point1: A)",
+        ...(withLength ? ["const Len: number = Rail#length", "point Measures = coordinate(x: Dist, y: Len)"] : []),
         "const Shift: number = Dist + 2", "point After = coordinate(x: Shift, y: 22)",
         "const More: number = distance(After, B)", "point Downstream = coordinate(x: More, y: 18)",
         "const Measured: number = Downstream#x", "point AfterTail = coordinate(x: Measured, y: 19)",
@@ -27516,7 +27518,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect([...draft.excludedStatementIds].map(id => {
           const index = original.statementMap?.statementIndexByStatementId?.get(id);
           return index === undefined ? undefined : original.statements[index]?.name;
-        }).sort()).toEqual(["After", "AfterTail", "Dist", "Downstream", "Measured", "More", "Rail", "Shift"]);
+        }).sort()).toEqual(["After", "AfterTail", "Dist", "Downstream", "Measured", "More", "Rail", "Shift",
+          ...(withLength ? ["Len", "Measures"] : [])].sort());
         expect(draft.compiled.moduleRuntimeContext?.graph.rootDocumentId).toBe(beforeDoc);
         expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toEqual(fingerprints);
         const view = async (compiled: typeof draft.compiled) => {
@@ -27579,6 +27582,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const after = await view(compiled);
         expect(after.get("Rail")).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:40,y:0}});
         expect(after.get("After")).toMatchObject({kind:"point",x:42,y:22});
+        if (withLength) expect(after.get("Measures")).toMatchObject({kind:"point",x:40,y:40});
         const tail = after.get("AfterTail");
         expect(tail).toMatchObject({ kind: "point", y: 19 });
         expect(tail?.kind === "point" ? tail.x : NaN).toBeCloseTo(Math.hypot(2, 22), 12);

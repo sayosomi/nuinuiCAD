@@ -124,8 +124,13 @@ const scalarClosureForModuleSegment = (
       target.stagePath?.length === 1 && target.stagePath[0] === "final" &&
       !!p1 && !!p2 && !!pointId(p1.reference) && !!pointId(p2.reference);
   });
-  return readers.length === 1 ? { definitionId: definition.statementId, readerId: readers[0]!.statementId, railId,
-    kind: readers[0]!.initializer?.ast.kind === "call" ? "pathDistance" : "length" } : null;
+  // Preserve the existing pathDistance admission before considering the
+  // new witness. An independent length reader must not revoke that proof.
+  const distanceReaders = readers.filter(reader => reader.initializer?.ast.kind === "call");
+  const selected = distanceReaders.length ? distanceReaders : readers;
+  if (selected.length !== 1) return null;
+  return { definitionId: definition.statementId, readerId: selected[0]!.statementId, railId,
+    kind: distanceReaders.length ? "pathDistance" : "length" };
 };
 
 /** Source-side scalar edges survive even when none of this Module can yet be
