@@ -62,7 +62,11 @@ it.each([
   const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex });
   const prepared = prepareRustEvaluation(elements, options);
   expect(prepared.rustEligible).toBe(true);
-  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath") });
+  const prebuiltBinaryPath = inject("rustStdioParityBinaryPath");
+  if (typeof prebuiltBinaryPath !== "string" || prebuiltBinaryPath.trim() === "") {
+    throw new Error("Missing selection-provisioned Rust stdio evaluator");
+  }
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
   try {
     for (const evaluation of [evaluateElements(elements, options), await evaluatePreparedRust(prepared, rust.evaluateInput)]) {
       expect(evaluation.errors).toEqual([]);
