@@ -5283,7 +5283,11 @@ export const activate = (
           panel.onDidChangeViewState(observeDeparture)
         ];
         try {
-          await showCanvasLayerDeclarationDefinition(document, message, authority, stillCurrent, extensionDisplayLanguage());
+          await showCanvasLayerDeclarationDefinition(document, message, authority, stillCurrent,
+            extensionDisplayLanguage(), target => {
+              const placement = canvasDefinitionPlacementFor(target, document);
+              return canvasDefinitionPlacementIsCurrent(placement) ? placement.column : undefined;
+            });
         } finally {
           for (const observer of observers) observer.dispose();
         }

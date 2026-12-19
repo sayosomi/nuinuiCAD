@@ -26370,7 +26370,8 @@ describe("#2636 registered layer declaration navigation", () => {
       }
     };
   };
-  const selected = (line: number, column: number, name: string) => ({
+  const selected = (line: number, column: number, name: string, viewColumn = vscode.ViewColumn.Beside) => ({
+    viewColumn, preserveFocus: false, preview: false,
     selection: new vscode.Range(new vscode.Position(line, column), new vscode.Position(line, column + name.length))
   });
 
@@ -26389,6 +26390,16 @@ describe("#2636 registered layer declaration navigation", () => {
     try {
       await writeFile(file, source);
       session = await open(document, host);
+      session.editor.viewColumn = 1;
+      const otherDir = join(dir, "other");
+      const decoyPath = join(otherDir, "root.nui");
+      const decoy = editorFor(documentFor(decoyPath, `file://${decoyPath}`, source));
+      decoy.viewColumn = 3;
+      mocks.visibleTextEditors = [decoy, session.editor];
+      const canvasTab = { input: mocks.activeTabInput };
+      const canvasGroup = { viewColumn: 2, tabs: [canvasTab], activeTab: canvasTab };
+      mocks.historyActiveGroupOverride = canvasGroup;
+      mocks.tabGroupsForDefinition = [canvasGroup];
       expect(session.current()).toMatchObject({ status: "current", owner: "local" });
       const live = observationInstrumentation.languageSessions.find(item =>
         (item as { getSource(): string }).getSource() === source);
@@ -26400,7 +26411,7 @@ describe("#2636 registered layer declaration navigation", () => {
       const span = nested?.statement.kind === "layerDeclaration" ? nested.statement.namePhysicalSpan?.segments[0] : undefined;
       expect(span).toBeDefined();
       await session.receive({ ...request, selection: { kind: "row", name: "Seam", ...span } });
-      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, selected(3, 8, "Seam"));
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, selected(3, 8, "Seam", 1));
       mocks.showTextDocument.mockClear();
       const group = { ...request, selection: { kind: "group", name: "Seam" } };
       mocks.showQuickPick.mockResolvedValueOnce(undefined);
@@ -26412,10 +26423,10 @@ describe("#2636 registered layer declaration navigation", () => {
         return items.find(item => item.description.includes("Work"));
       });
       await session.receive(group);
-      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, selected(3, 8, "Seam"));
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, selected(3, 8, "Seam", 1));
       mocks.showTextDocument.mockClear();
       await session.receive({ ...request, selection: { kind: "group", name: "ModuleDraft" } });
-      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, selected(8, 8, "ModuleDraft"));
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(document, selected(8, 8, "ModuleDraft", 1));
       mocks.showTextDocument.mockClear();
       for (const invalid of [
         { ...group, documentVersion: document.version + 1 },
@@ -26471,14 +26482,23 @@ describe("#2636 registered layer declaration navigation", () => {
       const publicRow = rows.find(row => row.name === "Seam" && row.label.includes("A.Alias"));
       expect(publicRow?.definition?.documentId.endsWith("/piece.nui")).toBe(true);
       mocks.openTextDocument.mockResolvedValue(dependency);
+      session.editor.viewColumn = 1;
+      const existingDependencyEditor = editorFor(dependency);
+      existingDependencyEditor.viewColumn = 3;
+      mocks.visibleTextEditors = [session.editor, existingDependencyEditor];
       await session.receive({ ...request, selection: { kind: "row", name: "Seam",
         rowId: publicRow!.id, ...publicRow!.definition!.nameRange } });
-      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam"));
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam", 3));
       mocks.showTextDocument.mockClear();
       const privateGroup = { ...request, selection: { kind: "group", name: "Private" } };
+      mocks.visibleTextEditors = [session.editor];
+      await session.receive(privateGroup);
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(2, 8, "Private", 1));
+      mocks.showTextDocument.mockClear();
+      mocks.visibleTextEditors = [session.editor, existingDependencyEditor];
       await session.receive(privateGroup);
       expect(mocks.showQuickPick).not.toHaveBeenCalled();
-      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(2, 8, "Private"));
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(2, 8, "Private", 3));
       mocks.showTextDocument.mockClear();
 
       const seam = { ...request, selection: { kind: "group", name: "Seam" } };
@@ -26489,7 +26509,7 @@ describe("#2636 registered layer declaration navigation", () => {
         return items.find(item => item.detail === libraryFile);
       });
       await session.receive(seam);
-      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam"));
+      expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam", 3));
       mocks.showTextDocument.mockClear();
 
       const originalSnapshot = session.current();
@@ -26542,7 +26562,7 @@ describe("#2636 registered layer declaration navigation", () => {
         });
         await live.receive(seam);
         if (departure === "modal") {
-          expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam"));
+          expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam", 3));
         } else {
           expect(mocks.showTextDocument).not.toHaveBeenCalled();
         }
