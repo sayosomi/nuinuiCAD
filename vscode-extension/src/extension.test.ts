@@ -24,7 +24,7 @@ import { sourceTestPanel, sourceTestPosition } from "./sourceEditorTestFixture";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, inject, it, vi, type Mock } from "vitest";
+import { afterEach, describe, expect, inject, it, onTestFailed, vi, type Mock } from "vitest";
 import { AutomationDocument, compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   compileDslDocument,
@@ -33853,6 +33853,50 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const handle = messageHandlerFor(panel);
     const toView: ExtensionToVscodeMessage[] = [];
     const toHost: VscodeToExtensionMessage[] = [];
+    let resolveInitialExternalFrame: ((payload: EvaluationPayload) => void) | undefined;
+    const initialExternalFrame = externalConst ? new Promise<EvaluationPayload>(resolve => {
+      resolveInitialExternalFrame = resolve;
+    }) : undefined;
+    const initialExternalTrace = () => {
+      const version = 1;
+      const publication = toView.filter(message => message.type === "multiDocumentGraphPublication")
+        .findLast(message => message.status === "current" && message.graph.valid && message.documentVersion === version);
+      const graph = publication?.status === "current" && publication.canvasRuntime ? {
+        hostDocumentUri: publication.canvasRuntime.rootDocumentId,
+        graphRevision: publication.canvasRuntime.graphRevision,
+        sourceRevision: publication.canvasRuntime.rootSourceRevision
+      } : undefined;
+      const requests = toHost.filter(message => message.type === "rustEvaluationRequest")
+        .flatMap(message => message.canvasGraphIdentity?.documentVersion === version ? [{
+          id: message.id, graph: message.canvasGraphIdentity
+        }] : []);
+      const accepted = toHost.filter(message => message.type === "runtimeDiagnosticsPublication")
+        .filter(message => "rustRequestId" in message).findLast(message => message.documentVersion === version);
+      const request = requests.find(candidate => candidate.id === accepted?.rustRequestId);
+      const matchesGraph = (value: typeof graph) => graph !== undefined && value?.hostDocumentUri === graph.hostDocumentUri &&
+        value?.graphRevision === graph.graphRevision && value?.sourceRevision === graph.sourceRevision;
+      const replies = toView.filter(message => message.type === "rustEvaluationResponse" || message.type === "rustEvaluationError");
+      const frame = toHost.findLast(message => message.type === "canvasFrameDrawn");
+      const ready = toHost.findLast(message => message.type === "webviewReady");
+      const progress = toView.filter(message => message.type === "canvasUpdateProgress")
+        .findLast(message => message.documentVersion === version);
+      const terminal = toHost.filter(message => message.type === "surfaceDiagnosticsPublication")
+        .findLast(message => message.documentVersion === version && message.surface === "canvas" &&
+          message.canvasUpdate?.outcome === "terminal");
+      const matched = !!(frame && ready && progress && accepted && request && matchesGraph(request.graph) &&
+        matchesGraph(accepted.graphIdentity) && matchesGraph(frame.graphIdentity) &&
+        frame.documentVersion === version && frame.incarnationId === ready.incarnationId &&
+        frame.sourceRevision === graph?.sourceRevision && frame.evaluationRevision === graph?.graphRevision &&
+        frame.updateGeneration === progress.generation && frame.evaluationRequestRevision === accepted.evaluationRequestRevision &&
+        (!terminal || toHost.indexOf(frame) > toHost.indexOf(terminal)));
+      return { graph, requests, accepted, frame, progress, terminal, matched,
+        replies: replies.filter(message => requests.some(request => request.id === message.id))
+          .map(message => ({ id: message.id, type: message.type, error: message.type === "rustEvaluationError" ? message.error : undefined })) };
+    };
+    if (initialExternalFrame) onTestFailed(() => {
+      const trace = initialExternalTrace();
+      console.error("Saved external const: first Canvas frame trace", JSON.stringify({ ...trace, bridgeErrors: errors.map(String) }));
+    });
     let holdDefinitionProbe = false;
     let holdOverlapFocusLoss = false;
     panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
@@ -33865,6 +33909,15 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     });
     const api: VscodeWebviewApi = { postMessage: message => {
       toHost.push(message);
+      if (resolveInitialExternalFrame && (message.type === "canvasFrameDrawn" || message.type === "runtimeDiagnosticsPublication")) {
+        const trace = initialExternalTrace();
+        const reply = toView.filter(item => item.type === "rustEvaluationResponse" || item.type === "rustEvaluationError")
+          .findLast(item => item.id === trace.accepted?.rustRequestId);
+        if (trace.matched && reply?.type === "rustEvaluationResponse") {
+          resolveInitialExternalFrame(reply.payload as EvaluationPayload);
+          resolveInitialExternalFrame = undefined;
+        }
+      }
       const request = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
       pending.add(request);
       void request.then(() => pending.delete(request));
@@ -33890,12 +33943,13 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.disabled).toBe(false);
     };
     if (revealConst) {
-      const payload = await vi.waitFor(() => {
+      const payload = initialExternalFrame ? await initialExternalFrame : await vi.waitFor(() => {
         expectCurrentFrame();
         const message = toView.findLast(item => item.type === "rustEvaluationResponse");
         if (message?.type !== "rustEvaluationResponse") throw Error("No native evaluation");
         return message.payload as EvaluationPayload;
       });
+      if (initialExternalFrame) expectCurrentFrame();
       const line = payload.computedGeometryValues?.find(entry => entry.value.kind === "line" && entry.value.start.y === 6);
       expect(line?.value).toMatchObject({ kind: "line", start: { x: 2, y: 6 }, end: { x: 14, y: 6 } });
       if (externalConst) expect(payload.computedGeometryValues?.some(entry => entry.value.kind === "line" &&
