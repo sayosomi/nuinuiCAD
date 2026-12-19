@@ -19,7 +19,7 @@ selectors after a name:
 
 | Selector | Meaning | Example |
 | --- | --- | --- |
-| `module::` | Read one ordinary point directly in the current defining Module in a typed point argument or direct point export | `module::top` |
+| `module::` | Read one ordinary drawable directly in the current defining Module in a compatible typed geometry argument or direct export | `module::head_dart_lower` |
 | `::` | Traverse a lexical namespace such as a Group or an import alias | `Front::Sleeve` |
 | `.` | Select a public Module export, named generated part, record field or collection member | `Front::Sleeve.hem`, `Copy.side`, `paths.length` |
 | `#` | Read a geometry attribute or derived point | `Line[0]#length`, `Line#start#x` |

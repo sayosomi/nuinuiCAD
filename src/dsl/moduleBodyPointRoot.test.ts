@@ -24,7 +24,7 @@ it.each([
   ["standalone typed initializer", ["module Face() {", "point top = coordinate(x: 4, y: 0)", "const Alias: point = module::top", "}"]],
   ["scalar selector", ["module Face() {", "point top = coordinate(x: 4, y: 0)", "point P = coordinate(x: module::top#x, y: 0)", "}"]],
   ["export fallback", ["point top = coordinate(x: 4, y: 0)", "export module Face() {", "export { Top: module::top }", "}", "instance Read = Face()"]],
-  ["export wrong kind", ["export module Face() {", "line top = segment(start: (0,0), end: (4,0))", "export { Top: module::top }", "}"]],
+  ["export is not a drawable", ["export module Face() {", "const top: number = 4", "export { Top: module::top }", "}"]],
   ["export selector", ["export module Face() {", "point top = coordinate(x: 4, y: 0)", "export { Top: module::top#x }", "}"]]
 ])("rejects unproved module:: use: %s", (_name, lines) => {
   const result = compile(...lines);

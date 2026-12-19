@@ -20487,6 +20487,27 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     })]);
   });
 
+  it("reports an incompatible module:: curve at the exact native Source range", async () => {
+    const source = [
+      "nui 1", "module Strict(source: line) {", "  line Echo = from(source: source)", "}",
+      "module Face() {", "  arc Target = arc(center: (0,0), radius: 5, start: 0, end: 90)",
+      "  group Near {", "    line Target = segment(start: (0,0), end: (10,0))",
+      "    instance Read = Strict(source: module::Target)", "  }", "}", "instance Draw = Face()"
+    ].join("\n");
+    const doc = documentFor("/tmp/module-body-strict-line.nui", "file:///tmp/module-body-strict-line.nui", source);
+    setup(false, null, [doc]);
+    const from = source.indexOf("module::Target");
+    const published = (collectionFor().entries.get(doc.uri.toString()) ?? []) as Array<{ code?: string; range: vscode.Range }>;
+    expect(published).toContainEqual(expect.objectContaining({
+      code: "module-geometry-type-mismatch", severity: 0,
+      range: { start: doc.positionAt(from), end: doc.positionAt(from + "module::Target".length) }
+    }));
+    const definitions = mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider;
+    const rejected = await definitions.provideDefinition(doc as unknown as vscode.TextDocument,
+      doc.positionAt(from + "module::".length + 1) as unknown as vscode.Position, undefined as unknown as vscode.CancellationToken);
+    expect(rejected).toBeUndefined();
+  });
+
   it("does not warm typo suggestions when multi-document diagnostics republish the same version", () => {
     const source = [
       "nui 1",
@@ -21684,6 +21705,53 @@ describe("VS Code native definition lifecycle", () => {
     const external = source.indexOf("Face.top") + "Face.".length;
     const link = (await definitions.provideDefinition(doc, at(external + 1), undefined))?.[0];
     expect(link?.targetSelectionRange?.start).toEqual(at(source.indexOf("top: module", first)));
+  });
+
+  it("binds the deep Group's module:: curve argument and export to the same authored curve", async () => {
+    const name = "head_dart_lower";
+    const source = [
+      "nui 1", `line ${name} = segment(start: (80,90), end: (90,90))`,
+      ...["First", "Second"].flatMap(owner => [
+        `module ${owner}() {`,
+        `  curve ${name} = bezier(start: (0,0), end: (10,0), startAngle: 0, startLength: 2, endAngle: 180, endLength: 2)`,
+        "  group Outer {", "    group Deep {",
+        `      line ${name} = segment(start: I, end: (30,10))`,
+        "      line Axis = segment(start: (5,-5), end: (5,5))",
+        `      point I = intersection(line1: module::${name}, line2: Axis, index: 0, extensions: false)`,
+        "    }", "  }", `  export { Wire: module::${name} }`, "}"
+      ]),
+      "instance Face = First()", "point Read = offset(from: Face.Wire#start, dx: 0, dy: 0)"
+    ].join("\n");
+    const doc = documentFor("/tmp/module-body-geometry.nui", "file:///tmp/module-body-geometry.nui", source);
+    setup(false, null, [doc]);
+    const at = (offset: number) => doc.positionAt(offset);
+    const native = doc as unknown as vscode.TextDocument;
+    const position = (offset: number) => at(offset) as unknown as vscode.Position;
+    const token = undefined as unknown as vscode.CancellationToken;
+    const definitions = mocks.definitionRegistrations[0]!.provider as vscode.DefinitionProvider;
+    const references = mocks.referenceRegistrations[0]!.provider as vscode.ReferenceProvider;
+    const renames = mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
+    for (const owner of ["First", "Second"]) {
+      const start = source.indexOf(`module ${owner}`);
+      const declaration = source.indexOf(`curve ${name}`, start) + "curve ".length;
+      const argument = source.indexOf(`module::${name}`, declaration) + "module::".length;
+      const rhs = source.indexOf(`module::${name}`, argument) + "module::".length;
+      for (const terminal of [argument, rhs]) {
+        const result = await definitions.provideDefinition(native, position(terminal + 1), token) as vscode.DefinitionLink[] | undefined;
+        expect(result?.[0]?.targetSelectionRange).toEqual({ start: at(declaration), end: at(declaration + name.length) });
+        const found = await references.provideReferences(native, position(terminal + 1), { includeDeclaration: true }, token);
+        expect(found?.map(item => item.range.start)).toEqual([at(declaration), at(argument), at(rhs)]);
+      }
+      const edit = await renames.provideRenameEdits(native, position(rhs + 1), "CurveRoot", token) as unknown as {
+        replacements: Array<{ range: unknown; replacement: string }>;
+      };
+      expect(edit.replacements.map(item => [item.range, item.replacement])).toEqual([declaration, argument, rhs].map(offset => [
+        { start: at(offset), end: at(offset + name.length) }, "CurveRoot"
+      ]));
+    }
+    const caller = source.indexOf("Face.Wire") + "Face.".length;
+    const result = await definitions.provideDefinition(native, position(caller + 1), token) as vscode.DefinitionLink[] | undefined;
+    expect(result?.[0]?.targetSelectionRange?.start).toEqual(at(source.indexOf("Wire: module")));
   });
 
   it("shares the diagnostic session for definition lookup without Canvas or Rust", () => {
