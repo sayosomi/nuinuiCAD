@@ -525,6 +525,7 @@ export type ExtensionToVscodeMessage =
   | { type: "canvasSourceDefinitionShortcutRetire"; invokedAt: number }
   | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string; shortcutProbeId?: number }
   | CanvasGeneratedDefinitionConfirm
+  | { type: "canvasRevealStarted"; requestId: number }
   | VscodeCanvasNavigationRequest
   | VscodeInlineModuleSelectionRequest
   | { type: "focusCanvas"; requestId: number }

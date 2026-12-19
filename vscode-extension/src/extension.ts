@@ -6755,12 +6755,31 @@ export const activate = (
     } satisfies ExtensionToVscodeMessage);
   };
 
+  const latestSourceRevealRequest = new WeakMap<vscode.TextDocument, number>();
   const revealInCanvas = (): void => {
     const editor = activeNuiEditor();
     if (!editor) return;
-    const sessionForDocument = languageAnalysisSessionFor(editor.document);
+    const document = editor.document;
+    const key = documentKey(document);
+    const requestId = nextNavigationRequestId++;
+    latestSourceRevealRequest.set(document, requestId);
+    const isCurrent = () =>
+      vscode.window.activeTextEditor === editor && editor.document === document &&
+      latestSourceRevealRequest.get(document) === requestId;
+    // Dismiss the old overlay even if no legal target is found, without
+    // opening or focusing a Canvas just to clear the transient line.
+    const existing = sessions.get(key, "canvas");
+    if (existing && sameDocument(existing.document, document)) {
+      existing.pendingCanvasNavigation = null;
+      existing.pendingCanvasFocus = null;
+      existing.inFlightCanvasNavigation = null;
+      if (existing.webviewReady) {
+        void existing.panel.webview.postMessage({ type: "canvasRevealStarted", requestId } satisfies ExtensionToVscodeMessage);
+      }
+    }
+    const sessionForDocument = languageAnalysisSessionFor(document);
     const startNavigation = (resolved: Awaited<ReturnType<typeof revealInCanvasSourceTargetForEditor>>): void => {
-      if (vscode.window.activeTextEditor !== editor) return;
+      if (!isCurrent()) return;
       if (resolved.status === "failed") {
         presentRevealInCanvasOutcome({ status: "failed", reason: resolved.reason });
         return;
@@ -6777,7 +6796,6 @@ export const activate = (
         presentRevealInCanvasOutcome({ status: "failed", reason: "source-mismatch" });
         return;
       }
-      const key = documentKey(editor.document);
       let session = sessions.get(key, "canvas");
       if (canvasSourceHandoffSession !== null || (session !== undefined && session.inFlightCanvasHistory !== null)) {
         presentRevealInCanvasOutcome({ status: "failed", reason: "canvas-history-busy" });
@@ -6786,7 +6804,6 @@ export const activate = (
       if (!session) session = createCanvasPanel(editor.document, true);
       if (!session) return;
 
-      const requestId = nextNavigationRequestId++;
       const baseRequest = {
         type: "canvasNavigationRequest" as const,
         requestId,
@@ -6819,7 +6836,7 @@ export const activate = (
     void revealInCanvasSourceTargetForEditor(editor, sessionForDocument)
       .then(startNavigation)
       .catch(() => {
-        if (vscode.window.activeTextEditor === editor) {
+        if (isCurrent()) {
           presentRevealInCanvasOutcome({ status: "failed", reason: "analysis-unavailable" });
         }
       });

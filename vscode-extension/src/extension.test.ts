@@ -31462,7 +31462,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   const root = join(folder, "root.nui");
   const lib = join(folder, "lib.nui");
   const source = (revealConst ? [
-    "nui 1", ...(externalConst ? ['import "./lib.nui" as lib', "instance A = lib::Draft(y: 6)", "instance B = lib::Draft(y: 15)"] :
+    "nui 1", "// Reveal has no target here", ...(externalConst ? ['import "./lib.nui" as lib', "instance A = lib::Draft(y: 6)", "instance B = lib::Draft(y: 15)"] :
       exampleConst ? ['import "./lib.nui" as lib', "module LocalFace() {",
         "group FaceParts {", "const Local: line = segment(start: (2, 6), end: (14, 6))",
         "line Ordinary = segment(start: (8, 0), end: (8, 22))",
@@ -31673,6 +31673,30 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       if (externalConst || exampleConst) {
         expect("runtimeProjection" in fromLabel ? fromLabel.runtimeProjection : undefined).toMatchObject({ immutableLine: line?.occurrence });
       }
+      await vi.waitFor(() => expect(overlay()).not.toBeNull());
+      const failedRevealFrom = toView.length;
+      const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+      const viewportBeforeRefusal = useCadUiStore.getState().canvasViewport;
+      await act(async () => {
+        editor.selection.active = doc.positionAt(source.indexOf("no target here"));
+        commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+        await Promise.all([...pending]);
+      });
+      await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(errorsBefore));
+      expect(toView.slice(failedRevealFrom).some(message => message.type === "canvasNavigationRequest")).toBe(false);
+      expect(overlay()).toBeNull();
+      const beforeOldResult = toHost.length;
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", { data: fromLabel }));
+      });
+      expect(toHost.slice(beforeOldResult)).toContainEqual(expect.objectContaining({
+        type: "canvasNavigationResult", requestId: fromLabel.requestId, status: "failed", reason: "source-mismatch"
+      }));
+      expect(mocks.showErrorMessage.mock.calls.length).toBe(errorsBefore + 1);
+      expect(overlay()).toBeNull();
+      expect(useCadUiStore.getState().canvasViewport).toEqual(viewportBeforeRefusal);
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(selectBefore);
+      await revealAt(offset);
       await vi.waitFor(() => expect(overlay()).not.toBeNull());
       const staleRequest = { ...request, requestId: request.requestId + 9000, documentVersion: request.documentVersion - 1 };
       await act(async () => {

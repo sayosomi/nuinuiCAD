@@ -426,7 +426,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const canvasHistoryInFlightRef = useRef<CanvasHistoryInFlight | null>(null);
   const nextCanvasHistoryIdRef = useRef(0);
   const canvasFocusRef = useRef<HTMLDivElement>(null);
+  const latestRevealStartRef = useRef(0);
   const [immutableLineReveal, setImmutableLineReveal] = useState<{
+    requestId: number;
     line: NonNullable<ReturnType<typeof currentImmutableRevealLine>>;
     evaluation: EvaluationResult;
     documentVersion: number;
@@ -3294,7 +3296,22 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         });
       } else if (message.type === "inlineModuleSelectionRequest") {
         handleInlineModuleSelectionRequest(message);
+      } else if (message.type === "canvasRevealStarted") {
+        latestRevealStartRef.current = Math.max(latestRevealStartRef.current, message.requestId);
+        if (latestCanvasNavigationRequestRef.current !== null &&
+            latestCanvasNavigationRequestRef.current < message.requestId) {
+          latestCanvasNavigationRequestRef.current = null;
+          pendingCanvasFocusRequestRef.current = null;
+          deferredCanvasNavigationRequestRef.current = null;
+        }
+        setImmutableLineReveal(reveal => reveal && reveal.requestId < message.requestId ? null : reveal);
       } else if (message.type === "canvasNavigationRequest") {
+        if (message.requestId < latestRevealStartRef.current) {
+          api.postMessage({
+            type: "canvasNavigationResult", requestId: message.requestId, status: "failed", reason: "source-mismatch"
+          });
+          return;
+        }
         setImmutableLineReveal(null);
         pendingCanvasFocusRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
@@ -3426,7 +3443,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           });
           if (fittedViewport) uiState.setCanvasViewport(fittedViewport);
           const publication = multiDocumentGraphPublicationRef.current;
-          setImmutableLineReveal({ line, evaluation: currentEvaluation,
+          setImmutableLineReveal({ requestId: message.requestId, line, evaluation: currentEvaluation,
             documentVersion: message.documentVersion, localGraph: !graphBackedRequest,
             graphRevision: graphBackedRequest ? message.graphRevision
               : publication?.status === "current" ? publication.graph.revision : null });
