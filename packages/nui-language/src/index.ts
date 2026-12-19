@@ -203,6 +203,7 @@ export {
 } from "./dsl/dslGeometryConstConversionQuery";
 
 export {
+  authoredFromPointGroupMoveOfferAt,
   queryMoveElementSource,
   queryMoveElementDestinations,
   planMoveElementReferenceProof,

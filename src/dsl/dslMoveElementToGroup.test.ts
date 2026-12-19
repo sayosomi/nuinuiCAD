@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  authoredFromPointGroupMoveOfferAt,
   compileDslDocument,
   parseDslSnapshot,
   planMoveElementReferenceProof,
@@ -38,6 +39,23 @@ const before = (normalizedSource: string) => {
 };
 
 describe("Source Move to Another Group proof", () => {
+  it("#2638 is not root from or generated-part Move admission", () => {
+    const text = [
+      "nui 1",
+      "point Base = coordinate(x: (10 - 3), y: 9)",
+      "point RootCopy = from(source: Base)",
+      "transformCopy Build(startPoint: Base, parts: [Output: Base])",
+      "group Destination {", "  point Other = coordinate(x: 0, y: 0)", "}", ""
+    ].join("\n");
+    const { source, compiled } = before(text);
+    const authoredRoot = text.indexOf("RootCopy");
+    const generatedPart = text.indexOf("Output");
+    expect(authoredFromPointGroupMoveOfferAt(source, compiled, authoredRoot)).toBe(false);
+    expect(queryMoveElementSource(source, compiled, authoredRoot)).toBeNull();
+    expect(authoredFromPointGroupMoveOfferAt(source, compiled, generatedPart)).toBeNull();
+    expect(queryMoveElementSource(source, compiled, generatedPart)).toBeNull();
+  });
+
   it("holds the moved declaration, both reference directions and previously shadow-free destination", () => {
     const { source, compiled } = before(original);
     const target = queryMoveElementSource(source, compiled, original.indexOf("Shoulder = offset") + 2)!;

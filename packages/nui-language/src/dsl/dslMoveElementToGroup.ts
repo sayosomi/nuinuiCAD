@@ -66,6 +66,22 @@ export type MoveElementSource = {
   runtimeElementIds?: readonly string[];
 };
 
+const authoredFromPoint = (statement: CompiledDslDocument["statements"][number]) =>
+  statement.kind === "element" && statement.category === "point" && statement.construction === "from" &&
+  statement.type === "materializedPoint" && !!statement.name && !statement.extractPart && !statement.opensBlock &&
+  statement.attrs.filter(attribute => attribute.key === "source").length === 1;
+
+/** This narrower menu projection leaves the previous ordinary Move offer
+ * unchanged, but uses the same exact source admission for authored from. */
+export const authoredFromPointGroupMoveOfferAt = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  caret: number
+): boolean | null => {
+  if (queryDslAuthoredStatementAtCaret(source, compiled, caret, authoredFromPoint, true) === null) return null;
+  return queryMoveElementSource(source, compiled, caret) !== null;
+};
+
 export const queryMoveElementSource = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
@@ -74,7 +90,7 @@ export const queryMoveElementSource = (
   if (!cleanSource(source, compiled)) return null;
   const statementIndex = queryDslAuthoredStatementAtCaret(source, compiled, caret, statement =>
     statement.kind === "element" && Boolean(statement.name) && !statement.exported && !statement.extractPart &&
-    statement.type !== null && !statement.type.startsWith("materialized") &&
+    statement.type !== null && (!statement.type.startsWith("materialized") || authoredFromPoint(statement)) &&
     statement.type !== "forGroup" && statement.type !== "conditionalGroup" &&
     statement.type !== "moduleInstance" && statement.type !== "group"
   );
@@ -83,7 +99,8 @@ export const queryMoveElementSource = (
   const elementId = compiled.statementMap?.elementIdByStatementIndex.get(statementIndex);
   const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
   const info = compiled.statementMap?.statements[statementIndex];
-  if (!owner || !statementId || !info || info.closeBraceLine !== undefined) return null;
+  if (!owner || !statementId || !info || info.closeBraceLine !== undefined ||
+      (authoredFromPoint(compiled.statements[statementIndex]!) && !owner.module)) return null;
   const { groups, module } = owner;
   if (module) {
     const entries = moduleRuntimeEntriesForSource(compiled, statementId, module.id);
