@@ -6,6 +6,7 @@ import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/
 import { setSourceHoverWorkObserverForTest } from "../../packages/nui-language/test-support/observeSourceHoverWork";
 import { referencePickReferenceKey } from "../../src/vscode/referencePickProtocol";
 import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
+import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
 import { referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -26836,6 +26837,46 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   }, 15_000);
 
 
+  it("#2630 confirms the nested saved public point in a #2628 Extract interval", async () => {
+    const source = extractProbe("module", ["right"]);
+    const from = extractSlotStart(source, "right");
+    await setupNative(source, from, "<?>", async ({ doc, host, run, replies, emit, patches, rust, proof }) => {
+      await run();
+      const started = await vi.waitFor(() => {
+        const request = replies().findLast(message => message.type === "referencePickStartRequest");
+        if (!request?.graphSnapshot || request.mode !== "target-bound") throw Error("Expected the registered Extract draft");
+        expect(request.targetProof).toMatchObject({ range: proof, expectedGeometryInterface: "point" });
+        return request.graphSnapshot.result;
+      });
+      const chosen = started.candidateReferences.find(reference => sourceReferenceText(reference, true) === "Track.Out");
+      expect(chosen).toBeDefined();
+      await emit(started);
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [chosen!] });
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "Track.Out" }]));
+      expect(doc.getText()).toBe(extractProbe("module", []));
+      const native = doc as unknown as vscode.TextDocument;
+      const completed = await vi.waitFor(async () => {
+        const current = await host.languageSemanticSnapshotFor(native);
+        const state = host.diagnosticsStateFor(native);
+        if (!current?.compiled.document || state.status !== "current" || state.owner !== "multi-document" ||
+            state.snapshot.documentVersion !== doc.version) throw Error("Expected the completed Extract and saved graph");
+        const runtime = projectVscodeMultiDocumentCanvasRuntime({
+          graph: state.snapshot.graph, compiled: current.compiled, graphRevision: current.graphRevision
+        });
+        if (!runtime?.preparedRustEvaluation.rustEligible) throw Error("Expected actual completed Rust input");
+        return runtime.preparedRustEvaluation;
+      });
+      const evaluated = await rust.evaluateInput(completed.input);
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.computedGeometry).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "joinedPath", start: expect.objectContaining({ x: 55, y: 4 }),
+          end: expect.objectContaining({ x: 60, y: 4 }) }),
+        expect.objectContaining({ kind: "point", x: 60, y: 7 }),
+        expect.objectContaining({ kind: "point", x: 103, y: 4 })
+      ]));
+    }, undefined, undefined, extractLibrary);
+  });
+
   it.each(["Group", "Module"] as const)("#2628 Extract rejects missing Rust evidence for newly released %s consumer", async scope => {
     const source = extractProbe(scope === "Group" ? "group" : "module", ["right"], true);
     const from = extractSlotStart(source, "right");
@@ -27418,6 +27459,133 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await rm(folder, {recursive:true,force:true});
     }
   });
+
+  const exportedDraftFixture = (mode: "root" | "nested-one" | "nested-two" | "private-only" | "lexical-shadow") => {
+    const dependency = [
+      "nui 1", "export module Pin(X:number) {", " point Origin=coordinate(x:X,y:4)",
+      " point Private=coordinate(x:X,y:16)", " export { Out: Origin }", "}",
+      "export module Other(X:number) {", " point Origin=coordinate(x:X,y:40)", " export { Out: Origin }", "}",
+      "export module PrivateOnly() {"," point Hidden=coordinate(x:80,y:16)","}", ""
+    ].join("\n");
+    const local = mode === "private-only" ? "instance In=lib::PrivateOnly()" : "instance In=lib::Pin(X:X)";
+    const target = ["point End=coordinate(x:X+80,y:3)", "line Draft=segment(start: <?>,end:End)"];
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', "const X:number=666", "instance In=lib::Pin(X:X)",
+      ...(mode === "root" ? target : [
+        "export module Unrelated(X:number) {", " instance In=lib::Pin(X:X)", "}",
+        "export module Face(X:number) {",
+        ...(mode === "lexical-shadow" ? ["group Sibling {"," instance In=lib::Other(X:X+100)", "}"] : []),
+        "group Ear {", local, ...target, "}", "}",
+        "example {", "instance Demo=Face(X:11)", ...(mode === "nested-two" ? ["instance Second=Face(X:41)"] : []),
+        "instance Elsewhere=Unrelated(X:999)", "}"
+      ])
+    ].join("\n");
+    return { source, dependency };
+  };
+
+  it.each([
+    { mode:"root", spelling:"In.Out", starts:[[666,4]] },
+    { mode:"nested-one", spelling:"In.Out", starts:[[11,4]] },
+    { mode:"nested-two", spelling:"In.Out", starts:[[11,4],[41,4]] },
+    { mode:"lexical-shadow", spelling:"Sibling::In.Out", starts:[[111,40]] }
+  ] as const)("#2630 registered $mode placeholder uses exact saved public Export $spelling", async ({mode,spelling,starts}) => {
+    const {source,dependency} = exportedDraftFixture(mode);
+    await setupNative(source,"start","<?>",async({doc,host,proof,run,replies,emit,patches,rust})=>{
+      await run();
+      const started=await vi.waitFor(()=>{
+        const request=replies().findLast(message=>message.type==="referencePickStartRequest");
+        if (!request?.graphSnapshot || request.mode !== "target-bound") throw Error("Expected a current registered draft pick");
+        expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>",expectedGeometryInterface:"point"});
+        return request.graphSnapshot.result;
+      });
+      const spellings = started.candidateReferences.map(reference => sourceReferenceText(reference, true));
+      const qualified = mode === "lexical-shadow" ? ["End", "In.Out", "Sibling::In.Out"] : ["End", "In.Out"];
+      expect([...new Set(spellings)].sort()).toEqual(qualified);
+      const selected = started.candidateReferences.find(reference => sourceReferenceText(reference, true) === spelling);
+      if (!selected) throw Error("Missing exact saved public Export " + spelling);
+      await emit(started);
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected]});
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:spelling}]));
+      expect(doc.getText()).toBe(source.slice(0,proof.from)+spelling+source.slice(proof.to));
+      const completed=await vi.waitFor(async()=>{
+        const current=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if(!current || !isLastGoodDslDocument(current))throw Error("Expected completed saved graph");
+        return current;
+      });
+      const evaluated=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+      expect(evaluated.errors).toEqual([]);
+      expect([...evaluated.computedGeometry.values()]
+        .flatMap(g=>g.kind==="line"&&g.name==="Draft"?[[g.start.x,g.start.y]]:[])).toEqual(starts);
+    }, undefined, undefined, dependency);
+  });
+
+
+  it.each([["point", "In.Track#end", 10], ["path", "In.Track", 0]] as const)(
+    "#2630 uses saved exported line as a %s candidate according to the authored slot", async (kind, spelling, startX) => {
+      const declaration = kind === "point" ? "line Draft=segment(start: <?>,end:End)" : "path Draft=from(source: <?>)";
+      const dependency = [
+        "nui 1", "export module Rail() {", " line Public=segment(start:(0,4),end:(10,4))",
+        " line Hidden=segment(start:(0,17),end:(10,17))", " export { Track: Public }", "}"
+      ].join("\n");
+      const source = [
+        "nui 1", 'import "./lib.nui" as lib', "module Face() {", "group Body {", "instance In=lib::Rail()",
+        "point End=coordinate(x:25,y:4)", declaration, "}", "}", "example {","instance Demo=Face()","}"
+      ].join("\n");
+      await setupNative(source,kind==="point"?"start":"source","<?>",async({doc,host,proof,run,replies,emit,patches,rust})=>{
+        await run();
+        const started=await vi.waitFor(()=>{
+          const request=replies().findLast(message=>message.type==="referencePickStartRequest");
+          if(!request?.graphSnapshot || request.mode!=="target-bound")throw Error("Missing exact typed draft");
+          expect(request.targetProof).toMatchObject({expectedGeometryInterface:kind});
+          return request.graphSnapshot.result;
+        });
+        const selected=started.candidateReferences.find(reference=>sourceReferenceText(reference,true)===spelling);
+        if(!selected)throw Error("Expected exact saved public " + spelling);
+        expect(started.candidateReferences.some(reference=>reference.authoredMember?.name==="Hidden")).toBe(false);
+        await emit(started);
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected]});
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:spelling}]));
+        const completed=await vi.waitFor(async()=>{
+          const current=(await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+          if(!current || !isLastGoodDslDocument(current))throw Error("Expected completed saved graph");
+          return current;
+        });
+        const evaluated=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+          buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(evaluated.errors).toEqual([]);
+        expect([...evaluated.computedGeometry.values()].find(g=>g.name==="Draft"))
+          .toMatchObject({kind:"line",start:{x:startX,y:4}});
+      }, undefined, undefined, dependency);
+    });
+
+  it.each(["private-only", "cancel", "saved-change"] as const)(
+    "#2630 rejects %s with the actual registered draft and no edit", async(mode)=>{
+      const {source,dependency}=exportedDraftFixture(mode==="private-only"?"private-only":"nested-one");
+      await setupNative(source,"start","<?>",async({doc,run,replies,emit,patches,savedPath})=>{
+        await run();
+        const started=await vi.waitFor(()=>{
+          const request=replies().findLast(message=>message.type==="referencePickStartRequest");
+          if(!request?.graphSnapshot || request.mode!=="target-bound")throw Error("Missing exact registered draft");
+          return request.graphSnapshot.result;
+        });
+        const selected=started.candidateReferences.find(reference=>sourceReferenceText(reference,true)==="In.Out");
+        await emit(started);
+        if(mode==="private-only"){
+          expect(started.candidateReferences.map(reference=>sourceReferenceText(reference,true))).toEqual(["End"]);
+          await emit({...started,status:"confirmed",resultKind:"geometry",references:[
+            {base:"In::Hidden",authoredMember:{receiver:"In",name:"Hidden"}}
+          ]});
+        } else {
+          if(!selected)throw Error("Expected original public candidate");
+          if(mode==="cancel") await emit({...started,status:"canceled"});
+          else await writeFile(savedPath,dependency.replace("y:4)", "y:9)"));
+          await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected]});
+        }
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(source);
+      }, undefined, undefined, dependency);
+    });
 
   it.each([["startPoint","From","To","point"],["Bottom","B","A","path"],["Bottom","B","From","path"]] as const)(
     "complete saved graph: registered Pick precisely replaces %s", async (key,old,chosen,type) => {
