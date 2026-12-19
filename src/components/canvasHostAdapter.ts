@@ -255,6 +255,8 @@ export type CanvasHostAdapter = {
   toggleCanvasDirectionArrows?: () => unknown;
   toggleCanvasFills?: () => unknown;
   showCanvasDraggableTargets?: boolean;
+  /** On-demand authority for an explicit point choice; independent of whether targets are shown. */
+  pointOverlapDragSourceProof?: (element: CadElement, parameterKeys: readonly string[]) => boolean;
   draggableSourceProof?: (element: CadElement, parameterKeys: readonly string[]) => boolean;
   hideCanvasDraggableTargets?: () => void;
   toggleCanvasPoints: () => unknown;
