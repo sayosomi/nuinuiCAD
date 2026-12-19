@@ -7766,10 +7766,12 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     { kind: "ordinary", pub: false },
+    { kind: "transformCopy", pub: true },
     ...(["point", "line", "path"] as const).flatMap(kind =>
       ([false, true] as const).map(pub => ({ kind, pub })))
   ])("#1761/#2562 copies from the registered Canvas Rust result ($kind, public $pub)", async ({ kind, pub }) => {
-    const definitionOnly = kind !== "ordinary";
+    const transformed = kind === "transformCopy";
+    const definitionOnly = kind !== "ordinary" && !transformed;
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1761-copy-")));
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "pick_group_lib.nui");
@@ -7778,7 +7780,11 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", 'import "./pick_group_lib.nui" as lib', "instance Root = lib::M(y: 0)",
       "group G1 {", "  instance I = lib::M(y: 20)", "}",
       "group G2 {", "  instance I = lib::M(y: 40)", "}",
-      ...(definitionOnly ? [
+      ...(transformed ? [
+        "module Face() {", "  group box {", "    line Guide = segment(start: (1, 0), end: (12, 0))",
+        "    transformCopy moved(startPoint: (0, 0), endPoint: (0, 70), parts: [Hidden: Guide])",
+        "  }", "  export { Public: box::moved.Hidden }", "}", "example {", "  instance Preview = Face()", "}"
+      ] : definitionOnly ? [
         "module Face() {", "  group box {",
         ...(kind === "path" ? ["    line Guide = segment(start: (1, 70), end: (12, 70))"] : []),
         `    ${kind} Hidden = ${kind === "point" ? "coordinate(x: 1, y: 70)" :
@@ -7839,9 +7845,9 @@ describe("VS Code production document lifecycle", () => {
       if (state?.status !== "current" || state.owner !== "multi-document") throw new Error("Missing current graph compiler");
       if (!state.snapshot.compiled) throw new Error("Missing current graph compile");
       const origins = state.snapshot.compiled.moduleMaterialization!.originByRuntimeElementId;
-      if (definitionOnly) {
+      if (definitionOnly || transformed) {
         const subjects = geometry.filter(item => item.name === "Hidden");
-        const local = subjects.find(item => (item.kind === "point" ? item.y : item.kind === "line" ? item.start.y : null) === 70);
+        const local = subjects.find(item => (item.kind === "point" ? item.y : item.kind === "line" || item.kind === "offsetLine" ? item.start?.y : null) === 70);
         const foreign = subjects.find(item => item.kind === "point" && item.y === 40);
         if (!local || !foreign) throw new Error("Missing exact same-name geometry in root and dependency");
         const select = async (item: typeof local, generation: number, owner = item) => {
@@ -7868,7 +7874,11 @@ describe("VS Code production document lifecycle", () => {
         const wrongOwner = await select(local, 2, foreign);
         expect(wrongOwner).toMatchObject({ generation: 2, leaves: [] });
         const localProof = await select(local, 3);
-        expect(localProof.leaves).toEqual([expect.objectContaining({
+        if (transformed) {
+          expect(localProof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
+            "Preview.Public", "Preview.Public#end", "Preview.Public#length"
+          ]));
+        } else expect(localProof.leaves).toEqual([expect.objectContaining({
           sourceText: "box::Hidden", moduleDefinitionScope: "Face"
         })]);
         expect(localProof.privateModule).toBeUndefined();
@@ -7879,7 +7889,7 @@ describe("VS Code production document lifecycle", () => {
           if (open?.type !== "canvasReferenceCopyOpen") throw new Error("Missing definition copy invocation");
           return open;
         };
-        const leafKey = localProof.leaves[0]!.key;
+        const leafKey = localProof.leaves.find(leaf => leaf.kind === "geometry")!.key;
         const canceled = await start();
         await handle({ ...canceled, type: "canvasReferenceCopyCancel" });
         await handle({ ...canceled, type: "canvasReferenceCopyConfirmed", leafKey });
@@ -7889,7 +7899,22 @@ describe("VS Code production document lifecycle", () => {
         expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
         await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
         await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
-        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("box::Hidden");
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(transformed ? "Preview.Public" : "box::Hidden");
+        if (transformed) {
+          const staleSelection = await start();
+          await handle({ ...staleSelection, type: "canvasReferenceCopyLeaf", leafKey });
+          await select(foreign, 4);
+          await handle({ ...staleSelection, type: "canvasReferenceCopyConfirmed", leafKey });
+          expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
+          await select(local, 5);
+        }
+        const stale = await start();
+        await handle({ ...stale, type: "canvasReferenceCopyLeaf", leafKey });
+        await writeFile(libraryPath, library.replace("end: (10, y)", "end: (12, y)"));
+        await handle({ ...stale, type: "canvasReferenceCopyConfirmed", leafKey });
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
+        expect(document.version).toBe(version);
+        if (transformed) return;
         const clipboardText = mocks.writeReferenceClipboard.mock.calls[0]![0];
         const use = kind === "point" ? `point Copied = offset(from: ${clipboardText}, dx: 0, dy: 0)` :
           `${kind} Copied = from(source: ${clipboardText})`;
@@ -7922,12 +7947,6 @@ describe("VS Code production document lifecycle", () => {
           semantic: { sourceRevision: afterRevision, compiled: pastedCompile }
         })?.declarationRange).toEqual({ from: definitionOffset, to: definitionOffset + "Hidden".length });
 
-        const stale = await start();
-        await handle({ ...stale, type: "canvasReferenceCopyLeaf", leafKey });
-        await writeFile(libraryPath, library.replace("end: (10, y)", "end: (12, y)"));
-        await handle({ ...stale, type: "canvasReferenceCopyConfirmed", leafKey });
-        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
-        expect(document.version).toBe(version);
         return;
       }
       const item = lines.find(geometry => geometry.kind === "line" && geometry.start.y === 40)!;

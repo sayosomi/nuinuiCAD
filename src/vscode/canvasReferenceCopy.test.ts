@@ -50,6 +50,40 @@ const setup = (compiled: CompiledDslDocument) => {
 };
 
 describe("#1761 canonical Canvas reference copy leaves", () => {
+  it("#2649 copies the unique direct path export of the selected example instance", () => {
+    const source = [
+      "nui 1", "module Ear(x: number) {", "  group ear {",
+      "    curve outline = bezier(start: (0, 0), end: (8, 0), startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
+      "    transformCopy moved(startPoint: (0, 0), endPoint: (x, 5), parts: [outline: outline, hidden: outline])",
+      "  }", "  export { outer: ear::moved.outline }", "}",
+      "example {", "  instance first = Ear(x: 10)", "  instance second = Ear(x: 30)"
+    ].join("\n");
+    const compiled = compile(source + "\n}", true);
+    const { elements, evaluation, eligible, select } = setup(compiled);
+    const leavesFor = (id: string) => canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({
+      compiled, evaluation, selectedElementId: id, canvasEligibleElementIds: eligible,
+      stagedAuthoredMembers: true, singleCanvasCopy: true
+    }), true).map(leaf => leaf.sourceText);
+    const parts = elements.filter(e => e.type === "materializedPath" && e.name === "outline");
+    expect(parts).toHaveLength(2);
+    for (const [index, name] of ["first", "second"].entries()) {
+      const id = parts[index]!.id;
+      expect(select(id, true)).toBeNull();
+      const leaves = leavesFor(id);
+      expect(leaves).toEqual(expect.arrayContaining([name + ".outer", name + ".outer#end", name + ".outer#length"]));
+      const body = leaves.find(text => !text.includes("#"));
+      const roundTrip = setup(compile(source + `\n  path probe = from(source: ${body})\n}`, true));
+      const probe = roundTrip.elements.find(e => e.name === "probe")!;
+      const x = index === 0 ? 10 : 30;
+      const expected = { start: { x, y: 5 }, end: { x: x + 8, y: 5 }, length: 8 };
+      expect(evaluation.computedGeometry.get(id)).toMatchObject(expected);
+      expect(roundTrip.evaluation.computedGeometry.get(probe.id)).toMatchObject(expected);
+    }
+    for (const other of elements.filter(e => e.name === "hidden" || e.type === "bezierCurve")) {
+      expect(leavesFor(other.id)).toEqual([]);
+    }
+  });
+
   it("#2540 proves definition-only paths for direct same-file Example geometry", () => {
     const compiled = compile([
       "nui 1", "module Face() {", "  group face {", "    group box {",
