@@ -1994,21 +1994,30 @@ instance foo(enabled: true, visible: false) = Foo(
 `enabled` and `visible` are options on the instance, not callee parameters.
 They accept boolean literals or shared boolean references.
 
-### Explicit Module-body point reference
+### Explicit Module-body geometry reference
 
-`module::top` names the ordinary drawable point `top` declared directly in
-the innermost enclosing **defining** Module. It works in typed whole-point
-arguments, including inside static Groups, and as the right-hand side of a
-direct ordinary point export. For example, a Group can declare
-`instance top = Small(base: module::top)` without that instance shadowing the
-point used as its argument. The call site and the instance name do not change
-the lexical root. A bare `top` still selects its usual nearest declaration and
-`::top` still starts at the file root.
+`module::Name` names one ordinary drawable declared directly in the innermost
+enclosing **defining** Module. It works in typed whole-geometry arguments,
+including inside static Groups, and on the right-hand side of a direct ordinary
+geometry export. The existing geometry interface determines compatibility: a
+straight line can fill a compatible path argument, but a Bézier curve cannot
+fill an argument requiring a strict `line`. An intersection argument that
+already accepts a curve can read it as
+`intersection(line1: module::head_dart_lower, line2: Axis, ...)`.
 
-The qualifier accepts one ordinary point name, not a parameter, const,
+The call site and the instance name do not change the lexical root. A Group
+can declare `instance top = Small(base: module::top)` without that instance
+shadowing the ordinary point used as its argument. A bare `top` still selects
+its usual nearest declaration, and `::top` still starts at the file root.
+
+The qualifier accepts one ordinary drawable name, not a parameter, const,
 Group path, generated member, occurrence index, stage, or geometry selector.
-Outside the defining Module, or if that direct point cannot be resolved, the
-reference is an error; there is no fallback to any other namespace.
+Outside the defining Module, or if that direct drawable cannot be resolved or
+does not meet the expected type, the reference is an error. There is no
+fallback to another namespace. Whole line and path operands can use the
+qualifier in the Module body and static Groups, not within conditional or
+iteration scopes. The existing point operand form also remains available
+in already-supported Module control-flow scopes.
 
 ### Visibility and exports
 
@@ -2037,7 +2046,9 @@ references, properties, indexes, and expressions are not bare entries.
 `export { top: module::top }` explicitly selects the owning Module's body
 point; this is the same ordinary export as `export { top: top }` when the
 two targets resolve to the same declaration. The key on the left names the
-public slot; a caller still writes `face.top`.
+public slot; a caller still writes `face.top`. Similarly,
+`export { Wire: module::head_dart_lower }` publishes the ordinary curve with
+its existing `path` interface; the caller still writes `face.Wire`.
 
 A direct entry `const Name: Type = initializer` declares one ordinary const
 in the enclosing Module body and publishes it as if the table contained

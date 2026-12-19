@@ -207,7 +207,7 @@ export const resolveModuleExportTable = <T, D, O = never>(
       }
       bound = operand;
     } else if (entry.moduleBodyPath) {
-      const lookup = resolveSourceLexicalPath(input.sourceNamespace, block.index, entry.moduleBodyPath, { moduleBodyPoint: true });
+      const lookup = resolveSourceLexicalPath(input.sourceNamespace, block.index, entry.moduleBodyPath, { moduleBodyGeometry: true });
       if (lookup.kind !== "resolved" || lookup.declaration.scopeId !== scope) {
         invalid = true;
         reportInvalid?.(block.index, entry, lookup.kind === "ambiguous" ? "ambiguous" : "ineligible", 0);

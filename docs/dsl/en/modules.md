@@ -52,9 +52,9 @@ be declared as a parameter. Definitions and instances are resolved in their
 legal lexical scopes, and runtime dependencies use the document dependency
 graph.
 
-A static Group inside a Module can explicitly read a point declared directly
-in the Module body. Use `module::top` for a typed whole-point argument or on
-the right-hand side of a direct point export:
+A static Group inside a Module can explicitly read a drawable declared directly
+in the Module body. Use `module::Name` for a compatible whole-geometry
+argument or on the right-hand side of a direct geometry export. For a point:
 
 <!-- dsl-example: compile-success -->
 ```nui
@@ -79,7 +79,15 @@ Here the argument and the export both refer to the body point. A bare name
 still uses ordinary lexical lookup; `::top` still starts at the file root.
 `module::` does not look into a Group, another Module, a caller, or an
 instance. It cannot be combined with selectors such as `#x`, and cannot
-refer to a parameter or any geometry other than an ordinary named point.
+refer to a parameter, const, generated part, or other non-drawable value.
+
+For example, `intersection(line1: module::head_dart_lower, line2: Axis, ...)`
+can read a body Bézier even when a nearer Group has a line with the same name.
+`export { Wire: module::head_dart_lower }` publishes the Bézier as a path; it
+does not make it a strict `line` for arguments that require one. Line and path
+operands with this qualifier are available in the Module body and static
+Groups, not inside conditionals or loops. Existing typed point arguments
+keep their previous scope rules.
 
 Module parameters may use scalar types, `point`, `line`, `path`, record types
 (including exported imported types such as `seam::SeamSettings`),
