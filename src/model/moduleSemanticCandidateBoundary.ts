@@ -1,4 +1,4 @@
-import type { DslReferencePath, StatementInfo } from "@nuinuicad/nui-language";
+import type { CompiledDslDocument, DslReferencePath, StatementInfo } from "@nuinuicad/nui-language";
 import { formatDslReferencePath, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
@@ -78,6 +78,45 @@ const definitionForOrigin = (
 
 const exportForOrigin = (origin: NonNullable<ReturnType<typeof originFor>>, context: ModuleSemanticCandidateContext) =>
   definitionForOrigin(origin, context)?.exports.find(entry => entry.exportedStatementId === origin.sourceStatementId);
+
+/** Copy in the caller's Example has no insertion anchor. Only a direct
+ * transformCopy part can use this route. The export slot has its own ID,
+ * so match the compiler-resolved operand, never the slot or display name. */
+export const exampleTransformCopyReference = (
+  compiled: CompiledDslDocument, elementId: ElementId
+): CanonicalGeometrySourceReference | null => {
+  const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(elementId);
+  const namespace = compiled.sourceLexicalNamespace;
+  const root = compiled.moduleRuntimeContext?.rootDocumentId ?? null;
+  if (!namespace || origin?.kind !== "moduleBody" || origin.instancePath.length !== 1 ||
+      (origin.sourceDocumentId ?? null) !== root ||
+      (origin.moduleDefinitionIdentity?.documentId ?? origin.moduleDefinitionDocumentId ?? null) !== root) return null;
+  const part = compiled.statements[origin.sourceStatementIndex];
+  if (part?.kind !== "element" || part.type !== "materializedPath" ||
+      part.extractPart?.declaration !== "transformCopy" || !part.name) return null;
+  const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(origin.instancePath[0]!);
+  const definition = definitionForOrigin(origin, compiled);
+  const scopes = namespace.scopeIndex;
+  if (!definition || definition.statementId !== origin.moduleDefinitionStatementId ||
+      instance?.calleeResolution !== "resolved" || instance.callee?.definitionStatementId !== definition.statementId ||
+      scopes.scopes.get(scopes.scopeOfStatement.get(instance.statementIndex) ?? "")?.kind !== "example" ||
+      scopes.scopeOfStatement.get(instance.callee.definitionStatementIndex) !== scopes.rootScopeId) return null;
+  let owner = scopes.scopeOfStatement.get(part.extractPart.declarationIndex);
+  while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
+  if (owner !== `module:${definition.statementId}`) return null;
+
+  const matches = definition.exports.filter(entry => {
+    if (entry.kind !== "geometry" || entry.interfaceType !== "path") return false;
+    const target = entry.backingTarget;
+    return target?.kind === "sourceGeometry" && !target.pointKey &&
+      (!target.stagePath || (target.stagePath.length === 1 && target.stagePath[0] === "final")) &&
+      target.statementId === origin.sourceStatementId && target.statementIndex === origin.sourceStatementIndex &&
+      entry.sourceSlot?.targetStatementId === target.statementId;
+  });
+  return matches.length === 1
+    ? sourceReferenceBaseForProvenMember({ absolute: false, segments: [instance.name] }, matches[0]!.name, true)
+    : null;
+};
 
 /** A bound Module body origin and its resolved definition, not a failed
  * root lookup alone, establish the private refusal. */

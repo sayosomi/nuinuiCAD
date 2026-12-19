@@ -207,7 +207,8 @@ const sourceTarget = (target: ModuleSourceTarget | ModuleRecordSourceTarget | nu
     definitionStatementId: target.definitionStatementId,
     parameterIndex: target.parameterIndex
   }};
-  if (target.kind === "recordField") return sourceTarget(target.record);
+  if (target.kind === "recordField" || target.kind === "recordFieldValue") return sourceTarget(target.record);
+  if (target.kind === "constructionInput") return { kind: "moduleSource", statementId: target.ownerStatementId };
   if (target.kind === "deferredModuleRecordExport") return { kind: "moduleSource", statementId: target.exportedStatementId };
   if (target.kind === "collectionValueLength") return { kind: "moduleSource", statementId: target.statementId };
   if (target.kind === "collectionValue") return { kind: "moduleSource", statementId: target.statementId };
@@ -494,6 +495,17 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     for (const slot of definition.sourceExportEntries ?? []) {
       if (slot.namePhysicalSpan?.sourceRevision !== compiled.spans.sourceMap.sourceRevision) continue;
       addPhysical(slot.namePhysicalSpan, publicSlotTarget(slot, definition.statementId), true);
+      if (slot.geometryOperand) {
+        const target = slot.geometryOperand.target;
+        if (target?.kind === "collectionIndex" && indexById.get(slot.targetStatementId) === slot.targetStatementIndex) {
+          const source = { kind: "moduleSource", statementId: slot.targetStatementId } as const;
+          addPhysical(nameSpanFor(compiled, slot.targetStatementIndex), source, true);
+          add(slot.blockStatementIndex, target.nameSpan, source);
+        } else {
+          addGeometryReference(compiled, slot.blockStatementIndex, slot.geometryOperand, add, addSourceTarget);
+        }
+        continue;
+      }
       for (const [i, targetId] of slot.declarationStatementIds.entries()) {
         const targetIndex = indexById.get(targetId);
         const range = slot.targetSegmentPhysicalSpans?.[i];
@@ -684,6 +696,14 @@ const addGeometryReference = (
   add: (statementIndex: number, span: DslSpan | null | undefined, target: ModuleSemanticTarget, declaration?: boolean) => void,
   addSourceTarget: (statementIndex: number, target: ModuleSourceTarget | ModuleRecordSourceTarget | null, span: DslSpan | null | undefined) => void
 ) => {
+  if (reference.target?.kind === "instanceViewMember") {
+    const view = reference.target;
+    add(statementIndex, view.receiverSpan, { kind: "moduleParameter", slot: {
+      definitionStatementId: view.definitionStatementId, parameterIndex: view.parameterIndex
+    } });
+    add(statementIndex, view.memberSpan, publicSlotTarget(view.sourceSlot, view.producerDefinitionStatementId, view.producerDocumentId));
+    return;
+  }
   if (reference.target?.kind === "deferredModuleExport") {
     const analysis = compiled.moduleSemanticAnalysis;
     if (!analysis) return;

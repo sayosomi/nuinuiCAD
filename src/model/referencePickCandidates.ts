@@ -53,7 +53,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { exampleTransformCopyReference, isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -609,7 +609,7 @@ const parameterOptionsFor = ({
         const properties = numericPropertiesForHit(numeric, subgeometry, staticTarget);
         if (properties.length) add({ kind: "numericProperty", label: point.label, reference, subgeometry, properties, point: point.point });
       }
-    } else if (target.expectedGeometryInterface === "point") {
+    } else if (target.expectedGeometryInterface === "point" || (target.copySource && binding.geometryType === "point")) {
       for (const point of points) {
         const pointKey = point.anchor.mode === "derived" ? point.anchor.pointKey : undefined;
         if (binding.pointKey && binding.pointKey !== pointKey) continue;
@@ -793,8 +793,10 @@ export const referencePickCandidateForSelectedElement = ({
   evaluation,
   selectedElementId,
   canvasEligibleElementIds,
+  singleCanvasCopy,
   stagedAuthoredMembers
 }: {
+  singleCanvasCopy?: boolean;
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   selectedElementId: ElementId;
@@ -810,9 +812,12 @@ export const referencePickCandidateForSelectedElement = ({
   ) return null;
   const geometry = evaluation.computedGeometry.get(selectedElementId);
   if (!geometry || geometry.elementId !== selectedElementId) return null;
-  const resolved = resolveSelectedReference(compiled, selectedElementId, stagedAuthoredMembers);
+  const resolved = resolveSelectedEntry(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
-  const { element, entry, actualGeometryInterface, reference, context, identity } = resolved;
+  const { element, entry, actualGeometryInterface, context, identity } = resolved;
+  const reference = canonicalReferenceForEntry(entry, element, context) ??
+    (singleCanvasCopy ? exampleTransformCopyReference(compiled, selectedElementId) : null);
+  if (!reference) return null;
   // Point anchors need only the selected drawable's metadata (for example its
   // Bezier intermediate points); the canonical resolvers retain the full scope.
   const options = valueOptionsForGeometry(
@@ -1141,7 +1146,7 @@ export const referencePickCandidates = ({
         (reference.pointKey || reference.authoredMember || reference.occurrenceIndex !== undefined ||
           !isUnassignedScalarGeometryName(reference.base) ||
           (target.expectedGeometryInterface === "point" ? geometry.kind !== "point" : geometry.kind === "point"))) continue;
-    if (target?.expectedGeometryInterface === "point" && target.role !== "numericPropertyBase") {
+    if ((target?.expectedGeometryInterface === "point" || (target?.copySource && geometry.kind === "point")) && target.role !== "numericPropertyBase") {
       const pointOptions = selectablePointsForGeometry(geometry, elementsById)
         .filter((point) =>
           target.role !== "endpoint" ||
@@ -1190,9 +1195,24 @@ export const referencePickCandidates = ({
     });
   }
 
-  if (blockedAuthoredReferences.size === 0) return candidates;
+  // A Module cannot publish the same operand twice. Keep the current RHS
+  // selectable, and distinguish endpoints and indexed occurrences of one owner.
+  const statement = target && compiled.statements[target.sourceAnchor.statementIndex];
+  const siblingExports = new Set<string>();
+  if (statement?.kind === "moduleExportBlock" && target) {
+    for (const entry of statement.entries) {
+      const span = entry.targetPhysicalSpan?.segments[0];
+      if (entry.layerKeywordSpan || span?.from === target.range.from) continue;
+      siblingExports.add(entry.referenceOperand ?? formatDslReferencePath({
+        absolute: false, segments: entry.targetSegments.map(segment => segment.name)
+      }));
+    }
+  }
+  if (!blockedAuthoredReferences.size && !siblingExports.size) return candidates;
   return candidates.flatMap(candidate => {
-    const options = candidate.options.filter(option => !blockedAuthoredReferences.has(referenceReceiverKey(option.reference)));
+    const options = candidate.options.filter(option =>
+      !blockedAuthoredReferences.has(referenceReceiverKey(option.reference)) &&
+      (!siblingExports.size || !siblingExports.has(sourceReferenceText(option.reference, true) ?? "")));
     return options.length ? [{ ...candidate, options }] : [];
   });
 };

@@ -5,7 +5,7 @@ import {
 } from "../../src/state/canvasDisplayDefaults";
 import { registerVscodeMoveElementToGroupCommandFeature } from "./moveElementToGroupCommandFeature";
 import { NativeCanvasReleaseHostTimeline } from "../../src/performance/nativeCanvasReleaseHostTimeline";
-import { isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
+import { exampleTransformCopyReference, isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
 import {
   validCanvasGeneratedSelectionProof, type CanvasGeneratedSelectionProof
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
@@ -5487,10 +5487,8 @@ export const activate = (
                     : native?.generatedElementId === identity.runtimeElementId &&
                       native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId));
               if (exactModuleCopyOwner) {
-                privateModule = isPrivateModuleReferenceOrigin(originId, {
-                  moduleMaterialization: compiled.moduleMaterialization, moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
-                  moduleRuntimeContext: compiled.moduleRuntimeContext
-                });
+                privateModule = isPrivateModuleReferenceOrigin(originId, compiled) &&
+                  (forBatch || !!templateId || !exampleTransformCopyReference(compiled, originId));
               }
               const definitionLeaf = !forBatch && exactModuleCopyOwner && !templateId
                 ? canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId, identity.graph.rootDocumentId) : null;
@@ -5505,7 +5503,7 @@ export const activate = (
                     ...selectionInput, eligibleOccurrences: result.generatedEligibility
                   })
                 : referencePickCandidateForSelectedElement({
-                    ...selectionInput, canvasEligibleElementIds: new Set([identity.runtimeElementId])
+                    ...selectionInput, singleCanvasCopy: !forBatch, canvasEligibleElementIds: new Set([identity.runtimeElementId])
                   });
               const occurrence = candidate?.identity.generated;
               const occurrenceMatches = !generated || Boolean(occurrence &&

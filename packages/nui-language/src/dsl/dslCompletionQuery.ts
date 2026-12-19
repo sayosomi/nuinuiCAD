@@ -2229,6 +2229,12 @@ const queryCandidates = (
         ...literals
       ];
     }
+    if (context.copySource && compiled && exact) {
+      const candidates = (kind: "point" | "path") => isInsideModuleSemanticStatement(compiled, position)
+        ? moduleBodyReferenceCandidates(input, position, semantic, compiled, exact, statementIndex, null, kind)
+        : sourceGeometryDeclarations(compiled, statementIndex, kind);
+      return uniqueCandidates([...candidates("point"), ...candidates("path")]);
+    }
     const references = compiled && exact && isInsideModuleSemanticStatement(compiled, position)
       ? moduleBodyReferenceCandidates(input, position, semantic, compiled, exact, statementIndex, null)
       : statementElementReferenceCandidates(context, compiled, statementIndex);

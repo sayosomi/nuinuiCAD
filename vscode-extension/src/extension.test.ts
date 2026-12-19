@@ -3403,17 +3403,41 @@ describe("VS Code production document lifecycle", () => {
       let heldReplacementObservation: Extract<VscodeToExtensionMessage, { type: "canvasObservationPublication" }> | undefined;
       let holdOrdinaryDefinitionResponse = false;
       let heldOrdinaryDefinitionResponse: Extract<VscodeToExtensionMessage, { type: "canvasSourceDefinitionResult" }> | undefined;
+      let transportSequence = 0;
+      const trackDelivery = (delivery: Promise<void>) => {
+        transportSequence += 1;
+        const tracked = delivery.catch(error => { errors.push(error); });
+        pending.add(tracked);
+        void tracked.then(() => pending.delete(tracked));
+      };
       const postToView = (message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
-        queueMicrotask(() => act(() => {
-          window.dispatchEvent(new MessageEvent("message", { data }));
-          if (message.type === "canvasReferenceCopyProofResult") deliveredProofGenerations.push(message.generation);
+        trackDelivery(Promise.resolve().then(() => {
+          act(() => {
+            window.dispatchEvent(new MessageEvent("message", { data }));
+            if (message.type === "canvasReferenceCopyProofResult") deliveredProofGenerations.push(message.generation);
+          });
         }));
       };
+      const settleDeliveredTransport = async () => {
+        // A delivery can create a reply, and a React commit can publish a
+        // new frame/proof. A single Promise.all snapshot misses both.
+        for (let turn = 0; turn < 100; turn++) {
+          const before = transportSequence;
+          await act(async () => { await Promise.all([...pending]); });
+          if (pending.size === 0 && before === transportSequence) return;
+        }
+        throw new Error("Canvas transport did not reach quiescence");
+      };
+      let pendingCopyOpenDelivery: ((message: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyOpen" }>) => void) | undefined;
       let holdBatchCollect = false;
       let heldBatchCollect: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyCollectBatch" }> | undefined;
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
+        if (message.type === "canvasReferenceCopyOpen" && pendingCopyOpenDelivery) {
+          pendingCopyOpenDelivery(message);
+          return Promise.resolve(true);
+        }
         if (holdBatchCollect && message.type === "canvasReferenceCopyCollectBatch") {
           heldBatchCollect = message;
           return Promise.resolve(true);
@@ -3487,9 +3511,7 @@ describe("VS Code production document lifecycle", () => {
           const delivery = emptyCopyProbe && wire.type === "canvasLayerVisibilityEdit"
             ? (async () => { for (const listener of layerHandlers) await listener(wire); })()
             : handle(wire);
-          const request = delivery.catch(error => { errors.push(error); });
-          pending.add(request);
-          void request.then(() => pending.delete(request));
+          trackDelivery(delivery);
         }
       };
       setVscodeWebviewApi(api);
@@ -5719,7 +5741,12 @@ describe("VS Code production document lifecycle", () => {
           }
           if (message.type === "multiDocumentGraphPublication") {
             return { type: message.type, status: message.status, version: message.documentVersion,
-              graph: message.status === "current" ? message.graph.revision : undefined };
+              graph: message.status === "current" ? message.graph.revision : undefined,
+              root: message.status === "current" ? message.graph.rootDocumentId : undefined,
+              hostDocumentUri: message.hostDocumentUri };
+          }
+          if (message.type === "replaceTextDocument" || message.type === "commitText") {
+            return { type: message.type, version: message.documentVersion, hostDocumentUri: message.hostDocumentUri };
           }
           if (message.type === "canvasReferenceCopyOpen" || message.type === "canvasReferenceCopyFinish" ||
               message.type === "canvasReferenceCopyCancel" || message.type === "canvasReferenceCopyLeaf" ||
@@ -5800,7 +5827,8 @@ describe("VS Code production document lifecycle", () => {
             }
 
             phase = "accepted by Webview";
-            await vi.waitFor(() => {
+            await settleDeliveredTransport();
+            const currentMenuContext = () => vi.waitFor(() => {
               const latest = currentProof();
               expect(latest.generation).toBeGreaterThanOrEqual(proof.generation);
               expect(toView.slice(afterEditViewOffset)).toContainEqual(expect.objectContaining({
@@ -5810,13 +5838,40 @@ describe("VS Code production document lifecycle", () => {
               expect(deliveredProofGenerations.slice(afterEditDeliveryOffset)).toContain(latest.generation);
               // Resample the Webview's public context, not the previous menu's dataset.
               fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
-              expect(JSON.parse(viewport.dataset.vscodeContext!)).toMatchObject({
+              const context = JSON.parse(viewport.dataset.vscodeContext!);
+              expect(context).toMatchObject({
                 "nuinuiCAD.canvasCanCopyReference": true,
                 "nuinuiCAD.canvasReferenceCopyGeneration": latest.generation
               });
+              expect(pending.size).toBe(0);
+              return context;
             });
+            if (imported && publicMultiCopyProbe) {
+              phase = "retired Open delivery";
+              const obsoleteContext = await currentMenuContext();
+              const storedOpen: { message?: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyOpen" }> } = {};
+              pendingCopyOpenDelivery = message => { storedOpen.message = message; };
+              try { await act(async () => { await command(obsoleteContext); }); }
+              finally { pendingCopyOpenDelivery = undefined; }
+              const obsolete = storedOpen.message;
+              if (!obsolete) throw new Error("Expected the registered command to send its Open");
+              await select(subjects[0]!.id);
+              await select(current.id);
+              await settleDeliveredTransport();
+              const retiredOffset = toHost.length;
+              postToView(obsolete);
+              await settleDeliveredTransport();
+              expect(toHost.slice(retiredOffset)).toContainEqual({
+                type: "canvasReferenceCopyCancel", requestId: obsolete.requestId, generation: obsolete.generation
+              });
+              expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+              expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
+              // The same selection needs a fresh monotonic permission after
+              // its A→B→A roundtrip; no retry of the retired command.
+              expect(currentProof().generation).toBeGreaterThan(obsolete.generation);
+            }
             phase = "current clipboard write";
-            await openAndChoose(current.literal);
+            await openAndChoose(current.literal, await currentMenuContext());
             written += 1;
             await vi.waitFor(() => {
               expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(written);
@@ -7712,10 +7767,12 @@ describe("VS Code production document lifecycle", () => {
 
   it.each([
     { kind: "ordinary", pub: false },
+    { kind: "transformCopy", pub: true },
     ...(["point", "line", "path"] as const).flatMap(kind =>
       ([false, true] as const).map(pub => ({ kind, pub })))
   ])("#1761/#2562 copies from the registered Canvas Rust result ($kind, public $pub)", async ({ kind, pub }) => {
-    const definitionOnly = kind !== "ordinary";
+    const transformed = kind === "transformCopy";
+    const definitionOnly = kind !== "ordinary" && !transformed;
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1761-copy-")));
     const rootPath = join(directory, "root.nui");
     const libraryPath = join(directory, "pick_group_lib.nui");
@@ -7724,7 +7781,11 @@ describe("VS Code production document lifecycle", () => {
       "nui 1", 'import "./pick_group_lib.nui" as lib', "instance Root = lib::M(y: 0)",
       "group G1 {", "  instance I = lib::M(y: 20)", "}",
       "group G2 {", "  instance I = lib::M(y: 40)", "}",
-      ...(definitionOnly ? [
+      ...(transformed ? [
+        "module Face() {", "  group box {", "    line Guide = segment(start: (1, 0), end: (12, 0))",
+        "    transformCopy moved(startPoint: (0, 0), endPoint: (0, 70), parts: [Hidden: Guide])",
+        "  }", "  export { Public: box::moved.Hidden }", "}", "example {", "  instance Preview = Face()", "}"
+      ] : definitionOnly ? [
         "module Face() {", "  group box {",
         ...(kind === "path" ? ["    line Guide = segment(start: (1, 70), end: (12, 70))"] : []),
         `    ${kind} Hidden = ${kind === "point" ? "coordinate(x: 1, y: 70)" :
@@ -7785,9 +7846,9 @@ describe("VS Code production document lifecycle", () => {
       if (state?.status !== "current" || state.owner !== "multi-document") throw new Error("Missing current graph compiler");
       if (!state.snapshot.compiled) throw new Error("Missing current graph compile");
       const origins = state.snapshot.compiled.moduleMaterialization!.originByRuntimeElementId;
-      if (definitionOnly) {
+      if (definitionOnly || transformed) {
         const subjects = geometry.filter(item => item.name === "Hidden");
-        const local = subjects.find(item => (item.kind === "point" ? item.y : item.kind === "line" ? item.start.y : null) === 70);
+        const local = subjects.find(item => (item.kind === "point" ? item.y : item.kind === "line" || item.kind === "offsetLine" ? item.start?.y : null) === 70);
         const foreign = subjects.find(item => item.kind === "point" && item.y === 40);
         if (!local || !foreign) throw new Error("Missing exact same-name geometry in root and dependency");
         const select = async (item: typeof local, generation: number, owner = item) => {
@@ -7814,7 +7875,11 @@ describe("VS Code production document lifecycle", () => {
         const wrongOwner = await select(local, 2, foreign);
         expect(wrongOwner).toMatchObject({ generation: 2, leaves: [] });
         const localProof = await select(local, 3);
-        expect(localProof.leaves).toEqual([expect.objectContaining({
+        if (transformed) {
+          expect(localProof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
+            "Preview.Public", "Preview.Public#end", "Preview.Public#length"
+          ]));
+        } else expect(localProof.leaves).toEqual([expect.objectContaining({
           sourceText: "box::Hidden", moduleDefinitionScope: "Face"
         })]);
         expect(localProof.privateModule).toBeUndefined();
@@ -7825,7 +7890,7 @@ describe("VS Code production document lifecycle", () => {
           if (open?.type !== "canvasReferenceCopyOpen") throw new Error("Missing definition copy invocation");
           return open;
         };
-        const leafKey = localProof.leaves[0]!.key;
+        const leafKey = localProof.leaves.find(leaf => leaf.kind === "geometry")!.key;
         const canceled = await start();
         await handle({ ...canceled, type: "canvasReferenceCopyCancel" });
         await handle({ ...canceled, type: "canvasReferenceCopyConfirmed", leafKey });
@@ -7835,7 +7900,22 @@ describe("VS Code production document lifecycle", () => {
         expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
         await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
         await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
-        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("box::Hidden");
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(transformed ? "Preview.Public" : "box::Hidden");
+        if (transformed) {
+          const staleSelection = await start();
+          await handle({ ...staleSelection, type: "canvasReferenceCopyLeaf", leafKey });
+          await select(foreign, 4);
+          await handle({ ...staleSelection, type: "canvasReferenceCopyConfirmed", leafKey });
+          expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
+          await select(local, 5);
+        }
+        const stale = await start();
+        await handle({ ...stale, type: "canvasReferenceCopyLeaf", leafKey });
+        await writeFile(libraryPath, library.replace("end: (10, y)", "end: (12, y)"));
+        await handle({ ...stale, type: "canvasReferenceCopyConfirmed", leafKey });
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
+        expect(document.version).toBe(version);
+        if (transformed) return;
         const clipboardText = mocks.writeReferenceClipboard.mock.calls[0]![0];
         const use = kind === "point" ? `point Copied = offset(from: ${clipboardText}, dx: 0, dy: 0)` :
           `${kind} Copied = from(source: ${clipboardText})`;
@@ -7868,12 +7948,6 @@ describe("VS Code production document lifecycle", () => {
           semantic: { sourceRevision: afterRevision, compiled: pastedCompile }
         })?.declarationRange).toEqual({ from: definitionOffset, to: definitionOffset + "Hidden".length });
 
-        const stale = await start();
-        await handle({ ...stale, type: "canvasReferenceCopyLeaf", leafKey });
-        await writeFile(libraryPath, library.replace("end: (10, y)", "end: (12, y)"));
-        await handle({ ...stale, type: "canvasReferenceCopyConfirmed", leafKey });
-        expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
-        expect(document.version).toBe(version);
         return;
       }
       const item = lines.find(geometry => geometry.kind === "line" && geometry.start.y === 40)!;
@@ -26868,6 +26942,258 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, extractLibrary);
   });
 
+  type TextScope = "Root" | "Group" | "Module";
+  type TextSlot = "anchor" | "length";
+  const textProbe = (scope: TextScope, holes: readonly TextSlot[]) => {
+    const anchor = holes.includes("anchor") ? "<?>" : "P";
+    const receiver = holes.includes("length") ? "<?>" : "L";
+    const body = [
+      "point P = coordinate(x:0,y:2)", "line L = segment(start:(0,0),end:(40,0))",
+      `text Measured = label(text: "literal <?> | \${${receiver}#length}", anchor: ${anchor}, size:3)`,
+      "point Independent = coordinate(x:" + (scope === "Module" ? "S.x" : "Settings.x") + ",y:31)"
+    ];
+    const block = scope === "Root" ? body : ["group Outer {", "  group Inner {", ...body.map(line => "    " + line), "  }", "}"];
+    return ["nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x:23)",
+      ...(scope === "Module"
+        ? ["export module Ear(S:lib::Config) {", ...block.map(line => "  " + line), "}",
+          "module Other() {", "  point P = coordinate(x:80,y:92)", "  line L = segment(start:(0,0),end:(90,0))", "}",
+          "example {", "  instance Demo = Ear(S:Settings)", "  instance Homonym = Other()", "}"]
+        : block), "instance Neighbor = lib::Mark()"].join("\n");
+  };
+  const textSlotStart = (source: string, slot: TextSlot) => slot === "anchor"
+    ? source.indexOf("anchor: <?>") + "anchor: ".length : source.indexOf("${<?>#length}") + 2;
+  const textAuditCases = ["complete", "anchor", "length", "dual-anchor", "dual-length"] as const;
+  it.each((["Root", "Group", "Module"] as const).flatMap(scope => textAuditCases.map(pick => ({ scope, pick }))))(
+    "#2628 scoped Text saved graph: $scope $pick", async ({ scope, pick }) => {
+      const source = textProbe(scope, pick === "complete" ? [] : pick.startsWith("dual-") ? ["anchor", "length"] : [pick as TextSlot]);
+      const picksAnchor = pick.endsWith("anchor");
+      const from = pick === "complete" ? source.indexOf("anchor: P")+"anchor: ".length
+        : picksAnchor ? source.indexOf("anchor: <?>")+"anchor: ".length : source.indexOf("${<?>#length}")+2;
+      const value = pick === "complete" ? "P" : "<?>";
+      await setupNative(source, from, value, async ({ run, replies, proof, doc, host, rust, emit, patches }) => {
+        const authority = pick === "complete"
+          ? await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument)
+          : await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
+        await run();
+        const visible = pick === "complete" ? authority?.compiled : authority?.compiled.unassignedReferenceDraft?.compiled;
+        if (!visible || !isLastGoodDslDocument(visible)) throw Error("Missing current scoped Text authority");
+        if (pick !== "complete") {
+          const state = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+          if (state.status !== "current" || state.owner !== "multi-document") throw Error("Missing saved Text graph");
+          const graph = state.snapshot.graph;
+          const authored = graph.nodes.get(graph.rootDocumentId)!.artifact;
+          const label = authored.parsed.statements.findIndex(row => row.kind === "element" && row.name === "Measured");
+          expect(authority?.compiled.unassignedReferenceDraft?.excludedStatementIds)
+            .toEqual(new Set([authored.statementIdByStatementIndex.get(label)]));
+          if (scope === "Module") {
+            const demoIndex = authored.parsed.statements.findIndex(row => row.kind === "moduleInstance" && row.name === "Demo");
+            const demoId = authored.statementIdByStatementIndex.get(demoIndex);
+            expect(demoId).toBeDefined();
+            for (const slot of authority?.compiled.graphUnassignedReferenceTargets?.get(label) ?? []) {
+              expect(slot.exampleInstanceIds).toEqual([demoId]);
+            }
+          }
+          const literal = source.indexOf("literal <?>") + "literal <?>".length;
+          expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, literal)).toBeNull();
+          expect(visible.moduleRuntimeContext?.graph.rootSource).toBe(graph.rootSource);
+          expect(visible.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(graph.dependencyFingerprints);
+          expect(graph.dependencyFingerprints.size).toBe(1);
+          const formal = state.snapshot.formalOutput ?? compileDslDocument(source, {
+            sourcePurpose: "formal-output", preparsed: authored.parsed, sourceRevision: graph.rootSource.sourceRevision,
+            assignedStatementIds: authored.statementIdByStatementIndex, moduleRuntimeContext: visible.moduleRuntimeContext
+          });
+          expect(formal.diagnostics.some(item => item.severity === "error")).toBe(true);
+          if ("compiled" in formal) expect(formal.compiled?.unassignedReferenceDraft).toBeUndefined();
+          else expect(formal.unassignedReferenceDraft).toBeUndefined();
+        }
+        const result = evaluationPayloadToResult(await rust.evaluate(visible.document.elements,
+          buildEvaluationOptions({ compiledDocument:visible,evaluationLimitIndex:undefined })));
+        expect(result.errors).toEqual([]);
+        const areas = [...result.computedGeometry.values()];
+        expect(areas.find(shape=>shape.name==="Independent")).toMatchObject({kind:"point",x:23,y:31});
+        expect(areas.find(shape=>shape.name==="Fixed")).toMatchObject({kind:"point",x:31,y:41});
+        if (pick === "complete") {
+          expect(areas.find(shape=>shape.name==="Measured")).toMatchObject({kind:"text",text:"literal <?> | 40",anchor:{x:0,y:2}});
+          const shape = areas.find(area=>area.name==="Measured")!;
+          const labelIndex = visible.statements.findIndex(row=>row.kind==="element"&&row.name==="Measured");
+          const statementMap = visible.statementMap;
+          if (scope === "Module") {
+            expect(statementMap.elementIdByStatementIndex.get(labelIndex)).toBeUndefined();
+            expect(sourceOwnerForRuntimeElementId(visible,shape.elementId)).toMatchObject({
+              kind:"moduleBody",sourceStatementId:statementMap.statementIdByStatementIndex?.get(labelIndex),
+              source:{kind:"root-current",documentId:visible.moduleRuntimeContext?.rootDocumentId}
+            });
+            expect(visible.moduleMaterialization?.originByRuntimeElementId.get(shape.elementId)?.instancePath).toHaveLength(1);
+          } else {
+            expect(statementMap.elementIdByStatementIndex.get(labelIndex)).toBe(shape.elementId);
+          }
+          return;
+        }
+        expect(areas.find(shape=>shape.name==="Measured")).toBeUndefined();
+        const request = await vi.waitFor(()=>{
+          const packet = replies().findLast(item=>item.type==="referencePickStartRequest");
+          if (!packet?.graphSnapshot) throw new Error("No registered Text Pick request");
+          return packet;
+        });
+        expect(request.targetProof).toMatchObject({range:proof,oldText:value,expectedGeometryInterface:picksAnchor?"point":"path"});
+        const started=request.graphSnapshot!.result;
+        const candidate=picksAnchor?"P":"L";
+        expect(started.candidateReferences).toContainEqual({base:candidate});
+        expect(started.candidateReferences).not.toContainEqual({base:picksAnchor?"L":"P"});
+        await emit(started);
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:candidate}]});
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:candidate}]));
+        expect(doc.getText()).toBe(source.slice(0,from)+candidate+source.slice(proof.to));
+      });
+    });
+  const startTextPick = async (rig: Parameters<Parameters<typeof setupNative>[3]>[0], slot: TextSlot) => {
+    const source = rig.doc.getText();
+    const from = textSlotStart(source, slot), to = from + "<?>".length;
+    const start = rig.doc.positionAt(from), end = rig.doc.positionAt(to);
+    Object.assign(rig.editor.selection, { anchor: start, active: end, start, end, isEmpty: false });
+    rig.editor.selections = [rig.editor.selection];
+    const before = rig.replies().filter(reply => reply.type === "referencePickStartRequest").length;
+    await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(
+      rig.doc as unknown as vscode.TextDocument, to))?.documentVersion).toBe(rig.doc.version));
+    await rig.acknowledge();
+    await rig.run();
+    const request = await vi.waitFor(() => {
+      const replies = rig.replies().filter(reply => reply.type === "referencePickStartRequest");
+      const latest = replies.at(-1);
+      if (replies.length <= before || !latest?.graphSnapshot) throw Error("Missing native Text Pick request");
+      return latest;
+    });
+    const result = request.graphSnapshot!.result;
+    const replacement = slot === "anchor" ? "P" : "L";
+    expect(request.targetProof).toMatchObject({ range: { from, to }, expectedGeometryInterface: slot === "anchor" ? "point" : "path" });
+    await rig.emit(result);
+    return { result, from, to, replacement, complete: () => rig.emit({
+      ...result, status: "confirmed", resultKind: "geometry", references: [{ base: replacement }]
+    }) };
+  };
+
+  it.each((["Group", "Module"] as const).flatMap(scope => (["anchor", "length"] as const).map(first => ({ scope, first }))))(
+    "#2628 scoped Text saved graph: $scope fills $first first with one edit per role", async ({ scope, first }) => {
+    const roles = [first, first === "anchor" ? "length" : "anchor"] as const;
+    const source = textProbe(scope, roles);
+    await setupNative(source, textSlotStart(source, roles[0]), "<?>", async rig => {
+      const canceled = await startTextPick(rig, roles[0]);
+      await rig.emit({ ...canceled.result, status: "canceled" });
+      await canceled.complete();
+      expect(rig.doc.getText()).toBe(source);
+      expect(rig.patches).toEqual([]);
+      let undoSource = source;
+      for (const [step, slot] of roles.entries()) {
+        undoSource = rig.doc.getText();
+        const pick = await startTextPick(rig, slot);
+        await pick.complete();
+        await vi.waitFor(() => expect(rig.patches).toHaveLength(step + 1));
+        expect(rig.patches[step]).toEqual({ from: pick.from, to: pick.to, text: pick.replacement });
+        expect(rig.doc.getText()).toBe(undoSource.slice(0, pick.from) + pick.replacement + undoSource.slice(pick.to));
+      }
+      expect(rig.doc.getText()).toBe(textProbe(scope, []));
+      const native = rig.doc as unknown as vscode.TextDocument;
+      const completed = await vi.waitFor(async () => {
+        const snapshot = await rig.host.languageSemanticSnapshotFor(native);
+        if (!snapshot?.compiled.document || !isLastGoodDslDocument(snapshot.compiled)) throw Error("Missing completed Text");
+        return snapshot.compiled;
+      });
+      const output = evaluationPayloadToResult(await rig.rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
+      expect(output.errors).toEqual([]);
+      expect([...output.computedGeometry.values()].find(shape => shape.name === "Measured"))
+        .toMatchObject({ kind: "text", text: "literal <?> | 40", anchor: { x: 0, y: 2 } });
+      rig.doc.setSourceText(undoSource);
+      rig.doc.version++;
+      emitDocumentChange(rig.doc, 1);
+      await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(
+        native, textSlotStart(undoSource, roles[1]) + "<?>".length))?.compiled.unassignedReferenceDraft).toBeDefined());
+    });
+  });
+
+  it("#2628 scoped Text saved graph: resumes the remaining Module role after saving and reopening", async () => {
+    const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2628-text-reopen-")));
+    const source = textProbe("Module", ["anchor", "length"]);
+    let original: TestDocument | undefined;
+    try {
+      await setupNative(source, textSlotStart(source, "length"), "<?>", async rig => {
+        original = rig.doc;
+        await (await startTextPick(rig, "length")).complete();
+        await vi.waitFor(() => expect(rig.doc.getText()).toBe(textProbe("Module", ["anchor"])));
+        await writeFile(join(dir, "root.nui"), rig.doc.getText());
+      }, dir);
+      const saved = await readFile(join(dir, "root.nui"), "utf8");
+      await setupNative(saved, textSlotStart(saved, "anchor"), "<?>", async rig => {
+        expect(rig.doc).not.toBe(original);
+        expect(rig.doc.uri.toString()).toBe(original?.uri.toString());
+        await (await startTextPick(rig, "anchor")).complete();
+        await vi.waitFor(() => expect(rig.patches).toHaveLength(1));
+        expect(rig.doc.getText()).toBe(textProbe("Module", []));
+      }, dir);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["stale dependency", "missing Rust Text"] as const)("#2628 scoped Text saved graph: refuses %s at completion", async failure => {
+    const source = textProbe("Module", ["anchor"]);
+    await setupNative(source, textSlotStart(source, "anchor"), "<?>", async rig => {
+      const pick = await startTextPick(rig, "anchor");
+      let intervened = false;
+      mocks.evaluateRust = async input => {
+        const result = await rig.rust.evaluateInput(input);
+        const label = input.elements.find(element => element.name === "Measured");
+        if (label && !intervened) {
+          expect(result.errors).toEqual([]);
+          expect(result.computedGeometry.find(shape => shape.elementId === label.id))
+            .toMatchObject({ kind: "text", text: "literal <?> | 40", anchor: { x: 0, y: 2 } });
+          intervened = true;
+          if (failure === "stale dependency") await writeFile(rig.savedPath, library.replace("31,y:41", "39,y:41"));
+          else return { ...result, computedGeometry: result.computedGeometry.filter(shape => shape.elementId !== label.id) };
+        }
+        return result;
+      };
+      const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+      await pick.complete();
+      await vi.waitFor(() => expect(intervened &&
+        (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore ||
+          rig.replies().some(reply => reply.type === "referencePickCancelRequest"))).toBe(true));
+      expect(rig.patches).toEqual([]);
+      expect(rig.doc.getText()).toBe(source);
+    });
+  });
+
+  it.each(["Group", "Module"] as const)("#2628 scoped Text saved graph: %s picks an ordinary label anchor without a measurement", async scope => {
+    const source = textProbe(scope, ["anchor"]).replace(" | ${L#length}", "");
+    const from = textSlotStart(source, "anchor");
+    await setupNative(source, from, "<?>", async rig => {
+      await (await startTextPick(rig, "anchor")).complete();
+      await vi.waitFor(() => expect(rig.patches).toEqual([{ from, to: from + "<?>".length, text: "P" }]));
+      const current = await rig.host.languageSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument);
+      if (!current || !isLastGoodDslDocument(current.compiled)) throw Error("Missing completed ordinary Text");
+      const result = evaluationPayloadToResult(await rig.rust.evaluate(current.compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: current.compiled, evaluationLimitIndex: undefined })));
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].find(shape => shape.name === "Measured"))
+        .toMatchObject({ kind: "text", text: "literal <?>", anchor: { x: 0, y: 2 } });
+    });
+  });
+
+  it("#2628 scoped Text saved graph: rejects multiple direct occurrences and a non-geometry length sibling", async () => {
+    const source = textProbe("Module", ["length"]);
+    for (const invalid of [
+      source.replace("instance Demo = Ear(S:Settings)", "instance Demo = Ear(S:Settings)\n  instance Also = Ear(S:Settings)"),
+      source.replace("${<?>#length}", "${<?>#length} ${P#length}")
+    ]) {
+      await setupNative(invalid, textSlotStart(invalid, "length"), "<?>", async rig => {
+        expect(await rig.host.unassignedReferencePickSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument, rig.proof.to)).toBeNull();
+        await rig.run();
+        expect(rig.replies().some(reply => reply.type === "referencePickStartRequest")).toBe(false);
+        expect(rig.patches).toEqual([]);
+      });
+    }
+  });
+
   const moduleCopy = (src: string) => {
     const lines = src.trimEnd().split("\n");
     return [...lines.slice(0,2), "export module Ear(S: lib::Config) {", "  group outer {", "    group ear {",
@@ -27261,7 +27587,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       }, undefined, undefined, dependency);
     });
 
-  it.each([["startPoint","From","To","point"],["Bottom","B","A","path"]] as const)(
+  it.each([["startPoint","From","To","point"],["Bottom","B","A","path"],["Bottom","B","From","path"]] as const)(
     "complete saved graph: registered Pick precisely replaces %s", async (key,old,chosen,type) => {
       await setupNative(complete,key,old,async ({run,replies,proof,doc,emit,patches})=>{
         await run();
@@ -27294,10 +27620,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   it.each([
     ["missing linear source", "Bottom: Missing"],
-    ["wrong geometry type", "Bottom: From"],
+    ["scalar source", "Bottom: Distance"],
     ["unassigned scalar", "Bottom: B"]
   ] as const)("does not hide an unrelated error on the same %s copy", async (name, bottom) => {
     const invalid = holes.replace("Bottom: <?>", bottom)
+      .replace("transformCopy Copy(", "const Distance: number = 10\ntransformCopy Copy(")
       .replace("endPoint: <?>,", name === "unassigned scalar" ? "endPoint: To, scale: <?>," : "endPoint: To,");
     await setupNative(invalid, "Top", "<?>", async ({ run, replies, doc, proof, host, patches }) => {
       expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();

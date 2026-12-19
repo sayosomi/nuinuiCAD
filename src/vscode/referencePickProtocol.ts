@@ -28,6 +28,7 @@ import {
  */
 export type VscodeReferencePickTargetProof = {
   sourceAnchor: Pick<DslReferencePickSourceAnchor, "statementIndex" | "statementRange">;
+  copySource?: true;
   expectedGeometryInterface: ModuleGeometryInterfaceType;
   role: DslReferencePickTarget["role"];
   multiplicity: DslReferencePickTarget["multiplicity"];
@@ -177,6 +178,7 @@ export const referencePickTargetProofFor = (
       statementIndex: target.sourceAnchor.statementIndex,
       statementRange: { ...target.sourceAnchor.statementRange }
     },
+    ...(target.copySource ? { copySource: true as const } : {}),
     expectedGeometryInterface: target.expectedGeometryInterface,
     role: target.role,
     multiplicity: target.multiplicity,
@@ -200,6 +202,7 @@ export const referencePickTargetMatchesProof = (
   return (
     anchor.statementIndex === expectedAnchor.statementIndex &&
     sameStatementRange(anchor.statementRange, expectedAnchor.statementRange) &&
+    target.copySource === proof.copySource &&
     target.expectedGeometryInterface === proof.expectedGeometryInterface &&
     target.role === proof.role &&
     target.multiplicity === proof.multiplicity &&
@@ -460,6 +463,7 @@ export const sameReferencePickTargetProof = (
   (!left || !right) ? left === right :
   left.sourceAnchor.statementIndex === right.sourceAnchor.statementIndex &&
   sameStatementRange(left.sourceAnchor.statementRange, right.sourceAnchor.statementRange) &&
+  left.copySource === right.copySource &&
   left.expectedGeometryInterface === right.expectedGeometryInterface &&
   left.role === right.role &&
   left.multiplicity === right.multiplicity &&

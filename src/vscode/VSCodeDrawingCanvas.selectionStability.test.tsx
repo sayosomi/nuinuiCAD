@@ -1904,10 +1904,17 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     });
   });
 
-  it("#1761 uses a confirmed local frame for native copy and invalidates A→B→A before clipboard confirmation", async () => {
-    useCadDocumentStore.getState().replaceTextDocument(baseline, { currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true });
+  it.each([false, true])("#1761 uses a confirmed local frame and invalidates A→B→A (transformCopy $0)", async transformed => {
+    const source = transformed ? [
+      "nui 1", "module Ear() {", "  line B = segment(start: (0, 0), end: (8, 0))",
+      "  transformCopy moved(startPoint: (0, 0), endPoint: (10, 5), parts: [A: B])",
+      "  export { outer: moved.A }", "}", "example {", "  instance ear = Ear()", "}"
+    ].join("\n") : baseline;
+    useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true });
     const before = useCadDocumentStore.getState();
-    const evalResult = evaluateElements(before.elements);
+    const evalResult = evaluateElements(before.elements, buildEvaluationOptions({
+      compiledDocument: before.doc!, evaluationLimitIndex: undefined
+    }));
     const frame = evaluationState(evalResult, before.compiledDocumentRevision, before.compiledDocumentRevision);
     const canvasRef = createRef<VSCodeDrawingCanvasHandle>();
     const focusRef = createRef<HTMLDivElement>();
@@ -1925,7 +1932,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
       surfaceFeedbackIncarnationId="canvas-incarnation"
       postCanonicalSourceText={edit}
       postCanvasReferenceCopy={post}
-      isCanvasReferenceCopyAuthorityCurrent={identity => identity.normalizedSource === baseline}
+      isCanvasReferenceCopyAuthorityCurrent={identity => identity.normalizedSource === source}
       currentReferencePickAuthorityFor={() => null}
     />);
     const originalViewport = useCadUiStore.getState().canvasViewport;
@@ -1936,8 +1943,10 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
         message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === a
     );
     const proof = findProof();
-    expect(proof?.localLeaves?.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining(["A", "A#x", "A#y"]));
-    const leaf = proof?.localLeaves?.find(candidate => candidate.sourceText === "A#x");
+    expect(proof?.localLeaves?.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining(
+      transformed ? ["ear.outer", "ear.outer#end", "ear.outer#length"] : ["A", "A#x", "A#y"]
+    ));
+    const leaf = proof?.localLeaves?.find(candidate => candidate.sourceText === (transformed ? "ear.outer" : "A#x"));
     if (!proof || !leaf) throw new Error("Missing selected Canvas leaf");
     act(() => canvasRef.current?.receiveCanvasReferenceCopy?.({
       type: "canvasReferenceCopyProofResult", generation: proof.generation, leaves: [leaf]
@@ -1966,7 +1975,7 @@ describe("VSCodeDrawingCanvas transient invalid-source selection presentation", 
     expect(post).not.toHaveBeenCalledWith({ ...confirm, type: "canvasReferenceCopyConfirmed" });
     expect(useCadUiStore.getState().canvasViewport).toEqual(originalViewport);
     expect(useCadDocumentStore.getState().selectionPast).toEqual(originalHistory);
-    expect(useCadDocumentStore.getState().sourceText).toBe(baseline);
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
     expect(edit).not.toHaveBeenCalled();
   });
 

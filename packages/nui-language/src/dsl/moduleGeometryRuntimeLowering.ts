@@ -289,6 +289,11 @@ export const lowerAliasWithPointKey = (alias: GeometryAlias, pointKey: string | 
   if (!pointKey) return alias;
   if (alias.kind === "geometryCarry") return { ...alias, pointKey };
   if (alias.kind === "value" || alias.kind === "mappedValue") return { ...alias, geometryType: "point", pointKey };
+  if (alias.kind === "forGroupOccurrence") {
+    return !alias.pointKey && alias.geometryType !== "point" && isLineEndpointPointKey(pointKey)
+      ? { ...alias, geometryType: "point", pointKey }
+      : undefined;
+  }
   if (alias.kind !== "line") return undefined;
   return { kind: "point", anchor: { ...derivedAnchor(alias.elementId, pointKey), ...(alias.stagePath ? { stagePath: alias.stagePath } : {}) }, stagePath: alias.stagePath };
 };

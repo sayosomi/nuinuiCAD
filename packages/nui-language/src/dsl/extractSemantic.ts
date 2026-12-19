@@ -21,7 +21,9 @@ export const analyzeExtractMember = (
 ): { value: ModuleGeometryValueSemantic; sites: ModuleGeometryReferenceSite[]; scalarSites: ModuleScalarExpressionSite[] } => {
   const arg = (key: string) => statement.attrs.find(a => a.key === key)?.value ?? "";
   const span = (key: string) => statement.payloadSpans[key] ?? statement.keywordSpan;
-  const source = resolve(arg("source"), span("source"), "path");
+  const point = statement.category === "point";
+  const declaredInterfaceType = point ? "point" : "path";
+  const source = resolve(arg("source"), span("source"), declaredInterfaceType);
   const bound = (key: "left" | "right") => {
     const raw = arg(key);
     return raw === "start" || raw === "end" ? raw : resolve(raw, span(key), "point");
@@ -58,14 +60,14 @@ export const analyzeExtractMember = (
     construction = { kind: "extractInterval", span: { start: span("left").start, end: span("right").end }, source, left, right };
   }
   const value: ModuleGeometryValueSemantic = {
-    statementId, statementIndex, name: statement.name, declaredInterfaceType: "path", declaredValueType: { kind: "path" },
+    statementId, statementIndex, name: statement.name, declaredInterfaceType, declaredValueType: { kind: declaredInterfaceType },
     ownerModuleDefinitionStatementId: ownerId, ownerModuleDefinitionStatementIndex: ownerIndex,
     exported: false, initializer: null, valueExpression: null, backingTarget: null,
     construction
   };
   const own: ModuleGeometryReferenceSemantic = {
-    source: arg("source"), span: span("source"), expectedGeometryKind: "line", role: "lineReference", coordinate: null, resolution: "resolved",
-    target: { kind: "geometryValue", statementId, statementIndex, declaredInterfaceType: "path", backingTarget: null,
+    source: arg("source"), span: span("source"), expectedGeometryKind: point ? "point" : "line", role: point ? "pointReference" : "lineReference", coordinate: null, resolution: "resolved",
+    target: { kind: "geometryValue", statementId, statementIndex, declaredInterfaceType, backingTarget: null,
       ownerModuleDefinitionStatementId: ownerId, ownerModuleDefinitionStatementIndex: ownerIndex }
   };
   const sites: ModuleGeometryReferenceSite[] = [{ parameterKey: "source", span: span("source"), reference: own, runtimeOnly: true }];

@@ -22,7 +22,7 @@ export type CopyPathTransform =
       axis2: Point;
     };
 
-const transformPoint = (point: Point, transform: CopyPathTransform): Point | null => {
+export const transformPoint = (point: Point, transform: CopyPathTransform): Point | null => {
   if (transform.kind === "transform") {
     const moved = {
       x: point.x + transform.endPoint.x - transform.startPoint.x,

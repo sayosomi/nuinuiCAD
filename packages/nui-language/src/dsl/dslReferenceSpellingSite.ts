@@ -258,7 +258,7 @@ const namedOperands = (
       if (typeof construction.left !== "string" && !add(part.leftSpan, "point", construction.left)) return [];
       if (typeof construction.right !== "string" && !add(part.rightSpan, "point", construction.right)) return [];
     } else if (part.kind === "source" && construction?.kind === "transformCopy") {
-      if (!add(part.sourceSpan, "path", construction.source) ||
+      if (!add(part.sourceSpan, construction.source.expectedGeometryKind === "point" ? "point" : "path", construction.source) ||
           !add(head.payloadSpans.startPoint, "point", construction.startPoint)) return [];
       if (head.payloadSpans.endPoint && !add(head.payloadSpans.endPoint, "point", construction.endPoint)) return [];
     } else return [];
