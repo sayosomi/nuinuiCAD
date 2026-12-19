@@ -290,7 +290,7 @@ export const projectGraphUnassignedReferenceDraft = (
           (diagnostic.code === "invalid-source-reference" ||
             marker.allowsScalarMarkerDiagnostic && diagnostic.code === "module-unexpected-token") &&
           segment.from >= marker.from && segment.to <= marker.to))))) return;
-  const moduleEdges = importedUnassignedModuleGeometryEdges(context);
+  const moduleEdges = importedUnassignedModuleGeometryEdges(context, !!moduleAngle);
   if (!moduleEdges) return;
   const consumers = new Map<string, Set<string>>();
   const link = (producer: string, consumer: string) => {
@@ -390,7 +390,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const projectedRoot = projectedContext.analysisFor(projectedContext.rootDocumentId);
   if (!projectedRoot || JSON.stringify(exportKeys(root.moduleSemanticAnalysis, excluded)) !==
     JSON.stringify(exportKeys(projectedRoot))) return;
-  const retainedModuleEdges = importedUnassignedModuleGeometryEdges(projectedContext);
+  const retainedModuleEdges = importedUnassignedModuleGeometryEdges(projectedContext, !!moduleAngle);
   if (!retainedModuleEdges ||
       JSON.stringify(retainedModuleEdges) !== JSON.stringify(moduleEdges.filter(edge => !excluded.has(edge.consumerId)))) return;
   const projected = compile(parsed, {

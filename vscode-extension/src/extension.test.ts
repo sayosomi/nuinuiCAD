@@ -27947,11 +27947,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...Array.from({ length: depth }, () => "}"),
       ...(exampleReader ? [`export { Public: ${after} }`] : []),
       "}", "example {", ...calls,
-      ...(exampleReader ? ["point Reader = offset(from: Live.Public, dx:1, dy:1)"] : []),
-      "instance Saved = lib::Mark()", "}", ""
+      ...(exampleReader ? ["group Readback {",
+        ...(ordinal === 1 && depth === 2 ? ["const PublicX: number = Live.Public#x",
+          "point Reader = coordinate(x: PublicX+1,y:13)"] : depth === 1 ?
+          ["point Reader = offset(from: Live.Public, dx:1, dy:1)"] :
+          ["point Reader = coordinate(x: Live.Public#x + 1,y:13)"]),
+        "point ReaderTail = offset(from: Reader, dx:2, dy:3)", "}"] : []),
+      "instance Saved = lib::Mark()",
+      ...(exampleReader ? ["point SavedRead = coordinate(x: Saved.Public#x,y:41)"] : []), "}", ""
     ].join("\n");
   };
-  const moduleAngleLibrary = library + "export module Follow(X: number) {\n point FollowingPoint = coordinate(x:X,y:14)\n}\n";
+  const moduleAngleLibrary = library.replace("point Fixed = coordinate(x: 31,y:41)",
+    "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }") + "export module Follow(X: number) {\n point FollowingPoint = coordinate(x:X,y:14)\n}\n";
   it.each([[0, 0, 90], [1, 1, 270], [2, 0, 90], [2, 1, 270]] as const)(
     "#2628 saved Module angle uses the exact direct occurrence at depth %s, operand %s",
     async (depth, ordinal, angle) => {
@@ -27971,7 +27978,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect([...draft.excludedStatementIds].map(id => {
           const at = authored.compiled.statementMap?.statementIndexByStatementId?.get(id);
           return at === undefined ? undefined : authored.compiled.statements[at]?.name;
-        }).sort()).toEqual(["After", "C", "Follower", "Measured", "MeasuredLength", "MeasuredLine", "Reader", "Tail", "Turn"]);
+        }).sort()).toEqual(["After", "C", "Follower", "Measured", "MeasuredLength", "MeasuredLine",
+          ...(ordinal === 1 && depth === 2 ? ["PublicX"] : []), "Reader", "ReaderTail", "Tail", "Turn"]);
         const evaluate = async (compiled: LastGoodDslDocument) => {
           const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
             buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
@@ -27982,6 +27990,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(before.filter(g => g.name === "A").map(g => g.kind === "point" ? [g.x, g.y] : undefined))
           .toEqual(expect.arrayContaining([[-25, 4], [0, 0], [31, 17]]));
         expect(before.some(g => g.name === "After" || g.name === "Tail")).toBe(false);
+        expect(before.find(g => g.name === "SavedRead")).toMatchObject({ kind: "point", x: 31, y: 41 });
         const open = async (prior?: number) => {
           await run();
           return vi.waitFor(() => {
@@ -28023,7 +28032,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(after.find(g => g.name === "MeasuredLength")).toMatchObject({ kind: "text", text: String(angle) });
         expect(after.find(g => g.name === "FollowingPoint")).toMatchObject({ kind: "point", x: angle, y: 14 });
         expect(after.find(g => g.name === "Reader")).toMatchObject({ kind: "point", x: angle+1, y: 13 });
-        expect(after.filter(g => !["After", "Tail", "C", "MeasuredLength", "MeasuredLine", "FollowingPoint", "Reader"].includes(g.name)))
+        expect(after.find(g => g.name === "ReaderTail")).toMatchObject({ kind: "point", x: angle+3, y: 16 });
+        expect(after.filter(g => !["After", "Tail", "C", "MeasuredLength", "MeasuredLine", "FollowingPoint", "Reader", "ReaderTail"].includes(g.name)))
           .toEqual(before);
         await undo();
         expect(doc.getText()).toBe(source);
