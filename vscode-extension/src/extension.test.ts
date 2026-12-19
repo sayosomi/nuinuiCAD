@@ -27275,6 +27275,144 @@ describe("#2565 registered Move to Another Group", () => {
     }
   };
 
+  it.each([
+    "shadowed argument", "bare argument", "explicit unchanged Layer", "inherited Layer change",
+    "collision", "expired dependency", "compound argument", "compound argument ja"
+  ] as const)(
+    "#2710 registered move preserves the public slot and the named point argument: %s", async scenario => {
+      const explicitLayer = scenario === "explicit unchanged Layer";
+      const changedLayer = scenario === "inherited Layer change";
+      const declaration = `    point top${explicitLayer ? " in Keeper" : ""} = offset(from: Base.Anchor, dx: 1, dy: 3) // point comment`;
+      const shadow = scenario !== "bare argument";
+      const child = shadow ? "top" : "Child";
+      const compound = scenario.startsWith("compound argument");
+      const ja = scenario === "compound argument ja";
+      const authoredArgument = compound ? "face::top + (1, 0)" : "face::top";
+      const library = [
+        "nui 1", "export module Seed(X: number) {", "  point Anchor = coordinate(x: X, y: 0)", "  export { Anchor }", "}"
+      ].join("\n");
+      const source = [
+        "nui 1", 'import "./lib.nui" as Lib', "point top = coordinate(x: 900, y: 40)",
+        "module Small(base: point) {", "  point N = offset(from: base, dx: 1, dy: 2)", "  export { N }", "}",
+        "module Face(X: number) {", "  instance Base = Lib::Seed(X: X)",
+        ...(explicitLayer || changedLayer ? ["  layer Keeper", "  layer Parent"] : []),
+        ...(scenario === "collision" ? ["  point top = coordinate(x: 23, y: 17)"] : []),
+        ...(scenario === "shadowed argument" ? [
+          "  group Other {", "    point top = coordinate(x: 32, y: 19)", "  }"
+        ] : []),
+        explicitLayer || changedLayer ? "  group face in Parent {" : "  group face {", declaration, "  }",
+        "  group notch {",
+        ...(ja ? [`    instance ${child} = Small(`, `      base: ${authoredArgument}`, "    )"]
+          : [`    instance ${child} = Small(base: ${authoredArgument})`]),
+        ...(scenario === "shadowed argument" ? ["    instance Decoy = Small(base: Other::top + (1, 0))"] : []),
+        `    point Use = offset(from: ${child}.N, dx: 1, dy: 0)`, "  }",
+        "  export { top: face::top, PublicRead: notch::Use }", "}",
+        "instance One = Face(X: 2)", "instance Two = Face(X: 7)",
+        "point R1 = offset(from: One.top, dx: 0, dy: 1)", "point R2 = offset(from: Two.top, dx: 0, dy: 1)"
+      ].join(ja ? "\r\n" : "\n");
+      await inRegisteredHost(async ({ doc, editor, command, host, libPath }) => {
+        if (ja) mocks.displayLanguage = "ja-JP";
+        const native = doc as unknown as vscode.TextDocument;
+        const capture = async (text: string) => vi.waitFor(async () => {
+          const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== text.replace(/\r\n/g, "\n")) {
+            throw new Error("Missing current saved Module snapshot");
+          }
+          return compiled;
+        });
+        const before = await capture(source);
+        const provider = mocks.codeActionRegistrations.find(reg => reg.providedCodeActionKinds.includes("refactor.move"))!.provider as vscode.CodeActionProvider;
+        const actions = await provider.provideCodeActions(native, undefined as never, {
+          diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: "refactor.move" as unknown as vscode.CodeActionKind
+        }, { isCancellationRequested: false } as vscode.CancellationToken);
+        const invocation = actions?.flatMap(action =>
+          typeof action.command === "object" && action.command.command === "nuinuiCAD.moveElementToGroup"
+            ? [action.command] : []
+        )[0];
+        expect(invocation).toBeDefined();
+        mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => {
+          if (scenario === "expired dependency") await writeFile(libPath, library + "\n// saved revision changed\n");
+          return rows.find(row => row.label === (ja ? "Module本体（グループ外）" : "Module body (outside groups)"));
+        });
+        if (scenario === "shadowed argument") {
+          if (!invocation) throw new Error("Missing registered Move code action");
+          await commandHandlerFor(invocation.command)!(...(invocation.arguments ?? []));
+        } else await command();
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+        if (scenario !== "shadowed argument" && scenario !== "bare argument" && !explicitLayer) {
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(source);
+          if (compound) {
+            expect(await readFile(libPath, "utf8")).toBe(library);
+            const row = source.split("\n").findIndex(line => line.includes(`base: ${authoredArgument}`));
+            const column = source.split("\n")[row]!.indexOf(authoredArgument) + 1;
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(ja
+              ? `nuinuiCAD: 引数「base」（${row + 1}行${column}列）は移動する点を含む式です。点の参照を単独で指定した場合にのみ書き換えられます。 変更はありません。`
+              : `nuinuiCAD: The argument “base” (line ${row + 1}, column ${column}) uses the moved point in an expression. Only a standalone point reference can be rewritten. Nothing was changed.`);
+            return;
+          }
+          expect(mocks.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(
+            scenario === "expired dependency" ? /Source changed.+Nothing was moved/
+              : changedLayer ? /Layer.+Nothing was changed/ : /Nothing was changed/
+          ));
+          return;
+        }
+
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+        const edits = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
+          [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const
+        ).sort((a, b) => b[0] - a[0]);
+        const changed = edits.reduce((text, [start, end, replacement]) => text.slice(0, start) + replacement + text.slice(end), source);
+        expect(changed).toBe(source
+          .replace(`${declaration}\n  }`, `  }\n${declaration.slice(2)}`)
+          .replace("base: face::top", `base: ${shadow ? "module::top" : "top"}`)
+          .replace("export { top: face::top, PublicRead: notch::Use }", "export { top: top, PublicRead: notch::Use }"));
+        expect(await readFile(libPath, "utf8")).toBe(library);
+
+        const rust = createRustStdioParityClient(process.cwd(), {
+          prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+        });
+        try {
+          const evaluate = async (compiled: Awaited<ReturnType<typeof capture>>) => {
+            if (explicitLayer) {
+              const movedIndex = compiled.statements.findIndex(statement =>
+                statement.kind === "element" && statement.name === "top" && statement.construction === "offset");
+              expect(compiled.sourceLexicalNamespace?.layerMembershipsByStatementIndex.get(movedIndex))
+                .toMatchObject({ layerName: "Keeper", explicit: true });
+            }
+            const payload = await rust.evaluate(compiled.document.elements, buildEvaluationOptions({
+              compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+            }));
+            const result = evaluationPayloadToResult(payload);
+            expect(result.errors).toEqual([]);
+            expect(result.geometryValueErrors).toEqual([]);
+            const points = [...result.computedGeometry.values()].flatMap(item => item.kind === "point" &&
+              ["Use", "R1", "R2"].includes(item.name ?? "") ? [[item.name, item.x, item.y]] : []);
+            expect(points).toEqual([["Use", 5, 5], ["Use", 10, 5], ["R1", 3, 4], ["R2", 8, 4]]);
+            return {
+              geometry: [...result.computedGeometry], baseOrder: payload.instanceBaseGeometry,
+              execution: compiled.moduleMaterialization?.executionStatements.map(entry => [entry.runtimeElementId, entry.sourceStatementId]),
+              dependency: compiled.typedDependencyGraph?.edges.map(edge => JSON.stringify(
+                [edge.kind, edge.from, edge.to, edge.requiredness, edge.activation],
+                (key, value) => key === "statementIndex" ? undefined : value
+              )).sort()
+            };
+          };
+          const expected = await evaluate(before);
+          for (const [bytes, reason] of [[changed, undefined], [source, 1], [changed, 2]] as const) {
+            doc.setSourceText(bytes);
+            doc.version++;
+            doc.isDirty = true;
+            emitDocumentChange(doc, reason);
+            expect(await evaluate(await capture(bytes))).toEqual(expected);
+          }
+        } finally {
+          await rust.dispose();
+        }
+      }, source, true, { focus: declaration, name: "top", type: "offsetPoint", library });
+    }
+  );
+
   it("permits one exact same-Module edit on a clean saved graph", async () => {
     await inRegisteredHost(async ({doc, editor, libPath, command, host}) => {
       const native = doc as unknown as vscode.TextDocument;
