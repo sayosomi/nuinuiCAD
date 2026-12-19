@@ -27779,6 +27779,138 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  it.each([0, 1])("#2628 saved root angle keeps its graph and picks only its exact point at ordinal %s", async ordinal => {
+    const expression = ordinal === 0 ? "angle(<?>, B)" : "angle(B, <?>)";
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib',
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 20)",
+      "group Sibling {", "  point A = coordinate(x: 41, y: 19)", "}",
+      `const Turn: number = ${expression}`,
+      "point After = coordinate(x: Turn, y: 12)",
+      "point Tail = offset(from: After, dx: 3, dy: 5)",
+      "instance Saved = lib::Mark()", ""
+    ].join("\n");
+    const exportedLibrary = library.replace("point Fixed = coordinate(x: 31,y:41)",
+      "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }");
+    const completedSource = source.replace("<?>", "A");
+    const expected = ordinal === 0 ? 90 : 270;
+    const evalDrawables = async (compiled: LastGoodDslDocument, rust: ReturnType<typeof createRustStdioParityClient>) => {
+      const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+      expect(result.errors).toEqual([]);
+      return [...result.computedGeometry.values()];
+    };
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, run, replies, proof, patches, emit, undo, acknowledge, savedPath }) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const state = host.diagnosticsStateFor(native);
+      if (state.status !== "current" || state.owner !== "multi-document") throw Error("Expected current saved graph");
+      const graph = state.snapshot.graph;
+      expect(graph.dependencyFingerprints.size).toBe(1);
+      expect(state.snapshot.formalOutput?.compiled?.unassignedReferenceDraft).toBeUndefined();
+      const opening = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
+      const draft = opening?.compiled.unassignedReferenceDraft;
+      if (!opening || !draft || !isLastGoodDslDocument(draft.compiled)) throw Error("Expected saved angle draft");
+      expect(opening.compiled.document).toBeNull();
+      expect(draft.compiled.moduleRuntimeContext?.graph.rootSource).toBe(graph.rootSource);
+      expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(graph.dependencyFingerprints);
+      expect([...draft.excludedStatementIds].map(id => {
+        const index = opening.compiled.statementMap?.statementIndexByStatementId?.get(id);
+        return index === undefined ? undefined : opening.compiled.statements[index]?.name;
+      }).sort()).toEqual(["After", "Tail", "Turn"]);
+      const before = await evalDrawables(draft.compiled, rust);
+      expect(before).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "point", name: "Fixed", x: 31, y: 41 }),
+        expect.objectContaining({ kind: "point", name: "A", x: 0, y: 0 }),
+        expect.objectContaining({ kind: "point", name: "A", x: 41, y: 19 })
+      ]));
+      const open = async (previous?: number) => {
+        await run();
+        return vi.waitFor(() => {
+          const request = replies().findLast(message => message.type === "referencePickStartRequest");
+          const result = request?.graphSnapshot?.result;
+          if (request?.mode !== "target-bound" || result?.status !== "started" || result.requestId === previous)
+            throw Error("Expected registered target-bound angle Pick");
+          expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: "point" });
+          expect(result.candidateReferences.map(ref => sourceReferenceText(ref, true)).sort()).toEqual(["A", "B"]);
+          return result;
+        });
+      };
+      let session = await open();
+      const selected = { base: "A" };
+      const confirm = () => emit({ ...session, status: "confirmed", resultKind: "geometry", references: [selected] });
+      if (ordinal === 0) {
+        await emit(session);
+        await emit({ ...session, status: "confirmed", resultKind: "geometry",
+          references: [{ base: "Saved.Public", authoredMember: { receiver: "Saved", name: "Public" } }] });
+        expect(patches).toEqual([]);
+        session = await open(session.requestId);
+        await emit(session);
+        await emit({ ...session, status: "canceled" });
+        await confirm();
+        expect(patches).toEqual([]);
+        session = await open(session.requestId);
+      }
+      await emit(session);
+      await confirm();
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+      expect(doc.getText()).toBe(completedSource);
+      const complete = await vi.waitFor(async () => {
+        const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== completedSource)
+          throw Error("Expected exact current completion");
+        return current;
+      });
+      const after = await evalDrawables(complete, rust);
+      expect(after).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: "point", name: "After", x: expected, y: 12 }),
+        expect.objectContaining({ kind: "point", name: "Tail", x: expected + 3, y: 17 })
+      ]));
+      expect(after.filter(g => g.name !== "After" && g.name !== "Tail")).toEqual(before);
+      await undo();
+      expect(doc.getText()).toBe(source);
+      if (ordinal === 0) {
+        await vi.waitFor(async () => expect((await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to))
+          ?.compiled.unassignedReferenceDraft).toBeDefined());
+        await acknowledge();
+        session = await open(session.requestId);
+        await emit(session);
+        await writeFile(savedPath, exportedLibrary + "// changed since Pick began\n");
+        await confirm();
+        expect(doc.getText()).toBe(source);
+        expect(patches).toEqual([{ ...proof, text: "A" }]);
+      }
+    }, undefined, undefined, exportedLibrary);
+    if (ordinal === 1) {
+      await setupNative(completedSource, source.indexOf("<?>"), "A", async ({ doc, host, rust }) => {
+        const compiled = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("Expected reopened saved angle");
+        expect((await evalDrawables(compiled, rust)).find(g => g.name === "After"))
+          .toMatchObject({ kind: "point", x: expected, y: 12 });
+      }, undefined, undefined, exportedLibrary);
+    }
+  });
+
+  it.each([
+    ["both missing", "const Turn: number = angle(<?>, <?>)"],
+    ["Group-owned", "group Other {\n  const Turn: number = angle(<?>, B)\n}"],
+    ["fixed operand from a saved instance", "const Turn: number = angle(<?>, Saved.Public)"],
+  ] as const)("#2628 saved root angle rejects %s without starting an edit", async (_, statement) => {
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib',
+      "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 20)",
+      "instance Saved = lib::Mark()", statement, ""
+    ].join("\n");
+    const dependency = library.replace("point Fixed = coordinate(x: 31,y:41)",
+      "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }");
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      await run();
+      expect(replies().every(message => message.type !== "referencePickStartRequest" || !message.graphSnapshot)).toBe(true);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    }, undefined, undefined, dependency);
+  });
+
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
     ...[false, true].flatMap(example => [0, 1, 2].map(depth =>

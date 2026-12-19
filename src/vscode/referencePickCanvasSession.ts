@@ -657,6 +657,7 @@ export const startVscodeReferencePickCanvasSession = ({
     ? edgeOwners?.get(1 - stageSlot.stageOrdinal) : undefined;
   const phaseOwners = stageSlot && (stageSlot.phase === "stageHeader" ? rootStagePhase?.targetOwnerIds : rootStagePhase?.pointOwnerIds);
   const moduleStage = authoringDraft ? compiled.unassignedReferenceDraft?.moduleStagePoint : undefined;
+  const savedRootAnglePoints = authoringDraft ? compiled.unassignedReferenceDraft?.savedRootAnglePoints : undefined;
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
@@ -665,6 +666,12 @@ export const startVscodeReferencePickCanvasSession = ({
         const index = compiled.statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
         const statementId = index === undefined ? undefined : compiled.statementMap?.statementIdByStatementIndex?.get(index);
         if (!statementId || !phaseOwners.has(statementId) || statementId === siblingOwner) return [];
+      }
+      if (savedRootAnglePoints) {
+        const options = candidate.options.filter(({ reference }) => reference.pointKey === undefined &&
+          reference.occurrenceIndex === undefined && !reference.authoredMember &&
+          savedRootAnglePoints.get(reference.base) === candidate.elementId);
+        return options.length ? [{ ...candidate, options }] : [];
       }
       if (!exampleInstances) return [candidate];
       const localOccurrence = referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances);

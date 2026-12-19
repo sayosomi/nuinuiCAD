@@ -2090,6 +2090,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if ((beforeDraft.missingScalarGeometryBindingId || beforeDraft.missingScalarGeometryCoordinateId) &&
         (!bindingOwner || bindingOwner === target.sourceAnchor.statementId) &&
         !isUnassignedScalarGeometryName(edit.replacement)) return false;
+    if (beforeDraft.savedRootAnglePoints && (!bindingOwner || bindingOwner !== target.sourceAnchor.statementId ||
+        !beforeDraft.savedRootAnglePoints.has(edit.replacement))) return false;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled) return false;
     const valid = await this.verifySavedUnassignedPickGraph(document, state.snapshot);
@@ -2177,7 +2179,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
-      if ((authoredExampleId || proveReleasedDrawables || releasesModuleMovement) && statement.kind === "element" && statement.type !== null &&
+      if ((authoredExampleId || proveReleasedDrawables || releasesModuleMovement || beforeDraft.savedRootAnglePoints) &&
+          statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
         // Within the admitting definition its current Example must occur;
