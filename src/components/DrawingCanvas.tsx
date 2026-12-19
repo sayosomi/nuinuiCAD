@@ -19,7 +19,6 @@ import { isSemanticGeometryCandidateAllowed } from "../model/moduleSemanticCandi
 import { pickRefForOption, pickRefKey } from "../model/pickReferences";
 import { matchingPickModeSessionForTargets, type PickModeSession } from "../model/pickModeSession";
 import {
-  elementDragParameterChoicesFor,
   moveBezierHandleByDeltaInElements,
   movePointElementByDeltaInElements,
   type BezierHandleRole as CommandBezierHandleRole
@@ -223,6 +222,7 @@ type CanvasOverlapSessionState = CanvasOverlapCandidateSession & {
   generatedVisibilityTokens?: ReadonlyMap<ElementId, object>;
   authority: { scope?: string; sourceRevision: number };
   dragFrame?: { evaluation: EvaluationResult; compiledDocumentRevision: number };
+  hiddenPointChoiceFrame?: { evaluation: EvaluationResult; compiledDocumentRevision: number };
   menuIdentity: number;
   referenceCopyFrame?: { evaluation: EvaluationResult; viewport: CanvasViewport; size: ViewportSize };
 };
@@ -1928,12 +1928,16 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, [activeNumericReferencePickTarget, elements, isNumericReferencePickActive, isPickableForNumericReference, overlayNumericReferenceCandidates, previewElementIds]);
 
   const applyPendingPointerTransition = useCallback((transition: PendingCanvasPointerTransition) => {
+    if (pendingPointerStateRef.current.kind === "waiting" && transition.state.kind === "idle" &&
+        !transition.resolve && confirmedDragOverlapRef.current?.hiddenExplicitPoint) {
+      clearConfirmedDragOverlap();
+    }
     pendingPointerStateRef.current = transition.state;
     if (transition.state.kind === "idle") deferredBlankGestureRef.current = null;
     setPendingPointerState(transition.state);
     if (transition.releasePointerId !== undefined) captureLedger.release(transition.releasePointerId);
     return transition.resolve;
-  }, [captureLedger]);
+  }, [captureLedger, clearConfirmedDragOverlap]);
 
   const referenceCopyClick = useRef<{
     elementId: ElementId;
@@ -2122,9 +2126,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (!proof || canvasModalMode || selectStaleReference || previewElementIds.has(elementId) ||
         !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)) return false;
     const element = elements.find(item => item.id === elementId);
-    return element !== undefined && elementDragParameterChoicesFor(elements, evaluation)({
-      kind: "point", elementId
-    }).some(keys => proof(element, keys));
+    return element?.type === "freePoint" && evaluation.computedGeometry.get(elementId)?.kind === "point" &&
+      proof(element, ["x", "y"]);
   }, [canvasModalMode, compiledDocumentRevision, elements, evaluation, evaluationState, hostAdapter.pointOverlapDragSourceProof,
     previewElementIds, selectStaleReference]);
 
@@ -2141,12 +2144,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (index !== session.activeIndex) activateOverlapCandidate(index);
     finishOverlapSession(true);
     const hasHandle = session.candidates.some(choice => choice.bezierHandle);
+    const document = hostAdapter.getCurrentCanonicalDocument();
     const pointOnly = !hasHandle && session.selectionMode === "replace" &&
       !session.generatedVisibilityTokens?.size && (showCanvasDraggableTargets
         ? session.candidates.every(choice => choice.kind === "point") && draggablePointIds?.has(candidate.elementId)
-        : candidate.kind === "point" && canGripHiddenExplicitPoint(candidate.elementId));
+        : candidate.kind === "point" && session.hiddenPointChoiceFrame?.evaluation === evaluation &&
+          session.hiddenPointChoiceFrame.compiledDocumentRevision === document.compiledDocumentRevision &&
+          session.authority.sourceRevision === document.sourceRevision && canGripHiddenExplicitPoint(candidate.elementId));
     if (hasHandle || pointOnly) {
-      const document = hostAdapter.getCurrentCanonicalDocument();
       confirmedDragOverlapRef.current = {
         elementId: candidate.elementId,
         handleId: candidate.bezierHandle?.id,
@@ -2235,11 +2240,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         ? { referenceCopyFrame: { evaluation, viewport: canvasViewport, size: viewportSize } }
         : {}),
       ...(candidates.some(candidate => candidate.bezierHandle) ||
-        (!generatedVisibilityTokens.size && (showCanvasDraggableTargets
-          ? candidates.every(candidate => candidate.kind === "point")
-          : hostAdapter.pointOverlapDragSourceProof && candidates.some(candidate => candidate.kind === "point"))) ? {
+        (showCanvasDraggableTargets && !generatedVisibilityTokens.size && candidates.every(candidate => candidate.kind === "point")) ? {
         dragFrame: { evaluation, compiledDocumentRevision: hostAdapter.getCurrentCanonicalDocument().compiledDocumentRevision }
       } : {}),
+      // Do not invalidate the ordinary selection menu for the hidden grip.
+      // A refreshed frame may still accept a selection, but not arm a write.
+      ...(!showCanvasDraggableTargets && hostAdapter.pointOverlapDragSourceProof &&
+        !generatedVisibilityTokens.size && candidates.some(candidate => candidate.kind === "point") ? {
+          hiddenPointChoiceFrame: { evaluation, compiledDocumentRevision: hostAdapter.getCurrentCanonicalDocument().compiledDocumentRevision }
+        } : {}),
       authority: {
         scope: hostAdapter.selectionSessionScope,
         sourceRevision: hostAdapter.getCurrentCanonicalDocument().sourceRevision
@@ -2270,7 +2279,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     }
   }, [cancelOverlapSession, draggableHandleIds, overlapAuthorityIsCurrent]);
 
-  const matchesConfirmedDragFrame = useCallback((choice: NonNullable<typeof confirmedDragOverlapRef.current>) => {
+  const matchesConfirmedDragFrame = useCallback((
+    choice: NonNullable<typeof confirmedDragOverlapRef.current>,
+    waitForWritableProof = false
+  ) => {
     const document = hostAdapter.getCurrentCanonicalDocument();
     return choice.evaluation === evaluation && choice.sourceRevision === document.sourceRevision &&
       choice.compiledDocumentRevision === document.compiledDocumentRevision &&
@@ -2278,19 +2290,26 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       selectionEligibleElementIds.has(choice.elementId) &&
       (!choice.handleId || draggableHandleIds?.has(choice.handleId)) &&
       (!choice.pointOnly || (choice.hiddenExplicitPoint
-        ? !showCanvasDraggableTargets && canGripHiddenExplicitPoint(choice.elementId)
+        ? !showCanvasDraggableTargets && (waitForWritableProof || canGripHiddenExplicitPoint(choice.elementId))
         : draggablePointIds?.has(choice.elementId)));
   }, [canGripHiddenExplicitPoint, draggableHandleIds, draggablePointIds, evaluation, hostAdapter, selectionEligibleElementIds,
     showCanvasDraggableTargets]);
 
   useLayoutEffect(() => {
     const choice = confirmedDragOverlapRef.current;
+    // Readiness may lag pointerdown even though the exact frame still owns the
+    // choice. A deferred pointer must re-prove writability when it resolves.
+    const waitingForCurrentEvaluation = pendingPointerStateRef.current.kind === "waiting";
     if (choice && ((!showCanvasDraggableTargets && !choice.hiddenExplicitPoint) || canvasModalMode || selectStaleReference ||
-        !matchesConfirmedDragFrame(choice) ||
+        !matchesConfirmedDragFrame(choice, waitingForCurrentEvaluation) ||
         hostAdapter.getCanvasSelectionSnapshot().selectedElementId !== choice.elementId)) {
-      clearConfirmedDragOverlap();
+      if (choice.hiddenExplicitPoint && waitingForCurrentEvaluation) {
+        applyPendingPointerTransition(cancelPendingCanvasPointer(pendingPointerStateRef.current));
+      } else {
+        clearConfirmedDragOverlap();
+      }
     }
-  }, [canvasModalMode, clearConfirmedDragOverlap, hostAdapter, matchesConfirmedDragFrame,
+  }, [applyPendingPointerTransition, canvasModalMode, clearConfirmedDragOverlap, hostAdapter, matchesConfirmedDragFrame,
     selectStaleReference, showCanvasDraggableTargets]);
 
   const canvasReferenceCopyReady = !canvasModalMode &&
@@ -3325,7 +3344,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (event.button === 0) generatedGesture.current = null;
     if (event.button === 0 && renderDragProjection) cancelGeometryDrag();
     const spacePanActive = hostAdapter.spacePrimaryPanEnabled && spaceHeldRef.current;
-    if (confirmedDragOverlapRef.current && (event.button !== 0 || spacePanActive || canvasModalMode || selectStaleReference)) {
+    const confirmedOverlap = confirmedDragOverlapRef.current;
+    if (confirmedOverlap && (event.button !== 0 || spacePanActive || canvasModalMode || selectStaleReference ||
+        (confirmedOverlap.hiddenExplicitPoint && pendingPointerStateRef.current.kind === "waiting"))) {
       clearConfirmedDragOverlap();
     }
     if (event.button === 0 && spacePanActive) {
@@ -3419,6 +3440,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         staleTargetHint: deferToFreshEvaluation ? staleTargetHintAt(event) : null
       };
       if (deferToFreshEvaluation) {
+        const chosenPoint = confirmedDragOverlapRef.current;
+        if (chosenPoint?.hiddenExplicitPoint && (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey ||
+            !hitCandidatesAt(screenPointForPointerEvent(event), false).some(hit =>
+              hit.kind === "point" && hit.elementId === chosenPoint.elementId))) {
+          clearConfirmedDragOverlap();
+        }
         if (onNativeReleasePointerObservation) observeNativeReleasePointer({ stage: "deferred", eventType: "pointerdown", pointerId: event.pointerId,
           condition: "waiting-for-current-evaluation" });
         event.preventDefault();

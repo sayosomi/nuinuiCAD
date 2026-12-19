@@ -135,17 +135,19 @@ const createDependencies = (stdioSnapshotCount = 1, fixtureSnapshotCount = stdio
 };
 
 describe("Rust stdio global prebuild selection", () => {
-  it("selects OutputPreviewApp by its exact test-file identity", async () => {
-    const dependencies = createDependencies();
-    const { project, provided } = createProject([outputPreviewFile]);
+  it.each([outputPreviewFile, targetFile("src/vscode/VSCodeApp.test.tsx")])(
+    "selects the Canvas/Output Preview Rust suite by its exact test-file identity: %s", async (file) => {
+      const dependencies = createDependencies();
+      const { project, provided } = createProject([file]);
 
-    const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
+      const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
 
-    expect(dependencies.runCargoBuild).toHaveBeenCalledTimes(1);
-    expect(provided.filter(([key]) => key === binaryKey).at(-1)?.[1])
-      .toBe(stdioSnapshot(1).binary);
-    cleanup?.();
-  });
+      expect(dependencies.runCargoBuild).toHaveBeenCalledTimes(1);
+      expect(provided.filter(([key]) => key === binaryKey).at(-1)?.[1])
+        .toBe(stdioSnapshot(1).binary);
+      cleanup?.();
+    }
+  );
 
   it("prebuilds and provides stdio when changed tests select only the Extension Host suite", async () => {
     const dependencies = createDependencies();

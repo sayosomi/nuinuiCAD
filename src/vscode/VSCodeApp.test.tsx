@@ -8,7 +8,7 @@ import type { VscodeCanvasImageResources } from "./protocol";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { RefObject } from "react";
 import { useEffect, useMemo } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, inject, it, vi } from "vitest";
 import { projectDslRevealRuntimeStatementOwner } from "@nuinuicad/nui-language";
 import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
 import { replaceCanvasSelection, selectCanvasElement, selectElement } from "../commands/selectionCommands";
@@ -103,6 +103,8 @@ const drawingCanvasProps = vi.hoisted(() => ({
 
 const dragReleaseIntegration = vi.hoisted(() => ({
   useRealCanvas: false,
+  holdPointerEvaluation: false,
+  pointerEvaluationGeneration: 0,
   draw: vi.fn<(frame: { isCurrentDraw: boolean; isProjectedDraw: boolean; drawablePrimitiveCount: number }) => void>()
 }));
 const evaluationStateControl = vi.hoisted(() => ({ isCurrent: true }));
@@ -154,7 +156,9 @@ vi.mock("../geometry/useEvaluationEngine", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../geometry/useEvaluationEngine")>();
   return {
     evaluationStateIsCurrentFor: (state: Parameters<typeof actual.evaluationStateIsCurrentFor>[0], revision: number) => {
-      if (dragReleaseIntegration.useRealCanvas) return actual.evaluationStateIsCurrentFor(state, revision);
+      if (dragReleaseIntegration.useRealCanvas) {
+        return !dragReleaseIntegration.holdPointerEvaluation && actual.evaluationStateIsCurrentFor(state, revision);
+      }
       evaluationRevisionCapture.revisions.push(revision);
       return evaluationStateControl.isCurrent;
     },
@@ -322,7 +326,9 @@ vi.mock("./useVscodeMultiDocumentRuntimeEvaluation", async (importOriginal) => {
       transport: Parameters<typeof actual.useVscodeMultiDocumentRuntimeEvaluation>[1]) => {
       const realState = actual.useVscodeMultiDocumentRuntimeEvaluation(
         dragReleaseIntegration.useRealCanvas ? snapshot : null, transport);
-      if (dragReleaseIntegration.useRealCanvas) return realState;
+      const generation = dragReleaseIntegration.pointerEvaluationGeneration;
+      const resumed = useMemo(() => generation > 0 && realState ? { ...realState } : realState, [generation, realState]);
+      if (dragReleaseIntegration.useRealCanvas) return resumed;
       evaluationTransportCapture.multiDocument = transport;
       if (snapshot && !snapshot.staleForCurrent) {
         evaluationTransportCapture.multiDocumentSnapshot = snapshot;
@@ -6525,6 +6531,8 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     cleanup();
     vi.useRealTimers();
     dragReleaseIntegration.useRealCanvas = false;
+    dragReleaseIntegration.holdPointerEvaluation = false;
+    dragReleaseIntegration.pointerEvaluationGeneration = 0;
     dragReleaseIntegration.draw.mockClear();
     localEvaluationStateControl.enabled = false;
     localEvaluationStateControl.holdResults = false;
@@ -6536,7 +6544,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     });
   });
 
-  it.each(["off", "delayed-release", "on", "single", "unselected", "fixed", "short", "later-selection", "dependency", "document"] as const)(
+  it.each(["off", "delayed-release", "deferred-stale", "on", "single", "unselected", "fixed", "writable-derived", "ordinary-fixed-menu", "short", "later-selection", "dependency", "document"] as const)(
     "#2648 carries only an explicit writable overlap choice into the next drag (%s)", async (mode) => {
       act(() => {
         useCadUiStore.setState(initialCadUiState());
@@ -6563,7 +6571,9 @@ export module Ear(base: point) {
   }
 }
 example {
-  point ear_base = coordinate(x: 0, y: 0)
+  point ear_base = coordinate(x: 0, y: 0${mode === "ordinary-fixed-menu" ? ", visible: false" : ""})
+  ${mode === "ordinary-fixed-menu" ? "point fixed_ref = from(source: ear_base)" : ""}
+  ${mode === "writable-derived" ? "point writable_offset = offset(from: ear_base, dx: 0, dy: 0)" : ""}
   instance ear = Ear(base: ear_base)
   point later = coordinate(x: 100, y: 0)
 }
@@ -6620,17 +6630,17 @@ export module Anchor(base: point) {
         await act(async () => window.dispatchEvent(new MessageEvent("message", { data })));
       };
       const messages = (type: string) => api.postMessage.mock.calls.map(([msg]) => msg).filter(msg => msg.type === type);
-      const rustBinary = process.env.NUINUICAD_RUST_EVALUATION_BINARY;
-      if (rustBinary) releaseRust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: rustBinary });
+      const rust = createRustStdioParityClient(process.cwd(), {
+        prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+      });
+      releaseRust = rust;
       const settle = async (publication: Awaited<ReturnType<typeof publicationFor>>, x: number) => {
         await send(publication);
         await act(async () => vi.advanceTimersByTimeAsync(200));
         const request = messages("rustEvaluationRequest").find(message =>
           message.canvasGraphIdentity?.graphRevision === publication.graph.revision);
         expect(request).toBeDefined();
-        const payload = releaseRust
-          ? await releaseRust.evaluateInput(request.input)
-          : evaluationResultToPayload(evaluateElements(request.input.elements));
+        const payload = await rust.evaluateInput(request.input);
         expect(payload.errors).toEqual([]);
         canvas.arc.mockClear();
         await send({ type: "rustEvaluationResponse", id: request.id, payload });
@@ -6667,7 +6677,18 @@ export module Anchor(base: point) {
         };
         if (mode !== "unselected") {
           await act(async () => { down(250, 8); up(250, 8); });
-          if (mode !== "single") await choose(mode === "fixed" ? derived.id : writable.id);
+          if (mode === "ordinary-fixed-menu") {
+            const fixed = points.find(item => item.name === "fixed_ref")!;
+            expect(option(fixed.id)).not.toBeNull();
+            expect(option(writable.id)).toBeNull();
+            dragReleaseIntegration.pointerEvaluationGeneration += 1;
+            await act(async () => view.rerender(<VSCodeAppForTest api={api} />));
+            await choose(fixed.id);
+            expect(messages("canvasCommit")).toHaveLength(0);
+            return;
+          }
+          if (mode !== "single") await choose(mode === "fixed" ? derived.id : mode === "writable-derived"
+            ? points.find(item => item.name === "writable_offset")!.id : writable.id);
         }
         if (mode === "later-selection") {
           await act(async () => { down(350, 9); up(350, 9); });
@@ -6677,17 +6698,32 @@ export module Anchor(base: point) {
           await send({ type: "replaceTextDocument", sourceText: source, documentVersion: initialVersion,
             hostDocumentUri: "file:///workspace/different.nui" });
         }
+        // Defer intent resolution without changing the graph, its evaluation
+        // object, or the source authority of the existing explicit choice.
+        const deferred = mode === "delayed-release" || mode === "deferred-stale";
+        if (deferred) dragReleaseIntegration.holdPointerEvaluation = true;
         await act(async () => down(250, 1));
         const movesWritable = mode === "off" || mode === "delayed-release" || mode === "on" || mode === "single" || mode === "dependency";
         if (movesWritable) expect(selected(), "pointerdown must keep the exact writable target").toBe(writable.id);
         if (mode !== "short") await act(async () => move(265, 1));
         if (mode === "dependency") await settle(await publicationFor(source, initialVersion, 42, true), 0);
-        if (mode === "delayed-release") await act(async () => vi.advanceTimersByTimeAsync(200));
+        if (deferred) expect(viewport).not.toHaveClass("is-point-dragging");
         await act(async () => up(mode === "short" ? 250 : 265, 1));
+        if (deferred) {
+          expect(messages("canvasCommit")).toHaveLength(0);
+          dragReleaseIntegration.holdPointerEvaluation = false;
+          if (mode === "deferred-stale") {
+            await settle(await publicationFor(source, initialVersion, 42, true), 0);
+          } else {
+            dragReleaseIntegration.pointerEvaluationGeneration += 1;
+            await act(async () => view.rerender(<VSCodeAppForTest api={api} />));
+          }
+        }
         if (!movesWritable || mode === "dependency") {
           expect(messages("canvasCommit")).toHaveLength(0);
           expect(useCadDocumentStore.getState().sourceText).toBe(source);
           if (mode === "short") expect(option(writable.id)).not.toBeNull();
+          if (mode === "writable-derived") expect(selected()).toBe(derived.id);
           return;
         }
         const updated = source.replace("x: 0,", "x: 15,");
@@ -6704,6 +6740,13 @@ export module Anchor(base: point) {
         await settle(await publicationFor(updated, 8, 42), 15);
         expect(useCadUiStore.getState().commandErrorMessage).toBeNull();
         expect(selected()).toBe(writable.id);
+        if (mode === "on") {
+          await act(async () => { down(265, 2); move(275, 2); });
+          expect(selected()).toBe(writable.id);
+          expect(viewport).toHaveClass("is-point-dragging");
+          await act(async () => fireEvent.pointerCancel(viewport, { pointerId: 2 }));
+          expect(messages("canvasCommit")).toHaveLength(1);
+        }
         // OFF must not grant a second grip merely because the previous write succeeded.
         if (mode === "off") {
           await act(async () => { down(265, 2); up(265, 2); });
