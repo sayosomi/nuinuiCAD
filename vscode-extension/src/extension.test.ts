@@ -32579,9 +32579,11 @@ it.each([
   }
 });
 
-it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "imported"] as const)("#2642 native XY conversion preserves exact authored Bézier knots (%s)", async variant => {
+it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "imported", "imported stale", "imported duplicate", "reexport alongside direct"] as const)("#2642 native XY conversion preserves exact authored Bézier knots (%s)", async variant => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2642-"));
-  const path = join(folder, "root.nui"), libraryPath = join(folder, "library.nui");
+  const path = join(folder, "root.nui"), libraryPath = join(folder, "library.nui"), twinPath = join(folder, "twin.nui");
+  const isRelay = variant === "reexport alongside direct";
+  const includeTwin = variant === "imported" || isRelay;
   const b = "knot(point: P, angle: 32, incoming: 3, outgoing: 4)";
   const c = "knot(point: Q, angle: 42, incoming: 6, outgoing: 7)";
   const line = [
@@ -32591,8 +32593,11 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
     "    )"
   ].join("\n");
   const source = [
-    "nui 1", 'import "./library.nui" as lib', "module Pattern(X: number) {",
+    "nui 1", 'import "./library.nui" as lib',
+    ...(includeTwin ? ['import "./twin.nui" as twin'] : []),
+    "module Pattern(X: number) {",
     "  instance Marker = lib::Marker(X: X)",
+    ...(includeTwin ? ["  instance Other = twin::Marker(X: X + 100)"] : []),
     "  group Outer {",
     "    point A = coordinate(x: 0, y: 3)",
     "    point B = from(source: Marker.Anchor)",
@@ -32605,9 +32610,11 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
   ].join("\n");
   const library = ["nui 1", "export module Marker(X: number) {",
     "  point Anchor = coordinate(x: X, y: 9)",
-    ...(variant === "imported" ? ["  point V = coordinate(x: 12, y: 13)",
+    ...(variant.startsWith("imported") || isRelay ? ["  point V = coordinate(x: 12, y: 13)",
       "  point W = coordinate(x: 18, y: 20)",
-      "  curve Extra = bezier(start: Anchor, end: W, startAngle: 0, startLength: 5, endAngle: 20, endLength: 5, intermediates: [knot(point: V, angle: 15, incoming: 3, outgoing: 4)])"] : []),
+      "  curve Extra = bezier(start: Anchor, end: W, startAngle: 0, startLength: 5, endAngle: 20, endLength: 5, " +
+        "intermediates: [knot(point: V, angle: 15, incoming: 3, outgoing: 4)" +
+        (variant === "imported duplicate" ? ", knot(point: V, angle: 15, incoming: 3, outgoing: 4)" : "") + "])"] : []),
     "  export { Anchor: Anchor }", "}", ""].join("\n");
   const document = documentFor(path, `file://${path}`, source);
   document.languageId = "nui";
@@ -32626,6 +32633,9 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
   try {
     await writeFile(path, source);
     await writeFile(libraryPath, library);
+    if (includeTwin) await writeFile(twinPath, isRelay
+      ? 'nui 1\nimport "./library.nui" as original\nexport original::Marker\n'
+      : library);
     mocks.evaluateRust = input => rust.evaluateInput(input);
     context = setupAuthoredNativeGraph(editor, document);
     const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
@@ -32646,7 +32656,7 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
       ? [{ id: el.id, name: el.name, ids: el.intermediatePoints.map(x => x.id) }] : []);
     const local = (d: typeof prior) => before(d)?.filter(el => el.name === "Curve");
     expect(local(prior)).toHaveLength(2);
-    const preservesKnots = variant === "round trip" || variant === "stale dependency";
+    const preservesKnots = variant === "round trip" || variant === "stale dependency" || variant === "imported" || variant === "imported stale";
     if (preservesKnots) expect(local(plan.candidate)).toEqual(local(prior));
     else expect(before(plan.candidate)).not.toEqual(before(prior));
     expect(plan.before.moduleRuntimeContext?.graph.dependencyFingerprints)
@@ -32654,7 +32664,7 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
     const proof = (transport: Parameters<typeof proveCoordinateOffsetConversion>[1] = input => rust.evaluateInput(input)) =>
       proveCoordinateOffsetConversion(plan, transport, () => true);
     expect(await proof()).toBe(preservesKnots ? "proven" : "runtime-mismatch");
-    if (variant === "round trip") {
+    if (variant === "round trip" || variant === "imported") {
       const evaluate = (compiled: typeof plan.before) => evaluateElementsReference(
         compiled.document.elements, buildEvaluationOptions({
           compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
@@ -32682,9 +32692,26 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
     }
     if (variant === "imported") {
       expect(local(plan.candidate)).toEqual(local(prior));
-      expect(before(prior)?.filter(curve => curve.name === "Extra")).toHaveLength(2);
+      const oldExtra = before(prior)!.filter(curve => curve.name === "Extra");
+      expect(oldExtra).toHaveLength(4);
+      expect(new Set(oldExtra.flatMap(curve => curve.ids)).size).toBe(4);
+      const images = oldExtra.map(curve => prior.moduleMaterialization!.originByRuntimeElementId.get(curve.id)!);
+      expect(new Set(images.map(image => image.sourceDocumentId)).size).toBe(2);
+      expect(new Set(images.map(image => JSON.stringify(image.runtimeInstancePath))).size).toBe(4);
+      expect(before(plan.candidate)?.filter(curve => curve.name === "Extra")).toEqual(oldExtra);
     }
-    if (variant === "stale dependency" || variant === "stale mismatch") {
+    if (isRelay) {
+      const oldExtra = before(prior)!.filter(curve => curve.name === "Extra");
+      const newExtra = before(plan.candidate)!.filter(curve => curve.name === "Extra");
+      expect(oldExtra).toHaveLength(4);
+      // Source order is Marker (direct) then Other (re-export), per Pattern instance.
+      for (const index of [0, 2]) expect(newExtra[index]).toEqual(oldExtra[index]);
+      for (const index of [1, 3]) {
+        expect(newExtra[index]!.id).toBe(oldExtra[index]!.id);
+        expect(newExtra[index]!.ids).not.toEqual(oldExtra[index]!.ids);
+      }
+    }
+    if (variant === "stale dependency" || variant === "stale mismatch" || variant === "imported stale") {
       let calls = 0;
       mocks.evaluateRust = async input => {
         const result = await rust.evaluateInput(input);
@@ -32701,10 +32728,10 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
     const action = actions.find(action => action.command?.command === inverse)?.command;
     expect(action).toBeDefined();
     await commandHandlerFor(inverse)!(...action!.arguments!);
-    if (variant !== "round trip") {
+    if (variant !== "round trip" && variant !== "imported") {
       expect(editor.edit).not.toHaveBeenCalled();
       expect(mocks.showInformationMessage.mock.calls.flat().join(" ")).toContain(
-        variant === "stale dependency" || variant === "stale mismatch"
+        variant === "stale dependency" || variant === "stale mismatch" || variant === "imported stale"
           ? "Cannot verify the current Source or dependencies" : "Cannot verify matching geometry in the before and after evaluations");
       expect(document.getText()).toBe(source);
       return;
