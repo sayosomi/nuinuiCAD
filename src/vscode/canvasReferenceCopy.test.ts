@@ -50,6 +50,80 @@ const setup = (compiled: CompiledDslDocument) => {
 };
 
 describe("#1761 canonical Canvas reference copy leaves", () => {
+  it.each([false, true])("#2647 copies only the authored Example point (same-name root: %s)", shadow => {
+    const source = [
+      "nui 1", "module Helper() {", "  point Hidden = coordinate(x: 6, y: 7)", "}",
+      ...(shadow ? ["point ear_base = coordinate(x: 1, y: 2)"] : []),
+      "example {", "  point ear_base = coordinate(x: 29, y: 47)"
+    ].join("\n");
+    const compiled = compile(source + "\n}", true);
+    const { elements, evaluation, eligible } = setup(compiled);
+    const selected = elements.find(element => {
+      const shape = evaluation.computedGeometry.get(element.id);
+      return shape?.kind === "point" && shape.x === 29 && shape.y === 47;
+    })!;
+    expect(eligible.has(selected.id)).toBe(true);
+    const copyLeaves = (singleCanvasCopy: boolean) => canvasReferenceCopyLeavesForCandidate(
+      referencePickCandidateForSelectedElement({
+        compiled, evaluation, selectedElementId: selected.id, canvasEligibleElementIds: eligible,
+        stagedAuthoredMembers: true, singleCanvasCopy
+      }), true
+    ).map(leaf => leaf.sourceText);
+    expect(copyLeaves(false)).toEqual([]);
+    const copied = copyLeaves(true);
+    expect(copied).toEqual(["ear_base", "ear_base#x", "ear_base#y"]);
+    const roundTrip = setup(compile(source + [
+      "", `  point pasted = from(source: ${copied[0]})`,
+      `  point numeric = coordinate(x: ${copied[1]}, y: ${copied[2]})`, "}"
+    ].join("\n"), true));
+    for (const name of ["pasted", "numeric"]) {
+      const pasted = roundTrip.elements.find(element => element.name === name)!;
+      expect(roundTrip.evaluation.computedGeometry.get(pasted.id)).toMatchObject({ kind: "point", x: 29, y: 47 });
+    }
+  });
+
+  it("#2647 copies the same coordinate proof through a real saved import graph", async () => {
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', "instance Imported = lib::Marker()",
+      "point ear_base = coordinate(x: 1, y: 2)", "example {",
+      "  point ear_base = coordinate(x: 29, y: 47)", "}"
+    ].join("\n");
+    const root: RootCurrentSourceSnapshot = {
+      kind: "root-current", documentId: documentIdFromHost("file:///workspace/example.nui"),
+      normalizedSource: source, sourceRevision: 1
+    };
+    const library: DependencySavedSourceSnapshot = {
+      kind: "dependency-saved", documentId: documentIdFromHost("file:///workspace/lib.nui"),
+      normalizedSource: "nui 1\nexport module Marker() {\n  point Fixed = coordinate(x: 81, y: 99)\n}\n",
+      savedSourceFingerprint: savedSourceFingerprintFromHost("sha256:fixture-copy-example")
+    };
+    const graph = await buildMultiDocumentImportGraph({
+      root, stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async (_owner, path) => path === "./lib.nui" ?
+        { status: "loaded", snapshot: library } : { status: "failed", reason: "missing" } }
+    });
+    expect(graph.valid).toBe(true);
+    expect(graph.dependencyFingerprints.size).toBe(1);
+    const artifact = graph.nodes.get(root.documentId)!.artifact;
+    const compiled = compileDslDocument(source, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+      sourceRevision: root.sourceRevision, stagedRootScalarReferenceRoles: true,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+    });
+    const { evaluation, eligible } = setup(compiled);
+    const point = [...evaluation.computedGeometry.values()].find(row => row.kind === "point" && row.x === 29 && row.y === 47)!;
+    const candidate = referencePickCandidateForSelectedElement({
+      compiled, evaluation, selectedElementId: point.elementId, canvasEligibleElementIds: eligible,
+      stagedAuthoredMembers: true, singleCanvasCopy: true
+    });
+    const info = compiled.statementMap!.byElementId.get(point.elementId)!;
+    const ownerId = artifact.statementIdByStatementIndex.get(info.statementIndex);
+    expect(ownerId).toBeDefined();
+    expect(candidate?.identity).toMatchObject({ sourceStatementId: ownerId, instancePath: [] });
+    expect(canvasReferenceCopyLeavesForCandidate(candidate, true).map(leaf => leaf.sourceText))
+      .toEqual(["ear_base", "ear_base#x", "ear_base#y"]);
+  });
+
   it("#2649 copies the unique direct path export of the selected example instance", () => {
     const source = [
       "nui 1", "module Ear(x: number) {", "  group ear {",

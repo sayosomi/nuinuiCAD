@@ -26,6 +26,8 @@ export type CanvasReferenceCopyLeaf = {
   sourceText: string;
   /** Only a Host-proven local definition copy may require this scope. */
   moduleDefinitionScope?: string;
+  /** Copying this Example coordinate must recheck saved imports at native commit. */
+  ownExampleCoordinate?: true;
 } & (
   | { kind: "geometry" | "point" }
   | { kind: "numericProperty"; property: NumericComputedGeometryProperty }
@@ -41,6 +43,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
       candidate.authority?.status === "incompatible") return [];
 
   const leaves = new Map<string, CanvasReferenceCopyLeaf>();
+  const context = candidate.ownExampleCoordinate ? { ownExampleCoordinate: true } as const : {};
   for (const option of candidate.options) {
     const { reference } = option;
     const generatedIndex = candidate.identity.generated?.ordinal;
@@ -54,7 +57,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
       for (const property of option.properties) {
         const key = JSON.stringify([referenceKey, property]);
         if (!leaves.has(key)) leaves.set(key, {
-          key, optionKey, kind: option.kind, reference, property,
+          ...context, key, optionKey, kind: option.kind, reference, property,
           presentation: { ...option, properties: [property] },
           sourceText: referencePickAuthoredText(reference, property, stagedAuthoredGeometry)
         });
@@ -63,7 +66,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
       if (!isCanonicalReferencePickReference(reference)) continue;
       const key = JSON.stringify([referenceKey, null]);
       if (!leaves.has(key)) leaves.set(key, {
-        key, optionKey, kind: option.kind, reference, presentation: option,
+        ...context, key, optionKey, kind: option.kind, reference, presentation: option,
         sourceText: referencePickAuthoredText(reference, undefined, stagedAuthoredGeometry)
       });
     }
