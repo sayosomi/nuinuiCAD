@@ -3590,6 +3590,7 @@ describe("VS Code production document lifecycle", () => {
           fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:screenPoint.x,clientY:screenPoint.y,pointerId:2701});
           fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:screenPoint.x,clientY:screenPoint.y,pointerId:2701});
         });
+        await settleDeliveredTransport();
         const proof = await vi.waitFor(() => {
           const proof = toHost.findLast(m => m.type === "canvasReferenceCopyProof" &&
             (localExampleCopy ? m.identity?.localExample : m.identity?.runtimeElementId === target.elementId));
@@ -3607,9 +3608,13 @@ describe("VS Code production document lifecycle", () => {
         });
         expect(candidate.leaves).toHaveLength(1);
         expect(candidate.leaves[0]).toMatchObject({ sourceText: expected, exampleTailScope: true });
+        await vi.waitFor(() => {
+          expect(deliveredProofGenerations).toContain(proof.generation);
+          expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true);
+        });
         expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
         const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
-        await act(async () => { await command(); });
+        await act(async () => { await command(); await Promise.all([...pending]); });
         const popup = await screen.findByRole("tree", { name: "Copy Reference" });
         expect(screen.getByText("Use inside this Example (at the end of the Example body)")).toBeVisible();
         expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
