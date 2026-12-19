@@ -46,8 +46,17 @@ fn point_value(p: Point) -> Value {
     computed_point(String::new(), String::new(), p.x, p.y)
 }
 
-fn cubic_roots(a: f64, b: f64, c: f64, d: f64) -> Vec<f64> {
-    let value = |t: f64| ((a * t + b) * t + c) * t + d;
+fn cubic_roots([a, b, c, d]: [f64; 4], [r0, r1, r2, r3]: [f64; 4], exact_end: bool) -> Vec<f64> {
+    let value = |t: f64| {
+        if !exact_end {
+            return ((a * t + b) * t + c) * t + d;
+        }
+        // Use the original control residuals near a known terminal root;
+        // the expanded polynomial can cancel and invent a sign change.
+        let lerp = |left: f64, right: f64| (1.0 - t) * left + t * right;
+        let (a0, a1, a2) = (lerp(r0, r1), lerp(r1, r2), lerp(r2, r3));
+        lerp(lerp(a0, a1), lerp(a1, a2))
+    };
     let mut cuts = vec![0.0, 1.0];
     cuts.extend(
         solve_real_quadratic(3.0 * a, 2.0 * b, c)
@@ -74,6 +83,13 @@ fn cubic_roots(a: f64, b: f64, c: f64, d: f64) -> Vec<f64> {
             }
         }
         roots.push((lo + hi) / 2.0);
+    }
+    if exact_end {
+        for root in &mut roots {
+            if 1.0 - *root <= EPS {
+                *root = 1.0;
+            }
+        }
     }
     roots.sort_by(f64::total_cmp);
     roots.dedup_by(|a, b| (*a - *b).abs() <= EPS);
@@ -161,9 +177,15 @@ fn segment_stations(s: &Value, p: Point) -> Option<Vec<f64>> {
             let x = coefficients(start.x, c1.x, c2.x, end.x, p.x);
             let y = coefficients(start.y, c1.y, c2.y, end.y, p.y);
             let magnitude = |c: [f64; 4]| c[..3].iter().map(|n| n.abs()).fold(0.0, f64::max);
-            let c = if magnitude(x) >= magnitude(y) { x } else { y };
+            let (c, residuals) = if magnitude(x) >= magnitude(y) {
+                (x, [start.x - p.x, c1.x - p.x, c2.x - p.x, end.x - p.x])
+            } else {
+                (y, [start.y - p.y, c1.y - p.y, c2.y - p.y, end.y - p.y])
+            };
+            // Matching only the chosen coordinate does not identify the endpoint.
+            let exact_end = end.x == p.x && end.y == p.y;
             Some(
-                cubic_roots(c[0], c[1], c[2], c[3])
+                cubic_roots(c, residuals, exact_end)
                     .into_iter()
                     .filter(|t| cubic_point(s, *t).is_some_and(|q| distance(q, p) <= TOLERANCE_MM))
                     .collect(),

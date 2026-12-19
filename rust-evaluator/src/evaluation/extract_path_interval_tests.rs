@@ -91,6 +91,81 @@ fn extract_subcubic_independent_de_casteljau_oracle() {
     }
 }
 #[test]
+fn cubic_endpoint_roundoff_does_not_create_a_second_station_2685() {
+    use super::extract_path_interval::path_distance;
+    use super::path_reverse_geometry::reverse_line_like_geometry;
+    // Handles produced by the real DSL's vertical 90°/270° tangents.
+    let start = Point { x: 0.0, y: 0.0 };
+    let end = Point { x: 100.0, y: 0.0 };
+    let source = json!({"kind":"bezierCurve","segments":[{"start":p(start.x,start.y),
+        "control1":p(2.4492935982947065e-15,40.0),"control2":p(100.00000000000001,40.0),"end":p(end.x,end.y)}]});
+    let literal = extract(&source, ExtractBoundary::Start, ExtractBoundary::End);
+    let via_point = extract(&source, ExtractBoundary::Start, bound(end.x, end.y));
+    assert_eq!(via_point.right, (0, 1.0));
+    assert_eq!(via_point.geometry, literal.geometry);
+    near(path_distance(&source, end, end).unwrap(), 0.0);
+    near(
+        path_distance(&source, start, end).unwrap(),
+        literal.geometry["length"].as_f64().unwrap(),
+    );
+    assert_eq!(
+        path_distance(&source, Point { x: 100.0, y: -0.01 }, end)
+            .unwrap_err()
+            .code,
+        "off-source"
+    );
+    let reversed = reverse_line_like_geometry(&literal.geometry).unwrap();
+    assert_eq!(
+        extract(&reversed, bound(end.x, end.y), ExtractBoundary::End).geometry,
+        extract(&reversed, ExtractBoundary::Start, ExtractBoundary::End).geometry
+    );
+    near(path_distance(&reversed, end, end).unwrap(), 0.0);
+}
+
+#[test]
+fn matching_one_axis_does_not_snap_a_different_point_to_the_endpoint_2685() {
+    use super::extract_path_interval::path_distance;
+    let end = Point {
+        x: 1073741824.0,
+        y: 1073741824.0,
+    };
+    let probe = Point {
+        x: end.x,
+        y: end.y - 1.5,
+    };
+    let source = json!({"kind":"bezierCurve","segments":[{"start":p(0.0,0.0),
+        "control1":p(0.0,0.0),"control2":p(1073741825.0,0.0),"end":p(end.x,end.y)}]});
+    near(path_distance(&source, probe, probe).unwrap(), 0.0);
+    let cut = extract(&source, ExtractBoundary::Start, bound(probe.x, probe.y));
+    assert!(cut.right.1 < 1.0 && cut.right.1 > 1.0 - 1e-9);
+    assert!((cut.geometry["end"]["y"].as_f64().unwrap() - probe.y).abs() < 0.001);
+}
+
+#[test]
+fn genuine_revisit_near_cubic_endpoint_stays_ambiguous_2685() {
+    use super::extract_path_interval::path_distance;
+    // x(t) = 100(1-t)(t-r), y(t) = 0. Preserve the two real roots r and 1.
+    let r = 0.999;
+    let end = Point { x: 0.0, y: 0.0 };
+    let source = json!({"kind":"bezierCurve","segments":[{"start":p(-100.0*r,0.0),
+        "control1":p(-100.0*r+100.0*(1.0+r)/3.0,0.0),"control2":p(100.0*(1.0-r)/3.0,0.0),"end":p(end.x,end.y)}]});
+    assert_eq!(
+        path_distance(&source, end, end).unwrap_err().code,
+        "ambiguous-station"
+    );
+    let failure = extract_path_interval(
+        &source,
+        &ExtractBoundary::Start,
+        &bound(end.x, end.y),
+        "p",
+        "p",
+    )
+    .unwrap_err();
+    assert_eq!(failure.code, "ambiguous-station");
+    assert_eq!(failure.boundary, Some("right"));
+}
+
+#[test]
 fn extract_divisions_overlap_and_distinct_equal_intervals() {
     let source = line();
     for (a, b, length) in [

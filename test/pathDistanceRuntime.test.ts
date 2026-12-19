@@ -45,6 +45,17 @@ point Control = coordinate(x:d,y:0)`);
     expect(named("Control")).toMatchObject({ x:50 });
   }, 30000);
 
+  it("#2685 resolves the same authored Bezier endpoint in pathDistance and Extract", () => {
+    const { result, named, scalar } = run(`curve L = bezier(start:(0,0),startAngle:90,startLength:40,end:(100,0),endAngle:270,endLength:40)
+point P = from(source: L#end)
+const station: number = pathDistance(path:L, point1:P, point2:P)
+extract Cut(source:L, parts:[Whole:start..P])`);
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors).toEqual([]);
+    expect(scalar("station")).toEqual({ status: "ok", type: { kind: "number" }, value: { kind: "number", value: 0 } });
+    expect(named("Whole")).toMatchObject({ kind: "joinedPath", start: { x: 0, y: 0 }, end: { x: 100, y: 0 } });
+  }, 30000);
+
   it("existing joined Bezier metadata retains its segment identity", () => {
     const { result } = run(`line L = segment(start:(-10,0), end:(0,0))
 arc A = arc(center:(0,10), radius:10, start:270, end:360, direction:@counterclockwise)
