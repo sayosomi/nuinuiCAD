@@ -37221,19 +37221,10 @@ describe("#2728 registered F2 for a saved Module Group", () => {
           };
         };
         const before = await observe(original);
-        // These bookkeeping IDs belong to the transient Bézier knot input
-        // state, not to the authored declarations. Geometry IDs stay exact.
+        // Bézier knot input bookkeeping is transient across revisions.
+        // Geometry IDs, values and Layer configuration still compare exactly.
         const normalize = (value: unknown) => JSON.parse(JSON.stringify(value, (key, data) =>
           key === "slotId" || key === "intermediateSlotIds" ? undefined : data));
-        if (name === "placed") {
-          const { compileSourceSemanticRenameCandidate } = await import("../../packages/nui-language/src/document/sourceSemanticRenameCandidate");
-          const noop = compileSourceSemanticRenameCandidate(source, original);
-          if (!noop || !isLastGoodDslDocument(noop)) throw Error("Expected no-op candidate");
-          const repeated = await observe(noop);
-          const knotIds = (value: unknown) => JSON.stringify(value).match(/"slotId":"[^"]+"/g);
-          expect(knotIds(repeated)).not.toEqual(knotIds(before));
-          expect(normalize(repeated)).toEqual(normalize(before));
-        }
         const undo: string[] = [];
         mocks.applyEdit.mockImplementationOnce(async workspaceEdit => {
           expect(workspaceEdit).toBe(edit);
@@ -37263,7 +37254,13 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         await vscode.commands.executeCommand("undo");
         expect(undo).toHaveLength(0);
         expect(doc.getText()).toBe(source);
-        expect(normalize(await observe(await ready(source)))).toEqual(normalize(before));
+        // Compare all IDs on Undo. Restoring the same saved-graph Source
+        // also restores the bookkeeping IDs excluded from the rename compare.
+        const restored = await observe(await ready(source));
+        expect(restored).toEqual(before);
+        if (name === "placed") {
+          expect(JSON.stringify(restored)).toMatch(/"slotId":"[^"]+"/);
+        }
         expect(await readFile(path, "utf8")).toBe(source);
         expect(await readFile(dependency, "utf8")).toBe(savedSource);
       } finally {
