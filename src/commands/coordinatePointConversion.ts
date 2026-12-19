@@ -1,4 +1,5 @@
 import {
+  applyLineSplices,
   commitLineSplicePatch,
   type CanonicalDocumentValue,
   type LastGoodDslDocument
@@ -7,9 +8,9 @@ import { mergeStatementComments } from "@nuinuicad/nui-language/document";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import { matchingDslDelimiter } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
-import type { CompiledDslDocument, StatementInfo } from "@nuinuicad/nui-language";
+import type { CompiledDslDocument, SourceSnapshot, StatementInfo } from "@nuinuicad/nui-language";
 import { parseDslCallStatement } from "@nuinuicad/nui-language";
-import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { moduleCoordinatePointStatementAt, prepareModuleCoordinatePointOffset, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { referencePickCandidates, type ReferencePickPointOption } from "../model/referencePickCandidates";
 import { anchorReferenceElementId } from "../model/pointAnchors";
 import { sourceReferenceText, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
@@ -68,9 +69,10 @@ export type CoordinatePointConversionBaseCandidate = {
   key: string;
   sourceElementId: ElementId;
   anchor: PointAnchor;
+  /** Representative Canvas marker only; do not use it for Source deltas. */
   point: ComputedPoint;
-  /** The legal source spelling can differ by target scope. */
-  referencesByTargetId: ReadonlyMap<ElementId, CanonicalGeometrySourceReference>;
+  /** Each written reference must use the geometry at its own Source stage. */
+  usesByTargetId: ReadonlyMap<ElementId, { reference: CanonicalGeometrySourceReference; point: ComputedPoint }>;
 };
 
 export type CoordinatePointConversionPlan = {
@@ -360,6 +362,9 @@ const legalCandidatesFor = (
   if (!pickTarget) return new Map();
   return new Map(
     referencePickCandidates({ compiled, evaluation: snapshot.evaluation, target: pickTarget, includeHidden: true,
+      // Convert is an authored replacement, so judge the reference that
+      // will be written, not the rendered row or its x/y position.
+      excludeCyclicSourceReferences: true,
       stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles })
       .flatMap((candidate) => candidate.options
         .filter((option): option is ReferencePickPointOption => option.kind === "point")
@@ -401,10 +406,10 @@ export const coordinatePointConversionBaseCandidates = ({
       sourceElementId: firstCandidate.sourceElementId,
       anchor: firstCandidate.option.anchor,
       point: firstCandidate.option.point,
-      referencesByTargetId: new Map(targets.map((target, index) => [
-        target.targetId,
-        candidateMaps[index]!.get(key)!.option.reference
-      ]))
+      usesByTargetId: new Map(targets.map((target, index) => {
+        const { reference, point } = candidateMaps[index]!.get(key)!.option;
+        return [target.targetId, { reference, point }];
+      }))
     }));
 };
 
@@ -498,6 +503,109 @@ const rewriteStatement = (
   return { startLine, endLine, replacementLines };
 };
 
+export const moduleAbsoluteCoordinateAt = (
+  compiled: CompiledDslDocument, source: SourceSnapshot, position: number
+) => {
+  const owner = moduleCoordinatePointStatementAt(source, compiled, position);
+  if (!owner) return null;
+  const args = constantCoordinateArgumentsFor(owner.logicalText, owner.statementId);
+  return args.eligible ? { ...owner, x: args.x, y: args.y } : null;
+};
+
+type ModuleAbsoluteCoordinate = NonNullable<ReturnType<typeof moduleAbsoluteCoordinateAt>>;
+type ModuleCoordinateBase = { text: string; reference: CanonicalGeometrySourceReference; point: ComputedPoint };
+
+export const moduleCoordinateConversionFor = (
+  snapshot: CoordinatePointConversionSnapshot, owner: ModuleAbsoluteCoordinate
+) => {
+  const compiled = exactCurrentDocument(snapshot);
+  const materialized = compiled?.moduleMaterialization;
+  if (!compiled || !materialized) return null;
+  const targets = materialized.executionStatements.filter(({ origin, sourceStatementId, sourceStatementIndex }) =>
+    origin?.kind === "moduleBody" && sourceStatementId === owner.statementId &&
+    sourceStatementIndex === owner.statementIndex && origin.moduleDefinitionStatementId === owner.moduleDefinitionId &&
+    origin.sourceDocumentId === materialized.rootDocumentId
+  );
+  const occurrences = targets.map(entry => {
+    const id = entry.runtimeElementId;
+    const sourceOwner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, id);
+    const runtimePath = entry.runtimeInstancePath ?? entry.instancePath;
+    const element = compiled.document.elements.find(item => item.id === id);
+    const point = snapshot.evaluation.preMutationGeometry?.get(id) ?? evaluatedPointFor(snapshot.evaluation, id);
+    if (sourceOwner?.kind !== "moduleBody" || sourceOwner.sourceStatementIndex !== owner.statementIndex ||
+        sourceOwner.sourceStatementId !== owner.statementId || !runtimePath.length ||
+        element?.type !== "freePoint" || point?.kind !== "point" ||
+        !Object.is(point.x, owner.x) || !Object.is(point.y, owner.y) ||
+        snapshot.evaluation.errors.some(error => error.elementId === id) ||
+        snapshot.evaluation.forGroupGeneratedRows?.some(row => row.templateElementId === id)) return null;
+    const target: CoordinatePointConversionTarget = {
+      targetId: id, sourceStatementId: owner.statementId, sourceStatementIndex: owner.statementIndex,
+      statement: owner.statement, sourceElement: element, currentPoint: point, x: owner.x, y: owner.y
+    };
+    return { runtimePath, target };
+  });
+  if (!occurrences.length || occurrences.some(item => item === null)) return null;
+  const all = occurrences.filter(item => item !== null);
+  if (new Set(all.map(row => JSON.stringify(row.runtimePath))).size !== all.length) return null;
+  const pickTarget = pickTargetFor(all[0]!.target, compiled);
+  if (!pickTarget) return null;
+  const options = referencePickCandidates({
+    compiled, evaluation: snapshot.evaluation, target: pickTarget, includeHidden: true,
+    excludeCyclicSourceReferences: true, stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles,
+    retainModuleParameterBindings: true
+  });
+  const currentTargets = new Set(targets.map(row => row.runtimeElementId));
+  const maps = all.map(({ runtimePath }) => {
+    const candidates = new Map<string, ModuleCoordinateBase>();
+    const admittedIdentity = new Map<string, string>();
+    const ambiguous = new Set<string>();
+    for (const candidate of options) {
+      for (const option of candidate.options) {
+        if (option.kind !== "point") continue;
+        const anchorId = anchorReferenceElementId(option.anchor);
+        if (!anchorId || currentTargets.has(anchorId)) continue;
+        const origin = materialized.originByRuntimeElementId.get(anchorId);
+        // An authored parameter belongs to its receiving occurrence even
+        // when the point itself is evaluated in the caller's scope.
+        const parameter = option.moduleParameterBinding;
+        const basePath = parameter?.instancePath ?? origin?.runtimeInstancePath ?? origin?.instancePath;
+        if (!basePath || (parameter ? basePath.length !== runtimePath.length : basePath.length < runtimePath.length) ||
+            !runtimePath.every((part, index) => basePath[index] === part)) continue;
+        const text = sourceReferenceText(option.reference, compiled.stagedRootScalarReferenceRoles);
+        if (!text || !Number.isFinite(option.point.x) || !Number.isFinite(option.point.y)) continue;
+        const key = JSON.stringify([pointCandidateKey(option), option.moduleParameterBinding?.stagePath ?? null]);
+        const admitted = admittedIdentity.get(text);
+        if (admitted && admitted !== key) ambiguous.add(text);
+        else {
+          admittedIdentity.set(text, key);
+          candidates.set(text, { text, point: option.point, reference: option.reference });
+        }
+      }
+    }
+    for (const text of ambiguous) candidates.delete(text);
+    return candidates;
+  });
+  const first = maps[0]!;
+  const bases = [...first.values()].filter(({ text, point }) =>
+    Number.isFinite(owner.x - point.x) && Number.isFinite(owner.y - point.y) && maps.every(map => {
+      const other = map.get(text)?.point;
+      return other !== undefined && Object.is(owner.x - point.x, owner.x - other.x) &&
+        Object.is(owner.y - point.y, owner.y - other.y);
+    }));
+  return {
+    bases,
+    plan(baseText: string) {
+      const base = bases.find(({ text }) => text === baseText);
+      if (!base) return null;
+      const splice = rewriteStatement(snapshot, all[0]!.target, base.point, base.reference, "xy");
+      if (!splice) return null;
+      const proof = prepareModuleCoordinatePointOffset(compiled, owner.statementIndex,
+        applyLineSplices(snapshot.document.sourceText, [splice]), baseText);
+      return proof ? { splice, proof } : null;
+    }
+  };
+};
+
 const sameSplices = (left: readonly LineSplice[], right: readonly LineSplice[]) =>
   left.length === right.length && left.every((splice, index) => {
     const other = right[index];
@@ -554,12 +662,12 @@ export const planCoordinatePointConversion = ({
       skippedTargets.push({ targetId, reason: { code: "base-is-target", message: "対象点自身を基準点にはできません。" } });
       continue;
     }
-    const reference = currentBase.referencesByTargetId.get(targetId);
-    if (!reference || !Number.isFinite(currentBase.point.x) || !Number.isFinite(currentBase.point.y)) {
+    const use = currentBase.usesByTargetId.get(targetId);
+    if (!use || !Number.isFinite(use.point.x) || !Number.isFinite(use.point.y)) {
       skippedTargets.push({ targetId, reason: { code: "base-not-evaluated", message: "基準点の現在の評価座標がありません。" } });
       continue;
     }
-    const splice = rewriteStatement(snapshot, eligibility.target, currentBase.point, reference, mode);
+    const splice = rewriteStatement(snapshot, eligibility.target, use.point, use.reference, mode);
     if (!splice) {
       skippedTargets.push({ targetId, reason: { code: "source-rewrite-failed", message: "対象 statement を安全に書き換えられません。" } });
       continue;

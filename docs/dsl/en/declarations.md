@@ -130,10 +130,13 @@ A marker can also occupy one item of a named geometry-reference list, as in
 `line Edge = polyline(points: [<?>, Corner, <?>])`. In a Bézier construction,
 it can occupy the `point` field of a `knot` while its numeric fields remain
 ordinary values. Reference Pick from a marker replaces only that item or field,
-not the whole list. In an ordinary `transformCopy` declaration, a marker can
+not the whole list. In a `transformCopy` declaration, a marker can
 stand for `startPoint`, `endPoint`, or the value of a named part, not the
-part's name. The copy's generated parts and their consumers wait until all
-marked references have been filled.
+part's name. This works in ordinary Groups and in a Module body (also in
+Groups inside it) when the current Source proves one direct same-file Example
+instance for that Module. The copy's generated parts and their consumers wait
+until all marked references have been filled. Other eligible geometry remains in
+the editing Canvas; the unfinished copy is not available in formal output.
 
 In a file-scope `extract` declaration, a marker can occupy the common
 `source` or one point boundary in a named interval, as in
@@ -188,7 +191,16 @@ Module call resolved in the same file or through a saved import. It also
 works in the supported single-geometry and structured slots of a same-file
 Module's drawing declaration viewed through a direct Example instance.
 Candidate references belong to that defining Module, not a same-named
-drawing elsewhere in the Example.
+drawing elsewhere in the Example. From that Module you can also pick a
+public geometry export of a saved imported Module invoked directly in its
+body, such as `In.Out`. This does not expose private geometry of the imported
+Module or instances from another outer placement.
+
+In a file without imports, a single ordinary root segment's point marker can
+coexist with either an independent file-scope `angle` operand marker or an
+independent root `edge` endpoint marker. Either owner can be completed first.
+Only its proved dependents are released; the other marker stays unfilled.
+Cross-dependent operations are not admitted by this composition.
 
 A marker means the drawing is incomplete, not that the argument has a default.
 While editing, the Canvas shows only geometry proved independent of the

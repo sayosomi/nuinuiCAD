@@ -7394,7 +7394,11 @@ export const compileModuleScalarRuntime = ({
     if (!attr) return;
     const source = " ".repeat(attr.valueStart) + attr.value;
     const scanned = scanLabelTextTemplate(source, { start: attr.valueStart, end: attr.valueEnd });
-    if (!scanned || scanned.kind === "error" || (!scanned.concatenated && body.textTemplateHoles.length === 0)) return;
+    if (!scanned || scanned.kind === "error") return;
+    // Quoted literal labels need a runtime template too. Only an actual
+    // interpolation needs a corresponding analyzed hole before lowering.
+    if (!scanned.concatenated && body.textTemplateHoles.length === 0 &&
+        scanned.segments.some(segment => segment.kind === "hole")) return;
     const segments: TextTemplateSegment[] = [];
     const dependencies: TextTemplateDependency[] = [];
     for (const segment of scanned.segments) {
@@ -8567,7 +8571,23 @@ export const compileModuleScalarRuntime = ({
       if (selected) return { kind: "target", target: selected };
     }
     const lowered = moduleGeometryRuntime.resolveBuiltinTarget(reference.target, path, "point");
-    if (!lowered) return undefined;
+    if (!lowered) {
+      // A tuple passed as a point has no drawable target. Its operands
+      // still belong to the occurrence where the tuple was authored.
+      if (reference.resolution !== "resolved" && reference.resolution !== "deferred") return undefined;
+      if (stagePath?.length && (stagePath.length !== 1 || stagePath[0] !== "final")) return undefined;
+      const inherited = moduleGeometryRuntime.coordinateAliasForReference?.(reference, path);
+      if (inherited) {
+        const caller = inherited.path.length ? contextsByKey.get(pathKey(inherited.path)) : undefined;
+        if ((inherited.path.length && !caller) || !inherited.coordinate.x || !inherited.coordinate.y) return undefined;
+        return {
+          kind: "coordinate",
+          x: lowerGeometryValueScalar(inherited.coordinate.x, caller),
+          y: lowerGeometryValueScalar(inherited.coordinate.y, caller)
+        };
+      }
+      return undefined;
+    }
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
@@ -9143,8 +9163,11 @@ export const compileModuleScalarRuntime = ({
                     const scale = value.construction.scale ? lowerGeometryValueScalar(value.construction.scale, context) : null;
                     const angleDeg = value.construction.angleDeg ? lowerGeometryValueScalar(value.construction.angleDeg, context) : null;
                     const mirrorX = value.construction.mirrorX ? lowerGeometryValueScalar(value.construction.mirrorX, context) : null;
-                    const source = lowerGeometryValuePath(value.construction.source, context, executionPosition);
-                    return startPoint && endPoint !== undefined && scale && angleDeg && mirrorX && source
+                    const operand = value.construction.source;
+                    const source = operand.expectedGeometryKind === "point"
+                      ? lowerGeometryValuePoint(operand, context, executionPosition)
+                      : lowerGeometryValuePath(operand, context, executionPosition);
+                    return startPoint && endPoint !== undefined && scale && angleDeg && mirrorX && source?.kind === "target"
                       ? { kind: "transformCopy" as const, startPoint, endPoint, scale, angleDeg, mirrorX, source }
                       : null;
                   })()
@@ -9320,6 +9343,25 @@ export const compileModuleScalarRuntime = ({
   for (const context of contextsByKey.values()) {
     if (contextIsDisabled(context) || !contextIsReachable(context)) continue;
     for (const value of context.definition.localGeometryValues) addGeometryValueProgramEntry(value, context);
+    for (const exported of context.definition.exports) {
+      if (exported.kind !== "geometry" || exported.backingTarget?.kind !== "collectionIndex") continue;
+      const read = exported.sourceSlot?.geometryOperand;
+      if (!read) continue;
+      const position = runtimeEventPositionForValue(context.path, exported.exportedStatementIndex);
+      const target = read.expectedGeometryKind === "point"
+        ? lowerGeometryValuePoint(read, context, position)
+        : lowerGeometryValuePath(read, context, position);
+      if (target?.kind !== "target") continue;
+      geometryValueProgramEntries.push({
+        sourceStatementId: exported.exportedStatementId,
+        sourceStatementIndex: exported.exportedStatementIndex,
+        declaredInterfaceType: exported.interfaceType,
+        occurrence: { sourceStatementId: exported.exportedStatementId, instancePath: [...context.path] },
+        sourceExecutionPosition: position,
+        executionPosition: position,
+        construction: { kind: "reference", target: target.target }
+      });
+    }
     const recordAnalysis = sourceNamespaceForContext(context)?.recordSemanticAnalysis ?? undefined;
     for (const recordValue of context.definition.recordValues) {
       if (!recordValue.target || !recordValue.valueExpression || !recordValue.value.typeIdentity) continue;

@@ -1,3 +1,5 @@
+import type { CanvasLayerDefinitionSelection } from "../model/canvasLayerPresentation";
+import { currentImmutableRevealLine, immutableRevealLineBounds } from "./canvasImmutableLineReveal";
 import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
@@ -44,7 +46,7 @@ import {
   queryDslCanvasSourceDefinition,
   sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
-import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
+import { projectDslRevealImmutableLine, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
   queryDslCanvasRevealRuntimeSemantic,
   queryDslCanvasRevealRuntimeStatementOwner,
@@ -52,7 +54,7 @@ import {
 } from "../dsl/dslCanvasRevealRuntime";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
-import { canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
+import { canvasDrawablePresentationElementIds, canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { navigableMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { groupCanvasGeometry } from "../geometry/groupCanvasGeometry";
@@ -68,6 +70,7 @@ import {
 import { getSelectedElementIds } from "../commands/commandRuntime";
 import { replaceCanvasSelection, resolveOwningModuleInstanceId } from "../commands/selectionCommands";
 import { canvasObservationSnapshot } from "./canvasObservation";
+import { canvasRevealHiddenLayers } from "./canvasRevealHiddenLayers";
 import { canvasNavigationContainerTarget } from "./canvasNavigationContainerTarget";
 import {
   canvasModalCanvasCommandAllowed,
@@ -423,6 +426,22 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const canvasHistoryInFlightRef = useRef<CanvasHistoryInFlight | null>(null);
   const nextCanvasHistoryIdRef = useRef(0);
   const canvasFocusRef = useRef<HTMLDivElement>(null);
+  const latestRevealStartRef = useRef(0);
+  const [immutableLineReveal, setImmutableLineReveal] = useState<{
+    requestId: number;
+    line: NonNullable<ReturnType<typeof currentImmutableRevealLine>>;
+    evaluation: EvaluationResult;
+    documentVersion: number;
+    graphRevision: number | null;
+    localGraph: boolean;
+  } | null>(null);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setImmutableLineReveal(null);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
   const drawingCanvasRef = useRef<VSCodeDrawingCanvasHandle>(null);
   const canvasPickModeActive = useCallback(
     () => Boolean(useCadUiStore.getState().activePickModeSession || drawingCanvasRef.current?.isReferencePickActive()),
@@ -3277,7 +3296,23 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         });
       } else if (message.type === "inlineModuleSelectionRequest") {
         handleInlineModuleSelectionRequest(message);
+      } else if (message.type === "canvasRevealStarted") {
+        latestRevealStartRef.current = Math.max(latestRevealStartRef.current, message.requestId);
+        if (latestCanvasNavigationRequestRef.current !== null &&
+            latestCanvasNavigationRequestRef.current < message.requestId) {
+          latestCanvasNavigationRequestRef.current = null;
+          pendingCanvasFocusRequestRef.current = null;
+          deferredCanvasNavigationRequestRef.current = null;
+        }
+        setImmutableLineReveal(reveal => reveal && reveal.requestId < message.requestId ? null : reveal);
       } else if (message.type === "canvasNavigationRequest") {
+        if (message.requestId < latestRevealStartRef.current) {
+          api.postMessage({
+            type: "canvasNavigationResult", requestId: message.requestId, status: "failed", reason: "source-mismatch"
+          });
+          return;
+        }
+        setImmutableLineReveal(null);
         pendingCanvasFocusRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
         latestCanvasNavigationRequestRef.current = message.requestId;
@@ -3384,6 +3419,39 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           return;
         }
 
+        const localImmutableLine = !graphBackedRequest && !runtimePresentation && current
+          ? projectDslRevealImmutableLine({
+              target: sourceTarget.target, compiled: current.compiled,
+              moduleGeometryRuntime: current.compiled.moduleGeometryRuntime
+            }) : undefined;
+        const occurrence = graphBackedProjectedRequest ? projectedSemantic?.immutableLine : localImmutableLine;
+        if (occurrence !== undefined) {
+          const line = occurrence ? currentImmutableRevealLine(currentEvaluation, occurrence) : null;
+          const viewport = canvasFocusRef.current;
+          if (!line || !viewport) {
+            api.postMessage({ type: "canvasNavigationResult", requestId: message.requestId,
+              status: "failed", reason: "no-revealable-runtime-target" });
+            return;
+          }
+          const rect = viewport.getBoundingClientRect();
+          const uiState = useCadUiStore.getState();
+          const fittedViewport = fitCanvasViewportToBounds({
+            bounds: immutableRevealLineBounds(line),
+            size: { width: rect.width, height: rect.height },
+            currentZoom: uiState.canvasViewport.zoom,
+            paddingPx: CANVAS_FIT_PADDING_PX, maxZoom: MAX_CANVAS_ZOOM
+          });
+          if (fittedViewport) uiState.setCanvasViewport(fittedViewport);
+          const publication = multiDocumentGraphPublicationRef.current;
+          setImmutableLineReveal({ requestId: message.requestId, line, evaluation: currentEvaluation,
+            documentVersion: message.documentVersion, localGraph: !graphBackedRequest,
+            graphRevision: graphBackedRequest ? message.graphRevision
+              : publication?.status === "current" ? publication.graph.revision : null });
+          api.postMessage({ type: "canvasNavigationResult", requestId: message.requestId,
+            status: "resolved", degradations: [] });
+          return;
+        }
+
         const runtimeElements = runtimePresentation?.elements ?? effectiveElements(
           graphBackedProjectedRequest ? currentHostSource!.state : current!.state
         );
@@ -3420,70 +3488,121 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           evaluation: currentEvaluation,
           sourceVisibility: true
         });
-        const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
-          elements: runtimeElements,
-          evaluation: currentEvaluation,
-          moduleMaterialization: runtimeModuleMaterialization,
-          showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
-          canvasLayerPresentation: layerPresentation
-        });
-        // Reveal may admit the root declaration's render-only owner, never a
-        // semantic reference, materialized Module child, or guessed alias.
+        // Render-only mirrors may participate in Reveal for an exact authored
+        // declaration. Graph-backed Module bodies require one current,
+        // same-document owner; no matching by name or by a visible subset.
         const authoredCompile = runtimePresentation?.sourceEditing?.compiled ?? effectiveCompiledDocument(currentState);
         const statementIndex = sourceTarget.target.kind === "statement-owner" ? sourceTarget.target.sourceStatementIndex : undefined;
         const statement = statementIndex === undefined ? undefined : authoredCompile?.statements[statementIndex];
-        const authoredMirror = statement?.kind === "element" && statement.type === "symmetricCopyLine" &&
-          !statement.enclosing && statementIndex !== undefined ? authoredCompile?.sourceElementsByStatementIndex.get(statementIndex) : undefined;
-        const mirrorOwner = authoredMirror && authoredCompile?.statementMap
-          ? sourceOwnerForRuntimeElementId(authoredCompile, authoredMirror.id)
+        const mirrorStatement = statement?.kind === "element" && statement.type === "symmetricCopyLine" ? statement : undefined;
+        const authoredMirror = mirrorStatement && statementIndex !== undefined
+          ? authoredCompile?.sourceElementsByStatementIndex.get(statementIndex) : undefined;
+        const projectedId = graphBackedProjectedRequest && runtimeProjection?.candidates.length === 1
+          ? runtimeProjection.candidates[0] : undefined;
+        const rootId = authoredMirror && !mirrorStatement?.enclosing &&
+          (!graphBackedProjectedRequest || projectedId === authoredMirror.id) ? authoredMirror.id : undefined;
+        const moduleId = mirrorStatement?.enclosing && graphBackedProjectedRequest && projectedId &&
+          runtimeModuleMaterialization?.rootDocumentId === runtimePresentation?.rootDocumentId
+          ? projectedId : undefined;
+        const mirrorId = rootId ?? moduleId;
+        const mirrorOwner = mirrorId && authoredCompile?.statementMap
+          ? sourceOwnerForRuntimeElementId({ ...authoredCompile, moduleMaterialization: runtimeModuleMaterialization }, mirrorId)
           : null;
-        const exactProjection = !graphBackedProjectedRequest || (runtimeProjection?.candidates.length === 1 &&
-          runtimeProjection.candidates[0] === authoredMirror?.id);
-        const rootMirror = authoredMirror && mirrorOwner?.kind === "ordinary" &&
-          mirrorOwner.sourceStatementIndex === statementIndex && exactProjection
-          ? runtimeElements.find(element => element.id === authoredMirror.id)
+        const exactOwner = mirrorOwner && mirrorOwner.sourceStatementIndex === statementIndex &&
+          (rootId ? mirrorOwner.kind === "ordinary" : mirrorOwner.kind === "moduleBody" &&
+            mirrorOwner.source?.kind === "root-current" &&
+            mirrorOwner.sourceDocumentId === runtimePresentation?.rootDocumentId);
+        const revealMirror = exactOwner
+          ? runtimeElements.find(element => element.id === mirrorId && element.type === "symmetricCopyLine")
           : undefined;
-        const mirrorBounds = rootMirror && !canvasModalMode()
-          ? canvasPathSegmentsDrawingBounds(navigableMirrorCopyPreviewGroups(
-              rootMirror,
-              currentEvaluation,
-              effectiveCanvasVisibleElementIds({ elements: runtimeElements, evaluation: currentEvaluation, canvasLayerPresentation: layerPresentation })
-            ).flatMap(group => group.segments))
-          : null;
-        const revealEligibility = rootMirror && mirrorBounds
-          ? new Set([...selectionEligibleIds, rootMirror.id])
-          : selectionEligibleIds;
-        const revealPresentation = {
-          elements: runtimeElements,
-          effectiveVisibleElementIds,
-          effectiveEnabledElementIds,
-          selectionEligibleElementIds: revealEligibility
+        // The diagnostic replays this same presentation query, never the evaluator.
+        const showCanvasPoints = useCadUiStore.getState().showCanvasPoints;
+        const resolveRevealForLayers = (layers: typeof layerPresentation) => {
+          const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
+            elements: runtimeElements,
+            evaluation: currentEvaluation,
+            moduleMaterialization: runtimeModuleMaterialization,
+            showCanvasPoints,
+            canvasLayerPresentation: layers
+          });
+          const mirrorBounds = revealMirror && !canvasModalMode()
+            ? canvasPathSegmentsDrawingBounds(navigableMirrorCopyPreviewGroups(
+                revealMirror,
+                currentEvaluation,
+                effectiveCanvasVisibleElementIds({ elements: runtimeElements, evaluation: currentEvaluation, canvasLayerPresentation: layers })
+              ).flatMap(group => group.segments))
+            : null;
+          const revealEligibility = revealMirror && mirrorBounds
+            ? new Set([...selectionEligibleIds, revealMirror.id])
+            : selectionEligibleIds;
+          const revealPresentation = {
+            elements: runtimeElements,
+            effectiveVisibleElementIds,
+            effectiveEnabledElementIds,
+            selectionEligibleElementIds: revealEligibility
+          };
+          const revealResult = graphBackedProjectedRequest
+            ? sourceTarget.target.kind === "semantic" && projectedSemantic
+              ? queryDslCanvasRevealRuntimeSemantic(sourceTarget.target, projectedSemantic, revealPresentation)
+              : queryDslCanvasRevealRuntimeStatementOwner({
+                  ...revealPresentation, candidates: runtimeProjection!.candidates
+                })
+            : queryDslCanvasRevealRuntimeTarget({
+                ...revealPresentation,
+                target: sourceTarget.target,
+                compiled: revealCompiled!,
+                moduleGeometryRuntime: current!.compiled.moduleGeometryRuntime
+              });
+          return { mirrorBounds, revealEligibility, revealResult };
         };
-        const revealResult = graphBackedProjectedRequest
-          ? sourceTarget.target.kind === "semantic" && projectedSemantic
-            ? queryDslCanvasRevealRuntimeSemantic(sourceTarget.target, projectedSemantic, revealPresentation)
-            : queryDslCanvasRevealRuntimeStatementOwner({
-                ...revealPresentation, candidates: runtimeProjection!.candidates
-              })
-          : queryDslCanvasRevealRuntimeTarget({
-              ...revealPresentation,
-              target: sourceTarget.target,
-              compiled: revealCompiled!,
-              moduleGeometryRuntime: current!.compiled.moduleGeometryRuntime
-            });
+        const { mirrorBounds, revealEligibility, revealResult } = resolveRevealForLayers(layerPresentation);
         if (revealResult.status === "failed") {
+          const hiddenLayers = revealResult.reason === "no-revealable-runtime-target" &&
+              !canvasModalMode() && currentEvaluation.computedGeometry instanceof Map
+            ? canvasRevealHiddenLayers(layerPresentation, (layers) => {
+                const proposed = resolveRevealForLayers(layers);
+                if (proposed.revealResult.status !== "resolved" || proposed.revealResult.degradations.length > 0) return false;
+                const [id, ...otherIds] = proposed.revealResult.runtimeElementIds;
+                if (!id || otherIds.length || currentEvaluation.errors.some(error => error.elementId === id)) return false;
+                if (id === revealMirror?.id) return Boolean(proposed.mirrorBounds);
+                // Group selection bounds may include points that are not drawn
+                // with Points off. Use real presented descendants (including
+                // proved generated geometry) for diagnosis only, not selection.
+                const drawableIds = canvasDrawablePresentationElementIds({
+                  elements: runtimeElements,
+                  evaluation: currentEvaluation,
+                  canvasLayerPresentation: layers,
+                  showCanvasPoints
+                });
+                const presentedEvaluation = { ...currentEvaluation, effectiveVisibleElementIds: drawableIds };
+                const container = canvasNavigationContainerTarget({
+                  runtimeElementIds: [id],
+                  elements: runtimeElements,
+                  evaluation: presentedEvaluation,
+                  evaluationIsCurrent: currentEvaluationIsCurrent,
+                  moduleMaterialization: runtimeModuleMaterialization,
+                });
+                return container.status === "ready" || (container.status === "ordinary" && drawableIds.has(id) &&
+                  Boolean(canvasElementDrawingBounds({
+                    elementId: id,
+                    elements: runtimeElements,
+                    evaluation: presentedEvaluation
+                  })));
+              })
+            : undefined;
           api.postMessage({
             type: "canvasNavigationResult",
             requestId: message.requestId,
             status: "failed",
-            reason: revealResult.reason
+            reason: revealResult.reason,
+            ...(hiddenLayers ? { hiddenLayers } : {})
           });
           return;
         }
 
         const selectionIds = [...revealResult.runtimeElementIds];
         const primarySelectionId = revealResult.primaryRuntimeElementId;
-        let revealBounds = primarySelectionId === rootMirror?.id ? mirrorBounds : null;
+        let revealBounds = primarySelectionId === revealMirror?.id ? mirrorBounds : null;
         if (selectionIds.length === 1 && !revealBounds) {
           const containerTarget = canvasNavigationContainerTarget({
             runtimeElementIds: selectionIds,
@@ -4016,6 +4135,27 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       graphRevision, operation, ...(localPublicResetWitness ? { localPublicResetWitness } : {}) });
   }, [api]);
 
+  const postLayerDeclarationDefinition = useCallback((
+    selection: CanvasLayerDefinitionSelection, sourceRevision: number, graphRevision?: number
+  ) => {
+    const source = lastAuthoritativeHostSourceSnapshotRef.current;
+    const state = useCadDocumentStore.getState();
+    const present = multiDocumentRuntimePresentationRef.current;
+    if (!source?.hostDocumentUri || latestHostDocumentVersionRef.current !== source.documentVersion ||
+        normalizedSourceFor(state.sourceText) !== source.normalizedSource) return;
+    if (graphRevision === undefined) {
+      if (present || state.sourceText !== state.docText || state.doc.spans.sourceMap.sourceRevision !== sourceRevision) return;
+    } else {
+      const publication = multiDocumentGraphPublicationRef.current;
+      if (publication?.status !== "current" || !publication.graph.valid ||
+          publication.documentVersion !== source.documentVersion || publication.hostDocumentUri !== source.hostDocumentUri ||
+          present?.rootDocumentId !== source.hostDocumentUri || present.graphRevision !== graphRevision ||
+          present.sourceEditing?.sourceRevision !== sourceRevision || present.sourceEditing.sourceText !== source.normalizedSource) return;
+    }
+    api.postMessage({ type: "canvasLayerDeclarationDefinition", documentUri: source.hostDocumentUri,
+      documentVersion: source.documentVersion, sourceRevision, graphRevision, normalizedSource: source.normalizedSource, selection });
+  }, [api]);
+
   const postLayerBindingDefinition = useCallback((
     bindingId: string, sourceRevision: number, graphRevision?: number,
     localWitness?: VscodeCanvasLocalLayerBindingWitness
@@ -4030,6 +4170,29 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       ...(localWitness ? { localWitness, normalizedSource: source.normalizedSource } : {}) });
   }, [api]);
 
+  const currentImmutableLineReveal = immutableLineReveal &&
+    immutableLineReveal.documentVersion === latestHostDocumentVersion &&
+    (immutableLineReveal.localGraph
+      ? !multiDocumentRuntimePresentation &&
+        (immutableLineReveal.graphRevision === null ? multiDocumentGraphPublication === null
+          : multiDocumentGraphPublication?.status === "current" &&
+            multiDocumentGraphPublication.graph.valid &&
+            immutableLineReveal.graphRevision === multiDocumentGraphPublication.graph.revision) &&
+        evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)
+      : immutableLineReveal.graphRevision !== null &&
+        immutableLineReveal.graphRevision === multiDocumentRuntimePresentation?.graphRevision &&
+        multiDocumentGraphPublication?.status === "current" &&
+        immutableLineReveal.graphRevision === multiDocumentGraphPublication.graph.revision &&
+        evaluationStateIsCurrentFor(evaluationState, immutableLineReveal.graphRevision)) &&
+    authoritativeHostSourceIsApplied &&
+    immutableLineReveal.evaluation === evaluationState.evaluation
+    ? immutableLineReveal.line : null;
+  useEffect(() => {
+    if (immutableLineReveal && !currentImmutableLineReveal) {
+      queueMicrotask(() => setImmutableLineReveal(value => value === immutableLineReveal ? null : value));
+    }
+  }, [immutableLineReveal, currentImmutableLineReveal]);
+
   const surfaceStyle = benchmarkConfig?.expectedRenderSurface
     ? {
         width: `${benchmarkConfig.expectedRenderSurface.cssWidthPx}px`,
@@ -4041,8 +4204,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     <main className="canvas-workspace" style={surfaceStyle}>
       <VSCodeDrawingCanvas
         ref={drawingCanvasRef}
+        immutableLineReveal={currentImmutableLineReveal}
         postLayerVisibilityEdit={postLayerVisibilityEdit}
         postLayerBindingDefinition={postLayerBindingDefinition}
+        postLayerDeclarationDefinition={postLayerDeclarationDefinition}
         onProductionDrawCompleted={canvasOpenCaptureConfig ? notifyCanvasOpenDraw : undefined}
         onNativeProjectedReleaseDraw={benchmarkConfig?.nativeRelease ? observeNativeProjectedDraw : undefined}
         onNativeReleaseFormalDraw={benchmarkConfig?.nativeRelease ? observeNativeReleaseFormalDraw : undefined}

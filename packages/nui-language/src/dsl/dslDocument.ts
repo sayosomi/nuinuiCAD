@@ -108,6 +108,7 @@ import {
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
 import { projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
+import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
@@ -1178,6 +1179,12 @@ const sourceElementsFor = (compiled: {
 export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
+): CompiledDslDocument => compileDslDocumentInternal(source, options);
+
+const compileDslDocumentInternal = (
+  source: string,
+  options: CompileDslDocumentOptions,
+  unassignedGraphBindingOnly = false
 ): CompiledDslDocument => {
   options = { ...options, stagedRootScalarReferenceRoles: true };
   const normalized = source.replace(/\r\n/g, "\n");
@@ -1190,6 +1197,8 @@ export const compileDslDocument = (
   );
   if (rootStage) {
     const phase = rootStage.draft.rootStagePhase!;
+    const graphTargets = new Map<number, readonly GraphUnassignedReferenceTarget[]>([[rootStage.statementIndex, phase.slots]]);
+    if (rootStage.ordinarySlots) graphTargets.set(rootStage.ordinarySlots.index, rootStage.ordinarySlots.slots);
     const graph = options.moduleRuntimeContext;
     const root = graph?.documentFor(graph.rootDocumentId);
     const projected = rootStage.draft.compiled;
@@ -1204,10 +1213,35 @@ export const compileDslDocument = (
       sourceLexicalNamespace: rootStage.namespace,
       moduleSemanticAnalysis: root?.moduleSemanticAnalysis,
       moduleRuntimeContext: graph,
-      ...(graph ? { graphUnassignedReferenceTargets: new Map([[rootStage.statementIndex, phase.slots]]) } : {}),
+      ...(graph ? { graphUnassignedReferenceTargets: graphTargets } : {}),
       unassignedReferenceDraft: rootStage.draft,
-      diagnostics: phase.slots.map(slot => rootStageUnassignedDiagnostic(slot, rootStage.statementIndex,
-        authored.statements[rootStage.statementIndex]!.line))
+      diagnostics: [...graphTargets].flatMap(([index, slots]) =>
+        slots.map(slot => rootStageUnassignedDiagnostic(slot, index, authored.statements[index]!.line)))
+    };
+  }
+  const moduleStage = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectModuleStagePointDraft(
+    authored, options, (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed })
+  );
+  if (moduleStage) {
+    const context = options.moduleRuntimeContext!;
+    const projected = moduleStage.draft.compiled;
+    return {
+      ...projected,
+      // Projected recipe indexes belong to the execution draft, never to the
+      // authored Source view used for caret ownership.
+      transformationRecipes: undefined,
+      runtimeTransformationRecipes: undefined,
+      document: null, statements: authored.statements,
+      statementMap: buildStatementMap(authored.statements, sourceLines.length, new Map(),
+        undefined, undefined, moduleStage.ids),
+      sourceElementsByStatementIndex: new Map(),
+      sourceLexicalNamespace: moduleStage.namespace,
+      moduleSemanticAnalysis: context.documentFor(context.rootDocumentId)?.moduleSemanticAnalysis,
+      moduleRuntimeContext: context,
+      graphUnassignedReferenceTargets: new Map([[moduleStage.statementIndex, [moduleStage.marker]]]),
+      unassignedReferenceDraft: moduleStage.draft,
+      diagnostics: [rootStageUnassignedDiagnostic(moduleStage.marker, moduleStage.statementIndex,
+        authored.statements[moduleStage.statementIndex]!.line)]
     };
   }
   const markedCoordinate = authored.statements.findIndex(item => {
@@ -1269,7 +1303,7 @@ export const compileDslDocument = (
     });
   })() : [];
   const graphDraftContext = options.moduleRuntimeContext;
-  if (options.sourcePurpose !== "formal-output" && graphDraftContext &&
+  if (options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext &&
       (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length) &&
       (!graphDraftContext.isolatedRootTransformCopyDiagnostic || extractHeadMarkers.length)) {
     const extractHeadOwners = new Set(extractHeadMarkers.map(marker => marker.statementIndex));
@@ -1284,9 +1318,23 @@ export const compileDslDocument = (
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
       }
-      if (targets.size) {
-        const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: undefined });
-        const draft = projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, options,
+      const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
+      if (targets.size && (!exactExampleSlot || (targets.size === 1 && [...targets.values()][0]?.length === 1))) {
+        const base = compileDslDocumentInternal(normalized, { ...options, preparsed: authored }, true);
+        // Projection omits the unfinished owner. Do not thereby hide a
+        // second error authored in one of its already-filled arguments.
+        const invalidExampleOwner = exactExampleSlot && [...targets].some(([index, slots]) => {
+          const statement = authored.statements[index]!;
+          return [...base.diagnostics, ...base.bindingIssueDiagnostics ?? []].some(diagnostic => {
+            if (diagnostic.severity !== "error" || diagnostic.line < statement.line ||
+                diagnostic.line > statement.endLine) return false;
+            const span = diagnostic.physicalSpan;
+            return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference") &&
+              span?.sourceRevision === authored.sourceRevision && span.segments.length > 0 &&
+              span.segments.every(segment => slots.some(slot => segment.from >= slot.range.from && segment.to <= slot.range.to)));
+          });
+        });
+        const draft = !invalidExampleOwner && projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, options,
           (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
         if (draft) {
           const projectedMap = draft.compiled.statementMap;
@@ -1337,6 +1385,19 @@ export const compileDslDocument = (
       }
     }
   }
+  // Remove a proved Example before binding its editor-only slot markers.
+  const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
+    ? projectSourceWithoutExample(authored)
+    : null;
+  if (projection) {
+    return compileDslDocument(normalized, {
+      ...options,
+      preparsed: projection.parsed,
+      assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, projection.indexes),
+      assignedElementIds: projectStatementIndexMap(options.assignedElementIds, projection.indexes),
+      assignedStatementIds: projectStatementIndexMap(options.assignedStatementIds, projection.indexes)
+    });
+  }
   const incomplete = unassignedReferenceBindingInput(authored);
   if (incomplete) {
     const analysis = compileDslDocument(normalized, { ...options, preparsed: incomplete.parsed });
@@ -1351,19 +1412,6 @@ export const compileDslDocument = (
       diagnostics: analysis.diagnostics.map(item =>
         isUnassignedReferenceBindingDiagnostic(item) ? { ...item, code: UNASSIGNED_GEOMETRY_REFERENCE_CODE } : item)
     };
-  }
-  const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
-    ? projectSourceWithoutExample(authored)
-    : null;
-  if (projection) {
-    return compileDslDocument(normalized, {
-      ...options,
-      sourcePurpose: "authoring",
-      preparsed: projection.parsed,
-      assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, projection.indexes),
-      assignedElementIds: projectStatementIndexMap(options.assignedElementIds, projection.indexes),
-      assignedStatementIds: projectStatementIndexMap(options.assignedStatementIds, projection.indexes)
-    });
   }
   const unprovenExample = options.sourcePurpose === "formal-output"
     ? authored.statements.find((statement) => statement.kind === "example")
@@ -1596,8 +1644,14 @@ export const compileDslDocument = (
     parsed.statements.every(
       (statement, statementIndex) => !sourceNamespaceRequiresIdentity(statement) || stableStatementIdByIndex.has(statementIndex)
     );
-  const graphRoot = (options.moduleRuntimeContext?.valid || options.moduleRuntimeContext?.isolatedRootTransformCopyDiagnostic)
-    ? options.moduleRuntimeContext.documentFor(options.moduleRuntimeContext.rootDocumentId) : undefined;
+  // The private graph-draft binding pass can recover exact saved Record
+  // types from the authored graph even before its markers are filled.
+  // Runtime materialization below still requires a valid execution context.
+  const bindingGraphContext = options.moduleRuntimeContext;
+  const graphRoot = bindingGraphContext && (bindingGraphContext.valid || bindingGraphContext.isolatedRootTransformCopyDiagnostic ||
+      unassignedGraphBindingOnly && bindingGraphContext.graph.valid &&
+      bindingGraphContext.analysis.graph === bindingGraphContext.graph)
+    ? bindingGraphContext.documentFor(bindingGraphContext.rootDocumentId) : undefined;
   const graphNamespace = graphRoot?.source.kind === "root-current" &&
     graphRoot.source.normalizedSource === normalized && graphRoot.source.sourceRevision === parsed.sourceRevision &&
     stableStatementIdByIndex && [...graphRoot.statementIdByStatementIndex].every(([index, id]) => stableStatementIdByIndex.get(index) === id)
@@ -1714,7 +1768,8 @@ export const compileDslDocument = (
   }) ?? false;
   const moduleRuntimeContext = (() => {
     const candidate = options.moduleRuntimeContext;
-    if (!(candidate?.valid || candidate?.isolatedRootTransformCopyDiagnostic) || !stableStatementIdByIndex || !sourceLexicalNamespace) return undefined;
+    if (unassignedGraphBindingOnly || !(candidate?.valid || candidate?.isolatedRootTransformCopyDiagnostic) ||
+        !stableStatementIdByIndex || !sourceLexicalNamespace) return undefined;
     const root = candidate.documentFor(candidate.rootDocumentId);
     if (!root || root.source.kind !== "root-current" ||
         root.source.normalizedSource !== normalized ||
@@ -2493,7 +2548,7 @@ export const compileDslDocument = (
             recipes: compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? []
           });
           const property = stage.propertyPath.join(".");
-          if (!numericGeometryPropertySupportedByStaticTarget({ kind: "family", family: "genericPath" }, property)) return null;
+          if (!numericGeometryPropertySupportedByStaticTarget({ kind: "family", family: lookup.declaration.statement.category === "point" ? "point" : "genericPath" }, property)) return null;
           return {
             elementId, property, stagePath: stage.stagePath, targetSourceOrder,
             type: { kind: "number" as const }

@@ -13,7 +13,7 @@ import {
   type DslModuleParsedStatement
 } from "./dslModuleParser";
 import type { DslDiagnosticPresentation, DslModuleExportEntry, DslSpan } from "./dslTypes";
-import { readDslReferencePathSegments, parseDslSourceReference } from "./dslReferenceTokens";
+import { readDslReferencePathSegments, parseDslSourceReference, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference } from "./dslReferenceTokens";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { IDENTIFIER_PATTERN } from "../scalars/literalScanner";
 
@@ -381,8 +381,15 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     const text = logicalText.slice(referenceStart, targetSpan.end);
     const parsed = parseDslSourceReference(text);
     const segments = readDslReferencePathSegments(logicalText, referenceStart, targetSpan.end);
-    if (parsed.kind !== "valid" || parsed.reference.path.absolute || parsed.reference.pathRange.end !== text.length ||
-        segments.kind !== "valid" || segments.end !== targetSpan.end) {
+    const bareDeclaration = parsed.kind === "valid" && !parsed.reference.path.absolute &&
+      parsed.reference.pathRange.end === text.length && segments.kind === "valid" && segments.end === targetSpan.end;
+    const operand = !bareDeclaration && !layerKeywordSpan && !shorthand
+      ? parseDslAuthoredConstructionInputReference(text) ?? parseDslAuthoredGeometryOperandReference(text) ??
+        (parsed.kind === "valid" && parsed.reference.occurrenceIndex !== null && parsed.reference.property === null
+          ? parsed.reference : null)
+      : null;
+    const referenceOperand = operand && !operand.path.absolute && segments.kind === "valid" ? text : undefined;
+    if ((!bareDeclaration && !referenceOperand) || segments.kind !== "valid") {
       diagnostics.push({ code: "module-export-target-invalid", message: "Module 内の宣言を指す参照が必要です。", span: targetSpan });
       continue;
     }
@@ -395,6 +402,7 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     names.set(nameKey, nameSpan);
     entries.push({
       name: name.name, nameSpan, targetSpan, targetSegments: segments.segments,
+      ...(referenceOperand ? { referenceOperand } : {}),
       ...(shorthand ? { shorthand: true as const } : {}),
       ...(layerKeywordSpan && publicLayerKeywordSpan ? { layerKeywordSpan, publicLayerKeywordSpan } : {})
     });

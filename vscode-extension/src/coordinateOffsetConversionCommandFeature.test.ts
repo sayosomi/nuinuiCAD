@@ -5,7 +5,7 @@ import { registerVscodeCoordinateOffsetConversionFeature, VSCODE_CONVERT_POINT_T
 
 const mock = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
-  info: vi.fn(), prove: vi.fn(),
+  info: vi.fn(), warning: vi.fn(), prove: vi.fn(), progress: { isCancellationRequested: false },
   selection: undefined as ((event: { textEditor: unknown }) => void) | undefined
 }));
 vi.mock("../../src/geometry/coordinateOffsetConversionProof", () => ({ proveCoordinateOffsetConversion: mock.prove }));
@@ -17,7 +17,8 @@ vi.mock("vscode", () => ({
   } },
   window: {
     showInformationMessage: mock.info,
-    withProgress: (_: unknown, call: (event: unknown, token: unknown) => Promise<unknown>) => call({}, { isCancellationRequested: false }),
+    showWarningMessage: mock.warning,
+    withProgress: (_: unknown, call: (event: unknown, token: unknown) => Promise<unknown>) => call({}, mock.progress),
     onDidChangeActiveTextEditor: () => ({ dispose() {} }),
     onDidChangeTextEditorSelection: (listener: typeof mock.selection) => { mock.selection = listener; return { dispose() {} }; }
   },
@@ -25,7 +26,7 @@ vi.mock("vscode", () => ({
 // @ts-expect-error Vitest supports virtual modules.
 }), { virtual: true });
 
-const setup = (body: string) => {
+const setup = (body: string, language = "en") => {
   let raw = ["nui 1", "point Base = coordinate(x: 10, y: 20)", "point Target = " + body, ""].join("\r\n");
   const selection = { active: raw.indexOf("Target"), anchor: raw.indexOf("Target"), isEmpty: true };
   const document = {
@@ -49,14 +50,16 @@ const setup = (body: string) => {
     savedDependenciesAreCurrent: async () => true
   }));
   const feature = registerVscodeCoordinateOffsetConversionFeature({
-    activeSourceEditor: () => editor, readAuthority: authority, displayLanguageFor: () => "en",
+    activeSourceEditor: () => editor, readAuthority: authority, displayLanguageFor: () => language,
     transport: () => Promise.reject(Error("proof mocked; no direct transport"))
   });
   return { editor, edit, authority, feature, read: () => raw };
 };
 beforeEach(() => {
   mock.commands.clear();
+  mock.progress.isCancellationRequested = false;
   mock.info.mockReset();
+  mock.warning.mockReset();
   mock.prove.mockReset().mockResolvedValue("proven");
 });
 
@@ -67,6 +70,7 @@ it("uses one native Source edit with Undo stops; keeps CRLF and no picker", asyn
   expect(read()).toContain("point Target = offset(from: Base, dx: -10, dy: 4)\r\n");
   expect(read().replaceAll("\r\n", "")).not.toContain("\n");
   expect(mock.prove).toHaveBeenCalledTimes(1);
+  expect(mock.info).not.toHaveBeenCalled();
 });
 
 it("uses the same proof on the explicit reverse command", async () => {
@@ -104,4 +108,81 @@ it("does not apply a previously proved edit after saved dependencies change", as
   expect(savedDependenciesAreCurrent).toHaveBeenCalledTimes(2);
   expect(edit).not.toHaveBeenCalled();
   expect(read()).toBe(before);
+});
+
+it("#2640 does not write a proved candidate after progress cancellation", async () => {
+  const { editor, edit, feature, read } = setup("offset(from: Base, dx: 3, dy: 4)");
+  const before = read();
+  mock.prove.mockImplementation(async () => {
+    mock.progress.isCancellationRequested = true;
+    return "proven";
+  });
+  expect(await feature.sourceToPolar(editor, () => true)).toBe("rejected");
+  expect(mock.prove).toHaveBeenCalledOnce();
+  expect(mock.info).not.toHaveBeenCalled();
+  expect(edit).not.toHaveBeenCalled();
+  expect(read()).toBe(before);
+});
+
+it("#2640 uses a localized per-edit confirmation and treats dismissal as Cancel", async () => {
+  const { editor, edit, feature, read } = setup("offset(from: Base, dx: 1, dy: 1)", "ja");
+  mock.prove.mockResolvedValue({ status: "approximate", original: { x: 1, y: 1 },
+    rust: { x: 1.0000000000000002, y: 1 }, reference: { x: 1.0000000000000002, y: 1 } });
+  mock.warning.mockResolvedValueOnce(undefined).mockResolvedValueOnce("近似で変換");
+  const before = read();
+  expect(await feature.sourceToPolar(editor, () => true)).toBe("rejected");
+  expect(edit).not.toHaveBeenCalled();
+  expect(read()).toBe(before);
+  expect(await feature.sourceToPolar(editor, () => true)).toBe("applied");
+  expect(mock.warning).toHaveBeenCalledTimes(2);
+  expect(mock.warning).toHaveBeenLastCalledWith(expect.stringContaining("完全には一致しません"), {
+    modal: true, detail: expect.stringMatching(/\(1, 1\) → \(1\.0000000000000002, 1\)[\s\S]*基準点[\s\S]*条件分岐/)
+  }, "近似で変換");
+  expect(edit).toHaveBeenCalledOnce();
+  expect(read()).toContain("point Target = polar(");
+});
+
+it.each([
+  { language: "en", issue: "caret", message: "Place it on the name or an argument" },
+  { language: "ja", issue: "selection", message: "選択が点の宣言をまたいでいます" },
+  { language: "ja", issue: "wrong", message: "この点は XY オフセット点ではありません" },
+  { language: "ja", issue: "base", message: "現在のスコープで基準点と式の参照関係を確認できません" },
+  { language: "en", issue: "evaluation", message: "Runtime verification is unavailable" },
+  { language: "en", issue: "mismatch", message: "Cannot verify matching geometry in the before and after evaluations" },
+  { language: "ja", issue: "stale", message: "現在のソースまたは依存ファイルを確認できません" }
+])("#2641 reports $issue without writing ($language)", async ({ language, issue, message }) => {
+  const { editor, edit, authority, feature, read } = setup(issue === "base"
+    ? "coordinate(x: Base#x + 3, y: 4)" : issue === "wrong"
+      ? "coordinate(x: 17, y: 4)" : "offset(from: Base, dx: 3, dy: 4)", language);
+  const original = read();
+  if (issue === "caret") Object.assign(editor.selection, { active: 0, anchor: 0 });
+  if (issue === "selection") Object.assign(editor.selection, { anchor: original.indexOf("Base") });
+  if (issue === "evaluation" || issue === "mismatch") mock.prove.mockResolvedValue(issue === "evaluation"
+    ? "rust-unavailable" : "runtime-mismatch");
+  if (issue === "stale") authority.mockReturnValue({ ...authority(), savedDependenciesAreCurrent: async () => false });
+  try {
+    const actual = issue === "base" ? await feature.sourceToOffset(editor, () => true) :
+      await mock.commands.get(VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID)!();
+    expect(actual).toBe("rejected");
+    expect(mock.info).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message));
+    expect(mock.prove).toHaveBeenCalledTimes(issue === "evaluation" || issue === "mismatch" ? 1 : 0);
+    expect(edit).not.toHaveBeenCalled();
+    expect(read()).toBe(original);
+  } finally { feature.dispose(); }
+});
+
+it.each(["runtime-mismatch", "rust-unavailable"])("#2641 reports stale saved dependencies before an obsolete %s result", async proof => {
+  const { editor, edit, authority, feature, read } = setup("offset(from: Base, dx: 3, dy: 4)");
+  const savedDependenciesAreCurrent = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  authority.mockReturnValue({ ...authority(), savedDependenciesAreCurrent });
+  mock.prove.mockResolvedValue(proof);
+  const original = read();
+  try {
+    expect(await mock.commands.get(VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID)!()).toBe("rejected");
+    expect(savedDependenciesAreCurrent).toHaveBeenCalledTimes(2);
+    expect(mock.info).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Cannot verify the current Source or dependencies"));
+    expect(edit).not.toHaveBeenCalled();
+    expect(read()).toBe(original);
+    expect(editor.document.getText()).toBe(original);
+  } finally { feature.dispose(); }
 });

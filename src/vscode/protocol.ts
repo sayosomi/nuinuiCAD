@@ -1,4 +1,4 @@
-import type { VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerVisibilityEdit, VscodeCanvasLayerVisibilityEditResult } from "./canvasLayerVisibilityProtocol";
+import type { VscodeCanvasLayerDeclarationDefinition, VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerVisibilityEdit, VscodeCanvasLayerVisibilityEditResult } from "./canvasLayerVisibilityProtocol";
 import type { NativeReleaseHostEvidence } from "../performance/nativeCanvasReleaseHostTimeline";
 import type {
   CanvasGeneratedDefinitionConfirm, CanvasGeneratedDefinitionConfirmation,
@@ -14,6 +14,7 @@ import type { NormalizedSourceRange } from "@nuinuicad/nui-language";
 import type {
   DslCanvasRevealDegradation,
   DslCanvasRevealFailureReason,
+  DslCanvasRevealHiddenLayer,
   DslCanvasRevealSourceTarget
 } from "@nuinuicad/nui-language";
 import type { DslRevealRuntimeNavigationProjection } from "@nuinuicad/nui-language";
@@ -289,7 +290,7 @@ export type VscodeDocumentChangeReason = "edit" | "undo" | "redo";
 
 export type VscodeCanvasNavigationResult =
   | { type: "canvasNavigationResult"; requestId: number; status: "resolved"; degradations: readonly DslCanvasRevealDegradation[] }
-  | { type: "canvasNavigationResult"; requestId: number; status: "failed"; reason: DslCanvasRevealFailureReason }
+  | { type: "canvasNavigationResult"; requestId: number; status: "failed"; reason: DslCanvasRevealFailureReason; hiddenLayers?: readonly DslCanvasRevealHiddenLayer[] }
   | { type: "canvasNavigationResult"; requestId: number; status: "focused" };
 
 export type VscodeCanvasNavigationRequest =
@@ -341,6 +342,7 @@ export type VscodeCoordinatePointConversionStartIdentity = {
 
 export type VscodeToExtensionMessage =
   | VscodeCanvasLayerVisibilityEdit
+  | VscodeCanvasLayerDeclarationDefinition
   | VscodeCanvasLayerBindingDefinition
   | CanvasReferenceCopyFromWebview
   | VscodeWebviewReady
@@ -542,6 +544,7 @@ export type ExtensionToVscodeMessage =
   | { type: "canvasSourceDefinitionShortcutRetire"; invokedAt: number }
   | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string; shortcutProbeId?: number }
   | CanvasGeneratedDefinitionConfirm
+  | { type: "canvasRevealStarted"; requestId: number }
   | VscodeCanvasNavigationRequest
   | VscodeInlineModuleSelectionRequest
   | { type: "focusCanvas"; requestId: number }

@@ -53,7 +53,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { exampleTransformCopyReference, isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -65,6 +65,11 @@ export type ReferencePickPointOption = {
   anchor: PointAnchor;
   point: ComputedPoint;
   reference: CanonicalGeometrySourceReference;
+  /** Exact receiving occurrence, not the caller drawable's origin. Opt-in. */
+  moduleParameterBinding?: {
+    instancePath: readonly string[];
+    stagePath?: readonly string[];
+  };
 };
 
 export type ReferencePickGeometryOption = {
@@ -553,7 +558,8 @@ const parameterOptionsFor = ({
   evaluation,
   target,
   definitionId,
-  elementsById
+  elementsById,
+  retainModuleParameterBindings
 }: {
   candidate: PickCandidateGeometry;
   compiled: CompiledDslDocument;
@@ -561,13 +567,18 @@ const parameterOptionsFor = ({
   target: DslReferencePickTarget;
   definitionId: string;
   elementsById: Map<ElementId, CadElement>;
+  retainModuleParameterBindings?: true;
 }): ReferencePickCandidateOption[] => {
   if (target.syntax === "transformationTarget") return [];
   const bindings = compiled.moduleGeometryRuntime?.parameterBindingsByDrawableId?.get(candidate.templateElement.id) ?? [];
   const ownerId = candidate.geometry.elementId;
   const rootId = compiled.moduleRuntimeContext?.rootDocumentId;
   const options = new Map<string, ReferencePickCandidateOption>();
-  const add = (option: ReferencePickCandidateOption) => options.set(referencePickCandidateOptionKey(option), option);
+  const add = (option: ReferencePickCandidateOption) => {
+    const key = referencePickCandidateOptionKey(option);
+    const binding = option.kind === "point" ? option.moduleParameterBinding : undefined;
+    options.set(binding ? JSON.stringify([key, binding]) : key, option);
+  };
   for (const binding of bindings) {
     const parameter = binding.parameter;
     if (parameter.definitionStatementId !== definitionId ||
@@ -609,14 +620,20 @@ const parameterOptionsFor = ({
         const properties = numericPropertiesForHit(numeric, subgeometry, staticTarget);
         if (properties.length) add({ kind: "numericProperty", label: point.label, reference, subgeometry, properties, point: point.point });
       }
-    } else if (target.expectedGeometryInterface === "point") {
+    } else if (target.expectedGeometryInterface === "point" || (target.copySource && binding.geometryType === "point")) {
       for (const point of points) {
         const pointKey = point.anchor.mode === "derived" ? point.anchor.pointKey : undefined;
         if (binding.pointKey && binding.pointKey !== pointKey) continue;
         if (target.role === "endpoint" && (!pointKey || !isLineEndpointPointKey(pointKey))) continue;
         if (pointKey && !binding.pointKey && !isLineEndpointPointKey(pointKey)) continue;
         const pointReference = binding.pointKey || !pointKey ? reference : { ...reference, pointKey };
-        add({ kind: "point", label: sourceReferenceText(pointReference)!, reference: pointReference, anchor: point.anchor, point: point.point });
+        add({
+          kind: "point", label: sourceReferenceText(pointReference)!, reference: pointReference,
+          anchor: point.anchor, point: point.point,
+          ...(retainModuleParameterBindings ? { moduleParameterBinding: {
+            instancePath: binding.instancePath, stagePath: binding.stagePath
+          } } : {})
+        });
       }
     } else if (!binding.pointKey && isModuleGeometryInterfaceAssignable(binding.geometryType, target.expectedGeometryInterface)) {
       add({ kind: "geometry", label, reference });
@@ -793,8 +810,10 @@ export const referencePickCandidateForSelectedElement = ({
   evaluation,
   selectedElementId,
   canvasEligibleElementIds,
+  singleCanvasCopy,
   stagedAuthoredMembers
 }: {
+  singleCanvasCopy?: boolean;
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
   selectedElementId: ElementId;
@@ -810,9 +829,12 @@ export const referencePickCandidateForSelectedElement = ({
   ) return null;
   const geometry = evaluation.computedGeometry.get(selectedElementId);
   if (!geometry || geometry.elementId !== selectedElementId) return null;
-  const resolved = resolveSelectedReference(compiled, selectedElementId, stagedAuthoredMembers);
+  const resolved = resolveSelectedEntry(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
-  const { element, entry, actualGeometryInterface, reference, context, identity } = resolved;
+  const { element, entry, actualGeometryInterface, context, identity } = resolved;
+  const reference = canonicalReferenceForEntry(entry, element, context) ??
+    (singleCanvasCopy ? exampleTransformCopyReference(compiled, selectedElementId) : null);
+  if (!reference) return null;
   // Point anchors need only the selected drawable's metadata (for example its
   // Bezier intermediate points); the canonical resolvers retain the full scope.
   const options = valueOptionsForGeometry(
@@ -962,7 +984,8 @@ export const referencePickCandidates = ({
   target,
   excludeCyclicSourceReferences,
   includeHidden = false,
-  stagedAuthoredMembers
+  stagedAuthoredMembers,
+  retainModuleParameterBindings
 }: {
   compiled: CompiledDslDocument;
   evaluation: EvaluationResult;
@@ -972,6 +995,8 @@ export const referencePickCandidates = ({
   /** Semantic consumers may reference hidden geometry; visual pickers retain the default filter. */
   includeHidden?: boolean;
   stagedAuthoredMembers?: true;
+  /** Preserve distinct receiving occurrences for semantic consumers. */
+  retainModuleParameterBindings?: true;
 }): ReferencePickCandidate[] => {
   const document = compiled.document;
   const namespace = compiled.sourceLexicalNamespace;
@@ -1037,6 +1062,10 @@ export const referencePickCandidates = ({
         (!entry.origin || entry.origin.sourceDocumentId === materialization?.rootDocumentId)
           ? [entry.runtimeElementId] : []))
     : null;
+  const draft = compiled.unassignedReferenceDraft;
+  const scalarOwner = draft?.missingScalarGeometryOwnerStatementId;
+  const scalarSubject = target && (draft?.missingScalarGeometryBindingId || draft?.missingScalarGeometryCoordinateId) &&
+    (scalarOwner === undefined || scalarOwner === target.sourceAnchor.statementId);
   const referenceReceiverKey = (ref: CanonicalGeometrySourceReference) =>
     JSON.stringify([ref.base, ref.authoredMember?.receiver, ref.authoredMember?.name,
       ref.occurrenceIndex === undefined ? "" : String(ref.occurrenceIndex)]);
@@ -1062,7 +1091,10 @@ export const referencePickCandidates = ({
       generatedRootReference !== null
     )) continue;
     const parameterOptions = target && targetDefinition
-      ? parameterOptionsFor({ candidate: candidateGeometry, compiled, evaluation, target, definitionId: targetDefinition, elementsById })
+      ? parameterOptionsFor({
+        candidate: candidateGeometry, compiled, evaluation, target, definitionId: targetDefinition, elementsById,
+        retainModuleParameterBindings
+      })
       : [];
     reference ??= generatedRootReference;
     if (!reference) {
@@ -1133,11 +1165,11 @@ export const referencePickCandidates = ({
       reference = { ...reference, occurrenceIndex: candidateGeometry.generatedOccurrenceIndex };
     }
 
-    if (target && (compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId || compiled.unassignedReferenceDraft?.missingScalarGeometryCoordinateId) &&
+    if (scalarSubject &&
         (reference.pointKey || reference.authoredMember || reference.occurrenceIndex !== undefined ||
           !isUnassignedScalarGeometryName(reference.base) ||
           (target.expectedGeometryInterface === "point" ? geometry.kind !== "point" : geometry.kind === "point"))) continue;
-    if (target?.expectedGeometryInterface === "point" && target.role !== "numericPropertyBase") {
+    if ((target?.expectedGeometryInterface === "point" || (target?.copySource && geometry.kind === "point")) && target.role !== "numericPropertyBase") {
       const pointOptions = selectablePointsForGeometry(geometry, elementsById)
         .filter((point) =>
           target.role !== "endpoint" ||
@@ -1186,9 +1218,24 @@ export const referencePickCandidates = ({
     });
   }
 
-  if (blockedAuthoredReferences.size === 0) return candidates;
+  // A Module cannot publish the same operand twice. Keep the current RHS
+  // selectable, and distinguish endpoints and indexed occurrences of one owner.
+  const statement = target && compiled.statements[target.sourceAnchor.statementIndex];
+  const siblingExports = new Set<string>();
+  if (statement?.kind === "moduleExportBlock" && target) {
+    for (const entry of statement.entries) {
+      const span = entry.targetPhysicalSpan?.segments[0];
+      if (entry.layerKeywordSpan || span?.from === target.range.from) continue;
+      siblingExports.add(entry.referenceOperand ?? formatDslReferencePath({
+        absolute: false, segments: entry.targetSegments.map(segment => segment.name)
+      }));
+    }
+  }
+  if (!blockedAuthoredReferences.size && !siblingExports.size) return candidates;
   return candidates.flatMap(candidate => {
-    const options = candidate.options.filter(option => !blockedAuthoredReferences.has(referenceReceiverKey(option.reference)));
+    const options = candidate.options.filter(option =>
+      !blockedAuthoredReferences.has(referenceReceiverKey(option.reference)) &&
+      (!siblingExports.size || !siblingExports.has(sourceReferenceText(option.reference, true) ?? "")));
     return options.length ? [{ ...candidate, options }] : [];
   });
 };

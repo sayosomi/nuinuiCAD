@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterAll, beforeAll, expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, planCoordinateOffsetConversion, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, planCoordinateOffsetConversion, planXyOffsetToPolar, type CoordinateOffsetDirection } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
@@ -430,7 +430,7 @@ it("refuses unproved bare-axis copying and preserves +0 for an omitted delta aft
   const read = compileLocal(copy);
   const caret = copy.indexOf("Target");
   expect(planCoordinateOffsetConversion({ normalizedSource: copy, sourceRevision: read.spans.sourceMap.sourceRevision },
-    read, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+    read, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "base" });
   const reverse = plan(offset, "to-coordinate");
   const rewritten = reverse.candidate.spans.sourceMap.source;
   expect(rewritten).toContain("x: Base#x + 0");
@@ -615,5 +615,154 @@ it("keeps the ordinary root literal proof in a current saved graph with unrelate
     { "basis.nui": library });
   const raw = live.compiled.spans.sourceMap.source, caret = raw.indexOf("Target");
   expect(planCoordinateOffsetConversion({ normalizedSource: raw, sourceRevision: live.compiled.spans.sourceMap.sourceRevision },
-    live.compiled, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+    live.compiled, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "base" });
+});
+
+it("#2640 preserves base movement, downstream curve, and exact authored IDs in TS and Rust", async () => {
+  const sourceFor = (baseX: number) => [
+    "nui 1", `point B = coordinate(x: ${baseX}, y: 7)`,
+    "point Target = offset(from: B, dx: -3, dy: -4)",
+    "point End = coordinate(x: 25, y: 15)",
+    "curve C = bezier(start: Target, end: End, startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)"
+  ].join("\n");
+  let movedPolarSource: string | undefined;
+  for (const baseX of [2, 12]) {
+    const source = sourceFor(baseX);
+    const compiled = compileFreshCanonicalText(source, true);
+    if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
+    const caret = source.indexOf("point Target") + 6;
+    const result = planXyOffsetToPolar({ normalizedSource: source, sourceRevision: compiled.doc.spans.sourceMap.sourceRevision },
+      compiled.doc, caret, caret);
+    if (result.status !== "planned") throw Error(JSON.stringify(result));
+    const { plan } = result;
+    const proof = await proveCoordinateOffsetConversion(plan, input => rust.evaluateInput(input), () => true);
+    expect(proof).toMatchObject({ status: "approximate", original: { x: -3, y: -4 } });
+    if (typeof proof === "string") throw Error("Expected an explicit approximation");
+    expect([proof.rust, proof.reference].some(p => p.x !== -3 || p.y !== -4)).toBe(true);
+    expect(plan.candidate.spans.sourceMap.source).toContain("polar(from: B, angle: -126.86989764584402, distance: 5)");
+    if (movedPolarSource) expect(plan.candidate.spans.sourceMap.source).toBe(movedPolarSource);
+    else movedPolarSource = plan.candidate.spans.sourceMap.source.replace("x: 2,", "x: 12,");
+    expect(plan.candidate.statementMap.statementIdByStatementIndex).toEqual(plan.before.statementMap.statementIdByStatementIndex);
+    for (const doc of [plan.before, plan.candidate]) {
+      const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: undefined });
+      const prepared = prepareRustEvaluation(doc.document.elements, options);
+      expect(prepared.rustEligible).toBe(true);
+      const target = doc.document.elements.find(element => element.name === "Target")!;
+      const curve = doc.document.elements.find(element => element.name === "C")!;
+      for (const result of [evaluateElements(doc.document.elements, options), await evaluatePreparedRust(prepared, rust.evaluateInput)]) {
+        expect(result?.errors).toEqual([]);
+        const p = result?.computedGeometry.get(target.id);
+        const c = result?.computedGeometry.get(curve.id);
+        expect(p?.kind).toBe("point");
+        expect(c?.kind).toBe("bezierCurve");
+        if (p?.kind !== "point" || c?.kind !== "bezierCurve") throw Error("Missing computed geometry");
+        expect(p.x).toBeCloseTo(baseX - 3, 12);
+        expect(p.y).toBeCloseTo(3, 12);
+        expect(c.startPointId).toBe(target.id);
+        expect(c.segments[0]?.start.x).toBeCloseTo(baseX - 3, 12);
+      }
+    }
+  }
+});
+
+it.each([
+  { dx: "1", dy: "0", state: "proven" },
+  { dx: "3", dy: "1", state: "proven" },
+  { dx: "3", dy: "-1", state: "proven" },
+  { dx: "0", dy: "0", state: "proven" },
+  { dx: "1", dy: "-0.0000000000000001", state: "either" },
+  { dx: "1", dy: "1", state: "approximate" },
+  { dx: "-3", dy: "-4", state: "approximate" },
+  { dx: "0", dy: "1", state: "approximate" },
+  { dx: "0", dy: "-0", state: "signed zero" }
+])("#2640 displacement independent of base: $dx, $dy", async ({dx, dy, state}) => {
+  const source = ["nui 1", "point B = coordinate(x: 0, y: 2)", `point Target = offset(from: B, dx: ${dx}, dy: ${dy})`].join("\n");
+  const compiled = compileFreshCanonicalText(source, true);
+  if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
+  const caret = source.indexOf("Target");
+  const proposal = planXyOffsetToPolar({ normalizedSource: source, sourceRevision: compiled.doc.spans.sourceMap.sourceRevision },
+    compiled.doc, caret, caret);
+  if (proposal.status !== "planned") throw Error(JSON.stringify(proposal));
+  const proof = await proveCoordinateOffsetConversion(proposal.plan, rust.evaluateInput, () => true);
+  if (state === "approximate") {
+    expect(proof).toMatchObject({status: "approximate", original: {x: Number(dx), y: Number(dy)}});
+  } else if (state === "either") {
+    expect(proposal.plan.pointPolar!.angle).toBeLessThan(0);
+    expect(proof === "proven" || typeof proof === "object").toBe(true);
+    if (typeof proof === "object") expect(proof.rust.y).toBeLessThan(0);
+    // On the moved base the previously hidden small component remains real.
+    const moved = compileFreshCanonicalText(proposal.plan.candidate.spans.sourceMap.source.replace("y: 2", "y: 0"), true);
+    if (moved.status === "fatal") throw Error(JSON.stringify(moved.diagnostics));
+    await compareTargetPoints(moved.doc, [[1, -1e-16]]);
+    const prepared = prepareRustEvaluation(moved.doc.document.elements, buildEvaluationOptions({
+      compiledDocument: moved.doc, evaluationLimitIndex: undefined
+    }));
+    const result = await evaluatePreparedRust(prepared, rust.evaluateInput);
+    expect(result.computedGeometry.get(moved.doc.document.elements.find(e => e.name === "Target")!.id))
+      .toMatchObject({kind: "point", x: 1, y: expect.any(Number)});
+    const movedPoint = result.computedGeometry.get(moved.doc.document.elements.find(e => e.name === "Target")!.id);
+    expect(movedPoint?.kind === "point" && movedPoint.y < 0).toBe(true);
+  } else if (state === "signed zero") {
+    // A transport or evaluator that erases this sign cannot call it exact.
+    expect(proposal.plan.candidate.spans.sourceMap.source).toContain("angle: -0");
+    expect(proof).toBe("runtime-mismatch");
+  } else expect(proof).toBe("proven");
+});
+
+it.each(["selected overflow", "dependent point overflow", "dependent line length overflow", "dormant Module"] as const)(
+  "#2640 validates finite current geometry: %s", async scenario => {
+    const big = "1" + "0".repeat(308);
+    const source = ["nui 1", ...(scenario === "dormant Module" ? ["module Unused() {"] : []),
+      `point B = coordinate(x: ${scenario === "dependent line length overflow" ? "-" : ""}${big}, y: 0)`,
+      `point Target = offset(from: B, dx: ${scenario === "selected overflow" ? big : "1"}, dy: ${scenario.startsWith("dependent") ? 1 : 0})`,
+      ...(scenario === "dependent point overflow" ? [`point Dependent = offset(from: Target, dx: ${big}, dy: 0)`] : []),
+      ...(scenario === "dependent line length overflow" ?
+        [`point Far = coordinate(x: ${big}, y: 0)`, "line Dependent = segment(start: Target, end: Far)"] : []),
+      ...(scenario === "dormant Module" ? ["}", "point Other = coordinate(x: 7, y: 9)"] : [])
+    ].join("\n");
+    const compiled = compileFreshCanonicalText(source, true);
+    if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.doc.diagnostics).toEqual([]);
+    const caret = source.indexOf("Target");
+    const proposal = planXyOffsetToPolar({ normalizedSource: source, sourceRevision: compiled.doc.spans.sourceMap.sourceRevision },
+      compiled.doc, caret, caret);
+    if (proposal.status !== "planned") throw Error(JSON.stringify(proposal));
+    const { plan } = proposal;
+    if (scenario === "dormant Module") {
+      expect(plan.before.moduleMaterialization?.executionStatements.some(row => row.sourceStatementId === plan.statementId) ?? false).toBe(false);
+    } else for (const doc of [plan.before, plan.candidate]) {
+      const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: undefined });
+      const rustResult = await evaluatePreparedRust(prepareRustEvaluation(doc.document.elements, options), rust.evaluateInput);
+      expect(rustResult.errors).toEqual([]);
+      const target = [...rustResult.computedGeometry.values()].find(p => p.name === "Target");
+      const dependent = [...rustResult.computedGeometry.values()].find(p => p.name === "Dependent");
+      if (scenario === "selected overflow") expect(target).toMatchObject({ kind: "point", x: null, y: 0 });
+      if (scenario === "dependent point overflow") {
+        expect(target).toMatchObject({ kind: "point", x: Number(big), y: 1 });
+        expect(dependent).toMatchObject({ kind: "point", x: null, y: 1 });
+      }
+      if (scenario === "dependent line length overflow") {
+        expect(target).toMatchObject({ kind: "point", x: -Number(big), y: 1 });
+        expect(dependent).toMatchObject({ kind: "line", length: null });
+      }
+    }
+    expect(await proveCoordinateOffsetConversion(plan, rust.evaluateInput, () => true)).toBe(
+      scenario === "dormant Module" ? "proven" : "runtime-mismatch"
+    );
+  }
+);
+
+it("#2640 preserves an unchanged unrelated diagnosed error on the exact route", async () => {
+  const source = ["nui 1", "point Base = coordinate(x: 0, y: 0)",
+    "point Target = offset(from: Base, dx: 1, dy: 0)", "const typo: number = widht"].join("\n");
+  const compiled = compileFreshCanonicalText(source, true);
+  if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
+  const caret = source.indexOf("Target");
+  const proposal = planXyOffsetToPolar({ normalizedSource: source, sourceRevision: compiled.doc.spans.sourceMap.sourceRevision },
+    compiled.doc, caret, caret);
+  if (proposal.status !== "planned") throw Error(JSON.stringify(proposal));
+  const diagnostics = (doc: typeof compiled.doc) => [...doc.diagnostics, ...doc.bindingIssueDiagnostics ?? []].map(x => x.code);
+  expect(diagnostics(proposal.plan.before)).toEqual(["undefined-binding"]);
+  expect(diagnostics(proposal.plan.candidate)).toEqual(["undefined-binding"]);
+  expect(await proveCoordinateOffsetConversion(proposal.plan, rust.evaluateInput, () => true)).toBe("proven");
 });

@@ -1,3 +1,4 @@
+import { authoredReferenceSlotOwnerFor } from "./dslUnassignedReference";
 import type { TypedDependencyEdge } from "../scalars/typedDependencyGraph";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
@@ -17,7 +18,9 @@ export type UnassignedReferenceDraft = {
   compiled: CompiledDslDocument;
   excludedStatementIds: ReadonlySet<string>;
   rootStagePhase?: RootStageUnassignedPhase;
+  moduleStagePoint?: import("./moduleStagePointUnassignedReferenceProjection").ModuleStagePointDraft;
   /** Authored binding retained for analysis only until its direct geometry operands are complete. */
+  missingScalarGeometryOwnerStatementId?: string;
   missingScalarGeometryBindingId?: import("../scalars/bindingCatalog").BindingId;
   /** Stable retained identity of a withheld coordinate point, until real evaluation completes it. */
   missingScalarGeometryCoordinateId?: import("../model/cadDocumentTypes").ElementId;
@@ -97,6 +100,10 @@ export const projectUnassignedReferenceDraft = (
   // Until the Module/graph authority is projected, a root draft cannot claim
   // an imported or materialized closure from just the local element graph.
   if (options.sourcePurpose === "formal-output" || options.moduleRuntimeContext ||
+      seeds.some(index => {
+        const statement = authored.statements[index];
+        return !statement || authoredReferenceSlotOwnerFor(authored.statements, statement)?.kind !== "file";
+      }) ||
       authored.statements.some(item => item.kind === "import" || item.kind === "fileReExport" ||
         item.kind === "moduleDefinition" || item.kind === "moduleInstance") ||
       [...analysis.diagnostics, ...analysis.bindingIssueDiagnostics ?? []].some(item =>

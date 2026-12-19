@@ -29,6 +29,69 @@ const elementId = (document: CanonicalDocumentValue, name: string) =>
   document.doc.document.elements.find((element) => element.name === name)!.id;
 
 describe("coordinate point conversion", () => {
+  it.each(["xy", "angle-distance"] as const)(
+    "#2617 filters the actual cyclic base reference, not another candidate at the same position (%s)",
+    mode => {
+      const document = compile([
+        "nui 1",
+        "point Base = coordinate(x: 10, y: 20)",
+        "point Target = coordinate(x: 30, y: 5)",
+        "point Downstream = offset(from: Target, dx: -20, dy: 15)",
+        "point Indirect = offset(from: Downstream, dx: 0, dy: 0)",
+        "line Cyclic = segment(start: Target, end: Base)",
+        "line Independent = segment(start: (0, 10), end: Base)"
+      ].join("\n"));
+      const snapshot = snapshotFor(document);
+      const targetId = elementId(document, "Target");
+      const candidates = coordinatePointConversionBaseCandidates({ snapshot, targetIds: [targetId] });
+      const almostSamePosition = candidates.filter(candidate => candidate.point.x === 10 && candidate.point.y === 20);
+      const references = almostSamePosition.map(candidate => candidate.usesByTargetId.get(targetId)?.reference);
+      expect(references).toEqual(expect.arrayContaining([
+        { base: "Base" }, { base: "Independent", pointKey: "end" }
+      ]));
+      expect(references).not.toEqual(expect.arrayContaining([{ base: "Downstream" }]));
+      expect(references).not.toEqual(expect.arrayContaining([{ base: "Indirect" }]));
+      expect(references).not.toEqual(expect.arrayContaining([{ base: "Cyclic", pointKey: "end" }]));
+      const independent = almostSamePosition.find(candidate =>
+        candidate.usesByTargetId.get(targetId)?.reference.base === "Independent")!;
+      const plan = planCoordinatePointConversion({ snapshot, targetIds: [targetId], base: independent, mode });
+      expect(plan.classification).toBe("all-success");
+      const result = applyCoordinatePointConversionPlan(plan, snapshot);
+      expect(result.status).toBe("applied");
+      if (result.status !== "applied") return;
+      expect(result.document.sourceText).toContain("from: Independent#end");
+      expect(snapshotFor(result.document).evaluation.computedGeometry.get(targetId)).toMatchObject({
+        x: expect.closeTo(30, 10), y: expect.closeTo(5, 10)
+      });
+    }
+  );
+
+  it.each([
+    ["xy", false], ["xy", true], ["angle-distance", false], ["angle-distance", true]
+  ] as const)("#2617 reads the base stage separately for each target (%s, reversed order: %s)", (mode, reverse) => {
+    const document = compile([
+      "nui 1", "line L = segment(start: (0, 0), end: (100, 0))",
+      "point A = coordinate(x: 120, y: 30)", "reverse L()",
+      "point B = coordinate(x: 20, y: 70)"
+    ].join("\n"));
+    const snapshot = snapshotFor(document);
+    const a = elementId(document, "A"), b = elementId(document, "B");
+    const targetIds = reverse ? [b, a] : [a, b];
+    const base = coordinatePointConversionBaseCandidates({ snapshot, targetIds }).find(candidate =>
+      candidate.usesByTargetId.get(a)?.reference.base === "L" && candidate.usesByTargetId.get(a)?.reference.pointKey === "end"
+    )!;
+    expect(base).toBeDefined();
+    expect(base.usesByTargetId.get(b)?.reference).toMatchObject({ base: "L", pointKey: "end" });
+    const applied = applyCoordinatePointConversionPlan(planCoordinatePointConversion({ snapshot, targetIds, base, mode }), snapshot);
+    expect(applied.status).toBe("applied");
+    if (applied.status !== "applied") return;
+    expect(applied.document.sourceText.match(/from: L#end/g)).toHaveLength(2);
+    const actual = snapshotFor(applied.document).evaluation;
+    expect(actual.errors).toEqual([]);
+    expect(actual.computedGeometry.get(a)).toMatchObject({ x: expect.closeTo(120, 9), y: expect.closeTo(30, 9) });
+    expect(actual.computedGeometry.get(b)).toMatchObject({ x: expect.closeTo(20, 9), y: expect.closeTo(70, 9) });
+  });
+
   it("keeps XY conversion on the base endpoint at the target's source use before reverse (#1567)", () => {
     const document = compile(`nui 1
 line L = segment(start: (0, 0), end: (100, 0))
@@ -37,7 +100,7 @@ reverse L()`);
     const snapshot = snapshotFor(document);
     const targetId = elementId(document, "Target");
     const base = coordinatePointConversionBaseCandidates({ snapshot, targetIds: [targetId] }).find(candidate =>
-      candidate.referencesByTargetId.get(targetId)?.base === "L" && candidate.referencesByTargetId.get(targetId)?.pointKey === "end")!;
+      candidate.usesByTargetId.get(targetId)?.reference.base === "L" && candidate.usesByTargetId.get(targetId)?.reference.pointKey === "end")!;
     expect(base.point).toMatchObject({ x: 100, y: 0 });
     const plan = planCoordinatePointConversion({ snapshot, targetIds: [targetId], base, mode: "xy" });
     expect(plan.classification).toBe("all-success");
@@ -230,13 +293,13 @@ reverse L()`);
     const targetId = elementId(document, "Target");
     const candidates = coordinatePointConversionBaseCandidates({ snapshot, targetIds: [targetId] });
     const moduleBase = candidates.find((candidate) =>
-      [...candidate.referencesByTargetId.values()].some((reference) =>
+      [...candidate.usesByTargetId.values()].some(({ reference }) =>
         reference.base === "Root::Out" && reference.pointKey === "start"
       )
     );
 
     expect(moduleBase).toBeDefined();
-    expect(moduleBase?.referencesByTargetId.get(targetId)).toEqual({ base: "Root::Out", pointKey: "start", authoredMember: { receiver: "Root", name: "Out" } });
+    expect(moduleBase?.usesByTargetId.get(targetId)?.reference).toEqual({ base: "Root::Out", pointKey: "start", authoredMember: { receiver: "Root", name: "Out" } });
     if (!moduleBase) return;
     const plan = planCoordinatePointConversion({ snapshot, targetIds: [targetId], base: moduleBase, mode: "xy" });
     expect(plan.splices.flatMap((splice) => splice.replacementLines).join("\n")).toContain("from: Root.Out#start");
@@ -398,7 +461,7 @@ reverse L()`);
         sourceElementId: targetId,
         anchor: { mode: "reference", pointId: targetId },
         point: snapshot.evaluation.computedGeometry.get(targetId) as ComputedPoint,
-        referencesByTargetId: new Map()
+        usesByTargetId: new Map()
       },
       mode: "xy"
     });

@@ -264,11 +264,7 @@ export const canvasGeneratedSelectionEligibility = (
   return new Map([...index].filter(([id]) => visibleRows.has(id)));
 };
 
-/** Normal Canvas Fit includes rendered occurrences without making them selectable. */
-export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibilityInput & {
-  showCanvasFills?: boolean;
-  includeMirrorPreviews?: boolean;
-}): CanvasDrawingBounds | null => {
+const resolvedCanvasDrawablePresentation = (input: CanvasPresentationEligibilityInput) => {
   const elementById = new Map(input.elements.map((element) => [element.id, element]));
   const templateByGeneratedId = new Map<ElementId, CadElement | undefined>();
   for (const { generatedElementId, templateElementId, elementType } of input.evaluation.forGroupGeneratedRows ?? []) {
@@ -287,6 +283,19 @@ export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibili
     // still have current computed geometry, visibility and activity at its own ID.
     isProvenGeneratedOccurrence: (id) => !elementById.has(id) && templateByGeneratedId.get(id) !== undefined
   });
+  return { elementById, presentedIds, visibleIds };
+};
+
+/** Drawn authored geometry and proved generated occurrences; not selection eligibility. */
+export const canvasDrawablePresentationElementIds = (input: CanvasPresentationEligibilityInput): Set<ElementId> =>
+  resolvedCanvasDrawablePresentation(input).visibleIds;
+
+/** Normal Canvas Fit includes rendered occurrences without making them selectable. */
+export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibilityInput & {
+  showCanvasFills?: boolean;
+  includeMirrorPreviews?: boolean;
+}): CanvasDrawingBounds | null => {
+  const { elementById, presentedIds, visibleIds } = resolvedCanvasDrawablePresentation(input);
   let bounds = canvasDrawingBoundsForVisibleIds({
     evaluation: input.evaluation, visibleIds, elementById, includeTextBackground: true
   });

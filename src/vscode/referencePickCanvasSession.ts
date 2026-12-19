@@ -1,10 +1,11 @@
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
-import { rootStageSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
+import { hasInvalidClosedExamplePickArgument, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
+  moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
   referencePickStatementIdentityAt,
   type DslReferencePickTarget,
@@ -12,6 +13,7 @@ import {
 } from "@nuinuicad/nui-language";
 import {
   referencePickCandidates,
+  referencePickSourceIdentityAtTarget,
   referencePickNumericSubgeometryKey,
   referencePickCandidateOptionKey,
   type ReferencePickCandidate,
@@ -51,6 +53,82 @@ import {
   type VscodeReferencePickSnapshotProvenance,
   type VscodeReferencePickStartedResult
 } from "./referencePickProtocol";
+
+/**
+ * A pending local Module body's compiled drawing still has the exact direct
+ * Example placements used by its marker proof. A nested saved body need
+ * not live in the same file, but only its public export through the direct
+ * authored receiver in that very outer placement can cross the boundary.
+ */
+const nestedSavedDraftExportAllowed = (
+  authored: CompiledDslDocument,
+  execution: CompiledDslDocument,
+  target: DslReferencePickTarget,
+  examples: ReadonlySet<string>,
+  candidate: ReferencePickCandidate,
+  option: ReferencePickCandidateOption
+): boolean => {
+  const member = option.reference.authoredMember;
+  const original = authored.moduleRuntimeContext;
+  const projected = execution.moduleRuntimeContext;
+  const materialization = execution.moduleMaterialization;
+  const origin = materialization?.originByRuntimeElementId.get(candidate.elementId);
+  const rootId = original?.rootDocumentId;
+  if (!member || option.reference.occurrenceIndex !== undefined || target.syntax === "transformationTarget" ||
+      !original?.graph.valid || !projected?.valid || !projected.graph.valid || !rootId ||
+      projected.rootDocumentId !== rootId || materialization?.rootDocumentId !== rootId ||
+      original.graph.rootSource.normalizedSource !== projected.graph.rootSource.normalizedSource ||
+      original.graph.rootSource.sourceRevision !== target.sourceAnchor.sourceRevision ||
+      projected.graph.rootSource.sourceRevision !== target.sourceAnchor.sourceRevision ||
+      origin?.kind !== "moduleBody" || origin.instancePath.length !== 2 || origin.runtimeInstancePath?.length !== 2 ||
+      !origin.sourceDocumentId || origin.sourceDocumentId === rootId || origin.source?.kind !== "dependency-saved" ||
+      origin.source.documentId !== origin.sourceDocumentId || !origin.sourceIdentity ||
+      origin.sourceIdentity.documentId !== origin.sourceDocumentId ||
+      origin.sourceIdentity.localIdentity !== origin.sourceStatementId) return false;
+
+  const [outerId, nestedId] = origin.instancePath;
+  if (!outerId || !nestedId || !examples.has(outerId) || outerId === nestedId) return false;
+  const fingerprint = projected.graph.dependencyFingerprints.get(origin.sourceDocumentId);
+  if (!fingerprint || original.graph.dependencyFingerprints.get(origin.sourceDocumentId) !== fingerprint ||
+      origin.source.savedSourceFingerprint !== fingerprint) return false;
+
+  const instances = authored.moduleSemanticAnalysis?.instancesByStatementId;
+  const outer = instances?.get(outerId);
+  const nested = instances?.get(nestedId);
+  const caller = origin.callerModuleDefinitionIdentity;
+  const callee = origin.moduleDefinitionIdentity;
+  if (!caller || caller.documentId !== rootId || !callee || callee.documentId !== origin.sourceDocumentId ||
+      outer?.identity?.documentId !== rootId || outer.identity.localIdentity !== outerId ||
+      nested?.identity?.documentId !== rootId || nested.identity.localIdentity !== nestedId ||
+      outer.calleeResolution !== "resolved" || nested.calleeResolution !== "resolved" ||
+      !nested.authoredCalleeImport || outer.callerModuleDefinitionStatementId !== null ||
+      nested.callerModuleDefinitionIdentity?.documentId !== caller.documentId ||
+      nested.callerModuleDefinitionIdentity.localIdentity !== caller.localIdentity ||
+      outer.callee?.definitionIdentity?.documentId !== caller.documentId ||
+      outer.callee.definitionIdentity.localIdentity !== caller.localIdentity ||
+      nested.callee?.definitionIdentity?.documentId !== callee.documentId ||
+      nested.callee.definitionIdentity.localIdentity !== callee.localIdentity) return false;
+  const outerExecution = projected.instanceFor(outer.identity);
+  const nestedExecution = projected.instanceFor(nested.identity);
+  if (!outerExecution || !nestedExecution) return false;
+  const runtimePath = projected.runtimePathForInstance(projected.runtimePathForInstance([], outerExecution), nestedExecution);
+  if (runtimePath.some((step, index) => step !== origin.runtimeInstancePath?.[index])) return false;
+
+  const owner = original.definitionFor(caller);
+  if (owner?.identity?.documentId !== rootId || !owner.bodyStatementIds.includes(target.sourceAnchor.statementId) ||
+      !owner.bodyStatementIds.includes(nestedId)) return false;
+  const publicMembers = projected.definitionFor(callee)?.exports.filter(entry =>
+    entry.kind === "geometry" && entry.name === member.name);
+  const exported = publicMembers?.length === 1 ? publicMembers[0]?.exportedIdentity : undefined;
+  if (!exported || exported.documentId !== origin.sourceIdentity.documentId ||
+      exported.localIdentity !== origin.sourceIdentity.localIdentity) return false;
+
+  const exact = referencePickSourceIdentityAtTarget(authored, target, option.reference);
+  return Boolean(exact?.declarationDocumentId === exported.documentId &&
+    exact.declarationStatementId === exported.localIdentity && exact.moduleInstanceStatementIds.length === 1 &&
+    exact.moduleInstanceStatementIds[0] === nestedId && exact.moduleInstanceIdentityKeys?.length === 1 &&
+    exact.moduleInstanceIdentityKeys[0] === moduleSemanticIdentityKey(nested.identity));
+};
 
 export type VscodeReferencePickCanvasSession = {
   request: VscodeReferencePickStartRequest;
@@ -528,6 +606,9 @@ export const startVscodeReferencePickCanvasSession = ({
     return { session: null, result: rejected("stale") };
   }
 
+  if (request.mode !== "browse" && target && hasInvalidClosedExamplePickArgument(compiled, target)) {
+    return { session: null, result: rejected("rejected") };
+  }
   if (request.mode === "browse" || browseOnly) {
     const canvas = candidateSnapshot ?? { source, compiled, evaluation };
     if (canvas.temporaryExtract) {
@@ -554,8 +635,9 @@ export const startVscodeReferencePickCanvasSession = ({
   const graphDraft = authoringDraft && candidateSnapshot && compiled.graphUnassignedReferenceTargets
     ? candidateSnapshot.compiled : undefined;
   const scopedMarkers = graphDraft ? compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex) : undefined;
-  const markedSlot = scopedMarkers?.find(marker => marker.range.from === target.range.from && marker.range.to === target.range.to)
-    ?? scopedMarkers?.[0];
+  const exactMarkedSlot = scopedMarkers?.find(marker =>
+    marker.range.from === target.range.from && marker.range.to === target.range.to);
+  const markedSlot = exactMarkedSlot ?? scopedMarkers?.[0];
   const exampleInstances = markedSlot?.exampleInstanceIds && new Set(markedSlot.exampleInstanceIds);
   const candidateCompiled = authoringDraft && candidateSnapshot
     ? { ...compiled, document: candidateSnapshot.compiled.document,
@@ -573,20 +655,30 @@ export const startVscodeReferencePickCanvasSession = ({
   const edgeOwners = rootStagePhase?.edgeKnownOwnersByOrdinal;
   const siblingOwner = stageSlot?.stageOrdinal !== undefined
     ? edgeOwners?.get(1 - stageSlot.stageOrdinal) : undefined;
-  const phaseOwners = stageSlot?.phase === "stageHeader" ? rootStagePhase?.targetOwnerIds : rootStagePhase?.pointOwnerIds;
+  const phaseOwners = stageSlot && (stageSlot.phase === "stageHeader" ? rootStagePhase?.targetOwnerIds : rootStagePhase?.pointOwnerIds);
+  const moduleStage = authoringDraft ? compiled.unassignedReferenceDraft?.moduleStagePoint : undefined;
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
-    .filter(candidate => {
+    .flatMap(candidate => {
       if (phaseOwners) {
         const index = compiled.statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
         const statementId = index === undefined ? undefined : compiled.statementMap?.statementIdByStatementIndex?.get(index);
-        if (!statementId || !phaseOwners.has(statementId) || statementId === siblingOwner) return false;
+        if (!statementId || !phaseOwners.has(statementId) || statementId === siblingOwner) return [];
       }
-      if (!exampleInstances) return true;
-      const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
-      return origin?.kind === "moduleBody" && origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
-        origin.instancePath.length === 1 && exampleInstances.has(origin.instancePath[0]!);
+      if (!exampleInstances) return [candidate];
+      const localOccurrence = referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances);
+      if (moduleStage) {
+        // This stage has a closed set of proved point owners. A saved public
+        // geometry candidate does not acquire stage authority by lexical eligibility.
+        const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+        return localOccurrence && origin && moduleStage.pointOwnerIds.has(origin.sourceStatementId) ? [candidate] : [];
+      }
+      if (localOccurrence) return [candidate];
+      if (!graphDraft || exactMarkedSlot?.role !== target.role) return [];
+      const options = candidate.options.filter(option =>
+        nestedSavedDraftExportAllowed(compiled, graphDraft, target, exampleInstances, candidate, option));
+      return options.length ? [{ ...candidate, options }] : [];
     });
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   if (candidateSnapshot && !candidateSnapshot.terminalGraphRoot && proveTerminalTangentLineHole(source, compiled, target)) {
@@ -681,7 +773,7 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = rootStagePhase || temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
+  const browsable = stageSlot || moduleStage || temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);
   const session: VscodeReferencePickCanvasSession = {
     request,

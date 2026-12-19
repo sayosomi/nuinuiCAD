@@ -1,5 +1,5 @@
 import { isUnassignedScalarGeometryName } from "@nuinuicad/nui-language";
-import { rootStageSlotForPick } from "../../src/vscode/referencePickDraftExecution";
+import { hasInvalidClosedExamplePickArgument, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -21,9 +21,12 @@ import * as vscode from "vscode";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import type { DslDiagnostic, DslDiagnosticPresentation } from "@nuinuicad/nui-language";
 import {
+  elementTypesWithoutOwnDrawableGeometry,
+  isContainerElementType,
   planDslRenameEditsResult,
   queryDslRenameTarget,
   queryDslReferencePickTarget,
+  sourceOwnerForRuntimeElementId,
   transformationStageKey,
   type DslRenameRejection,
   type DslRenameSnapshot
@@ -950,7 +953,19 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         graph.rootDocumentId !== documentId || rootNode.artifact.source !== root ||
         root.sourceRevision !== sourceRevision || normalizedSourceFor(raw) !== root.normalizedSource) return null;
     if (!rootNode.artifact.imports.length) {
-      return { owner: "local" as const, session, sourceRevision, rootGeneration, isCurrent: publicationIsCurrent };
+      // A local diagnostics owner can still have one settled graph-backed
+      // Module execution compile; borrow it without starting graph work.
+      const moduleCompiled = state.compiled;
+      return {
+        owner: "local" as const, session, sourceRevision, rootGeneration, isCurrent: publicationIsCurrent,
+        ...(moduleCompiled && isLastGoodDslDocument(moduleCompiled) && graph.valid && moduleCompiled.moduleRuntimeContext?.graph === graph &&
+          moduleCompiled.moduleRuntimeContext.rootDocumentId === documentId &&
+          moduleCompiled.statementMap.sourceRevision === sourceRevision &&
+          moduleCompiled.spans.sourceMap.sourceRevision === sourceRevision &&
+          moduleCompiled.spans.sourceMap.source === root.normalizedSource ? {
+          moduleCompiled, moduleCompiledIsCurrent: () => publicationIsCurrent() && state.compiled === moduleCompiled
+        } : {})
+      };
     }
     const compiled = diagnostics?.compiled;
     if (!diagnostics || diagnostics.graph !== graph || diagnostics.documentVersion !== documentVersion ||
@@ -2046,6 +2061,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
         normalizedSourceOffset > target.range.to) return null;
+    if (hasInvalidClosedExamplePickArgument(compiled, target)) return null;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
         !(await this.verifySavedUnassignedPickGraph(document, state.snapshot)) || !current.isCurrent()) return null;
@@ -2063,13 +2079,17 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const targets = compiled?.graphUnassignedReferenceTargets;
     const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
     if (!targets || !compiled.unassignedReferenceDraft || !artifact || !document.getText() ||
-        artifact.source !== graph.rootSource || !edit.replacement ||
-        (compiled.unassignedReferenceDraft.missingScalarGeometryBindingId || compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId) &&
-        !isUnassignedScalarGeometryName(edit.replacement)) return false;
+        artifact.source !== graph.rootSource || !edit.replacement) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
+    if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
+    const beforeDraft = compiled.unassignedReferenceDraft;
+    const bindingOwner = beforeDraft.missingScalarGeometryOwnerStatementId;
+    if ((beforeDraft.missingScalarGeometryBindingId || beforeDraft.missingScalarGeometryCoordinateId) &&
+        (!bindingOwner || bindingOwner === target.sourceAnchor.statementId) &&
+        !isUnassignedScalarGeometryName(edit.replacement)) return false;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled) return false;
     const valid = await this.verifySavedUnassignedPickGraph(document, state.snapshot);
@@ -2086,7 +2106,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textMeasurementAnchor,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2098,13 +2118,54 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
     if (!isLastGoodDslDocument(execution)) return false;
     const previouslyExcluded = compiled.unassignedReferenceDraft.excludedStatementIds;
+    const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
+      slot.range.from === edit.range.from && slot.range.to === edit.range.to);
+    const authoredExampleId = openingSlot?.authoredExampleStatementId;
+    if (authoredExampleId) {
+      const finalIndex = execution.statementMap.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
+      let enclosing = finalIndex === undefined ? undefined : execution.statements[finalIndex]?.enclosing;
+      while (enclosing && execution.statements[enclosing.statementIndex]?.kind === "group") {
+        enclosing = execution.statements[enclosing.statementIndex]?.enclosing;
+      }
+      if (!enclosing || execution.statements[enclosing.statementIndex]?.kind !== "example" ||
+          execution.statementMap.statementIdByStatementIndex?.get(enclosing.statementIndex) !== authoredExampleId) return false;
+    }
+    const exampleInstances = openingSlot?.exampleInstanceIds ? new Set(openingSlot.exampleInstanceIds) : undefined;
+    const admittedModuleStage = beforeDraft.moduleStagePoint;
+    const moduleStage = admittedModuleStage?.ownerStatementId === target.sourceAnchor.statementId ? admittedModuleStage : undefined;
+    const releasesModuleMovement = moduleStage && moduleStage.operation.kind !== "extend";
+    const generatedHead = compiled.statements[target.sourceAnchor.statementIndex];
+    const proveReleasedDrawables = generatedHead?.kind === "extract" &&
+      (generatedHead.declaration === "extract" || Boolean(exampleInstances?.size));
+    const requiresAdmittingDefinition = proveReleasedDrawables && Boolean(exampleInstances?.size);
+    const admittingDefinition = requiresAdmittingDefinition
+      ? compiled.moduleSemanticAnalysis?.definitions.find(definition =>
+          definition.bodyStatementIds.includes(target.sourceAnchor.statementId))
+      : undefined;
+    if (requiresAdmittingDefinition && !admittingDefinition) return false;
+    const admittingBody = admittingDefinition && new Set(admittingDefinition.bodyStatementIds);
+    const releasedModuleOwners = new Map<string, { id: ElementId; activeExample: boolean }[]>();
+    if (exampleInstances?.size) {
+      for (const [id, origin] of execution.moduleMaterialization?.originByRuntimeElementId ?? []) {
+        if (origin.kind !== "moduleBody" || origin.sourceDocumentId !== next.rootDocumentId ||
+            !previouslyExcluded.has(origin.sourceStatementId)) continue;
+        const owner = sourceOwnerForRuntimeElementId(execution, id);
+        if (owner?.kind !== "moduleBody" || owner.source?.kind !== "root-current" ||
+            owner.sourceDocumentId !== next.rootDocumentId || owner.source.sourceRevision !== next.rootSource.sourceRevision ||
+            owner.sourceStatementId !== origin.sourceStatementId) return false;
+        const entries = releasedModuleOwners.get(owner.sourceStatementId) ?? [];
+        entries.push({ id, activeExample: referencePickDraftExampleOccurrenceMatches(execution, id, exampleInstances) });
+        releasedModuleOwners.set(owner.sourceStatementId, entries);
+      }
+    }
     const releasedIds = new Set<string>();
     const releasedElements = new Set<ElementId>();
     const completedPartElements: ElementId[] = [];
-    const completedLengthLabels: ElementId[] = [];
-    const lengthLabelIds = new Set([...(compiled.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) => {
+    const completedTextLabels: ElementId[] = [];
+    const releasedDrawables = new Map<ElementId, "geometry" | "mirror-preview">();
+    const textLabelIds = new Set([...(compiled.graphUnassignedReferenceTargets ?? [])].flatMap(([index, slots]) => {
       const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
-      return id && slots.some(slot => slot.structuredSlot?.field === "lengthReceiver" || slot.textMeasurementAnchor) ? [id] : [];
+      return id && slots.some(slot => slot.structuredSlot?.field === "lengthReceiver" || slot.textLabelAnchor) ? [id] : [];
     }));
     for (const id of previouslyExcluded) {
       const index = execution.statementMap.statementIndexByStatementId?.get(id);
@@ -2114,18 +2175,49 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       releasedIds.add(id);
       const elementId = execution.statementMap.elementIdByStatementIndex.get(index);
       if (elementId) releasedElements.add(elementId);
-      if (lengthLabelIds.has(id)) {
-        if (!elementId || statement.kind !== "element" || statement.type !== "text") return false;
-        completedLengthLabels.push(elementId);
+      const moduleOwners = releasedModuleOwners.get(id) ?? [];
+      for (const owner of moduleOwners) releasedElements.add(owner.id);
+      if ((authoredExampleId || proveReleasedDrawables || releasesModuleMovement) && statement.kind === "element" && statement.type !== null &&
+          !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
+        // The affected authored drawable must have an exact execution owner.
+        // Within the admitting definition its current Example must occur;
+        // a coincident runtime ID from another occurrence is not enough.
+        if (!(elementId || moduleOwners.length) ||
+            (admittingBody?.has(id) || releasesModuleMovement) && !moduleOwners.some(owner => owner.activeExample)) return false;
+        const publication = statement.type === "symmetricCopyLine" ? "mirror-preview" : "geometry";
+        if (elementId) releasedDrawables.set(elementId, publication);
+        for (const owner of moduleOwners) releasedDrawables.set(owner.id, publication);
+      }
+      if (textLabelIds.has(id)) {
+        if (statement.kind !== "element" || statement.type !== "text") return false;
+        if (elementId) {
+          completedTextLabels.push(elementId);
+        } else {
+          const matches = moduleOwners.filter(owner => owner.activeExample);
+          if (matches.length !== 1) return false;
+          completedTextLabels.push(matches[0]!.id);
+        }
       }
       if (statement.kind === "element" && (statement.extractPart?.declaration === "transformCopy" || statement.extractPart?.declaration === "extract")) {
-        if (!elementId) return false;
-        completedPartElements.push(elementId);
+        if (elementId) {
+          completedPartElements.push(elementId);
+        } else {
+          if (!moduleOwners.length ||
+              execution.statementMap.statementIdByStatementIndex?.get(statement.extractPart.declarationIndex) === target.sourceAnchor.statementId &&
+              !moduleOwners.some(owner => owner.activeExample)) return false;
+          completedPartElements.push(...moduleOwners.map(owner => owner.id));
+        }
       }
     }
-    const stagePhase = !remaining.length ? compiled.unassignedReferenceDraft.rootStagePhase : undefined;
-    const recipes = stagePhase ? execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [] : [];
-    const recipe = recipes[0];
+    const oldStage = beforeDraft.rootStagePhase;
+    const stagePhase = oldStage && oldStage.ownerStatementId === target.sourceAnchor.statementId &&
+      oldStage.ownerStatementId !== completed.unassignedReferenceDraft?.rootStagePhase?.ownerStatementId ? oldStage : undefined;
+    // Compound stages need a separate completion proof; never fall through
+    // to the compiler-only path for a withheld geometric write.
+    if (moduleStage && remaining.length) return false;
+    const recipes = stagePhase || moduleStage ? execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [] : [];
+    const moduleStageRecipes = moduleStage ? recipes.filter(item => item.sourceStatementId === moduleStage.ownerStatementId) : [];
+    const recipe = moduleStage ? moduleStageRecipes[0] : recipes[0];
     const operation = recipe?.operation;
     const stableIdFor = (id: ElementId) => {
       const index = execution.statementMap.byElementId.get(id)?.statementIndex;
@@ -2163,14 +2255,56 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           stageInputs.length !== (isEdge ? 0 : isExtend ? 1 : 2) || stageInputs.some(input =>
             input.mode !== "reference" || !stagePhase.pointOwnerIds.has(stableIdFor(input.pointId) ?? ""))) return false;
     }
+    let modulePredecessorStage: string | undefined;
+    if (moduleStage) {
+      const authored = recipe && execution.statements[recipe.sourceStatementIndex];
+      const operand = recipe?.targets[0];
+      const originOf = (runtimeId: ElementId | undefined) => runtimeId
+        ? execution.moduleMaterialization?.originByRuntimeElementId.get(runtimeId) : undefined;
+      const matchingOrigin = (origin: ReturnType<typeof originOf>) => origin?.kind === "moduleBody" &&
+        origin.sourceDocumentId === next.rootDocumentId && origin.moduleDefinitionIdentity?.documentId === next.rootDocumentId &&
+        origin.moduleDefinitionIdentity.localIdentity === moduleStage.moduleStatementId && origin.instancePath.length === 1 &&
+        origin.instancePath[0] === moduleStage.exampleInstanceId;
+      const ownerOrigin = originOf(operand?.ownerId);
+      const plan = execution.typedDependencyGraph?.transformationPlans.find(plan => plan.recipeId === recipe?.id);
+      const previous = plan?.predecessorRecipeIndices.map(i => recipes[i]).at(-1);
+      const admitted = moduleStage.operation;
+      const endpoint = admitted.kind === "extend" ? admitted.endpoint : undefined;
+      if (moduleStageRecipes.length !== 1 || !recipe?.enabled || !recipe.stageName || recipe.runtimeInstancePath?.length !== 1 ||
+          recipe.runtimeInstancePath[0] !== moduleStage.exampleInstanceId || recipe.construction !== admitted.kind ||
+          authored?.kind !== "transformation" || authored.construction !== admitted.kind || operation?.kind !== admitted.kind || !operand ||
+          recipe.targets.length !== 1 || operand.source !== authored.targets[0]?.source ||
+          operand.endpointKey !== endpoint || operand.stagePath.length || operand.occurrenceIndex !== undefined ||
+          !matchingOrigin(ownerOrigin) || ownerOrigin?.sourceStatementId !== moduleStage.targetOwnerStatementId ||
+          !plan || !plan.ownerIds.includes(operand.ownerId) ||
+          previous?.sourceStatementId !== moduleStage.predecessorStatementId ||
+          (previous && (!previous.sourceStatementId || !previous.stageName || previous.runtimeInstancePath?.length !== 1 ||
+            previous.runtimeInstancePath[0] !== moduleStage.exampleInstanceId ||
+            !previous.targets.some(item => item.ownerId === operand.ownerId &&
+              !item.stagePath.length && item.occurrenceIndex === undefined)))) return false;
+      if (stageInputs.length !== (admitted.kind === "extend" ? 1 : 2) || stageInputs.some((input, ordinal) => {
+        if (input.mode !== "reference") return true;
+        const origin = originOf(input.pointId);
+        return !origin || !matchingOrigin(origin) || !moduleStage.pointOwnerIds.has(origin.sourceStatementId) ||
+          (admitted.kind !== "extend" && (
+            Boolean(input.stagePath?.length && (input.stagePath.length !== 1 || input.stagePath[0] !== "final")) ||
+            ordinal === admitted.fixedPoint.ordinal && origin.sourceStatementId !== admitted.fixedPoint.ownerStatementId
+          ));
+      })) return false;
+      modulePredecessorStage = previous?.stageName ?? undefined;
+    }
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
     const pendingScalarGeometry = compiled.unassignedReferenceDraft.missingScalarGeometryBindingId;
     const completingScalarGeometry = pendingScalarGeometry &&
       pendingScalarGeometry !== completed.unassignedReferenceDraft?.missingScalarGeometryBindingId
       ? pendingScalarGeometry : undefined;
-    const completingCoordinate = !remaining.length ? compiled.unassignedReferenceDraft.missingScalarGeometryCoordinateId : undefined;
-    if (!completedPartElements.length && !completedLengthLabels.length && !stagePhase && !completingScalarGeometry && !completingCoordinate) return true;
+    const completingCoordinate = beforeDraft.missingScalarGeometryCoordinateId &&
+      (!bindingOwner || bindingOwner === target.sourceAnchor.statementId) &&
+      beforeDraft.missingScalarGeometryCoordinateId !== completed.unassignedReferenceDraft?.missingScalarGeometryCoordinateId
+      ? beforeDraft.missingScalarGeometryCoordinateId : undefined;
+    if (!completedPartElements.length && !completedTextLabels.length && !releasedDrawables.size &&
+        !stagePhase && !moduleStage && !completingScalarGeometry && !completingCoordinate) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2190,7 +2324,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!prepared.rustEligible) return false;
     try {
       const evaluated = await evaluateFinalDraft(prepared);
-      if (stagePhase) {
+      if (stagePhase || moduleStage) {
         const hasFinitePosition = (point: {x: number; y: number}) => Number.isFinite(point.x) && Number.isFinite(point.y);
         if (!recipe?.stageName || evaluated.errors.length || evaluated.geometryValueErrors?.length ||
             stageInputs.some(input => {
@@ -2202,7 +2336,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         let edgeEndpoint: {x: number; y: number} | undefined;
         for (const owner of recipe.targets) {
           const stage = evaluated.transformationStageGeometry?.get(transformationStageKey(owner.ownerId, undefined, [recipe.stageName]));
-          const base = evaluated.preMutationGeometry?.get(owner.ownerId);
+          const base = modulePredecessorStage
+            ? evaluated.transformationStageGeometry?.get(transformationStageKey(owner.ownerId, undefined, [modulePredecessorStage]))
+            : evaluated.preMutationGeometry?.get(owner.ownerId);
           if (stage?.kind !== "line" || base?.kind !== "line" ||
               ![stage.start, stage.end, base.start, base.end].every(hasFinitePosition)) return false;
           if (operation?.kind === "edge") {
@@ -2210,6 +2346,30 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             if (!key || (edgeEndpoint && !same(edgeEndpoint, stage[key])) ||
                 !same(stage[key === "end" ? "start" : "end"], base[key === "end" ? "start" : "end"])) return false;
             edgeEndpoint = stage[key];
+          }
+          if (moduleStage && (operation?.kind === "move" || operation?.kind === "mirrorMove")) {
+            const positions = stageInputs.map(input =>
+              input.mode === "reference" ? evaluated.computedGeometry.get(input.pointId) : undefined);
+            const [first, second] = positions;
+            if (first?.kind !== "point" || second?.kind !== "point") return false;
+            if (operation.kind === "move") {
+              const translation = { x: second.x - first.x, y: second.y - first.y };
+              if (!same({ x: stage.start.x - base.start.x, y: stage.start.y - base.start.y }, translation) ||
+                  !same({ x: stage.end.x - base.end.x, y: stage.end.y - base.end.y }, translation)) return false;
+            } else {
+              // Check the Rust result against the two reflection invariants:
+              // the midpoint lies on the axis and the change is normal to it.
+              const dx = second.x - first.x, dy = second.y - first.y;
+              const axisLength = Math.hypot(dx, dy);
+              if (!axisLength || !Number.isFinite(axisLength)) return false;
+              const ux = dx / axisLength, uy = dy / axisLength;
+              const isReflectedAcross = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+                const mx = (from.x + to.x) / 2 - first.x, my = (from.y + to.y) / 2 - first.y;
+                return Math.abs(mx * uy - my * ux) <= 1e-7 &&
+                  Math.abs((to.x - from.x) * ux + (to.y - from.y) * uy) <= 1e-7;
+              };
+              if (!isReflectedAcross(base.start, stage.start) || !isReflectedAcross(base.end, stage.end)) return false;
+            }
           }
           if (operation?.kind === "extend") {
             const key = owner.endpointKey;
@@ -2237,8 +2397,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       return Boolean(enabled && observed &&
         !evaluated.errors.some(error => releasedElements.has(error.elementId)) &&
         !evaluated.geometryValueErrors?.some(error => releasedIds.has(error.occurrence.sourceStatementId)) &&
-        completedLengthLabels.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.get(id)?.kind === "text")) &&
+        completedTextLabels.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.get(id)?.kind === "text")) &&
         completedPartElements.every(id => observed.has(id) && (!enabled.has(id) || evaluated.computedGeometry.has(id))) &&
+        [...releasedDrawables].every(([id, publication]) => observed.has(id) && (!enabled.has(id) ||
+          (publication === "mirror-preview" ? evaluated.mirrorCopyPreviews?.has(id) : evaluated.computedGeometry.has(id)))) &&
         exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact());
     } catch {
       return false;

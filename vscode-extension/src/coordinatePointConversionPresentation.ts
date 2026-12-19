@@ -41,8 +41,20 @@ export const coordinatePointConversionTranslationCatalog = {
   "coordinatePointConversion.picker.xyPlaceholder": { en: "Select a shared base point for XY offset", ja: "XY オフセットの共通基準点を選択" },
   "coordinatePointConversion.picker.anglePlaceholder": { en: "Select a shared base point for angle-distance offset", ja: "角度・距離オフセットの共通基準点を選択" },
   "coordinatePointConversion.source.noTarget": {
-    en: "nuinuiCAD: No coordinate point can be converted at the Source Editor cursor position.",
-    ja: "nuinuiCAD: Source Editor のカーソル位置に変換できる coordinate point がありません。"
+    en: "nuinuiCAD: Cannot identify a point at the cursor. Place the cursor inside the point declaration.",
+    ja: "nuinuiCAD: カーソル位置で点の宣言を特定できません。変換したい点の宣言内にカーソルを置いてください。"
+  },
+  "coordinatePointConversion.source.wrongConstruction": {
+    en: "nuinuiCAD: This point construction is not supported by this conversion. Choose a different conversion from Refactor, or select a coordinate(...) point.",
+    ja: "nuinuiCAD: この作り方の点はこの変換の対象外です。リファクターで別の変換を選ぶか、coordinate(...) の点を選んでください。"
+  },
+  "coordinatePointConversion.source.unresolvedPoint": {
+    en: "nuinuiCAD: Cannot verify this point in the current scope. Check the point's references and Source diagnostics before trying again.",
+    ja: "nuinuiCAD: 現在のスコープでこの点を確認できません。点の参照先とソースの診断を確認してから、もう一度お試しください。"
+  },
+  "coordinatePointConversion.revalidation.runtimeMismatch": {
+    en: "Cannot verify that the conversion preserves evaluated geometry. Check the base and its dependent points. Source was not changed.",
+    ja: "変換前後で実評価の図形が一致することを確認できません。基準点と、それを使う点を確認してください。ソースは変更していません。"
   },
   "coordinatePointConversion.revalidation.canvasTargetUnavailable": {
     en: "Canvas conversion targets could not be resolved against the current Extension Host evaluation. Try the command again.",
@@ -63,6 +75,10 @@ export const coordinatePointConversionTranslationCatalog = {
   "coordinatePointConversion.revalidation.evaluationUnavailable": {
     en: "The current document or evaluation result could not be obtained. Try the command again.",
     ja: "現在の文書または評価結果を取得できませんでした。コマンドをもう一度実行してください。"
+  },
+  "coordinatePointConversion.revalidation.moduleBaseMismatch": {
+    en: "No selected base can preserve the coordinate in every current Module instance. Source was not changed.",
+    ja: "現在のすべてのModuleインスタンスで座標を保持できる基準点を確認できません。Sourceは変更していません。"
   },
   "coordinatePointConversion.revalidation.baseNotCandidate": {
     en: "The selected base point is not a current legal shared candidate. Try the command again.",

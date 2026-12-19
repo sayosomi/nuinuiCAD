@@ -96,6 +96,10 @@ const commonParameters: ParameterDefinition[] = [
   { key: "visible", label: "表示", kind: "boolean" },
 ];
 
+/** Common parameter schema does not require a materialized element. */
+export const commonParameterDefinitionFor = (key: string): ParameterDefinition | undefined =>
+  commonParameters.find(definition => definition.key === key);
+
 const pointAnchorParameters = ({
   anchor,
   key,

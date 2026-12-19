@@ -2337,10 +2337,8 @@ it.each((["target-bound", "browse"] as const).flatMap(mode => [true, false].map(
   }
 );
 
-it("#2542 picks generated Module members through the registered command and writes the exact Source", async () => {
-  const original = generatedModuleMembers.replace("nui 1\n", 'nui 1\nimport "./library.nui" as lib\ninstance Imported = lib::Panel(value: 100)\n');
+const confirmRegisteredGraphPick = async (original: string, position: number, bases: string[], expected: string, excluded: string[] = []) => {
   let sourceText = original;
-  const position = sourceText.indexOf("Base,", sourceText.indexOf("baseLines:"));
   const document = pickDocumentFor(() => sourceText);
   document.positionAt = offset => selectionAt(sourceText, offset).active;
   document.getText = range => range ? sourceText.slice(document.offsetAt(range.start), document.offsetAt(range.end)) : sourceText;
@@ -2355,6 +2353,13 @@ it("#2542 picks generated Module members through the registered command and writ
       delete: () => { throw new Error("expected a single replacement"); },
       setEndOfLine: () => { throw new Error("unexpected end-of-line change"); }
     });
+    document.version += 1;
+    return true;
+  });
+  mocks.executeCommand.mockImplementation(async (command, args) => {
+    if (command !== "editor.action.insertSnippet") return;
+    const [range] = args.ranges as vscode.Range[];
+    sourceText = sourceText.slice(0, document.offsetAt(range.start)) + args.snippet + sourceText.slice(document.offsetAt(range.end));
     document.version += 1;
     return true;
   });
@@ -2383,7 +2388,8 @@ it("#2542 picks generated Module members through the registered command and writ
     const message = panel.webview.postMessage.mock.calls.map(([value]) => value).find(value => value.graphSnapshot);
     const started = JSON.parse(JSON.stringify(message.graphSnapshot.result)) as VscodeReferencePickStartedResult;
     expect(started.status).toBe("started");
-    const picks = ["Extract::top_line", "face::head_dart_upper::upper", "Extract::side_lower_line", "face::Other"].map(base => {
+    for (const base of excluded) expect(started.candidateReferences).not.toContainEqual(expect.objectContaining({ base }));
+    const picks = bases.map(base => {
       const found = started.candidateReferences.find(reference => reference.base === base && !reference.pointKey);
       if (!found) throw new Error(`missing Pick candidate ${base}`);
       return found;
@@ -2395,36 +2401,60 @@ it("#2542 picks generated Module members through the registered command and writ
     });
     await vi.waitFor(() => {
       expect(mocks.showErrorMessage).not.toHaveBeenCalled();
-      expect(editor.edit).toHaveBeenCalledTimes(1);
-      expect(editor.edit).toHaveBeenCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+      expect(sourceText).toBe(expected);
     });
-    const expected = original.replace("      Base,\n",
-      "      Extract.top_line,\n      face::head_dart_upper.upper,\n      Extract.side_lower_line,\n      face::Other,\n");
-    expect(sourceText).toBe(expected);
     session.replaceSource(sourceText);
     const after = await graphSemanticSnapshotFor(editor, session, 10, undefined, undefined, true, true);
     expect(after.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
-    const snapshot = { normalizedSource: sourceText, sourceRevision: after.sourceRevision };
-    const target = queryDslReferencePickTarget({ source: snapshot,
-      position: sourceText.indexOf("Extract.top_line", sourceText.indexOf("baseLines:")),
-      semantic: { sourceRevision: snapshot.sourceRevision, compiled: after.compiled } });
-    const afterProof = target && referencePickTargetProofFor(sourceText, target);
-    if (!afterProof || !target) throw new Error("missing Pick target after edit");
-    const inserted = referencePickSeedReferences(afterProof, true);
-    expect(inserted?.map(reference => referencePickSourceIdentityAtTarget(after.compiled, target, reference)?.declarationStatementId))
-      .toEqual(["top_line", "upper", "side_lower_line", "Other"].map(name => {
-        const original = semantic.compiled.sourceLexicalNamespace?.allDeclarations.find(item => item.kind === "geometry" && item.name === name);
-        if (!original) throw new Error(`missing authored declaration ${name}`);
-        // This independently built graph assigns new statement IDs. Match the
-        // unchanged authored declaration by its exact original statement slot.
-        const declaration = after.compiled.sourceLexicalNamespace?.allDeclarations.find(item =>
-          item.kind === "geometry" && item.statementIndex === original.statementIndex && item.name === name);
-        if (!declaration) throw new Error(`original declaration did not survive the edit: ${name}`);
-        return declaration.statementId;
-      }));
+    return { sourceText, semantic, after, editor };
   } finally {
     feature.dispose();
   }
+};
+
+it("#2542 picks generated Module members through the registered command and writes the exact Source", async () => {
+  const original = generatedModuleMembers.replace("nui 1\n", 'nui 1\nimport "./library.nui" as lib\ninstance Imported = lib::Panel(value: 100)\n');
+  const { sourceText, semantic, after, editor } = await confirmRegisteredGraphPick(
+    original, original.indexOf("Base,", original.indexOf("baseLines:")),
+    ["Extract::top_line", "face::head_dart_upper::upper", "Extract::side_lower_line", "face::Other"],
+    original.replace("      Base,\n",
+      "      Extract.top_line,\n      face::head_dart_upper.upper,\n      Extract.side_lower_line,\n      face::Other,\n")
+  );
+  expect(editor.edit).toHaveBeenCalledTimes(1);
+  expect(editor.edit).toHaveBeenCalledWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+  const snapshot = { normalizedSource: sourceText, sourceRevision: after.sourceRevision };
+  const target = queryDslReferencePickTarget({ source: snapshot,
+    position: sourceText.indexOf("Extract.top_line", sourceText.indexOf("baseLines:")),
+    semantic: { sourceRevision: snapshot.sourceRevision, compiled: after.compiled } });
+  const afterProof = target && referencePickTargetProofFor(sourceText, target);
+  if (!afterProof || !target) throw new Error("missing Pick target after edit");
+  const inserted = referencePickSeedReferences(afterProof, true);
+  expect(inserted?.map(reference => referencePickSourceIdentityAtTarget(after.compiled, target, reference)?.declarationStatementId))
+    .toEqual(["top_line", "upper", "side_lower_line", "Other"].map(name => {
+      const original = semantic.compiled.sourceLexicalNamespace?.allDeclarations.find(item => item.kind === "geometry" && item.name === name);
+      if (!original) throw new Error(`missing authored declaration ${name}`);
+      // This independently built graph assigns new statement IDs. Match the
+      // unchanged authored declaration by its exact original statement slot.
+      const declaration = after.compiled.sourceLexicalNamespace?.allDeclarations.find(item =>
+        item.kind === "geometry" && item.statementIndex === original.statementIndex && item.name === name);
+      if (!declaration) throw new Error(`original declaration did not survive the edit: ${name}`);
+      return declaration.statementId;
+    }));
+});
+
+it("#2651 replaces only the export operand through a graph-backed Module pick", async () => {
+  const original = [
+    "nui 1", 'import "./library.nui" as lib', "module Ear(x: number) {", "  group ear {",
+    "    curve outline = bezier(start: (0, 0), end: (8, 0), startAngle: 0, startLength: 2, endAngle: 0, endLength: 2)",
+    "    transformCopy moved(startPoint: (0, 0), endPoint: (x, 5), parts: [base_line: outline, other: outline, used: outline])",
+    "  }", "  export {", "    base: ear::moved.base_line,", "    untouched: ear::outline,", "    extra: ear::moved.used,", "  }", "}",
+    "example {", "  instance first = Ear(x: 10)", "  instance Imported = lib::Panel(value: 100)", "}"
+  ].join("\n");
+  const { after } = await confirmRegisteredGraphPick(original, original.indexOf("moved.base_line"),
+    ["ear::moved::other"], original.replace("base: ear::moved.base_line,", "base: ear::moved.other,"),
+    ["ear::outline", "ear::moved::used"]);
+  const ear = after.compiled.moduleSemanticAnalysis?.definitions.find(item => item.name === "Ear");
+  expect(ear?.exports.find(item => item.name === "base")?.sourceSlot?.referenceOperand).toBe("ear::moved.other");
 });
 
 it("#1631 reports an explicit rejected start without diagnosing a Source edit", async () => {

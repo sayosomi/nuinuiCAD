@@ -8,6 +8,7 @@ import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type {
   ModuleGeometryPropertyReference,
   ModuleGeometryReferenceSemantic,
+  ModuleGeometryReferenceSite,
   ModuleScalarExpressionSemantic,
   ModuleSemanticAnalysis
 } from "./moduleSemanticTypes";
@@ -18,6 +19,14 @@ export type DslCanvasRevealFailureReason =
   | "invalid-position"
   | "no-target"
   | "no-revealable-runtime-target";
+
+export type DslCanvasRevealHiddenLayer = {
+  id: string;
+  label: string;
+  control?: { kind: "individual" | "named"; label: string };
+  /** The individual switch would change a Source binding, not just the layer gate. */
+  visibilityDependsOnBinding?: true;
+};
 
 export type DslCanvasRevealRuntimeOmissionCause =
   | "hidden"
@@ -59,6 +68,9 @@ export type DslCanvasRevealSemanticTarget =
       sourceStatementIndex: number;
       reference: ModuleGeometryReferenceSemantic;
       referenceText: string;
+      exactOccurrence?: "argument-label" | "export-entry";
+      /** Existing value-side hit paired with an exact named geometry argument. */
+      pairedArgumentValue?: true;
     }
   | {
       kind: "geometry-property";
@@ -200,20 +212,48 @@ const addRootCompiledGeometryPropertyCandidates = (
 const semanticCandidates = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
-  analysis: ModuleSemanticAnalysis
+  analysis: ModuleSemanticAnalysis,
+  includeExactSites: boolean
 ): readonly SemanticCandidate[] => {
   const result: SemanticCandidate[] = [];
   const seen = new Set<string>();
-  const addReference = (statementIndex: number, reference: ModuleGeometryReferenceSemantic) => {
-    const range = exactRange(source, compiled, statementIndex, reference.span);
+  const addReference = (
+    statementIndex: number,
+    reference: ModuleGeometryReferenceSemantic,
+    span = reference.span,
+    exactOccurrence?: "argument-label" | "export-entry",
+    pairedArgumentValue?: true
+  ) => {
+    const range = exactRange(source, compiled, statementIndex, span);
     if (!range) return;
     result.push({
       kind: "geometry-reference",
       sourceStatementIndex: statementIndex,
       reference,
       referenceText: source.normalizedSource.slice(range.from, range.to),
+      ...(exactOccurrence ? { exactOccurrence } : {}),
+      ...(pairedArgumentValue ? { pairedArgumentValue } : {}),
       range
     });
+  };
+  const revealableReference = (reference: ModuleGeometryReferenceSemantic) =>
+    reference.target && (reference.resolution === "resolved" || reference.resolution === "deferred");
+
+  const addGeometrySite = (statementIndex: number, site: ModuleGeometryReferenceSite) => {
+    if (site.runtimeOnly) return;
+    const statement = compiled.statements[statementIndex];
+    const containingArgs = includeExactSites && site.parameterKey && site.reference.role !== "lineReferenceList" &&
+      revealableReference(site.reference) && statement?.kind === "element"
+      // Match the compiler's whole typed operand span to the authored attribute,
+      // not its parameter spelling (some public labels map to internal keys).
+      ? statement.attrs.filter(attr => attr.valueStart === site.span.start &&
+        attr.valueEnd === site.span.end && attr.keyStart + attr.key.length < attr.valueStart)
+      : [];
+    const attr = containingArgs.length === 1 ? containingArgs[0] : undefined;
+    addReference(statementIndex, site.reference, site.reference.span, undefined, attr ? true : undefined);
+    if (attr) {
+      addReference(statementIndex, site.reference, { start: attr.keyStart, end: attr.keyStart + attr.key.length }, "argument-label");
+    }
   };
   const addExpression = (statementIndex: number, expression: ModuleScalarExpressionSemantic) =>
     addExpressionCandidates(source, compiled, result, statementIndex, expression);
@@ -222,7 +262,7 @@ const semanticCandidates = (
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex === null) continue;
     // Evaluator-only self references can share the exact authored operand span.
-    for (const site of sites) if (!site.runtimeOnly) addReference(statementIndex, site.reference);
+    for (const site of sites) addGeometrySite(statementIndex, site);
   }
   for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
@@ -230,8 +270,55 @@ const semanticCandidates = (
   }
   addRootCompiledGeometryPropertyCandidates(source, compiled, result);
   for (const definition of analysis.definitions) {
+    if (includeExactSites) {
+      for (const exported of definition.exports) {
+        const slot = exported.sourceSlot;
+        if (exported.kind !== "geometry" || !slot || slot.layerKeywordSpan || slot.directConstSpan ||
+            definition.sourceExportEntries?.[slot.entryIndex] !== slot ||
+            statementIndexForId(compiled, slot.blockStatementId) !== slot.blockStatementIndex ||
+            (definition.documentId && definition.documentId !== analysis.documentId) ||
+            (exported.exportedIdentity && (exported.exportedIdentity.documentId !== analysis.documentId ||
+              exported.exportedIdentity.localIdentity !== exported.exportedStatementId))) continue;
+        const block = compiled.statements[slot.blockStatementIndex];
+        if (block?.kind !== "moduleExportBlock" || block.enclosing?.statementIndex !== definition.statementIndex) continue;
+        if (slot.geometryOperand) {
+          // A direct export has a public slot identity, not a drawable. Use its
+          // compiler-resolved operand, including any qualified instance path.
+          if (revealableReference(slot.geometryOperand)) {
+            addReference(slot.blockStatementIndex, slot.geometryOperand, slot.nameSpan, "export-entry");
+            addReference(slot.blockStatementIndex, slot.geometryOperand, slot.targetSpan, "export-entry");
+          }
+          continue;
+        }
+        const destination = compiled.statements[slot.targetStatementIndex];
+        if (slot.declarationStatementIds.length !== slot.targetSegments.length ||
+            slot.targetStatementId !== exported.exportedStatementId ||
+            slot.declarationStatementIds.at(-1) !== exported.exportedStatementId ||
+            statementIndexForId(compiled, exported.exportedStatementId) !== slot.targetStatementIndex ||
+            destination?.kind !== "element" || !isGeometryDeclarationCategory(destination.category)) continue;
+        const geometryKind = destination.category === "point" ? "point" : "line";
+        const reference: ModuleGeometryReferenceSemantic = {
+          source: slot.name,
+          span: slot.targetSpan,
+          expectedGeometryKind: geometryKind,
+          role: geometryKind === "point" ? "pointReference" : "lineReference",
+          target: {
+            kind: "sourceGeometry",
+            statementId: exported.exportedStatementId,
+            statementIndex: slot.targetStatementIndex,
+            geometryKind,
+            category: destination.category,
+            ...(exported.exportedIdentity ? { identity: exported.exportedIdentity } : {})
+          },
+          coordinate: null,
+          resolution: "resolved"
+        };
+        addReference(slot.blockStatementIndex, reference, slot.nameSpan, "export-entry");
+        addReference(slot.blockStatementIndex, reference, slot.targetSpan, "export-entry");
+      }
+    }
     for (const body of definition.bodyStatements) {
-      for (const site of body.geometryReferences) if (!site.runtimeOnly) addReference(body.statementIndex, site.reference);
+      for (const site of body.geometryReferences) addGeometrySite(body.statementIndex, site);
       for (const site of body.scalarExpressions) addExpression(body.statementIndex, site.expression);
       for (const hole of body.textTemplateHoles) addExpression(body.statementIndex, hole.expression);
     }
@@ -239,8 +326,16 @@ const semanticCandidates = (
   for (const instance of analysis.instancesByStatementId.values()) {
     for (const binding of instance.parameterBindings) {
       if (!binding.value) continue;
-      if (binding.value.kind === "geometry") addReference(instance.statementIndex, binding.value.reference);
-      else if (binding.value.kind === "scalar") addExpression(instance.statementIndex, binding.value.expression);
+      if (binding.value.kind === "geometry") {
+        const reference = binding.value.reference;
+        const statement = compiled.statements[instance.statementIndex];
+        const argument = statement?.kind === "moduleInstance" && binding.argumentIndex !== null
+          ? statement.arguments[binding.argumentIndex] : undefined;
+        const label = includeExactSites && argument?.label === binding.argumentLabel &&
+          binding.state === "supplied" && revealableReference(reference) ? argument?.labelSpan : undefined;
+        addReference(instance.statementIndex, reference, reference.span, undefined, label ? true : undefined);
+        if (label) addReference(instance.statementIndex, reference, label, "argument-label");
+      } else if (binding.value.kind === "scalar") addExpression(instance.statementIndex, binding.value.expression);
     }
   }
 
@@ -317,7 +412,7 @@ export const queryDslCanvasRevealSourceTarget = ({
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (analysis) {
     const matches = preferredDslCaretHits(
-      semanticCandidates(source, compiled, analysis), candidate => candidate.range,
+      semanticCandidates(source, compiled, analysis, statementOwnerEnvelope !== "authored-code"), candidate => candidate.range,
       position, source.normalizedSource.length
     )
       .sort((left, right) =>
@@ -333,7 +428,9 @@ export const queryDslCanvasRevealSourceTarget = ({
             kind: semantic.kind,
             sourceStatementIndex: semantic.sourceStatementIndex,
             reference: semantic.reference,
-            referenceText: semantic.referenceText
+            referenceText: semantic.referenceText,
+            ...(semantic.exactOccurrence ? { exactOccurrence: semantic.exactOccurrence } : {}),
+            ...(semantic.pairedArgumentValue ? { pairedArgumentValue: true } : {})
           }
         : {
             kind: semantic.kind,

@@ -1,3 +1,4 @@
+import { showCanvasLayerDeclarationDefinition } from "./canvasLayerDeclarationDefinition";
 import { applyCanvasLayerVisibilityEdit } from "./canvasLayerVisibilityFeature";
 import {
   canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, resolveCanvasDisplayDefaults,
@@ -5,7 +6,7 @@ import {
 } from "../../src/state/canvasDisplayDefaults";
 import { registerVscodeMoveElementToGroupCommandFeature } from "./moveElementToGroupCommandFeature";
 import { NativeCanvasReleaseHostTimeline } from "../../src/performance/nativeCanvasReleaseHostTimeline";
-import { isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
+import { exampleTransformCopyReference, isPrivateModuleReferenceOrigin } from "../../src/model/moduleSemanticCandidateBoundary";
 import {
   validCanvasGeneratedSelectionProof, type CanvasGeneratedSelectionProof
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
@@ -325,6 +326,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
   inFlightCanvasNavigation: {
     requestId: number;
     documentVersion: number;
+    graphRevision?: number;
     focusSent: boolean;
   } | null;
   pendingCanvasFocus: { requestId: number } | null;
@@ -3537,6 +3539,7 @@ export const activate = (
     session.inFlightCanvasNavigation = {
       requestId: request.requestId,
       documentVersion: request.documentVersion,
+      graphRevision: request.graphRevision,
       focusSent: false
     };
     void session.panel.webview.postMessage(request satisfies ExtensionToVscodeMessage);
@@ -3909,7 +3912,18 @@ export const activate = (
     }
     session.pendingCanvasFocus = null;
     session.inFlightCanvasNavigation = null;
-    presentRevealInCanvasOutcome({ status: "failed", reason: message.reason });
+    const currentGraph = message.hiddenLayers && inFlight.graphRevision !== undefined
+      ? latestVscodeMultiDocumentGraphPublicationFor(session.documentUri) : undefined;
+    const layerEvidenceCurrent = session.document.version === inFlight.documentVersion &&
+      session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null &&
+      (inFlight.graphRevision === undefined ||
+        (currentGraph?.status === "current" && currentGraph.graph.revision === inFlight.graphRevision));
+    if (!message.hiddenLayers || layerEvidenceCurrent) {
+      presentRevealInCanvasOutcome({
+        status: "failed", reason: message.reason,
+        ...(message.hiddenLayers ? { hiddenLayers: message.hiddenLayers } : {})
+      });
+    }
     deliverPendingCanvasNavigation(session);
   };
 
@@ -5235,6 +5249,46 @@ export const activate = (
         handleCanvasNavigationResult(session, message);
         return;
       }
+      if (message.type === "canvasLayerDeclarationDefinition") {
+        const document = session.document;
+        const authority = readSourceConversionAuthority(document);
+        const panel = session.panel;
+        const tabs = vscode.window.tabGroups;
+        const originGroup = tabs.activeTabGroup;
+        const originTab = originGroup.activeTab;
+        if (!authority || !panel.active || !isNuiCanvasTab(originTab?.input)) return;
+        const originEditor = vscode.window.activeTextEditor ?? undefined;
+        let retired = false;
+        const observeDeparture = () => {
+          const editor = vscode.window.activeTextEditor ?? undefined;
+          // Quick Pick can temporarily take focus without changing the
+          // workbench's active tab or selecting another text editor.
+          retired ||= !panel.visible || !vscode.window.state.focused ||
+            tabs.activeTabGroup !== originGroup || originGroup.activeTab !== originTab ||
+            (editor !== undefined && editor !== originEditor);
+        };
+        const stillCurrent = () => {
+          observeDeparture();
+          return !retired && session.surfaceKind === "canvas" && session.document === document &&
+            sessions.get(session.documentUri, "canvas") === session && isOpenDocument(document) &&
+            message.documentUri === session.hostDocumentUri && message.documentVersion === document.version;
+        };
+        const observers = [
+          tabs.onDidChangeTabs(observeDeparture), tabs.onDidChangeTabGroups(observeDeparture),
+          vscode.window.onDidChangeActiveTextEditor(editor => {
+            if (editor !== undefined && editor !== originEditor) retired = true;
+            observeDeparture();
+          }),
+          vscode.window.onDidChangeWindowState(observeDeparture),
+          panel.onDidChangeViewState(observeDeparture)
+        ];
+        try {
+          await showCanvasLayerDeclarationDefinition(document, message, authority, stillCurrent, extensionDisplayLanguage());
+        } finally {
+          for (const observer of observers) observer.dispose();
+        }
+        return;
+      }
       if (message.type === "canvasLayerBindingDefinition") {
         const document = session.document;
         const authority = readSourceConversionAuthority(document);
@@ -5487,10 +5541,8 @@ export const activate = (
                     : native?.generatedElementId === identity.runtimeElementId &&
                       native.templateElementId === templateId && native.graph?.evaluationRequestId === identity.graph.evaluationRequestId));
               if (exactModuleCopyOwner) {
-                privateModule = isPrivateModuleReferenceOrigin(originId, {
-                  moduleMaterialization: compiled.moduleMaterialization, moduleSemanticAnalysis: compiled.moduleSemanticAnalysis,
-                  moduleRuntimeContext: compiled.moduleRuntimeContext
-                });
+                privateModule = isPrivateModuleReferenceOrigin(originId, compiled) &&
+                  (forBatch || !!templateId || !exampleTransformCopyReference(compiled, originId));
               }
               const definitionLeaf = !forBatch && exactModuleCopyOwner && !templateId
                 ? canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId, identity.graph.rootDocumentId) : null;
@@ -5505,7 +5557,7 @@ export const activate = (
                     ...selectionInput, eligibleOccurrences: result.generatedEligibility
                   })
                 : referencePickCandidateForSelectedElement({
-                    ...selectionInput, canvasEligibleElementIds: new Set([identity.runtimeElementId])
+                    ...selectionInput, singleCanvasCopy: !forBatch, canvasEligibleElementIds: new Set([identity.runtimeElementId])
                   });
               const occurrence = candidate?.identity.generated;
               const occurrenceMatches = !generated || Boolean(occurrence &&
@@ -6034,7 +6086,7 @@ export const activate = (
   handleExtractModuleDocumentChange = extractModuleFeature.handleDocumentChange;
   handleExtractModuleDocumentClose = extractModuleFeature.handleDocumentClose;
 
-  const readSourceConversionAuthority = (document: vscode.TextDocument) => {
+  const readSourceConversionAuthority = (document: vscode.TextDocument, includeLocalModuleGraph = false) => {
     const host = activeVscodeMultiDocumentHost();
     const session = openDocumentAnalysis.peek(document);
     const version = document.version;
@@ -6044,7 +6096,11 @@ export const activate = (
       state.documentVersion !== version || compilerFailuresByDocument.get(document)?.documentVersion === version) return null;
     const sourceRevision = session.getSourceRevision();
     const graph = state.owner === "multi-document" ? state.snapshot : undefined;
-    const compiled = graph ? graph.compiled : currentCompiledSemanticSnapshotFor(session)?.compiled;
+    const publication = includeLocalModuleGraph && state.owner === "local"
+      ? host.captureReferenceSpellingPublication(document, raw) : null;
+    const localPublication = publication?.owner === "local" ? publication : undefined;
+    const localGraph = localPublication?.moduleCompiled;
+    const compiled = graph ? graph.compiled : localGraph ?? currentCompiledSemanticSnapshotFor(session)?.compiled;
     if (!compiled || compiled.spans.sourceMap.source !== normalizedSourceFor(raw) ||
       compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
       (graph && !compiled.moduleRuntimeContext)) return null;
@@ -6056,7 +6112,8 @@ export const activate = (
       if (current.status !== "current" || current.documentVersion !== version ||
         current.rootGeneration !== state.rootGeneration || current.owner !== state.owner) return false;
       return graph ? current.owner === "multi-document" && current.snapshot === graph
-        : currentCompiledSemanticSnapshotFor(session)?.compiled === compiled;
+        : localGraph ? localPublication?.moduleCompiledIsCurrent?.() === true
+          : currentCompiledSemanticSnapshotFor(session)?.compiled === compiled;
     };
     return {
       compiled, sourceRevision, isCurrent,
@@ -6072,6 +6129,8 @@ export const activate = (
   });
   const coordinatePointConversionFeature: VscodeCoordinatePointConversionFeature = registerVscodeCoordinatePointConversionFeature({
     sourceToOffset: coordinateOffsetConversionFeature.sourceToOffset,
+    readModuleSourceAuthority: document => readSourceConversionAuthority(document, true),
+    sourceToPolar: coordinateOffsetConversionFeature.sourceToPolar,
     languageAnalysisSessionFor,
     rustProcessOwner,
     ensureCanvas: (document): CoordinatePointConversionCanvasEndpoint | null => {
@@ -6311,8 +6370,8 @@ export const activate = (
           exactSource(snapshot.compiled) ? snapshot.compiled : null;
         const host = includeGraphCoordinates ? activeVscodeMultiDocumentHost() : undefined;
         const publication = host?.captureReferenceSpellingPublication(document, rawSource) ?? null;
-        const graphCoordinateCompiled = publication?.owner === "multi-document" && exactSource(publication.compiled)
-          ? publication.compiled : undefined;
+        const graphCandidate = publication?.owner === "multi-document" ? publication.compiled : publication?.moduleCompiled;
+        const graphCoordinateCompiled = exactSource(graphCandidate) ? graphCandidate : undefined;
         const spellingAuthority = includeGraphCoordinates
           ? readReferenceSpellingAuthority(document, rawSource, compiled, publication) ?? undefined : undefined;
         return compiled || graphCoordinateCompiled ? { rawSource, source, compiled, graphCoordinateCompiled, spellingAuthority } : null;
@@ -6727,12 +6786,31 @@ export const activate = (
     } satisfies ExtensionToVscodeMessage);
   };
 
+  const latestSourceRevealRequest = new WeakMap<vscode.TextDocument, number>();
   const revealInCanvas = (): void => {
     const editor = activeNuiEditor();
     if (!editor) return;
-    const sessionForDocument = languageAnalysisSessionFor(editor.document);
+    const document = editor.document;
+    const key = documentKey(document);
+    const requestId = nextNavigationRequestId++;
+    latestSourceRevealRequest.set(document, requestId);
+    const isCurrent = () =>
+      vscode.window.activeTextEditor === editor && editor.document === document &&
+      latestSourceRevealRequest.get(document) === requestId;
+    // Dismiss the old overlay even if no legal target is found, without
+    // opening or focusing a Canvas just to clear the transient line.
+    const existing = sessions.get(key, "canvas");
+    if (existing && sameDocument(existing.document, document)) {
+      existing.pendingCanvasNavigation = null;
+      existing.pendingCanvasFocus = null;
+      existing.inFlightCanvasNavigation = null;
+      if (existing.webviewReady) {
+        void existing.panel.webview.postMessage({ type: "canvasRevealStarted", requestId } satisfies ExtensionToVscodeMessage);
+      }
+    }
+    const sessionForDocument = languageAnalysisSessionFor(document);
     const startNavigation = (resolved: Awaited<ReturnType<typeof revealInCanvasSourceTargetForEditor>>): void => {
-      if (vscode.window.activeTextEditor !== editor) return;
+      if (!isCurrent()) return;
       if (resolved.status === "failed") {
         presentRevealInCanvasOutcome({ status: "failed", reason: resolved.reason });
         return;
@@ -6749,7 +6827,6 @@ export const activate = (
         presentRevealInCanvasOutcome({ status: "failed", reason: "source-mismatch" });
         return;
       }
-      const key = documentKey(editor.document);
       let session = sessions.get(key, "canvas");
       if (canvasSourceHandoffSession !== null || (session !== undefined && session.inFlightCanvasHistory !== null)) {
         presentRevealInCanvasOutcome({ status: "failed", reason: "canvas-history-busy" });
@@ -6758,7 +6835,6 @@ export const activate = (
       if (!session) session = createCanvasPanel(editor.document, true);
       if (!session) return;
 
-      const requestId = nextNavigationRequestId++;
       const baseRequest = {
         type: "canvasNavigationRequest" as const,
         requestId,
@@ -6791,7 +6867,7 @@ export const activate = (
     void revealInCanvasSourceTargetForEditor(editor, sessionForDocument)
       .then(startNavigation)
       .catch(() => {
-        if (vscode.window.activeTextEditor === editor) {
+        if (isCurrent()) {
           presentRevealInCanvasOutcome({ status: "failed", reason: "analysis-unavailable" });
         }
       });

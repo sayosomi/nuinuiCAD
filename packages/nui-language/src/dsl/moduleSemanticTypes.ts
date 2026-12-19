@@ -1147,6 +1147,8 @@ export type ModuleSourceExportEntry = DslModuleExportEntry & {
   declarationStatementIds: readonly StatementIdentity[];
   targetStatementId: StatementIdentity;
   targetStatementIndex: number;
+  /** Canonical ordinary read at the RHS, not the public slot identity. */
+  geometryOperand?: ModuleGeometryReferenceSemantic;
 };
 
 export type ModuleDefinitionSemantic = {

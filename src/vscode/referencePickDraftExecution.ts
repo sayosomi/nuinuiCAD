@@ -1,6 +1,49 @@
-import { rootStageSlotForPick } from "@nuinuicad/nui-language";
+import { rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
 export { rootStageSlotForPick };
 import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui-language";
+import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
+
+/** An Example draft omits its unfinished drawable, so its independent fixed
+ * scalar arguments are not evaluated by the draft's Rust frame. Evaluate only
+ * closed Number expressions from the exact authored semantic sites here.
+ * Binding-dependent inputs remain the completed Rust evaluation's authority. */
+export const hasInvalidClosedExamplePickArgument = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+  const anchor = target.sourceAnchor;
+  const slot = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(candidate =>
+    candidate.authoredExampleStatementId && candidate.range.from === target.range.from && candidate.range.to === target.range.to);
+  if (!slot) return false;
+  const byOwner = compiled.moduleSemanticAnalysis?.rootElementScalarExpressionsByStatementId;
+  if (!byOwner) return false;
+  const sites = [...byOwner.get(anchor.statementId) ?? []];
+  if (compiled.statements[anchor.statementIndex]?.kind === "extract") {
+    const seen = new Set(sites.map(site => site.span.start));
+    for (const [index, statement] of compiled.statements.entries()) {
+      if (statement.kind !== "element" || statement.extractPart?.declarationIndex !== anchor.statementIndex) continue;
+      const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      for (const site of id ? byOwner.get(id) ?? [] : []) {
+        if (seen.has(site.span.start)) continue;
+        seen.add(site.span.start);
+        sites.push(site);
+      }
+    }
+  }
+  return sites.some(({ expression }) => {
+    if (expression.type?.kind !== "number" || expression.references.length || expression.geometryProperties.length ||
+        expression.geometryBuiltinArguments.length || expression.optionalMembers?.length ||
+        expression.localArgumentOccurrences?.size || expression.staticNames?.length) return false;
+    try {
+      const checked = typecheckScalarExpression(expression.ast, { expectedType: expression.type, references: [] });
+      if (checked.type?.kind !== "number" || checked.diagnostics.length) return false;
+      const result = evaluateTypedExpression(checked.typed, {
+        lookupBinding: () => { throw new Error("Fixed Example argument is not closed"); }
+      });
+      return result.status === "error" || result.value.kind !== "number" || !Number.isFinite(result.value.value);
+    } catch {
+      // If closure could not be proved, defer to the actual completion.
+      return false;
+    }
+  });
+};
 
 type PhaseTarget = Pick<DslReferencePickTarget, "range" | "role" | "syntax">;
 
@@ -9,6 +52,30 @@ export const referencePickDraftExecutionFor = (compiled: CompiledDslDocument, ta
   const draft = compiled.unassignedReferenceDraft;
   if (!draft || !draft.rootStagePhase) return draft?.compiled;
   const slot = rootStageSlotForPick(compiled, target);
-  if (!slot) return undefined;
+  if (!slot) {
+    const ordinary = [...compiled.graphUnassignedReferenceTargets?.values() ?? []].some(slots => slots.some(candidate =>
+      !candidate.phase && candidate.role === target.role && target.syntax !== "transformationTarget" &&
+      candidate.range.from === target.range.from && candidate.range.to === target.range.to));
+    return ordinary ? draft.compiled : undefined;
+  }
   return slot.phase === "stageHeader" ? draft.rootStagePhase.headerCandidate : draft.compiled;
+};
+
+
+/** An editor-only draft occurrence is the direct Example call of this authored file, never an unrelated materialization. */
+export const referencePickDraftExampleOccurrenceMatches = (
+  compiled: CompiledDslDocument | undefined,
+  elementId: string,
+  exampleInstanceIds: ReadonlySet<string>
+): boolean => {
+  const context = compiled?.moduleRuntimeContext;
+  const origin = compiled?.moduleMaterialization?.originByRuntimeElementId.get(elementId);
+  if (!context?.valid || origin?.kind !== "moduleBody" || origin.sourceDocumentId !== context.rootDocumentId ||
+      origin.instancePath.length !== 1) return false;
+  const id = origin.instancePath[0]!;
+  if (!exampleInstanceIds.has(id)) return false;
+  return origin.runtimeInstancePath
+    ? origin.runtimeInstancePath.length === 1 &&
+      origin.runtimeInstancePath[0] === context.runtimePathComponent(context.rootDocumentId, id)
+    : !context.qualifiesRuntimePaths;
 };

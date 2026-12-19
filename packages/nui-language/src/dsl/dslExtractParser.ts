@@ -1,7 +1,9 @@
+import { buildSourceLexicalNamespaceIndex, resolveSourceLexicalPath, resolveSourceGeneratedPart } from "./sourceLexicalNamespaceIndex";
+import { moduleExplicitExportTargets, resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { scanCallArgs, scanDslNesting } from "./dslArgScanner";
 import { parseNameWithModifiers, type DslCallDiagnostic } from "./dslCallParser";
-import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
-import type { DslAttribute, DslExtractPart, DslSpan, DslStatementBase } from "./dslTypes";
+import { parseDslAuthoredGeometryOperandReference, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import type { DslAttribute, DslExtractPart, DslSpan, DslStatement, DslStatementBase } from "./dslTypes";
 
 const trim = (source: string, start: number, end: number): DslSpan => {
   while (start < end && /\s/.test(source[start])) start++;
@@ -97,8 +99,8 @@ export const parseDslExtract = (source: string, declaration: "extract" | "transf
 
 /** Member declarations enter the ordinary parser/semantic statement sequence;
  * the head remains a source-only namespace, never a runtime group. */
-export const extractMemberStatements = (head: Extract<import("./dslTypes").DslStatement, { kind: "extract" }>, declarationIndex: number) =>
-  head.parts.map((part, partIndex): Extract<import("./dslTypes").DslStatement, { kind: "element" }> => {
+export const extractMemberStatements = (head: Extract<DslStatement, { kind: "extract" }>, declarationIndex: number) =>
+  head.parts.map((part, partIndex): Extract<DslStatement, { kind: "element" }> => {
     const attr = (key: string, value: string, span: DslSpan): DslAttribute =>
       ({ key, value, keyStart: span.start, valueStart: span.start, valueEnd: span.end });
     const shared = head.attrs.filter(a => a.key !== "parts");
@@ -119,3 +121,57 @@ export const extractMemberStatements = (head: Extract<import("./dslTypes").DslSt
       ...(layerReference !== undefined ? { layerReference, layerReferenceSpan: part.layerReferenceSpan ?? head.layerReferenceSpan } : {}),
       extractPart: { declarationIndex, partIndex, declaration: head.declaration } };
   });
+
+// Resolve at the head, before downstream readers bind generated members.
+// Follow forward copies too. The semantic pass diagnoses cycles and invalid inputs.
+export const classifyCopyMembers = (statements: DslStatement[]) => {
+  if (!statements.some(item => item.kind === "extract" && item.declaration === "transformCopy")) return;
+  const ids = new Map(statements.map((_, i) => [i, String(i)]));
+  const namespace = buildSourceLexicalNamespaceIndex(statements, ids);
+  const lexical = {
+    sourceNamespace: namespace, stableStatementIdByIndex: ids,
+    parameterOverlays: statements.flatMap((statement, index) => statement.kind === "moduleDefinition"
+      ? [{ bodyScopeId: `module:${ids.get(index)}`, value: statement,
+          parameters: statement.parameters.map((value, index) => ({ index, name: value.name, value })) }]
+      : [])
+  };
+  const visited = new Set<number>();
+  const isPoint = (index: number): boolean => {
+    const item = statements[index];
+    if (item?.kind === "typedDeclaration") return item.valueType?.kind === "point";
+    if (item?.kind !== "element") return false;
+    if (item.category === "point") return true;
+    if (item.extractPart?.declaration !== "transformCopy" || visited.has(index)) return false;
+    visited.add(index);
+    const raw = item.attrs.find(a => a.key === "source")?.value ?? "";
+    const parsed = parseDslSourceReference(raw);
+    const ref = parseDslAuthoredGeometryOperandReference(raw) ?? (parsed.kind === "valid" ? parsed.reference : null);
+    if (!ref) return false;
+    const receiver = resolveModuleLexicalPath(lexical, item.extractPart.declarationIndex, ref.path);
+    const member = ref.postfix?.[0];
+    const sourceIsPoint = () => {
+      if (ref.property === "start" || ref.property === "end") return true;
+      if (receiver.kind === "parameter") return receiver.parameter.value.type?.kind === "point";
+      if (receiver.kind !== "resolved") return false;
+      const declaration = receiver.declaration;
+      if (member?.kind !== "member") return isPoint(declaration.statementIndex);
+      if (declaration.statement.kind === "moduleInstance") {
+        const definition = resolveSourceLexicalPath(namespace, declaration.statementIndex,
+          parseDslReferenceToken(declaration.statement.moduleName));
+        if (definition.kind !== "resolved" || definition.declaration.kind !== "moduleDefinition") return false;
+        const { statementIndex, statementId } = definition.declaration;
+        const slot = moduleExplicitExportTargets(lexical, statements, statementIndex, statementId)?.get(member.name);
+        return !!slot && isPoint(slot.target.statementIndex);
+      }
+      const target = resolveSourceGeneratedPart(namespace, declaration, member.name);
+      return target.kind === "resolved" && isPoint(target.declaration.statementIndex);
+    };
+    if (!sourceIsPoint()) return false;
+    item.category = "point";
+    item.type = "materializedPoint";
+    return true;
+  };
+  statements.forEach((item, index) => {
+    if (item.kind === "element" && item.extractPart) isPoint(index);
+  });
+};

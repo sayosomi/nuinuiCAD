@@ -1002,3 +1002,44 @@ it.each(["root", "module"] as const)("#2609 targets exactly one existing endpoin
   expect(queryAt(source, compiled, source.indexOf("preserve"))?.role).not.toBe("endpoint");
   expect(queryAt(source, compiled, source.indexOf("index:") + 7)?.role).not.toBe("endpoint");
 });
+
+describe("#2651 explicit Module geometry export targets", () => {
+  it("targets the internal name alone, including when public and internal names agree", () => {
+    const source = generatedInputFixture;
+    const compiled = compileWithIds(source, 17, true);
+    expectNoCompilerErrors(compiled);
+    const from = source.indexOf("Use: Use") + 5;
+    expect(queryAt(source, compiled, from)).toMatchObject({
+      range: { from, to: from + 3 }, expectedGeometryInterface: "path", multiplicity: "single", role: "geometry"
+    });
+    expect(queryAt(source, compiled, from - 5)).toBeNull();
+    const shorthand = source.replace("Use: Use", "Use");
+    expect(queryAt(shorthand, compileWithIds(shorthand, 17, true), from - 5)).toBeNull();
+  });
+
+  it("keeps each qualified operand separate from adjacent names, constants and Layers", () => {
+    const source = [
+      "nui 1", "module Ear(x: number) {", "  layer draft", "  group ear {",
+      "    line L = segment(start: (0, 0), end: (5, 0))",
+      "    transformCopy moved(startPoint: (0, 0), endPoint: (x, 5), parts: [base_line: L])",
+      "  }", "  export {", "    base: ear::moved.base_line, other: ear::L,",
+      "    layer Draft: layer draft,", "    const Size: number = 2", "  }", "}",
+      "example {", "  instance sample = Ear(x: 10)", "}"
+    ].join("\n");
+    const compiled = compileWithIds(source, 17, true);
+    expectNoCompilerErrors(compiled);
+    const at = (fragment: string) => queryDslReferencePickTargetResolution({
+      source: { normalizedSource: source, sourceRevision: 17 }, position: source.indexOf(fragment, source.indexOf("export")),
+      semantic: { sourceRevision: 17, compiled }
+    });
+    for (const rhs of ["ear::moved.base_line", "ear::L"]) {
+      const from = source.indexOf(rhs);
+      for (const token of rhs.split(/::|\./)) {
+        expect(at(rhs.slice(rhs.indexOf(token)) + ",")).toMatchObject({
+          kind: "target", target: { range: { from, to: from + rhs.length } }
+        });
+      }
+    }
+    for (const text of ["base:", "other:", "Draft:", "draft,", "Size:"]) expect(at(text)).toEqual({ kind: "none" });
+  });
+});

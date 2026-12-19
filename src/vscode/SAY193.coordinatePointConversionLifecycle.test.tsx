@@ -137,7 +137,8 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
   it("#2087 renders the conversion overlap in the shared listbox without committing", async () => {
     const fixture = ["nui 1", "point Base = coordinate(x: 10, y: 20)",
       "point Target = coordinate(x: 13, y: 24)", "point Other = coordinate(x: 16, y: 28)",
-      "line Use = segment(start: Target, end: Base)"].join("\n");
+      "line Use = segment(start: (8, 20), end: Base)",
+      "line Cyclic = segment(start: Target, end: Base)"].join("\n");
     const uri = "file:///tmp/2087-probe.nui";
     const independent = compileFreshCanonicalText(fixture);
     if (independent.status === "fatal") throw Error("fixture invalid");
@@ -176,6 +177,7 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
       const options = [...popup!.querySelectorAll<HTMLElement>('[role="option"]')];
       const label = (option: HTMLElement) => option.querySelector("strong")?.textContent?.trim();
       expect(options.map(label)).toEqual(expect.arrayContaining(["Base", expect.stringMatching(/^Use[.#]/)]));
+      expect(options.map(label)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^Cyclic[.#]/)]));
       expect(new Set(options.map(option => option.id)).size).toBe(options.length);
       expect(popup).toHaveAttribute("aria-activedescendant", options[0]!.id);
       const preview = () => viewport.querySelector("[data-reference-pick-menu-preview]");
@@ -285,7 +287,8 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
 
   it("#2087 Canvas-origin polar overlap chooses an exact draft and Esc closes one level at a time", async () => {
     const fixture = ["nui 1", "point Base = coordinate(x: 10, y: 20)",
-      "point Target = coordinate(x: 13, y: 24)", "line Use = segment(start: Target, end: Base)"].join("\n");
+      "point Target = coordinate(x: 13, y: 24)", "line Use = segment(start: (8, 20), end: Base)",
+      "line Cyclic = segment(start: Target, end: Base)"].join("\n");
     const uri = "file:///tmp/2087-canvas-polar.nui";
     const messages: VscodeToExtensionMessage[] = [];
     const api: VscodeWebviewApi = { postMessage: message => { messages.push(message); } };
@@ -322,6 +325,8 @@ describe("SAY-193 coordinate conversion Canvas lifecycle", () => {
         return menu!;
       };
       const menu = open(2087);
+      expect([...menu.querySelectorAll("[role=option]")].map(row => row.querySelector("strong")?.textContent?.trim()))
+        .not.toEqual(expect.arrayContaining([expect.stringMatching(/^Cyclic[.#]/)]));
       const baseRow = [...menu.querySelectorAll("[role=option]")].find(row => row.querySelector("strong")?.textContent?.trim() === "Base")!;
       fireEvent.click(baseRow);
       expect(currentDraft()).toEqual([expect.objectContaining({ kind: "point",

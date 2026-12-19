@@ -558,8 +558,11 @@ export const buildRootGeometryValueProgram = ({
                     const scale = literalScalarExpression(value.construction.scale);
                     const angleDeg = literalScalarExpression(value.construction.angleDeg);
                     const mirrorX = literalScalarExpression(value.construction.mirrorX);
-                    const source = pathForReference(value.construction.source);
-                    return startPoint && endPoint !== undefined && scale && angleDeg && mirrorX && source
+                    const operand = value.construction.source;
+                    const source = operand.expectedGeometryKind === "point"
+                      ? pointForReference(operand)
+                      : pathForReference(operand);
+                    return startPoint && endPoint !== undefined && scale && angleDeg && mirrorX && source?.kind === "target"
                       ? { kind: "transformCopy" as const, startPoint, endPoint, scale, angleDeg, mirrorX, source }
                       : null;
                   })()

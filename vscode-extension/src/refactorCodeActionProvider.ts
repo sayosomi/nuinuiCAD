@@ -1,8 +1,8 @@
 import * as vscode from "vscode";
-import { coordinateOffsetConversionTitle, VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID } from "./coordinateOffsetConversionCommandFeature";
+import { coordinateOffsetConversionTitle, polarConversionTicketFor, VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID } from "./coordinateOffsetConversionCommandFeature";
 import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import { canExtractModuleSourceTargets, canInlineModuleSourceTargets } from "@nuinuicad/nui-language/document";
-import { canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { canConvertXyOffsetToPolarAt, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { normalizedOffsetFromRaw } from "./sourceOffsetAdapter";
 import {
   referenceSpellingCommandId,
@@ -181,8 +181,13 @@ export const createNuiRefactorCodeActionProvider = ({
           if (coordinates?.xy || (graphCoordinates?.xy && !graphCoordinates.absolute)) actions.push(actionFor(
             titleFor("xy", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID
           ));
-          if (coordinates?.absolute) actions.push(actionFor(
-            titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite, VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID
+          const polarCompiled = exact.graphCoordinateCompiled ?? local?.compiled;
+          const polar = editor.selections.length === 1 && polarCompiled && canConvertXyOffsetToPolarAt(
+            exact.source, polarCompiled, position, normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(editor.selection.anchor))
+          );
+          if (polar || coordinates?.absolute) actions.push(actionFor(
+            titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite,
+            VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, polar ? [polarConversionTicketFor(editor)] : undefined
           ));
         }
         if (rewriteRequested && selections.length === 1 && exact.spellingAuthority && referenceSpellingFor) {

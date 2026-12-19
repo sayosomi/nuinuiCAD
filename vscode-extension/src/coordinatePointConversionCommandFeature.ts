@@ -1,8 +1,11 @@
+import { polarConversionTicketFrom, type PolarConversionTicket } from "./coordinateOffsetConversionCommandFeature";
 import * as vscode from "vscode";
 import {
   applyCoordinatePointConversionPlan,
   canConvertSourceCoordinatePoint,
   coordinatePointConversionTargetEligibility,
+  moduleAbsoluteCoordinateAt,
+  moduleCoordinateConversionFor,
   planCoordinatePointConversion,
   type CoordinatePointConversionPlan,
   type CoordinatePointConversionSkip
@@ -14,8 +17,8 @@ import {
   type CoordinatePointConversionSessionOrigin
 } from "../../src/commands/coordinatePointConversionSession";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
-import type { CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
-import { queryDslCanvasSourceTarget, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument, type CanonicalDocumentValue } from "@nuinuicad/nui-language/document";
+import { isXyOffsetAt, queryDslAuthoredStatementAtCaret, queryDslCanvasSourceTarget, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, type NuiLanguageAnalysisSession } from "./languageAnalysisSession";
 import {
   createNuiRuntimeEvaluationService,
@@ -28,6 +31,10 @@ import {
   presentCoordinatePointConversionResult,
   type CoordinatePointConversionOutputTarget
 } from "./coordinatePointConversionPresentation";
+import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
+import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
+import { proveCoordinateOffsetConversion } from "../../src/geometry/coordinateOffsetConversionProof";
+import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
 import { nativeShowQuickPick } from "./nativeQuickInput";
 import { canonicalVscodeDocumentId } from "./multiDocumentHost";
 import type {
@@ -53,7 +60,17 @@ export type CoordinatePointConversionCanvasEndpoint = {
   selectionGeneration?: number;
 };
 
+type ModuleSourceAuthority = {
+  compiled: CompiledDslDocument;
+  sourceRevision: number;
+  isCurrent: () => boolean;
+  savedDependenciesAreCurrent: () => Promise<boolean>;
+};
+
 export type CoordinatePointConversionFeatureHost = {
+  readModuleSourceAuthority?: (document: vscode.TextDocument) => ModuleSourceAuthority | null;
+  sourceToPolar?: (editor: vscode.TextEditor, isCurrent: () => boolean, ticket?: PolarConversionTicket) =>
+    Promise<"applied" | "not-relative-coordinate" | "rejected">;
   sourceToOffset?: (editor: vscode.TextEditor, isCurrent: () => boolean) =>
     Promise<"applied" | "not-relative-coordinate" | "rejected">;
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
@@ -85,6 +102,12 @@ type SourceTargetResolution = {
   sourceStatementIndex: number;
   snapshot: NonNullable<Awaited<ReturnType<NuiRuntimeEvaluationService["evaluateCurrent"]>>>;
 };
+
+type SourceTargetLookup = { status: "resolved"; target: SourceTargetResolution } |
+  { status: "rejected"; message: "coordinatePointConversion.source.noTarget" |
+    "coordinatePointConversion.source.wrongConstruction" | "coordinatePointConversion.source.unresolvedPoint" |
+    "coordinatePointConversion.revalidation.documentChanged" | "coordinatePointConversion.revalidation.staleEvaluation" |
+    "coordinatePointConversion.revalidation.evaluationUnavailable" };
 
 type CoordinatePointConversionStartRequest = Extract<
   import("../../src/vscode/protocol").ExtensionToVscodeMessage,
@@ -324,13 +347,14 @@ const projectSourceCoordinateTarget = (compiled: CompiledDslDocument, source: So
 };
 
 export const sourceCoordinateRefactorsAt = (compiled: CompiledDslDocument, source: SourceSnapshot, position: number) => {
+  const moduleAbsolute = moduleAbsoluteCoordinateAt(compiled, source, position) !== null;
   const owner = queryDslCanvasSourceTarget({ source, compiled, position });
   const sourceIndex = owner?.sourceStatementIndex;
   const statement = sourceIndex === undefined ? undefined : compiled.statements[sourceIndex];
   const targetId = sourceIndex === undefined ? undefined : compiled.statementMap?.elementIdByStatementIndex.get(sourceIndex);
   const absolute = targetId !== undefined && canConvertSourceCoordinatePoint(compiled, targetId);
   if (absolute || sourceIndex === undefined || statement?.kind !== "element" || statement.type !== "freePoint" ||
-      statement.construction !== "coordinate") return { xy: absolute, absolute };
+      statement.construction !== "coordinate") return { xy: absolute || moduleAbsolute, absolute };
 
   // Reuse only precomputed, exact-current axis sites. A scalar-only
   // coordinate is not an XY offer; execution still owns the entire proof.
@@ -350,9 +374,12 @@ const sourceTargetResolutionFor = async (
   editor: vscode.TextEditor,
   session: NuiLanguageAnalysisSession,
   runtimeEvaluation: NuiRuntimeEvaluationService,
-  isCurrent: () => boolean
-): Promise<SourceTargetResolution | null> => {
-  if (!isSupportedSourceEditor(editor)) return null;
+  isCurrent: () => boolean,
+  allowsDirectOffset: boolean
+): Promise<SourceTargetLookup> => {
+  if (!isSupportedSourceEditor(editor)) return {
+    status: "rejected", message: "coordinatePointConversion.revalidation.documentChanged"
+  };
   const document = editor.document;
   const documentVersion = document.version;
   const rawSource = document.getText();
@@ -369,24 +396,39 @@ const sourceTargetResolutionFor = async (
     session,
     isCancelled: () => !isCurrent()
   });
-  if (
-    !snapshot || !isCurrent() || document.getText() !== rawSource ||
-    snapshot.proof.documentKey !== documentKey(document) ||
-    snapshot.proof.documentVersion !== documentVersion ||
-    snapshot.proof.normalizedSource !== source.normalizedSource ||
-    snapshot.proof.sourceRevision !== source.sourceRevision
-  ) return null;
+  if (!isCurrent() || document.getText() !== rawSource) return {
+    status: "rejected", message: "coordinatePointConversion.revalidation.documentChanged"
+  };
+  if (!snapshot) return { status: "rejected", message: "coordinatePointConversion.revalidation.evaluationUnavailable" };
+  if (snapshot.proof.documentKey !== documentKey(document) ||
+      snapshot.proof.documentVersion !== documentVersion ||
+      snapshot.proof.normalizedSource !== source.normalizedSource ||
+      snapshot.proof.sourceRevision !== source.sourceRevision) return {
+    status: "rejected", message: "coordinatePointConversion.revalidation.staleEvaluation"
+  };
   const target = projectSourceCoordinateTarget(snapshot.compiled, source, position);
   const canonical = canonicalDocumentFor(snapshot);
-  if (!target || !canonical || !coordinatePointConversionTargetEligibility({
+  if (!canonical) return { status: "rejected", message: "coordinatePointConversion.revalidation.evaluationUnavailable" };
+  if (target && coordinatePointConversionTargetEligibility({
     document: canonical,
     evaluation: snapshot.evaluation
-  }, target.targetId).eligible) return null;
-  return { ...target, snapshot };
+  }, target.targetId).eligible) return { status: "resolved", target: { ...target, snapshot } };
+
+  // Diagnostic only: an authored point is not proof that the existing runtime
+  // conversion target is legal or can be edited.
+  const index = queryDslAuthoredStatementAtCaret(source, snapshot.compiled, position,
+    statement => statement.kind === "element" && statement.category === "point" && Boolean(statement.name));
+  const authored = index === null ? undefined : snapshot.compiled.statements[index];
+  const message = authored?.kind !== "element" ? "coordinatePointConversion.source.noTarget"
+    : authored.construction === "coordinate" || (allowsDirectOffset && authored.construction === "offset")
+      ? "coordinatePointConversion.source.unresolvedPoint" : "coordinatePointConversion.source.wrongConstruction";
+  return { status: "rejected", message };
 };
 
 export const registerVscodeCoordinatePointConversionFeature = ({
   sourceToOffset,
+  readModuleSourceAuthority,
+  sourceToPolar,
   languageAnalysisSessionFor,
   rustProcessOwner,
   ensureCanvas,
@@ -1026,7 +1068,69 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     }
   };
 
-  const convertFromSource = async (mode: "xy" | "angle-distance"): Promise<void> => {
+  const convertModuleCoordinate = async (
+    editor: vscode.TextEditor, raw: string, authority: ModuleSourceAuthority,
+    owner: NonNullable<ReturnType<typeof moduleAbsoluteCoordinateAt>>, stillCurrent: () => boolean
+  ): Promise<void> => {
+    const { compiled } = authority;
+    const version = editor.document.version;
+    const current = () => stillCurrent() && authority.isCurrent() && editor.document.getText() === raw;
+    const saved = async () => {
+      try { return current() && await authority.savedDependenciesAreCurrent() && current(); }
+      catch { return false; }
+    };
+    const report = (key: Parameters<typeof presentationText>[0]) => {
+      if (stillCurrent()) presentWithoutWaiting(() => vscode.window.showErrorMessage(presentationText(key)));
+    };
+    if (!isLastGoodDslDocument(compiled)) return report("coordinatePointConversion.revalidation.evaluationUnavailable");
+    const transport: RustEvaluationTransport = input =>
+      rustProcessOwner.get().request(input) as Promise<EvaluationPayload>;
+    try {
+      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
+      const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      }));
+      if (!prepared.rustEligible) return report("coordinatePointConversion.revalidation.evaluationUnavailable");
+      const evaluation = await evaluatePreparedRust(prepared, transport);
+      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
+      const conversion = moduleCoordinateConversionFor({
+        document: { sourceText: normalizedSourceFor(raw), doc: compiled, docText: compiled.spans.sourceMap.source,
+          diagnostics: compiled.diagnostics, bindingIssueDiagnostics: compiled.bindingIssueDiagnostics ?? [],
+          typedDependencyGraph: compiled.typedDependencyGraph },
+        evaluation
+      }, owner);
+      if (!conversion) return report("coordinatePointConversion.revalidation.evaluationUnavailable");
+      if (!conversion.bases.length) return report("coordinatePointConversion.revalidation.moduleBaseMismatch");
+      const selected = await nativeShowQuickPick(conversion.bases.map(({ text }) => ({
+        label: text, kind: "base" as const, baseKey: text,
+        description: presentationText("coordinatePointConversion.picker.legalCandidate")
+      })), {
+        placeHolder: presentationText("coordinatePointConversion.picker.xyPlaceholder"),
+        matchOnDescription: true, matchOnDetail: true
+      });
+      if (!selected) return;
+      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
+      const plan = conversion.plan(selected.baseKey);
+      if (!plan) return report("coordinatePointConversion.revalidation.moduleBaseMismatch");
+      const proof = await proveCoordinateOffsetConversion(plan.proof, transport, current);
+      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
+      if (proof !== "proven") return report(proof === "stale"
+        ? "coordinatePointConversion.revalidation.staleEvaluation"
+        : proof === "rust-unavailable" ? "coordinatePointConversion.revalidation.evaluationUnavailable"
+        : "coordinatePointConversion.revalidation.runtimeMismatch");
+      if (!await applySourceLineSplices(editor, version, raw, [plan.splice])) {
+        return report("coordinatePointConversion.revalidation.documentChanged");
+      }
+      presentWithoutWaiting(() => vscode.window.showInformationMessage(coordinatePointConversionTranslatorFor(displayLanguageFor())(
+        "coordinatePointConversion.applied", { count: 1 }
+      )));
+    } catch {
+      report(await saved() ? "coordinatePointConversion.revalidation.evaluationUnavailable"
+        : "coordinatePointConversion.revalidation.staleEvaluation");
+    }
+  };
+
+  const convertFromSource = async (mode: "xy" | "angle-distance", ticket?: PolarConversionTicket): Promise<void> => {
     const editor = vscode.window.activeTextEditor;
     if (!isSupportedSourceEditor(editor)) return;
     const document = editor.document;
@@ -1043,13 +1147,25 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       vscode.workspace.textDocuments.includes(document) && positionEquals(editor.selection.active, caret);
 
     let current: boolean;
-    let resolution: SourceTargetResolution | null;
+    let resolution: SourceTargetLookup;
     try {
       const session = languageAnalysisSessionFor(document);
-      if (mode === "xy" && sourceToOffset) {
-        // The legacy picker is only valid for a positively identified
-        // absolute coordinate. Do not make that existing route depend on
-        // the extra authority used by dependency-preserving direct edits.
+      if (mode === "xy" && readModuleSourceAuthority) {
+        const authority = readModuleSourceAuthority(document);
+        const raw = document.getText();
+        const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: authority?.sourceRevision ?? -1 };
+        const owner = authority && moduleAbsoluteCoordinateAt(authority.compiled, source,
+          normalizedOffsetFromRaw(raw, document.offsetAt(caret)));
+        if (owner && authority) {
+          await convertModuleCoordinate(editor, raw, authority, owner, stillCurrent);
+          return;
+        }
+      }
+      const directConversion = mode === "xy" ? sourceToOffset : sourceToPolar;
+      if (ticket && !directConversion) return;
+      if (directConversion) {
+        // A proven absolute point keeps the established picker. A direct
+        // Source Refactor ticket must never fall through to that picker.
         const raw = document.getText();
         if (session.getSource() !== raw) session.replaceSource(raw);
         const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision: session.getSourceRevision() };
@@ -1057,29 +1173,35 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         const position = normalizedOffsetFromRaw(raw, document.offsetAt(caret));
         const absolute = !!snapshot && sourceCoordinateRefactorsAt(snapshot.compiled, source, position).absolute;
         if (!stillCurrent() || document.getText() !== raw) return;
-        if (!absolute) {
-          const direct = await sourceToOffset(editor, stillCurrent);
-          if (direct !== "not-relative-coordinate" || !stillCurrent()) return;
+        const polarAuthority = mode === "angle-distance" && !ticket && !absolute ? readModuleSourceAuthority?.(document) : undefined;
+        const directlyEditable = mode === "xy" ? !absolute : polarAuthority
+          ? isXyOffsetAt({ ...source, sourceRevision: polarAuthority.sourceRevision }, polarAuthority.compiled, position)
+          : Boolean(snapshot && isXyOffsetAt(source, snapshot.compiled, position));
+        if (ticket || directlyEditable) {
+          const direct = await directConversion(editor, stillCurrent, ticket);
+          if (ticket || direct !== "not-relative-coordinate" || !stillCurrent()) return;
         }
       }
       resolution = await sourceTargetResolutionFor(
         editor,
         session,
         runtimeEvaluation,
-        stillCurrent
+        stillCurrent,
+        mode === "angle-distance" && sourceToPolar !== undefined
       );
       current = stillCurrent();
     } finally {
       if (pendingSource === admission) pendingSource = null;
     }
-    if (!current || !resolution) {
+    if (!current || resolution.status === "rejected") {
       if (disposed || (pendingSource !== null && pendingSource !== admission)) return;
-      presentWithoutWaiting(() => vscode.window.showErrorMessage(
-        coordinatePointConversionTranslatorFor(displayLanguageFor())("coordinatePointConversion.source.noTarget")
-      ));
+      const message = !current || resolution.status !== "rejected"
+        ? "coordinatePointConversion.revalidation.documentChanged" : resolution.message;
+      presentWithoutWaiting(() => vscode.window.showErrorMessage(presentationText(message)));
       return;
     }
-    await startNative(mode, "source", [resolution.targetId], editor, resolution.snapshot, null, null, resolution.sourceStatementIndex);
+    const target = resolution.target;
+    await startNative(mode, "source", [target.targetId], editor, target.snapshot, null, null, target.sourceStatementIndex);
   };
 
   const convertFromCanvas = (mode: "xy" | "angle-distance"): void => {
@@ -1101,7 +1223,10 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         convertFromCanvas("xy");
       } else return convertFromSource("xy");
     }),
-    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, () => {
+    vscode.commands.registerCommand(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, (argument?: unknown) => {
+      const ticket = polarConversionTicketFrom(argument);
+      if (ticket === "malformed") return;
+      if (ticket) return convertFromSource("angle-distance", ticket);
       if (activeCanvasEndpoint()) {
         sourceInteractionEpoch += 1;
         pendingSource = null;
