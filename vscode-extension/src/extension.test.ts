@@ -31962,20 +31962,25 @@ it.each([
   { name: "current large base exceeds geometry tolerance", scope: "root", dx: "1", dy: "1", reject: "large" },
   { name: "current condition would change", scope: "root", dx: "0", dy: "1", reject: "condition" },
   { name: "symbolic deltas", scope: "same", dx: "D", dy: "4", reject: "symbolic" },
-  { name: "overflowing distance", scope: "root", dx: "1.7e308", dy: "1.7e308", reject: "overflow" },
+  { name: "overflowing distance", scope: "root", dx: "17" + "0".repeat(307), dy: "17" + "0".repeat(307), reject: "overflow" },
+  { name: "nonfinite selected point with exact displacement", scope: "root", dx: "1" + "0".repeat(308), dy: "0", reject: "nonfinite" },
+  { name: "nonfinite dependent with approximate displacement", scope: "root", dx: "1", dy: "1", reject: "nonfinite-dependent" },
+  { name: "only one of two Module placements overflows", scope: "same-twice", dx: "1" + "0".repeat(308), dy: "0", reject: "nonfinite-placed" },
   { name: "stale Refactor caret ticket", scope: "same", dx: "3", dy: "4", reject: "stale" },
   { name: "changed saved dependency", scope: "saved", dx: "3", dy: "4", reject: "saved" }
 ])("#2640 registered Source direct conversion: $name", async ({ scope, dx, dy, angle, distance, approximate, reject }) => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-polar-")));
   const path = join(folder, "root.nui");
   const library = ["nui 1", "export module Anchors() {", "point Anchor = coordinate(x: 2, y: 7)", "export { Anchor: Anchor }", "}"];
+  const big = "1" + "0".repeat(308);
   const twoInstances = scope === "same-twice";
   const nested = scope.startsWith("same") || scope === "saved";
   const base = "point B = " + (nested ? twoInstances ? "offset(from: I.Anchor, dx: X, dy: 0)" : "from(source: I.Anchor)" : reject === "large" ? "coordinate(x: 9007199254740992, y: 7)" :
-        reject === "condition" ? "coordinate(x: 0, y: 0)" : "coordinate(x: 2, y: 7)");
+        reject === "condition" ? "coordinate(x: 0, y: 0)" :
+        reject?.startsWith("nonfinite") ? `coordinate(x: ${big}, y: 0)` : "coordinate(x: 2, y: 7)");
   const point = ["point P = offset(", "  from: B, // keep the same base",
     "  dx: " + dx + ", // first delta", "  dy: " + dy + ",", ")"];
-  const downstream = [
+  const downstream = reject === "nonfinite-dependent" ? [`point Bad = offset(from: P, dx: ${big}, dy: 0)`] : reject?.startsWith("nonfinite") ? [] : [
     "point End = coordinate(x: 12, y: 15)", "line L = segment(start: P, end: End)",
     "curve C = bezier(start: P, end: End, startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
     ...(reject === "condition" ? ["if (P#x > 0) {", "  point Witness=coordinate(x: 512, y: 47)", "}"] : [])
@@ -31986,7 +31991,7 @@ it.each([
     ...(scope.startsWith("same") ? library.slice(1) : scope === "saved" ? ['import "./anchor.nui" as lib'] : []),
     ...(nested ? [reject === "symbolic" ? "export module Target(D: number) {" : twoInstances ? "export module Target(X: number) {" : "export module Target() {"] : []),
     ...(scope !== "root" ? ["group G {", ...body.map(line => "  " + line), "}"] : body),
-    ...(nested ? ["}", "example {", ...(twoInstances ? ["instance First = Target(X: 0)", "instance Second = Target(X: 30)"] :
+    ...(nested ? ["}", "example {", ...(twoInstances ? ["instance First = Target(X: 0)", `instance Second = Target(X: ${reject === "nonfinite-placed" ? big : "30"})`] :
       [reject === "symbolic" ? "instance Example = Target(D: 3)" : "instance Example = Target()"]), "}"] : [])
   ].join("\n");
   const doc = documentFor(path, `file://${path}`, source);
@@ -32065,7 +32070,7 @@ it.each([
       expect(editor.edit).not.toHaveBeenCalled();
       if (reject !== "cancel") expect(mocks.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining(
         reject === "symbolic" || reject === "overflow" ? "finite numeric literals" :
-          reject === "large" || reject === "condition" ? "Cannot verify the same base point and geometry" : "Source or dependencies"
+          reject === "large" || reject === "condition" || reject.startsWith("nonfinite") ? "Cannot verify the same base point and geometry" : "Source or dependencies"
       ));
     } else {
       expect(mocks.showInformationMessage.mock.calls).toEqual([]);

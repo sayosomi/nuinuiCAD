@@ -708,3 +708,61 @@ it.each([
     expect(proof).toBe("runtime-mismatch");
   } else expect(proof).toBe("proven");
 });
+
+it.each(["selected overflow", "dependent point overflow", "dependent line length overflow", "dormant Module"] as const)(
+  "#2640 validates finite current geometry: %s", async scenario => {
+    const big = "1" + "0".repeat(308);
+    const source = ["nui 1", ...(scenario === "dormant Module" ? ["module Unused() {"] : []),
+      `point B = coordinate(x: ${scenario === "dependent line length overflow" ? "-" : ""}${big}, y: 0)`,
+      `point Target = offset(from: B, dx: ${scenario === "selected overflow" ? big : "1"}, dy: ${scenario.startsWith("dependent") ? 1 : 0})`,
+      ...(scenario === "dependent point overflow" ? [`point Dependent = offset(from: Target, dx: ${big}, dy: 0)`] : []),
+      ...(scenario === "dependent line length overflow" ?
+        [`point Far = coordinate(x: ${big}, y: 0)`, "line Dependent = segment(start: Target, end: Far)"] : []),
+      ...(scenario === "dormant Module" ? ["}", "point Other = coordinate(x: 7, y: 9)"] : [])
+    ].join("\n");
+    const compiled = compileFreshCanonicalText(source, true);
+    if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.doc.diagnostics).toEqual([]);
+    const caret = source.indexOf("Target");
+    const proposal = planXyOffsetToPolar({ normalizedSource: source, sourceRevision: compiled.doc.spans.sourceMap.sourceRevision },
+      compiled.doc, caret, caret);
+    if (proposal.status !== "planned") throw Error(JSON.stringify(proposal));
+    const { plan } = proposal;
+    if (scenario === "dormant Module") {
+      expect(plan.before.moduleMaterialization?.executionStatements.some(row => row.sourceStatementId === plan.statementId) ?? false).toBe(false);
+    } else for (const doc of [plan.before, plan.candidate]) {
+      const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: undefined });
+      const rustResult = await evaluatePreparedRust(prepareRustEvaluation(doc.document.elements, options), rust.evaluateInput);
+      expect(rustResult.errors).toEqual([]);
+      const target = [...rustResult.computedGeometry.values()].find(p => p.name === "Target");
+      const dependent = [...rustResult.computedGeometry.values()].find(p => p.name === "Dependent");
+      if (scenario === "selected overflow") expect(target).toMatchObject({ kind: "point", x: null, y: 0 });
+      if (scenario === "dependent point overflow") {
+        expect(target).toMatchObject({ kind: "point", x: Number(big), y: 1 });
+        expect(dependent).toMatchObject({ kind: "point", x: null, y: 1 });
+      }
+      if (scenario === "dependent line length overflow") {
+        expect(target).toMatchObject({ kind: "point", x: -Number(big), y: 1 });
+        expect(dependent).toMatchObject({ kind: "line", length: null });
+      }
+    }
+    expect(await proveCoordinateOffsetConversion(plan, rust.evaluateInput, () => true)).toBe(
+      scenario === "dormant Module" ? "proven" : "runtime-mismatch"
+    );
+  }
+);
+
+it("#2640 preserves an unchanged unrelated diagnosed error on the exact route", async () => {
+  const source = ["nui 1", "point Base = coordinate(x: 0, y: 0)",
+    "point Target = offset(from: Base, dx: 1, dy: 0)", "const typo: number = widht"].join("\n");
+  const compiled = compileFreshCanonicalText(source, true);
+  if (compiled.status === "fatal") throw Error(JSON.stringify(compiled.diagnostics));
+  const caret = source.indexOf("Target");
+  const proposal = planXyOffsetToPolar({ normalizedSource: source, sourceRevision: compiled.doc.spans.sourceMap.sourceRevision },
+    compiled.doc, caret, caret);
+  if (proposal.status !== "planned") throw Error(JSON.stringify(proposal));
+  const diagnostics = (doc: typeof compiled.doc) => [...doc.diagnostics, ...doc.bindingIssueDiagnostics ?? []].map(x => x.code);
+  expect(diagnostics(proposal.plan.before)).toEqual(["undefined-binding"]);
+  expect(diagnostics(proposal.plan.candidate)).toEqual(["undefined-binding"]);
+  expect(await proveCoordinateOffsetConversion(proposal.plan, rust.evaluateInput, () => true)).toBe("proven");
+});

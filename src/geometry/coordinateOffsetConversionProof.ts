@@ -1,4 +1,4 @@
-import { formatPolarConversionNumber as numericLiteral, type CoordinateOffsetConversionPlan } from "@nuinuicad/nui-language";
+import { formatPolarConversionNumber as numericLiteral, geometryValueOccurrenceKey, type CoordinateOffsetConversionPlan } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
@@ -17,6 +17,43 @@ const headings = new Set([
 ]);
 const sameMeasure = (a: number, b: number, field: string) => measures.has(field) ? Math.abs(a - b) <= EPSILON :
   headings.has(field) && Math.min(Math.abs(a - b), Math.abs(Math.abs(a - b) - 360)) <= EPSILON;
+const finitePoint = (value: unknown): value is { x: number; y: number } => {
+  const point = value as { x?: unknown; y?: unknown } | undefined;
+  return !!point && typeof point.x === "number" && typeof point.y === "number" &&
+    Number.isFinite(point.x) && Number.isFinite(point.y);
+};
+const numericGeometryFields = new Set([
+  ...measures, ...headings, "fontSize", "naturalWidthPx", "naturalHeightPx", "sourceDpi", "targetPixelsPerMm", "scale",
+  "segmentIndex", "t", "opacity"
+]);
+const pointGeometryFields = new Set(["start", "end", "center", "anchor", "control1", "control2", "origin"]);
+const nullableTangentOwners = new Set(["line", "bezierCurve", "polyline", "offsetLine", "joinedPath"]);
+
+// Rust's JSON transport represents non-finite numbers as null, not Infinity.
+// Check the geometry shape, not just equality between the two payloads. Keep
+// deliberately absent line/path directions and nullable endpoints distinct
+// from numeric components of present vertices and measurements.
+const finiteGeometry = (value: unknown): boolean => {
+  if (typeof value === "number") return Number.isFinite(value);
+  if (!value || typeof value !== "object") return true;
+  if (Array.isArray(value)) return value.every(finiteGeometry);
+  const row = value as Record<string, unknown>;
+  if ((row.kind === "point" || "x" in row || "y" in row) && !finitePoint(row)) return false;
+  return Object.entries(row).every(([key, member]) => {
+    if (numericGeometryFields.has(key)) {
+      const nullableTangent = (key === "startTangentAngleDeg" || key === "endTangentAngleDeg") &&
+        typeof row.kind === "string" && nullableTangentOwners.has(row.kind);
+      const nullableLineAngle = (key === "startAngleDeg" || key === "endAngleDeg") && row.kind === "line";
+      return Number.isFinite(member) || ((nullableTangent || nullableLineAngle) && member === null);
+    }
+    if (pointGeometryFields.has(key)) {
+      const nullableEndpoint = (key === "start" || key === "end") && (row.kind === "offsetLine" || row.kind === "joinedPath");
+      return (key === "anchor" && row.kind === "text" || nullableEndpoint) && member === null || finitePoint(member);
+    }
+    return finiteGeometry(member);
+  });
+};
+
 const matches = (left: unknown, right: unknown, geometry = false, field = ""): boolean => {
   if (typeof left === "number" || typeof right === "number") {
     return typeof left === "number" && typeof right === "number" &&
@@ -78,7 +115,7 @@ const provePolarDisplacement = async (
     const id = elements.find(element => element.name === name)?.id;
     const point = id ? result.computedGeometry.get(id) : null;
     return !result.errors.length && !result.warnings.length && point?.kind === "point" &&
-      Number.isFinite(point.x) && Number.isFinite(point.y) ? { x: point.x, y: point.y } : null;
+      finitePoint(point) ? { x: point.x, y: point.y } : null;
   };
   const rustEvaluation = await evaluatePreparedRust(prepared, transport);
   if (!isCurrent()) return "stale";
@@ -160,25 +197,52 @@ export const proveCoordinateOffsetConversion = async (
     if (!matches(beforeTargets, afterTargets) || !matches(a.rest, b.rest) || !matches(a.generated, b.generated)) return "runtime-mismatch";
 
     const approximate = typeof displacement !== "string";
-    if (approximate) {
-      const resolved = [...beforeTargets].filter(id => before.evaluatedElementIds?.has(id) || before.computedGeometry.has(id));
-      if (!resolved.length || resolved.some(id => before.computedGeometry.get(id)?.kind !== "point" ||
-        after.computedGeometry.get(id)?.kind !== "point")) return "runtime-mismatch";
+    const dependencies = plan.before.typedDependencyGraph?.edges ?? [];
+    const affectedFor = (result: EvaluationResult, ids: ReadonlySet<string>) => {
+      const affected = new Set(ids);
+      for (;;) {
+        const size = affected.size;
+        for (const edge of dependencies) if (affected.has(edge.to.id) ||
+          (edge.to.kind === "geometry-stage" && affected.has(edge.to.ownerId))) affected.add(edge.from.id);
+        for (const row of result.forGroupGeneratedRows ?? []) {
+          if (affected.has(row.templateElementId)) affected.add(row.generatedElementId);
+        }
+        if (affected.size === size) return affected;
+      }
+    };
+    const affected = affectedFor(before, beforeTargets);
+    const finiteAffected = (result: EvaluationResult, selected: ReadonlySet<string>, owners: ReadonlySet<string>) => {
+      const resolved = [...selected].filter(id => result.evaluatedElementIds?.has(id) || result.computedGeometry.has(id));
+      return (!approximate || resolved.length > 0) &&
+        resolved.every(id => {
+          const point = result.computedGeometry.get(id);
+          return point?.kind === "point" && finitePoint(point);
+        }) &&
+        !result.errors.some(problem => owners.has(problem.elementId)) &&
+        !result.geometryValueErrors?.some(problem => owners.has(geometryValueOccurrenceKey(problem.occurrence))) &&
+        // Even on an unrelated published row, null in a required numeric
+        // field cannot prove that the underlying value was exactly preserved.
+        // Unrelated *diagnostics* are still allowed when unchanged.
+        [...result.computedGeometry.values()].every(finiteGeometry) &&
+        [...result.preMutationGeometry?.values() ?? []].every(finiteGeometry) &&
+        [...result.transformationStageGeometry?.values() ?? []].every(finiteGeometry) &&
+        [...result.computedGeometryValues?.values() ?? []].every(entry => finiteGeometry(entry.value)) &&
+        [...result.mirrorCopyPreviews?.values() ?? []].every(finiteGeometry) &&
+        [...result.instanceBaseGeometry?.values() ?? []].every(entries => entries.every(finiteGeometry));
+    };
+    if (!finiteAffected(before, beforeTargets, affected) || !finiteAffected(after, afterTargets, affected)) return "runtime-mismatch";
+    // A selected or affected value must also be finite in the companion
+    // evaluator. Check each engine's own runtime rows and identities.
+    for (const compiledDocument of [plan.before, plan.candidate]) {
+      const reference = evaluateElements(compiledDocument.document.elements, buildEvaluationOptions({
+        compiledDocument, evaluationLimitIndex: compiledDocument.document.evaluationLimitIndex
+      }));
+      const selected = targets(compiledDocument, reference);
+      if (!finiteAffected(reference, selected, affectedFor(reference, selected))) return "runtime-mismatch";
     }
     // Roundoff is allowed only on known dependents. Unknown ownership in a
     // staging/value/presentation map means exact comparison, not a blanket
     // tolerance for every field of the whole evaluation.
-    const affected = new Set(beforeTargets);
-    const dependencies = plan.before.typedDependencyGraph?.edges ?? [];
-    for (;;) {
-      const size = affected.size;
-      for (const edge of dependencies) if (affected.has(edge.to.id) ||
-        (edge.to.kind === "geometry-stage" && affected.has(edge.to.ownerId))) affected.add(edge.from.id);
-      for (const row of before.forGroupGeneratedRows ?? []) {
-        if (affected.has(row.templateElementId)) affected.add(row.generatedElementId);
-      }
-      if (affected.size === size) break;
-    }
     const rowMatch = <K, V>(left: ReadonlyMap<K, V> | undefined, right: ReadonlyMap<K, V> | undefined,
       compare: (key: K, value: V, other: V) => boolean) =>
       left === undefined || right === undefined ? left === right :
