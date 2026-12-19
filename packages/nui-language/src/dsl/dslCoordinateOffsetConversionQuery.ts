@@ -699,23 +699,42 @@ export const prepareModuleCoordinatePointOffset = (
   return { before, candidate, statementIndex, statementId: call.id };
 };
 
+const pointConversionOwnerAt = (source: SourceSnapshot, compiled: CompiledDslDocument, position: number) =>
+  queryDslAuthoredStatementAtCaret(source, compiled, position, statement =>
+    statement.kind === "element" && statement.category === "point" && !!statement.name);
+
+const pointConversionInputs = (call: PointCall) => {
+  const match = matchingPoint(call);
+  return match && match.base.index !== call.index && !usesRetiredInputs(call.compiled, call)
+    ? { match, safe: true as const } : { match, safe: false as const };
+};
+
+/** Check current operands and direction without planning a Source edit. */
+export const canConvertOffsetToCoordinateAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number
+): boolean => {
+  if (!isLastGood(compiled)) return false;
+  const index = pointConversionOwnerAt(source, compiled, caret);
+  if (index === null || (anchor !== caret && pointConversionOwnerAt(source, compiled, anchor) !== index)) return false;
+  const call = functionCall(compiled, index);
+  return call?.construction === "offset" && pointConversionInputs(call).safe;
+};
+
 export const planCoordinateOffsetConversion = (
   source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number, direction: CoordinateOffsetDirection
 ): CoordinateOffsetProposal => {
   if (!isLastGood(compiled) || compiled.spans.sourceMap.source !== source.normalizedSource ||
       compiled.spans.sourceMap.sourceRevision !== source.sourceRevision || !Number.isSafeInteger(source.sourceRevision + 1)) return reject("stale");
-  const ownerAt = (at: number) => queryDslAuthoredStatementAtCaret(source, compiled, at, statement =>
-    statement.kind === "element" && statement.category === "point" && !!statement.name);
-  const index = ownerAt(caret);
+  const index = pointConversionOwnerAt(source, compiled, caret);
   if (index === null) return reject("no-point");
-  if (ownerAt(anchor) !== index) return reject("selection");
+  if (pointConversionOwnerAt(source, compiled, anchor) !== index) return reject("selection");
   const construction = direction === "to-offset" ? "coordinate" : "offset";
   const call = functionCall(compiled, index);
   if (!call || call.construction !== construction) {
     const authored = compiled.statements[index];
     return reject(authored?.kind === "element" && authored.construction === construction ? "base" : "unsupported");
   }
-  const match = matchingPoint(call);
+  const { match, safe } = pointConversionInputs(call);
   if (!match) {
     if (direction === "to-offset" && ["x", "y"].every(key => {
       const ast = expression(call, key);
@@ -737,7 +756,7 @@ export const planCoordinateOffsetConversion = (
     })) return { status: "not-relative-coordinate" };
     return reject("base");
   }
-  if (match.base.index === index || usesRetiredInputs(compiled, call)) return reject("proof");
+  if (!safe) return reject("proof");
   const edits = editsFor(source, compiled, call, match, "axisSpelling" in match ? match.axisSpelling : undefined);
   if (!edits) return reject("proof");
   const nextSource = rewrite(source.normalizedSource, edits);

@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { coordinateOffsetConversionTitle, polarConversionTicketFor, VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID } from "./coordinateOffsetConversionCommandFeature";
 import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import { canExtractModuleSourceTargets, canInlineModuleSourceTargets } from "@nuinuicad/nui-language/document";
-import { canConvertXyOffsetToPolarAt, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { canConvertOffsetToCoordinateAt, canConvertXyOffsetToPolarAt, geometryConstConversionDirectionAt, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { normalizedOffsetFromRaw } from "./sourceOffsetAdapter";
 import {
   referenceSpellingCommandId,
@@ -42,6 +42,7 @@ type RefactorCodeActionProviderHost = {
     source: SourceSnapshot;
     compiled: CompiledDslDocument | null;
     graphCoordinateCompiled?: CompiledDslDocument;
+    conversionCompiled?: CompiledDslDocument;
     spellingAuthority?: ReferenceSpellingExecutionAuthority;
   } | null;
   displayLanguageFor?: () => string;
@@ -189,6 +190,19 @@ export const createNuiRefactorCodeActionProvider = ({
             titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite,
             VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, polar ? [polarConversionTicketFor(editor)] : undefined
           ));
+          if (selections.length === 1 && exact.conversionCompiled) {
+            const anchor = normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.anchor));
+            const ticket = conversionTicketFor(editor);
+            if (canConvertOffsetToCoordinateAt(exact.source, exact.conversionCompiled, position, anchor)) actions.push(actionFor(
+              coordinateOffsetConversionTitle(displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite,
+              VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID, [ticket]
+            ));
+            const direction = geometryConstConversionDirectionAt(exact.source, exact.conversionCompiled, position, anchor);
+            if (direction) actions.push(actionFor(
+              geometryConstConversionTitle(direction, displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite,
+              geometryConstConversionCommands[direction], [ticket]
+            ));
+          }
         }
         if (rewriteRequested && selections.length === 1 && exact.spellingAuthority && referenceSpellingFor) {
           spelling = referenceSpellingFor(editor, exact.rawSource, exact.spellingAuthority);
@@ -206,25 +220,6 @@ export const createNuiRefactorCodeActionProvider = ({
         moveKind,
         VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID
       ));
-    }
-
-    if (requested(vscode.CodeActionKind.RefactorRewrite) && context.triggerKind === vscode.CodeActionTriggerKind.Invoke &&
-        editor.selections.length === 1) {
-      const ticket = conversionTicketFor(editor);
-      actions.push(actionFor(
-        coordinateOffsetConversionTitle(displayLanguageFor()),
-        vscode.CodeActionKind.RefactorRewrite,
-        VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID,
-        [ticket]
-      ));
-      for (const direction of ["to-const", "to-drawable"] as const) {
-        actions.push(actionFor(
-          geometryConstConversionTitle(direction, displayLanguageFor()),
-          vscode.CodeActionKind.RefactorRewrite,
-          geometryConstConversionCommands[direction],
-          [ticket]
-        ));
-      }
     }
 
     for (const { direction, ticket } of spelling) {

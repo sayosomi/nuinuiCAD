@@ -165,7 +165,7 @@ describe("VS Code Refactor Code Action provider", () => {
     const provider = createNuiRefactorCodeActionProvider({
       activeModuleSourceEditor: () => mocks.activeTextEditor as unknown as vscode.TextEditor,
       displayLanguageFor: () => locale,
-      currentSourceFor: () => ({ rawSource, source, compiled, spellingAuthority: proof }),
+      currentSourceFor: () => ({ rawSource, source, compiled, conversionCompiled: compiled, spellingAuthority: proof }),
       referenceSpellingFor: spelling
     });
     const expected = [
@@ -183,8 +183,8 @@ describe("VS Code Refactor Code Action provider", () => {
     ] as const;
 
     for (const { line, character, eligible } of [
-      { line: 1, character: 8, eligible: [0, 4, 5] }, // ordinary coordinate point
-      { line: 2, character: rawSource.split("\n")[2]!.indexOf("Alpha") + 1, eligible: [0, 3, 5] }, // authored reference within the XY offset
+      { line: 1, character: 8, eligible: [0, 4, 5, 7] }, // ordinary coordinate point
+      { line: 2, character: rawSource.split("\n")[2]!.indexOf("Alpha") + 1, eligible: [0, 3, 5, 6, 7] }, // authored reference within the XY offset
       { line: 6, character: 11, eligible: [0, 1] } // authored Module instance
     ]) {
       editor.selection = selectionAt(line, character);
@@ -195,7 +195,7 @@ describe("VS Code Refactor Code Action provider", () => {
           const explicit = trigger === vscode.CodeActionTriggerKind.Invoke;
           const includeSpelling = explicit && (!only || only === "refactor" || only === "refactor.rewrite");
           const rows = expected.map((v, index) => ({ v, index }))
-            .filter(({ index }) => index === 2 ? true : index < 6 ? explicit && eligible.includes(index) : index < 9 ? explicit : includeSpelling)
+            .filter(({ index }) => index === 2 ? true : index < 9 ? explicit && eligible.includes(index) : includeSpelling)
             .filter(({ v: [, , kind] }) => !only || kind === only || kind.startsWith(`${only}.`));
           const callsBefore = spelling.mock.calls.length;
           const actions = await actionsFor(provider, document, only, trigger);
@@ -339,8 +339,7 @@ describe("VS Code Refactor Code Action provider", () => {
             const actions = await actionsFor(provider, document, only, trigger);
             const shouldCapture = only === "refactor.rewrite" && trigger === vscode.CodeActionTriggerKind.Invoke;
             expect(capture.mock.calls.length - previous).toBe(shouldCapture ? 1 : 0);
-            expect(actions.map(action => action.command?.command)).toEqual(shouldCapture
-              ? ["nuinuiCAD.convertPointToCoordinate", "nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"] : []);
+            expect(actions).toEqual([]);
           }
         }
       }
@@ -370,13 +369,13 @@ describe("VS Code Refactor Code Action provider", () => {
         editor.selections = [editor.selection];
       }
       if (drift === "editor") mocks.activeTextEditor = editorFor(documentFor());
-      return { rawSource, source, compiled };
+      return { rawSource, source, compiled, conversionCompiled: compiled };
     });
     const provider = createNuiRefactorCodeActionProvider({
       activeModuleSourceEditor: () => mocks.activeTextEditor as unknown as vscode.TextEditor,
       currentSourceFor: capture
     });
-    expect(await actionsFor(provider, document, "refactor.extract")).toEqual([]);
+    expect(await actionsFor(provider, document, "refactor.rewrite")).toEqual([]);
     expect(capture).toHaveBeenCalledTimes(1);
   });
 
