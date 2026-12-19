@@ -1,5 +1,3 @@
-import { emptyEvaluationResult } from "../../src/geometry/evaluationEngine";
-import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
 import issue1743Stage8 from "../../test/fixtures/issue-1710/stage8.nui?raw";
 import issue1743MiniLib from "../../test/fixtures/issue-1710/mini_lib.nui?raw";
 import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nui-language/test-support/mockDslLintExecution";
@@ -7,7 +5,7 @@ import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurr
 import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/test-support/mockDslCompilerEntry";
 import { setSourceHoverWorkObserverForTest } from "../../packages/nui-language/test-support/observeSourceHoverWork";
 import { referencePickReferenceKey } from "../../src/vscode/referencePickProtocol";
-import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
+import { emptyEvaluationResult, evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
 import { referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
@@ -26120,6 +26118,7 @@ describe("#2636 registered layer declaration navigation", () => {
       const compiled = state.snapshot.compiled;
       if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("Missing actual graph compile");
       const request = session.request(state.snapshot.graph.rootSource.sourceRevision, state.snapshot.graphRevision);
+      const { projectCanvasLayerPresentation } = await import("../../src/model/canvasLayerPresentation");
       const rows = projectCanvasLayerPresentation({
         compiledDocument: compiled, moduleMaterialization: compiled.moduleMaterialization,
         elements: compiled.document.elements, evaluation: emptyEvaluationResult([]), sourceVisibility: true

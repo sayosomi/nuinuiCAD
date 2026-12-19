@@ -2,6 +2,7 @@ import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { basename } from "node:path";
 import * as vscode from "vscode";
+import { nativeShowQuickPick } from "./nativeQuickInput";
 import { emptyEvaluationResult } from "../../src/geometry/evaluationEngine";
 import { projectCanvasLayerPresentation } from "../../src/model/canvasLayerPresentation";
 import type { VscodeCanvasLayerDeclarationDefinition } from "../../src/vscode/canvasLayerVisibilityProtocol";
@@ -96,7 +97,7 @@ export const showCanvasLayerDeclarationDefinition = async (
         description: [...entry.labels].join(", "), detail: file
       };
     });
-    const option = await vscode.window.showQuickPick(options, {
+    const option = await nativeShowQuickPick(options, {
       placeHolder: displayLanguage.toLowerCase().startsWith("ja") ? "移動するレイヤー定義を選択" : "Choose a layer definition",
       matchOnDescription: true, matchOnDetail: true
     });
