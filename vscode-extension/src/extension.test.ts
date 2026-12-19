@@ -3156,7 +3156,7 @@ describe("VS Code production document lifecycle", () => {
     publicExampleCopy?: true;
     publicExampleLocal?: true;
     exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
-    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "pick-active" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
+    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "pick-active" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
   };
   const registeredCanvasCases: RegisteredCanvasCase[] = [
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
@@ -3172,7 +3172,7 @@ describe("VS Code production document lifecycle", () => {
       publicExampleCopy: true as const, publicExampleLocal: true as const,
       imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
-    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "pick-active", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
+    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "fresh-early-escape", "pick-active", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
       name: `#2699 actual draft Rail ${draftF12Probe}`, draftF12Probe, imported: true,
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
@@ -3874,7 +3874,7 @@ describe("VS Code production document lifecycle", () => {
             await vi.waitFor(() => expect(toHost.filter(m => m.type === "referencePickResult" && m.status === "started")).toHaveLength(before + 1), {timeout:3000});
             viewport.focus();
           };
-          const dismissDraftPick = async (escape: boolean) => {
+          const dismissDraftPick = async (escape: boolean, afterDelivery?: () => void) => {
             const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "canceled").length;
             const focusRestorations = mocks.showTextDocument.mock.calls.length;
             await act(async () => {
@@ -3889,13 +3889,36 @@ describe("VS Code production document lifecycle", () => {
             expect(result).toMatchObject({ status: "canceled" });
             if (escape) expect(result).toHaveProperty("dismissedByEscape", true);
             else expect(result).not.toHaveProperty("dismissedByEscape");
+            afterDelivery?.();
             // Posting the cancellation is not the Host accepting it. Its
             // existing focus restoration occurs only after receipt admission.
             await vi.waitFor(() => expect(mocks.showTextDocument.mock.calls.length).toBeGreaterThan(focusRestorations));
             await settleDeliveredTransport();
           };
           if (!formal && draftF12Probe !== "never-started") {
-            await startDraftPick();
+            if (draftF12Probe === "fresh-early-escape") {
+              let startVerificationEntered = false;
+              let releaseStart = () => {};
+              const startGate = new Promise<void>(resolve => { releaseStart = resolve; });
+              const original = graphHost.unassignedReferencePickSemanticSnapshotFor.bind(graphHost);
+              const startedGate = vi.spyOn(graphHost, "unassignedReferencePickSemanticSnapshotFor").mockImplementation(async (...args) => {
+                if (!startVerificationEntered && toHost.some(m => m.type === "referencePickResult" && m.status === "started")) {
+                  startVerificationEntered = true;
+                  await startGate;
+                }
+                return original(...args);
+              });
+              try {
+                await startDraftPick();
+                await vi.waitFor(() => expect(startVerificationEntered).toBe(true));
+                await dismissDraftPick(true, releaseStart);
+              } finally {
+                releaseStart();
+                startedGate.mockRestore();
+              }
+            } else {
+              await startDraftPick();
+            }
             if (draftF12Probe === "pick-active") {
               mocks.showTextDocument.mockClear();
               editor.revealRange.mockClear();
@@ -3909,7 +3932,7 @@ describe("VS Code production document lifecycle", () => {
               await dismissDraftPick(true);
               return;
             }
-            await dismissDraftPick(draftF12Probe !== "cancel-button");
+            if (draftF12Probe !== "fresh-early-escape") await dismissDraftPick(draftF12Probe !== "cancel-button");
             if (draftF12Probe === "restart") {
               await startDraftPick();
               await dismissDraftPick(false);

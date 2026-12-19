@@ -112,6 +112,7 @@ type ActiveReferencePick = {
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
   requiresPublishedPointGraph?: true;
   startedDraftEscapeFence?: () => boolean;
+  draftStartHandling?: Promise<void>;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
   initialNumericPropertyDraft?: VscodeReferencePickNumericPropertyDraft;
   expectedTargetProof?: VscodeReferencePickTargetProof;
@@ -1419,6 +1420,16 @@ export const registerVscodeReferencePickFeature = ({
     }
   };
 
+  const picksNamedDraftTransformPart = (current: ActiveReferencePick): boolean => {
+    const proof = current.graphPickResult?.targetProof;
+    const targets = current.graphSemantic?.compiled.graphUnassignedReferenceTargets;
+    const markers = proof && targets?.size === 1 ? targets.get(proof.sourceAnchor.statementIndex) : undefined;
+    const marker = markers?.length === 1 ? markers[0] : undefined;
+    return !!(marker && proof?.oldText === "<?>" && marker.label === "parts" &&
+      marker.structuredSlot?.field === "source" && marker.structuredSlot.name &&
+      marker.range.from === proof.range.from && marker.range.to === proof.range.to);
+  };
+
   const attachActive = (current: ActiveReferencePick): void => {
     draftEscapeByDocument.delete(current.editor.document);
     active = current;
@@ -1430,7 +1441,20 @@ export const registerVscodeReferencePickFeature = ({
         return;
       }
       if (typed.type === "referencePickResult") {
-        void handleReferencePickResult(message as VscodeReferencePickResult).catch(() => {
+        const result = message as VscodeReferencePickResult;
+        const scopedDraft = result.requestId === current.requestId && picksNamedDraftTransformPart(current);
+        // The overlay may send Escape while the preceding, already-delivered
+        // started result is still being validated against saved dependencies.
+        // Do not let that cancel retire the bridge before start is accepted.
+        const waitingForStart = scopedDraft && result.status === "canceled" && result.dismissedByEscape === true
+          ? current.draftStartHandling : undefined;
+        const handling = waitingForStart
+          ? waitingForStart.then(async () => { if (active === current) await handleReferencePickResult(result); })
+          : handleReferencePickResult(result);
+        if (scopedDraft && result.status === "started" && !current.draftStartHandling) {
+          current.draftStartHandling = handling;
+        }
+        void handling.catch(() => {
           if (active !== current) return;
           cancelActive();
           void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
@@ -1489,13 +1513,7 @@ export const registerVscodeReferencePickFeature = ({
     if (active !== current) return;
     if (outcome === "started") {
       const semantic = current.graphSemantic;
-      const proof = current.graphPickResult?.targetProof;
-      const targets = semantic?.compiled.graphUnassignedReferenceTargets;
-      const markers = proof && targets?.size === 1 ? targets.get(proof.sourceAnchor.statementIndex) : undefined;
-      const marker = markers?.length === 1 ? markers[0] : undefined;
-      if (semantic && marker && proof?.oldText === "<?>" && marker.label === "parts" &&
-          marker.structuredSlot?.field === "source" && marker.structuredSlot.name &&
-          marker.range.from === proof.range.from && marker.range.to === proof.range.to) {
+      if (semantic && picksNamedDraftTransformPart(current)) {
         current.startedDraftEscapeFence = current.endpoint.captureDraftEscapeFence?.(semantic) ?? undefined;
       }
       current.endpoint.panel.reveal(vscode.ViewColumn.Beside, false);
