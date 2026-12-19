@@ -364,44 +364,59 @@ export const projectVscodeModuleDiagnostics = (
   // A retained saved instance alone does not establish independent
   // coexistence: the unfinished segment could still read its public end.
   const ownerId = roots && compiled?.statementMap?.statementIdByStatementIndex?.get(roots[0]);
-  const fixedEnds = ownerId && compiled?.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId.get(ownerId)
-    ?.filter(site => !site.runtimeOnly && site.parameterKey === "endPoint");
-  const fixedEnd = fixedEnds && fixedEnds.length === 1 ? fixedEnds[0]?.reference : undefined;
-  const endTarget = fixedEnd?.target;
-  const endNode = endTarget?.kind === "sourceGeometry" ? compiled?.statements[endTarget.statementIndex] : undefined;
   const scopes = compiled?.sourceLexicalNamespace?.scopeIndex.scopeOfStatement;
   const ownerScope = roots && scopes?.get(roots[0]);
-  const independentFixedEnd = !!ownerScope && fixedEnd?.resolution === "resolved" && endTarget?.kind === "sourceGeometry" &&
-    endTarget.identity?.documentId === graph.rootDocumentId && !endTarget.pointKey &&
-    endTarget.stagePath?.length === 1 && endTarget.stagePath[0] === "final" &&
-    compiled?.statementMap?.statementIdByStatementIndex?.get(endTarget.statementIndex) === endTarget.statementId &&
-    scopes?.get(endTarget.statementIndex) === ownerScope &&
-    endNode?.kind === "element" && endNode.category === "point" && endNode.construction === "coordinate" &&
-    endNode.attrs.filter(attr => attr.key === "x" || attr.key === "y").length === 2 &&
-    endNode.attrs.filter(attr => attr.key === "x" || attr.key === "y").every(attr =>
-      /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(attr.value.trim()));
-  const ordinaryProven = (graph.dependencyFingerprints.size === 0 || usedSavedModule && independentFixedEnd) &&
-    !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
-    !slot?.exampleInstanceIds && depth <= 2 &&
+  const independentCoordinateAt = (parameterKey: "startPoint" | "endPoint", requireFinite = false) => {
+    const sites = ownerId && compiled?.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId.get(ownerId)
+      ?.filter(site => !site.runtimeOnly && site.parameterKey === parameterKey);
+    const reference = sites && sites.length === 1 ? sites[0]?.reference : undefined;
+    const target = reference?.target;
+    const node = target?.kind === "sourceGeometry" ? compiled?.statements[target.statementIndex] : undefined;
+    return !!ownerScope && reference?.resolution === "resolved" && target?.kind === "sourceGeometry" &&
+      target.identity?.documentId === graph.rootDocumentId && !target.pointKey &&
+      target.stagePath?.length === 1 && target.stagePath[0] === "final" &&
+      compiled?.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) === target.statementId &&
+      scopes?.get(target.statementIndex) === ownerScope &&
+      node?.kind === "element" && node.category === "point" && node.construction === "coordinate" &&
+      node.attrs.filter(attr => attr.key === "x" || attr.key === "y").length === 2 &&
+      node.attrs.filter(attr => attr.key === "x" || attr.key === "y").every(attr =>
+        /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(attr.value.trim()) &&
+        (!requireFinite || Number.isFinite(Number(attr.value))));
+  };
+  const ordinaryOwner = !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
+    !slot?.exampleInstanceIds && depth <= 2;
+  const ordinaryStart = ordinaryOwner && (graph.dependencyFingerprints.size === 0 ||
+    usedSavedModule && independentCoordinateAt("endPoint")) &&
     (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);
+  // End slots require a materialized independent saved Module and the
+  // sole exact core diagnostic. The typed graph has already proved the
+  // fixed start for its direct Example-only end slot.
+  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
+  const ordinaryEnd = ordinaryOwner && slot?.label === "end" && usedSavedModule &&
+    (authored ? !!ordinaryExample && depth === 0 && slot.ordinaryExampleCandidatesOnly === true
+      : slot.authoredExampleStatementId === undefined && independentCoordinateAt("startPoint", true)) &&
+    compiled?.diagnostics.length === 1 && !compiled.bindingIssueDiagnostics?.length &&
+    graph.diagnostics.length === 0 && analysis.diagnostics.length === 0;
   const moduleE1 = graph.dependencyFingerprints.size > 0 && slot?.exampleInstanceIds?.length === 1;
-  const marker = stagedRootScalarReferenceRoles && (moduleE1 || ordinaryProven) &&
+  const marker = stagedRootScalarReferenceRoles && (slot?.label === "start" && (moduleE1 || ordinaryStart) || ordinaryEnd) &&
     compiled?.document === null && compiled.moduleRuntimeContext?.graph === graph &&
     compiled.spans.sourceMap.source === root.normalizedSource &&
     compiled.spans.sourceMap.sourceRevision === root.sourceRevision &&
     draftGraph?.rootSource === root && draftGraph.dependencyFingerprints === graph.dependencyFingerprints &&
     owner?.kind === "element" && owner.category === "line" && owner.construction === "segment" &&
-    slot?.label === "start" && slot.geometryInterface === "point" &&
+    slot?.geometryInterface === "point" &&
     slot.physicalSpan.sourceRevision === root.sourceRevision && slot.physicalSpan.segments.length === 1 &&
     slot.physicalSpan.segments[0]?.from === slot.range.from && slot.physicalSpan.segments[0]?.to === slot.range.to &&
     root.normalizedSource.slice(slot.range.from, slot.range.to) === "<?>" ? slot.range : undefined;
   const placeholderDiagnostic = marker && compiled?.diagnostics.find(diagnostic => {
     const span = diagnostic.physicalSpan;
     return diagnostic.code === "unassigned-geometry-reference" && diagnostic.severity === "error" &&
+      (!ordinaryEnd || diagnostic.statementIndex === roots?.[0] &&
+        diagnostic.presentation?.key === "diagnostic.unassigned-geometry-reference" &&
+        diagnostic.presentation.parameters?.parameter === slot?.label) &&
       span?.sourceRevision === root.sourceRevision && span.segments.length === 1 &&
       span.segments[0]?.from === marker.from && span.segments[0]?.to === marker.to;
   });
-  const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
   for (const diagnostic of analysis.diagnostics) {
     const raw = diagnostic.authoredDiagnostic;
     const physical = raw?.physicalSpan;
