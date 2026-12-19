@@ -799,6 +799,32 @@ export const referencePickIdentityForSelectedElement = (
   return { actualGeometryInterface, reference, identity };
 };
 
+/** A plain coordinate in the current Example has no spelling from root.
+ * Prove its relative spelling at a later use in that same Example, not from its Canvas label. */
+const exampleCoordinateCopyReference = (
+  entry: ReferencePickExecutionEntry, element: CadElement, context: CandidateContext
+): CanonicalGeometrySourceReference | null => {
+  const { statement, sourceStatementIndex, sourceStatementId } = entry;
+  if (entry.instancePath.length !== 0 || entry.origin?.kind === "moduleBody" ||
+      statement.kind !== "element" || statement.type !== "freePoint" ||
+      statement.construction !== "coordinate" || element.type !== "freePoint") return null;
+  const { namespace, compiled } = context;
+  const { scopeOfStatement, scopes } = namespace.scopeIndex;
+  const scopeId = scopeOfStatement.get(sourceStatementIndex);
+  const scope = scopeId ? scopes.get(scopeId) : undefined;
+  const ownerIndex = scope?.openingStatementIndex;
+  const owner = ownerIndex != null ? compiled.statements[ownerIndex] : undefined;
+  if (scope?.kind !== "example" || owner?.kind !== "example" ||
+      statement.enclosing?.statementIndex !== ownerIndex ||
+      scope.exitStatementIndex <= sourceStatementIndex ||
+      scopeOfStatement.get(scope.exitStatementIndex) !== scopeId) return null;
+  const token = { absolute: false, segments: [statement.name] };
+  const resolution = resolveSourceLexicalPath(namespace, scope.exitStatementIndex, token);
+  return resolution.kind === "resolved" && resolution.declaration.kind === "geometry" &&
+    resolution.declaration.statementId === sourceStatementId && resolution.declaration.statementIndex === sourceStatementIndex
+    ? { base: formatDslReferencePath(token) } : null;
+};
+
 /**
  * Read one direct authored drawable from an exact-current Canvas frame.
  * The caller owns frame provenance and supplies its existing presentation
@@ -833,7 +859,9 @@ export const referencePickCandidateForSelectedElement = ({
   if (!resolved) return null;
   const { element, entry, actualGeometryInterface, context, identity } = resolved;
   const reference = canonicalReferenceForEntry(entry, element, context) ??
-    (singleCanvasCopy ? exampleTransformCopyReference(compiled, selectedElementId) : null);
+    (singleCanvasCopy
+      ? exampleCoordinateCopyReference(entry, element, context) ?? exampleTransformCopyReference(compiled, selectedElementId)
+      : null);
   if (!reference) return null;
   // Point anchors need only the selected drawable's metadata (for example its
   // Bezier intermediate points); the canonical resolvers retain the full scope.
