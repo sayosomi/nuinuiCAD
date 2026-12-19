@@ -1320,6 +1320,8 @@ export type ModuleSemanticAnalysis = {
    * eager geometry-value program entries. */
   geometryCarryNextValues?: readonly ModuleGeometryValueSemantic[];
   geometryValuesByStatementId: ReadonlyMap<StatementIdentity, ModuleGeometryValueSemantic>;
+  /** Existing checked whole-call syntax, for an authored immutable geometry declaration. */
+  authoredGeometryConstructionByStatementId?: ReadonlyMap<StatementIdentity, string>;
   geometryValuesByStatementIndex: ReadonlyMap<number, ModuleGeometryValueSemantic>;
   /** Source-only parent container references in the root document. */
   rootParentReferencesByStatementId: ReadonlyMap<StatementIdentity, ModuleParentReferenceSite>;

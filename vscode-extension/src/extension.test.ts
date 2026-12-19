@@ -24491,6 +24491,68 @@ it("#1950 consumes real ordered Rust execution histories and preserves nested sh
   } finally { await client.dispose(); }
 });
 
+it.each([false, true])("#2620 lists only the applicable conversions in a Module Group (saved import: %s)", async (saved) => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2620-")));
+  const path = join(folder, "pattern.nui");
+  const source = [
+    "nui 1", ...(saved ? ['import "./library.nui" as lib'] : []),
+    saved ? "module Draft(Base: point) {" : "module Draft() {", "  group Piece {",
+    "    point Anchor = coordinate(x: 3, y: 4)",
+    saved ? "    point Offset = offset(from: Base, dx: 1, dy: 2)"
+      : "    point Offset = offset(from: Anchor, dx: 1, dy: 2)",
+    "    const Helper: point = coordinate(x: 6, y: 7)",
+    "    const Scalar: number = 5",
+    "    // comment", "    ", "  }", "}", "example {",
+    ...(saved ? ["  instance External = lib::Public()", "  instance Demo = Draft(Base: External.Tip)"]
+      : ["  instance Demo = Draft()"]), "}"
+  ].join("\n");
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const editor = editorFor(document);
+  const native = document as unknown as vscode.TextDocument;
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(join(folder, "library.nui"), "nui 1\nexport module Public() {\n  point Tip = coordinate(x: 8, y: 9)\n  export { Tip: Tip }\n}\n");
+    context = setup(false, editor, [document], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost();
+    await vi.waitFor(() => expect(host?.diagnosticsStateFor(native)).toMatchObject({
+      status: "current", owner: saved ? "multi-document" : "local", documentVersion: document.version
+    }));
+    expect(mocks.diagnosticCollections.find(d => d.name === "nuinuiCAD")?.entries.get(document.uri.toString())).toEqual([]);
+    const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!
+      .provider as vscode.CodeActionProvider;
+    const conversionIds = ["nuinuiCAD.convertPointToCoordinate", "nuinuiCAD.convertGeometryToConst",
+      "nuinuiCAD.convertConstToDrawableGeometry", "nuinuiCAD.convertPointToAngleDistanceOffset"];
+    for (const [needle, expected, anchorNeedle] of [
+      ["point Anchor", [conversionIds[1]]],
+      ["y: 4)", [conversionIds[1]]],
+      ["point Offset", [conversionIds[3], conversionIds[0], conversionIds[1]]],
+      ["const Helper", [conversionIds[2]]],
+      ["const Scalar", []],
+      ["// comment", []],
+      ["    \n  }", []],
+      ["const Helper", [], "point Offset"]
+    ] as const) {
+      const active = document.positionAt(source.indexOf(needle) + (needle === "y: 4)" ? needle.length : 0));
+      const anchor = anchorNeedle ? document.positionAt(source.indexOf(anchorNeedle)) : active;
+      editor.selection = { active, anchor, start: anchor, end: active };
+      editor.selections = [editor.selection];
+      const actions = await provider.provideCodeActions(native, undefined as never, {
+        diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke,
+        only: "refactor.rewrite" as unknown as vscode.CodeActionKind
+      }, { isCancellationRequested: false } as vscode.CancellationToken);
+      expect(actions?.flatMap(action => "kind" in action && action.command ? [action.command.command] : [])
+        .filter(id => conversionIds.includes(id)), needle)
+        .toEqual(expected);
+    }
+    expect(editor.edit).not.toHaveBeenCalled();
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 it("#1624 measures native Source/Canvas work separately from explicit conversion", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1624-work-"));
   const path = join(folder, "pattern.nui");
@@ -24560,8 +24622,7 @@ it("#1624 measures native Source/Canvas work separately from explicit conversion
     since("listingAndResolve", beforeListing);
     expect(automatic.map(action => action.command?.command)).toEqual(["nuinuiCAD.moveElementToGroup"]);
     expect(explicit.filter(action => !isConversion(action)).map(action => action.command?.command)).toEqual([
-      "nuinuiCAD.extractModule", "nuinuiCAD.moveElementToGroup", "nuinuiCAD.convertPointToXYOffset", "nuinuiCAD.convertPointToAngleDistanceOffset",
-      "nuinuiCAD.convertPointToCoordinate"
+      "nuinuiCAD.extractModule", "nuinuiCAD.moveElementToGroup", "nuinuiCAD.convertPointToXYOffset", "nuinuiCAD.convertPointToAngleDistanceOffset"
     ]);
 
     const beforeCanvas = work();
@@ -24578,7 +24639,7 @@ it("#1624 measures native Source/Canvas work separately from explicit conversion
 
     if (process.env.NUI_1624_BASELINE !== "1") {
       expect(explicit.filter(isConversion).map(action => action.command?.command))
-        .toEqual(["nuinuiCAD.convertGeometryToConst", "nuinuiCAD.convertConstToDrawableGeometry"]);
+        .toEqual(["nuinuiCAD.convertGeometryToConst"]);
       mocks.activeTextEditor = editor;
       mocks.activeTabInput = new mocks.TabInputText(document.uri);
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown;

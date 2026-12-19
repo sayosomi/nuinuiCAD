@@ -6374,7 +6374,12 @@ export const activate = (
         const graphCoordinateCompiled = exactSource(graphCandidate) ? graphCandidate : undefined;
         const spellingAuthority = includeGraphCoordinates
           ? readReferenceSpellingAuthority(document, rawSource, compiled, publication) ?? undefined : undefined;
-        return compiled || graphCoordinateCompiled ? { rawSource, source, compiled, graphCoordinateCompiled, spellingAuthority } : null;
+        // Borrow the already-settled authority. Never substitute a local parse
+        // for a missing or stale saved graph on these conversion rows.
+        const conversionCompiled = publication?.owner === "multi-document" ? graphCoordinateCompiled
+          : publication?.owner === "local" ? compiled ?? undefined : undefined;
+        return compiled || graphCoordinateCompiled
+          ? { rawSource, source, compiled, graphCoordinateCompiled, conversionCompiled, spellingAuthority } : null;
       },
       referenceSpellingFor: referenceSpellingFeature.availableFor,
       displayLanguageFor: extensionDisplayLanguage

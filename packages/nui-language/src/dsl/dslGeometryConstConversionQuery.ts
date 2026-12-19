@@ -1,4 +1,4 @@
-import { dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
+import { classifyDslAuthoredStatementCaret } from "./dslCaretTarget";
 import { DEFAULT_SOURCE_LAYER_ID, resolveSourceStyleDeclaration } from "./sourceLexicalNamespaceIndex";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
@@ -163,21 +163,36 @@ const sourceEvidence = (
   };
 };
 
-const selectGeometryConstConversionHeader = (
+const conversionStatementOwners = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number) => {
+  const length = source.normalizedSource.length;
+  const owners = compiled.statements.flatMap((statement, index) => {
+    const hit = statement.sourceRevision === source.sourceRevision && statement.physicalSpan.sourceRevision === source.sourceRevision
+      ? classifyDslAuthoredStatementCaret(statement.physicalSpan.segments, caret, length) : "none";
+    return hit === "none" ? [] : [{ statement, index, hit }];
+  });
+  const inside = owners.filter(({ hit }) => hit === "inside");
+  return inside.length ? inside : owners;
+};
+
+type HeaderTarget = Omit<GeometryConstConversionHeader, "expectedText" | "newText"> & {
+  replacementKind: string;
+  separator: string;
+  name: string;
+  valueInterface?: "point" | "line" | "path";
+};
+
+const selectGeometryConstConversionTarget = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   caretOffset: number,
-  direction: GeometryConstConversionDirection
-): GeometryConstConversionHeader | HeaderRefusal | typeof outsideAuthoredStatement | null => {
+  direction: GeometryConstConversionDirection,
+  listingOwners?: ReturnType<typeof conversionStatementOwners>
+): HeaderTarget | HeaderRefusal | typeof outsideAuthoredStatement | null => {
   const text = source.normalizedSource;
   if (!Number.isSafeInteger(caretOffset) || caretOffset < 0 || caretOffset > text.length || text.includes("\r") ||
     !compiled.document || !compiled.statementMap || compiled.majorVersion !== 1 ||
     compiled.spans.sourceMap.source !== text || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return null;
-  const owners = compiled.statements.flatMap((statement, index) =>
-    statement.sourceRevision === source.sourceRevision &&
-      dslAuthoredStatementOwnsCaret(statement.physicalSpan.segments, caretOffset, text.length)
-      ? [{ statement, index }] : []
-  );
+  const owners = listingOwners ?? conversionStatementOwners(source, compiled, caretOffset);
   if (owners.length === 0) {
     // Absence is only proven when the authored fragments themselves are current.
     // A missing or inconsistent projection must keep the generic rejection.
@@ -212,7 +227,6 @@ const selectGeometryConstConversionHeader = (
   const separator = text.slice(keyword.to, name.from);
   let spec: DslConstructionSpec | null;
   let to: number;
-  let newText: string;
   if (direction === "to-const") {
     if (statement.kind !== "element" || statement.extractPart ||
       text.slice(keyword.from, keyword.to) !== statement.category) return null;
@@ -224,7 +238,6 @@ const selectGeometryConstConversionHeader = (
         : null;
     }
     to = name.to;
-    newText = `const${separator}${statement.name}: ${spec.pureValueInterface}`;
   } else {
     if (statement.kind !== "typedDeclaration" ||
       text.slice(keyword.from, keyword.to) !== "const" || !statement.valueType) return null;
@@ -232,20 +245,29 @@ const selectGeometryConstConversionHeader = (
     const annotation = oneRange(statement.payloadPhysicalSpans?.type, source);
     if (!annotation || annotation.from < name.to ||
       !/^[\t ]*:[\t ]*$/.test(text.slice(name.to, annotation.from))) return null;
-    const parsed = parseDslConstructionInvocation(statement.initializer);
-    if (!parsed.invocation || parsed.invocation.callSpan.end !== statement.initializer.trimEnd().length - 1) {
-      const values = (compiled.geometryValueProgram ?? []).filter(entry => entry.sourceStatementId === statementId);
-      return values.length === 1 && values[0]!.construction.kind === "reference"
-        ? { refusal: { kind: "alias" } }
-        : null;
+    let construction: string;
+    if (listingOwners) {
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+      const checked = analysis?.geometryValuesByStatementIndex.get(index);
+      const authored = analysis?.authoredGeometryConstructionByStatementId?.get(statementId);
+      if (!checked?.construction || checked.statementId !== statementId || !authored) return null;
+      construction = authored;
+    } else {
+      const parsed = parseDslConstructionInvocation(statement.initializer);
+      if (!parsed.invocation || parsed.invocation.callSpan.end !== statement.initializer.trimEnd().length - 1) {
+        const values = (compiled.geometryValueProgram ?? []).filter(entry => entry.sourceStatementId === statementId);
+        return values.length === 1 && values[0]!.construction.kind === "reference"
+          ? { refusal: { kind: "alias" } }
+          : null;
+      }
+      construction = parsed.invocation.construction;
     }
-    const specs = constructionSpecsFor(parsed.invocation.construction)
+    const specs = constructionSpecsFor(construction)
       .filter(acceptedSpec).filter(candidate => candidate.pureValueInterface === statement.valueType?.kind);
     if (specs.length !== 1) return null;
     spec = specs[0]!;
-    if (parseDslConstructionInvocation(statement.initializer, { spec }).diagnostics.length) return null;
+    if (!listingOwners && parseDslConstructionInvocation(statement.initializer, { spec }).diagnostics.length) return null;
     to = annotation.to;
-    newText = `${spec.category}${separator}${statement.name}`;
   }
   const selectors = authoredStyleSelectors(compiled, index, source, true);
   if (!selectors || selectors.some(({ range }) => range.from < to)) return null;
@@ -255,9 +277,45 @@ const selectGeometryConstConversionHeader = (
     construction: spec.construction,
     from: keyword.from,
     to,
-    expectedText: text.slice(keyword.from, to),
-    newText
+    replacementKind: direction === "to-const" ? "const" : spec.category,
+    separator, name: statement.name!,
+    ...(direction === "to-const" ? { valueInterface: spec.pureValueInterface } : {})
   };
+};
+
+const selectGeometryConstConversionHeader = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, direction: GeometryConstConversionDirection
+): GeometryConstConversionHeader | HeaderRefusal | typeof outsideAuthoredStatement | null => {
+  const target = selectGeometryConstConversionTarget(source, compiled, caret, direction);
+  if (!target || target === outsideAuthoredStatement || "refusal" in target) return target;
+  const { replacementKind, separator, name, valueInterface, ...header } = target;
+  return {
+    ...header,
+    expectedText: source.normalizedSource.slice(header.from, header.to),
+    newText: `${replacementKind}${separator}${name}${valueInterface ? `: ${valueInterface}` : ""}`
+  };
+};
+
+/** Header eligibility is shared with invocation; listing never builds an edit. */
+export const geometryConstConversionDirectionAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number
+): GeometryConstConversionDirection | null => {
+  if (!exactDocument(compiled) || compiled.spans.sourceMap.source !== source.normalizedSource ||
+      compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return null;
+  const owners = conversionStatementOwners(source, compiled, caret);
+  if (owners.length !== 1) return null;
+  const owner = owners[0]!;
+  const { statement } = owner;
+  const valueKind = statement.kind === "typedDeclaration" ? statement.valueType?.kind : undefined;
+  const direction = statement.kind === "element" ? "to-const"
+    : valueKind === "point" || valueKind === "line" || valueKind === "path" ? "to-drawable" : null;
+  if (!direction) return null;
+  if (anchor !== caret) {
+    const [selected, ambiguous] = conversionStatementOwners(source, compiled, anchor);
+    if (selected?.index !== owner.index || ambiguous) return null;
+  }
+  const target = selectGeometryConstConversionTarget(source, compiled, caret, direction, owners);
+  return target && target !== outsideAuthoredStatement && !("refusal" in target) ? direction : null;
 };
 
 // This is an edit proposal, not admission to write. The exact candidate still

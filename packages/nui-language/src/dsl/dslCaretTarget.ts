@@ -42,9 +42,18 @@ export const selectDslCaretTarget = <Target extends { span: TargetSpan }>(
 
 /** An authored statement owns its real fragments and only its final end.
  * In particular a continuation gap is not an insertion anchor. */
+export const classifyDslAuthoredStatementCaret = (
+  fragments: readonly TargetSpan[], caret: number, sourceLength: number
+): DslCaretHit => {
+  let match: DslCaretHit = "none";
+  for (const [index, fragment] of fragments.entries()) {
+    const hit = classifyDslCaretHit(fragment, caret, sourceLength);
+    if (hit === "inside") return hit;
+    if (hit === "terminal" && index === fragments.length - 1) match = hit;
+  }
+  return match;
+};
+
 export const dslAuthoredStatementOwnsCaret = (
   fragments: readonly TargetSpan[], caret: number, sourceLength: number
-): boolean => fragments.some((fragment, index) => {
-  const hit = classifyDslCaretHit(fragment, caret, sourceLength);
-  return hit === "inside" || (hit === "terminal" && index === fragments.length - 1);
-});
+): boolean => classifyDslAuthoredStatementCaret(fragments, caret, sourceLength) !== "none";

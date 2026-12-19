@@ -195,6 +195,7 @@ export * as builtinFunctions from "./scalars/builtinFunctions";
 export * from "./dsl/dslEvaluationResultQuery";
 
 export {
+  geometryConstConversionDirectionAt,
   verifyGeometryConstConversionSemantics,
   type GeometryConstConversionDirection,
   type GeometryConstConversionSemanticCandidate,
@@ -211,6 +212,7 @@ export {
 } from "./dsl/dslMoveElementToGroup";
 
 export {
+  canConvertOffsetToCoordinateAt,
   planCoordinateOffsetConversion,
   moduleCoordinatePointStatementAt,
   prepareModuleCoordinatePointOffset,
