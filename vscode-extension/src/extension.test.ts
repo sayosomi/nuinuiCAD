@@ -28390,14 +28390,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(doc.getText()).toBe(source);
     });
   });
-  it.each([false,true].flatMap(saved=>[0,1,2].flatMap(depth=>(["segment","offset","parts"] as const).map(kind=>({saved,depth,kind})))))(
+  it.each([false,true].flatMap(saved=>[0,1,2].flatMap(depth=>(["segment","offset","parts","parts-point"] as const).map(kind=>({saved,depth,kind})))))(
     "#2693 Example without a local Module saved=$saved depth=$depth kind=$kind",async({saved,depth,kind})=>{
     const line=kind==="segment"?"line Trial = segment(start: <?>, end: B)":kind==="offset"?"point Trial = offset(from: <?>, dx:1, dy:2)":"transformCopy Work(startPoint: A, endPoint: B, parts:[Top: <?>])";
-    const replacement=kind==="parts"?"Rail":"A";
+    const replacement=kind==="parts"?"Rail":kind==="parts-point"?"Inside":"A";
     const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance External = lib::Other()"]:[]),
-      "point Outside = coordinate(x:100,y:99)", "line OutsideRail = segment(start:(20,0),end:(30,0))", "example {", ...Array.from({length:depth},(_,i)=>`group G${i} {`),
+      "point Outside = coordinate(x:100,y:99)", "line OutsideRail = segment(start:(20,0),end:(30,0))", "example {",
+      "group Deep1 {", "group Deep2 {", "group Deep3 {", "point DeepPoint = coordinate(x:18,y:19)",
+      "line DeepRail = segment(start:(20,10),end:(30,10))", "}", "}", "}", ...Array.from({length:depth},(_,i)=>`group G${i} {`),
       "point A = coordinate(x:1,y:2)","point B = coordinate(x:6,y:2)", "line Rail = segment(start:(0,0),end:(10,0))", "point Inside = coordinate(x:8,y:9)",line,
-      ...(kind==="segment"?["point Dependent = offset(from: Trial#end,dx:1,dy:1)"]:kind==="offset"?["point Dependent = offset(from:Trial, dx:1,dy:1)"]:["point Dependent = offset(from: Work.Top#end,dx:1,dy:1)"]),
+      ...(kind==="segment"?["point Dependent = offset(from: Trial#end,dx:1,dy:1)"]:kind==="offset"?["point Dependent = offset(from:Trial, dx:1,dy:1)"]:
+        kind==="parts"?["point Dependent = offset(from: Work.Top#end,dx:1,dy:1)"]:[]),
       ...Array.from({length:depth},()=>"}"),"}",""].join("\n");
     const completed=source.replace("<?>",replacement);
     const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
@@ -28433,10 +28436,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const pick=result.candidateReferences.find(ref=>ref.base===replacement);
       if(!pick)throw Error("no canonical local candidate");
       expect([...result.candidateReferences, ...(result.browseReferences ?? [])].some(ref =>
-        /Outside|External/.test(ref.base) || ref.authoredMember !== undefined ||
+        /Outside|External|Deep/.test(ref.base) || ref.authoredMember !== undefined ||
         ref.pointKey !== undefined || ref.occurrenceIndex !== undefined)).toBe(false);
-      const foreign = kind === "parts" ? ["OutsideRail"] :
-        ["Outside", "OutsideRail#end", ...(saved ? ["External.ExternalPoint"] : [])];
+      const foreign = kind === "parts" || kind === "parts-point" ?
+        ["OutsideRail", "Deep1::Deep2::Deep3::DeepRail"] :
+        ["Outside", "OutsideRail#end", "Deep1::Deep2::Deep3::DeepPoint", ...(saved ? ["External.ExternalPoint"] : [])];
       const evaluateCandidate = vi.fn((prepared: Parameters<typeof evaluatePreparedRust>[0]) =>
         evaluatePreparedRust(prepared, rust.evaluateInput));
       for (const replacement of foreign) {
@@ -28458,7 +28462,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return c;
       });
       const ag=await evaluate(after,rust);
-      expect(ag.find(x=>x.name==="Dependent")).toMatchObject(kind==="segment"?{x:7,y:3}:kind==="offset"?{x:3,y:5}:{x:16,y:1});
+      if (kind === "parts-point") expect(ag.find(x=>x.name==="Top")).toMatchObject({kind:"point",x:13,y:9});
+      else expect(ag.find(x=>x.name==="Dependent")).toMatchObject(kind==="segment"?{x:7,y:3}:kind==="offset"?{x:3,y:5}:{x:16,y:1});
       for(const name of ["Outside","Inside",...(saved?["ExternalPoint"]:[])]){
         expect(ag.find(x=>x.name===name)).toEqual(pg.find(x=>x.name===name));
         expect(ag.find(x=>x.name===name)).toBeDefined();

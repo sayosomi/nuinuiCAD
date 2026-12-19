@@ -23,10 +23,13 @@ export const ordinaryExamplePickOwnerForReference = (
   const index = resolved.declaration.statementIndex;
   if (compiled.statementMap?.statementIdByStatementIndex?.get(index) !== id) return null;
   const owner = compiled.statements[index];
-  const expected = slot.geometryInterface === "point" ? "point" : "line";
-  if (owner?.kind !== "element" || owner.extractPart || owner.category !== expected) return null;
+  if (owner?.kind !== "element" || owner.extractPart ||
+      (slot.geometryInterface === "point" ? owner.category !== "point" :
+        owner.category !== "line" && !(target.copySource && owner.category === "point"))) return null;
   let enclosing = owner.enclosing;
+  let groupDepth = 0;
   while (enclosing?.branch === "then" && compiled.statements[enclosing.statementIndex]?.kind === "group") {
+    if (++groupDepth > 2) return null;
     enclosing = compiled.statements[enclosing.statementIndex]?.enclosing;
   }
   if (enclosing?.branch !== "then" || compiled.statements[enclosing.statementIndex]?.kind !== "example" ||
