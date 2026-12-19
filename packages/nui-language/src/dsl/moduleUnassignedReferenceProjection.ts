@@ -68,7 +68,11 @@ const pathDistanceClosureForModuleSegment = (
   const instances = root.moduleSemanticAnalysis.instances.filter(instance =>
     instance.callee?.definitionIdentity?.documentId === root.documentId &&
     instance.callee.definitionIdentity.localIdentity === definitionId);
-  if (instances.length !== 1 || instances[0]!.statementId !== marker.exampleInstanceIds[0]) return null;
+  const instance = instances[0];
+  if (instances.length !== 1 || !instance || instance.statementId !== marker.exampleInstanceIds[0]) return null;
+  const instanceSource = authored.statements[instance.statementIndex];
+  const example = instanceSource?.enclosing;
+  if (!example || example.branch !== "then" || authored.statements[example.statementIndex]?.kind !== "example") return null;
   const scopes = root.sourceLexicalNamespace?.scopeIndex;
   const scope = scopes?.scopeOfStatement.get(index);
   if (!scope || !scopes) return null;

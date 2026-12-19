@@ -358,7 +358,10 @@ const expectationForParameter = (
     case "lineEndpointReference":
       return { expectedGeometryInterface: "point", role: "endpoint", multiplicity: "single" };
     case "lineReference":
-      return { expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" };
+      // The broad call activation and the exact compiler marker must agree
+      // on the same authored slot, including strict line-only parameters.
+      return { expectedGeometryInterface: parameter.definition.valueType?.kind === "line" ? "line" : "path",
+        role: "geometry", multiplicity: "single" };
     case "lineReferenceList":
       return { expectedGeometryInterface: "path", role: "geometry", multiplicity: "multiple" };
     case "pointReferenceList":

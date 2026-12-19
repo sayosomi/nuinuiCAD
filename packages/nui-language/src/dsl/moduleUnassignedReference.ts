@@ -105,8 +105,8 @@ const structuredGraphTargets = (
     ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
 });
 
-/** Resolve only a private authored drawable slot inside the definition
- * of at least one exact direct same-file Example instance. */
+/** Resolve private authored drawable slots for an exact same-file Example.
+ * Only ordinary geometry slots can also use a unique static Group occurrence. */
 export const resolveExampleModuleUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, statementIndex: number
 ): GraphUnassignedReferenceTarget[] => {
@@ -116,18 +116,24 @@ export const resolveExampleModuleUnassignedReferences = (
       authored.sourceRevision !== context.graph.rootSource.sourceRevision || authored.sourceMap !== context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap ||
       statement?.kind !== "element" || statement.exported || root.statements[statementIndex] !== statement) return [];
   const statementId = root.statementIdByStatementIndex.get(statementIndex);
-  const exampleInstanceIds = statementId ? exampleInstancesForBodyStatement(authored, root, statement, statementId) : [];
-  if (!exampleInstanceIds?.length) return [];
+  const directIds = statementId ? exampleInstancesForBodyStatement(authored, root, statement, statementId) : [];
   const text = isPrivateTextLabel(statement);
-  if (text && exampleInstanceIds.length !== 1) return [];
+  const exampleInstanceIds = directIds.length || text || !statementId ? directIds
+    : exampleInstancesForBodyStatement(authored, root, statement, statementId, undefined, "unique-grouped");
+  if (!exampleInstanceIds.length || (text && exampleInstanceIds.length !== 1)) return [];
+  const grouped = !directIds.length;
   const textAttribute = text ? statement.attrs.find(attribute => attribute.key === "text") : undefined;
   const measured = text && provesTextMeasurement(authored, root, statementIndex, textAttribute);
-  return statement.attrs.flatMap((attribute) => {
+  let groupedHasStructuredSlot = false;
+  const targets = statement.attrs.flatMap((attribute): GraphUnassignedReferenceTarget[] => {
     const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
     const structured = logical && structuredReferenceMarkersFor(statement, attribute,
       span => physicalSpanForLogicalRange(authored.sourceMap, logical, span));
-    if (structured?.length) return !text || measured
-      ? structuredGraphTargets(authored, attribute.key, structured, exampleInstanceIds) : [];
+    if (structured?.length) {
+      groupedHasStructuredSlot = grouped;
+      return !grouped && (!text || measured)
+        ? structuredGraphTargets(authored, attribute.key, structured, exampleInstanceIds) : [];
+    }
     const marker = unassignedReferenceForOrdinaryArgument(statement, attribute);
     const physicalSpan = attribute.physicalSpan;
     const range = physicalSpan?.segments[0];
@@ -138,10 +144,12 @@ export const resolveExampleModuleUnassignedReferences = (
       physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range,
       exampleInstanceIds, ...(text && attribute.key === "anchor" ? { textLabelAnchor: true as const } : {}) }];
   });
+  return grouped && (groupedHasStructuredSlot || targets.length !== 1) ? [] : targets;
 };
 
 const exampleInstancesForBodyStatement = (
-  authored: ParseDslResult, root: ModuleRuntimeDocument, statement: DslStatement, statementId: string, expectedDefinitionId?: string
+  authored: ParseDslResult, root: ModuleRuntimeDocument, statement: DslStatement, statementId: string,
+  expectedDefinitionId?: string, occurrenceScope: "direct" | "unique-grouped" = "direct"
 ) => {
   const scope = authoredReferenceSlotOwnerFor(authored.statements, statement);
   if (scope?.kind !== "module") return [];
@@ -150,13 +158,29 @@ const exampleInstancesForBodyStatement = (
   const definition = ownerId && root.moduleSemanticAnalysis.definitionsByStatementId.get(ownerId);
   if (!definition || definition.identity?.documentId !== root.documentId ||
       !definition.bodyStatementIds.includes(statementId)) return [];
-  return root.moduleSemanticAnalysis.instances.flatMap(instance => {
+  const calls = root.moduleSemanticAnalysis.instances.filter(instance =>
+    instance.callee?.definitionIdentity?.documentId === root.documentId &&
+    instance.callee.definitionIdentity.localIdentity === ownerId);
+  const exampleIndex = occurrenceScope === "unique-grouped" ? provenRootExampleBoundary(authored)?.openerIndex : undefined;
+  if (occurrenceScope === "unique-grouped" && (exampleIndex === undefined || calls.length !== 1)) return [];
+  return calls.flatMap(instance => {
     const source = authored.statements[instance.statementIndex];
-    return instance.identity?.documentId === root.documentId && instance.calleeResolution === "resolved" &&
-      instance.callee?.definitionIdentity?.documentId === root.documentId &&
-      instance.callee.definitionIdentity.localIdentity === ownerId &&
-      source?.kind === "moduleInstance" && source.enclosing &&
+    if (instance.identity?.documentId !== root.documentId || instance.identity.localIdentity !== instance.statementId ||
+        instance.calleeResolution !== "resolved" || source?.kind !== "moduleInstance" ||
+        root.statements[instance.statementIndex] !== source ||
+        root.statementIdByStatementIndex.get(instance.statementIndex) !== instance.statementId) return [];
+    if (occurrenceScope === "direct") return source.enclosing &&
       authored.statements[source.enclosing.statementIndex]?.kind === "example" ? [instance.statementId] : [];
+    let cursor = source.enclosing;
+    if (!cursor || authored.statements[cursor.statementIndex]?.kind !== "group") return [];
+    while (cursor?.branch === "then") {
+      if (cursor.statementIndex === exampleIndex) return [instance.statementId];
+      const ancestor: DslStatement | undefined = authored.statements[cursor.statementIndex];
+      if (ancestor?.kind !== "group" || root.statements[cursor.statementIndex] !== ancestor ||
+          !root.statementIdByStatementIndex.has(cursor.statementIndex)) break;
+      cursor = ancestor.enclosing;
+    }
+    return [];
   });
 };
 
