@@ -333,13 +333,28 @@ export const projectVscodeModuleDiagnostics = (
   const roots = targets?.size === 1 ? [...targets][0] : undefined;
   const owner = roots ? compiled?.statements[roots[0]] : undefined;
   const slot = roots?.[1].length === 1 ? roots[1][0] : undefined;
-  const marker = stagedRootScalarReferenceRoles && graph.dependencyFingerprints.size > 0 &&
+  let authored = owner?.enclosing;
+  let depth = 0;
+  while (authored && compiled?.statements[authored.statementIndex]?.kind === "group" &&
+      authored.branch === "then" && depth < 3) {
+    depth++;
+    authored = compiled?.statements[authored.statementIndex]?.enclosing;
+  }
+  const ordinaryExample = authored && authored.branch === "then" &&
+    compiled?.statements[authored.statementIndex]?.kind === "example" && !compiled.statements[authored.statementIndex]?.enclosing &&
+    slot?.authoredExampleStatementId === compiled.statementMap?.statementIdByStatementIndex?.get(authored.statementIndex) &&
+    !!slot?.authoredExampleStatementId;
+  const ordinaryProven = !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
+    !slot?.exampleInstanceIds && depth <= 2 &&
+    (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);
+  const moduleE1 = graph.dependencyFingerprints.size > 0 && slot?.exampleInstanceIds?.length === 1;
+  const marker = stagedRootScalarReferenceRoles && (moduleE1 || ordinaryProven) &&
     compiled?.document === null && compiled.moduleRuntimeContext?.graph === graph &&
     compiled.spans.sourceMap.source === root.normalizedSource &&
     compiled.spans.sourceMap.sourceRevision === root.sourceRevision &&
     draftGraph?.rootSource === root && draftGraph.dependencyFingerprints === graph.dependencyFingerprints &&
     owner?.kind === "element" && owner.category === "line" && owner.construction === "segment" &&
-    slot?.label === "start" && slot.geometryInterface === "point" && slot.exampleInstanceIds?.length === 1 &&
+    slot?.label === "start" && slot.geometryInterface === "point" &&
     slot.physicalSpan.sourceRevision === root.sourceRevision && slot.physicalSpan.segments.length === 1 &&
     slot.physicalSpan.segments[0]?.from === slot.range.from && slot.physicalSpan.segments[0]?.to === slot.range.to &&
     root.normalizedSource.slice(slot.range.from, slot.range.to) === "<?>" ? slot.range : undefined;
@@ -354,7 +369,7 @@ export const projectVscodeModuleDiagnostics = (
     const raw = diagnostic.authoredDiagnostic;
     const physical = raw?.physicalSpan;
     const seg = physical?.segments.length === 1 ? physical.segments[0] : undefined;
-    if (marker && placeholderDiagnostic && diagnostic.code === "module-semantic-invalid" && diagnostic.location.source.kind === "root-current" &&
+    if (moduleE1 && marker && placeholderDiagnostic && diagnostic.code === "module-semantic-invalid" && diagnostic.location.source.kind === "root-current" &&
         diagnostic.location.source.documentId === graph.rootDocumentId && raw?.line === owner?.line &&
         raw?.code === "invalid-source-reference" && raw.presentation?.key === "diagnostic.invalid-source-reference" &&
         raw.presentation.parameters?.reference === "<?>" && physical?.sourceRevision === root.sourceRevision && seg &&
