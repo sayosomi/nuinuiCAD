@@ -344,7 +344,25 @@ export const projectVscodeModuleDiagnostics = (
     compiled?.statements[authored.statementIndex]?.kind === "example" && !compiled.statements[authored.statementIndex]?.enclosing &&
     slot?.authoredExampleStatementId === compiled.statementMap?.statementIdByStatementIndex?.get(authored.statementIndex) &&
     !!slot?.authoredExampleStatementId;
-  const ordinaryProven = !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
+  // This ordinary slice was proved with no saved input or one independent
+  // saved Module that still materializes in the exact editing projection.
+  const draft = compiled?.unassignedReferenceDraft?.compiled;
+  const usedSavedModule = graph.dependencyFingerprints.size === 1 &&
+    compiled?.moduleSemanticAnalysis?.instances.some(instance => {
+      const callee = instance.callee?.definitionIdentity;
+      const alias = instance.authoredCalleeImport;
+      if (!callee || !alias || callee.documentId === graph.rootDocumentId ||
+          instance.calleeResolution !== "resolved" || instance.identity?.documentId !== graph.rootDocumentId ||
+          !graph.dependencyFingerprints.has(callee.documentId) ||
+          !graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === graph.rootDocumentId &&
+            edge.targetDocumentId === callee.documentId && edge.importIdentity.localIdentity === alias.statementId)) return false;
+      return Array.from(draft?.moduleMaterialization?.originByRuntimeElementId.values() ?? []).some(origin =>
+        origin.kind === "moduleInstance" && origin.sourceDocumentId === graph.rootDocumentId &&
+        origin.sourceStatementId === instance.statementId && origin.moduleDefinitionIdentity?.documentId === callee.documentId &&
+        origin.moduleDefinitionIdentity.localIdentity === callee.localIdentity);
+    });
+  const ordinaryProven = (graph.dependencyFingerprints.size === 0 || usedSavedModule) &&
+    !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
     !slot?.exampleInstanceIds && depth <= 2 &&
     (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);
   const moduleE1 = graph.dependencyFingerprints.size > 0 && slot?.exampleInstanceIds?.length === 1;

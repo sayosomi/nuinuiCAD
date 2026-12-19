@@ -27661,6 +27661,31 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  it.each([false, true].flatMap(example => (["unused-module", "used-record"] as const).map(kind => ({ example, kind }))))(
+    "#2698 ordinary warning does not widen to $kind in Example=$example", async ({ example, kind }) => {
+      const source = ["nui 1", 'import "./lib.nui" as lib',
+        ...(kind === "used-record" ? ["const Settings: lib::Config = lib::Config(size: 7)",
+          "point RecordProbe = coordinate(x:Settings.size,y:0)"] : []),
+        ...(example ? ["example {"] : []),
+        "point B = coordinate(x:1,y:2)", "line Rail = segment(start: <?>, end: B)",
+        ...(example ? ["}"] : []), ""].join("\n");
+      const library = kind === "used-record" ? "nui 1\nexport record Config(size: number)\n" :
+        "nui 1\nexport module Other() {\n point Point = coordinate(x:1,y:2)\n export { Point }\n}\n";
+      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, patches }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const collection = mocks.diagnosticCollections.find(x => x.name === "nuinuiCAD")!;
+        const marker = await vi.waitFor(() => {
+          const rows = collection.entries.get(native.uri.toString()) as vscode.Diagnostic[] | undefined;
+          const current = rows?.find(row => row.code === "unassigned-geometry-reference");
+          if (!current) throw Error("Expected current marker diagnostic");
+          return current;
+        });
+        expect(marker.severity).toBe(vscode.DiagnosticSeverity.Error);
+        expect([doc.offsetAt(marker.range.start), doc.offsetAt(marker.range.end)]).toEqual([proof.from, proof.to]);
+        expect(await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to)).not.toBeNull();
+        expect(patches).toEqual([]);
+      }, undefined, undefined, library);
+    });
   const moduleSegmentDistanceCases = [0, 1, 2].flatMap(depth => [false, true].map(withLength => ({ depth, withLength })));
   it.each(moduleSegmentDistanceCases)("#2670 preserves the authored pathDistance closure ($depth, length=$withLength)",
     async ({ depth, withLength }) => {
