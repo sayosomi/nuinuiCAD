@@ -1873,9 +1873,30 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   }, [canvasSelectionEligibleElementIds, compiledDocumentRevision, elements, sourceRevision, sourceText, tryApplyPendingCanvasSelectionRestore]);
 
   const nativeSelectionGenerationRef = useRef(0);
-  const nativeDefinitionShortcutProbe = useRef<number | null>(null);
+  // This snapshot is only a read-only F12 receipt. It never upgrades the draft
+  // to a Source-editing or general authoritative-document snapshot.
+  const draftDefinitionFrameFor = useCallback((version: number) => {
+    const publication = multiDocumentGraphPublicationRef.current;
+    if (publication?.status !== "current" || !publication.canvasRuntime?.unassignedReferenceDraft ||
+        canvasPickModeActive()) return null;
+    const presented = currentCanvasReferenceCopyRuntime(version);
+    if (!presented?.runtime.unassignedReferenceDraft ||
+        !presented.runtime.evaluationOnly || !presented.runtime.partialEvaluation) return null;
+    return {
+      rootDocumentId: presented.runtime.rootDocumentId,
+      graphRevision: presented.runtime.graphRevision,
+      sourceRevision: presented.runtime.rootSourceRevision,
+      evaluationRequestId: presented.evaluationRequestId
+    };
+  }, [canvasPickModeActive, currentCanvasReferenceCopyRuntime]);
+
+  const nativeDefinitionShortcutProbe = useRef<{
+    probeId: number;
+    partialGraph: ReturnType<typeof draftDefinitionFrameFor>;
+  } | null>(null);
   const nativeDefinitionKeys = useRef<Array<{
     at: number; documentVersion: number | null; runtimeElementId: string | null; selectionGeneration: number;
+    partialGraph: ReturnType<typeof draftDefinitionFrameFor>;
   }> | null>([]);
   useEffect(() => {
     const recordKey = (event: KeyboardEvent) => {
@@ -1897,7 +1918,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       keys.push({
         at: event.timeStamp >= 1e12 ? event.timeStamp : performance.timeOrigin + event.timeStamp,
         documentVersion: version, runtimeElementId: eligible ? id : null,
-        selectionGeneration: nativeSelectionGenerationRef.current
+        selectionGeneration: nativeSelectionGenerationRef.current,
+        partialGraph: eligible && version !== null ? draftDefinitionFrameFor(version) : null
       });
       // Listen only for correlation: the native VS Code resolver still owns F12.
     };
@@ -1911,7 +1933,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       window.removeEventListener("keydown", recordKey, true);
       window.removeEventListener("blur", invalidate);
     };
-  }, []);
+  }, [draftDefinitionFrameFor]);
   const currentSelectionGeneration = useCallback(() => nativeSelectionGenerationRef.current, []);
   useLayoutEffect(() => useCadUiStore.subscribe((current, previous) => {
     if (current.selectionSubject === previous.selectionSubject &&
@@ -3170,13 +3192,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           ? { documentVersion: version, runtimeElementId: id, selectionGeneration: key.selectionGeneration }
           : null;
         if (selection) {
-          nativeDefinitionShortcutProbe.current = message.probeId;
+          nativeDefinitionShortcutProbe.current = { probeId: message.probeId, partialGraph: key?.partialGraph ?? null };
           publishCanvasObservation(version);
         }
         api.postMessage({ type: "canvasSourceDefinitionShortcutProof", probeId: message.probeId, selection });
       } else if (message.type === "canvasSourceDefinitionRequest") {
+        const shortcut = nativeDefinitionShortcutProbe.current;
         const shortcutProbeIsCurrent = message.shortcutProbeId === undefined ||
-          (nativeDefinitionShortcutProbe.current === message.shortcutProbeId && document.hasFocus() &&
+          (shortcut?.probeId === message.shortcutProbeId && document.hasFocus() &&
             canvasFocusRef.current === document.activeElement);
         if (message.shortcutProbeId !== undefined) nativeDefinitionShortcutProbe.current = null;
         lastGeneratedDefinitionRequest.current = null;
@@ -3283,6 +3306,18 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             runtimeElementId: selectedElementId
           });
         }
+        const pressedFrame = message.shortcutProbeId !== undefined && !generatedProof ? shortcut?.partialGraph : null;
+        const liveFrame = pressedFrame ? draftDefinitionFrameFor(expectedDocumentVersion) : null;
+        const partialGraph = pressedFrame && liveFrame && selectedElementId &&
+          currentSelection.canvasSelectionEligibleElementIds?.has(selectedElementId) &&
+          liveFrame.rootDocumentId === pressedFrame.rootDocumentId &&
+          liveFrame.graphRevision === pressedFrame.graphRevision &&
+          liveFrame.sourceRevision === pressedFrame.sourceRevision &&
+          liveFrame.evaluationRequestId === pressedFrame.evaluationRequestId ? liveFrame : null;
+        if (graphRuntime?.unassignedReferenceDraft) {
+          runtimeElementId = partialGraph ? selectedElementId : null;
+          range = null;
+        }
         if (generatedProof && runtimeElementId !== null) lastGeneratedDefinitionRequest.current = {
           requestId: message.requestId, generation: generatedProof.generation, runtimeElementId, range
         };
@@ -3292,7 +3327,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           requestId: message.requestId,
           documentVersion: expectedDocumentVersion,
           runtimeElementId,
-          range
+          range,
+          ...(partialGraph ? { partialGraph } : {})
         });
       } else if (message.type === "inlineModuleSelectionRequest") {
         handleInlineModuleSelectionRequest(message);
@@ -4015,7 +4051,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   // A valid import graph can settle without a Canvas runtime. When the
   // exact current Source also has no local or retained render path, finish

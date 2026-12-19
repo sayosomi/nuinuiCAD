@@ -1038,7 +1038,7 @@ export const registerVscodeReferencePickFeature = ({
   ) => VscodeReferencePickCanvasEndpoint | null | Promise<VscodeReferencePickCanvasEndpoint | null>;
   displayLanguageFor?: () => string;
   rustTransport?: RustEvaluationTransport;
-}): vscode.Disposable => {
+}): vscode.Disposable & { isActiveFor: (document: vscode.TextDocument) => boolean } => {
   let nextRequestId = 1;
   let active: ActiveReferencePick | null = null;
   let contextUpdate: Promise<void> = Promise.resolve();
@@ -1657,7 +1657,7 @@ export const registerVscodeReferencePickFeature = ({
 
   refreshContext();
 
-  return vscode.Disposable.from(
+  const subscriptions = vscode.Disposable.from(
     command,
     activeEditorListener,
     selectionListener,
@@ -1672,5 +1672,10 @@ export const registerVscodeReferencePickFeature = ({
       }
     }
   );
+  return {
+    dispose: () => subscriptions.dispose(),
+    isActiveFor: document => active !== null && sameDocument(active.editor.document, document)
+  };
 };
+
 import { compileFormalOutputFor } from "@nuinuicad/nui-language/document";
