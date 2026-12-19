@@ -27483,8 +27483,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
-  it.each([0, 1, 2])("#2670 preserves the authored pathDistance closure for a Module segment hole at Group depth %s",
-    async depth => {
+  const moduleSegmentDistanceCases = [0, 1, 2].flatMap(depth => [false, true].map(withLength => ({ depth, withLength })));
+  it.each(moduleSegmentDistanceCases)("#2670 preserves the authored pathDistance closure ($depth, length=$withLength)",
+    async ({ depth, withLength }) => {
       const source = [
         "nui 1", 'import "./lib.nui" as lib',
         "module Draft() {", ...Array.from({ length: depth }, (_, index) => `group Level${index} {`),
@@ -27492,6 +27493,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "point Off = coordinate(x: 0, y: 5)",
         "line Rail = segment(start: <?>, end: B)",
         "const Dist: number = pathDistance(point2: B, path: Rail, point1: A)",
+        ...(withLength ? ["const Len: number = Rail#length", "point Measures = coordinate(x: Dist, y: Len)"] : []),
         "const Shift: number = Dist + 2", "point After = coordinate(x: Shift, y: 22)",
         "const More: number = distance(After, B)", "point Downstream = coordinate(x: More, y: 18)",
         "const Measured: number = Downstream#x", "point AfterTail = coordinate(x: Measured, y: 19)",
@@ -27516,7 +27518,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect([...draft.excludedStatementIds].map(id => {
           const index = original.statementMap?.statementIndexByStatementId?.get(id);
           return index === undefined ? undefined : original.statements[index]?.name;
-        }).sort()).toEqual(["After", "AfterTail", "Dist", "Downstream", "Measured", "More", "Rail", "Shift"]);
+        }).sort()).toEqual(["After", "AfterTail", "Dist", "Downstream", "Measured", "More", "Rail", "Shift",
+          ...(withLength ? ["Len", "Measures"] : [])].sort());
         expect(draft.compiled.moduleRuntimeContext?.graph.rootDocumentId).toBe(beforeDoc);
         expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toEqual(fingerprints);
         const view = async (compiled: typeof draft.compiled) => {
@@ -27579,6 +27582,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const after = await view(compiled);
         expect(after.get("Rail")).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:40,y:0}});
         expect(after.get("After")).toMatchObject({kind:"point",x:42,y:22});
+        if (withLength) expect(after.get("Measures")).toMatchObject({kind:"point",x:40,y:40});
         const tail = after.get("AfterTail");
         expect(tail).toMatchObject({ kind: "point", y: 19 });
         expect(tail?.kind === "point" ? tail.x : NaN).toBeCloseTo(Math.hypot(2, 22), 12);
@@ -28082,9 +28086,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, moduleAngleLibrary);
   });
 
-  it("#2628 saved Module angle does not activate a mixed ordinary marker", async () => {
+  it("#2628 saved Module angle does not activate a mixed unsupported end marker", async () => {
     const source = moduleAngleInput(2, 0, ["instance Live = Draft()"])
-      .replace("point Kept = coordinate", "line Mixed = segment(start: <?>, end: B)\npoint Kept = coordinate");
+      .replace("point Kept = coordinate", "line Mixed = segment(start: B, end: <?>)\npoint Kept = coordinate");
     const markers = Array.from(source.matchAll(/<\?>/g)).map(match => match.index!);
     expect(markers).toHaveLength(2);
     await setupNative(source, markers[0]!, "<?>", async ({ doc, host, editor, run, replies, patches }) => {
@@ -28257,6 +28261,135 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
+  const mixedAngleCases = (["ordinary-first", "angle-first"] as const)
+    .flatMap(order => [false, true].map(withLength => ({ order, withLength })));
+  it.each(mixedAngleCases)("#2627 mixed Module angle audit ($order, length=$withLength)", async ({ order, withLength }) => {
+    const raw = [
+      "nui 1", 'import "./lib.nui" as lib',
+      "module Pattern() {", "group Outer {", "group Inner {",
+      "point SeamStart = coordinate(x:7,y:0)", "point SeamEnd = coordinate(x:17,y:0)",
+      "line Seam = segment(start:<?>,end:SeamEnd)",
+      ...(withLength ? ["const SeamLength: number = Seam#length", "point SeamRead = coordinate(x:SeamLength,y:54)"] : []),
+      "point PinA = coordinate(x:27,y:3)", "point PinB = coordinate(x:27,y:13)",
+      "const Tilt: number = angle(<?>,PinB)", "point Read = coordinate(x:Tilt,y:31)",
+      "point Kept = coordinate(x:36,y:39)", "}", "}", "}",
+      "example {", "instance Current = Pattern()", "instance Neighbor = lib::Mark()",
+      "group Other {", "point SeamStart = coordinate(x:-999,y:76)", "}", "}", ""
+    ].join("\n");
+    const controls = async (compiled: LastGoodDslDocument, rust: ReturnType<typeof createRustStdioParityClient>) => {
+      const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+      expect(result.errors).toEqual([]);
+      const values = [...result.computedGeometry.values()];
+      expect(values.find(shape => shape.name === "Kept")).toMatchObject({ kind:"point",x:36,y:39 });
+      expect(values.find(shape => shape.name === "Fixed")).toMatchObject({ kind:"point",x:31,y:41 });
+      return values;
+    };
+    const at = (text: string, kind: "ordinary" | "angle") => text.indexOf(kind === "ordinary" ? "start:<?>" : "angle(<?>") + 6;
+    const choices = order === "ordinary-first" ? [["ordinary", "SeamStart"], ["angle", "PinA"]] as const :
+      [["angle", "PinA"], ["ordinary", "SeamStart"]] as const;
+    await setupNative(raw, at(raw, choices[0][0]), "<?>", async ({ doc, editor, host, run, replies, patches, emit, acknowledge, undo, rust, savedPath }) => {
+      const native = doc as unknown as vscode.TextDocument;
+      let lastId: number | undefined;
+      let expected = raw;
+      for (const [kind, spelling] of choices) {
+        const from = at(expected, kind), to = from+3;
+        const anchor = doc.positionAt(from), active = doc.positionAt(to);
+        Object.assign(editor.selection, {anchor,active,start:anchor,end:active,isEmpty:false});
+        editor.selections = [editor.selection];
+        const draft = await vi.waitFor(async () => {
+          const snapshot = await host.unassignedReferencePickSemanticSnapshotFor(native, to);
+          const state = host.diagnosticsStateFor(native);
+          if (!snapshot?.compiled.unassignedReferenceDraft || state.status !== "current" || state.owner !== "multi-document")
+            throw Error("missing typed mixed draft for "+kind);
+          const formal = state.snapshot.formalOutput?.compiled;
+          expect(formal?.unassignedReferenceDraft).toBeUndefined();
+          expect(formal?.document?.elements.some(element => ["Seam","Read"].includes(element.name)) ?? false).toBe(false);
+          return snapshot.compiled.unassignedReferenceDraft.compiled;
+        });
+        if (!isLastGoodDslDocument(draft)) throw Error("invalid draft");
+        const before = await controls(draft, rust);
+        const seamReleased = patches.length===1 && order==="ordinary-first";
+        expect(before.some(e=>e.name==="Seam")).toBe(seamReleased);
+        expect(before.some(e=>e.name==="SeamRead")).toBe(withLength && seamReleased);
+        expect(before.some(e=>e.name==="Read")).toBe(patches.length===1 && order==="angle-first");
+        await run();
+        const result = await vi.waitFor(() => {
+          const request = replies().findLast(r => r.type === "referencePickStartRequest");
+          const value = request?.graphSnapshot?.result;
+          if (value?.status !== "started" || value.requestId === lastId) throw Error("missing registered Pick: "+kind);
+          expect(request?.targetProof).toMatchObject({range:{from,to},oldText:"<?>"});
+          return value;
+        });
+        expect(result.candidateReferences).toContainEqual({base:spelling});
+        lastId = result.requestId;
+        const patchCount = patches.length+1;
+        await emit(result);
+        await emit({...result,status:"confirmed",resultKind:"geometry",references:[{base:spelling}]});
+        await vi.waitFor(()=>expect(patches).toHaveLength(patchCount));
+        expect(patches.at(-1)).toEqual({from,to,text:spelling});
+        expected = expected.slice(0,from)+spelling+expected.slice(to);
+        expect(doc.getText()).toBe(expected);
+        await acknowledge();
+      }
+      const completed = await vi.waitFor(async () => {
+        const v = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        if (!v || !isLastGoodDslDocument(v) || v.spans.sourceMap.source !== expected) throw Error("missing exact completed Graph");
+        return v;
+      });
+      const result = await controls(completed, rust);
+      expect(result.find(shape=>shape.name==="Seam")).toMatchObject({start:{x:7,y:0},end:{x:17,y:0}});
+      expect(result.find(shape=>shape.name==="Read")).toMatchObject({x:90,y:31});
+      if (withLength) expect(result.find(shape=>shape.name==="SeamRead")).toMatchObject({x:10,y:54});
+      await undo(); expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
+      await undo(); expect(doc.getText()).toBe(raw);
+      const from = at(raw, choices[0][0]), to = from+3;
+      const anchor = doc.positionAt(from), active = doc.positionAt(to);
+      Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});
+      editor.selections=[editor.selection];
+      await acknowledge();
+      await vi.waitFor(async () => expect(await host.unassignedReferencePickSemanticSnapshotFor(native,to)).toBeTruthy());
+      await run();
+      const stale = await vi.waitFor(() => {
+        const latest = replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;
+        if (latest?.status!=="started" || latest.requestId===lastId) throw Error("missing restarted Pick");
+        return latest;
+      });
+      await emit(stale);
+      await writeFile(savedPath, (await readFile(savedPath,"utf8"))+"// audit stale change\n");
+      await emit({...stale,status:"confirmed",resultKind:"geometry",references:[{base:choices[0][1]}]});
+      await vi.waitFor(()=>expect(replies().some(message=>message.type==="referencePickCancelRequest" && message.requestId===stale.requestId)).toBe(true));
+      expect(patches).toHaveLength(2);
+      expect(doc.getText()).toBe(raw);
+    });
+  });
+  const unsupportedMixedAngleCases = (["start:<?>", "angle(<?>"] as const)
+    .flatMap(at => (["shared", "unsupported-scalar", "unsupported-standalone-tail"] as const).map(reason => ({ at, reason })));
+  it.each(unsupportedMixedAngleCases)("#2627 mixed Module angle audit rejects $reason ($at)", async ({ at, reason }) => {
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib',
+      "module Pattern() {", "group Outer {",
+      "point A = coordinate(x:7,y:0)", "point B = coordinate(x:17,y:0)",
+      "point C = coordinate(x:27,y:13)", "line Seam = segment(start:<?>,end:B)",
+      "const Tilt: number = angle(<?>,C)", "point Read = coordinate(x:Tilt,y:31)",
+      ...(reason === "shared" ? ["line Shared = segment(start:Read,end:Seam#end)"] :
+        reason === "unsupported-scalar" ?
+          ["const SeamLength: number = Seam#length+1", "point SeamRead = coordinate(x:SeamLength,y:54)"] : [
+            "const SeamLength: number = pathDistance(path:Seam,point1:A,point2:B)",
+            "point SeamRead = coordinate(x:SeamLength,y:54)",
+            'text Label = label(text: "${Seam#length}",anchor:B,size:3)'
+          ]),
+      "}", "}",
+      "example {", "instance Current = Pattern()", "instance Neighbor = lib::Mark()", "}", ""
+    ].join("\n");
+    await setupNative(source, source.indexOf(at)+6, "<?>", async ({ doc, host, proof, run, replies, patches }) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      await run();
+      expect(replies().some(message => message.type === "referencePickStartRequest" && message.graphSnapshot)).toBe(false);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    });
+  });
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
     ...[false, true].flatMap(example => [0, 1, 2].map(depth =>

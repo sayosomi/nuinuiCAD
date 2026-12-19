@@ -28,6 +28,8 @@ export type UnassignedReferenceDraft = {
   savedRootAnglePoints?: ReadonlyMap<string, import("../model/cadDocumentTypes").ElementId>;
   /** Named ordinary point declarations in the exact Module angle's lexical owner. */
   moduleAnglePointOwners?: ReadonlySet<string>;
+  /** Exact Module and runtime length reader withheld until a segment start is filled. */
+  moduleLengthClosure?: { definitionId: string; readerBindingId: import("../scalars/bindingCatalog").BindingId };
 };
 
 type Compile = (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument;

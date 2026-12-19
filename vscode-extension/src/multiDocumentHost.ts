@@ -2092,7 +2092,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !isUnassignedScalarGeometryName(edit.replacement)) return false;
     if (beforeDraft.savedRootAnglePoints && (!bindingOwner || bindingOwner !== target.sourceAnchor.statementId ||
         !beforeDraft.savedRootAnglePoints.has(edit.replacement))) return false;
-    if (beforeDraft.moduleAnglePointOwners) {
+    if (beforeDraft.moduleAnglePointOwners && bindingOwner === target.sourceAnchor.statementId) {
       const namespace = compiled.sourceLexicalNamespace;
       if (!namespace || bindingOwner !== target.sourceAnchor.statementId || !isUnassignedScalarGeometryName(edit.replacement)) return false;
       const selected = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex,
@@ -2157,7 +2157,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const angleDefinitions = beforeDraft.moduleAnglePointOwners && bindingOwner && compiled.moduleSemanticAnalysis?.definitions
       .filter(definition => definition.bodyStatementIds.includes(bindingOwner));
     if (beforeDraft.moduleAnglePointOwners && (!angleDefinitions || angleDefinitions.length !== 1)) return false;
-    const angleBody = angleDefinitions ? new Set(angleDefinitions[0]!.bodyStatementIds) : undefined;
+    const lengthClosure = beforeDraft.moduleLengthClosure;
+    const lengthDefinition = lengthClosure && compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(lengthClosure.definitionId);
+    if (lengthClosure && !lengthDefinition) return false;
+    const scalarBody = angleDefinitions ? new Set(angleDefinitions[0]!.bodyStatementIds) :
+      lengthDefinition ? new Set(lengthDefinition.bodyStatementIds) : undefined;
     const releasedModuleOwners = new Map<string, { id: ElementId; activeExample: boolean }[]>();
     if (exampleInstances?.size) {
       for (const [id, origin] of execution.moduleMaterialization?.originByRuntimeElementId ?? []) {
@@ -2192,13 +2196,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
       if ((authoredExampleId || proveReleasedDrawables || releasesModuleMovement || beforeDraft.savedRootAnglePoints ||
-          beforeDraft.moduleAnglePointOwners) && statement.kind === "element" && statement.type !== null &&
+          beforeDraft.moduleAnglePointOwners || lengthClosure) && statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
         // Within the admitting definition its current Example must occur;
         // a coincident runtime ID from another occurrence is not enough.
         if (!(elementId || moduleOwners.length) ||
-            (admittingBody?.has(id) || releasesModuleMovement || angleBody?.has(id)) &&
+            (admittingBody?.has(id) || releasesModuleMovement || scalarBody?.has(id)) &&
               !moduleOwners.some(owner => owner.activeExample)) return false;
         const publication = statement.type === "symmetricCopyLine" ? "mirror-preview" : "geometry";
         if (elementId) releasedDrawables.set(elementId, publication);
@@ -2311,9 +2315,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
-    const pendingScalarGeometry = compiled.unassignedReferenceDraft.missingScalarGeometryBindingId;
-    const completingScalarGeometry = pendingScalarGeometry &&
-      pendingScalarGeometry !== completed.unassignedReferenceDraft?.missingScalarGeometryBindingId
+    const pendingScalarGeometry = beforeDraft.missingScalarGeometryBindingId ?? lengthClosure?.readerBindingId;
+    const remainingScalarGeometry = completed.unassignedReferenceDraft?.missingScalarGeometryBindingId ??
+      completed.unassignedReferenceDraft?.moduleLengthClosure?.readerBindingId;
+    const completingScalarGeometry = pendingScalarGeometry && pendingScalarGeometry !== remainingScalarGeometry
       ? pendingScalarGeometry : undefined;
     const completingCoordinate = beforeDraft.missingScalarGeometryCoordinateId &&
       (!bindingOwner || bindingOwner === target.sourceAnchor.statementId) &&
