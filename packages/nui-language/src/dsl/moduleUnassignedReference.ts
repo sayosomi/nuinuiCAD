@@ -274,7 +274,7 @@ const directExampleSegmentEndIsProven = (
 ): boolean => {
   const statement = root.statements[index];
   if (statement?.enclosing?.branch !== "then" || statement.enclosing.statementIndex !== exampleIndex ||
-      authored.unassignedReferenceStatementIndexes?.length !== 1 || context.graph.dependencyFingerprints.size !== 1) return false;
+      authored.unassignedReferenceStatementIndexes?.length || context.graph.dependencyFingerprints.size !== 1) return false;
   const usedSavedModule = root.moduleSemanticAnalysis.instances.some(instance => {
     const callee = instance.callee?.definitionIdentity;
     const alias = instance.authoredCalleeImport;
@@ -303,6 +303,36 @@ const directExampleSegmentEndIsProven = (
   });
 };
 
+/** Recognize the end value only at the graph-owned boundary. A source
+ * parser cannot tell whether the saved Module is used or start is resolved;
+ * marking at parse time changes ordinary invalid-reference errors. */
+const resolveDirectExampleSegmentEnd = (
+  authored: ParseDslResult, context: ModuleRuntimeContext, index: number,
+  statement: Extract<DslStatement, { kind: "element" }>
+): GraphUnassignedReferenceTarget[] => {
+  if (statement.category !== "line" || statement.construction !== "segment" ||
+      statement.exported || statement.extractPart) return [];
+  const owner = authoredReferenceSlotOwnerFor(authored.statements, statement);
+  const root = context.documentFor(context.rootDocumentId);
+  const source = context.graph.rootSource;
+  if (owner?.kind !== "example" || !root || root.statements[index] !== statement ||
+      root.source !== source || !context.graph.valid || context.analysis.graph !== context.graph ||
+      source.sourceRevision !== authored.sourceRevision ||
+      context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
+      root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId) ||
+      !directExampleSegmentEndIsProven(authored, context, root, index, owner.exampleIndex)) return [];
+  const holes = statement.attrs.filter(attribute => attribute.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN));
+  const attribute = holes.length === 1 && holes[0]?.key === "end" ? holes[0] : undefined;
+  const marker = attribute && unassignedReferenceForOrdinaryArgument(statement, attribute);
+  const physicalSpan = attribute?.physicalSpan;
+  const range = physicalSpan?.segments[0];
+  if (!attribute || marker?.geometryInterface !== "point" || marker.role !== "geometry" ||
+      physicalSpan?.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 || !range ||
+      source.normalizedSource.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
+  return [{ label: "end", logicalSpan: { start: attribute.valueStart, end: attribute.valueEnd },
+    physicalSpan, range, geometryInterface: "point", role: "geometry" }];
+};
+
 export const resolveGraphUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget[] => {
@@ -317,7 +347,9 @@ export const resolveGraphUnassignedReferences = (
     : statement.kind === "element"
       ? statement.attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
         ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
-        : resolveExampleModuleUnassignedReferences(authored, context, index)
+        : authoredReferenceSlotOwnerFor(authored.statements, statement)?.kind === "example"
+          ? resolveDirectExampleSegmentEnd(authored, context, index, statement)
+          : resolveExampleModuleUnassignedReferences(authored, context, index)
       : [];
   const owner = slots.length ? authoredReferenceSlotOwnerFor(authored.statements, statement) : null;
   if (owner?.kind !== "example") return slots;
@@ -330,9 +362,7 @@ export const resolveGraphUnassignedReferences = (
     // the exact Example boundary and admit only the separately proven sites.
     const slot = slots[0]!;
     const supported = statement.kind === "element" ?
-      (statement.category === "line" && statement.construction === "segment" && (slot.label === "start" || slot.label === "end" &&
-        slot.geometryInterface === "point" && slot.role === "geometry" &&
-        directExampleSegmentEndIsProven(authored, context, root, index, owner.exampleIndex)) ||
+      (statement.category === "line" && statement.construction === "segment" && (slot.label === "start" || slot.label === "end" && slot.geometryInterface === "point" && slot.role === "geometry") ||
         statement.category === "point" && statement.construction === "offset" && slot.label === "from") :
       statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";

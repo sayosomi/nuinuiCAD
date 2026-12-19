@@ -28950,6 +28950,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if(["wrong-fixed","nested","malformed","no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes"].includes(mode)) {
         expect(draft).toBeNull();
         expect(published.some(row=>row.code==="unassigned-geometry-reference" && row.severity===vscode.DiagnosticSeverity.Warning)).toBe(false);
+        if (["no-saved", "unused-saved", "computed-fixed", "saved-fixed", "wrong-fixed"].includes(mode)) {
+          const atMarker = published.filter(row => doc.offsetAt(row.range.start) === proof.from);
+          expect(atMarker).toHaveLength(1);
+          const [row] = atMarker;
+          expect(row).toMatchObject({ code: "invalid-source-reference", severity: vscode.DiagnosticSeverity.Error,
+            message: "Invalid source reference '<?>'." });
+          expect(doc.offsetAt(row!.range.end)).toBe(proof.from + 1);
+        }
         await run();
         expect(replies().some(message=>message.type==="referencePickStartRequest" && message.graphSnapshot?.result.status==="started")).toBe(false);
         expect(patches).toEqual([]);

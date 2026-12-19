@@ -1308,7 +1308,11 @@ const compileDslDocumentInternal = (
   })() : [];
   const graphDraftContext = options.moduleRuntimeContext;
   if (options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext &&
-      (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length) &&
+      (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length ||
+        normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && authored.statements.some(statement =>
+          statement.kind === "element" && statement.category === "line" && statement.construction === "segment" &&
+          statement.enclosing && statement.attrs.some(attribute => attribute.key === "end" &&
+            attribute.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) &&
       (!graphDraftContext.isolatedRootTransformCopyDiagnostic || extractHeadMarkers.length)) {
     const extractHeadOwners = new Set(extractHeadMarkers.map(marker => marker.statementIndex));
     const root = graphDraftContext.documentFor(graphDraftContext.rootDocumentId);
@@ -1325,7 +1329,29 @@ const compileDslDocumentInternal = (
       }
       const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
       if (targets.size && (!exactExampleSlot || (targets.size === 1 && [...targets.values()][0]?.length === 1))) {
-        const base = compileDslDocumentInternal(normalized, { ...options, preparsed: authored }, true);
+        // Only the graph-proved direct Example endpoint borrows an ordinary
+        // marker during this private dependency binding pass. The authored
+        // parse and unsupported diagnostic path never see this annotation.
+        const directEnd = targets.size === 1 ? targets.entries().next().value : undefined;
+        const directEndSlot = directEnd?.[1].length === 1 ? directEnd[1][0] : undefined;
+        const bindEnd = directEndSlot?.label === "end" && directEndSlot.ordinaryExampleCandidatesOnly === true &&
+          directEnd !== undefined;
+        const bindingAuthored = bindEnd ? {
+          ...authored,
+          unassignedReferenceStatementIndexes: [directEnd[0]],
+          statements: authored.statements.map((statement, index) =>
+            index === directEnd[0] && statement.kind === "element" ? {
+              ...statement,
+              attrs: statement.attrs.map(attr => {
+                const segment = attr.physicalSpan?.segments[0];
+                return attr.key === "end" && attr.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN &&
+                  segment?.from === directEndSlot.range.from && segment?.to === directEndSlot.range.to ? {
+                    ...attr, unassignedReference: { kind: "unassignedReference" as const, role: "geometry" as const, geometryInterface: "point" as const }
+                  } : attr;
+              })
+            } : statement)
+        } : authored;
+        const base = compileDslDocumentInternal(normalized, { ...options, preparsed: bindingAuthored }, true);
         // Projection omits the unfinished owner. Do not thereby hide a
         // second error authored in one of its already-filled arguments.
         const invalidExampleOwner = exactExampleSlot && [...targets].some(([index, slots]) => {
@@ -1356,6 +1382,7 @@ const compileDslDocumentInternal = (
           return {
             ...base,
             document: null,
+            statements: authored.statements,
             statementMap: buildStatementMap([...authored.statements], sourceLines.length, originalElements,
               undefined, undefined, root.statementIdByStatementIndex),
             sourceElementsByStatementIndex,

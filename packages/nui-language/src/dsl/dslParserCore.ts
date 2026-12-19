@@ -1259,9 +1259,7 @@ const applyBlockStructure = (
     }
     if (statement.kind === "element" && statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) {
       const owner = authoredReferenceSlotOwnerFor(statements, statement);
-      const exampleArgument = owner?.kind === "example" ? exampleOrdinaryUnassignedArgument(statement,
-        statement.enclosing?.statementIndex === owner.exampleIndex && statement.enclosing.branch === "then" &&
-        !statements.some(candidate => candidate.kind === "moduleDefinition")) : undefined;
+      const exampleArgument = owner?.kind === "example" ? exampleOrdinaryUnassignedArgument(statement) : undefined;
       const logical = logicalByRange.get(statement.documentRange.from);
       let marked = false;
       for (const attr of statement.attrs) {
