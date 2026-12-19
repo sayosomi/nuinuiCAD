@@ -27845,8 +27845,10 @@ describe("#2565 registered Move to Another Group", () => {
     }
   );
 
-  it.each(["safe", "early", "layer", "style", "visible", "stale", "foreign", "collision", "public", "nested"] as const)(
-    "#2714 registered Module-body Group lift: %s", async scenario => {
+  it.each(["safe", "early", "layer", "style", "visible", "stale", "foreign", "collision", "collision-ja", "public", "nested", "sibling only"] as const)(
+    "#2714 registered Module-body Group lift: %s", async testCase => {
+      const scenario = testCase === "collision-ja" ? "collision" : testCase;
+      if (testCase === "collision-ja") mocks.displayLanguage = "ja";
       const box = [
         "    group Box {  \t", "// internal column-zero comment  \t", "      // internal owned comment  \t",
         "      point Tip = offset(from: Origin, dx: 2, dy: 3)", "      group Sub {",
@@ -27857,7 +27859,7 @@ describe("#2565 registered Move to Another Group", () => {
         "nui 1", 'import "./lib.nui" as lib', "module Face(X: number) {", "  layer Common",
         "  style Guide {", "    width: 3px,", "  }", "  instance Seed = lib::Seed(X: X)",
         "  point Origin = coordinate(x: 100, y: 200)",
-        "  group Seam" + (scenario === "layer" ? " in Common" : scenario === "style" ? "[Guide]" :
+        "  group Seam" + ((scenario === "layer" || scenario === "sibling only") ? " in Common" : scenario === "style" ? "[Guide]" :
           scenario === "visible" ? "(visible: false)" : "") + " {",
         "    point Origin = offset(from: Seed.Anchor, dx: 0, dy: 0)"
       ];
@@ -27873,7 +27875,8 @@ describe("#2565 registered Move to Another Group", () => {
         "example {", "  point PreviewOnly = coordinate(x: 91, y: 2)", "}", ""
       ];
       const source = [
-        ...head, ...(scenario === "nested" ? ["    group Wrapper {"] : []), ...box,
+        ...head, ...(scenario === "sibling only" ? ["    group Dest {", "      point Mark = coordinate(x: 40, y: 20)", "    }"] : []),
+        ...(scenario === "nested" ? ["    group Wrapper {"] : []), ...box,
         ...(scenario === "nested" ? ["    }"] : []),
         ...(scenario === "early" ? ["    point Later = coordinate(x: 80, y: 2)"] : []),
         ...close,
@@ -27899,15 +27902,32 @@ describe("#2565 registered Move to Another Group", () => {
         });
         const before = await capture(source);
         mocks.showQuickPick.mockImplementationOnce(async (rows: readonly { label: string }[]) => {
-          expect(rows.map(row => row.label)).toEqual(["Module body (after “Seam”)"]);
+          expect(rows.map(row => row.label)).toEqual(scenario === "sibling only" ? ["Seam › Dest"] : ["Module body (after “Seam”)"]);
+          if (scenario === "sibling only") return undefined;
           if (scenario === "stale") await writeFile(libPath, library + "// replaced during choice\n");
           return rows[0];
         });
         await command();
-        expect(mocks.showQuickPick).toHaveBeenCalledTimes(["safe", "stale", "foreign"].includes(scenario) ? 1 : 0);
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(["safe", "stale", "foreign", "sibling only"].includes(scenario) ? 1 : 0);
         if (scenario !== "safe" && scenario !== "foreign") {
           expect(editor.edit).not.toHaveBeenCalled();
           expect(doc.getText()).toBe(source);
+          if (scenario === "collision") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(testCase === "collision-ja"
+              ? "nuinuiCAD: 「Seam」の直後のModule本体: 移動先に同じ名前の宣言があります。 変更はありません。"
+              : "nuinuiCAD: Module body after “Seam”: The destination already has a declaration with this name. Nothing was changed.");
+          } else if (scenario === "layer" || scenario === "style" || scenario === "visible") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+              "nuinuiCAD: Module body after “Seam”: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed.");
+          } else if (scenario === "public") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+              "nuinuiCAD: Module body after “Seam”: A dependent operation could not be preserved. Nothing was changed.");
+          } else if (scenario === "sibling only") {
+            expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+          } else if (scenario === "early" || scenario === "nested") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+              "nuinuiCAD: There is no eligible preceding sibling Group or verified Module body position after the parent. Nothing was moved.");
+          }
           return;
         }
         expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });

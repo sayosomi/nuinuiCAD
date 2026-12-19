@@ -214,12 +214,15 @@ const structuralMoveElementDestinations = (
  * semantic proof used again on confirmation. Preserve ordinary destinations. */
 export const queryMoveElementDestinations = (
   compiled: CompiledDslDocument,
-  target: MoveElementSource
+  target: MoveElementSource,
+  onBodyLiftRefusal?: (parent: string, reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ): MoveElementDestination[] => structuralMoveElementDestinations(compiled, target).filter(destination => {
-  if (!destination.afterParent) return true;
+  const parent = destination.afterParent;
+  if (!parent) return true;
   const revision = compiled.statementMap?.sourceRevision;
   return revision !== undefined && planMoveElementReferenceProof(
-    { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id
+    { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
+    (reason, detail) => onBodyLiftRefusal?.(parent, reason, detail)
   ) !== null;
 });
 
