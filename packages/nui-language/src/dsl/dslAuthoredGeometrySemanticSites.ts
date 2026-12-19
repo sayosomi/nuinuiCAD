@@ -291,4 +291,3 @@ export const authoredGeometrySemanticCandidates = (
     return true;
   });
 };
-
