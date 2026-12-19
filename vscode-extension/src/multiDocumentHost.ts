@@ -1,5 +1,5 @@
 import { isUnassignedScalarGeometryName, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
-import { hasInvalidClosedExamplePickArgument, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
+import { hasInvalidClosedExamplePickArgument, ordinaryExamplePickOwnerForReference, ordinaryExamplePickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -2085,6 +2085,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
+    if (ordinaryExamplePickSlotFor(compiled, target) &&
+        !ordinaryExamplePickOwnerForReference(compiled, target, edit.replacement)) return false;
     const beforeDraft = compiled.unassignedReferenceDraft;
     const bindingOwner = beforeDraft.missingScalarGeometryOwnerStatementId;
     if ((beforeDraft.missingScalarGeometryBindingId || beforeDraft.missingScalarGeometryCoordinateId) &&
@@ -2116,7 +2118,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);

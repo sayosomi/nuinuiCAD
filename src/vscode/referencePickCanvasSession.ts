@@ -1,5 +1,5 @@
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
-import { hasInvalidClosedExamplePickArgument, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
+import { hasInvalidClosedExamplePickArgument, ordinaryExamplePickOwnerForReference, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
@@ -677,6 +677,16 @@ export const startVscodeReferencePickCanvasSession = ({
           savedRootAnglePoints.get(reference.base) === candidate.elementId);
         return options.length ? [{ ...candidate, options }] : [];
       }
+      if (exactMarkedSlot?.ordinaryExampleCandidatesOnly) {
+        const statementMap = graphDraft?.statementMap;
+        const index = statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
+        const id = index === undefined ? undefined : statementMap?.statementIdByStatementIndex?.get(index);
+        if (!id || graphDraft?.moduleMaterialization?.originByRuntimeElementId.has(candidate.elementId)) return [];
+        const options = candidate.options.filter(({ reference }) =>
+          !reference.authoredMember && reference.pointKey === undefined && reference.occurrenceIndex === undefined &&
+          ordinaryExamplePickOwnerForReference(compiled, target, reference.base) === id);
+        return options.length ? [{ ...candidate, options }] : [];
+      }
       if (!exampleInstances) return [candidate];
       const localOccurrence = referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances);
       if (moduleAnglePointOwners) {
@@ -791,7 +801,9 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = stageSlot || moduleStage || temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates : referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
+  const browsable = stageSlot || moduleStage || exactMarkedSlot?.ordinaryExampleCandidatesOnly ||
+    temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates :
+    referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);
   const session: VscodeReferencePickCanvasSession = {
     request,

@@ -28390,6 +28390,105 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(doc.getText()).toBe(source);
     });
   });
+  it.each([false,true].flatMap(saved=>[0,1,2].flatMap(depth=>(["segment","offset","parts","parts-point"] as const).map(kind=>({saved,depth,kind})))))(
+    "#2693 Example without a local Module saved=$saved depth=$depth kind=$kind",async({saved,depth,kind})=>{
+    const line=kind==="segment"?"line Trial = segment(start: <?>, end: B)":kind==="offset"?"point Trial = offset(from: <?>, dx:1, dy:2)":"transformCopy Work(startPoint: A, endPoint: B, parts:[Top: <?>])";
+    const replacement=kind==="parts"?"Rail":kind==="parts-point"?"Inside":"A";
+    const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance External = lib::Other()"]:[]),
+      "point Outside = coordinate(x:100,y:99)", "line OutsideRail = segment(start:(20,0),end:(30,0))", "example {",
+      "group Deep1 {", "group Deep2 {", "group Deep3 {", "point DeepPoint = coordinate(x:18,y:19)",
+      "line DeepRail = segment(start:(20,10),end:(30,10))", "}", "}", "}", ...Array.from({length:depth},(_,i)=>`group G${i} {`),
+      "point A = coordinate(x:1,y:2)","point B = coordinate(x:6,y:2)", "line Rail = segment(start:(0,0),end:(10,0))", "point Inside = coordinate(x:8,y:9)",line,
+      ...(kind==="segment"?["point Dependent = offset(from: Trial#end,dx:1,dy:1)"]:kind==="offset"?["point Dependent = offset(from:Trial, dx:1,dy:1)"]:
+        kind==="parts"?["point Dependent = offset(from: Work.Top#end,dx:1,dy:1)"]:[]),
+      ...Array.from({length:depth},()=>"}"),"}",""].join("\n");
+    const completed=source.replace("<?>",replacement);
+    const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
+    const evaluate=async(c:LastGoodDslDocument,rust:ReturnType<typeof createRustStdioParityClient>)=>{
+       const e=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+       expect(e.errors).toEqual([]);
+       return [...e.computedGeometry.values()];
+    };
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const diag=host.diagnosticsStateFor(native);
+      const formal=saved&&diag.status==="current"&&diag.owner==="multi-document"?diag.snapshot.formalOutput?.compiled:
+        compileDslDocument(source,{sourcePurpose:"formal-output"});
+      if(!formal||!isLastGoodDslDocument(formal))throw Error("no formal compile");
+      const fg=await evaluate(formal,rust);
+      expect(fg.find(x=>x.name==="Outside")).toMatchObject({x:100,y:99});
+      expect(fg.some(x=>["Inside","Trial","Top","Dependent"].includes(x.name))).toBe(false);
+      const draft=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
+      await run();
+      const request=await vi.waitFor(()=>{
+        const q=replies().findLast(x=>x.type==="referencePickStartRequest");
+        if(!q)throw Error("no request");return q;
+      });
+      const result=request.graphSnapshot?.result;
+      expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>"});
+      if(!draft||result?.status!=="started")throw Error("no authorized draft/start");
+      const projected=draft.compiled.unassignedReferenceDraft?.compiled;
+      if(!projected||!isLastGoodDslDocument(projected))throw Error("no draft evaluation");
+      const pg=await evaluate(projected,rust);
+      expect(pg.find(g=>g.name==="Inside")).toMatchObject({x:8,y:9});
+      expect(pg.find(g=>g.name==="Outside")).toMatchObject({x:100,y:99});
+      expect(pg.some(g=>["Trial","Top","Dependent"].includes(g.name))).toBe(false);
+      const pick=result.candidateReferences.find(ref=>ref.base===replacement);
+      if(!pick)throw Error("no canonical local candidate");
+      expect([...result.candidateReferences, ...(result.browseReferences ?? [])].some(ref =>
+        /Outside|External|Deep/.test(ref.base) || ref.authoredMember !== undefined ||
+        ref.pointKey !== undefined || ref.occurrenceIndex !== undefined)).toBe(false);
+      const foreign = kind === "parts" || kind === "parts-point" ?
+        ["OutsideRail", "Deep1::Deep2::Deep3::DeepRail"] :
+        ["Outside", "OutsideRail#end", "Deep1::Deep2::Deep3::DeepPoint", ...(saved ? ["External.ExternalPoint"] : [])];
+      const evaluateCandidate = vi.fn((prepared: Parameters<typeof evaluatePreparedRust>[0]) =>
+        evaluatePreparedRust(prepared, rust.evaluateInput));
+      for (const replacement of foreign) {
+        expect(await host.verifyUnassignedReferencePickCompletion(native,
+          { range: proof, replacement }, evaluateCandidate)).toBe(false);
+      }
+      expect(evaluateCandidate).not.toHaveBeenCalled();
+      expect(await host.verifyUnassignedReferencePickCompletion(native,
+        { range: proof, replacement }, evaluateCandidate)).toBe(true);
+      expect(evaluateCandidate).toHaveBeenCalledOnce();
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+      await emit(result); await emit({...result,status:"confirmed",resultKind:"geometry",references:[pick]});
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
+      expect(doc.getText()).toBe(completed);
+      const after=await vi.waitFor(async()=>{
+        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==completed)throw Error("no exact post-edit authority");
+        return c;
+      });
+      const ag=await evaluate(after,rust);
+      if (kind === "parts-point") expect(ag.find(x=>x.name==="Top")).toMatchObject({kind:"point",x:13,y:9});
+      else expect(ag.find(x=>x.name==="Dependent")).toMatchObject(kind==="segment"?{x:7,y:3}:kind==="offset"?{x:3,y:5}:{x:16,y:1});
+      for(const name of ["Outside","Inside",...(saved?["ExternalPoint"]:[])]){
+        expect(ag.find(x=>x.name===name)).toEqual(pg.find(x=>x.name===name));
+        expect(ag.find(x=>x.name===name)).toBeDefined();
+      }
+      await undo();
+      expect(doc.getText()).toBe(source);
+    },undefined,undefined,library);
+  });
+  it.each([
+    "line Trial = segment(start: <?>, end: Rail)",
+    "point Trial = offset(from: <?>, dx: 1/0, dy: 0)",
+    "transformCopy Drop(startPoint: A, parts:[Top: <?>, Other: Missing])",
+    "point Trial = offset(from: <?>, dx:1, dy:0)\nline Also = segment(start: <?>, end:A)",
+    "if (true) {\npoint Trial = offset(from: <?>, dx:1,dy:0)\n}",
+    "group D1 {\ngroup D2 {\ngroup D3 {\npoint Trial = offset(from: <?>, dx:1,dy:0)\n}\n}\n}",
+    "extract Trial(source: <?>, parts:[Part: start..end])"
+  ])("#2693 Example without a local Module rejects ineligible sites %s",async line=>{
+    const source=["nui 1","example {","point A = coordinate(x:1,y:2)",
+      "line Rail = segment(start:(0,0),end:(10,0))",line,"}",""].join("\n");
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,patches})=>{
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to)).toBeNull();
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+    });
+  });
+
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
     ...[false, true].flatMap(example => [0, 1, 2].map(depth =>

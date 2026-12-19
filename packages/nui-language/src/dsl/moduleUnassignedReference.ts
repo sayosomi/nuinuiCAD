@@ -24,6 +24,8 @@ export type GraphUnassignedReferenceTarget = {
   exampleInstanceIds?: readonly string[];
   /** The Source slot is owned by this top-level Example, not by an instantiated Module body. */
   authoredExampleStatementId?: string;
+  /** This first Example-only slice uses whole ordinary geometry from that Example. */
+  ordinaryExampleCandidatesOnly?: true;
   /** This anchor releases a Text label only after validating its runtime drawable. */
   textLabelAnchor?: true;
 };
@@ -284,8 +286,28 @@ export const resolveGraphUnassignedReferences = (
   if (owner?.kind !== "example") return slots;
   const root = context.documentFor(context.rootDocumentId);
   const exampleId = root?.statementIdByStatementIndex.get(owner.exampleIndex);
-  if (!exampleId || slots.length !== 1 || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex ||
-      !root?.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId)) return [];
+  if (!exampleId || !root || slots.length !== 1 || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
+  const exampleOnly = !root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId);
+  if (exampleOnly) {
+    // Example can own these ordinary slots without declaring a Module. Keep
+    // the exact Example boundary and admit only the separately proven sites.
+    const slot = slots[0]!;
+    const supported = statement.kind === "element" ?
+      (statement.category === "line" && statement.construction === "segment" && slot.label === "start" ||
+        statement.category === "point" && statement.construction === "offset" && slot.label === "from") :
+      statement.kind === "extract" && statement.declaration === "transformCopy" &&
+        slot.label === "parts" && slot.structuredSlot?.field === "source";
+    if (!supported || root.statements[index] !== statement) return [];
+    let parent = statement.enclosing;
+    let groups = 0;
+    while (parent?.branch === "then" && parent.statementIndex !== owner.exampleIndex) {
+      const group = authored.statements[parent.statementIndex];
+      if (group?.kind !== "group" || root.statements[parent.statementIndex] !== group ||
+          !root.statementIdByStatementIndex.has(parent.statementIndex) || ++groups > 2) return [];
+      parent = group.enclosing;
+    }
+    if (parent?.branch !== "then" || parent.statementIndex !== owner.exampleIndex) return [];
+  }
   // The unfinished owner (and a copy's generated members) is withheld from
   // evaluation. Prove its other geometry arguments via the original binding
   // graph rather than treating their absence from the projection as success.
@@ -300,7 +322,8 @@ export const resolveGraphUnassignedReferences = (
     return !span || !slots.some(slot => span.segments.every(segment =>
       segment.from >= slot.range.from && segment.to <= slot.range.to));
   })) return [];
-  return slots.map(slot => ({ ...slot, authoredExampleStatementId: exampleId }));
+  return slots.map(slot => ({ ...slot, authoredExampleStatementId: exampleId,
+    ...(exampleOnly ? { ordinaryExampleCandidatesOnly: true as const } : {}) }));
 };
 
 /** Source-owned fixed inputs include the generated member rows of a copy head. */
