@@ -1402,7 +1402,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       !compilerEditingBlocked && !graphFramePinned && !canvasPresentation.isPinned &&
       canvasPresentation.hasCoherentSnapshot && !staleCanvasPresentation && !awaitingHostGraph &&
       evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, presentationCompiledDocumentRevision);
-    const copyFrameCurrent = copySurfaceCurrent && copyEligible;
+    const draftCopyFrameCurrent = referenceCopyReady && !canvasModalMode &&
+      multiDocumentRuntimePresentation?.unassignedReferenceDraft === true &&
+      !suppressUnverifiedGeometry && !graphFramePinned && !canvasPresentation.isPinned &&
+      canvasPresentation.hasCoherentSnapshot && !staleCanvasPresentation && !awaitingHostGraph &&
+      evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, presentationCompiledDocumentRevision) && copyEligible;
+    const copyFrameCurrent = (copySurfaceCurrent && copyEligible) || draftCopyFrameCurrent;
     const staleCopyFrame = stalePresentationIsCurrent && !suppressUnverifiedGeometry &&
       canvasPresentation.renderEvaluation === evaluation && canvasPresentation.hasCoherentSnapshot && !canvasModalMode && postCanvasReferenceCopy ? staleCanvasReferenceCopyFrame : null;
     const staleCopyStatus = useMemo(
@@ -1454,7 +1459,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const staleChoicePending = useRef(false);
     const staleChoiceMenuLive = useRef(false);
     const prepareOrdinaryCopy = useCallback((selectedElementId: string, forBatch = false): CanvasReferenceCopyPreparation | null => {
-      if (!postCanvasReferenceCopy || !copySurfaceCurrent || documentVersion === null || !hostRootDocumentId ||
+      if (!postCanvasReferenceCopy || (!copySurfaceCurrent && (forBatch || !draftCopyFrameCurrent)) || documentVersion === null || !hostRootDocumentId ||
           !surfaceFeedbackIncarnationId || (!forBatch && !copyFrameCurrent)) return null;
       if (canvasPresentation.renderEvaluation.mirrorCopyPreviews?.has(selectedElementId)) return null;
       const ui = useCadUiStore.getState();
@@ -1470,6 +1475,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (!forBatch && !canvasPresentation.renderEvaluation.computedGeometry.has(selectedElementId)) return null;
         const origin = runtime.moduleMaterialization?.originByRuntimeElementId.get(selectedElementId);
         if (origin && !origin.sourceDocumentId) return null;
+        if (draftCopyFrameCurrent && (forBatch || origin?.kind !== "moduleBody" ||
+            canvasPresentation.renderEvaluation.computedGeometry.get(selectedElementId)?.kind !== "line")) return null;
         return { hiddenLayerIds: copyHiddenLayerIds, identity: { ...identity, graph: {
           rootDocumentId: runtime.rootDocumentId,
           graphRevision: runtime.graphRevision,
@@ -1517,7 +1524,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       }, localLeaves } : null;
     }, [
       canvasPresentation.renderEvaluation, canvasReferenceCopyEvaluationRequestId, copyFrameCurrent, copySurfaceCurrent,
-      currentReferencePickContext, documentVersion, feedbackGraphHostDocumentUri, feedbackGraphRevision,
+      currentReferencePickContext, documentVersion, draftCopyFrameCurrent, feedbackGraphHostDocumentUri, feedbackGraphRevision,
       feedbackGraphSourceRevision, hasFeedbackGraphIdentity, copyHiddenLayerIds, hostRootDocumentId,
       multiDocumentRuntimePresentation, postCanvasReferenceCopy, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation

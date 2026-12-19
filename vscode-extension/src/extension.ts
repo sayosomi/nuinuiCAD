@@ -12,7 +12,7 @@ import {
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { canvasExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasPartialExampleTailPublicLineCopyLeaf, canvasExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { MAX_STALE_REFERENCE_COPY_CANDIDATES, validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
@@ -2360,6 +2360,40 @@ export const activate = (
       identity.localGraph?.sourceRevision === publication.graph.rootSource.sourceRevision;
   };
 
+  const partialCopySelectionByIdentity = new WeakMap<CanvasReferenceCopyIdentity, {
+    escaped: () => boolean;
+    generation: number;
+  }>();
+  const partialReferenceCopyAuthority = (session: DocumentSession, identity: CanvasReferenceCopyIdentity) => {
+    const host = activeVscodeMultiDocumentHost();
+    const state = host?.diagnosticsStateFor(session.document);
+    const runtime = currentCanvasGraphRuntimePublicationFor(session.document, state)?.canvasRuntime;
+    const escaped = referencePickFeature.currentDraftEscapeFor(session.document);
+    const observation = ordinaryDefinitionObservation(session);
+    const selection = observation?.nativeSelection;
+    const prior = partialCopySelectionByIdentity.get(identity);
+    if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
+        !runtime?.unassignedReferenceDraft || !runtime.evaluationOnly || !runtime.partialEvaluation ||
+        !identity.graph || identity.staleGraph || identity.localGraph || identity.localExample || identity.generated ||
+        identity.batchSelectionGeneration !== undefined ||
+        !escaped || observation?.documentVersion !== identity.documentVersion ||
+        observation.compiledDocumentRevision !== identity.graph.graphRevision ||
+        selection?.count !== 1 || selection.containsReadOnlyOrdinary !== true ||
+        observation.selectedElementIds[0] !== identity.runtimeElementId ||
+        (prior && (prior.escaped !== escaped || prior.generation !== selection.generation)) ||
+        referencePickFeature.isActiveFor(session.document) ||
+        !canvasReferenceCopyIdentityIsCurrent(session, identity)) return null;
+    const accepted = currentCanvasReferenceCopyGraph(session, identity);
+    if (!accepted || accepted.compiled !== state.snapshot.compiled) return null;
+    const compiled = accepted.compiled;
+    const origin = compiled.unassignedReferenceDraft?.compiled.moduleMaterialization
+      ?.originByRuntimeElementId.get(identity.runtimeElementId);
+    if (origin?.kind !== "moduleBody" || origin.sourceDocumentId !== identity.graph.sourceDocumentId ||
+        origin.sourceStatementId !== identity.graph.sourceStatementId ||
+        JSON.stringify(origin.instancePath) !== JSON.stringify(identity.graph.instancePath)) return null;
+    return { host, snapshot: state.snapshot, accepted, escaped, generation: selection.generation };
+  };
+
   const clearCanvasReferenceCopy = (session: DocumentSession): void => {
     session.staleCopyEvaluation = undefined;
     // Keep the existing diagnostic-request lifecycle and fingerprint unchanged.
@@ -4674,7 +4708,9 @@ export const activate = (
         publication === currentCanvasGraphRuntimePublicationFor(session.document));
     };
     session.referenceCopy = createCanvasReferenceCopyFeature({
-      current: identity => canvasReferenceCopyIdentityIsCurrent(session, identity),
+      current: identity => currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft
+        ? partialReferenceCopyAuthority(session, identity) !== null
+        : canvasReferenceCopyIdentityIsCurrent(session, identity),
       stagedAuthoredGeometry: identity => {
         // Formatting is owned by the same accepted compile as the copy
         // identity. Never select a grammar from a webview label or token.
@@ -4713,6 +4749,15 @@ export const activate = (
       active: () => canvasSessionForCommand() === session && session.panel.active,
       checkGraph: async identity => {
         const host = activeVscodeMultiDocumentHost();
+        if (currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft) {
+          const current = () => partialReferenceCopyAuthority(session, identity);
+          const authority = current();
+          if (!authority) return false;
+          const saved = await authority.host.verifySavedUnassignedPickGraph(session.document, authority.snapshot);
+          const now = current();
+          return Boolean(saved?.() && now?.snapshot === authority.snapshot &&
+            now?.accepted.result === authority.accepted.result);
+        }
         if (identity.staleGraph) {
           if (!host || !currentStaleCanvasReferenceCopy(session, identity)) return false;
           const state = host.diagnosticsStateFor(session.document);
@@ -5501,6 +5546,16 @@ export const activate = (
         if (message.type === "canvasReferenceCopyProof" && !session.referenceCopy.canPublish(message.generation)) return;
         const prepare = (member: CanvasReferenceCopyBatchMember, forBatch: boolean) => {
           const { identity } = member;
+          if (currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft) {
+            const authority = forBatch ? null : partialReferenceCopyAuthority(session, identity);
+            const accepted = authority?.accepted;
+            const leaf = accepted ? canvasPartialExampleTailPublicLineCopyLeaf(accepted.compiled,
+              accepted.result.decoded ??= evaluationPayloadToResult(accepted.result.payload), identity.runtimeElementId) : null;
+            if (authority && leaf) partialCopySelectionByIdentity.set(identity, {
+              escaped: authority.escaped, generation: authority.generation
+            });
+            return { identity, leaves: leaf ? [leaf] : [], privateModule: false, unsupported: false, displayName: undefined };
+          }
           // Admission and publish stay synchronous; publish still validates freshness
           // after leaf construction. Replay must not reconstruct graph candidates.
           let displayName = !identity.graph && typeof member.displayName === "string" ? member.displayName : undefined;

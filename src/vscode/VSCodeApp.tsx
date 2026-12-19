@@ -1438,10 +1438,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     };
   }, [currentGraphIsEvaluationOnly, currentHostSourceAuthorityFor]);
 
-  const postCanvasReferenceCopy = useCallback((message: CanvasReferenceCopyFromWebview) => {
-    if (!benchmarkConfig) api.postMessage(message);
-  }, [api, benchmarkConfig]);
-
   const currentCanvasReferenceCopyRuntime = useCallback((expectedVersion: number) => {
     const host = currentHostSourceAuthorityFor(expectedVersion);
     const publication = multiDocumentGraphPublicationRef.current;
@@ -2034,6 +2030,17 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       })
     });
   }, [api, currentAuthoritativeDocument, currentHostSourceAuthorityFor]);
+
+  const postCanvasReferenceCopy = useCallback((message: CanvasReferenceCopyFromWebview) => {
+    if (benchmarkConfig) return;
+    if (message.type === "canvasReferenceCopyProof" && message.identity?.graph &&
+        multiDocumentRuntimePresentationRef.current?.unassignedReferenceDraft) {
+      // A draft copy must name the selected drawable in the current delivered
+      // frame. Refresh that existing observation before publishing the proof.
+      publishCanvasObservation(message.identity.documentVersion);
+    }
+    api.postMessage(message);
+  }, [api, benchmarkConfig, publishCanvasObservation]);
 
   const applyPendingCoordinatePointConversionSelection = useCallback(() => {
     const pending = pendingCoordinatePointConversionSelectionRef.current;
