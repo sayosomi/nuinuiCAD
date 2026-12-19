@@ -27788,10 +27788,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       `const Turn: number = ${expression}`,
       "point After = coordinate(x: Turn, y: 12)",
       "point Tail = offset(from: After, dx: 3, dy: 5)",
+      ...(ordinal === 0 ? [
+        "const ReadX: number = After#x", "point FromProperty = coordinate(x: ReadX+1,y:13)"
+      ] : ["instance Follower = lib::Follow(X: Turn)"]),
       "instance Saved = lib::Mark()", ""
     ].join("\n");
     const exportedLibrary = library.replace("point Fixed = coordinate(x: 31,y:41)",
-      "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }");
+      "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }") +
+      "export module Follow(X: number) {\n point FollowingPoint = coordinate(x: X,y:14)\n}\n";
     const completedSource = source.replace("<?>", "A");
     const expected = ordinal === 0 ? 90 : 270;
     const evalDrawables = async (compiled: LastGoodDslDocument, rust: ReturnType<typeof createRustStdioParityClient>) => {
@@ -27816,7 +27820,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect([...draft.excludedStatementIds].map(id => {
         const index = opening.compiled.statementMap?.statementIndexByStatementId?.get(id);
         return index === undefined ? undefined : opening.compiled.statements[index]?.name;
-      }).sort()).toEqual(["After", "Tail", "Turn"]);
+      }).sort()).toEqual(ordinal === 0 ? ["After", "FromProperty", "ReadX", "Tail", "Turn"] : ["After", "Follower", "Tail", "Turn"]);
       const before = await evalDrawables(draft.compiled, rust);
       expect(before).toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: "point", name: "Fixed", x: 31, y: 41 }),
@@ -27865,7 +27869,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect.objectContaining({ kind: "point", name: "After", x: expected, y: 12 }),
         expect.objectContaining({ kind: "point", name: "Tail", x: expected + 3, y: 17 })
       ]));
-      expect(after.filter(g => g.name !== "After" && g.name !== "Tail")).toEqual(before);
+      expect(after.find(g => g.name === (ordinal === 0 ? "FromProperty" : "FollowingPoint"))).toMatchObject(ordinal === 0
+        ? { kind: "point", x: expected + 1, y: 13 } : { kind: "point", x: expected, y: 14 });
+      expect(after.filter(g => !["After", "Tail", "FromProperty", "FollowingPoint"].includes(g.name))).toEqual(before);
       await undo();
       expect(doc.getText()).toBe(source);
       if (ordinal === 0) {

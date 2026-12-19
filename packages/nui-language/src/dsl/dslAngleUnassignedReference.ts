@@ -16,6 +16,7 @@ import { resolveGraphUnassignedReferences, rootOrdinarySegmentDraftSlot, type Gr
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { projectUnassignedAuthoredStatements, sameRetainedEdges } from "./dslUnassignedReferenceProjection";
+import { projectSavedRootAngle } from "./dslSavedRootAngleProjection";
 import { UNASSIGNED_GEOMETRY_REFERENCE_CODE, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedReference";
 
 const simpleScalar = /^[+\-*/().\s\p{ID_Continue}]+$/u;
@@ -139,11 +140,11 @@ export const projectScalarGeometryUnassignedReference = (
     }
     if (statement.kind === "group" && !statement.attrs.length) { groups.add(at); continue; }
     if (statement.kind === "typedDeclaration" && !statement.exported && statement.valueType?.kind === "number" &&
-        (at === index || simpleScalar.test(statement.initializer) && !/[\p{ID_Continue}]\s*\(/u.test(statement.initializer))) continue;
+        (at === index || savedImports || simpleScalar.test(statement.initializer) && !/[\p{ID_Continue}]\s*\(/u.test(statement.initializer))) continue;
     if (statement.kind === "element" && !statement.exported && !statement.extractPart &&
       ["coordinate", "segment", "offset"].includes(statement.construction) &&
       statement.attrs.every(a => ["x", "y", "dx", "dy"].includes(a.key)
-        ? simpleScalar.test(a.value) && !/[\p{ID_Continue}]\s*\(/u.test(a.value)
+        ? savedImports || simpleScalar.test(a.value) && !/[\p{ID_Continue}]\s*\(/u.test(a.value)
         : ["from", "start", "end"].includes(a.key) && plainGeometryOperand.test(a.value))) continue;
     if (angle && !coordinate && !parent && statement.kind === "element" && !statement.exported && !statement.extractPart &&
         statement.type === "text" && statement.construction === "label") {
@@ -184,6 +185,8 @@ export const projectScalarGeometryUnassignedReference = (
         (d.code === "unexpected-token" || d.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE) &&
         d.physicalSpan.segments.every(segment => markerRanges.some(range =>
           segment.from >= range.from && segment.to <= range.to))))) return;
+  if (savedImports && context && root) return projectSavedRootAngle(authored, options, base, compile, context,
+    root, index, targets, retainedOperands);
   const elements = [...base.sourceElementsByStatementIndex.values()];
   const elementIdByStatementIndex = new Map([...base.sourceElementsByStatementIndex].map(([at, e]) => [at, e.id]));
   const analysis = analyzeTypedDeclarations({ statements: authored.statements, stableStatementIdByIndex: ids,
@@ -263,7 +266,7 @@ export const projectScalarGeometryUnassignedReference = (
   if (!compiled.document || compiled.diagnostics.some(d => d.severity === "error" || d.severity === "warning") ||
       [...projectedIds].some(([at, id]) => compiled.statementMap?.statementIdByStatementIndex?.get(at) !== id) ||
       compiled.scalarProgram?.statements.some(statement => affectedBindings.has(statement.bindingId))) return;
-  if ((rootOrdinary || savedImports) && (!compiled.typedDependencyGraph ||
+  if (rootOrdinary && (!compiled.typedDependencyGraph ||
       !sameRetainedEdges(graph.edges, compiled.typedDependencyGraph.edges, ids, projectedIds, excluded))) return;
   const retainedBindings = compiled.bindingAnalysis;
   for (const [reader, edges] of bindings?.graph.edgesByFromBindingId ?? []) {
@@ -272,20 +275,6 @@ export const projectScalarGeometryUnassignedReference = (
     const actual = retainedBindings?.graph.edgesByFromBindingId.get(reader)?.map(edge => edge.toBindingId) ?? [];
     if (expected.length !== actual.length || expected.some((id, i) => id !== actual[i])) return;
   }
-  const savedRootAnglePoints = savedImports ? new Map(authored.statements.flatMap((statement, at) => {
-    if (affected.has(at) || statement.enclosing || statement.kind !== "element" ||
-        statement.category !== "point" || statement.extractPart || !isUnassignedScalarGeometryName(statement.name)) return [];
-    const resolved = resolveSourceLexicalPath(namespace, index, { absolute: false, segments: [statement.name] });
-    const element = base.sourceElementsByStatementIndex.get(at);
-    const retainedIndex = retained.indexes.get(at);
-    return resolved.kind === "resolved" && resolved.declaration.kind === "geometry" &&
-      resolved.declaration.statement === statement && resolved.declaration.statementIndex === at &&
-      resolved.declaration.statementId === ids.get(at) && element && retainedIndex !== undefined &&
-      compiled.sourceElementsByStatementIndex.get(retainedIndex)?.id === element.id
-      ? [[statement.name, element.id] as const] : [];
-  })) : undefined;
-  if (savedImports && !savedRootAnglePoints?.size) return;
   return { targets, ids, draft: { compiled, excludedStatementIds: excluded, missingScalarGeometryOwnerStatementId: ids.get(index),
-    ...(initialBinding ? { missingScalarGeometryBindingId: initialBinding.id } : { missingScalarGeometryCoordinateId: coordinateId }),
-    ...(savedRootAnglePoints ? { savedRootAnglePoints } : {}) } };
+    ...(initialBinding ? { missingScalarGeometryBindingId: initialBinding.id } : { missingScalarGeometryCoordinateId: coordinateId }) } };
 };
