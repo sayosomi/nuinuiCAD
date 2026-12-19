@@ -1,3 +1,8 @@
+import { parseGeometryArrayExpression } from "./geometryArrayExpression";
+import type { GenericArraySourceTarget } from "./geometryArraySemanticAnalysis";
+import { parseDslConstructionInvocation } from "./dslCallParser";
+import type { DslArrayLiteralValue } from "./geometryArraySemantics";
+import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, type DslValueType } from "./dslValueTypes";
 import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -8,6 +13,7 @@ import type {
   ModuleGeometryPropertyReference,
   ModuleGeometryReferenceSemantic,
   ModuleGeometryReferenceSite,
+  ModuleGeometrySourceTarget,
   ModuleScalarExpressionSemantic,
   ModuleSemanticAnalysis
 } from "./moduleSemanticTypes";
@@ -31,6 +37,8 @@ export type DslAuthoredGeometrySemanticTarget =
     };
 
 type SourceRange = { from: number; to: number };
+const sameSpan = (a: { start: number; end: number }, b: { start: number; end: number }) =>
+  a.start === b.start && a.end === b.end;
 export type SemanticCandidate = DslAuthoredGeometrySemanticTarget & { range: SourceRange };
 
 export const sourceAndCompiledMatch = (source: SourceSnapshot, compiled: CompiledDslDocument): boolean =>
@@ -69,7 +77,8 @@ const addExpressionCandidates = (
   compiled: CompiledDslDocument,
   result: SemanticCandidate[],
   statementIndex: number,
-  expression: ModuleScalarExpressionSemantic
+  expression: ModuleScalarExpressionSemantic,
+  includeBuiltinLabels: boolean
 ) => {
   for (const reference of expression.geometryProperties) {
     const range = exactAuthoredGeometryRange(source, compiled, statementIndex, reference.span);
@@ -82,16 +91,25 @@ const addExpressionCandidates = (
       range
     });
   }
+  const topCall = includeBuiltinLabels && expression.ast.kind === "call" ? expression.ast : null;
   for (const argument of expression.geometryBuiltinArguments) {
     const range = exactAuthoredGeometryRange(source, compiled, statementIndex, argument.reference.span);
     if (!range) continue;
-    result.push({
+    const matchingArgs = topCall?.name === argument.builtinName ? topCall.args.filter(arg => arg.kind === "named" &&
+      sameSpan(arg.expression.span, argument.span) && sameSpan(argument.reference.span, argument.span)) : [];
+    const matched = matchingArgs.length === 1 ? matchingArgs[0] : null;
+    const named = matched?.kind === "named" && topCall?.args.filter(arg => arg.kind === "named" && arg.name === matched.name).length === 1
+      ? exactAuthoredGeometryRange(source, compiled, statementIndex, matched.nameSpan) : null;
+    const add = (range: SourceRange, label: boolean) => result.push({
       kind: "geometry-reference",
       sourceStatementIndex: statementIndex,
       reference: argument.reference,
       referenceText: source.normalizedSource.slice(range.from, range.to),
+      ...(label ? { exactOccurrence: "argument-label" as const } : {}),
       range
     });
+    add(range, false);
+    if (named) add(named, true);
   }
 };
 
@@ -136,6 +154,42 @@ const addRootCompiledGeometryPropertyCandidates = (
   }
 };
 
+const copyArrayMemberTarget = (
+  raw: GenericArraySourceTarget,
+  compiled: CompiledDslDocument,
+  analysis: ModuleSemanticAnalysis
+): ModuleGeometrySourceTarget | null => {
+  switch (raw.kind) {
+    case "geometry": {
+      const declaration = compiled.statements[raw.statementIndex];
+      if (declaration?.kind !== "element" || !isGeometryDeclarationCategory(declaration.category)) return null;
+      return { ...raw, kind: "sourceGeometry", geometryKind: declaration.category === "point" ? "point" : "line",
+        category: declaration.category };
+    }
+    case "geometryValue": {
+      const value = analysis.geometryValuesByStatementId.get(raw.statementId);
+      return value?.statementIndex === raw.statementIndex ? {
+        ...raw, declaredInterfaceType: value.declaredInterfaceType, backingTarget: value.backingTarget,
+        ...(value.identity ? { identity: value.identity } : {})
+      } : null;
+    }
+    case "moduleParameter":
+      return { ...raw, kind: "parameter", geometryKind: raw.interfaceType === "point" ? "point" : "line" };
+    case "deferredModuleExport": {
+      const instance = analysis.instancesByStatementId.get(raw.instanceStatementId);
+      const definitionId = instance?.callee?.definitionIdentity;
+      const definition = definitionId ? compiled.moduleRuntimeContext?.definitionFor(definitionId)
+        : instance?.callee && analysis.definitionsByStatementId.get(instance.callee.definitionStatementId);
+      const exported = definition?.exports.filter(item => item.kind === "geometry" && item.name === raw.exportName);
+      if (instance?.statementIndex !== raw.instanceStatementIndex || exported?.length !== 1) return null;
+      return { ...raw, expectedGeometryKind: raw.interfaceType === "point" ? "point" : "line",
+        ...(instance.identity ? { instanceIdentity: instance.identity } : {}),
+        ...(exported[0]?.exportedIdentity ? { exportedIdentity: exported[0].exportedIdentity } : {}) };
+    }
+    default: return null;
+  }
+};
+
 export const authoredGeometrySemanticCandidates = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
@@ -167,9 +221,74 @@ export const authoredGeometrySemanticCandidates = (
   const resolvedAuthoredReference = (reference: ModuleGeometryReferenceSemantic) =>
     reference.target && (reference.resolution === "resolved" || reference.resolution === "deferred");
 
+  const addTypedLiteral = (
+    statementIndex: number, statementId: string, text: string, valueSpan: { start: number; end: number },
+    expectedValueType: DslValueType, label: { start: number; end: number } | null,
+    retained?: DslArrayLiteralValue<GenericArraySourceTarget>
+  ) => {
+    const expectedType = dslRequiredValueTypeOf(expectedValueType);
+    if (!isDslArrayValueType(expectedType) || !isDslGeometryValueType(expectedType.elementType)) return;
+    const parsed = parseGeometryArrayExpression(text, undefined, analysis.stagedRootScalarReferenceRoles);
+    const literal = parsed.expression;
+    if (parsed.diagnostics.length || literal?.kind !== "literal") return;
+    const proof = retained ? null : compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis
+      ?.resolveTypedArrayLiteralAt({ statementIndex, statementId, expectedValueType, expectedType,
+        literal, expressionOffset: valueSpan.start });
+    const resolved = retained ?? (!proof?.diagnostics.length && proof?.value?.kind === "literal" ? proof.value : null);
+    if (!resolved || resolved.members.length !== literal.members.length) return;
+    for (const [ordinal, member] of resolved.members.entries()) {
+      const authored = literal.members[ordinal]!;
+      if (!isDslGeometryValueType(member.elementType) || authored.text !== member.sourceText ||
+          valueSpan.start + authored.span.start !== member.sourceSpan.start ||
+          valueSpan.start + authored.span.end !== member.sourceSpan.end) continue;
+      const target = copyArrayMemberTarget(member.target, compiled, analysis);
+      const point = member.elementType.kind === "point";
+      const reference: ModuleGeometryReferenceSemantic = { source: member.sourceText, span: member.sourceSpan,
+        expectedGeometryKind: point ? "point" : "line", valueType: member.elementType, target, coordinate: null,
+        role: point ? "pointReference" : "lineReferenceList", resolution: target ? "resolved" : "invalid" };
+      addReference(statementIndex, reference);
+      if (resolved.members.length === 1 && label && target) addReference(statementIndex, reference, label, "argument-label");
+    }
+  };
+
+  if (selection === "reference-copy") {
+    const moduleBody = new Set(analysis.definitions.flatMap(definition => definition.bodyStatements.map(body => body.statementIndex)));
+    for (const [index, statement] of compiled.statements.entries()) {
+      if (statement.kind !== "element" || statement.extractPart || moduleBody.has(index)) continue;
+      const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+      if (!statementId || statementIndexForId(compiled, statementId) !== index) continue;
+      const spec = constructionFor(statement.category, statement.construction);
+      for (const arg of spec?.args ?? []) {
+        if (arg.special !== "points") continue;
+        const attributes = statement.attrs.filter(attr => attr.key === arg.arg);
+        const attr = attributes.length === 1 ? attributes[0] : undefined;
+        const valueSpan = statement.payloadSpans[arg.arg];
+        if (!attr || !valueSpan || attr.valueStart !== valueSpan.start || attr.valueEnd !== valueSpan.end) continue;
+        addTypedLiteral(index, statementId, attr.value, valueSpan, { kind: "array", elementType: { kind: "point" } },
+          { start: attr.keyStart, end: attr.keyStart + attr.key.length });
+      }
+    }
+  }
+
   const addGeometrySite = (statementIndex: number, site: ModuleGeometryReferenceSite, siblings: readonly ModuleGeometryReferenceSite[]) => {
     if (site.runtimeOnly) return;
     const statement = compiled.statements[statementIndex];
+    if (selection === "reference-copy" && statement?.kind === "typedDeclaration" &&
+        isDslGeometryValueType(statement.valueType) && resolvedAuthoredReference(site.reference)) {
+      const init = statement.payloadSpans.initializer;
+      const value = analysis.geometryValuesByStatementIndex.get(statementIndex);
+      const text = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from)?.logicalText;
+      if (init && text && value?.construction && sameSpan(value.construction.span, init)) {
+        const parsed = parseDslConstructionInvocation(text.slice(init.start, init.end), { spanOffset: init.start });
+        const args = !parsed.diagnostics.length && parsed.invocation?.pureValueInterface === value.declaredInterfaceType
+          ? parsed.invocation.args : [];
+        const matching = args.filter(arg => arg.keySpan && sameSpan(arg.valueSpan, site.reference.span));
+        const arg = matching.length === 1 ? matching[0] : undefined;
+        if (arg?.keySpan && args.filter(other => other.key === arg.key).length === 1) {
+          addReference(statementIndex, site.reference, arg.keySpan, "argument-label");
+        }
+      }
+    }
     const containingArgs = includeExactSites && site.parameterKey && site.reference.role !== "lineReferenceList" &&
       resolvedAuthoredReference(site.reference) && statement?.kind === "element"
       // Match the compiler's whole typed operand span to the authored attribute,
@@ -177,7 +296,7 @@ export const authoredGeometrySemanticCandidates = (
       ? statement.attrs.filter(attr => attr.valueStart === site.span.start &&
         attr.valueEnd === site.span.end && attr.keyStart + attr.key.length < attr.valueStart)
       : [];
-    const listArg = selection === "reference-copy" && includeExactSites && site.reference.role === "lineReferenceList" &&
+    const listArg = selection === "reference-copy" && includeExactSites && (site.reference.role === "lineReferenceList" || site.parameterKey === "points") &&
       site.parameterKey && resolvedAuthoredReference(site.reference) && statement?.kind === "element"
       ? constructionFor(statement.category, statement.construction)?.args.find(arg =>
         (arg.parameterKey ?? arg.arg) === site.parameterKey) : undefined;
@@ -200,7 +319,7 @@ export const authoredGeometrySemanticCandidates = (
     }
   };
   const addExpression = (statementIndex: number, expression: ModuleScalarExpressionSemantic) =>
-    addExpressionCandidates(source, compiled, result, statementIndex, expression);
+    addExpressionCandidates(source, compiled, result, statementIndex, expression, selection === "reference-copy");
 
   for (const [statementId, sites] of analysis.rootGeometryReferencesByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
@@ -269,8 +388,7 @@ export const authoredGeometrySemanticCandidates = (
   }
   for (const instance of analysis.instancesByStatementId.values()) {
     for (const binding of instance.parameterBindings) {
-      if (!binding.value) continue;
-      if (binding.value.kind === "geometry") {
+      if (binding.value?.kind === "geometry") {
         const reference = binding.value.reference;
         const statement = compiled.statements[instance.statementIndex];
         const argument = statement?.kind === "moduleInstance" && binding.argumentIndex !== null
@@ -279,7 +397,17 @@ export const authoredGeometrySemanticCandidates = (
           binding.state === "supplied" && resolvedAuthoredReference(reference) ? argument?.labelSpan : undefined;
         addReference(instance.statementIndex, reference, reference.span, undefined, label ? true : undefined);
         if (label) addReference(instance.statementIndex, reference, label, "argument-label");
-      } else if (binding.value.kind === "scalar") addExpression(instance.statementIndex, binding.value.expression);
+      } else if (selection === "reference-copy" && (!binding.value || binding.value.kind === "collectionLiteral") &&
+          instance.calleeResolution === "resolved" && binding.state === "supplied" && binding.argumentIndex !== null && binding.parameterValueType) {
+        const expected = dslRequiredValueTypeOf(binding.parameterValueType);
+        const statement = compiled.statements[instance.statementIndex];
+        const argument = statement?.kind === "moduleInstance" ? statement.arguments[binding.argumentIndex] : undefined;
+        if (!isDslArrayValueType(expected) || !isDslGeometryValueType(expected.elementType) ||
+            !argument || argument.label !== binding.argumentLabel || !binding.argumentSpan ||
+            !sameSpan(binding.argumentSpan, argument.valueSpan)) continue;
+        addTypedLiteral(instance.statementIndex, instance.statementId, argument.value, argument.valueSpan,
+          binding.parameterValueType, argument.labelSpan, binding.value?.value);
+      } else if (binding.value?.kind === "scalar") addExpression(instance.statementIndex, binding.value.expression);
     }
   }
 

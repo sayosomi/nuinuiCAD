@@ -113,13 +113,16 @@ export const queryDslSourceGeometryReferenceCopy = (
   } : undefined;
   if (owner.kind === "module" && !lexicalModule) return [];
   if (target?.kind === "parameter") {
-    const lookup = lexicalModule && parsed && !parsed.path.absolute && !parsed.postfix?.length
+    const lookup = lexicalModule && parsed && !parsed.path.absolute && (property
+      ? parsed.postfix?.length === 1 && parsed.postfix[0]?.kind === "geometry" && target.geometryKind === "line"
+      : !parsed.postfix?.length)
       ? resolveModuleLexicalPath(lexicalModule, hit.index, parsed.path) : null;
     return lookup?.kind === "parameter" && lookup.definition.value.statementId === target.definitionStatementId &&
       lookup.parameter.index === target.parameterIndex &&
       (!target.definitionIdentity || (target.definitionIdentity.documentId === analysis?.documentId &&
         target.definitionIdentity.localIdentity === target.definitionStatementId))
-      ? [{ text: lookup.parameter.name, kind: "full" }] : [];
+      ? provedSpellings([lookup.parameter.name], false, parsed, path =>
+        path.segments.length === 1 && path.segments[0] === lookup.parameter.name) : [];
   }
 
   const member = parsed?.postfix?.[0]?.kind === "member" ? parsed.postfix[0].name : undefined;

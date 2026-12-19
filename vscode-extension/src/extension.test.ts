@@ -35354,3 +35354,71 @@ it.each([false, true])("#2682 registered saved generated endpoint and whole choi
     await rm(folder, { recursive: true, force: true });
   }
 });
+
+it("#2682 R1 registered labels, geometry-array members and symbolic parameter endpoint", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-r1-"));
+  const path = join(folder, "source.nui");
+  const source = [
+    "nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:20,y:0)",
+    "line L = segment(start:A,end:B)", "line N = segment(start:(0,5),end:(30,5))",
+    "const Measure: number = pathDistance(path:L,point1:A,point2:B)",
+    "const Origin: point = onLine(from:L#end,distance:5)",
+    "line Outline = polyline(points:[A, B],closed:false)",
+    "module M(Edge: line, Edges: line[]) {", "group G1 {", "group G2 {", "group G3 {",
+    "line L = segment(start:(5,10),end:(10,10))",
+    "point C = onLine(from:Edge#end,distance:5)", "}", "}", "}", "}",
+    "example {", "instance Single = M(Edge:L,Edges: [L])", "instance Multiple = M(Edge:N,Edges: [L, N])", "}"
+  ].join("\n");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const select = (token: string, delta: number) => {
+      const offset = source.indexOf(token);
+      expect(offset).toBeGreaterThanOrEqual(0);
+      const at = doc.positionAt(offset + delta);
+      editor.selection = { anchor: at, active: at, start: at, end: at };
+      editor.selections = [editor.selection];
+    };
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument))
+      .toMatchObject({ status: "current", documentVersion: doc.version }));
+    const copy = commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!;
+    for (const [token, delta, text] of [
+      ["path:L", 0, "::L"], ["path:L", 5, "::L"], ["point1:A", 0, "::A"], ["point2:B", 0, "::B"],
+      ["from:L#end", 0, "::L#end"], ["from:L#end", 5, "::L#end"],
+      ["[A, B]", 1, "::A"], ["[A, B]", 4, "::B"],
+      ["Edges: [L]", 0, "::L"], ["Edges: [L]", 8, "::L"],
+      ["[L, N]", 1, "::L"], ["[L, N]", 4, "::N"],
+      ["from:Edge#end", 0, "Edge#end"], ["from:Edge#end", 5, "Edge#end"]
+    ] as const) {
+      mocks.showQuickPick.mockClear();
+      mocks.writeReferenceClipboard.mockClear();
+      select(token, delta);
+      mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => items.find(item => item.text === text));
+      await copy();
+      expect.soft(mocks.showQuickPick, `${token}:${delta}`).toHaveBeenCalledTimes(1);
+      expect.soft(mocks.writeReferenceClipboard, `${token}:${delta}`).toHaveBeenCalledExactlyOnceWith(text);
+      if (text === "Edge#end") {
+        const items = mocks.showQuickPick.mock.calls[0]?.[0] as readonly { text?: string }[] | undefined;
+        expect.soft(items?.flatMap(item => item.text ? [item.text] : [])).toEqual(["Edge#end", "Edge"]);
+      }
+    }
+    for (const [token, delta] of [["points:[A, B]", 0], ["Edges: [L, N]", 0], ["distance:5", 0]] as const) {
+      mocks.showQuickPick.mockClear();
+      mocks.writeReferenceClipboard.mockClear();
+      select(token, delta);
+      await copy();
+      expect(mocks.showQuickPick).not.toHaveBeenCalled();
+      expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+    }
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});

@@ -124,6 +124,14 @@ export type GeometryArraySemanticAnalysis = {
     expression: GeometryArrayExpression;
     expressionOffset?: number;
   }) => ResolveDslArrayExpressionResult<GenericArraySourceTarget>;
+  resolveTypedArrayLiteralAt: (input: {
+    statementIndex: number;
+    statementId: string;
+    expectedType: DslArrayValueType;
+    expectedValueType: DslValueType;
+    literal: Extract<GeometryArrayExpression, { kind: "literal" }>;
+    expressionOffset: number;
+  }) => ResolveDslArrayExpressionResult<GenericArraySourceTarget>;
   moduleArgumentCollectionLiteralsByStatementIndex: ReadonlyMap<number, ReadonlyMap<number, DslArrayLiteralValue<GenericArraySourceTarget>>>;
   stagedAuthoredEndpoint?: true;
   resolveGeometryStageSelection?: GeometryArraySemanticAnalysisInput["resolveGeometryStageSelection"];
@@ -1366,6 +1374,21 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     );
   };
 
+  // Typed argument literals use their already-bound parameter schema. The
+  // declaration-oriented generic expression route excludes geometry arrays.
+  const resolveTypedArrayLiteralAt: GeometryArraySemanticAnalysis["resolveTypedArrayLiteralAt"] = ({
+    statementIndex, statementId, expectedType, expectedValueType, literal, expressionOffset
+  }) => resolveDslArrayExpression<GenericArraySourceTarget>({
+    expectedType,
+    expectedValueType,
+    expression: offsetExpression(literal, expressionOffset),
+    resolveMember: member => resolveGenericArrayMember(statementIndex, statementId, expectedType.elementType, member),
+    resolveArrayReference: (_sourceText, span) => ({
+      kind: "invalid",
+      diagnostic: { code: "array-reference-invalid", message: "array reference is not valid in a collection literal.", span }
+    })
+  });
+
   const resolveGenericArrayExpressionAt: GeometryArraySemanticAnalysis["resolveGenericArrayExpressionAt"] = ({
     statementIndex,
     statementId,
@@ -1742,21 +1765,13 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
           ));
           continue;
         }
-        const expression = offsetExpression(parsed.expression, argument.valueSpan.start);
-        const resolved = resolveDslArrayExpression<GenericArraySourceTarget>({
+        const resolved = resolveTypedArrayLiteralAt({
+          statementIndex,
+          statementId: statementIdAt(stableStatementIdByIndex, statementIndex, "module instance"),
           expectedType,
           expectedValueType: parameter.valueType ?? expectedType,
-          expression,
-          resolveMember: (member) => resolveGenericArrayMember(
-            statementIndex,
-            statementIdAt(stableStatementIdByIndex, statementIndex, "module instance"),
-            expectedType.elementType,
-            member
-          ),
-          resolveArrayReference: (_sourceText, sourceSpan) => ({
-            kind: "invalid",
-            diagnostic: { code: "array-reference-invalid", message: "array reference is not valid in a collection literal.", span: sourceSpan }
-          })
+          literal: parsed.expression,
+          expressionOffset: argument.valueSpan.start
         });
         for (const issue of resolved.diagnostics) {
           diagnostics.push(diagnostic(statement, issue.span, issue.code, issue.message, issue.presentation));
@@ -1800,6 +1815,7 @@ export const analyzeGeometryArraySemantics = (input: GeometryArraySemanticAnalys
     genericModuleParameters,
     genericModuleParametersBySlot,
     resolveGenericArrayExpressionAt,
+    resolveTypedArrayLiteralAt,
     moduleArgumentCollectionLiteralsByStatementIndex,
     ...(input.stagedAuthoredEndpoint ? { stagedAuthoredEndpoint: true as const } : {}),
     ...(input.resolveGeometryStageSelection

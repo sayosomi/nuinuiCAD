@@ -159,3 +159,64 @@ it("recompiles the same-name sibling counterexample and refuses the shorter wron
   expect(lookup(compile("Outer::Good::Same").compiled)).toEqual(lookup(compiled));
   expect(lookup(compile("Same").compiled)).toMatchObject({ kind: "sourceGeometry", statementId: "copy:9" });
 });
+
+it("copies schema-owned named operands in builtins and immutable constructions", () => {
+  const { at, compiled } = view([
+    "nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:20,y:0)",
+    "line L = segment(start:A,end:B)",
+    "const D: number = pathDistance(path:L,point1:A,point2:B)",
+    "const Origin: point = onLine(from:L#end,distance:5)"
+  ]);
+  expect(compiled.diagnostics).toEqual([]);
+  for (const [token, delta, expected] of [
+    ["path:L", 0, "::L"], ["path:L", 5, "::L"], ["point1:A", 0, "::A"],
+    ["point2:B", 0, "::B"], ["from:L#end", 0, "::L#end"], ["from:L#end", 5, "::L#end"]
+  ] as const) expect.soft(at(token, delta)).toContainEqual({ text: expected, kind: "full" });
+  expect(at("distance:5")).toEqual([]);
+});
+
+it("copies a typed line parameter endpoint as a symbolic authored reference", () => {
+  const { at, compiled } = view([
+    "nui 1", "module M(L: line) {", "group G {",
+    "point A = onLine(from:L#end,distance:5)", "}", "}",
+    "line One = segment(start:(0,0),end:(20,0))", "line Two = segment(start:(0,5),end:(30,5))",
+    "example {", "instance A = M(L:One)", "instance B = M(L:Two)", "}"
+  ]);
+  expect(compiled.diagnostics).toEqual([]);
+  expect.soft(at("from:L#end")).toEqual([{ text: "L#end", kind: "full" }, { text: "L", kind: "whole" }]);
+  expect(at("from:L#end", 5)).toEqual([{ text: "L#end", kind: "full" }, { text: "L", kind: "whole" }]);
+});
+
+it("projects ordinary point-list items and individual inline Module geometry-array items", () => {
+  const { at, compiled } = view([
+    "nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:20,y:0)",
+    "line L = segment(start:A,end:B)", "line N = segment(start:(0,5),end:(30,5))",
+    "line Outline = polyline(points:[A, B],closed:false)",
+    "module M(Edges: line[]) {", "point C = coordinate(x:1,y:2)", "}",
+    "example {", "instance Single = M(Edges: [L])", "instance Multiple = M(Edges: [L, N])", "}"
+  ]);
+  expect(compiled.diagnostics).toEqual([]);
+  expect.soft(at("[A, B]", 1)).toContainEqual({ text: "::A", kind: "full" });
+  expect.soft(at("[A, B]", 4)).toContainEqual({ text: "::B", kind: "full" });
+  expect.soft(at("points:")).toEqual([]);
+  expect.soft(at("Edges: [L])")).toContainEqual({ text: "::L", kind: "full" });
+  expect.soft(at("Edges: [L])", 8)).toContainEqual({ text: "::L", kind: "full" });
+  expect.soft(at("Edges: [L, N])")).toEqual([]);
+  expect.soft(at("[L, N]", 1)).toContainEqual({ text: "::L", kind: "full" });
+  expect(at("[L, N]", 4)).toContainEqual({ text: "::N", kind: "full" });
+});
+
+it("uses caller-local geometry for a typed literal, never a homonymous root or a callee's private line", () => {
+  const { at, compiled } = view([
+    "nui 1", "line L = segment(start:(0,0),end:(20,0))",
+    "module M(Edges: line[]) {", "line L = segment(start:(0,2),end:(30,2))", "}",
+    "example {", "group Caller {", "line L = segment(start:(0,3),end:(40,3))",
+    "instance Use = M(Edges: [L])", "}", "}"
+  ]);
+  expect(compiled.diagnostics).toEqual([]);
+  for (const offset of [0, 8]) {
+    expect(at("Edges: [L]", offset)).toEqual([
+      { text: "Caller::L", kind: "full" }, { text: "L", kind: "equivalent" }
+    ]);
+  }
+});
