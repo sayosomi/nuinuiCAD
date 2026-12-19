@@ -9,11 +9,12 @@ import { numericConstructionInputBindingIdFor, isRootNumericConstructionInputBin
 import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
 import { queryDslAuthoredStatementAtCaret } from "./dslNavigationQuery";
 import { parseDslSnapshot } from "./dslParser";
-import { formatDslReferencePath, readDslReferencePathSegments } from "./dslReferenceTokens";
+import { formatDslReferencePath, readDslReferencePathSegments, type DslReferencePath } from "./dslReferenceTokens";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey, type DslSemanticOccurrence } from "./dslSemanticOccurrenceIndex";
 import { resolveSourceLexicalPath, resolveSourceLexicalPathSegments, sourceDeclarationsInNamespace, type SourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
 import { DSL_INDENT } from "./dslTokens";
 import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
+import { modulePointArgumentMoveSites, modulePointExportMoveSites, type ModulePointMove } from "./dslMoveModulePointSites";
 import type { DslDiagnostic } from "./dslTypes";
 import type { OutputLayerReference } from "../model/cadDocumentTypes";
 
@@ -360,7 +361,8 @@ type PathSite = {
   from: number;
   end: number;
   statementIndex: number;
-  path: { absolute: boolean; segments: string[] };
+  path: DslReferencePath;
+  typedPointArgument?: true;
   target: SourceLexicalDeclaration;
   terminalIdentity: string;
 };
@@ -419,7 +421,9 @@ const provedMoveOccurrences = (compiled: CompiledDslDocument): readonly DslSeman
 /** Collect only path sites corroborated by both the physical semantic index
  * and the compiler lexical resolution for every token. Other index entries
  * remain in the exact unrewritten comparison; they are never rewritten. */
-const pathSites = (compiled: CompiledDslDocument, occurrences: readonly DslSemanticOccurrence[]): PathSite[] => {
+const pathSites = (
+  compiled: CompiledDslDocument, occurrences: readonly DslSemanticOccurrence[], pointMove?: ModulePointMove
+): PathSite[] => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return [];
   const source = compiled.spans.sourceMap.source;
@@ -485,10 +489,23 @@ const pathSites = (compiled: CompiledDslDocument, occurrences: readonly DslSeman
     const site = { from, end: ref.to, statementIndex, path, target, terminalIdentity: occurrenceKey(ref) };
     result.set(`${site.from}:${site.end}:${site.terminalIdentity}`, site);
   }
+  if (pointMove) for (const site of modulePointArgumentMoveSites(compiled, pointMove)) {
+    // One physical argument gets one proof, even if a generic reference
+    // occurrence also happened to witness the entire path.
+    for (const [key, existing] of result) {
+      if (existing.from === site.from && existing.end === site.end && existing.target.statementId === site.target.statementId) {
+        result.delete(key);
+      }
+    }
+    result.set(site.terminalIdentity, site);
+  }
   return [...result.values()];
 };
 
-const pathTo = (compiled: CompiledDslDocument, useIndex: number, target: SourceLexicalDeclaration, moduleId?: string): string | null => {
+const pathTo = (
+  compiled: CompiledDslDocument, useIndex: number, target: SourceLexicalDeclaration,
+  moduleId?: string, typedPointArgument?: true
+): string | null => {
   const owner = ordinaryOwner(compiled, target.statementIndex, Boolean(moduleId));
   if (!owner || owner.module?.id !== moduleId) return null;
   const parts = [...owner.groups.map(group => group.name), target.name];
@@ -500,6 +517,19 @@ const pathTo = (compiled: CompiledDslDocument, useIndex: number, target: SourceL
       const path = { absolute: false, segments: parts.slice(from) };
       const proof = resolveSourceLexicalPath(namespace, useIndex, path);
       if (proof.kind === "resolved" && proof.declaration.statementId === target.statementId) return formatDslReferencePath(path);
+    }
+    // The new scope root is legal only in the already-proven whole point
+    // argument. It is not a general fallback for an unproved reference.
+    if (typedPointArgument && parts.length === 1) {
+      const shadow = resolveSourceLexicalPath(namespace, useIndex, { absolute: false, segments: parts });
+      if (shadow.kind === "resolved" && shadow.declaration.kind === "moduleInstance") {
+        const path = { absolute: false, moduleBody: true as const, segments: ["module", target.name] };
+        const proof = resolveSourceLexicalPath(namespace, useIndex, path, { moduleBodyGeometry: true });
+        if (proof.kind === "resolved" && proof.declaration.statementId === target.statementId &&
+            proof.declaration.statement.kind === "element" && proof.declaration.statement.category === "point") {
+          return formatDslReferencePath(path);
+        }
+      }
     }
   } catch {
     return null;
@@ -634,10 +664,11 @@ const occurrencesMatch = (
   before: readonly DslSemanticOccurrence[],
   after: readonly DslSemanticOccurrence[],
   rewritten: readonly PathSite[],
-  projected: NonNullable<ReturnType<typeof projectMove>>
+  projected: NonNullable<ReturnType<typeof projectMove>>,
+  pointMove?: ModulePointMove
 ) => {
   const afterSitesByEnd = new Map<string, PathSite[]>();
-  for (const site of pathSites(projected.candidate, after)) {
+  for (const site of pathSites(projected.candidate, after, pointMove)) {
     const key = JSON.stringify([site.end, site.terminalIdentity]);
     const candidates = afterSitesByEnd.get(key) ?? [];
     candidates.push(site);
@@ -835,14 +866,22 @@ export const planMoveElementReferenceProof = (
   const provisional = projectMove(source, compiled, target, destinationId, [], true);
   const namespace = provisional?.candidate.sourceLexicalNamespace;
   if (!provisional || !namespace) return reject("source-boundary");
-  const oldSites = pathSites(compiled, before);
+  const movedStatement = compiled.statements[target.statementIndex];
+  const pointMove = target.module && destinationId === null && target.groups.length > 0 &&
+    movedStatement?.kind === "element" && movedStatement.category === "point" && !authoredFromPoint(movedStatement)
+    ? { moduleId: target.module.id, pointId: target.statementId } : undefined;
+  const exportSites = pointMove ? modulePointExportMoveSites(compiled, pointMove) : [];
+  const oldSites = pathSites(compiled, before, pointMove);
+  let rewritesModulePointSite = false;
   const declarationsById = new Map(namespace.allDeclarations.map(declaration => [declaration.statementId, declaration]));
   const rewritten: PathSite[] = [];
   const edits: PhysicalReplacement[] = [];
   for (const site of oldSites) {
     const useIndex = provisional.newStatementIndexByOld.get(site.statementIndex);
     if (useIndex === undefined) return reject("source-boundary");
-    const samePath = resolveSourceLexicalPath(namespace, useIndex, site.path);
+    const samePath = site.typedPointArgument
+      ? resolveSourceLexicalPath(namespace, useIndex, site.path, { moduleBodyGeometry: true })
+      : resolveSourceLexicalPath(namespace, useIndex, site.path);
     if (samePath.kind === "resolved" && samePath.declaration.statementId === site.target.statementId) continue;
     const targetDeclaration = declarationsById.get(site.target.statementId);
     if (!targetDeclaration) return reject("reference");
@@ -853,8 +892,11 @@ export const planMoveElementReferenceProof = (
     const authoredUseIndex = extractPart?.declarationIndex ?? site.statementIndex;
     const use = compiled.statements[authoredUseIndex];
     const useOwner = ordinaryOwner(compiled, authoredUseIndex);
+    const exportBacking = use?.kind === "moduleExportBlock" && site.target.statementId === pointMove?.pointId &&
+      exportSites.some(slot => slot.statementIndex === authoredUseIndex && slot.from === site.from && slot.end === site.end);
     if (!useOwner || useOwner.module?.id !== target.module?.id ||
-        !["element", "typedDeclaration", ...(target.module ? ["extract"] : [])].includes(use?.kind ?? "")) return reject("dependent-operation");
+        (!exportBacking && !site.typedPointArgument &&
+          !["element", "typedDeclaration", ...(target.module ? ["extract"] : [])].includes(use?.kind ?? ""))) return reject("dependent-operation");
     if (use?.kind === "extract") {
       const sourceSpan = use.declaration === "extract" ? use.payloadSpans.source : undefined;
       const physical = sourceSpan ? exactPhysicalSpan(compiled.spans, use, sourceSpan) : null;
@@ -864,8 +906,9 @@ export const planMoveElementReferenceProof = (
     }
     const authoredNewIndex = provisional.newStatementIndexByOld.get(authoredUseIndex);
     if (authoredNewIndex === undefined) return reject("source-boundary");
-    const text = pathTo(provisional.candidate, authoredNewIndex, targetDeclaration, target.module?.id);
+    const text = pathTo(provisional.candidate, authoredNewIndex, targetDeclaration, target.module?.id, site.typedPointArgument);
     if (!text) return reject("reference");
+    rewritesModulePointSite ||= exportBacking || site.typedPointArgument === true;
     affectedStatements.add(site.statementIndex);
     affectedStatements.add(site.target.statementIndex);
     rewritten.push(site);
@@ -880,11 +923,25 @@ export const planMoveElementReferenceProof = (
     ? moduleMoveRuntimeRefusal(compiled, projected.candidate, target, destinationId)
     : inheritedPresentationMatches(compiled, projected.candidate, target, moved) ? null : "drawing-gate";
   if (runtimeRefusal) return reject(runtimeRefusal);
+  // The newly admitted public/typed point move must not change its Layer.
+  // Check authored identities too: an unmaterialized Module Layer must not
+  // be mistaken for an equal default in the host presentation projection.
+  if (rewritesModulePointSite) {
+    const prior = compiled.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
+    const current = projected.candidate.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
+    const priorPoint = prior?.get(target.statementIndex);
+    const nextPoint = current?.get(moved);
+    if (!priorPoint || !nextPoint || priorPoint.explicit !== nextPoint.explicit ||
+        (priorPoint.explicit ? priorPoint.layerIdentity !== nextPoint.layerIdentity
+          : target.groups.some(group => prior?.get(group.statementIndex)?.explicit))) return reject("drawing-gate");
+  }
   const oldGraph = graphProof(compiled, Boolean(target.module));
   const newGraph = graphProof(projected.candidate, Boolean(target.module));
   if (!oldGraph || !newGraph || oldGraph.length !== newGraph.length || oldGraph.some((edge, index) => edge !== newGraph[index])) return reject("dependent-operation");
   if (!preservesOutputOwners(compiled, projected)) return reject("dependent-operation");
   if (!preservesDiagnostics(compiled, projected, affectedStatements)) return reject("diagnostic");
+  if (pointMove && JSON.stringify(exportSites.map(site => site.identity)) !==
+      JSON.stringify(modulePointExportMoveSites(projected.candidate, pointMove).map(site => site.identity))) return reject("reference");
   const after = provedMoveOccurrences(projected.candidate);
-  return occurrencesMatch(before, after, rewritten, projected) ? projected : reject("reference");
+  return occurrencesMatch(before, after, rewritten, projected, pointMove) ? projected : reject("reference");
 };
