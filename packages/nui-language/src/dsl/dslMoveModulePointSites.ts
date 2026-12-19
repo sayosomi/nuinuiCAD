@@ -16,6 +16,7 @@ type PointArgumentSite = {
   target: SourceLexicalDeclaration;
   terminalIdentity: string;
   typedPointArgument: true;
+  label: string;
 };
 
 const sameSpan = (a: DslSpan | null | undefined, b: DslSpan) => a?.start === b.start && a.end === b.end;
@@ -36,12 +37,13 @@ const pointMoveAuthority = (compiled: CompiledDslDocument, move: ModulePointMove
 /** The supplied argument binding is authoritative even where the generic
  * occurrence index does not enumerate the qualified expression as a path.
  * Prove its complete value, not the formal label or a geometry subexpression. */
-export const modulePointArgumentMoveSites = (compiled: CompiledDslDocument, move: ModulePointMove): readonly PointArgumentSite[] => {
+export const modulePointArgumentMoveSites = (compiled: CompiledDslDocument, move: ModulePointMove) => {
+  const whole: PointArgumentSite[] = [];
+  const compound: { from: number; statementIndex: number; label: string; basePath: DslReferencePath }[] = [];
   const owner = pointMoveAuthority(compiled, move);
   const namespace = compiled.sourceLexicalNamespace;
-  if (!owner || !namespace) return [];
+  if (!owner || !namespace) return { whole, compound };
   const { runtime, root, analysis, source, sourceRevision } = owner;
-  const sites: PointArgumentSite[] = [];
   for (const instance of analysis.instances) {
     const statementIndex = instance.statementIndex;
     const use = compiled.statements[statementIndex];
@@ -66,16 +68,44 @@ export const modulePointArgumentMoveSites = (compiled: CompiledDslDocument, move
           binding.argumentLabel !== arg.label || binding.parameterName !== formal.name ||
           !sameSpan(binding.argumentSpan, arg.valueSpan)) continue;
       const ref = binding.value.reference;
-      const target = ref.target;
       if (ref.source !== arg.value || ref.resolution !== "resolved" || ref.expectedGeometryKind !== "point" ||
-          !sameSpan(ref.span, arg.valueSpan) || ref.coordinate !== null || target?.kind !== "sourceGeometry" ||
-          target.geometryKind !== "point" || target.pointKey !== undefined ||
-          target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
-          target.statementId !== move.pointId || root.statementIdByStatementIndex.get(target.statementIndex) !== move.pointId) continue;
+          !sameSpan(ref.span, arg.valueSpan) || ref.coordinate !== null) continue;
       const physical = exactPhysicalSpan(compiled.spans, use, arg.valueSpan);
       const span = physical?.segments[0];
-      if (!span || physical.sourceRevision !== sourceRevision || physical.segments.length !== 1 ||
-          source.slice(span.from, span.to) !== arg.value) continue;
+      if (!span || physical.sourceRevision !== sourceRevision) continue;
+      const matchesMovedPoint = (reference: typeof ref) => {
+        const target = reference.target;
+        return reference.resolution === "resolved" && reference.expectedGeometryKind === "point" &&
+          target?.kind === "sourceGeometry" && target.geometryKind === "point" && target.pointKey === undefined &&
+          target.stagePath?.length === 1 && target.stagePath[0] === "final" &&
+          target.statementId === move.pointId && root.statementIdByStatementIndex.get(target.statementIndex) === move.pointId
+          ? target : null;
+      };
+      if (ref.target?.kind === "geometryValue") {
+        // This synthetic value belongs to this physical argument, not to an authored
+        // geometry declaration. Its canonical base can locate a refusal, never a rewrite.
+        const inline = analysis.geometryValuesByStatementId.get(ref.target.statementId);
+        const construction = inline?.construction;
+        if (!inline?.inlinePointOffset || inline.statementIndex !== statementIndex ||
+            inline.ownerModuleDefinitionStatementId !== move.moduleId || construction?.kind !== "offsetPoint") continue;
+        const base = construction.from;
+        const target = matchesMovedPoint(base);
+        const basePhysical = exactPhysicalSpan(compiled.spans, use, base.span);
+        const baseSpan = basePhysical?.segments[0];
+        if (!target || basePhysical?.sourceRevision !== sourceRevision || basePhysical.segments.length !== 1 ||
+            !baseSpan || baseSpan.from < span.from || baseSpan.to > physical.segments.at(-1)!.to ||
+            source.slice(baseSpan.from, baseSpan.to) !== base.source) continue;
+        const parsed = parseDslSourceReference(base.source);
+        if (parsed.kind !== "valid" || parsed.reference.pathText !== base.source ||
+            parsed.reference.property !== null || parsed.reference.occurrenceRange !== null) continue;
+        const proof = resolveSourceLexicalPath(namespace, statementIndex, parsed.reference.path, { moduleBodyGeometry: true });
+        if (proof.kind !== "resolved" || proof.declaration.statementId !== move.pointId ||
+            proof.declaration.statementIndex !== target.statementIndex) continue;
+        compound.push({ from: span.from, statementIndex, label: formal.name, basePath: parsed.reference.path });
+        continue;
+      }
+      const target = matchesMovedPoint(ref);
+      if (!target || physical.segments.length !== 1 || source.slice(span.from, span.to) !== arg.value) continue;
       const parsed = parseDslSourceReference(arg.value);
       if (parsed.kind !== "valid" || parsed.reference.pathText !== arg.value ||
           parsed.reference.property !== null || parsed.reference.occurrenceRange !== null ||
@@ -86,12 +116,12 @@ export const modulePointArgumentMoveSites = (compiled: CompiledDslDocument, move
           declaration.declaration.statement.kind !== "element" || declaration.declaration.statement.category !== "point" ||
           declaration.declaration.statementId !== move.pointId ||
           declaration.declaration.statementIndex !== target.statementIndex) continue;
-      sites.push({ from: span.from, end: span.to, statementIndex, path, target: declaration.declaration,
+      whole.push({ from: span.from, end: span.to, statementIndex, path, target: declaration.declaration,
         terminalIdentity: JSON.stringify(["supplied-point", move.pointId, instance.statementId,
-          identity.documentId, identity.localIdentity, formal.parameterIndex, formal.name]), typedPointArgument: true });
+          identity.documentId, identity.localIdentity, formal.parameterIndex, formal.name]), typedPointArgument: true, label: formal.name });
     }
   }
-  return sites;
+  return { whole, compound };
 };
 
 /** An explicit declaration-backed point export has an independent public

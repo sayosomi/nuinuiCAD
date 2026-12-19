@@ -422,7 +422,8 @@ const provedMoveOccurrences = (compiled: CompiledDslDocument): readonly DslSeman
  * and the compiler lexical resolution for every token. Other index entries
  * remain in the exact unrewritten comparison; they are never rewritten. */
 const pathSites = (
-  compiled: CompiledDslDocument, occurrences: readonly DslSemanticOccurrence[], pointMove?: ModulePointMove
+  compiled: CompiledDslDocument, occurrences: readonly DslSemanticOccurrence[],
+  pointArguments: readonly PathSite[] = []
 ): PathSite[] => {
   const namespace = compiled.sourceLexicalNamespace;
   if (!namespace) return [];
@@ -489,7 +490,7 @@ const pathSites = (
     const site = { from, end: ref.to, statementIndex, path, target, terminalIdentity: occurrenceKey(ref) };
     result.set(`${site.from}:${site.end}:${site.terminalIdentity}`, site);
   }
-  if (pointMove) for (const site of modulePointArgumentMoveSites(compiled, pointMove)) {
+  for (const site of pointArguments) {
     // One physical argument gets one proof, even if a generic reference
     // occurrence also happened to witness the entire path.
     for (const [key, existing] of result) {
@@ -668,7 +669,8 @@ const occurrencesMatch = (
   pointMove?: ModulePointMove
 ) => {
   const afterSitesByEnd = new Map<string, PathSite[]>();
-  for (const site of pathSites(projected.candidate, after, pointMove)) {
+  const pointArguments = pointMove && modulePointArgumentMoveSites(projected.candidate, pointMove).whole;
+  for (const site of pathSites(projected.candidate, after, pointArguments)) {
     const key = JSON.stringify([site.end, site.terminalIdentity]);
     const candidates = afterSitesByEnd.get(key) ?? [];
     candidates.push(site);
@@ -818,14 +820,22 @@ const preservesDiagnostics = (
 
 export type MoveElementRefusal = "stale" | "collision" | "source-boundary" | "reference" | "drawing-gate" | "module-execution" | "dependent-operation" | "diagnostic";
 
+export type MoveElementRefusalDetail =
+  | { kind: "compound-point-argument" | "point-argument"; from: number; label: string }
+  | { kind: "public-point-reference"; from: number };
+
 export const planMoveElementReferenceProof = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   target: MoveElementSource,
   destinationId: string | null,
-  onRefusal?: (reason: MoveElementRefusal) => void
+  onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ) => {
-  const reject = (reason: MoveElementRefusal): null => { onRefusal?.(reason); return null; };
+  const reject = (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail): null => {
+    if (detail) onRefusal?.(reason, detail);
+    else onRefusal?.(reason);
+    return null;
+  };
   if (!cleanSource(source, compiled) ||
       compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
       (target.module ? ordinaryOwner(compiled, target.statementIndex)?.module?.id !== target.module.id ||
@@ -871,7 +881,16 @@ export const planMoveElementReferenceProof = (
     movedStatement?.kind === "element" && movedStatement.category === "point" && !authoredFromPoint(movedStatement)
     ? { moduleId: target.module.id, pointId: target.statementId } : undefined;
   const exportSites = pointMove ? modulePointExportMoveSites(compiled, pointMove) : [];
-  const oldSites = pathSites(compiled, before, pointMove);
+  const argumentSites = pointMove && modulePointArgumentMoveSites(compiled, pointMove);
+  if (pointMove && argumentSites) for (const site of argumentSites.compound) {
+    const useIndex = provisional.newStatementIndexByOld.get(site.statementIndex);
+    const proof = useIndex === undefined ? null
+      : resolveSourceLexicalPath(namespace, useIndex, site.basePath, { moduleBodyGeometry: true });
+    if (proof?.kind !== "resolved" || proof.declaration.statementId !== pointMove.pointId) {
+      return reject("reference", { kind: "compound-point-argument", from: site.from, label: site.label });
+    }
+  }
+  const oldSites = pathSites(compiled, before, argumentSites?.whole);
   let rewritesModulePointSite = false;
   const declarationsById = new Map(namespace.allDeclarations.map(declaration => [declaration.statementId, declaration]));
   const rewritten: PathSite[] = [];
@@ -892,11 +911,13 @@ export const planMoveElementReferenceProof = (
     const authoredUseIndex = extractPart?.declarationIndex ?? site.statementIndex;
     const use = compiled.statements[authoredUseIndex];
     const useOwner = ordinaryOwner(compiled, authoredUseIndex);
-    const exportBacking = use?.kind === "moduleExportBlock" && site.target.statementId === pointMove?.pointId &&
+    const exportReference = use?.kind === "moduleExportBlock" && site.target.statementId === pointMove?.pointId
+      ? { kind: "public-point-reference" as const, from: site.from } : undefined;
+    const exportBacking = exportReference &&
       exportSites.some(slot => slot.statementIndex === authoredUseIndex && slot.from === site.from && slot.end === site.end);
     if (!useOwner || useOwner.module?.id !== target.module?.id ||
         (!exportBacking && !site.typedPointArgument &&
-          !["element", "typedDeclaration", ...(target.module ? ["extract"] : [])].includes(use?.kind ?? ""))) return reject("dependent-operation");
+          !["element", "typedDeclaration", ...(target.module ? ["extract"] : [])].includes(use?.kind ?? ""))) return reject("dependent-operation", exportReference);
     if (use?.kind === "extract") {
       const sourceSpan = use.declaration === "extract" ? use.payloadSpans.source : undefined;
       const physical = sourceSpan ? exactPhysicalSpan(compiled.spans, use, sourceSpan) : null;
@@ -907,7 +928,13 @@ export const planMoveElementReferenceProof = (
     const authoredNewIndex = provisional.newStatementIndexByOld.get(authoredUseIndex);
     if (authoredNewIndex === undefined) return reject("source-boundary");
     const text = pathTo(provisional.candidate, authoredNewIndex, targetDeclaration, target.module?.id, site.typedPointArgument);
-    if (!text) return reject("reference");
+    if (!text) {
+      const argument = site.typedPointArgument && argumentSites
+        ? argumentSites.whole.find(value => value.terminalIdentity === site.terminalIdentity) : undefined;
+      return reject("reference", argument
+        ? { kind: "point-argument", from: argument.from, label: argument.label }
+        : exportReference);
+    }
     rewritesModulePointSite ||= exportBacking || site.typedPointArgument === true;
     affectedStatements.add(site.statementIndex);
     affectedStatements.add(site.target.statementIndex);
@@ -940,8 +967,13 @@ export const planMoveElementReferenceProof = (
   if (!oldGraph || !newGraph || oldGraph.length !== newGraph.length || oldGraph.some((edge, index) => edge !== newGraph[index])) return reject("dependent-operation");
   if (!preservesOutputOwners(compiled, projected)) return reject("dependent-operation");
   if (!preservesDiagnostics(compiled, projected, affectedStatements)) return reject("diagnostic");
-  if (pointMove && JSON.stringify(exportSites.map(site => site.identity)) !==
-      JSON.stringify(modulePointExportMoveSites(projected.candidate, pointMove).map(site => site.identity))) return reject("reference");
+  if (pointMove) {
+    const projectedExports = modulePointExportMoveSites(projected.candidate, pointMove);
+    const changedExport = exportSites.find((site, index) => site.identity !== projectedExports[index]?.identity);
+    if (changedExport || exportSites.length !== projectedExports.length) {
+      return reject("reference", changedExport && { kind: "public-point-reference", from: changedExport.from });
+    }
+  }
   const after = provedMoveOccurrences(projected.candidate);
   return occurrencesMatch(before, after, rewritten, projected, pointMove) ? projected : reject("reference");
 };

@@ -4,6 +4,7 @@ import {
   queryMoveElementDestinations,
   queryMoveElementSource,
   type MoveElementRefusal,
+  type MoveElementRefusalDetail,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
 import { applyLineSplices } from "@nuinuicad/nui-language/document";
@@ -14,7 +15,7 @@ import {
 } from "./languageAnalysisSession";
 import { nativeShowQuickPick } from "./nativeQuickInput";
 import { isWritableNuiSourceEditor } from "./sourceEditorAvailability";
-import { normalizedOffsetFromRaw, normalizedSourceFor } from "./sourceOffsetAdapter";
+import { normalizedOffsetFromRaw, normalizedSourceFor, rawOffsetFromNormalized } from "./sourceOffsetAdapter";
 import { applySourceLineSplices } from "./textDocumentLineSplices";
 
 export const VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID = "nuinuiCAD.moveElementToGroup";
@@ -103,9 +104,35 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       if (!picked) return;
       if (!choices.includes(picked) || !current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();
       let refusal: MoveElementRefusal | undefined;
-      const plan = planMoveElementReferenceProof(source, compiled, target, picked.destination.id, reason => { refusal = reason; });
+      let detail: MoveElementRefusalDetail | undefined;
+      const plan = planMoveElementReferenceProof(source, compiled, target, picked.destination.id, (reason, site) => {
+        refusal = reason;
+        detail = site;
+      });
       if (!plan) {
         if (refusal === "stale") return stale();
+        if (detail) {
+          const position = document.positionAt(rawOffsetFromNormalized(raw, detail.from));
+          const line = position.line + 1;
+          const column = position.character + 1;
+          if (detail.kind === "compound-point-argument") {
+            warn(
+              `The argument “${detail.label}” (line ${line}, column ${column}) uses the moved point in an expression. Only a standalone point reference can be rewritten. Nothing was changed.`,
+              `引数「${detail.label}」（${line}行${column}列）は移動する点を含む式です。点の参照を単独で指定した場合にのみ書き換えられます。 変更はありません。`
+            );
+          } else if (detail.kind === "point-argument") {
+            warn(
+              `The point argument “${detail.label}” (line ${line}, column ${column}) could not be rewritten safely. Nothing was changed.`,
+              `点の引数「${detail.label}」（${line}行${column}列）を安全に書き換えられませんでした。 変更はありません。`
+            );
+          } else {
+            warn(
+              `The public point reference at line ${line}, column ${column} could not be rewritten safely. Nothing was changed.`,
+              `${line}行${column}列の公開点の参照を安全に書き換えられませんでした。 変更はありません。`
+            );
+          }
+          return;
+        }
         const why: Record<Exclude<MoveElementRefusal, "stale">, readonly [string, string]> = {
           collision: ["The destination already has a declaration with this name.", "移動先に同じ名前の宣言があります。"],
           "source-boundary": ["The declaration could not be moved as a single Source block.", "宣言をひとつのSourceブロックとして移動できません。"],
