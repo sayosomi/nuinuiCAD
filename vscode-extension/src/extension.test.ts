@@ -27927,6 +27927,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
 
   const moduleAngleInput = (depth: number, ordinal: number, calls: readonly string[], fixedOverride?: string) => {
     const fixed = fixedOverride ?? "B";
+    const scalarReader = depth === 2 && ordinal === 0;
     const expression = ordinal === 0 ? `angle(<?>, ${fixed})` : `angle(${fixed}, <?>)`;
     const exampleReader = calls.length === 1 && calls[0] === "instance Live = Draft()";
     const after = [...Array.from({ length: depth }, (_, index) => `Level${index}`), "After"].join("::");
@@ -27943,22 +27944,24 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point Tail = coordinate(x: Measured+3, y: 17)",
       "point C = coordinate(x: Turn,y:0)", "line MeasuredLine = segment(start:A,end:C)",
       'text MeasuredLength = label(text: "${MeasuredLine#length}",anchor:B,size:3)',
-      "instance Follower = lib::Follow(X: Turn)", "point Kept = coordinate(x: 8,y: 11)",
+      "instance Follower = lib::Follow(X: Turn)",
+      ...(exampleReader ? ["point FollowerRead = coordinate(x: Follower.Output#x + 4,y:14)"] : []),
+      "point Kept = coordinate(x: 8,y: 11)",
       ...Array.from({ length: depth }, () => "}"),
-      ...(exampleReader ? [`export { Public: ${after} }`] : []),
+      ...(exampleReader ? [`export { Public: ${after}${scalarReader ? ", Direction: Level0::Level1::Turn" : ""} }`] : []),
       "}", "example {", ...calls,
       ...(exampleReader ? ["group Readback {",
         ...(ordinal === 1 && depth === 2 ? ["const PublicX: number = Live.Public#x",
           "point Reader = coordinate(x: PublicX+1,y:13)"] : depth === 1 ?
           ["point Reader = offset(from: Live.Public, dx:1, dy:1)"] :
-          ["point Reader = coordinate(x: Live.Public#x + 1,y:13)"]),
+          [`point Reader = coordinate(x: ${scalarReader ? "Live.Direction" : "Live.Public#x"} + 1,y:13)`]),
         "point ReaderTail = offset(from: Reader, dx:2, dy:3)", "}"] : []),
       "instance Saved = lib::Mark()",
       ...(exampleReader ? ["point SavedRead = coordinate(x: Saved.Public#x,y:41)"] : []), "}", ""
     ].join("\n");
   };
   const moduleAngleLibrary = library.replace("point Fixed = coordinate(x: 31,y:41)",
-    "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }") + "export module Follow(X: number) {\n point FollowingPoint = coordinate(x:X,y:14)\n}\n";
+    "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }") + "export module Follow(X: number) {\n point FollowingPoint = coordinate(x:X,y:14)\n export { Output: FollowingPoint }\n}\n";
   it.each([[0, 0, 90], [1, 1, 270], [2, 0, 90], [2, 1, 270]] as const)(
     "#2628 saved Module angle uses the exact direct occurrence at depth %s, operand %s",
     async (depth, ordinal, angle) => {
@@ -27978,7 +27981,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect([...draft.excludedStatementIds].map(id => {
           const at = authored.compiled.statementMap?.statementIndexByStatementId?.get(id);
           return at === undefined ? undefined : authored.compiled.statements[at]?.name;
-        }).sort()).toEqual(["After", "C", "Follower", "Measured", "MeasuredLength", "MeasuredLine",
+        }).sort()).toEqual(["After", "C", "Follower", "FollowerRead", "Measured", "MeasuredLength", "MeasuredLine",
           ...(ordinal === 1 && depth === 2 ? ["PublicX"] : []), "Reader", "ReaderTail", "Tail", "Turn"]);
         const evaluate = async (compiled: LastGoodDslDocument) => {
           const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
@@ -28031,9 +28034,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(after.find(g => g.name === "Tail")).toMatchObject({ kind: "point", x: angle+3, y: 17 });
         expect(after.find(g => g.name === "MeasuredLength")).toMatchObject({ kind: "text", text: String(angle) });
         expect(after.find(g => g.name === "FollowingPoint")).toMatchObject({ kind: "point", x: angle, y: 14 });
+        expect(after.find(g => g.name === "FollowerRead")).toMatchObject({ kind: "point", x: angle+4, y: 14 });
         expect(after.find(g => g.name === "Reader")).toMatchObject({ kind: "point", x: angle+1, y: 13 });
         expect(after.find(g => g.name === "ReaderTail")).toMatchObject({ kind: "point", x: angle+3, y: 16 });
-        expect(after.filter(g => !["After", "Tail", "C", "MeasuredLength", "MeasuredLine", "FollowingPoint", "Reader", "ReaderTail"].includes(g.name)))
+        expect(after.filter(g => !["After", "Tail", "C", "MeasuredLength", "MeasuredLine", "FollowingPoint", "FollowerRead", "Reader", "ReaderTail"].includes(g.name)))
           .toEqual(before);
         await undo();
         expect(doc.getText()).toBe(source);
