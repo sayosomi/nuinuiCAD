@@ -35094,6 +35094,175 @@ it.each([
   }
 });
 
+it.each([
+  { fixture: "start-0", count: 0, role: "start", operand: "Seam::Box::Anchor", replacement: "Anchor" },
+  { fixture: "start-1", count: 1, role: "start", operand: "Seam::Box::Anchor", replacement: "Anchor" },
+  { fixture: "start-2", count: 2, role: "start", operand: "Seam::Box::Anchor", replacement: "Anchor" },
+  { fixture: "end-0", count: 0, role: "end", operand: "Seam::Box::Anchor", replacement: "Anchor" },
+  { fixture: "end-1", count: 1, role: "end", operand: "Seam::Box::Anchor", replacement: "Anchor" },
+  { fixture: "end-2", count: 2, role: "end", operand: "Seam::Box::Anchor", replacement: "Anchor" },
+  { fixture: "both endpoint spellings can shorten", count: 2, role: "end", operand: "Seam::Box::Anchor", replacement: "Anchor", qualifiedOpposite: true },
+  { fixture: "safe intermediate suffix", count: 2, role: "start", operand: "Seam::Box::Anchor", replacement: "Box::Anchor", outsideBox: true },
+  { fixture: "competing shorter declarations", count: 1, role: "start", operand: "Seam::Box::Anchor", replacement: null, outsideSeam: true },
+  { fixture: "already shortest", count: 1, role: "end", operand: "Anchor", replacement: null },
+  { fixture: "stale Source", count: 1, role: "start", operand: "Seam::Box::Anchor", replacement: "Anchor", stale: "source" },
+  { fixture: "stale dependency", count: 1, role: "end", operand: "Seam::Box::Anchor", replacement: "Anchor", stale: "dependency" },
+  { fixture: "dynamic scope", count: 1, role: "start", operand: "Seam::Box::Anchor", replacement: null, excluded: "dynamic" },
+  { fixture: "derived endpoint", count: 1, role: "end", operand: "Seam::Box::Inner#start", replacement: null, excluded: "derived" },
+  { fixture: "inline offset", count: 1, role: "start", operand: "Seam::Box::Anchor - (-5, 5)", replacement: null },
+  { fixture: "Module body root", count: 1, role: "start", operand: "Face::Seam::Box::Anchor", replacement: null, excluded: "body-root" },
+  { fixture: "file-root control", count: 0, role: "end", operand: "Seam::Box::Anchor", replacement: "Anchor", root: true }
+] as const)("#2709 registered Shorten Reference for a segment endpoint: $fixture", async row => {
+  const { count, role, operand, replacement } = row;
+  const root = "root" in row;
+  const excluded = "excluded" in row ? row.excluded : undefined;
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2709-endpoint-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const dependency = "nui 1\nexport module External() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
+  const segment = (value: string) => {
+    const opposite = excluded === "body-root" || "qualifiedOpposite" in row ? "Face::B" : "B";
+    return `line Target = segment(start: ${role === "start" ? value : opposite}, end:  ${role === "end" ? value : opposite}) // exact remainder`;
+  };
+  const sourceFor = (spelling: string) => [
+    "nui 1", 'import "./library.nui" as lib', "instance Saved = lib::External()",
+    ...(root ? [] : ["module Draft(X: number) {"]),
+    ...(excluded === "dynamic" ? ["for i in range(min:0,max:1,step:1) {"] : []),
+    "group Face {", "point B = coordinate(x: 31, y: 12)", "group Seam {",
+    "point Anchor = coordinate(x: -51, y: 9)",
+    "group Box {", `point Anchor = coordinate(x: ${root ? "4" : "X"}, y: 9)`,
+    ...(excluded === "derived" ? ["line Inner = segment(start: B, end: (12, 13))"] : []),
+    ...(!("outsideBox" in row) && !("outsideSeam" in row) && excluded !== "body-root" ? [segment(spelling)] : []),
+    "}", ...("outsideBox" in row ? [segment(spelling)] : []), "}",
+    ...("outsideSeam" in row ? [
+      "point Anchor = coordinate(x: -71, y: 34)", "group Box {",
+      "point Anchor = coordinate(x: -81, y: 43)", "}", segment(spelling)
+    ] : []),
+    "group Sibling {", "point Anchor = coordinate(x: -91, y: 27)", "}", "}",
+    ...(excluded === "dynamic" ? ["}"] : []), ...(excluded === "body-root" ? [segment(spelling)] : []),
+    ...(root ? [] : ["}", ...Array.from({ length: count }, (_, i) => `instance Draft${i} = Draft(X: ${4 + 10 * i})`)])
+  ].join("\n");
+  const source = sourceFor(operand);
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(library, dependency);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const from = source.indexOf(operand, source.indexOf("line Target"));
+    const at = doc.positionAt(from + 1);
+    const editor = editorFor(doc);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = doc as unknown as vscode.TextDocument;
+    const current = () => host.diagnosticsStateFor(native);
+    const capture = async () => {
+      await vi.waitFor(() => expect(current()).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: doc.version,
+        snapshot: { compiled: { document: expect.any(Object) }, graph: { valid: true } }
+      }));
+      const state = current();
+      const compiled = state.status === "current" && state.owner === "multi-document" ? state.snapshot.compiled : null;
+      if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Expected current graph-backed compiler product");
+      return compiled;
+    };
+    const original = await capture();
+    const provider = mocks.codeActionRegistrations
+      .find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const actions = provider.provideCodeActions(native, undefined as never,
+      { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: undefined },
+      { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
+    const offers = actions.filter(action => action.command?.command === "nuinuiCAD.shortenReference");
+    if (!root) expect(actions.some(action => action.command?.command === "nuinuiCAD.expandReference")).toBe(false);
+    expect(offers).toHaveLength(replacement ? 1 : 0);
+    const before = current();
+    const stale = "stale" in row ? row.stale : undefined;
+    if (stale === "source") {
+      doc.setSourceText(source + "\n// new Source");
+      doc.version += 1;
+      emitDocumentChange(doc);
+    } else if (stale === "dependency") {
+      await writeFile(library, dependency.replace("20, y:", "30, y:"));
+      expect(current()).toEqual(before);
+    }
+    await commandHandlerFor("nuinuiCAD.shortenReference")!(
+      ...(role === "start" ? offers[0]?.command?.arguments ?? [] : [])
+    );
+    if (!replacement || stale) {
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(stale === "source" ? source + "\n// new Source" : source);
+      if (stale) expect(mocks.showInformationMessage).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^Cannot verify the reference/));
+      return;
+    }
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: doc.positionAt(from), end: doc.positionAt(from + operand.length) }, replacement
+    );
+    const [range, newText] = editor.editBuilder.replace.mock.calls[0]!;
+    const candidate = source.slice(0, doc.offsetAt(range.start)) + newText + source.slice(doc.offsetAt(range.end));
+    expect(candidate).toBe(sourceFor(replacement));
+    expect(await readFile(library, "utf8")).toBe(dependency);
+    const authorPoint = (compiled: LastGoodDslDocument, spelling: string) => {
+      if (root) return null;
+      const owner = [...(compiled.moduleSemanticAnalysis?.definitionsByStatementId.values() ?? [])].find(definition => definition.name === "Draft");
+      const slot = owner?.bodyStatements.flatMap(entry => entry.geometryReferences).find(site =>
+        site.parameterKey === `${role}Point` && site.reference.source === spelling && !site.runtimeOnly);
+      expect(slot?.reference).toMatchObject({
+        role: "pointReference", expectedGeometryKind: "point", resolution: "resolved",
+        target: { kind: "sourceGeometry", geometryKind: "point", stagePath: ["final"], identity: { documentId: expect.any(String) } }
+      });
+      return slot?.reference.target;
+    };
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    try {
+      const observe = async (compiled: LastGoodDslDocument, spelling: string) => {
+        const { elements, evaluationLimitIndex } = compiled.document;
+        const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex });
+        const prepared = prepareRustEvaluation(elements, options);
+        expect(prepared.rustEligible).toBe(true);
+        const lines = elements.filter(element => element.type === "line" && element.name?.split("::").at(-1) === "Target");
+        expect(lines).toHaveLength(root ? 1 : count);
+        const opposite = role === "start" ? "end" : "start";
+        const endpoints = (evaluation: ReturnType<typeof evaluateElementsReference>) => {
+          expect(evaluation.errors).toEqual([]);
+          return lines.map((element, i) => {
+            const value = evaluation.computedGeometry.get(element.id);
+            expect(value).toMatchObject({
+              kind: "line", [role]: { x: 4 + 10 * i, y: 9 }, [opposite]: { x: 31, y: 12 }
+            });
+            return [element.id, value];
+          });
+        };
+        return { author: authorPoint(compiled, spelling), reference: endpoints(evaluateElementsReference(elements, options)),
+          native: endpoints(await evaluatePreparedRust(prepared, rust.evaluateInput)) };
+      };
+      const originalEvidence = await observe(original, operand);
+      // Deliver the edit and one native Undo publication through the Host
+      // test double, without replacing the fixture's saved dependency.
+      for (const [text, spelling, reason] of [[candidate, replacement, undefined], [source, operand, 1]] as const) {
+        doc.setSourceText(text);
+        doc.version += 1;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason);
+        expect(doc.getText()).toBe(text);
+        expect(await observe(await capture(), spelling)).toEqual(originalEvidence);
+      }
+    } finally {
+      rust.dispose();
+    }
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 it("#2608 Shorten Reference changes only the receiver of a generated Module part", async () => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2608-"));
   const path = join(folder, "root.nui");
