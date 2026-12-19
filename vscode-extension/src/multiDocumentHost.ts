@@ -1,4 +1,4 @@
-import { isUnassignedScalarGeometryName } from "@nuinuicad/nui-language";
+import { isUnassignedScalarGeometryName, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
 import { hasInvalidClosedExamplePickArgument, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
@@ -2092,6 +2092,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !isUnassignedScalarGeometryName(edit.replacement)) return false;
     if (beforeDraft.savedRootAnglePoints && (!bindingOwner || bindingOwner !== target.sourceAnchor.statementId ||
         !beforeDraft.savedRootAnglePoints.has(edit.replacement))) return false;
+    if (beforeDraft.moduleAnglePointOwners) {
+      const namespace = compiled.sourceLexicalNamespace;
+      if (!namespace || bindingOwner !== target.sourceAnchor.statementId || !isUnassignedScalarGeometryName(edit.replacement)) return false;
+      const selected = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex,
+        { absolute: false, segments: [edit.replacement] });
+      if (selected.kind !== "resolved" || selected.declaration.kind !== "geometry" ||
+          !beforeDraft.moduleAnglePointOwners.has(selected.declaration.statementId)) return false;
+    }
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled) return false;
     const valid = await this.verifySavedUnassignedPickGraph(document, state.snapshot);
@@ -2146,6 +2154,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       : undefined;
     if (requiresAdmittingDefinition && !admittingDefinition) return false;
     const admittingBody = admittingDefinition && new Set(admittingDefinition.bodyStatementIds);
+    const angleDefinitions = beforeDraft.moduleAnglePointOwners && bindingOwner && compiled.moduleSemanticAnalysis?.definitions
+      .filter(definition => definition.bodyStatementIds.includes(bindingOwner));
+    if (beforeDraft.moduleAnglePointOwners && (!angleDefinitions || angleDefinitions.length !== 1)) return false;
+    const angleBody = angleDefinitions ? new Set(angleDefinitions[0]!.bodyStatementIds) : undefined;
     const releasedModuleOwners = new Map<string, { id: ElementId; activeExample: boolean }[]>();
     if (exampleInstances?.size) {
       for (const [id, origin] of execution.moduleMaterialization?.originByRuntimeElementId ?? []) {
@@ -2179,14 +2191,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
-      if ((authoredExampleId || proveReleasedDrawables || releasesModuleMovement || beforeDraft.savedRootAnglePoints) &&
-          statement.kind === "element" && statement.type !== null &&
+      if ((authoredExampleId || proveReleasedDrawables || releasesModuleMovement || beforeDraft.savedRootAnglePoints ||
+          beforeDraft.moduleAnglePointOwners) && statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
         // Within the admitting definition its current Example must occur;
         // a coincident runtime ID from another occurrence is not enough.
         if (!(elementId || moduleOwners.length) ||
-            (admittingBody?.has(id) || releasesModuleMovement) && !moduleOwners.some(owner => owner.activeExample)) return false;
+            (admittingBody?.has(id) || releasesModuleMovement || angleBody?.has(id)) &&
+              !moduleOwners.some(owner => owner.activeExample)) return false;
         const publication = statement.type === "symmetricCopyLine" ? "mirror-preview" : "geometry";
         if (elementId) releasedDrawables.set(elementId, publication);
         for (const owner of moduleOwners) releasedDrawables.set(owner.id, publication);

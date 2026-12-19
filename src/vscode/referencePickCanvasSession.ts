@@ -5,6 +5,7 @@ import type { ReferencePickPointRankingContext } from "./referencePickPointRanki
 import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
+  isUnassignedScalarGeometryName,
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
   referencePickStatementIdentityAt,
@@ -658,6 +659,7 @@ export const startVscodeReferencePickCanvasSession = ({
   const phaseOwners = stageSlot && (stageSlot.phase === "stageHeader" ? rootStagePhase?.targetOwnerIds : rootStagePhase?.pointOwnerIds);
   const moduleStage = authoringDraft ? compiled.unassignedReferenceDraft?.moduleStagePoint : undefined;
   const savedRootAnglePoints = authoringDraft ? compiled.unassignedReferenceDraft?.savedRootAnglePoints : undefined;
+  const moduleAnglePointOwners = authoringDraft ? compiled.unassignedReferenceDraft?.moduleAnglePointOwners : undefined;
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
@@ -675,6 +677,13 @@ export const startVscodeReferencePickCanvasSession = ({
       }
       if (!exampleInstances) return [candidate];
       const localOccurrence = referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances);
+      if (moduleAnglePointOwners) {
+        const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+        if (!localOccurrence || !origin || !moduleAnglePointOwners.has(origin.sourceStatementId)) return [];
+        const options = candidate.options.filter(({ reference }) => reference.pointKey === undefined &&
+          reference.occurrenceIndex === undefined && !reference.authoredMember && isUnassignedScalarGeometryName(reference.base));
+        return options.length ? [{ ...candidate, options }] : [];
+      }
       if (moduleStage) {
         // This stage has a closed set of proved point owners. A saved public
         // geometry candidate does not acquire stage authority by lexical eligibility.

@@ -1,8 +1,11 @@
+import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
+import { scalarTypesEqual } from "../scalars/types";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import type { DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
+import type { ModuleGeometryPropertySourceTarget, ModuleGeometrySourceTarget, ModuleScalarExpressionSemantic, ModuleScalarSourceTarget } from "./moduleSemanticTypes";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
 import { provenRootExampleBoundary } from "./exampleSourceProjection";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
@@ -266,6 +269,10 @@ export const resolveGraphUnassignedReferences = (
 ): GraphUnassignedReferenceTarget[] => {
   const statement = authored.statements[index];
   if (!statement) return [];
+  if (statement.kind === "typedDeclaration") {
+    const angle = moduleAngleMarkerFor(authored, context, index);
+    return angle ? [angle.slot] : [];
+  }
   if (statement.kind === "moduleInstance") return resolveModuleUnassignedArguments(authored, context, index);
   const slots = statement.kind === "extract" ? resolveExtractHeadUnassignedReferences(authored, context, index)
     : statement.kind === "element"
@@ -335,7 +342,7 @@ const namedArgumentCounts = (statement: Extract<DslStatement, { kind: "moduleIns
 /** Recover geometry consumers from the semantic owner before runtime export
  * materialization. The edge is from the exact authored consumer to the
  * instance and its checked defining export, not to a generated element ID. */
-export const importedUnassignedModuleGeometryEdges = (context: ModuleRuntimeContext) => {
+export const importedUnassignedModuleGeometryEdges = (context: ModuleRuntimeContext, includeScalarReads = false) => {
   const root = context.documentFor(context.rootDocumentId);
   if (!root || context.analysis.graph !== context.graph || !context.graph.valid) return null;
   const indexById = root.statementMap.statementIndexByStatementId;
@@ -343,35 +350,95 @@ export const importedUnassignedModuleGeometryEdges = (context: ModuleRuntimeCont
   const edges: {
     consumerId: string; producerId: string; exportDefinitionId: string; exportStatementId: string; exportDocumentId: string;
     exportName: string; argument: string | null; from: number; to: number;
+    scalarRead?: { role: string; property?: string; pointKey?: string; stagePath?: readonly string[] };
   }[] = [];
   const { rootDocumentId } = context;
+  type ExportTarget = Extract<ModuleGeometrySourceTarget | ModuleGeometryPropertySourceTarget | ModuleScalarSourceTarget,
+    { kind: "deferredModuleExport" | "deferredModuleExportProperty" | "deferredModuleScalarExport" }>;
+  const add = (consumerId: string, target: ExportTarget, argument: string | null, span: DslModuleArgument["valueSpan"],
+    scalarRead?: typeof edges[number]["scalarRead"]) => {
+    if (target.instanceIdentity?.documentId !== rootDocumentId) return true;
+    const index = indexById.get(consumerId);
+    const consumer = index === undefined ? undefined : root.statements[index];
+    const instance = context.instanceFor(target.instanceIdentity);
+    const definition = context.definitionFor(instance?.callee?.definitionIdentity);
+    const exportKind = target.kind === "deferredModuleScalarExport" ? "scalar" : "geometry";
+    const publication = definition?.exports.filter(item => item.kind === exportKind && item.name === target.exportName);
+    const slot = publication?.[0];
+    const identity = slot?.exportedIdentity;
+    if (!consumer || !instance || !definition?.identity || publication?.length !== 1 || !identity ||
+        instance.statementId !== target.instanceStatementId || instance.statementIndex !== target.instanceStatementIndex ||
+        identity.documentId !== definition.identity.documentId ||
+        (target.kind === "deferredModuleScalarExport" && (slot?.kind !== "scalar" ||
+          slot.exportedStatementId !== target.exportedStatementId || slot.exportedStatementIndex !== target.exportedStatementIndex ||
+          !scalarTypesEqual(slot.declaredType, target.declaredType))) ||
+        (target.exportedIdentity
+          ? identity.documentId !== target.exportedIdentity.documentId || identity.localIdentity !== target.exportedIdentity.localIdentity
+          : definition.identity.documentId !== rootDocumentId || !slot?.sourceSlot ||
+            oldSlotTarget(root, slot.sourceSlot) !== identity.localIdentity)) return false;
+    edges.push({ consumerId, producerId: instance.statementId, exportDefinitionId: definition.identity.localIdentity,
+      exportStatementId: identity.localIdentity, exportDocumentId: identity.documentId,
+      exportName: target.exportName, argument, from: span.start, to: span.end,
+      ...(scalarRead ? { scalarRead } : {}) });
+    return true;
+  };
   const sitesByOwner = new Map(root.moduleSemanticAnalysis.rootGeometryReferencesByStatementId);
   for (const definition of root.moduleSemanticAnalysis.definitions) {
     for (const body of definition.bodyStatements) sitesByOwner.set(body.statementId, body.geometryReferences);
   }
   for (const [consumerId, sites] of sitesByOwner) {
-    const index = indexById.get(consumerId);
-    const consumer = index === undefined ? undefined : root.statements[index];
     for (const site of sites) {
       const target = site.reference.target;
-      if (target?.kind !== "deferredModuleExport" || site.runtimeOnly ||
-          target.instanceIdentity?.documentId !== rootDocumentId) continue;
-      const instance = context.instanceFor(target.instanceIdentity);
-      const definition = context.definitionFor(instance?.callee?.definitionIdentity);
-      const publication = definition?.exports.filter(item => item.kind === "geometry" && item.name === target.exportName);
-      const slot = publication?.[0];
-      const identity = slot?.exportedIdentity;
-      if (!consumer || !instance || !definition?.identity || publication?.length !== 1 || !identity ||
-          instance.statementId !== target.instanceStatementId || instance.statementIndex !== target.instanceStatementIndex ||
-          identity.documentId !== definition.identity.documentId ||
-          (target.exportedIdentity
-            ? identity.documentId !== target.exportedIdentity.documentId || identity.localIdentity !== target.exportedIdentity.localIdentity
-            : definition.identity.documentId !== rootDocumentId || !slot?.sourceSlot ||
-              oldSlotTarget(root, slot.sourceSlot) !== identity.localIdentity)) return null;
-      edges.push({ consumerId, producerId: instance.statementId, exportDefinitionId: definition.identity.localIdentity,
-        exportStatementId: identity.localIdentity, exportDocumentId: identity.documentId,
-        exportName: target.exportName,
-        argument: site.parameterKey, from: site.span.start, to: site.span.end });
+      if (target?.kind === "deferredModuleExport" && !site.runtimeOnly &&
+          !add(consumerId, target, site.parameterKey, site.span)) return null;
+    }
+  }
+  if (includeScalarReads) {
+    // Each checked scalar site can read a scalar publication or consume a
+    // geometry publication through a property or a builtin operand. Use
+    // the exact publication for all three, not just the instance identity.
+    const scalar = (consumer: string, expr: ModuleScalarExpressionSemantic, argument: string | null) => {
+      for (const { resolution, target, span } of expr.references) {
+        if (resolution === "resolved" && target?.kind === "deferredModuleScalarExport" &&
+            !add(consumer, target, argument, span, { role: "scalar" })) return false;
+      }
+      for (const { resolution, target, span, property } of expr.geometryProperties) {
+        if (resolution === "deferred" && target?.kind === "deferredModuleExportProperty" &&
+            !add(consumer, target, argument, span, { role: "property", property,
+              pointKey: target.pointKey, stagePath: target.stagePath })) return false;
+      }
+      for (const { reference, span, builtinName, argumentIndex, endpointKey } of expr.geometryBuiltinArguments) {
+        const target = reference.target;
+        if (reference.resolution === "deferred" && target?.kind === "deferredModuleExport" &&
+            !add(consumer, target, argument, span, { role: `${builtinName}:${argumentIndex}`,
+              pointKey: endpointKey ?? target.pointKey, stagePath: target.stagePath })) return false;
+      }
+      return true;
+    };
+    const analysis = root.moduleSemanticAnalysis;
+    for (const [consumer, site] of analysis.rootScalarExpressionsByStatementId) {
+      if (!scalar(consumer, site.expression, site.parameterKey)) return null;
+    }
+    for (const [consumer, sites] of analysis.rootElementScalarExpressionsByStatementId) {
+      if (sites.some(site => !scalar(consumer, site.expression, site.parameterKey))) return null;
+    }
+    for (const [consumer, sites] of analysis.rootOptionalTextHolesByStatementId ?? []) {
+      if (sites.some(site => !scalar(consumer, site.expression, null))) return null;
+    }
+    for (const definition of analysis.definitions) {
+      for (const value of definition.localScalars) {
+        if (value.initializer && !scalar(value.statementId, value.initializer, null)) return null;
+      }
+      for (const body of definition.bodyStatements) {
+        if (body.scalarExpressions.some(site => !scalar(body.statementId, site.expression, site.parameterKey)) ||
+            body.textTemplateHoles.some(site => !scalar(body.statementId, site.expression, null))) return null;
+      }
+    }
+    for (const instance of analysis.instances) {
+      for (const binding of instance.parameterBindings) {
+        if (binding.state === "supplied" && binding.value?.kind === "scalar" &&
+            !scalar(instance.statementId, binding.value.expression, String(binding.parameterIndex))) return null;
+      }
     }
   }
   return edges;
