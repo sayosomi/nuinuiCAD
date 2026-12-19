@@ -1,6 +1,6 @@
 import type { CompiledDslDocument, DslReferencePath, DslReferencePickTarget, StatementInfo } from "@nuinuicad/nui-language";
 import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, physicalSpanForLogicalRange, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
-import type { ModuleMaterialization } from "@nuinuicad/nui-language";
+import type { ModuleDefinitionSemantic, ModuleGeometrySourceTarget, ModuleInstanceSemantic, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
 import type { SourceLexicalDeclaration, SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
@@ -330,8 +330,8 @@ export const isOccupiedRootOffsetFrom = (compiled: CompiledDslDocument, target: 
     span.from === target.range.from && span.to === target.range.to && source.source.slice(span.from, span.to) === attr.value;
 };
 
-/** Decide whether an already authorized geometry candidate uses the new
- * one-hop public-point route and therefore needs a saved-input fence. */
+/** Decide whether an already authorized candidate uses a forwarded public
+ * point and therefore needs a saved-input fence. */
 export const isForwardedPointPickCandidate = (
   compiled: CompiledDslDocument, target: DslReferencePickTarget, candidate: CanonicalGeometrySourceReference
 ) => {
@@ -361,6 +361,87 @@ const finalUnprojectedDrawable = (
 ) => input?.kind === "drawable" && input.elementId === runtimeElementId &&
   (input.geometryType === type || (type === "path" && input.geometryType === "line")) &&
   !input.pointKey && (!input.stagePath || (input.stagePath.length === 1 && input.stagePath[0] === "final"));
+
+type DeferredPointPublication = Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>;
+
+const isDirectSavedModuleCall = (
+  graph: ModuleRuntimeContext, callerId: ModuleRuntimeContext["rootDocumentId"], call: ModuleInstanceSemantic, providerId: ModuleRuntimeContext["rootDocumentId"]
+) => {
+  const caller = graph.documentFor(callerId);
+  const provider = graph.documentFor(providerId);
+  const statement = caller?.statements[call.statementIndex];
+  const source = statement?.kind === "moduleInstance" ? parseDslSourceReference(statement.moduleName) : null;
+  const segments = source?.kind === "valid" ? source.reference.path.segments : [];
+  const namespace = caller?.sourceLexicalNamespace;
+  const alias = segments.length === 2 && namespace
+    ? resolveSourceLexicalDeclaration(namespace, call.statementIndex, segments[0]!) : null;
+  return provider?.source.kind === "dependency-saved" &&
+    graph.graph.dependencyFingerprints.get(providerId) === provider.source.savedSourceFingerprint &&
+    alias?.kind === "resolved" && alias.declaration.kind === "import" &&
+    graph.graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === callerId &&
+      edge.targetDocumentId === providerId && edge.importIdentity.localIdentity === alias.declaration.statementId);
+};
+
+const directForwardingChild = (
+  graph: ModuleRuntimeContext, definition: ModuleDefinitionSemantic, publication: DeferredPointPublication
+) => {
+  const document = definition.documentId && graph.documentFor(definition.documentId);
+  if (!document) return undefined;
+  const child = document.moduleSemanticAnalysis.instancesByStatementId.get(publication.instanceStatementId);
+  const source = child && document.statements[child.statementIndex];
+  if (child?.identity?.documentId !== document.documentId ||
+      child.identity.localIdentity !== publication.instanceStatementId ||
+      child.statementIndex !== publication.instanceStatementIndex ||
+      child.callerModuleDefinitionStatementId !== definition.statementId ||
+      child.calleeResolution !== "resolved" || !child.callee?.definitionIdentity ||
+      source?.kind !== "moduleInstance" || source.enclosing?.statementIndex !== definition.statementIndex ||
+      source.enclosing.branch !== "then") return undefined;
+  return { child, identity: child.callee.definitionIdentity };
+};
+
+/** Check the two exact export edges against the same terminal drawable.
+ * Treat the middle definition and a separately saved leaf as distinct
+ * boundaries. No flattening or guessed path based on matching names. */
+const provesTwoHopPublishedPoint = (
+  graph: ModuleRuntimeContext | undefined, runtime: NonNullable<CompiledDslDocument["moduleGeometryRuntime"]>,
+  instance: ModuleInstanceSemantic, definition: ModuleDefinitionSemantic, originDefinition: ModuleDefinitionSemantic,
+  backing: DeferredPointPublication, origin: NonNullable<ReturnType<typeof originFor>>, runtimeElementId: ElementId
+) => {
+  const providerId = definition.documentId;
+  if (!graph || !providerId || !origin.sourceDocumentId ||
+      providerId !== graph.rootDocumentId && !isDirectSavedModuleCall(graph, graph.rootDocumentId, instance, providerId)) return false;
+  const first = directForwardingChild(graph, definition, backing);
+  const middleDef = first && graph.definitionFor(first.identity);
+  if (!middleDef || middleDef.documentId !== providerId) return false;
+  const middle = runtime.resolvePublishedGeometryInput?.(backing, origin.instancePath.slice(0, 1));
+  if (!middle || !sameInstancePath(middle.instancePath, origin.instancePath.slice(0, 2)) ||
+      middle.exported.ownerModuleDefinitionStatementId !== middleDef.statementId ||
+      middle.exported.exportedIdentity?.documentId !== providerId ||
+      middle.exported.interfaceType !== "point" || !middle.exported.sourceSlot?.geometryOperand ||
+      !finalUnprojectedDrawable(middle.input, runtimeElementId, "point")) return false;
+  const next = middle.exported.backingTarget;
+  if (next?.kind !== "deferredModuleExport" || next.expectedInterfaceType !== "point" || next.pointKey ||
+      next.instanceStatementId !== origin.instancePath[2]) return false;
+  const second = directForwardingChild(graph, middleDef, next);
+  const leafId = origin.sourceDocumentId;
+  if (!second || second.identity.documentId !== leafId || second.identity.localIdentity !== originDefinition.statementId) return false;
+  const leafOwner = graph.documentFor(leafId);
+  if (leafId !== providerId &&
+      (providerId === graph.rootDocumentId || leafId === graph.rootDocumentId ||
+        leafOwner?.source.kind !== "dependency-saved" || origin.source?.kind !== "dependency-saved" ||
+        origin.source.documentId !== leafId || origin.source.savedSourceFingerprint !== leafOwner.source.savedSourceFingerprint ||
+        !isDirectSavedModuleCall(graph, providerId, second.child, leafId))) return false;
+  const leaf = runtime.resolvePublishedGeometryInput?.(next, middle.instancePath);
+  const leafStatement = leafOwner?.statements[origin.sourceStatementIndex];
+  return !!leaf && sameInstancePath(leaf.instancePath, origin.instancePath) &&
+    leaf.exported.interfaceType === "point" && leaf.exported.ownerModuleDefinitionStatementId === originDefinition.statementId &&
+    leaf.exported.exportedIdentity?.documentId === leafId &&
+    leaf.exported.exportedStatementId === origin.sourceStatementId &&
+    leaf.exported.exportedIdentity.localIdentity === origin.sourceStatementId &&
+    leaf.exported.exportedStatementIndex === origin.sourceStatementIndex &&
+    leafStatement?.kind === "element" && leafStatement.category === "point" && !leafStatement.extractPart &&
+    finalUnprojectedDrawable(leaf.input, runtimeElementId, "point");
+};
 
 /** Pick of an occupied whole-geometry slot may use a directly published
  * member. Its public slot is not the rendered statement. */
@@ -392,7 +473,8 @@ export const directPublishedGeometryResolverForPick = (
   if (!runtime) return null;
   return runtimeElementId => {
     const origin = originFor(runtimeElementId, context);
-    if (origin?.kind !== "moduleBody" || origin.instancePath.length !== (expected === "path" ? 1 : 2)) return null;
+    if (origin?.kind !== "moduleBody" || (origin.instancePath.length !== (expected === "path" ? 1 : 2) &&
+        !(expected === "point" && origin.instancePath.length === 3))) return null;
     const outer = origin.instancePath.slice(0, 1);
     const instance = instanceForPath(outer, context);
     const callee = instance?.callee;
@@ -421,6 +503,10 @@ export const directPublishedGeometryResolverForPick = (
       }
       if (backing?.kind !== "deferredModuleExport" || backing.expectedInterfaceType !== expected ||
           backing.pointKey || backing.instanceStatementId !== origin.instancePath[1]) return false;
+      if (expected === "point" && origin.instancePath.length === 3) {
+        return provesTwoHopPublishedPoint(context.moduleRuntimeContext, runtime, instance, definition, originDefinition,
+          backing, origin, runtimeElementId);
+      }
       if (expected === "point") {
         const documentId = definition.documentId;
         if (!documentId) return false;
