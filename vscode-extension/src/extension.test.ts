@@ -27176,7 +27176,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if (mode === "argument-point-part") expect(evaluated("Bottom")).toMatchObject({kind:"point", x:24, y:15});
       else if (mode === "argument-path") {
         const bottom = evaluated("Bottom");
-        if (!bottom || !("start" in bottom) || !("end" in bottom)) throw new Error("Expected transformed path");
+        if (!bottom || !("start" in bottom) || !("end" in bottom) || !bottom.start || !bottom.end) {
+          throw new Error("Expected transformed path with endpoints");
+        }
         expect(bottom.start.x).toBeCloseTo(34); expect(bottom.start.y).toBeCloseTo(15);
         expect(bottom.end.x).toBeCloseTo(24); expect(bottom.end.y).toBeCloseTo(25);
       } else if (parts) expect(evaluated("Bottom")).toMatchObject({start:{x:24,y:15},end:{x:41,y:15}});
