@@ -20471,6 +20471,23 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     expect(context.subscriptions).toContain(collection);
   });
 
+  it("publishes the exact reserved name of a multiline direct export choice option", () => {
+    const source = [
+      "nui 1", "module Face() {", "  export {", "    const Mode: choice(", "      module,",
+      "      other", "    ) = @module", "  }", "}", "instance FaceDraw = Face()"
+    ].join("\n");
+    const document = documentFor("/tmp/export-choice.nui", "file:///tmp/export-choice.nui", source);
+    setup(false, null, [document]);
+
+    const errors = ((collectionFor().entries.get(document.uri.toString()) ?? []) as Array<{
+      code?: string; severity: number; range: { start: MockPosition; end: MockPosition };
+    }>).filter(item => item.code === "reserved-module-identifier");
+    const from = source.indexOf("module,", source.indexOf("choice("));
+    expect(errors).toEqual([expect.objectContaining({
+      severity: 0, range: { start: document.positionAt(from), end: document.positionAt(from + "module".length) }
+    })]);
+  });
+
   it("does not warm typo suggestions when multi-document diagnostics republish the same version", () => {
     const source = [
       "nui 1",
@@ -21609,6 +21626,65 @@ describe("VS Code native definition lifecycle", () => {
     }
     expect((await at(source.indexOf("Demo.tip") + "Demo.".length + 1))?.targetSelectionRange.start)
       .toEqual(doc.positionAt(source.indexOf("tip:")));
+  });
+
+  it("binds module:: to the authored body point in registered Definition and References", async () => {
+    const source = [
+      "nui 1",
+      "point top = coordinate(x: 30, y: 0)",
+      "module Small(base: point) {",
+      "point N = offset(from: base, dx: 1, dy: 2)",
+      "export { N }", "}",
+      ...["First", "Second"].flatMap((name, index) => [
+        `module ${name}() {`,
+        `  point top = coordinate(x: ${index + 5}, y: 0)`,
+        "  group notch {",
+        "    instance top = Small(base: module::top)",
+        "    point Read = offset(from: top.N, dx: 0, dy: 0)", "  }",
+        "  export { top: module::top }", "}"
+      ]),
+      "instance Face = First()",
+      "point Outside = offset(from: Face.top, dx: 1, dy: 2)"
+    ].join("\n");
+    const doc = documentFor("/tmp/module-body-point.nui", "file:///tmp/module-body-point.nui", source);
+    setup(false, null, [doc]);
+    const definitions = mocks.definitionRegistrations[0]!.provider as {
+      provideDefinition: (document: TestDocument, position: ReturnType<TestDocument["positionAt"]>, token: undefined) =>
+        vscode.DefinitionLink[] | undefined | Promise<vscode.DefinitionLink[] | undefined>;
+    };
+    const references = mocks.referenceRegistrations[0]!.provider as {
+      provideReferences: (document: TestDocument, position: ReturnType<TestDocument["positionAt"]>,
+        context: { includeDeclaration: boolean }, token: undefined) =>
+        vscode.Location[] | undefined | Promise<vscode.Location[] | undefined>;
+    };
+    const renames = mocks.renameRegistrations[0]!.provider as {
+      provideRenameEdits: (document: TestDocument, position: ReturnType<TestDocument["positionAt"]>,
+        newName: string, token: undefined) => { replacements: Array<{ range: unknown; replacement: string }> } |
+        Promise<{ replacements: Array<{ range: unknown; replacement: string }> }>;
+    };
+    const first = source.indexOf("module First");
+    const second = source.indexOf("module Second");
+    const at = (offset: number) => doc.positionAt(offset);
+    for (const owner of [first, second]) {
+      const declaration = source.indexOf("top =", owner);
+      const argument = source.indexOf("module::top", owner) + "module::".length;
+      const publicName = source.indexOf("top:", source.indexOf("export {", argument));
+      const rhs = source.indexOf("module::top", publicName) + "module::".length;
+      for (const terminal of [argument, rhs]) {
+        const link = (await definitions.provideDefinition(doc, at(terminal + 1), undefined))?.[0];
+        expect(link?.targetSelectionRange?.start).toEqual(at(declaration));
+        expect(link?.targetSelectionRange?.end).toEqual(at(declaration + 3));
+        const found = await references.provideReferences(doc, at(terminal + 1), { includeDeclaration: true }, undefined);
+        expect(found?.map(item => item.range.start)).toEqual([at(declaration), at(argument), at(rhs)]);
+      }
+      const edit = await renames.provideRenameEdits(doc, at(rhs + 1), "Anchor", undefined);
+      expect(edit.replacements.map(item => ({ range: item.range, text: item.replacement }))).toEqual(
+        [declaration, argument, rhs].map(start => ({ range: { start: at(start), end: at(start + 3) }, text: "Anchor" }))
+      );
+    }
+    const external = source.indexOf("Face.top") + "Face.".length;
+    const link = (await definitions.provideDefinition(doc, at(external + 1), undefined))?.[0];
+    expect(link?.targetSelectionRange?.start).toEqual(at(source.indexOf("top: module", first)));
   });
 
   it("shares the diagnostic session for definition lookup without Canvas or Rust", () => {

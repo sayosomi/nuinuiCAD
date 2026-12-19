@@ -10,12 +10,16 @@ The first meaningful statement must be `nui 1`; comments and blank lines may
 come before it. Names follow the DSL identifier grammar, including non-ASCII
 names. Identifiers are always unquoted; quoted identifiers, including names
 with spaces, are not valid. Operator characters (`+ - * / % ^ < > = ! & | ?`)
-are not part of an authored name. Double-quoted string values and quoted import paths
+are not part of an authored name. The exact lowercase identifier `module`
+is reserved; if an older document declares that name, rename the declaration
+and its uses explicitly. `Module` and `modulePoint` are distinct names.
+Double-quoted string values and quoted import paths
 remain strings. Ordinary references use bare names, with role-specific
 selectors after a name:
 
 | Selector | Meaning | Example |
 | --- | --- | --- |
+| `module::` | Read one ordinary point directly in the current defining Module in a typed point argument or direct point export | `module::top` |
 | `::` | Traverse a lexical namespace such as a Group or an import alias | `Front::Sleeve` |
 | `.` | Select a public Module export, named generated part, record field or collection member | `Front::Sleeve.hem`, `Copy.side`, `paths.length` |
 | `#` | Read a geometry attribute or derived point | `Line[0]#length`, `Line#start#x` |

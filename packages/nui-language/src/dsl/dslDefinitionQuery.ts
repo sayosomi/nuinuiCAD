@@ -444,6 +444,15 @@ const qualifiedPathDefinitionRangeAt = (
     const previous = references.filter((candidate) => candidate.to === separator && candidate.from < candidate.to);
     const ranges = new Map(previous.map((candidate) => [`${candidate.from}:${candidate.to}`, candidate]));
     if (ranges.size === 0) {
+      // The Module-root prefix is syntax, not an occurrence. The terminal
+      // occurrence already carries the exact typed compiler binding.
+      const rootStart = pathStart - "module::".length;
+      const beforeRoot = source[rootStart - 1];
+      if (rootStart >= 0 && source.startsWith("module::", rootStart) &&
+          (!beforeRoot || (/\s/u.test(beforeRoot) || "=(,+*/<>!&|?;{[-".includes(beforeRoot)) ||
+            (beforeRoot === ":" && source[rootStart - 2] !== ":"))) {
+        return { qualified: true, declarationRange: dslSemanticDeclarationRange(index, occurrence.identity) };
+      }
       const before = source[separator - 1];
       if (before && !/\s/u.test(before) && !"=(,+*/<>!&|?:;{[-".includes(before)) return { qualified: true, declarationRange: null };
       pathStart = separator;

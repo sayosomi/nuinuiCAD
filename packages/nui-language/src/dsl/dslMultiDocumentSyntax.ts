@@ -206,7 +206,7 @@ export const parseDslFileReExportStatement = (logicalText: string): DslFileReExp
     parsed.kind !== "valid" ||
     parsed.reference.property !== null ||
     parsed.reference.occurrenceIndex !== null ||
-    parsed.reference.path.absolute ||
+    parsed.reference.path.absolute || parsed.reference.path.moduleBody ||
     parsed.reference.path.segments.length !== 2
   ) {
     diagnostics.push({
