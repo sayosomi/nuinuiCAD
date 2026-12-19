@@ -1,5 +1,6 @@
 import { geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
-import { parseBezierKnots } from "./dslBezierKnots";
+import { bezierKnotFields, parseBezierKnots } from "./dslBezierKnots";
+import { encodeIdentityTuple } from "../document/identityTuple";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { numericLiteralSourceProjection } from "../scalars/expressionTokenizer";
 import { makeNumericExpression, normalizeNumericExpressionInput } from "../geometry/numericExpressions";
@@ -132,6 +133,8 @@ export type DslPointReferenceListResolver = (
 export type DslGeometryResolverOverrides = {
   stagedRootScalarReferenceRoles?: true;
   assignedIntermediateIds?: readonly string[];
+  /** Identity namespace of a compiler-proven immutable saved occurrence. */
+  savedBezierKnotOwner?: string;
   resolveId?: DslIdResolver;
   resolveAnchor?: DslAnchorResolver;
   resolveEndpoint?: DslEndpointResolver;
@@ -817,6 +820,13 @@ export const applyArgs = (
       message: issue.message, code: issue.code,
       logicalSpan: { start: intermediates.valueSpan.start + issue.span.start, end: intermediates.valueSpan.start + issue.span.end }
     });
+    const owner = resolvers.savedBezierKnotOwner;
+    const knotFields = owner && parsed.diagnostics.length === 0
+      ? parsed.knots.map(knot => encodeIdentityTuple(bezierKnotFields.map(field =>
+          knot.args.find(arg => arg.key === field)?.value ?? "")))
+      : [];
+    const haveUniqueSavedKnots = owner !== undefined && knotFields.length === parsed.knots.length &&
+      new Set(knotFields).size === knotFields.length;
     next = {
       ...next,
       intermediatePoints: parsed.knots.flatMap((knot, knotIndex) => {
@@ -826,7 +836,9 @@ export const applyArgs = (
           span.start === intermediates.valueSpan.start + point.valueSpan.start &&
           span.end === intermediates.valueSpan.start + point.valueSpan.end)) return [];
         return [{
-          id: resolvers.assignedIntermediateIds?.[knotIndex] ?? resolvers.createIntermediateId(),
+          id: resolvers.assignedIntermediateIds?.[knotIndex] ?? (haveUniqueSavedKnots
+            ? `saved-bezier-knot:${encodeIdentityTuple([owner, String(knotIndex), knotFields[knotIndex]!])}`
+            : resolvers.createIntermediateId()),
           point: anchor(point?.value ?? "", point ? { start: intermediates.valueSpan.start + point.valueSpan.start, end: intermediates.valueSpan.start + point.valueSpan.end } : undefined),
           handleAngleDeg: numeric(value("angle")?.value ?? ""),
           incomingHandleLength: numeric(value("incoming")?.value ?? ""),

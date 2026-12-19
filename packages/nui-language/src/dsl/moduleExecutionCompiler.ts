@@ -22,9 +22,45 @@ import type {
   SvgOutput
 } from "../types/geometry";
 import type { DslMajorVersion } from "./dslVersion";
-import type { MaterializedExecutionStatement, ModuleMaterialization } from "./moduleMaterialization";
+import { materializedRuntimeElementId, type MaterializedExecutionStatement, type ModuleMaterialization } from "./moduleMaterialization";
+import { encodeIdentityTuple } from "../document/identityTuple";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
 import type { DslGeometryResolverOverrides } from "./dslApplyArgs";
+
+/** A directly imported saved curve is immutable within its verified graph.
+ * Its knot namespace belongs to a materialized occurrence, not a bare
+ * statement index or a document-level curve name shared by many instances. */
+const savedBezierKnotOwner = (
+  entry: MaterializedExecutionStatement, context: CompileDslContext
+): string | undefined => {
+  const graph = context.moduleRuntimeContext?.graph;
+  const origin = entry.origin;
+  const sourceId = origin?.sourceDocumentId;
+  const runtime = entry.runtimeIdentity;
+  if (entry.type !== "bezierCurve" || !graph?.valid || origin?.kind !== "moduleBody" ||
+      !sourceId || sourceId === graph.rootDocumentId || runtime?.kind !== "moduleBody" ||
+      (origin.callerModuleDefinitionDocumentId !== null &&
+        origin.callerModuleDefinitionDocumentId !== graph.rootDocumentId) ||
+      origin.sourceIdentity?.documentId !== sourceId || origin.sourceIdentity.localIdentity !== entry.sourceStatementId ||
+      !origin.runtimeInstancePath?.length ||
+      runtime.key !== encodeIdentityTuple(["moduleBody", ...origin.runtimeInstancePath, entry.sourceStatementId]) ||
+      entry.runtimeElementId !== materializedRuntimeElementId("moduleBody", [...origin.runtimeInstancePath, entry.sourceStatementId])) return;
+  const node = graph.nodes.get(sourceId);
+  if (!node) return;
+  const saved = node.artifact.source;
+  const location = origin.sourceLocation;
+  if (saved?.kind !== "dependency-saved" || saved.documentId !== sourceId ||
+      location?.source.kind !== "dependency-saved" || location.source.documentId !== sourceId ||
+      location.source.savedSourceFingerprint !== saved.savedSourceFingerprint ||
+      graph.dependencyFingerprints.get(sourceId) !== saved.savedSourceFingerprint ||
+      !graph.edges.some(edge => edge.status === "resolved" &&
+        edge.importerDocumentId === graph.rootDocumentId && edge.targetDocumentId === sourceId) ||
+      node.artifact.statementIdByStatementIndex.get(entry.sourceStatementIndex) !== entry.sourceStatementId ||
+      node.artifact.parsed.statements[entry.sourceStatementIndex] !== entry.statement ||
+      location.range.from !== entry.statement.documentRange.from ||
+      location.range.to !== entry.statement.documentRange.to) return;
+  return encodeIdentityTuple([sourceId, saved.savedSourceFingerprint, entry.runtimeElementId]);
+};
 
 type ApplyStatement = (
   element: CadElement,
@@ -215,6 +251,7 @@ export const compileMaterializedExecution = ({
       {
         ...moduleGeometryRuntime?.resolversByRuntimeElementId.get(entry.runtimeElementId),
         stagedRootScalarReferenceRoles: context.stagedRootScalarReferenceRoles,
+        savedBezierKnotOwner: savedBezierKnotOwner(entry, context),
         assignedIntermediateIds: !entry.origin?.sourceDocumentId || entry.origin.sourceDocumentId === context.moduleRuntimeContext?.rootDocumentId
           ? context.assignedIntermediateIds?.get(entry.sourceStatementIndex) : undefined
       },
