@@ -628,7 +628,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     handleId?: string;
     pointOnly?: true;
     afterRelease?: true;
-    hiddenExplicitPoint?: true;
+    /** Only an explicit OFF choice is consumed by a camera or Fills change. */
+    hiddenExplicitPoint?: CanvasViewport & { showCanvasFills: boolean };
     evaluation: EvaluationResult;
     sourceRevision: number;
     compiledDocumentRevision: number;
@@ -2156,7 +2157,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         elementId: candidate.elementId,
         handleId: candidate.bezierHandle?.id,
         ...(pointOnly ? { pointOnly: true } : {}),
-        ...(pointOnly && !showCanvasDraggableTargets ? { hiddenExplicitPoint: true } : {}),
+        ...(pointOnly && !showCanvasDraggableTargets ? { hiddenExplicitPoint: {
+          ...canvasViewport, showCanvasFills
+        } } : {}),
         evaluation,
         sourceRevision: document.sourceRevision,
         compiledDocumentRevision: document.compiledDocumentRevision,
@@ -2174,7 +2177,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       rememberReferenceCopyClick(candidate.elementId, session.anchor);
     }
   }, [activateOverlapCandidate, cancelOverlapSession, canGripHiddenExplicitPoint, canvasViewport, draggableHandleIds, draggablePointIds, evaluation, finishOverlapSession, hostAdapter, overlapAuthorityIsCurrent,
-    overlapGeneratedProofsAreCurrent, rememberReferenceCopyClick, selectionEligibleElementIds, showCanvasDraggableTargets, viewportSize]);
+    overlapGeneratedProofsAreCurrent, rememberReferenceCopyClick, selectionEligibleElementIds, showCanvasDraggableTargets,
+    showCanvasFills, viewportSize]);
 
   const cycleOverlapCandidate = useCallback((offset: number) => {
     const session = overlapCandidateSessionRef.current;
@@ -2290,10 +2294,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       selectionEligibleElementIds.has(choice.elementId) &&
       (!choice.handleId || draggableHandleIds?.has(choice.handleId)) &&
       (!choice.pointOnly || (choice.hiddenExplicitPoint
-        ? !showCanvasDraggableTargets && (waitForWritableProof || canGripHiddenExplicitPoint(choice.elementId))
+        ? !showCanvasDraggableTargets &&
+          choice.hiddenExplicitPoint.panX === canvasViewport.panX &&
+          choice.hiddenExplicitPoint.panY === canvasViewport.panY &&
+          choice.hiddenExplicitPoint.zoom === canvasViewport.zoom &&
+          choice.hiddenExplicitPoint.showCanvasFills === showCanvasFills &&
+          (waitForWritableProof || canGripHiddenExplicitPoint(choice.elementId))
         : draggablePointIds?.has(choice.elementId)));
-  }, [canGripHiddenExplicitPoint, draggableHandleIds, draggablePointIds, evaluation, hostAdapter, selectionEligibleElementIds,
-    showCanvasDraggableTargets]);
+  }, [canGripHiddenExplicitPoint, canvasViewport, draggableHandleIds, draggablePointIds, evaluation, hostAdapter,
+    selectionEligibleElementIds, showCanvasDraggableTargets, showCanvasFills]);
 
   useLayoutEffect(() => {
     const choice = confirmedDragOverlapRef.current;
