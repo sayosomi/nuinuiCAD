@@ -26502,6 +26502,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     rust: ReturnType<typeof createRustStdioParityClient>;
     acknowledge: () => Promise<unknown>;
     savedPath: string;
+    undo: () => Promise<unknown>;
   }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library) => {
     const dir = existingDirectory ?? realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
     const root = rootOnDisk ?? join(dir, "root.nui"), lib = join(dir, "lib.nui");
@@ -26525,6 +26526,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
       mocks.showTextDocument.mockResolvedValue(editor);
       const patches: {from: number; to: number; text: string}[] = [];
+      const undoStack: string[] = [];
+      const apply = (text: string, reason?: number) => {
+        doc.setSourceText(text);
+        doc.version++;
+        emitDocumentChange(doc, reason);
+      };
       editor.edit.mockImplementation(async (callback, options) => {
         expect(options).toEqual({undoStopBefore:true, undoStopAfter:true});
         editor.editBuilder.replace.mockClear();
@@ -26533,21 +26540,27 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const [range,text] = editor.editBuilder.replace.mock.calls[0]!;
         const edit = {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text};
         patches.push(edit);
-        doc.setSourceText(doc.getText().slice(0,edit.from)+edit.text+doc.getText().slice(edit.to));
-        doc.version++;
-        emitDocumentChange(doc);
+        const before = doc.getText();
+        undoStack.push(before);
+        apply(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
         return true;
       });
       // Completed operands still take the ordinary editor command route.
       mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name === "undo") {
+          const previous = undoStack.pop();
+          if (previous === undefined) throw new Error("No committed editor transaction to undo");
+          apply(previous, 1);
+          return true;
+        }
         if (name !== "editor.action.insertSnippet") return undefined;
         expect(args.ranges).toHaveLength(1);
         const [range] = args.ranges;
         const edit = {from:doc.offsetAt(range.start),to:doc.offsetAt(range.end),text:args.snippet as string};
         patches.push(edit);
-        doc.setSourceText(doc.getText().slice(0,edit.from)+edit.text+doc.getText().slice(edit.to));
-        doc.version++;
-        emitDocumentChange(doc);
+        const before = doc.getText();
+        undoStack.push(before);
+        apply(before.slice(0, edit.from) + edit.text + before.slice(edit.to));
         return true;
       });
       const canvas = panel = openPanelFor(editor);
@@ -26570,7 +26583,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
-      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust, savedPath: lib,
+      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
@@ -26579,6 +26592,177 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
+  it.each([["root-hole","segment"],["root-hole","offset"],["example-blank","segment"],["example-blank","offset"],["example-filled","segment"],["example-filled","offset"],["root-hole","parts"],["example-blank","parts"],["example-filled","parts"],["example-direct","parts"],["example-direct","segment"],["example-direct","offset"],["example-no-import","parts"]] as const)("#2655 registered Example typed slot $0 / $1",async (mode,kind)=>{
+    const isRoot=mode==="root-hole", noImport=mode==="example-no-import", direct=mode==="example-direct" || noImport, hole=mode!=="example-filled", old=hole?"<?>":kind==="parts"?"L":"A";
+    const line=kind==="parts" ? "  transformCopy Copy(startPoint: A, endPoint: A, parts: [Top: "+old+"]) // untouched" : (kind==="segment"?"  line Trial = segment(start: ":"  point Trial = offset(from: ")+old+(kind==="segment"?", end: A) // untouched":", dx: 1, dy: -2) // untouched");
+    const source=[
+      "nui 1", ...(noImport ? [] : ['import "./lib.nui" as lib']),
+      "export module Face(X:number) {",
+      "  point Pub = coordinate(x:X,y:11)", "  point Hidden = coordinate(x:X,y:199)", "  line Rail=segment(start: (X,31), end:(X+10,31))", "  export { Point: Pub, Out: Rail }", "}",
+      ...(isRoot?[]:["example {"]),
+      ...(direct ? ["instance Demo = Face(X:55)", "instance Other = Face(X:77)", "instance Third = Face(X:88)"] : [
+        "group One {", "  instance Demo = Face(X:55)", "}",
+        "group Two {", "  instance Demo = Face(X:77)", "}",
+        "group Work {", "  instance Demo = Face(X:88)"
+      ]), "  point A=coordinate(x:0,y:0)", ...(noImport ? [] : ["  instance Saved = lib::Other()"]), "  line L=segment(start:(0,30),end:(10,30))",
+      line,
+      ...(kind === "segment" ? ["point Dependent = offset(from: Trial#start, dx: 0, dy: 0)"]
+        : kind === "offset" ? ["point Dependent = offset(from: Trial, dx: 0, dy: 0)"]
+        : ["point Dependent = offset(from: Copy.Top#start, dx: 0, dy: 0)"]),
+      ...(direct ? [] : ["}"]), ...(isRoot?[]:["}"]), ""
+    ].join("\n");
+    const dependency="nui 1\nexport module Other() {\n point P=coordinate(x:91,y:12)\n export { Point: P }\n}\n";
+    const offset=source.indexOf(line)+line.indexOf(old);
+    await setupNative(source,offset,old,async ({run,replies,proof,host,doc,rust,emit,patches,savedPath,acknowledge,undo})=>{
+      const nd=doc as unknown as vscode.TextDocument;
+      const snapshot=await host.unassignedReferencePickSemanticSnapshotFor(nd,proof.to);
+      await run();
+      const request=await vi.waitFor(()=>{const m=replies().findLast(p=>p.type==="referencePickStartRequest"); if(!m)throw Error("no registered request"); return m;});
+      expect(request).toMatchObject({mode:"target-bound", targetProof:{range:proof,oldText:old,expectedGeometryInterface:kind==="parts"?"path":"point"}});
+      const sem=await host.languageSemanticSnapshotFor(nd);
+      if (hole) {
+        expect(snapshot).not.toBeNull();
+        expect(request.graphSnapshot?.result.status).toBe("started");
+      }
+      if (!isRoot && hole) {
+        const diagnosis = host.diagnosticsStateFor(nd);
+        const formal = noImport ? compileDslDocument(source, { sourcePurpose: "formal-output" })
+          : diagnosis.status === "current" && diagnosis.owner === "multi-document" ? diagnosis.snapshot.formalOutput?.compiled : undefined;
+        if (!formal) throw new Error("Expected independent formal projection");
+        expect(formal.unassignedReferenceDraft).toBeUndefined();
+        expect(formal.document?.elements).toEqual([]);
+        expect(formal.diagnostics).toEqual([]);
+        const projected = snapshot?.compiled.unassignedReferenceDraft?.compiled;
+        expect(projected?.document?.elements.some(element => ["Trial", "Top", "Dependent"].includes(element.name))).toBe(false);
+        expect(snapshot?.compiled.document).toBeNull();
+      }
+      const canvasLocal = hole ? undefined : await (async()=>{
+        const c=sem?.compiled;
+        if(!c||!isLastGoodDslDocument(c))throw Error("no complete exact canvas input");
+        const evaluation=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);
+        const orig=c.document.elements.find(el=>el.name===(kind==="parts"?"Top":"Trial")); if(!orig)throw Error("missing before");
+        const og=evaluation.computedGeometry.get(orig.id);
+        expect(og).toMatchObject(kind==="parts"?{kind:"offsetLine",start:{x:0,y:30},end:{x:10,y:30}}:kind==="segment"?{kind:"line",start:{x:0,y:0},end:{x:0,y:0}}:{kind:"point",x:1,y:-2});
+        return startVscodeReferencePickCanvasSession({request,compiled:c,source:{normalizedSource:source,sourceRevision:c.spans.sourceMap.sourceRevision},evaluation,evaluationIsCurrent:true,authoritativeDocumentUri:nd.uri.toString(),authoritativeDocumentVersion:nd.version}).result;
+      })();
+      const started=request.graphSnapshot?.result??canvasLocal; if(!started)throw Error("no started");
+      expect(started.status).toBe("started"); if(started.status!=="started")throw Error("no candidates");
+      const member = kind === "parts" ? "Out" : "Point";
+      const receiver = direct ? "Demo" : "One::Demo";
+      const spelling = receiver + "." + member;
+      const pick = started.candidateReferences?.find(x => x.authoredMember?.receiver === receiver && x.authoredMember.name === member);
+      expect(pick).toBeDefined(); if(!pick)throw Error("specific exported point missing");
+      expect(started.candidateReferences?.map(x=>x.authoredMember?.receiver)).toEqual(expect.arrayContaining(direct ? ["Demo", "Other", "Third", ...(noImport ? [] : ["Saved"])] : ["One::Demo", "Two::Demo", "Demo", "Saved"]));
+      expect(started.candidateReferences?.some(x=>/Hidden/.test(x.base) || hole && /Dependent/.test(x.base))).toBe(false);
+      const confirm = (result: typeof started, reference: typeof pick) => emit({
+        ...result, status: "confirmed", resultKind: "geometry", references: [reference]
+      });
+      const startAgain = async (previous: number) => {
+        await run();
+        return vi.waitFor(() => {
+          const current = replies().findLast(reply => reply.type === "referencePickStartRequest")?.graphSnapshot?.result;
+          if (!current || current.requestId === previous || current.status !== "started") throw new Error("Expected a new current draft");
+          return current;
+        });
+      };
+      let current = started;
+      if (mode === "example-blank") {
+        for (const forged of [
+          { base: "One::Demo::Hidden", authoredMember: { receiver: "One::Demo", name: "Hidden" } },
+          { base: "Dependent" },
+          { base: "Absent::Demo::Point", authoredMember: { receiver: "Absent::Demo", name: "Point" } },
+          ...(kind === "parts" ? [] : [{ base: "One::Demo::Out", authoredMember: { receiver: "One::Demo", name: "Out" } }])
+        ]) {
+          await emit(current);
+          await confirm(current, forged);
+          expect(patches).toEqual([]);
+          current = await startAgain(current.requestId);
+        }
+        await emit(current);
+        await emit({ ...current, status: "canceled" });
+        await confirm(current, pick);
+        expect(doc.getText()).toBe(source);
+        expect(patches).toEqual([]);
+        current = await startAgain(current.requestId);
+      }
+      await emit(current);
+      await confirm(current, pick);
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:spelling}]));
+      const next=source.slice(0,proof.from)+spelling+source.slice(proof.to);
+      expect(doc.getText()).toBe(next);
+      const c=await vi.waitFor(async()=>{const x=(await host.languageSemanticSnapshotFor(nd))?.compiled;if(!x||!isLastGoodDslDocument(x)||x.spans.sourceMap.source!==next)throw Error("no current post-edit compile");return x;});
+      const e=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+      expect(e.errors).toEqual([]);
+      const pub=e.computedGeometry.values();
+      const points=[...pub].filter(x=>x.kind==="point").map(x=>[x.x,x.y]);
+      expect(points).toEqual(expect.arrayContaining([[55,11],[77,11],[88,11],...(noImport ? [] : [[91,12]])]));
+      const trial=c.document.elements.find(x=>x.name===(kind==="parts"?"Top":"Trial")); if(!trial)throw Error("missing Trial");
+      const g=e.computedGeometry.get(trial.id);
+      if(kind==="segment") expect(g).toMatchObject({kind:"line",start:{x:55,y:11},end:{x:0,y:0}});
+      else if(kind==="offset")expect(g).toMatchObject({kind:"point",x:56,y:9});
+      else expect(g).toMatchObject({kind:"offsetLine",start:{x:55,y:31},end:{x:65,y:31}});
+      if (mode === "example-blank") {
+        await undo();
+        expect(doc.getText()).toBe(source);
+        await acknowledge();
+        const stale = await startAgain(current.requestId);
+        await emit(stale);
+        if (kind === "offset") {
+          doc.setSourceText(source + "// intervening edit\n");
+          doc.version++;
+          emitDocumentChange(doc);
+          await confirm(stale, pick);
+          expect(doc.getText()).toBe(source + "// intervening edit\n");
+        } else {
+          await writeFile(savedPath, dependency.replace("x:91", "x:92"));
+          await confirm(stale, pick);
+          expect(doc.getText()).toBe(source);
+        }
+        expect(patches).toHaveLength(1);
+      }
+    },undefined,undefined,dependency);
+  });
+  it.each([
+    ["segment end", "line Trial = segment(start: A, end: <?>)"],
+    ["transformCopy point", "transformCopy Work(startPoint: <?>, endPoint: A, parts: [Top: L])"],
+    ["two declarations", "line Trial = segment(start: <?>, end: A)\npoint Other = offset(from: <?>, dx: 0, dy: 0)"],
+    ["two operands", "transformCopy Work(startPoint: A, endPoint: A, parts: [Top: <?>, Bottom: <?>])"],
+    ["invalid offset", "point Trial = offset(from: <?>, dx: UnknownScalar, dy: 0)"],
+    ["missing end", "line Trial = segment(start: <?>)"],
+    ["invalid other part", "transformCopy Work(startPoint: A, endPoint: A, parts: [Top: <?>, Bottom: Missing])"],
+    ["wrong-type fixed end", "line Trial = segment(start: <?>, end: L)"],
+    ["dynamic owner", "if (true) {\npoint Trial = offset(from: <?>, dx: 0, dy: 0)\n}"],
+    ["malformed boundary", "point Trial = offset(from: <?>, dx: 0, dy: 0)\n{"]
+  ])("#2655 does not publish a draft for %s", async (_kind, statement) => {
+    const source = ["nui 1", "export module Face() {", "point Q = coordinate(x:55,y:11)", "export { Point: Q }", "}",
+      "example {", "instance Demo = Face()", "point A = coordinate(x:0,y:0)",
+      "line L=segment(start:(0,30),end:(10,30))", statement, "}", ""].join("\n");
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc,host,proof,patches}) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      expect(doc.getText()).toBe(source);
+      expect(patches).toEqual([]);
+    });
+  });
+
+  it("#2655 requires the current Module graph, and omits Example drafts from formal Source", () => {
+    const source = ["nui 1", "point Outside = coordinate(x:20,y:31)", "example {",
+      "point Inside=offset(from: <?>,dx:0,dy:0)", "}", ""].join("\n");
+    const authoring = compileDslDocument(source);
+    expect(authoring.unassignedReferenceDraft).toBeUndefined();
+    expect(authoring.document).toBeNull();
+    const formal = compileDslDocument(source, { sourcePurpose: "formal-output" });
+    expect(formal.unassignedReferenceDraft).toBeUndefined();
+    expect(formal.diagnostics).toEqual([]);
+    expect(formal.document?.elements.map(element => element.name)).toEqual(["Outside"]);
+    const rootHole = compileDslDocument(source + "line Incomplete = segment(start: <?>, end: Outside)\n",
+      { sourcePurpose: "formal-output" });
+    expect(rootHole.document).toBeNull();
+    expect(rootHole.unassignedReferenceDraft).toBeUndefined();
+    expect(rootHole.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "unassigned-geometry-reference", line: 6 })
+    ]));
+  });
   const extractLibrary = library + "export module Pin() {\n point Origin = coordinate(x:60,y:4)\n export { Out: Origin }\n}\n";
   type ExtractSlot = "source" | "left" | "right";
   type ExtractProbeScope = "root" | "group" | "module";

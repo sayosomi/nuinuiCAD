@@ -4,6 +4,7 @@ import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfEleme
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import type { DslModuleArgument, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
+import { provenRootExampleBoundary } from "./exampleSourceProjection";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, isPrivateTextLabel, structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
 
@@ -18,6 +19,8 @@ export type GraphUnassignedReferenceTarget = {
   stageOrdinal?: number;
   structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver"; name?: string };
   exampleInstanceIds?: readonly string[];
+  /** The Source slot is owned by this top-level Example, not by an instantiated Module body. */
+  authoredExampleStatementId?: string;
   /** This anchor releases a Text label only after validating its runtime drawable. */
   textLabelAnchor?: true;
 };
@@ -140,7 +143,7 @@ export const resolveExampleModuleUnassignedReferences = (
 const exampleInstancesForBodyStatement = (
   authored: ParseDslResult, root: ModuleRuntimeDocument, statement: DslStatement, statementId: string, expectedDefinitionId?: string
 ) => {
-  const scope = authoredReferenceSlotOwnerFor(authored, statement);
+  const scope = authoredReferenceSlotOwnerFor(authored.statements, statement);
   if (scope?.kind !== "module") return [];
   const ownerId = root.statementIdByStatementIndex.get(scope.definitionIndex);
   if (expectedDefinitionId && expectedDefinitionId !== ownerId) return [];
@@ -226,8 +229,8 @@ const resolveExtractHeadUnassignedReferences = (
   const slots = head.declaration === "extract"
     ? extractUnassignedSlotsFor(authored, index) : transformCopyUnassignedSlotsFor(authored, index);
   if (!slots.length) return [];
-  const scope = authoredReferenceSlotOwnerFor(authored, head);
-  if (scope?.kind === "file") return slots;
+  const scope = authoredReferenceSlotOwnerFor(authored.statements, head);
+  if (scope?.kind === "file" || scope?.kind === "example") return slots;
   const ownerId = root.statementIdByStatementIndex.get(index);
   if (scope?.kind !== "module" || !ownerId) return [];
   const exampleInstanceIds = exampleInstancesForBodyStatement(authored, root, head, ownerId);
@@ -237,14 +240,38 @@ const resolveExtractHeadUnassignedReferences = (
 export const resolveGraphUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget[] => {
-  switch (authored.statements[index]?.kind) {
-    case "moduleInstance": return resolveModuleUnassignedArguments(authored, context, index);
-    case "extract": return resolveExtractHeadUnassignedReferences(authored, context, index);
-    case "element": return (authored.statements[index] as Extract<DslStatement, { kind: "element" }>).attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
-      ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
-      : resolveExampleModuleUnassignedReferences(authored, context, index);
-    default: return [];
-  }
+  const statement = authored.statements[index];
+  if (!statement) return [];
+  if (statement.kind === "moduleInstance") return resolveModuleUnassignedArguments(authored, context, index);
+  const slots = statement.kind === "extract" ? resolveExtractHeadUnassignedReferences(authored, context, index)
+    : statement.kind === "element"
+      ? statement.attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
+        ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
+        : resolveExampleModuleUnassignedReferences(authored, context, index)
+      : [];
+  const owner = slots.length ? authoredReferenceSlotOwnerFor(authored.statements, statement) : null;
+  if (owner?.kind !== "example") return slots;
+  const root = context.documentFor(context.rootDocumentId);
+  const exampleId = root?.statementIdByStatementIndex.get(owner.exampleIndex);
+  if (!exampleId || slots.length !== 1 || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex ||
+      !root?.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId)) return [];
+  // The unfinished owner (and a copy's generated members) is withheld from
+  // evaluation. Prove its other geometry arguments via the original binding
+  // graph rather than treating their absence from the projection as success.
+  const ownerIndexes = statement.kind === "extract" ? [index, ...authored.statements.flatMap((candidate, memberIndex) =>
+    candidate.kind === "element" && candidate.extractPart?.declarationIndex === index ? [memberIndex] : [])] : [index];
+  const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if (!logical || ownerIndexes.some(ownerIndex => {
+    const ownerId = root.statementIdByStatementIndex.get(ownerIndex);
+    if (!ownerId) return true;
+    return root.moduleSemanticAnalysis.rootGeometryReferencesByStatementId.get(ownerId)?.some(site => {
+      if (site.runtimeOnly || site.reference.resolution === "resolved") return false;
+      const span = physicalSpanForLogicalRange(authored.sourceMap, logical, site.span);
+      return !span || !slots.some(slot => span.segments.every(segment =>
+        segment.from >= slot.range.from && segment.to <= slot.range.to));
+    });
+  })) return [];
+  return slots.map(slot => ({ ...slot, authoredExampleStatementId: exampleId }));
 };
 
 /**

@@ -2092,7 +2092,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2106,6 +2106,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const previouslyExcluded = compiled.unassignedReferenceDraft.excludedStatementIds;
     const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
       slot.range.from === edit.range.from && slot.range.to === edit.range.to);
+    const authoredExampleId = openingSlot?.authoredExampleStatementId;
+    if (authoredExampleId) {
+      const finalIndex = execution.statementMap.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
+      let enclosing = finalIndex === undefined ? undefined : execution.statements[finalIndex]?.enclosing;
+      while (enclosing && execution.statements[enclosing.statementIndex]?.kind === "group") {
+        enclosing = execution.statements[enclosing.statementIndex]?.enclosing;
+      }
+      if (!enclosing || execution.statements[enclosing.statementIndex]?.kind !== "example" ||
+          execution.statementMap.statementIdByStatementIndex?.get(enclosing.statementIndex) !== authoredExampleId) return false;
+    }
     const exampleInstances = openingSlot?.exampleInstanceIds ? new Set(openingSlot.exampleInstanceIds) : undefined;
     const admittedModuleStage = beforeDraft.moduleStagePoint;
     const moduleStage = admittedModuleStage?.ownerStatementId === target.sourceAnchor.statementId ? admittedModuleStage : undefined;
@@ -2153,7 +2163,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
-      if ((proveReleasedDrawables || releasesModuleMovement) && statement.kind === "element" && statement.type !== null &&
+      if ((authoredExampleId || proveReleasedDrawables || releasesModuleMovement) && statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
         // Within the admitting definition its current Example must occur;

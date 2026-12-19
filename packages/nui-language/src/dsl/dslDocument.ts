@@ -1318,9 +1318,23 @@ const compileDslDocumentInternal = (
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
       }
-      if (targets.size) {
+      const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
+      if (targets.size && (!exactExampleSlot || (targets.size === 1 && [...targets.values()][0]?.length === 1))) {
         const base = compileDslDocumentInternal(normalized, { ...options, preparsed: authored }, true);
-        const draft = projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, options,
+        // Projection omits the unfinished owner. Do not thereby hide a
+        // second error authored in one of its already-filled arguments.
+        const invalidExampleOwner = exactExampleSlot && [...targets].some(([index, slots]) => {
+          const statement = authored.statements[index]!;
+          return [...base.diagnostics, ...base.bindingIssueDiagnostics ?? []].some(diagnostic => {
+            if (diagnostic.severity !== "error" || diagnostic.line < statement.line ||
+                diagnostic.line > statement.endLine) return false;
+            const span = diagnostic.physicalSpan;
+            return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference") &&
+              span?.sourceRevision === authored.sourceRevision && span.segments.length > 0 &&
+              span.segments.every(segment => slots.some(slot => segment.from >= slot.range.from && segment.to <= slot.range.to)));
+          });
+        });
+        const draft = !invalidExampleOwner && projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, options,
           (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
         if (draft) {
           const projectedMap = draft.compiled.statementMap;
@@ -1371,6 +1385,19 @@ const compileDslDocumentInternal = (
       }
     }
   }
+  // Remove a proved Example before binding its editor-only slot markers.
+  const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
+    ? projectSourceWithoutExample(authored)
+    : null;
+  if (projection) {
+    return compileDslDocument(normalized, {
+      ...options,
+      preparsed: projection.parsed,
+      assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, projection.indexes),
+      assignedElementIds: projectStatementIndexMap(options.assignedElementIds, projection.indexes),
+      assignedStatementIds: projectStatementIndexMap(options.assignedStatementIds, projection.indexes)
+    });
+  }
   const incomplete = unassignedReferenceBindingInput(authored);
   if (incomplete) {
     const analysis = compileDslDocument(normalized, { ...options, preparsed: incomplete.parsed });
@@ -1385,19 +1412,6 @@ const compileDslDocumentInternal = (
       diagnostics: analysis.diagnostics.map(item =>
         isUnassignedReferenceBindingDiagnostic(item) ? { ...item, code: UNASSIGNED_GEOMETRY_REFERENCE_CODE } : item)
     };
-  }
-  const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
-    ? projectSourceWithoutExample(authored)
-    : null;
-  if (projection) {
-    return compileDslDocument(normalized, {
-      ...options,
-      sourcePurpose: "authoring",
-      preparsed: projection.parsed,
-      assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, projection.indexes),
-      assignedElementIds: projectStatementIndexMap(options.assignedElementIds, projection.indexes),
-      assignedStatementIds: projectStatementIndexMap(options.assignedStatementIds, projection.indexes)
-    });
   }
   const unprovenExample = options.sourcePurpose === "formal-output"
     ? authored.statements.find((statement) => statement.kind === "example")
