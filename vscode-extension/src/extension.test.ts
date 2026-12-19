@@ -32456,7 +32456,7 @@ it.each(["round trip", "stale dependency", "duplicate", "imported"] as const)("#
     if (variant !== "round trip") {
       expect(editor.edit).not.toHaveBeenCalled();
       expect(mocks.showInformationMessage.mock.calls.flat().join(" ")).toContain(
-        variant === "stale dependency" ? "Cannot verify the current Source or dependencies" : "Cannot safely convert");
+        variant === "stale dependency" ? "Cannot verify the current Source or dependencies" : "Cannot verify matching geometry in the before and after evaluations");
       expect(document.getText()).toBe(source);
       return;
     }

@@ -123,7 +123,8 @@ const documentFor = (source = "nui 1\n"): TestDocument => ({
 
 const featureFor = (
   output?: CoordinatePointConversionOutputTarget,
-  activeCanvasEndpoint: () => CoordinatePointConversionCanvasEndpoint | null = () => null
+  activeCanvasEndpoint: () => CoordinatePointConversionCanvasEndpoint | null = () => null,
+  displayLanguageFor?: () => string
 ) => registerVscodeCoordinatePointConversionFeature({
   output: output ? () => output : undefined,
   languageAnalysisSessionFor: () => {
@@ -137,6 +138,7 @@ const featureFor = (
   rustProcessOwner: { get: vi.fn() },
   ensureCanvas: mocks.ensureCanvas,
   activeCanvasEndpoint,
+  displayLanguageFor,
   applySourceLineSplices: mocks.applySplices,
 });
 
@@ -200,13 +202,13 @@ describe("explicit coordinate Source conversion", () => {
     "line Use = segment(start: Target, end: Base)"
   ].join("\n");
 
-  const fixtureFor = () => {
-    const document = documentFor(coordinateFixture);
+  const fixtureFor = (source = coordinateFixture) => {
+    const document = documentFor(source);
     const caret = { line: 2, character: 7 };
     const editor: TestEditor = { document, selection: { active: caret, start: caret, end: caret } };
     mocks.activeTextEditor = editor;
     mocks.textDocuments.push(document);
-    const compiled = compileFreshCanonicalText(coordinateFixture);
+    const compiled = compileFreshCanonicalText(source);
     if (compiled.status === "fatal") throw new Error("fixture must compile");
     const evaluate = (doc: typeof compiled.doc) => evaluateElementsReference(
       doc.document.elements,
@@ -614,7 +616,7 @@ describe("explicit coordinate Source conversion", () => {
     }
   });
 
-  it.each(["throws", "rejects"] as const)("#2074 contains a no-target notice that %s", async (failure) => {
+  it.each(["throws", "rejects"] as const)("#2074 contains an unavailable-evaluation notice that %s", async (failure) => {
     const document = documentFor();
     mocks.activeTextEditor = { document, selection: { active: { line: 0, character: 0 } } };
     mocks.textDocuments.push(document);
@@ -630,7 +632,7 @@ describe("explicit coordinate Source conversion", () => {
       await mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_XY_COMMAND_ID)!();
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
-        "nuinuiCAD: No coordinate point can be converted at the Source Editor cursor position."
+        "The current document or evaluation result could not be obtained. Try the command again."
       );
       expect(report).toHaveBeenCalledExactlyOnceWith("nuinuiCAD: Coordinate-point conversion presentation failed.", error);
       expect(mocks.showInformationMessage).not.toHaveBeenCalled();
@@ -640,6 +642,29 @@ describe("explicit coordinate Source conversion", () => {
       feature.dispose();
       report.mockRestore();
     }
+  });
+
+  it.each([
+    { reason: "no-point", language: "en", message: "Cannot identify a point at the cursor" },
+    { reason: "wrong", language: "ja", message: "この作り方の点はこの変換の対象外" },
+    { reason: "stale", language: "en", message: "The current document or evaluation result is stale" }
+  ])("#2641 distinguishes palette failure $reason without a picker", async ({ reason, language, message }) => {
+    const source = reason === "wrong" ? coordinateFixture.replace(
+      "point Target = coordinate(x: 13, y: 24)", "point Target = offset(from: Base, dx: 3, dy: 4)") : coordinateFixture;
+    const { document, editor, snapshotFor } = fixtureFor(source);
+    if (reason === "no-point") editor.selection.active = { line: 0, character: 1 };
+    mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => {
+      const snapshot = snapshotFor(request);
+      return reason === "stale" ? { ...snapshot, proof: { ...snapshot.proof, sourceRevision: -1 } } : snapshot;
+    });
+    const feature = featureFor(undefined, undefined, () => language);
+    try {
+      await mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID)!();
+      expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message));
+      expect(mocks.showQuickPick).not.toHaveBeenCalled();
+      expect(mocks.applySplices).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(source);
+    } finally { feature.dispose(); }
   });
 
   it.each(["caret", "edit", "editor", "close"] as const)("does not expose stale evaluation when %s changes in flight", async (change) => {
