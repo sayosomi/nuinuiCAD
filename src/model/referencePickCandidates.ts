@@ -712,6 +712,8 @@ const pathElementsForSelectedElement = (
 };
 
 export type ReferencePickSelectedCandidate = ReferencePickCandidate & {
+  /** Copy-only proof for a coordinate authored directly in the current Example. */
+  ownExampleCoordinate?: true;
   identity: {
     runtimeElementId: ElementId;
     sourceStatementId: string;
@@ -858,10 +860,10 @@ export const referencePickCandidateForSelectedElement = ({
   const resolved = resolveSelectedEntry(compiled, selectedElementId, stagedAuthoredMembers);
   if (!resolved) return null;
   const { element, entry, actualGeometryInterface, context, identity } = resolved;
-  const reference = canonicalReferenceForEntry(entry, element, context) ??
-    (singleCanvasCopy
-      ? exampleCoordinateCopyReference(entry, element, context) ?? exampleTransformCopyReference(compiled, selectedElementId)
-      : null);
+  const ordinary = canonicalReferenceForEntry(entry, element, context);
+  const exampleCoordinate = !ordinary && singleCanvasCopy ? exampleCoordinateCopyReference(entry, element, context) : null;
+  const reference = ordinary ?? exampleCoordinate ??
+    (singleCanvasCopy ? exampleTransformCopyReference(compiled, selectedElementId) : null);
   if (!reference) return null;
   // Point anchors need only the selected drawable's metadata (for example its
   // Bezier intermediate points); the canonical resolvers retain the full scope.
@@ -870,7 +872,8 @@ export const referencePickCandidateForSelectedElement = ({
     new Map([[selectedElementId, element]]), true
   );
   if (!options?.length) return null;
-  return { elementId: selectedElementId, actualGeometryInterface, options, geometry, identity };
+  return { elementId: selectedElementId, actualGeometryInterface, options, geometry, identity,
+    ...(exampleCoordinate ? { ownExampleCoordinate: true } : {}) };
 };
 
 const resolveGeneratedRoot = (
