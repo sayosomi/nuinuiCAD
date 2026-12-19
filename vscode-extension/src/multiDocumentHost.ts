@@ -1,5 +1,5 @@
 import { isUnassignedScalarGeometryName } from "@nuinuicad/nui-language";
-import { rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
+import { hasInvalidClosedExamplePickArgument, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -2049,6 +2049,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
         normalizedSourceOffset > target.range.to) return null;
+    if (hasInvalidClosedExamplePickArgument(compiled, target)) return null;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
         !(await this.verifySavedUnassignedPickGraph(document, state.snapshot)) || !current.isCurrent()) return null;
@@ -2071,6 +2072,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
+    if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
     const beforeDraft = compiled.unassignedReferenceDraft;
     const bindingOwner = beforeDraft.missingScalarGeometryOwnerStatementId;
     if ((beforeDraft.missingScalarGeometryBindingId || beforeDraft.missingScalarGeometryCoordinateId) &&

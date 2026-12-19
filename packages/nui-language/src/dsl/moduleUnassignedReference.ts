@@ -258,20 +258,28 @@ export const resolveGraphUnassignedReferences = (
   // The unfinished owner (and a copy's generated members) is withheld from
   // evaluation. Prove its other geometry arguments via the original binding
   // graph rather than treating their absence from the projection as success.
-  const ownerIndexes = statement.kind === "extract" ? [index, ...authored.statements.flatMap((candidate, memberIndex) =>
-    candidate.kind === "element" && candidate.extractPart?.declarationIndex === index ? [memberIndex] : [])] : [index];
+  const sites = authoredExampleGeometrySites(authored, root, index);
   const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  if (!logical || ownerIndexes.some(ownerIndex => {
-    const ownerId = root.statementIdByStatementIndex.get(ownerIndex);
-    if (!ownerId) return true;
-    return root.moduleSemanticAnalysis.rootGeometryReferencesByStatementId.get(ownerId)?.some(site => {
-      if (site.runtimeOnly || site.reference.resolution === "resolved") return false;
-      const span = physicalSpanForLogicalRange(authored.sourceMap, logical, site.span);
-      return !span || !slots.some(slot => span.segments.every(segment =>
-        segment.from >= slot.range.from && segment.to <= slot.range.to));
-    });
+  if (!sites || !logical || sites.some(({ site }) => {
+    const reference = site.reference;
+    if (reference.resolution === "resolved") return false;
+    if (reference.resolution === "deferred" && reference.target?.kind === "deferredModuleExport" &&
+        reference.target.instanceIdentity?.documentId === root.documentId) return false;
+    const span = physicalSpanForLogicalRange(authored.sourceMap, logical, site.span);
+    return !span || !slots.some(slot => span.segments.every(segment =>
+      segment.from >= slot.range.from && segment.to <= slot.range.to));
   })) return [];
   return slots.map(slot => ({ ...slot, authoredExampleStatementId: exampleId }));
+};
+
+/** Source-owned fixed inputs include the generated member rows of a copy head. */
+export const authoredExampleGeometrySites = (authored: ParseDslResult, root: ModuleRuntimeDocument, index: number) => {
+  const ownerIndexes = authored.statements[index]?.kind === "extract" ? [index, ...authored.statements.flatMap((candidate, memberIndex) =>
+    candidate.kind === "element" && candidate.extractPart?.declarationIndex === index ? [memberIndex] : [])] : [index];
+  const ids = ownerIndexes.map(ownerIndex => root.statementIdByStatementIndex.get(ownerIndex));
+  if (ids.some(id => !id)) return;
+  return ids.flatMap(consumerId => consumerId ? (root.moduleSemanticAnalysis.rootGeometryReferencesByStatementId.get(consumerId) ?? [])
+    .filter(site => !site.runtimeOnly).map(site => ({ consumerId, site })) : []);
 };
 
 /**

@@ -5,10 +5,11 @@ import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocume
 import { projectUnassignedAuthoredStatements, type UnassignedReferenceDraft } from "./dslUnassignedReferenceProjection";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
 import {
-  importedUnassignedModuleGeometryEdges, resolveGraphUnassignedReferences
+  authoredExampleGeometrySites, importedUnassignedModuleGeometryEdges, resolveGraphUnassignedReferences
 } from "./moduleUnassignedReference";
 import { createModuleRuntimeContext, type ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite } from "./moduleSemanticTypes";
+import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { ParseDslResult } from "./dslTypes";
 
 const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
@@ -50,6 +51,7 @@ export const projectGraphUnassignedReferenceDraft = (
       root.source.sourceRevision !== authored.sourceRevision) return;
   const oldIds = root.statementIdByStatementIndex;
   const seeds = new Set<string>();
+  const authoredExampleSlots = new Set<number>();
   const copySeeds = new Set<number>();
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
@@ -58,6 +60,7 @@ export const projectGraphUnassignedReferenceDraft = (
     if (statement.kind !== "moduleInstance" && statement.kind !== "element" && statement.kind !== "extract") continue;
     const markers = resolveGraphUnassignedReferences(authored, context, index);
     if (markers.length) {
+      if (markers.some(marker => marker.authoredExampleStatementId)) authoredExampleSlots.add(index);
       const id = oldIds.get(index);
       if (!id) return;
       if (statement.kind === "extract" && statement.declaration === "extract") {
@@ -243,5 +246,31 @@ export const projectGraphUnassignedReferenceDraft = (
   });
   if (!projected.document || projected.diagnostics.some(item => item.severity === "error") ||
       [...ids].some(([index, id]) => projected.statementMap?.statementIdByStatementIndex?.get(index) !== id)) return;
+  // A public fixed operand may remain deferred in Source analysis. The
+  // existing edge proof identifies its exact publication; require that the
+  // retained graph lowers it to that same concrete occurrence and type.
+  for (const index of authoredExampleSlots) {
+    const sites = authoredExampleGeometrySites(authored, root, index);
+    if (!sites) return;
+    for (const { consumerId, site } of sites) {
+      const reference = site.reference;
+      if (reference.resolution !== "deferred") continue;
+      const target = reference.target;
+      if (target?.kind !== "deferredModuleExport") return;
+      const edges = moduleEdges.filter(edge => edge.consumerId === consumerId && edge.producerId === target.instanceStatementId &&
+        edge.exportName === target.exportName && edge.argument === site.parameterKey && edge.from === site.span.start && edge.to === site.span.end);
+      const edge = edges.length === 1 ? edges[0] : undefined;
+      const instance = projectedContext.instanceFor(target.instanceIdentity);
+      const input = projected.moduleGeometryRuntime?.resolveInputTarget?.(target, []);
+      const origin = input?.kind === "drawable" ? projected.moduleMaterialization?.originByRuntimeElementId.get(input.elementId) : undefined;
+      const path = instance && projectedContext.runtimePathForInstance([], instance);
+      const actualPath = origin?.runtimeInstancePath ?? origin?.instancePath;
+      if (!edge || !instance || !path || origin?.kind !== "moduleBody" ||
+          origin.sourceStatementId !== edge.exportStatementId || origin.sourceDocumentId !== edge.exportDocumentId ||
+          actualPath?.length !== path.length || path.some((part, ordinal) => actualPath[ordinal] !== part) ||
+          input?.kind !== "drawable" || input.pointKey !== target.pointKey ||
+          !isModuleGeometryInterfaceAssignable(input.geometryType, target.expectedInterfaceType ?? target.expectedGeometryKind)) return;
+    }
+  }
   return { compiled: projected, excludedStatementIds: excluded };
 };
