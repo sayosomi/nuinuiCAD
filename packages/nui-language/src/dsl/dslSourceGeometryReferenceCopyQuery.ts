@@ -7,6 +7,7 @@ import { formatDslSourceReference, parseDslAuthoredGeometryOperandReference, par
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { transformationPrefixName } from "./transformationRecipes";
+import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isDslGeometryValueType } from "./dslValueTypes";
 import type { ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 
@@ -57,7 +58,7 @@ export const queryDslSourceGeometryReferenceCopy = (
   const hits: Hit[] = [];
   for (const declaration of namespace.allDeclarations) {
     if (!declaration.nameSpan || !(declaration.kind === "geometry" && declaration.statement.kind === "element" &&
-        !declaration.statement.extractPart || declaration.kind === "typedDeclaration" &&
+        !declaration.statement.extractPart && moduleGeometryInterfaceTypeOfElement(declaration.statement) || declaration.kind === "typedDeclaration" &&
         declaration.statement.kind === "typedDeclaration" && isDslGeometryValueType(declaration.statement.valueType))) continue;
     const range = exactAuthoredGeometryRange(source, compiled, declaration.statementIndex, declaration.nameSpan);
     if (range) hits.push({ range, index: declaration.statementIndex, declaration: declaration.statementId });
@@ -167,7 +168,7 @@ export const queryDslSourceGeometryReferenceCopy = (
   if (typeof targetIndex !== "number" || (target && target.statementIndex !== targetIndex)) return [];
   const destination = compiled.statements[targetIndex];
   const geometryValue = destination?.kind === "typedDeclaration" && isDslGeometryValueType(destination.valueType);
-  if (!destination || !geometryValue && destination.kind !== "element" ||
+  if (!destination || !geometryValue && !moduleGeometryInterfaceTypeOfElement(destination) ||
       property && (target?.kind === "sourceGeometry" ? target.geometryKind !== "line"
         : target?.kind !== "geometryValue" || target.declaredInterfaceType === "point")) return [];
 

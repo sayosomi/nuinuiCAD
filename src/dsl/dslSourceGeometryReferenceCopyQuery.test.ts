@@ -115,12 +115,12 @@ it("rejects unresolved, duplicate, and empty authored list keys instead of count
 
 it("ignores vector expressions, numeric properties, comments, coordinates, holes, and unresolved references", () => {
   const valid = view([
-    "nui 1", "point A = coordinate(x:1,y:2)", "text = label(text:\"label\",anchor:A - (-5,5),size:3.5)",
+    "nui 1", "point A = coordinate(x:1,y:2)", "text Note = label(text:\"label\",anchor:A - (-5,5),size:3.5)",
     "line L = segment(start:A,end:(20,0)) // comment A", "const Length: number = L#length"
   ]);
   expect(valid.compiled.diagnostics).toEqual([]);
   expect(valid.at("start:A", 6)).toContainEqual({ text: "::A", kind: "full" });
-  for (const token of ["anchor:A", "A - (-5,5)", "comment A", "(20,0)", "L#length"]) expect(valid.at(token)).toEqual([]);
+  for (const token of ["Note = label", "anchor:A", "A - (-5,5)", "comment A", "(20,0)", "L#length"]) expect(valid.at(token)).toEqual([]);
   for (const input of ["<?>", "Missing"]) {
     const invalid = view(["nui 1", `line L = segment(start:${input},end:(20,0))`]);
     expect(invalid.at("start:")).toEqual([]);
