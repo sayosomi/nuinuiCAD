@@ -19,6 +19,7 @@ import { isSemanticGeometryCandidateAllowed } from "../model/moduleSemanticCandi
 import { pickRefForOption, pickRefKey } from "../model/pickReferences";
 import { matchingPickModeSessionForTargets, type PickModeSession } from "../model/pickModeSession";
 import {
+  elementDragParameterChoicesFor,
   moveBezierHandleByDeltaInElements,
   movePointElementByDeltaInElements,
   type BezierHandleRole as CommandBezierHandleRole
@@ -627,6 +628,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     handleId?: string;
     pointOnly?: true;
     afterRelease?: true;
+    hiddenExplicitPoint?: true;
     evaluation: EvaluationResult;
     sourceRevision: number;
     compiledDocumentRevision: number;
@@ -2113,6 +2115,19 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setOverlapCandidateSession(next);
   }, [overlapAuthorityIsCurrent, overlapGeneratedProofsAreCurrent, previewOverlapSelection]);
 
+  // When the markers are off, prove only the explicitly chosen point.
+  // Do not build or expose the marker/handle sets for the rest of the Canvas.
+  const canGripHiddenExplicitPoint = useCallback((elementId: ElementId) => {
+    const proof = hostAdapter.pointOverlapDragSourceProof;
+    if (!proof || canvasModalMode || selectStaleReference || previewElementIds.has(elementId) ||
+        !evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)) return false;
+    const element = elements.find(item => item.id === elementId);
+    return element !== undefined && elementDragParameterChoicesFor(elements, evaluation)({
+      kind: "point", elementId
+    }).some(keys => proof(element, keys));
+  }, [canvasModalMode, compiledDocumentRevision, elements, evaluation, evaluationState, hostAdapter.pointOverlapDragSourceProof,
+    previewElementIds, selectStaleReference]);
+
   const confirmOverlapCandidate = useCallback((index: number, menuIdentity: number) => {
     const session = overlapCandidateSessionRef.current;
     if (!session || session.menuIdentity !== menuIdentity || !Number.isInteger(index) || index < 0 || index >= session.candidates.length) return;
@@ -2126,21 +2141,26 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (index !== session.activeIndex) activateOverlapCandidate(index);
     finishOverlapSession(true);
     const hasHandle = session.candidates.some(choice => choice.bezierHandle);
-    const pointOnly = showCanvasDraggableTargets && !hasHandle && session.selectionMode === "replace" &&
-      !session.generatedVisibilityTokens?.size && session.candidates.every(choice => choice.kind === "point") && draggablePointIds?.has(candidate.elementId);
+    const pointOnly = !hasHandle && session.selectionMode === "replace" &&
+      !session.generatedVisibilityTokens?.size && (showCanvasDraggableTargets
+        ? session.candidates.every(choice => choice.kind === "point") && draggablePointIds?.has(candidate.elementId)
+        : candidate.kind === "point" && canGripHiddenExplicitPoint(candidate.elementId));
     if (hasHandle || pointOnly) {
       const document = hostAdapter.getCurrentCanonicalDocument();
       confirmedDragOverlapRef.current = {
         elementId: candidate.elementId,
         handleId: candidate.bezierHandle?.id,
         ...(pointOnly ? { pointOnly: true } : {}),
+        ...(pointOnly && !showCanvasDraggableTargets ? { hiddenExplicitPoint: true } : {}),
         evaluation,
         sourceRevision: document.sourceRevision,
         compiledDocumentRevision: document.compiledDocumentRevision,
         scope: hostAdapter.selectionSessionScope
       };
-      setConfirmedDragIdentity({ elementId: candidate.elementId, handleId: candidate.bezierHandle?.id,
-        ...(pointOnly ? { pointOnly: true } : {}) });
+      if (showCanvasDraggableTargets || hasHandle) {
+        setConfirmedDragIdentity({ elementId: candidate.elementId, handleId: candidate.bezierHandle?.id,
+          ...(pointOnly ? { pointOnly: true } : {}) });
+      }
       if (hasHandle) return;
     }
     const frame = session.referenceCopyFrame;
@@ -2148,7 +2168,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         frame.viewport === canvasViewport && frame.size === viewportSize) {
       rememberReferenceCopyClick(candidate.elementId, session.anchor);
     }
-  }, [activateOverlapCandidate, cancelOverlapSession, canvasViewport, draggableHandleIds, draggablePointIds, evaluation, finishOverlapSession, hostAdapter, overlapAuthorityIsCurrent,
+  }, [activateOverlapCandidate, cancelOverlapSession, canGripHiddenExplicitPoint, canvasViewport, draggableHandleIds, draggablePointIds, evaluation, finishOverlapSession, hostAdapter, overlapAuthorityIsCurrent,
     overlapGeneratedProofsAreCurrent, rememberReferenceCopyClick, selectionEligibleElementIds, showCanvasDraggableTargets, viewportSize]);
 
   const cycleOverlapCandidate = useCallback((offset: number) => {
@@ -2215,8 +2235,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         ? { referenceCopyFrame: { evaluation, viewport: canvasViewport, size: viewportSize } }
         : {}),
       ...(candidates.some(candidate => candidate.bezierHandle) ||
-        (showCanvasDraggableTargets && !generatedVisibilityTokens.size &&
-          candidates.every(candidate => candidate.kind === "point")) ? {
+        (!generatedVisibilityTokens.size && (showCanvasDraggableTargets
+          ? candidates.every(candidate => candidate.kind === "point")
+          : hostAdapter.pointOverlapDragSourceProof && candidates.some(candidate => candidate.kind === "point"))) ? {
         dragFrame: { evaluation, compiledDocumentRevision: hostAdapter.getCurrentCanonicalDocument().compiledDocumentRevision }
       } : {}),
       authority: {
@@ -2256,12 +2277,15 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       choice.scope === hostAdapter.selectionSessionScope &&
       selectionEligibleElementIds.has(choice.elementId) &&
       (!choice.handleId || draggableHandleIds?.has(choice.handleId)) &&
-      (!choice.pointOnly || draggablePointIds?.has(choice.elementId));
-  }, [draggableHandleIds, draggablePointIds, evaluation, hostAdapter, selectionEligibleElementIds]);
+      (!choice.pointOnly || (choice.hiddenExplicitPoint
+        ? !showCanvasDraggableTargets && canGripHiddenExplicitPoint(choice.elementId)
+        : draggablePointIds?.has(choice.elementId)));
+  }, [canGripHiddenExplicitPoint, draggableHandleIds, draggablePointIds, evaluation, hostAdapter, selectionEligibleElementIds,
+    showCanvasDraggableTargets]);
 
   useLayoutEffect(() => {
     const choice = confirmedDragOverlapRef.current;
-    if (choice && (!showCanvasDraggableTargets || canvasModalMode || selectStaleReference ||
+    if (choice && ((!showCanvasDraggableTargets && !choice.hiddenExplicitPoint) || canvasModalMode || selectStaleReference ||
         !matchesConfirmedDragFrame(choice) ||
         hostAdapter.getCanvasSelectionSnapshot().selectedElementId !== choice.elementId)) {
       clearConfirmedDragOverlap();
@@ -2809,10 +2833,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const shortClick = Math.max(movement, deferredBlank?.peakHeldDistance ?? 0) < POINT_DRAG_THRESHOLD_PX;
     const allHits = hitCandidatesAt(screen, includeGenerated, !selectStaleReference && shortClick, !selectStaleReference && shortClick);
     const hitCandidates = confirmedElementId ? allHits.filter(candidate => candidate.elementId === confirmedElementId) : allHits;
-    // A successful drag biases the next grip, not an ordinary short
-    // click. Keep the original candidate order for the pointerup menu.
+    // These one-shot grips do not reorder an ordinary short-click menu.
     const identityCandidates = identityCandidatesForHits(
-      confirmedPoint && chosenDrag.afterRelease ? allHits : hitCandidates,
+      confirmedPoint && (chosenDrag.afterRelease || chosenDrag.hiddenExplicitPoint) ? allHits : hitCandidates,
       includeGenerated
     );
     const frontmostCandidate = hitCandidates[0];

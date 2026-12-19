@@ -2117,20 +2117,24 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       }, elementId).eligible);
     }, [canvasPresentation.renderEvaluation, canvasPresentation.renderEvaluationState, compiledDocumentRevision, selectedElementIds, selectionContainsReadOnly]);
 
-    const draggableSourceProof = useMemo(() => {
-      if (!showCanvasDraggableTargets || canvasModalMode || usableLayerSourceRevision === undefined ||
+    const pointOverlapDragSourceProof = useMemo(() => {
+      if (canvasModalMode || usableLayerSourceRevision === undefined ||
           suppressUnverifiedGeometry || !canvasPresentation.hasCoherentSnapshot) return undefined;
       const graph = runtimePresentation ? graphSourceEditing : undefined;
       if (runtimePresentation && !graph) return undefined;
       const compiled = graph?.compiled ?? canvasPresentation.compiledDocument;
       if (!compiled || compiled.spans.sourceMap.sourceRevision !== usableLayerSourceRevision) return undefined;
-      const proof = geometryDragSourceProofFor(compiled, graph || compiled.moduleMaterialization ? "module" : "root");
-      return (element: CadElement, parameterKeys: readonly string[]) =>
-        !runtimeOnlyElementIds.has(element.id) && !draggableTargetReadOnlyIds?.has(element.id) &&
-        proof(element, parameterKeys);
+      let proof: ReturnType<typeof geometryDragSourceProofFor> | undefined;
+      return (element: CadElement, parameterKeys: readonly string[]) => {
+        if (runtimeOnlyElementIds.has(element.id) || draggableTargetReadOnlyIds?.has(element.id)) return false;
+        proof ??= geometryDragSourceProofFor(compiled, graph || compiled.moduleMaterialization ? "module" : "root");
+        return proof(element, parameterKeys);
+      };
     }, [canvasModalMode, canvasPresentation.compiledDocument, canvasPresentation.hasCoherentSnapshot,
-      draggableTargetReadOnlyIds, graphSourceEditing, runtimeOnlyElementIds, runtimePresentation, showCanvasDraggableTargets,
+      draggableTargetReadOnlyIds, graphSourceEditing, runtimeOnlyElementIds, runtimePresentation,
       suppressUnverifiedGeometry, usableLayerSourceRevision]);
+
+    const draggableSourceProof = showCanvasDraggableTargets ? pointOverlapDragSourceProof : undefined;
 
     const ribbonCommandContext = useMemo(() => ({
       showCanvasPointNames,
@@ -2535,6 +2539,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasFills,
       showCanvasDraggableTargets,
       draggableSourceProof,
+      pointOverlapDragSourceProof,
       hideCanvasDraggableTargets: () => useCadUiStore.getState().setShowCanvasDraggableTargets(false),
       spacePrimaryPanEnabled: true,
       renderFixedCanvasChrome: false,
@@ -3110,6 +3115,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasDirectionArrows,
       showCanvasDraggableTargets,
       draggableSourceProof,
+      pointOverlapDragSourceProof,
       showCanvasFills,
       hiddenCanvasLayerIds,
       postLayerVisibilityEdit,
