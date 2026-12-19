@@ -46,6 +46,13 @@ The `.nui` language includes:
 - Bidirectional Source–Canvas navigation, including picking geometry references directly from the Canvas
 - Keyboard-driven value stepping directly in `.nui` source
 
+To copy a DSL geometry reference without opening the Canvas, place the caret
+on a geometry declaration name or a geometry argument in Source and run
+**nuinuiCAD: Copy Geometry Reference from Source** from the Command Palette.
+The list separates equivalent spellings in the current Source context from a
+whole line or path offered as a different target when the selected reference
+is an endpoint.
+
 ## Installation
 
 nuinuiCAD is not yet distributed for general use. Development currently targets the VS Code extension host.

@@ -112,3 +112,50 @@ it("rejects unresolved, duplicate, and empty authored list keys instead of count
     expect(at("baseLines")).toEqual([]);
   }
 });
+
+it("ignores vector expressions, numeric properties, comments, coordinates, holes, and unresolved references", () => {
+  const valid = view([
+    "nui 1", "point A = coordinate(x:1,y:2)", "text = label(text:\"label\",anchor:A - (-5,5),size:3.5)",
+    "line L = segment(start:A,end:(20,0)) // comment A", "const Length: number = L#length"
+  ]);
+  expect(valid.compiled.diagnostics).toEqual([]);
+  expect(valid.at("start:A", 6)).toContainEqual({ text: "::A", kind: "full" });
+  for (const token of ["anchor:A", "A - (-5,5)", "comment A", "(20,0)", "L#length"]) expect(valid.at(token)).toEqual([]);
+  for (const input of ["<?>", "Missing"]) {
+    const invalid = view(["nui 1", `line L = segment(start:${input},end:(20,0))`]);
+    expect(invalid.at("start:")).toEqual([]);
+    expect(invalid.at(input)).toEqual([]);
+  }
+});
+
+it("declines numeric indexed repetition and geometry declared inside a for block", () => {
+  const { at, compiled } = view([
+    "nui 1", "const I: number = 0", "for i in range(min:0,max:1,step:1) {", "group G {",
+    "line Mark = segment(start:(0,i),end:(10,i))", "const Read: number = Mark[I + 0]#length",
+    "point Consumer = coordinate(x:Read,y:0)", "}", "}"
+  ]);
+  expect(compiled.diagnostics).toEqual([]);
+  expect(at("Mark =")).toEqual([]);
+  expect(at("Mark[I + 0]")).toEqual([]);
+});
+
+it("recompiles the same-name sibling counterexample and refuses the shorter wrong geometry", () => {
+  const fixture = [
+    "nui 1", "point Same = coordinate(x:90,y:0)", "module Closed() {", "group Outer {",
+    "point Same = coordinate(x:70,y:0)", "group Good {", "point Same = coordinate(x:5,y:0)", "}",
+    "group Other {", "point Same = coordinate(x:33,y:0)", "point Read = offset(from:$,dx:4,dy:0)", "}", "}", "}"
+  ];
+  const compile = (ref: string) => view(fixture.map(row => row.replace("$", ref)));
+  const { at, compiled } = compile("Good::Same");
+  const lookup = (model: typeof compiled) => {
+    expect(model.diagnostics).toEqual([]);
+    return model.moduleSemanticAnalysis?.definitions[0]?.bodyStatements.flatMap(body => body.geometryReferences)
+      .find(slot => slot.reference.source.endsWith("Same"))?.reference.target;
+  };
+  expect(at("from:Good")).toEqual([
+    { text: "Outer::Good::Same", kind: "full" }, { text: "Good::Same", kind: "equivalent" }
+  ]);
+  expect(lookup(compiled)).toMatchObject({ kind: "sourceGeometry", statementId: "copy:6" });
+  expect(lookup(compile("Outer::Good::Same").compiled)).toEqual(lookup(compiled));
+  expect(lookup(compile("Same").compiled)).toMatchObject({ kind: "sourceGeometry", statementId: "copy:9" });
+});
