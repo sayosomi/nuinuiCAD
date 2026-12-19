@@ -32,7 +32,7 @@ import {
   type DslReferencePickTarget,
   type DslReferencePickTargetResolution
 } from "@nuinuicad/nui-language";
-import type { CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
+import { isForwardedPointPickCandidate, isOccupiedRootOffsetFrom, type CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
 import type {
   VscodeReferencePickResult,
   VscodeReferencePickNumericPropertyDraft,
@@ -109,6 +109,7 @@ type ActiveReferencePick = {
   graphSemantic?: VscodeMultiDocumentLanguageSemanticSnapshot;
   terminalGraph?: NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["terminalReferencePickGraphFor"]>>>;
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
+  requiresPublishedPointGraph?: true;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
   initialNumericPropertyDraft?: VscodeReferencePickNumericPropertyDraft;
   expectedTargetProof?: VscodeReferencePickTargetProof;
@@ -1275,6 +1276,10 @@ export const registerVscodeReferencePickFeature = ({
       isProvenVscodeMissingSegmentPickTarget(graphSemantic.compiled, freshTarget));
     const graphDraftPick = Boolean(graphSemantic?.compiled.unassignedReferenceDraft &&
       graphSemantic.compiled.graphUnassignedReferenceTargets && freshTarget && expected);
+    const savedRootOffsetFrom = !!(expected && freshTarget && graphSemantic &&
+      graphSemantic.compiled.moduleRuntimeContext?.graph.dependencyFingerprints.size &&
+      isOccupiedRootOffsetFrom(graphSemantic.compiled, freshTarget));
+    let hasSavedForwardedPointCandidate = false;
     if ((partialRepair || graphDraftPick) && !current.endpoint.verifyPreparedGraph) {
       clearActive(false);
       return;
@@ -1307,7 +1312,7 @@ export const registerVscodeReferencePickFeature = ({
           if (active !== current || !latest || latest.compiled !== graphSemantic.compiled ||
               latest.sourceDocumentUri !== graphSemantic.sourceDocumentUri || latest.rootDocumentId !== graphSemantic.rootDocumentId ||
               latest.graphRevision !== graphSemantic.graphRevision || latest.documentVersion !== current.documentVersion) return false;
-          if (!partialRepair && !graphDraftPick) return true;
+          if (!partialRepair && !graphDraftPick && !hasSavedForwardedPointCandidate) return true;
           const verified = await current.endpoint.verifyPreparedGraph?.(graphSemantic);
           return active === current && current.editor.document.version === current.documentVersion &&
             current.editor.document.getText() === capturedSource && Boolean(verified?.());
@@ -1349,10 +1354,11 @@ export const registerVscodeReferencePickFeature = ({
         const runtime = projectVscodeMultiDocumentCanvasRuntime({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision
         });
-        if (!runtime) return current.endpoint.panel.webview.postMessage(message);
-        const reusable = isReferencePickGraphRuntimeReusable(runtime, runtimeContext.graph.dependencyFingerprints.size);
+        if (!runtime && !savedRootOffsetFrom) return current.endpoint.panel.webview.postMessage(message);
+        if (savedRootOffsetFrom) current.requiresPublishedPointGraph = true;
         void (async () => {
-          if (!rustTransport) throw new Error("Graph runtime transport unavailable");
+          if (!runtime || !rustTransport) throw new Error("Graph runtime transport unavailable");
+          const reusable = isReferencePickGraphRuntimeReusable(runtime, runtimeContext.graph.dependencyFingerprints.size);
           const verify = reusable || partialRepair || graphDraftPick ? current.endpoint.verifyPreparedGraph : undefined;
           if (verify) {
             const currentGraph = await verify(graphSemantic);
@@ -1377,6 +1383,14 @@ export const registerVscodeReferencePickFeature = ({
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation,
             ...(execution && draft?.rootStagePhase?.headerCandidate === execution ? { phaseRuntime: runtime } : {}) });
           if (!graphSnapshot) throw new Error("Graph Pick projection unavailable");
+          if (savedRootOffsetFrom && freshTarget && graphSnapshot.result.status === "started" &&
+              graphSnapshot.result.candidateReferences.some(candidate =>
+                isForwardedPointPickCandidate(graphSemantic.compiled, freshTarget, candidate))) {
+            const checked = verify ? graphStillCurrent : await current.endpoint.verifyPreparedGraph?.(graphSemantic);
+            if (active !== current) return;
+            if (!checked?.() || current.editor.document.getText() !== capturedSource) throw new Error("Saved point publication changed");
+            hasSavedForwardedPointCandidate = true;
+          }
           current.graphPickResult = graphSnapshot.result;
           await current.endpoint.panel.webview.postMessage({ ...message, graphSnapshot });
         })().catch(() => {
@@ -1423,6 +1437,9 @@ export const registerVscodeReferencePickFeature = ({
     const current = active;
     const bridge = current?.bridge;
     if (!current || !bridge) return;
+    // The bridge is waiting while graph projection runs. A reply can only
+    // describe candidates from the Host result after that result is ready.
+    if (current.requiresPublishedPointGraph && !current.graphPickResult && result.status !== "canceled") return;
     if (current.terminalGraph && result.status !== "canceled") {
       if (!current.terminalGraph.isCurrent() || !current.endpoint.isAuthoritativeReady()) {
         cancelActive();

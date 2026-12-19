@@ -28099,6 +28099,149 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, moduleAngleLibrary);
   });
 
+  const oneHopPointCases = [false, true].flatMap(saved =>
+    [false, true].map(seed => ({ saved, seed })));
+  it.each(oneHopPointCases)("#2656 root offset.from replaces an ordinary forwarded point (saved=$saved public seed=$seed)",
+    async ({ saved, seed }) => {
+      const provider = [
+        "module ChildPoint(X: number) {",
+        "  point Tip = coordinate(x:X,y:3)",
+        "  point Secret = coordinate(x:X,y:22)",
+        "  line Wire = segment(start:Tip,end:Secret)",
+        "  export { Pin: Tip, Wire: Wire }", "}",
+        "export module PanelPoint(X: number) {",
+        "  instance Inner = ChildPoint(X: X)",
+        "  export { Edge: Inner.Pin, Wrong: Inner.Wire }", "}"
+      ];
+      const use = saved ? "lib::PanelPoint" : "PanelPoint";
+      const old = seed ? "A.Edge" : "Seed";
+      const source = ["nui 1", ...(saved ? ['import "./lib.nui" as lib'] : provider),
+        `instance A = ${use}(X:11)`, `instance B = ${use}(X:31)`,
+        `instance Invisible(visible:false) = ${use}(X:31)`,
+        "group Sibling {", `  instance B = ${use}(X:51)`, "}",
+        "point Seed = coordinate(x:2,y:4)",
+        `point Trial = offset(from: ${old}, dx:1, dy:0) // keep`, ""
+      ].join("\n");
+      const libraryText = ["nui 1", ...provider, ""].join("\n");
+      await setupNative(source, "from", old, async ({ doc, host, rust, run, replies, proof, emit, patches, undo, acknowledge, savedPath }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const compiled = async (text: string) => vi.waitFor(async () => {
+          const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== text)
+            throw Error("Expected exact compiled point publication");
+          return current;
+        });
+        const compute = async (current: LastGoodDslDocument) => {
+          const value = evaluationPayloadToResult(await rust.evaluate(current.document.elements,
+            buildEvaluationOptions({ compiledDocument: current, evaluationLimitIndex: undefined })));
+          expect(value.errors).toEqual([]);
+          return value;
+        };
+        const before = await compiled(source);
+        const state = await compute(before);
+        expect([...state.computedGeometry.values()].find(shape => shape.name === "Trial"))
+          .toMatchObject({ kind: "point", x: seed ? 12 : 3, y: seed ? 3 : 4 });
+        const open = async (prior?: number) => {
+          await run();
+          const request = await vi.waitFor(() => {
+            const next = replies().findLast(message => message.type === "referencePickStartRequest");
+            if (next?.mode !== "target-bound" || (prior !== undefined && next.graphSnapshot?.result.requestId === prior))
+              throw Error("Expected registered Pick for occupied root offset.from");
+            return next;
+          });
+          expect(request.targetProof).toMatchObject({ range: proof, oldText: old, expectedGeometryInterface: "point" });
+          const session = request.graphSnapshot?.result ?? startVscodeReferencePickCanvasSession({
+            request, compiled: before, source: { normalizedSource: source, sourceRevision: before.spans.sourceMap.sourceRevision },
+            evaluation: state, evaluationIsCurrent: true,
+            authoritativeDocumentUri: native.uri.toString(), authoritativeDocumentVersion: native.version
+          }).result;
+          if (session.status !== "started") throw Error("The exact occupied point has no canonical Pick candidate");
+          return session;
+        };
+        let session = await open();
+        const refs = session.candidateReferences ?? [];
+        const choices = refs.filter(ref => ref.authoredMember?.name === "Edge");
+        expect(choices.map(ref => sourceReferenceText(ref, true)).sort()).toEqual(["A.Edge", "B.Edge", "Sibling::B.Edge"]);
+        expect(refs.some(ref => ref.authoredMember && ["Wrong", "Secret", "Pin"].includes(ref.authoredMember.name))).toBe(false);
+        const pick = choices.find(ref => ref.authoredMember?.receiver === "B")!;
+        if (saved && seed) {
+          await emit(session);
+          await emit({ ...session, status: "confirmed", resultKind: "geometry",
+            references: [{ base: "Invisible::Edge", authoredMember: { receiver: "Invisible", name: "Edge" } }] });
+          expect(patches).toEqual([]);
+          session = await open(session.requestId);
+          await emit(session);
+          await emit({ ...session, status: "canceled" });
+          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [pick] });
+          expect(patches).toEqual([]);
+          session = await open(session.requestId);
+        }
+        await emit(session);
+        await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [pick] });
+        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "B.Edge" }]));
+        const changed = source.slice(0, proof.from) + "B.Edge" + source.slice(proof.to);
+        expect(doc.getText()).toBe(changed);
+        const after = await compute(await compiled(changed));
+        expect([...after.computedGeometry.values()].find(shape => shape.name === "Trial"))
+          .toMatchObject({ kind: "point", x:32, y:3 });
+        await undo();
+        expect(doc.getText()).toBe(source);
+        if (saved && seed) {
+          await compiled(source);
+          await acknowledge();
+          session = await open(session.requestId);
+          await emit(session);
+          await writeFile(savedPath, libraryText.replace("x:X,y:3", "x:X,y:7"));
+          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [pick] });
+          await vi.waitFor(() => expect(replies().some(message =>
+            message.type === "referencePickCancelRequest" && message.requestId === session.requestId)).toBe(true));
+          expect(patches).toEqual([{ ...proof, text: "B.Edge" }]);
+          expect(doc.getText()).toBe(source);
+        }
+      }, undefined, undefined, libraryText);
+    });
+
+  it.each(["other-construction", "group-consumer", "endpoint-seed"] as const)(
+    "#2656 does not offer the new forwarded point outside the bounded root offset slot (%s)",
+    async form => {
+      const source = ["nui 1",
+        "module Child() {", "  point Pin = coordinate(x:5,y:3)", "  export { Pin }", "}",
+        "module Outer() {", "  instance Inner = Child()", "  export { Edge: Inner.Pin }", "}",
+        "instance A = Outer()", "point Seed = coordinate(x:2,y:4)",
+        "line Rail = segment(start:(0,0),end:(10,0))",
+        ...(form === "group-consumer" ? ["group Other {"] : []),
+        form === "other-construction" ? "point Trial = polar(from: Seed, angle:30, distance:2)" :
+          `point Trial = offset(from: ${form === "endpoint-seed" ? "Rail#end" : "Seed"}, dx:1, dy:0)`,
+        ...(form === "group-consumer" ? ["}"] : []), ""].join("\n");
+      const old = form === "endpoint-seed" ? "Rail#end" : "Seed";
+      await setupNative(source, "from", old, async ({ doc, host, rust, run, replies, emit, patches }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("No current ordinary point-slot control");
+        const evaluation = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+        expect(evaluation.errors).toEqual([]);
+        await run();
+        const request = await vi.waitFor(() => {
+          const next = replies().findLast(message => message.type === "referencePickStartRequest");
+          if (!next) throw Error("Ordinary point Pick should still open");
+          return next;
+        });
+        const session = request.graphSnapshot?.result ?? startVscodeReferencePickCanvasSession({
+          request, compiled, source: { normalizedSource: source, sourceRevision: compiled.spans.sourceMap.sourceRevision },
+          evaluation, evaluationIsCurrent: true, authoritativeDocumentUri: native.uri.toString(),
+          authoritativeDocumentVersion: native.version
+        }).result;
+        if (session.status !== "started") throw Error("Ordinary point Pick no longer starts");
+        expect(session.candidateReferences.some(ref => ref.authoredMember?.name === "Edge")).toBe(false);
+        await emit(session);
+        await emit({ ...session, status: "confirmed", resultKind: "geometry",
+          references: [{ base: "A::Edge", authoredMember: { receiver: "A", name: "Edge" } }] });
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(source);
+      });
+    });
+
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
     ...[false, true].flatMap(example => [0, 1, 2].map(depth =>
