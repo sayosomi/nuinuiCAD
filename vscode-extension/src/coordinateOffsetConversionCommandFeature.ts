@@ -70,20 +70,36 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
     const raw = document.getText();
     const captured = conversionTicketFor(editor);
     const anchor = document.offsetAt(editor.selection.anchor);
-    const inform = (reason: "stale" | "cannot-prove" | "rust" | "polar-input" | "polar-proof") => {
+    const inform = (reason: "stale" | "no-point" | "selection" | "wrong-construction" | "base" | "cannot-prove" | "runtime-mismatch" | "rust" | "polar-input" | "polar-proof" | "polar-runtime") => {
       if (epoch !== request || disposed) return;
       const message = ja ? {
         stale: "現在のソースまたは依存ファイルを確認できません。もう一度お試しください。",
-        "cannot-prove": "基準点と数式への依存を保ったまま変換できません。ソースは変更していません。",
+        "no-point": "カーソル位置で変換する点を特定できません。点の名前か引数にカーソルを置いてください。",
+        selection: "選択が点の宣言をまたいでいます。変換する点の宣言内にカーソルを置いてください。",
+        "wrong-construction": direction === "to-coordinate"
+          ? "この点は XY オフセット点ではありません。「座標点に変換」は offset(...) で宣言した点に使ってください。"
+          : "この作り方の点は XY オフセットに変換できません。変換元の coordinate(...) の宣言を選んでください。",
+        base: "現在のスコープで基準点と式の参照関係を確認できません。基準点の参照と点の引数を確認してください。ソースは変更していません。",
+        "cannot-prove": "変換前後で依存や形状を保てることを確認できません。基準点や、その点を使う式を確認してください。ソースは変更していません。",
         "polar-input": "角度・距離に直接変換するには、dx と dy を有限な数値リテラルにしてください。",
-        "polar-proof": "基準点と変換後の形状の一致を確認できません。ソースは変更していません。",
-        rust: "Rustで変換前後を検証できません。ソースは変更していません。"
+        "polar-proof": "基準点と変換後の形状の一致を確認できません。基準点と dx・dy の値を確認してください。ソースは変更していません。",
+        "runtime-mismatch": "変換前後の実評価で図形の一致を確認できません。基準点と、その点を使う図形を確認してください。ソースは変更していません。",
+        "polar-runtime": "変換前後の実評価で基準点と形状の一致を確認できません。基準点と、その点を使う図形を確認してください。ソースは変更していません。",
+        rust: "実評価で変換前後を検証できません。もう一度試し、続く場合は評価の診断を確認してください。ソースは変更していません。"
       } : {
         stale: "Cannot verify the current Source or dependencies. Please try again.",
-        "cannot-prove": "Cannot safely convert while preserving the base point and expression dependencies. Source was not changed.",
+        "no-point": "Cannot identify a point at the cursor. Place it on the name or an argument of the point to convert.",
+        selection: "The selection crosses a point declaration boundary. Place the cursor inside the point to convert.",
+        "wrong-construction": direction === "to-coordinate"
+          ? "This point is not an XY offset. Use Convert Point to Coordinate on a point declared with offset(...)."
+          : "This point construction cannot be converted to XY offset. Select a point declared with coordinate(...).",
+        base: "Cannot resolve the base point and expression references in this scope. Check the base reference and the point arguments. Source was not changed.",
+        "cannot-prove": "Cannot verify that conversion preserves dependencies and geometry. Check the base point and expressions that use this point. Source was not changed.",
         "polar-input": "Direct angle/distance conversion requires finite numeric literals for dx and dy.",
-        "polar-proof": "Cannot verify the same base point and geometry after conversion. Source was not changed.",
-        rust: "Rust verification is unavailable. Source was not changed."
+        "polar-proof": "Cannot verify the same base point and geometry after conversion. Check the base and the dx/dy values. Source was not changed.",
+        "runtime-mismatch": "Cannot verify matching geometry in the before and after evaluations. Check the base point and geometry that depends on this point. Source was not changed.",
+        "polar-runtime": "Cannot verify the same base point and geometry in the before and after evaluations. Check the base and its dependent geometry. Source was not changed.",
+        rust: "Runtime verification is unavailable. Try again, and check the evaluation diagnostics if the problem persists. Source was not changed."
       };
       void vscode.window.showInformationMessage(message[reason]);
     };
@@ -110,7 +126,10 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
     const proofFailure = direction === "to-polar" ? "polar-proof" : "cannot-prove";
     if (proposal.status === "not-relative-coordinate") return current() ? proposal.status : "rejected";
     if (proposal.status !== "planned") {
-      inform(proposal.reason === "stale" ? "stale" : direction === "to-polar" && proposal.reason === "unsupported" ? "polar-input" : proofFailure);
+      const reason = proposal.reason;
+      inform(reason === "proof" ? proofFailure : reason === "unsupported"
+        ? direction === "to-polar" ? "polar-input" : "wrong-construction"
+        : reason);
       return "rejected";
     }
     return vscode.window.withProgress({
@@ -128,10 +147,13 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
       };
       if (!await saved()) return fail("stale");
       const proof = await proveCoordinateOffsetConversion(proposal.plan, host.transport, active);
-      if (typeof proof === "string" && proof !== "proven") {
-        return fail(proof === "stale" ? "stale" : proof === "rust-unavailable" ? "rust" : proofFailure);
-      }
+      // A failed proof is only a diagnosis while it still describes the
+      // saved dependency graph from the start of this operation.
       if (!await saved()) return fail("stale");
+      if (typeof proof === "string" && proof !== "proven") {
+        return fail(proof === "stale" ? "stale" : proof === "rust-unavailable" ? "rust"
+          : direction === "to-polar" ? "polar-runtime" : "runtime-mismatch");
+      }
       if (typeof proof !== "string") {
         // VS Code can retain activeTextEditor while a Canvas tab receives
         // focus. Remember any departure even if the same Source returns

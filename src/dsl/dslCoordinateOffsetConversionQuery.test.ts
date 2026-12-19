@@ -164,10 +164,10 @@ it("admits a bare axis for a plain finite literal point but not an independently
   expect(f.status).toBe("planned");
   if (f.status === "planned") expect(f.plan.candidate.spans.sourceMap.source).toContain("dx: 0, // x preserved");
   expect(at(literal.replace("x: 10, y: 20", "x: -1 * height, y: 20"), "to-offset"))
-    .toEqual({ status: "rejected", reason: "proof" });
+    .toEqual({ status: "rejected", reason: "base" });
   const derived = ["nui 1", "line Edge = segment(start: (10, 20), end: (30, 40))",
     "reverse Edge()", "point Target = coordinate(x: Edge#start#x, y: Edge#start#y + 4)"].join("\n");
-  expect(at(derived, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+  expect(at(derived, "to-offset")).toEqual({ status: "rejected", reason: "base" });
 });
 
 it.each([
@@ -181,7 +181,7 @@ it.each([
   if (f.status !== "planned") return;
   expect(f.plan.candidate.spans.sourceMap.source).toContain(`from: ${name}[i]`);
   expect(at(f.plan.candidate.spans.sourceMap.source, "to-coordinate").status).toBe("planned");
-  expect(at(source.replace("[(i)]#y", "[(j)]#y"), "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+  expect(at(source.replace("[(i)]#y", "[(j)]#y"), "to-offset")).toEqual({ status: "rejected", reason: "base" });
 });
 
 

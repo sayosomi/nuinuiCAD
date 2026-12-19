@@ -430,7 +430,7 @@ it("refuses unproved bare-axis copying and preserves +0 for an omitted delta aft
   const read = compileLocal(copy);
   const caret = copy.indexOf("Target");
   expect(planCoordinateOffsetConversion({ normalizedSource: copy, sourceRevision: read.spans.sourceMap.sourceRevision },
-    read, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+    read, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "base" });
   const reverse = plan(offset, "to-coordinate");
   const rewritten = reverse.candidate.spans.sourceMap.source;
   expect(rewritten).toContain("x: Base#x + 0");
@@ -615,7 +615,7 @@ it("keeps the ordinary root literal proof in a current saved graph with unrelate
     { "basis.nui": library });
   const raw = live.compiled.spans.sourceMap.source, caret = raw.indexOf("Target");
   expect(planCoordinateOffsetConversion({ normalizedSource: raw, sourceRevision: live.compiled.spans.sourceMap.sourceRevision },
-    live.compiled, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "proof" });
+    live.compiled, caret, caret, "to-offset")).toEqual({ status: "rejected", reason: "base" });
 });
 
 it("#2640 preserves base movement, downstream curve, and exact authored IDs in TS and Rust", async () => {

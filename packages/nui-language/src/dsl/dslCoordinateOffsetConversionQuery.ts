@@ -42,7 +42,7 @@ export type CoordinateOffsetConversionPlan = {
 };
 export type CoordinateOffsetProposal = { status: "planned"; plan: CoordinateOffsetConversionPlan }
   | { status: "not-relative-coordinate" }
-  | { status: "rejected"; reason: "stale" | "unsupported" | "proof" };
+  | { status: "rejected"; reason: "stale" | "no-point" | "selection" | "unsupported" | "base" | "proof" };
 
 const reject = (reason: Extract<CoordinateOffsetProposal, { status: "rejected" }>["reason"]) =>
   ({ status: "rejected", reason } as const);
@@ -707,9 +707,14 @@ export const planCoordinateOffsetConversion = (
   const ownerAt = (at: number) => queryDslAuthoredStatementAtCaret(source, compiled, at, statement =>
     statement.kind === "element" && statement.category === "point" && !!statement.name);
   const index = ownerAt(caret);
-  if (index === null || ownerAt(anchor) !== index) return reject("unsupported");
+  if (index === null) return reject("no-point");
+  if (ownerAt(anchor) !== index) return reject("selection");
+  const construction = direction === "to-offset" ? "coordinate" : "offset";
   const call = functionCall(compiled, index);
-  if (!call || call.construction !== (direction === "to-offset" ? "coordinate" : "offset")) return reject("unsupported");
+  if (!call || call.construction !== construction) {
+    const authored = compiled.statements[index];
+    return reject(authored?.kind === "element" && authored.construction === construction ? "base" : "unsupported");
+  }
   const match = matchingPoint(call);
   if (!match) {
     if (direction === "to-offset" && ["x", "y"].every(key => {
@@ -730,7 +735,7 @@ export const planCoordinateOffsetConversion = (
       };
       return constant(ast);
     })) return { status: "not-relative-coordinate" };
-    return reject("proof");
+    return reject("base");
   }
   if (match.base.index === index || usesRetiredInputs(compiled, call)) return reject("proof");
   const edits = editsFor(source, compiled, call, match, "axisSpelling" in match ? match.axisSpelling : undefined);
@@ -890,12 +895,13 @@ export const planXyOffsetToPolar = (source: SourceSnapshot, compiled: CompiledDs
     !Number.isSafeInteger(source.sourceRevision + 1)) return reject("stale");
   const call = xyCallAt(source, compiled, caret);
   if (!call) return { status: "not-relative-coordinate" };
-  if (xyCallAt(source, compiled, anchor)?.index !== call.index) return reject("unsupported");
+  if (xyCallAt(source, compiled, anchor)?.index !== call.index) return reject("selection");
   const polar = polarInputs(call);
   if (!polar) return reject("unsupported");
   const base = polarBaseKey(call);
   const dx = call.args.get("dx"), dy = call.args.get("dy");
-  if (!base || !dx || !dy || usesRetiredInputs(compiled, call, ["dx", "dy"])) return reject("proof");
+  if (!base) return reject("base");
+  if (!dx || !dy || usesRetiredInputs(compiled, call, ["dx", "dy"])) return reject("proof");
   const edits: CoordinateOffsetEdit[] = [];
   for (const [span, newText] of [
     [call.nameSpan, "polar"], [dx.key, "angle"], [dy.key, "distance"],

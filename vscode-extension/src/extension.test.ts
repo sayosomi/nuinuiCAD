@@ -24594,7 +24594,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
 
 it.each([
   "registered Refactor", "registered command", "accept from Refactor", "cancel", "identical instances",
-  "different instances", "changed Source", "changed dependency", "same-file only",
+  "different instances", "changed Source", "changed dependency", "dependency changes during failed proof", "same-file only",
   "shared caller parameter", "equal caller parameter values", "different caller parameter values"
 ] as const)("#2621 converts from an authored Module group: %s", async entry => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2621-native-")));
@@ -24717,6 +24717,11 @@ it.each([
         emitDocumentChange(document);
       } else if (entry === "changed dependency") {
         await writeFile(library, "nui 1\nexport module Marker(Base: point) { point Anchor = coordinate(x: 999, y: 999) }\n");
+      } else if (entry === "dependency changes during failed proof") {
+        mocks.evaluateRust = async () => {
+          await writeFile(library, "nui 1\nexport module Marker(Base: point) { point Anchor = coordinate(x: 999, y: 999) }\n");
+          throw new Error("Controlled proof transport loss");
+        };
       }
       return items.find(item => item.kind === "base" && item.label === primaryBasis);
     });
@@ -24727,9 +24732,12 @@ it.each([
       expect(mocks.showQuickPick).not.toHaveBeenCalled();
       expect(mocks.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("every current Module instance"));
     } else expect(mocks.showQuickPick).toHaveBeenCalledOnce();
-    if (entry === "cancel" || differs || entry === "changed Source" || entry === "changed dependency") {
+    if (entry === "cancel" || differs || entry === "changed Source" || entry === "changed dependency" ||
+        entry === "dependency changes during failed proof") {
       expect(editor.edit).not.toHaveBeenCalled();
       expect(document.getText()).toBe(raw);
+      if (entry === "dependency changes during failed proof") expect(mocks.showErrorMessage)
+        .toHaveBeenCalledExactlyOnceWith(expect.stringContaining("The current document or evaluation result is stale"));
       return;
     }
     expect(mocks.showErrorMessage.mock.calls).toEqual([]);
@@ -32331,7 +32339,7 @@ it.each([
   }
 });
 
-it.each(["round trip", "stale dependency", "duplicate", "imported"] as const)("#2642 native XY conversion preserves exact authored Bézier knots (%s)", async variant => {
+it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "imported"] as const)("#2642 native XY conversion preserves exact authored Bézier knots (%s)", async variant => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2642-"));
   const path = join(folder, "root.nui"), libraryPath = join(folder, "library.nui");
   const b = "knot(point: P, angle: 32, incoming: 3, outgoing: 4)";
@@ -32339,7 +32347,7 @@ it.each(["round trip", "stale dependency", "duplicate", "imported"] as const)("#
   const line = [
     "    curve Curve = bezier(",
     "      start: A, end: D, startAngle: 0, startLength: 5, endAngle: 20, endLength: 5,",
-    `      intermediates: [${b}, ${variant === "duplicate" ? b : c}],`,
+    `      intermediates: [${b}, ${variant === "duplicate" || variant === "stale mismatch" ? b : c}],`,
     "    )"
   ].join("\n");
   const source = [
@@ -32436,7 +32444,7 @@ it.each(["round trip", "stale dependency", "duplicate", "imported"] as const)("#
       expect(local(plan.candidate)).toEqual(local(prior));
       expect(before(prior)?.filter(curve => curve.name === "Extra")).toHaveLength(2);
     }
-    if (variant === "stale dependency") {
+    if (variant === "stale dependency" || variant === "stale mismatch") {
       let calls = 0;
       mocks.evaluateRust = async input => {
         const result = await rust.evaluateInput(input);
@@ -32456,7 +32464,8 @@ it.each(["round trip", "stale dependency", "duplicate", "imported"] as const)("#
     if (variant !== "round trip") {
       expect(editor.edit).not.toHaveBeenCalled();
       expect(mocks.showInformationMessage.mock.calls.flat().join(" ")).toContain(
-        variant === "stale dependency" ? "Cannot verify the current Source or dependencies" : "Cannot safely convert");
+        variant === "stale dependency" || variant === "stale mismatch"
+          ? "Cannot verify the current Source or dependencies" : "Cannot verify matching geometry in the before and after evaluations");
       expect(document.getText()).toBe(source);
       return;
     }
