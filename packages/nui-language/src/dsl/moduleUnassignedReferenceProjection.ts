@@ -109,28 +109,37 @@ const pathDistanceClosureForModuleSegment = (
 };
 
 /** Source-side scalar edges survive even when none of this Module can yet be
- * materialized. Only a separately proven occupied pathDistance can add the
- * segment edge; ordinary Module-local scalar uses carry its downstream closure. */
+ * materialized. Only the separately proven pathDistance can admit the
+ * segment marker. Once admitted, each ordinary authored scalar read of this
+ * exact Module contributes to the transitive closure, including geometry
+ * builtins and numeric properties in consumers downstream of that distance. */
 const authoredModuleScalarEdges = (root: ModuleRuntimeDocument, closure: ScalarClosure) => {
   const definition = root.moduleSemanticAnalysis.definitionsByStatementId.get(closure.definitionId);
   const edges: { consumer: string; producer: string; key: string }[] = [];
   if (!definition) return edges;
   const ids = root.statementIdByStatementIndex;
   const members = new Set(definition.bodyStatementIds);
+  const proven = (target: {
+    statementIndex: number; statementId: string; identity?: { documentId: string; localIdentity: string }
+  }) => ids.get(target.statementIndex) === target.statementId && members.has(target.statementId) &&
+    target.identity?.documentId === root.documentId && target.identity.localIdentity === target.statementId;
+  const addEdge = (consumer: string, producer: string, evidence: readonly unknown[]) =>
+    edges.push({ consumer, producer, key: JSON.stringify([consumer, producer, ...evidence]) });
   const add = (consumer: string, expr: ModuleScalarExpressionSemantic) => {
     for (const { target, span, resolution } of expr.references) {
-      if (resolution !== "resolved" || target?.kind !== "moduleLocal" || target.carryBindingId ||
-          ids.get(target.statementIndex) !== target.statementId || !members.has(target.statementId) ||
-          target.identity?.documentId !== root.documentId || target.identity.localIdentity !== target.statementId) continue;
-      edges.push({ consumer, producer: target.statementId, key: JSON.stringify([consumer, target.statementId, span, "moduleLocal"]) });
+      if (resolution !== "resolved" || target?.kind !== "moduleLocal" || target.carryBindingId || !proven(target)) continue;
+      addEdge(consumer, target.statementId, ["moduleLocal", span]);
     }
-    if (consumer !== closure.distanceId) return;
-    for (const { reference, span, argumentIndex } of expr.geometryBuiltinArguments) {
+    for (const { reference, span, builtinName, argumentIndex, expectedGeometryType, endpointKey } of expr.geometryBuiltinArguments) {
       const target = reference.target;
-      if (target?.kind !== "sourceGeometry" || target.statementId !== closure.railId ||
-          target.identity?.documentId !== root.documentId || target.identity.localIdentity !== closure.railId ||
-          ids.get(target.statementIndex) !== closure.railId) continue;
-      edges.push({ consumer, producer: closure.railId, key: JSON.stringify([consumer, closure.railId, span, argumentIndex, "pathDistance"]) });
+      if (reference.resolution !== "resolved" || target?.kind !== "sourceGeometry" || !proven(target)) continue;
+      addEdge(consumer, target.statementId, ["builtinArgument", span, builtinName, argumentIndex, expectedGeometryType,
+        endpointKey, target.category, target.stagePath, target.pointKey]);
+    }
+    for (const { resolution, target, span, property } of expr.geometryProperties) {
+      if (resolution !== "resolved" || target?.kind !== "sourceGeometryProperty" || !proven(target)) continue;
+      addEdge(consumer, target.statementId, ["geometryProperty", span, property, target.property,
+        target.category, target.stagePath, target.pointKey]);
     }
   };
   for (const value of definition.localScalars) {
@@ -271,6 +280,8 @@ export const projectGraphUnassignedReferenceDraft = (
   const scalarClosure = seeds.size === 1 && markerRanges.length === 1 && solePointMarker
     ? pathDistanceClosureForModuleSegment(authored, root, solePointMarker.index, solePointMarker.marker) : null;
   const scalarEdges = scalarClosure ? authoredModuleScalarEdges(root, scalarClosure) : [];
+  if (scalarClosure && !scalarEdges.some(edge => edge.consumer === scalarClosure.distanceId &&
+      edge.producer === scalarClosure.railId)) return;
   for (const { producer, consumer } of scalarEdges) link(producer, consumer);
   for (const { producer, consumer } of authoredEdges) link(producer, consumer);
   for (const edge of typed.edges) {

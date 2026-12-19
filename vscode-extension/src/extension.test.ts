@@ -27493,6 +27493,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "line Rail = segment(start: <?>, end: B)",
         "const Dist: number = pathDistance(point2: B, path: Rail, point1: A)",
         "const Shift: number = Dist + 2", "point After = coordinate(x: Shift, y: 22)",
+        "const More: number = distance(After, B)", "point Downstream = coordinate(x: More, y: 18)",
+        "const Measured: number = Downstream#x", "point AfterTail = coordinate(x: Measured, y: 19)",
         "point Independent = coordinate(x: 31, y: 17)", ...Array.from({ length: depth }, () => "}"), "}",
         "example {", "  instance Preview = Draft()", "  instance Saved = lib::Mark()", "}", ""
       ].join("\n");
@@ -27514,7 +27516,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect([...draft.excludedStatementIds].map(id => {
           const index = original.statementMap?.statementIndexByStatementId?.get(id);
           return index === undefined ? undefined : original.statements[index]?.name;
-        }).sort()).toEqual(["After", "Dist", "Rail", "Shift"]);
+        }).sort()).toEqual(["After", "AfterTail", "Dist", "Downstream", "Measured", "More", "Rail", "Shift"]);
         expect(draft.compiled.moduleRuntimeContext?.graph.rootDocumentId).toBe(beforeDoc);
         expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toEqual(fingerprints);
         const view = async (compiled: typeof draft.compiled) => {
@@ -27526,6 +27528,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const before = await view(draft.compiled);
         expect(before.has("Rail")).toBe(false);
         expect(before.has("After")).toBe(false);
+        expect(before.has("Downstream")).toBe(false);
+        expect(before.has("AfterTail")).toBe(false);
         expect(before.get("Independent")).toMatchObject({kind:"point",x:31,y:17});
         expect(before.get("Fixed")).toMatchObject({kind:"point",x:31,y:41});
         const open = async (previous?: number) => {
@@ -27575,6 +27579,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const after = await view(compiled);
         expect(after.get("Rail")).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:40,y:0}});
         expect(after.get("After")).toMatchObject({kind:"point",x:42,y:22});
+        const tail = after.get("AfterTail");
+        expect(tail).toMatchObject({ kind: "point", y: 19 });
+        expect(tail?.kind === "point" ? tail.x : NaN).toBeCloseTo(Math.hypot(2, 22), 12);
         expect(after.get("Independent")).toEqual(before.get("Independent"));
         expect(after.get("Fixed")).toEqual(before.get("Fixed"));
         await undo();
