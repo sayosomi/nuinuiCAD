@@ -33709,6 +33709,9 @@ it.each([
 it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit",
   "#2611 nested Module reveal", "#2611 ambiguous Module reveal",
   "#2615 root const", "#2615 Module Example const", "#2615 saved external const"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+  // Bound only the first saved-const frame so failure unwinds the fixture
+  // before the runner's outer 15-second safety deadline.
+  const initialFrameDeadline = performance.now() + 8_000;
   const revealConst = kind.startsWith("#2615");
   const externalConst = kind === "#2615 saved external const";
   const exampleConst = kind === "#2615 Module Example const";
@@ -33837,6 +33840,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   let panel: TestPanel | undefined;
   const pending = new Set<Promise<void>>();
   const errors: unknown[] = [];
+  let initialFrameFailed = false;
+  let bridgeClosed = false;
   try {
     await writeFile(root, source);
     if (kind !== "root") await writeFile(lib, libSource);
@@ -33854,8 +33859,10 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const toView: ExtensionToVscodeMessage[] = [];
     const toHost: VscodeToExtensionMessage[] = [];
     let resolveInitialExternalFrame: ((payload: EvaluationPayload) => void) | undefined;
-    const initialExternalFrame = externalConst ? new Promise<EvaluationPayload>(resolve => {
+    let rejectInitialExternalFrame: ((error: Error) => void) | undefined;
+    const initialExternalFrame = externalConst ? new Promise<EvaluationPayload>((resolve, reject) => {
       resolveInitialExternalFrame = resolve;
+      rejectInitialExternalFrame = reject;
     }) : undefined;
     const initialExternalTrace = () => {
       const version = 1;
@@ -33904,10 +33911,13 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       if ((holdDefinitionProbe && message.type === "canvasSourceDefinitionShortcutProbe") ||
           (holdOverlapFocusLoss && message.type === "canvasOverlapFocusLost")) return Promise.resolve(true);
       const data = JSON.parse(JSON.stringify(message));
-      queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+      queueMicrotask(() => {
+        if (!bridgeClosed) act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
+      });
       return Promise.resolve(true);
     });
     const api: VscodeWebviewApi = { postMessage: message => {
+      if (bridgeClosed) return;
       toHost.push(message);
       if (resolveInitialExternalFrame && (message.type === "canvasFrameDrawn" || message.type === "runtimeDiagnosticsPublication")) {
         const trace = initialExternalTrace();
@@ -33942,8 +33952,31 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       });
       expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.disabled).toBe(false);
     };
+    const awaitInitialExternalFrame = async (frame: Promise<EvaluationPayload>) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        timer = setTimeout(() => {
+          const trace = initialExternalTrace();
+          const phase = !trace.graph ? "no current graph" : !trace.requests.length ? "no Rust request"
+            : trace.replies.some(reply => reply.type === "rustEvaluationError") && !trace.accepted ? "Rust error without acceptance"
+            : !trace.replies.length ? "no Rust response" : !trace.accepted ? "no matching runtime acceptance"
+            : trace.terminal ? "runtime accepted; terminal without a matching draw" : "runtime accepted; no matching draw";
+          rejectInitialExternalFrame?.(new Error(
+            `Saved external const: ${phase}; ${JSON.stringify({ ...trace, bridgeErrors: errors.map(String) })}`
+          ));
+        }, Math.max(0, initialFrameDeadline - performance.now()));
+        return await frame;
+      } catch (error) {
+        initialFrameFailed = true;
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        resolveInitialExternalFrame = undefined;
+        rejectInitialExternalFrame = undefined;
+      }
+    };
     if (revealConst) {
-      const payload = initialExternalFrame ? await initialExternalFrame : await vi.waitFor(() => {
+      const payload = initialExternalFrame ? await awaitInitialExternalFrame(initialExternalFrame) : await vi.waitFor(() => {
         expectCurrentFrame();
         const message = toView.findLast(item => item.type === "rustEvaluationResponse");
         if (message?.type !== "rustEvaluationResponse") throw Error("No native evaluation");
@@ -34689,13 +34722,17 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     expect(errors).toEqual([]);
   } finally {
     copyTestReferenceRoles.staged = false;
+    // On a failed startup, stop accepting messages and terminate the native
+    // transport before waiting on bridge handlers that may be awaiting it.
+    if (initialFrameFailed) bridgeClosed = true;
     mounted?.unmount();
+    if (initialFrameFailed) await native.dispose();
     await Promise.allSettled([...pending]);
     panel?.dispose();
     graph.dispose();
     registry.dispose();
-    await native.dispose();
-    if (previousApi) setVscodeWebviewApi(previousApi);
+    if (!initialFrameFailed) await native.dispose();
+    setVscodeWebviewApi(previousApi);
     width.mockRestore(); height.mockRestore(); bounds.mockRestore(); getContext.mockRestore();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
