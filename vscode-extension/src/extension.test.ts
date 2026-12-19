@@ -28099,10 +28099,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, moduleAngleLibrary);
   });
 
-  const oneHopPointCases = [false, true].flatMap(saved =>
-    [false, true].map(seed => ({ saved, seed })));
-  it.each(oneHopPointCases)("#2656 root offset.from replaces an ordinary forwarded point (saved=$saved public seed=$seed)",
-    async ({ saved, seed }) => {
+  const oneHopPointCases = (["local", "saved", "unused-record", "used-record"] as const).flatMap(mode =>
+    [false, true].flatMap(seed => (mode === "unused-record" ? [false, true] : [true])
+      .map(forwarded => ({ mode, seed, forwarded }))));
+  it.each(oneHopPointCases)("#2656/#2691 root offset.from publication (mode=$mode forwarded=$forwarded public seed=$seed)",
+    async ({ mode, seed, forwarded }) => {
+      const saved = mode === "saved";
+      const record = mode === "unused-record" || mode === "used-record";
       const provider = [
         "module ChildPoint(X: number) {",
         "  point Tip = coordinate(x:X,y:3)",
@@ -28111,18 +28114,21 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "  export { Pin: Tip, Wire: Wire }", "}",
         "export module PanelPoint(X: number) {",
         "  instance Inner = ChildPoint(X: X)",
-        "  export { Edge: Inner.Pin, Wrong: Inner.Wire }", "}"
+        ...(forwarded ? ["  export { Edge: Inner.Pin, Wrong: Inner.Wire }"] :
+          ["  point LocalPin = coordinate(x:X,y:3)", "  export { Edge: LocalPin, Wrong: Inner.Wire }"]), "}"
       ];
       const use = saved ? "lib::PanelPoint" : "PanelPoint";
       const old = seed ? "A.Edge" : "Seed";
-      const source = ["nui 1", ...(saved ? ['import "./lib.nui" as lib'] : provider),
+      const source = ["nui 1", ...(saved || record ? ['import "./lib.nui" as lib'] : []), ...(saved ? [] : provider),
+        ...(mode === "used-record" ? ["const Settings: lib::Config = lib::Config(value:100)",
+          "point RecordRead = coordinate(x:Settings.value,y:99)"] : []),
         `instance A = ${use}(X:11)`, `instance B = ${use}(X:31)`,
         `instance Invisible(visible:false) = ${use}(X:31)`,
         "group Sibling {", `  instance B = ${use}(X:51)`, "}",
         "point Seed = coordinate(x:2,y:4)",
         `point Trial = offset(from: ${old}, dx:1, dy:0) // keep`, ""
       ].join("\n");
-      const libraryText = ["nui 1", ...provider, ""].join("\n");
+      const libraryText = ["nui 1", ...(record ? ["export record Config(value: number)"] : provider), ""].join("\n");
       await setupNative(source, "from", old, async ({ doc, host, rust, run, replies, proof, emit, patches, undo, acknowledge, savedPath }) => {
         const native = doc as unknown as vscode.TextDocument;
         const compiled = async (text: string) => vi.waitFor(async () => {
@@ -28139,6 +28145,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         };
         const before = await compiled(source);
         const state = await compute(before);
+        if (mode === "used-record") expect([...state.computedGeometry.values()].find(shape => shape.name === "RecordRead"))
+          .toMatchObject({ kind:"point", x:100, y:99 });
         expect([...state.computedGeometry.values()].find(shape => shape.name === "Trial"))
           .toMatchObject({ kind: "point", x: seed ? 12 : 3, y: seed ? 3 : 4 });
         const open = async (prior?: number) => {
@@ -28150,6 +28158,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             return next;
           });
           expect(request.targetProof).toMatchObject({ range: proof, oldText: old, expectedGeometryInterface: "point" });
+          if (mode === "unused-record") expect(request.graphSnapshot).toBeUndefined();
+          if (mode === "used-record") expect(request.graphSnapshot?.result.status).toBe("started");
           const session = request.graphSnapshot?.result ?? startVscodeReferencePickCanvasSession({
             request, compiled: before, source: { normalizedSource: source, sourceRevision: before.spans.sourceMap.sourceRevision },
             evaluation: state, evaluationIsCurrent: true,

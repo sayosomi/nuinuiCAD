@@ -726,11 +726,14 @@ export const projectVscodeMultiDocumentCanvasRuntime = (
 export const projectVscodeMultiDocumentCanvasIdentity = ({
   graph,
   compiled,
-  graphRevision
+  graphRevision,
+  requireLocalEvaluation = false
 }: {
   graph: MultiDocumentImportGraph<unknown>;
   compiled: CompiledDslDocument;
   graphRevision: number;
+  /** Require that saved graph data is not needed by Canvas evaluation. */
+  requireLocalEvaluation?: boolean;
 }): VscodeMultiDocumentCanvasRuntimeSnapshot | null => {
   if (
     !graph.valid ||
@@ -764,7 +767,8 @@ export const projectVscodeMultiDocumentCanvasIdentity = ({
     const definitionDocumentId = instance.callee?.definitionIdentity?.documentId ?? instance.callee?.definitionDocumentId;
     return definitionDocumentId !== undefined && definitionDocumentId !== graph.rootDocumentId;
   });
-  if (hasCrossDocumentMaterialization || hasImportedInstance) return null;
+  if (hasCrossDocumentMaterialization || hasImportedInstance ||
+      (requireLocalEvaluation && hasImportedNominalRecordDependency(graph, compiled))) return null;
 
   return {
     identityOnly: true,
