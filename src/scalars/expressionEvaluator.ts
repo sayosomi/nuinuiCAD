@@ -24,7 +24,7 @@ import { isScalarExpressionTypeAssignable, scalarExpressionTypesEqual, styleRunt
 import { isDslOptionalValueType } from "@nuinuicad/nui-language";
 import type { ComputedGeometry } from "../types/geometry";
 import type { ComputedGeometryValue } from "../geometry/evaluationTypes";
-import { pathDistance } from "../geometry/extractPathInterval";
+import { pathDistance, tangentAngle } from "../geometry/extractPathInterval";
 import { isLineLikeGeometryInput } from "../geometry/linePaths";
 import { computedReferencePathValue } from "../geometry/numericExpressionsRuntime";
 
@@ -113,10 +113,10 @@ const finiteNumberResult = (type: ScalarType, value: number): ScalarEvaluation =
     ? { status: "ok", type, value: { kind: "number", value } }
     : { status: "error", type, issueCode: "evaluation-non-finite-result" };
 
-type GeometryBuiltinName = "distance" | "angle" | "lineDistance" | "lineAngle" | "pathDistance";
+type GeometryBuiltinName = "distance" | "angle" | "lineDistance" | "lineAngle" | "pathDistance" | "tangentAngle";
 
 const isGeometryBuiltin = (name: string): name is GeometryBuiltinName =>
-  name === "distance" || name === "angle" || name === "lineDistance" || name === "lineAngle" || name === "pathDistance";
+  name === "distance" || name === "angle" || name === "lineDistance" || name === "lineAngle" || name === "pathDistance" || name === "tangentAngle";
 
 type GeometryPointLike = { x: number; y: number };
 type GeometryLineLike = { kind: "line"; start: GeometryPointLike; end: GeometryPointLike };
@@ -545,6 +545,7 @@ function* evaluateGeometryBuiltin(
 
   const expectedTypes: readonly ("point" | "line" | "path")[] = name === "pathDistance"
     ? ["path", "point", "point"]
+    : name === "tangentAngle" ? ["path", "point"]
     : name === "lineDistance"
     ? ["point", "line"]
     : ["point", "point"];
@@ -579,6 +580,14 @@ function* evaluateGeometryBuiltin(
     if (point1.kind !== "point" || point2.kind !== "point") return { status: "error", type, issueCode: "evaluation-geometry-builtin-unavailable" };
     const result = pathDistance(path, point1, point2);
     return result.ok ? finiteNumberResult(type, result.distance) : { status: "error", type, issueCode: `evaluation-path-distance-${result.code}${result.boundary ? `-${result.boundary}` : ""}` };
+  }
+
+  if (name === "tangentAngle") {
+    const [path, anchor] = argumentsByPosition;
+    if (anchor.kind !== "point") return { status: "error", type, issueCode: "evaluation-geometry-builtin-unavailable" };
+    const result = tangentAngle(path, anchor);
+    return result.ok ? finiteNumberResult(type, result.angle)
+      : { status: "error", type, issueCode: `evaluation-tangent-angle-${result.code}` };
   }
 
   const first = argumentsByPosition[0]!;

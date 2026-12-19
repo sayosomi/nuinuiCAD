@@ -2,7 +2,7 @@
 use serde_json::{json, Value};
 
 use super::bezier_math::{
-    cubic_point, distance, interpolate, solve_real_quadratic, value_point, Point,
+    cubic_derivative, cubic_point, distance, interpolate, solve_real_quadratic, value_point, Point,
 };
 use super::bezier_path::approximate_segment_length;
 use super::offset_types::offset_line_endpoint_measurements_from_values;
@@ -333,6 +333,101 @@ fn interval_segments(segments: &[Value], lo: f64, hi: f64) -> Result<Vec<Value>,
         selected.push(cut);
     }
     Ok(selected)
+}
+
+/// Read the forward tangent at one uniquely matched parameter on the exact
+/// evaluated segment, sharing station validation with interval extraction.
+pub(crate) fn tangent_angle(source: &Value, point: Point) -> Result<f64, ExtractError> {
+    let invalid = || error("invalid-source");
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return Err(invalid());
+    }
+    let segments = validated_segments(source)?;
+    let [segment] = segments.as_slice() else {
+        return Err(error("unsupported-segments"));
+    };
+    let kind = segment
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid)?;
+    if kind == "arc" {
+        let center = point_field(segment, "center").ok_or_else(invalid)?;
+        if point.x == center.x && point.y == center.y {
+            return Err(error("off-source"));
+        }
+    }
+    let mut stations = segment_stations(segment, point).ok_or_else(invalid)?;
+    // Confirm the Euclidean tolerance after shared parameter clamping.
+    if kind == "arc" {
+        let start = point_field(segment, "start").ok_or_else(invalid)?;
+        let end = point_field(segment, "end").ok_or_else(invalid)?;
+        stations.retain(|&t| {
+            let position = if t == 0.0 {
+                Some(start)
+            } else if t == 1.0 {
+                Some(end)
+            } else {
+                point_at(segment, t)
+            };
+            position.is_some_and(|position| distance(position, point) <= TOLERANCE_MM)
+        });
+    }
+    let [t] = stations.as_slice() else {
+        return Err(error(if stations.is_empty() {
+            "off-source"
+        } else {
+            "ambiguous-station"
+        }));
+    };
+    let degrees = if kind == "arc" {
+        let start = field(segment, "startAngleDeg").ok_or_else(invalid)?;
+        let sweep = field(segment, "sweepAngleDeg").ok_or_else(invalid)?;
+        (start % 360.0 + sweep * t) % 360.0 + if sweep > 0.0 { 90.0 } else { -90.0 }
+    } else {
+        let velocity = match kind {
+            "bezier" => cubic_derivative(segment, *t).ok_or_else(invalid)?,
+            "line" => {
+                let start = point_field(segment, "start").ok_or_else(invalid)?;
+                let end = point_field(segment, "end").ok_or_else(invalid)?;
+                Point {
+                    x: end.x - start.x,
+                    y: end.y - start.y,
+                }
+            }
+            _ => return Err(invalid()),
+        };
+        if !velocity.x.is_finite() || !velocity.y.is_finite() {
+            return Err(invalid());
+        }
+        // Control-vector rounding must not produce an arbitrary angle at
+        // a stationary point. The scale is invariant under translation.
+        let rounding = if kind == "bezier" {
+            let start = point_field(segment, "start").ok_or_else(invalid)?;
+            let end = point_field(segment, "end").ok_or_else(invalid)?;
+            let c1 = point_field(segment, "control1").ok_or_else(invalid)?;
+            let c2 = point_field(segment, "control2").ok_or_else(invalid)?;
+            let scale = [(start, c1), (c1, c2), (c2, end)]
+                .into_iter()
+                .map(|(a, b)| (b.x - a.x).abs().max((b.y - a.y).abs()))
+                .fold(0.0, f64::max);
+            32.0 * f64::EPSILON * scale
+        } else {
+            0.0
+        };
+        if velocity.x.abs().max(velocity.y.abs()) <= rounding {
+            return Err(error("unsupported-stationary"));
+        }
+        velocity.y.atan2(velocity.x).to_degrees()
+    };
+    if !degrees.is_finite() {
+        return Err(invalid());
+    }
+    let angle = degrees.rem_euclid(360.0);
+    Ok(if angle >= 360.0 || angle == 0.0 {
+        0.0
+    } else {
+        angle
+    })
 }
 
 pub(crate) fn path_distance(

@@ -27,7 +27,8 @@ export type BuiltinFunctionName =
   | "angle"
   | "lineDistance"
   | "lineAngle"
-  | "pathDistance";
+  | "pathDistance"
+  | "tangentAngle";
 
 /** Builtin-only constraint matching any concrete choice type without weakening ScalarType identity. */
 export type BuiltinAnyChoiceParameterType = { readonly kind: "anyChoice" };
@@ -123,6 +124,14 @@ export const BUILTIN_FUNCTION_DEFINITIONS: readonly BuiltinFunctionDefinition[] 
         { name: "point1", type: "point" },
         { name: "point2", type: "point" }
       ],
+      returnType: NUMBER_TYPE
+    }]
+  },
+  {
+    name: "tangentAngle",
+    signatures: [{
+      callingStyle: "named",
+      parameters: [{ name: "path", type: "path" }, { name: "point", type: "point" }],
       returnType: NUMBER_TYPE
     }]
   },

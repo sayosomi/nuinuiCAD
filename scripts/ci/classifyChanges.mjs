@@ -58,6 +58,7 @@ const PARITY_TEST_FILES = new Set([
   "test/extractIntervalRuntime.test.ts",
   "test/extractDeclarationRuntime.test.ts",
   "test/pathDistanceRuntime.test.ts",
+  "test/tangentAngleRuntime.test.ts",
   "test/transformCopyDeclarationRuntime.test.ts",
   "test/issue1701ExtractMoveConst.test.ts"
 ]);

@@ -387,6 +387,7 @@ pub(crate) fn evaluate_builtin_function(
         | BuiltinFunctionName::Angle
         | BuiltinFunctionName::LineDistance
         | BuiltinFunctionName::LineAngle
-        | BuiltinFunctionName::PathDistance => invalid_argument(),
+        | BuiltinFunctionName::PathDistance
+        | BuiltinFunctionName::TangentAngle => invalid_argument(),
     }
 }

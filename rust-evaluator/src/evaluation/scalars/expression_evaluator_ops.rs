@@ -358,6 +358,28 @@ pub(crate) fn evaluate_geometry_builtin_call<'node>(
                     }
                 }
             }
+            if name == BuiltinFunctionName::TangentAngle {
+                if let [path, point] = runtime_targets.as_slice() {
+                    if let Some((x, y)) = point_xy(point) {
+                        let path =
+                            super::geometry_builtin_runtime::geometry_builtin_runtime_target_value(
+                                path,
+                            );
+                        return match crate::evaluation::extract_path_interval::tangent_angle(
+                            &path,
+                            crate::evaluation::bezier_math::Point { x, y },
+                        ) {
+                            Ok(value) => finite_number_result(r#type, value),
+                            Err(error) => ScalarEvaluation::Error {
+                                r#type,
+                                issue_code: format!("evaluation-tangent-angle-{}", error.code),
+                                binding_id: None,
+                                context: None,
+                            },
+                        };
+                    }
+                }
+            }
             let result = match (name, runtime_targets.as_slice()) {
                 (BuiltinFunctionName::Distance, [first, second]) => point_xy(first)
                     .zip(point_xy(second))
