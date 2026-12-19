@@ -31497,6 +31497,10 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       "  layer CoupledGuide(visible: SharedRevealGate)",
       "  line CoupledEdge in CoupledGuide = segment(start: (5, 110), end: (20, 110), visible: not SharedRevealGate)",
       "}",
+      "group PointOnly {",
+      "  layer PinGuide(visible: false)",
+      "  point Pin in PinGuide = coordinate(x: 10, y: 20)",
+      "}",
       "line HiddenSource in Inlet = segment(start: (30, 80), end: (55, 80))",
       "line AlternateSource in Alternate = segment(start: (40, 95), end: (55, 95))",
       "line HiddenMirror in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
@@ -31726,6 +31730,17 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         expect(alternative?.[0]).toBe("Hide");
         expect(["Inlet", "Alternate"]).toContain(alternative?.[1]);
         expect(await labels("HiddenGroup", "group")).toEqual(["Group HiddenGroup / Inlet"]);
+        const display = {
+          showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
+          showCanvasDraggableTargets: useCadUiStore.getState().showCanvasDraggableTargets
+        };
+        await act(async () => {
+          useCadUiStore.setState({ showCanvasPoints: false, showCanvasDraggableTargets: false });
+        });
+        expect(await labels("PointOnly", "group")).toBeUndefined();
+        await act(async () => { useCadUiStore.setState({ showCanvasPoints: true }); });
+        expect(await labels("PointOnly", "group")).toEqual(["Group PointOnly / PinGuide"]);
+        await act(async () => { useCadUiStore.setState(display); });
         const bound = await failure("Coupled", "group");
         expect(bound).toMatchObject({ status: "failed", hiddenLayers: [
           expect.objectContaining({ label: "Group Coupled / CoupledGuide", visibilityDependsOnBinding: true })

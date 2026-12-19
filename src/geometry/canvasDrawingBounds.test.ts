@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CadElement, ComputedGeometry, EvaluationResult } from "../types/geometry";
 import {
+  canvasDrawablePresentationElementIds,
   canvasElementDrawingBounds,
   canvasPresentationEligibleElementIds,
   currentCanvasFitDrawingBounds,
@@ -352,6 +353,8 @@ describe("currentCanvasFitDrawingBounds", () => {
     expect(currentCanvasFitDrawingBounds(input)).toEqual({ minX: 10, minY: 20, maxX: 30, maxY: 40 });
     expect(currentCanvasFitDrawingBounds({ ...input, showCanvasPoints: false })).toBeNull();
     expect(canvasPresentationEligibleElementIds(input)).toEqual(new Set());
+    expect(canvasDrawablePresentationElementIds(input)).toEqual(new Set(["a", "b"]));
+    expect(canvasDrawablePresentationElementIds({ ...input, showCanvasPoints: false })).toEqual(new Set());
   });
 });
 

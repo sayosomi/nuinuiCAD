@@ -53,7 +53,7 @@ import {
 } from "../dsl/dslCanvasRevealRuntime";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import { runtimeGeometryDiagnostics } from "../geometry/runtimeGeometryDiagnostics";
-import { canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
+import { canvasDrawablePresentationElementIds, canvasElementDrawingBounds, canvasPathSegmentsDrawingBounds, effectiveCanvasVisibleElementIds } from "../geometry/canvasDrawingBounds";
 import { navigableMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { groupCanvasGeometry } from "../geometry/groupCanvasGeometry";
@@ -3450,12 +3450,13 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           ? runtimeElements.find(element => element.id === mirrorId && element.type === "symmetricCopyLine")
           : undefined;
         // The diagnostic replays this same presentation query, never the evaluator.
+        const showCanvasPoints = useCadUiStore.getState().showCanvasPoints;
         const resolveRevealForLayers = (layers: typeof layerPresentation) => {
           const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
             elements: runtimeElements,
             evaluation: currentEvaluation,
             moduleMaterialization: runtimeModuleMaterialization,
-            showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
+            showCanvasPoints,
             canvasLayerPresentation: layers
           });
           const mirrorBounds = revealMirror && !canvasModalMode()
@@ -3498,19 +3499,28 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
                 const [id, ...otherIds] = proposed.revealResult.runtimeElementIds;
                 if (!id || otherIds.length || currentEvaluation.errors.some(error => error.elementId === id)) return false;
                 if (id === revealMirror?.id) return Boolean(proposed.mirrorBounds);
+                // Group selection bounds may include points that are not drawn
+                // with Points off. Use real presented descendants (including
+                // proved generated geometry) for diagnosis only, not selection.
+                const drawableIds = canvasDrawablePresentationElementIds({
+                  elements: runtimeElements,
+                  evaluation: currentEvaluation,
+                  canvasLayerPresentation: layers,
+                  showCanvasPoints
+                });
+                const presentedEvaluation = { ...currentEvaluation, effectiveVisibleElementIds: drawableIds };
                 const container = canvasNavigationContainerTarget({
                   runtimeElementIds: [id],
                   elements: runtimeElements,
-                  evaluation: currentEvaluation,
+                  evaluation: presentedEvaluation,
                   evaluationIsCurrent: currentEvaluationIsCurrent,
                   moduleMaterialization: runtimeModuleMaterialization,
-                  canvasLayerPresentation: layers,
                 });
-                return container.status === "ready" || (container.status === "ordinary" &&
+                return container.status === "ready" || (container.status === "ordinary" && drawableIds.has(id) &&
                   Boolean(canvasElementDrawingBounds({
                     elementId: id,
                     elements: runtimeElements,
-                    evaluation: currentEvaluation
+                    evaluation: presentedEvaluation
                   })));
               })
             : undefined;
