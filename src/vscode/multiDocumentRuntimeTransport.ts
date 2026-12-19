@@ -833,8 +833,7 @@ export const projectVscodeLocalExampleCopyOccurrences = (
       document.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
       document.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
       document.statementMap.sourceRevision !== graph.rootSource.sourceRevision || hasGatingError(compiled)) return [];
-  return [...(compiled.moduleMaterialization?.originByRuntimeElementId.keys() ?? [])]
-    .flatMap(runtimeElementId => {
+  return document.document.elements.flatMap(({ id: runtimeElementId }) => {
       const occurrence = canvasExampleCopyOccurrenceFor(compiled, runtimeElementId, graph.rootDocumentId);
       return occurrence ? [occurrence] : [];
     });

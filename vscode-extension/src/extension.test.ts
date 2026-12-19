@@ -3154,8 +3154,35 @@ describe("VS Code production document lifecycle", () => {
     snapshotProbe?: boolean;
     snapshotMissingCaret?: typeof missingCaretCases[number];
     reuseInactiveDefinitionTab?: boolean;
+    publicExampleCopy?: true;
+    publicExampleLocal?: true;
+    exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
+    draftCopyProbe?: true;
+    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "private" | "chooser-cancel" | "pick-active" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
   };
   const registeredCanvasCases: RegisteredCanvasCase[] = [
+    ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
+      name: `#2701 actual Example tail ${exampleCopyProbe}`, exampleCopyProbe, imported: !exampleCopyProbe.startsWith("local-"),
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
+    ...(["line", "other-owner", "private", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
+      name: `#2701 actual Example public segment ${exampleCopyProbe}`, exampleCopyProbe, publicExampleCopy: true as const,
+      imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
+    ...(["line", "other-owner", "private", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
+      name: `#2701 actual local Example public segment ${exampleCopyProbe}`, exampleCopyProbe,
+      publicExampleCopy: true as const, publicExampleLocal: true as const,
+      imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
+    ...(["fresh", "fresh-two", "saved", "source", "old-eval", "forged", "pick-active", "never-started",
+      "cancel-button", "restart", "stale-selection", "hidden", "private", "chooser-cancel", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
+      name: `#2701 draft Copy ${draftF12Probe}`, draftF12Probe, draftCopyProbe: true as const, imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
+    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "fresh-early-escape", "pick-active", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
+      name: `#2699 actual draft Rail ${draftF12Probe}`, draftF12Probe, imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
     { name: "#1761 imported", publicMultiCopyProbe: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2035 imported ordinary Edge dirty dependency", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
     { name: "#2035 stale-graph ordinary F12", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, graphReplacementProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
@@ -3190,7 +3217,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, exampleCopyProbe, publicExampleCopy, publicExampleLocal, draftF12Probe, draftCopyProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3219,7 +3246,58 @@ describe("VS Code production document lifecycle", () => {
       "line OverA = segment(start: (0, -50), end: (10, -50))",
       "line OverB = segment(start: (0, -50), end: (10, -50))"
     ] : [];
-    const source = generated ? [
+    const localExampleCopy = publicExampleLocal || exampleCopyProbe?.startsWith("local-");
+    const source = draftF12Probe ? [
+      "nui 1", 'import "./library.nui" as lib', "export module Face(X:number) {",
+      ...(draftF12Probe === "cycle" ? [
+        "  line Rail=segment(start: Crossing, end:(X+10,31))",
+        "  line Axis = segment(start:(5,-5), end:(5,5))",
+        "  point Crossing = intersection(line1: Rail, line2: Axis, index: 0, extensions: false)"
+      ] : [`  line Rail=segment(start:(X,31), end:(X+10,31)${draftF12Probe === "hidden" ? ", visible:false" : ""})`]),
+      ...(draftF12Probe === "private" ? [" line Secret=segment(start:(X,40), end:(X+10,40))"] : []),
+      "  export { Out: Rail }", "}",
+      "example {",
+      ...(!draftCopyProbe ? ["  group One {", "    instance Demo = Face(X:14)", "  }",
+        "  group Two {", "    instance Demo = Face(X:47)", "  }"] : []),
+      "  group Work {", "    instance Demo = Face(X:81)", "    instance Saved = lib::M(y:48)",
+      "    point A=coordinate(x:0,y:8)", "    line L=segment(start:(0,2),end:(10,2))",
+      ...(draftF12Probe === "different-hole"
+        ? ["    line Unfinished=segment(start: <?>, end: A)", "    point Dependent = offset(from: Unfinished#start, dx: 0, dy: 0)"]
+        : [
+          `    transformCopy Copy(startPoint: A, endPoint: A, parts: [Top: ${draftF12Probe === "complete" ? "L" : "<?>"}])`,
+          "    point Dependent = offset(from: Copy.Top#start, dx: 0, dy: 0)"
+        ]), "  }",
+      ...(draftCopyProbe ? ["  group One {", "    instance Demo = Face(X:14)", "  }",
+        "  group Two {", "    instance Demo = Face(X:47)", "  }",
+        "  line Axis1=segment(start:(17,27),end:(17,36),visible:false)",
+        "  line Axis2=segment(start:(50,27),end:(50,36),visible:false)",
+        "  point PastedOne=intersection(line1:One::Demo.Out,line2:Axis1,visible:false)",
+        "  point PastedTwo=intersection(line1:Two::Demo.Out,line2:Axis2,visible:false)"] : []),
+      "}"
+    ].join("\n") : publicExampleCopy ? [
+      "nui 1", ...(publicExampleLocal ? [] : ['import "./library.nui" as lib']),
+      "line Rail = segment(start:(0,-20),end:(10,-20))",
+      "module Face(y: number) {",
+      " line Rail = segment(start:(0,y),end:(10,y))",
+      " line Hidden = segment(start:(0,y+8),end:(10,y+8))", " export { Out: Rail }", "}",
+      "example {", " group One {", " instance Demo = Face(y:0)", " }",
+      " group Two {", " instance Demo = Face(y:20)", " }",
+      " line Vertical = segment(start:(2,-5),end:(2,25),visible:false)",
+      " point W1 = intersection(line1:One::Demo.Out,line2:Vertical,visible:false)",
+      " point W2 = intersection(line1:Two::Demo.Out,line2:Vertical,visible:false)",
+      publicExampleLocal ? " line Ready = segment(start:(0,40),end:(10,40))" : " instance Saved = lib::M(y:40)", "}"
+    ].join("\n") : exampleCopyProbe ? [
+      "nui 1", ...(localExampleCopy ? [] : ['import "./library.nui" as lib']),
+      "point A = coordinate(x:-20,y:30)",
+      "line Rail = segment(start:(0,-20),end:(10,-20))",
+      "example {",
+      "  group Work {", "    point A = coordinate(x:-14,y:0)",
+      "    line Rail = segment(start:(0,0),end:(10,0))", "  }",
+      "  group Sibling {", "    point A = coordinate(x:-14,y:20)",
+      "    line Rail = segment(start:(0,20),end:(10,20))", "  }",
+      localExampleCopy ? "  line Ready = segment(start:(0,40),end:(10,40))" : "  instance Saved = lib::M(y:40)",
+      "}"
+    ].join("\n") : generated ? [
       "nui 1", ...(imported || identityOnly || rootOnly ? ['import "./library.nui" as lib'] : []),
       ...(imported ? ['import "./facade.nui" as facade', "instance Private = lib::M(y: 40)", "instance Other = facade::M(y: 70)"] : []),
       ...(localModule ? [library.split("\n").slice(1).join("\n").replace("export module", "module"), "instance Local = M(y: 40)"] : []),
@@ -3380,7 +3458,13 @@ describe("VS Code production document lifecycle", () => {
           return true;
         });
       }
-      const handle = messageHandlerFor(panel);
+      const primary = rawMessageHandlerFor(panel);
+      const handle = !draftF12Probe ? messageHandlerFor(panel) : async (message: unknown) => {
+        const latest = rawMessageHandlerFor(panel!);
+        if (latest === primary) return messageHandlerFor(panel!)(message);
+        await primary(message);
+        await latest(message);
+      };
       const layerHandlers = panel.webview.onDidReceiveMessage.mock.calls.map(([listener]) =>
         listener as (message: unknown) => Promise<void> | void);
       const toHost: VscodeToExtensionMessage[] = [];
@@ -3550,6 +3634,545 @@ describe("VS Code production document lifecycle", () => {
       }
       Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
       type Response = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
+      if (exampleCopyProbe) {
+        const targetedPoint = exampleCopyProbe.endsWith("point");
+        const selectedY = exampleCopyProbe === "other-owner" ? 20 : exampleCopyProbe === "private" ? 8 : 0;
+        const expected = publicExampleCopy ? (exampleCopyProbe === "other-owner" ? "Two::Demo.Out" : "One::Demo.Out")
+          : exampleCopyProbe === "other-owner" ? "Sibling::Rail" : targetedPoint ? "Work::A" : "Work::Rail";
+        const frame = await vi.waitFor(() => {
+          const response = toView.findLast((m): m is Response => m.type === "rustEvaluationResponse" &&
+            ((m.payload as EvaluationPayload).computedGeometry.some(shape => shape.kind === "line" && shape.start.y === 40)));
+          if (!response || !toHost.some(m => m.type === "canvasFrameDrawn" && m.documentVersion === document.version)) {
+            throw Error("Missing real saved Example frame");
+          }
+          return response.payload as EvaluationPayload;
+        }, {timeout: 3000});
+        const target = frame.computedGeometry.find(shape => targetedPoint ? shape.kind === "point" && shape.name === "A" &&
+          shape.x === -14 && shape.y === selectedY : shape.kind === "line" && shape.name === (exampleCopyProbe === "private" ? "Hidden" : "Rail") && shape.start.y === selectedY);
+        if (!target) throw Error("Missing selected geometry in real evaluated frame");
+        await vi.waitFor(() => expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(target.elementId)).toBe(true));
+        const screenPoint = worldToScreen({ x: targetedPoint ? -14 : 5, y: selectedY },
+          {width:500,height:400}, useCadUiStore.getState().canvasViewport);
+        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        await act(async () => {
+          viewport.focus();
+          fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:screenPoint.x,clientY:screenPoint.y,pointerId:2701});
+          fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:screenPoint.x,clientY:screenPoint.y,pointerId:2701});
+        });
+        await settleDeliveredTransport();
+        if (publicExampleLocal && exampleCopyProbe === "private") {
+          expect(useCadUiStore.getState().selectedElementId).toBe(target.elementId);
+          const publication = toView.findLast(m => m.type === "multiDocumentGraphPublication" && m.status === "current");
+          expect(publication).toMatchObject({ localExampleCopyOccurrences: [
+            expect.objectContaining({ exampleTailPublic: true }),
+            expect.objectContaining({ exampleTailPublic: true })
+          ] });
+          expect(toHost.some(m => m.type === "canvasReferenceCopyProof" && m.identity?.localExample)).toBe(false);
+          await act(async () => { await commandHandlerFor("nuinuiCAD.copyCanvasReference")!(); });
+          expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(document.getText()).toBe(source);
+          return;
+        }
+        const proof = await vi.waitFor(() => {
+          const proof = toHost.findLast(m => m.type === "canvasReferenceCopyProof" &&
+            (localExampleCopy ? m.identity?.localExample : m.identity?.runtimeElementId === target.elementId));
+          if (proof?.type !== "canvasReferenceCopyProof" ||
+              !(localExampleCopy ? proof.identity?.localExample && proof.identity.localGraph : proof.identity?.graph)) {
+            throw Error("Missing actual selected runtime proof");
+          }
+          return proof;
+        });
+        if (publicExampleCopy) {
+          if (publicExampleLocal) expect(proof.identity?.graph).toBeUndefined();
+          else expect(proof.identity?.graph?.instancePath).toHaveLength(1);
+          const consumers = frame.computedGeometry.flatMap(shape =>
+            shape.kind === "point" && (shape.name === "W1" || shape.name === "W2") ? [[shape.name, shape.x, shape.y]] : []);
+          expect(consumers).toEqual([["W1", 2, 0], ["W2", 2, 20]]);
+        } else if (!localExampleCopy) expect(proof.identity?.graph?.instancePath).toEqual([]);
+        const candidate = await vi.waitFor(() => {
+          const reply = toView.findLast(m => m.type === "canvasReferenceCopyProofResult" && m.generation === proof.generation);
+          if (reply?.type !== "canvasReferenceCopyProofResult") throw Error("Missing registered Copy Reference result");
+          return reply;
+        });
+        if (exampleCopyProbe === "private") {
+          expect(candidate.leaves).toEqual([]);
+          await act(async () => { await commandHandlerFor("nuinuiCAD.copyCanvasReference")!(); });
+          expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(document.getText()).toBe(source);
+          return;
+        }
+        expect(candidate.leaves).toHaveLength(1);
+        expect(candidate.leaves[0]).toMatchObject({ sourceText: expected, exampleTailScope: true });
+        await vi.waitFor(() => {
+          expect(deliveredProofGenerations).toContain(proof.generation);
+          expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true);
+        });
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        // The menu checks the Webview's accepted current proof, not just the
+        // fact that Host has queued a reply. Invoke only its exact generation.
+        let copyContext: Record<string, unknown> = {};
+        await vi.waitFor(() => {
+          fireEvent.contextMenu(viewport, { button: 2, clientX: screenPoint.x, clientY: screenPoint.y });
+          copyContext = JSON.parse(viewport.dataset.vscodeContext ?? "{}");
+          expect(copyContext).toMatchObject({
+            webviewSection: "element", "nuinuiCAD.canvasCanCopyReference": true,
+            "nuinuiCAD.canvasReferenceCopyGeneration": proof.generation
+          });
+        });
+        const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+        await act(async () => { await command(copyContext); await Promise.all([...pending]); });
+        const popup = await screen.findByRole("tree", { name: "Copy Reference" });
+        expect(screen.getByText("Use inside this Example (at the end of the Example body)")).toBeVisible();
+        expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        expect(toHost.some(m => m.type === "canvasReferenceCopyLeaf")).toBe(false);
+        expect(within(popup).getByRole("heading", { name: expected })).toBeVisible();
+        const row = within(popup).getByRole("treeitem", { name: /Body Use inside this Example/ });
+        expect(row).toBeVisible();
+        holdConfirm = exampleCopyProbe.startsWith("stale");
+        const newText = source + "\n// intervening Source edit";
+        await act(async () => {
+          if (exampleCopyProbe === "cancel") fireEvent.keyDown(popup, { key: "Escape" });
+          else fireEvent.click(row);
+        });
+        if (holdConfirm) {
+          await vi.waitFor(() => expect(heldConfirm).toHaveLength(1));
+          if (exampleCopyProbe === "stale-source") {
+            await act(async () => {
+              document.setSourceText(newText);
+              document.version++;
+              document.isDirty = true;
+              emitDocumentChange(document);
+            });
+            await settleDeliveredTransport();
+          } else if (exampleCopyProbe === "stale-selection") {
+            const sibling = frame.computedGeometry.find(shape => shape.kind === "line" && shape.name === "Rail" && shape.start.y === 20);
+            if (!sibling) throw Error("Missing actual sibling selection");
+            const point = worldToScreen({x:5,y:20}, {width:500,height:400},useCadUiStore.getState().canvasViewport);
+            const clickSibling = async () => act(async () => {
+              fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:point.x,clientY:point.y,pointerId:2702});
+              fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:point.x,clientY:point.y,pointerId:2702});
+            });
+            // First outside click may dismiss the popup; the next selects actual sibling geometry.
+            await clickSibling();
+            if (useCadUiStore.getState().selectedElementId !== sibling.elementId) await clickSibling();
+            await vi.waitFor(() => expect(useCadUiStore.getState().selectedElementId).toBe(sibling.elementId));
+            await settleDeliveredTransport();
+            expect(toHost.some(m => m.type === "canvasReferenceCopyProof" && m.generation > proof.generation &&
+              (publicExampleLocal ? m.identity?.localExample && m.identity.runtimeElementId !== proof.identity?.runtimeElementId
+                : m.identity?.runtimeElementId === sibling.elementId))).toBe(true);
+          } else if (exampleCopyProbe === "stale-focus") {
+            mocks.activeTabInput = new mocks.TabInputText(document.uri);
+          } else await writeFile(libraryPath, library + "// saved dependency changed after explicit pick\n");
+          holdConfirm = false;
+          await act(async () => { postToView(heldConfirm[0]!); });
+          await settleDeliveredTransport();
+          if (exampleCopyProbe === "stale") expect(toHost.some(m => m.type === "canvasReferenceCopyConfirmed")).toBe(true);
+          expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        } else if (exampleCopyProbe === "cancel") {
+          await settleDeliveredTransport();
+          expect(screen.queryByRole("tree", {name:"Copy Reference"})).toBeNull();
+          expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+          expect(toHost.some(m => m.type === "canvasReferenceCopyLeaf")).toBe(false);
+        } else {
+          await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(expected));
+        }
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(document.getText()).toBe(exampleCopyProbe === "stale-source" ? newText : source);
+        expect(errors).toEqual([]);
+        return;
+      }
+      if (draftF12Probe) {
+        const formal = draftF12Probe === "complete";
+        const focus = vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+        const previousGroups = mocks.tabGroupsForDefinition;
+        const previousActiveGroup = mocks.historyActiveGroupOverride;
+        const canvasInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        const canvasTab = { input: canvasInput };
+        const sourceTab = { input: new mocks.TabInputText(document.uri) };
+        const canvasGroup = { ...mockTabGroup(1,true), tabs:[canvasTab], activeTab:canvasTab };
+        const sourceGroup = { ...mockTabGroup(3,true), tabs:[sourceTab], activeTab:sourceTab };
+        const focusCanvas = () => {
+          mocks.tabGroupsForDefinition = [canvasGroup, sourceGroup];
+          mocks.historyActiveGroupOverride = canvasGroup;
+          mocks.activeTabInput = canvasInput;
+          panel!.active = true;
+          emitTabsChange();
+          emitPanelViewState(panel!);
+          viewport.focus();
+        };
+        const focusSource = () => {
+          mocks.historyActiveGroupOverride = sourceGroup;
+          mocks.activeTabInput = sourceTab.input;
+          mocks.activeTextEditor = editor;
+          panel!.active = false;
+          emitTabsChange();
+          emitPanelViewState(panel!);
+          emitActiveEditorChange(editor);
+          return editor;
+        };
+        const nativeF12 = async () => {
+          const manifest = JSON.parse(await readFile("vscode-extension/package.json","utf8")).contributes;
+          const context = {
+            activeWebviewPanelId: "nuinuiCAD.canvas", inputFocus: false, terminalFocus: false,
+            nuinuiCAD: Object.fromEntries([
+              "canvasHasSelection", "canvasHasMultipleSelection", "canvasCanDefineGeneratedSelection",
+              "canvasCanExplainOverlap", "canvasCanExplainMissingDefinition", "canvasCanExplainEmptyDefinition",
+              "canvasCanExplainMultiDefinition", "webviewEditableFocus"
+            ].map(key => [key, latestContextValueFor("nuinuiCAD." + key) === true]))
+          };
+          const binding = manifest.keybindings.filter((item: { key: string; when: string }) =>
+            item.key === "f12" && runInNewContext(item.when, context, {timeout:100}) === true).at(-1);
+          expect(binding).toBeDefined();
+          fireEvent.keyDown(viewport, {key:"F12",code:"F12"});
+          await commandHandlerFor(binding.command)!(binding.args);
+          return binding.command as string;
+        };
+        try {
+          const native = document as unknown as vscode.TextDocument;
+          if (draftF12Probe === "cycle") {
+            const diagnostics = await vi.waitFor(() => {
+              const state = graphHost.diagnosticsStateFor(native);
+              if (state.status !== "current" || state.owner !== "multi-document") throw Error("No current saved graph");
+              return state;
+            });
+            // Independently prove the fixture's cycle without the draft's
+            // separate marker diagnostic or saved-Module loading in the way.
+            const module = source.slice(source.indexOf("export module Face"), source.indexOf("example {")).replace("export module", "module");
+            const cyclic = compileDslDocument(`nui 1\n${module}instance Draw = Face(X:14)`);
+            expect(cyclic.diagnostics.map(d => d.code)).toContainEqual(expect.stringMatching(/cycl/));
+            expect(cyclic.document).toBeNull();
+            expect(diagnostics.snapshot.diagnostics.some(d => d.severity === "error")).toBe(true);
+            expect(diagnostics.snapshot.compiled?.unassignedReferenceDraft).toBeUndefined();
+            await act(async () => { focusCanvas(); await (draftCopyProbe ? commandHandlerFor("nuinuiCAD.copyCanvasReference")!() : nativeF12()); });
+            await settleDeliveredTransport();
+            expect(editor.revealRange).not.toHaveBeenCalled();
+            expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(document.getText()).toBe(source);
+            return;
+          }
+          const semantic = await vi.waitFor(async () => {
+            const state = graphHost.diagnosticsStateFor(native);
+            if (state.status !== "current" || state.owner !== "multi-document" || !state.snapshot.compiled) throw Error("No current graph compile");
+            const c = state.snapshot.compiled;
+            if (!formal && !c.unassignedReferenceDraft) throw Error("No authoring draft");
+            return state;
+          }, {timeout:3500});
+          expect(semantic.snapshot.graph.dependencyFingerprints.size).toBe(1);
+          expect(semantic.snapshot.compiled!.document === null).toBe(!formal);
+          const frame = await vi.waitFor(() => {
+            const response = toView.findLast((m): m is Response => m.type === "rustEvaluationResponse" &&
+              ((m.payload as EvaluationPayload).computedGeometry.filter(shape => shape.kind === "line" && shape.name === "Rail").length === 3));
+            if (!response) {
+              throw Error("Missing real current Rail frame "+JSON.stringify({
+                rust:toView.filter(m=>m.type==="rustEvaluationResponse").map(m=>(m.payload as EvaluationPayload).computedGeometry.map(g=>[g.name,g.kind])),
+                host:toHost.map(m=>m.type), view:toView.map(m=>m.type)
+              }));
+            }
+            return response.payload as EvaluationPayload;
+          }, {timeout:4000});
+          const all = frame.computedGeometry.filter(shape => shape.kind === "line" && shape.name === "Rail");
+          expect(new Set(all.map(shape => shape.elementId)).size).toBe(3);
+          const selectedX = draftF12Probe === "fresh-two" ? 47 : 14;
+          const rail = draftF12Probe === "private"
+            ? frame.computedGeometry.find(shape => shape.kind === "line" && shape.name === "Secret" && shape.start.x === selectedX)
+            : all.find(shape => shape.kind === "line" && shape.start.x === selectedX);
+          const homonym = all.find(shape => shape.kind === "line" &&
+            (draftCopyProbe ? shape.start.x === (selectedX === 14 ? 47 : 14) : shape.start.x !== selectedX));
+          if (!rail || !homonym) throw Error("Missing distinct Rail occurrences");
+          const startDraftPick = async () => {
+            const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "started").length;
+            const from = source.indexOf("<?>"), to = from + 3;
+            const start = document.positionAt(from), end = document.positionAt(to);
+            Object.assign(editor.selection, { anchor:start,active:end,start,end,isEmpty:false });
+            editor.selections = [editor.selection];
+            mocks.activeTextEditor = editor;
+            mocks.activeTabInput = new mocks.TabInputText(document.uri);
+            await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
+            await vi.waitFor(() => expect(toHost.filter(m => m.type === "referencePickResult" && m.status === "started")).toHaveLength(before + 1), {timeout:3000});
+            viewport.focus();
+          };
+          const dismissDraftPick = async (escape: boolean, afterDelivery?: () => void) => {
+            const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "canceled").length;
+            const focusRestorations = mocks.showTextDocument.mock.calls.length;
+            await act(async () => {
+              if (escape) fireEvent.keyDown(viewport, {key:"Escape",code:"Escape"});
+              else fireEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+            });
+            const result = await vi.waitFor(() => {
+              const cancellations = toHost.filter(m => m.type === "referencePickResult" && m.status === "canceled");
+              expect(cancellations).toHaveLength(before + 1);
+              return cancellations.at(-1);
+            });
+            expect(result).toMatchObject({ status: "canceled" });
+            if (escape) expect(result).toHaveProperty("dismissedByEscape", true);
+            else expect(result).not.toHaveProperty("dismissedByEscape");
+            afterDelivery?.();
+            // Posting the cancellation is not the Host accepting it. Its
+            // existing focus restoration occurs only after receipt admission.
+            await vi.waitFor(() => expect(mocks.showTextDocument.mock.calls.length).toBeGreaterThan(focusRestorations));
+            await settleDeliveredTransport();
+          };
+          if (!formal && draftF12Probe !== "never-started") {
+            if (draftF12Probe === "fresh-early-escape") {
+              let startVerificationEntered = false;
+              let releaseStart = () => {};
+              const startGate = new Promise<void>(resolve => { releaseStart = resolve; });
+              const original = graphHost.unassignedReferencePickSemanticSnapshotFor.bind(graphHost);
+              const startedGate = vi.spyOn(graphHost, "unassignedReferencePickSemanticSnapshotFor").mockImplementation(async (...args) => {
+                if (!startVerificationEntered && toHost.some(m => m.type === "referencePickResult" && m.status === "started")) {
+                  startVerificationEntered = true;
+                  await startGate;
+                }
+                return original(...args);
+              });
+              try {
+                await startDraftPick();
+                await vi.waitFor(() => expect(startVerificationEntered).toBe(true));
+                await dismissDraftPick(true, releaseStart);
+              } finally {
+                releaseStart();
+                startedGate.mockRestore();
+              }
+            } else {
+              await startDraftPick();
+            }
+            if (draftF12Probe === "pick-active") {
+              mocks.showTextDocument.mockClear();
+              editor.revealRange.mockClear();
+              await act(async () => { focusCanvas(); await (draftCopyProbe ? commandHandlerFor("nuinuiCAD.copyCanvasReference")!() : nativeF12()); });
+              await settleDeliveredTransport();
+              expect(mocks.showTextDocument).not.toHaveBeenCalled();
+              expect(editor.revealRange).not.toHaveBeenCalled();
+              expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(document.getText()).toBe(source);
+              expect(toHost.some(m => m.type === "referencePickResult" && (m.status === "confirmed" || m.status === "canceled"))).toBe(false);
+              await dismissDraftPick(true);
+              return;
+            }
+            if (draftF12Probe !== "fresh-early-escape") await dismissDraftPick(draftF12Probe !== "cancel-button");
+            if (draftF12Probe === "restart") {
+              await startDraftPick();
+              await dismissDraftPick(false);
+            }
+          }
+          mocks.showTextDocument.mockClear();
+          editor.viewColumn = 3;
+          mocks.showTextDocument.mockImplementation(async (opened, options) =>
+            opened === document && options.viewColumn === 3 ? focusSource() : undefined);
+          editor.revealRange.mockClear();
+          await act(async () => { focusCanvas(); });
+          const coords = worldToScreen({x:selectedX+5,y:draftF12Probe === "private" ? 40 : 31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+          await act(async () => {
+            fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:coords.x,clientY:coords.y,pointerId:2699});
+            fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:coords.x,clientY:coords.y,pointerId:2699});
+          });
+          if (draftF12Probe === "hidden") {
+            expect(frame.effectiveVisibleElementIds).not.toContain(rail.elementId);
+            expect(useCadUiStore.getState().selectedElementId).not.toBe(rail.elementId);
+            await act(async () => { await (draftCopyProbe ? commandHandlerFor("nuinuiCAD.copyCanvasReference")!() : nativeF12()); });
+            await settleDeliveredTransport();
+            expect(mocks.showTextDocument).not.toHaveBeenCalled();
+            expect(editor.revealRange).not.toHaveBeenCalled();
+            expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(document.getText()).toBe(source);
+            return;
+          }
+          await vi.waitFor(() => expect(useCadUiStore.getState().selectedElementId).toBe(rail.elementId));
+          await settleDeliveredTransport();
+          if (draftCopyProbe) {
+            const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+            if (draftF12Probe === "fresh" || draftF12Probe === "fresh-two") {
+              const root = semantic.snapshot.compiled!.moduleRuntimeContext!.documentFor(semantic.snapshot.graph.rootDocumentId)!;
+              const projection = semantic.snapshot.compiled!.unassignedReferenceDraft!.compiled;
+              const owner = (compiled: typeof root) => [...compiled.sourceLexicalNamespace.scopeIndex.scopes.values()]
+                .find(scope => scope.kind === "example")!.exitStatementIndex;
+              const projectedRoot = projection.moduleRuntimeContext!.documentFor(semantic.snapshot.graph.rootDocumentId)!;
+              expect(owner(root)).not.toBe(owner(projectedRoot));
+              const actual = frame.computedGeometry.flatMap(g =>
+                g.kind === "point" && ["PastedOne", "PastedTwo"].includes(g.name ?? "") ? [[g.name, g.x, g.y]] : []);
+              expect(actual).toEqual([["PastedOne", 17, 31], ["PastedTwo", 50, 31]]);
+            }
+            const unsupported = ["never-started", "cancel-button", "restart", "different-hole", "private"].includes(draftF12Probe);
+            if (unsupported || draftF12Probe === "forged" || draftF12Probe === "old-eval") {
+              if (!unsupported) {
+                const proof = toHost.findLast(m => m.type === "canvasReferenceCopyProof" && m.identity?.runtimeElementId === rail.elementId);
+                if (proof?.type !== "canvasReferenceCopyProof" || !proof.identity?.graph) throw Error("No current partial proof");
+                const generation = proof.generation + 1;
+                await act(async () => { await handle({ ...proof, generation, identity: { ...proof.identity, generation,
+                  runtimeElementId: draftF12Probe === "forged" ? homonym.elementId : rail.elementId,
+                  graph: { ...proof.identity!.graph!, evaluationRequestId: proof.identity!.graph!.evaluationRequestId -
+                    (draftF12Probe === "old-eval" ? 1 : 0) }
+                } }); });
+                await settleDeliveredTransport();
+              }
+              await act(async () => { await command(); });
+              await settleDeliveredTransport();
+              expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+              expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(document.getText()).toBe(source);
+              return;
+            }
+            const expectedText = draftF12Probe === "fresh-two" ? "Two::Demo.Out" : "One::Demo.Out";
+            await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
+            await act(async () => { await command(); });
+            const popup = await screen.findByRole("tree", { name: "Copy Reference" });
+            expect(within(popup).getByRole("heading", { name: expectedText })).toBeVisible();
+            expect(screen.getByText("Use inside this Example (at the end of the Example body)")).toBeVisible();
+            expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+            if (draftF12Probe === "chooser-cancel") {
+              await act(async () => { fireEvent.keyDown(popup, {key:"Escape",code:"Escape"}); });
+              await settleDeliveredTransport();
+              expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+              expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(document.getText()).toBe(source);
+              return;
+            }
+            holdConfirm = ["saved", "source", "focus", "stale-selection"].includes(draftF12Probe);
+            await act(async () => { fireEvent.click(within(popup).getByRole("treeitem", { name: /Body Use inside this Example/ })); });
+            const changedSource = source + "\n// intervening Source edit";
+            if (holdConfirm) {
+              await vi.waitFor(() => expect(heldConfirm).toHaveLength(1));
+              if (draftF12Probe === "saved") await writeFile(libraryPath, library + "// intervening saved bytes\n");
+              else if (draftF12Probe === "focus") focusSource();
+              else if (draftF12Probe === "source") {
+                await act(async () => {
+                  document.setSourceText(changedSource); document.version++; document.isDirty=true; emitDocumentChange(document);
+                });
+              } else {
+                const point = worldToScreen({x:52,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+                const click = async () => act(async () => {
+                  fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:point.x,clientY:point.y,pointerId:2701});
+                  fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:point.x,clientY:point.y,pointerId:2701});
+                });
+                await click();
+                if (useCadUiStore.getState().selectedElementId !== homonym.elementId) await click();
+                await vi.waitFor(() => expect(useCadUiStore.getState().selectedElementId).toBe(homonym.elementId));
+              }
+              await settleDeliveredTransport();
+              holdConfirm = false;
+              await act(async () => { postToView(heldConfirm[0]!); });
+              await settleDeliveredTransport();
+              expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+            } else {
+              await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(expectedText));
+            }
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(document.getText()).toBe(draftF12Probe === "source" ? changedSource : source);
+            return;
+          }
+          holdOrdinaryDefinitionResponse = !formal && !draftF12Probe.startsWith("fresh");
+          await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasHasSelection")).toBe(true));
+          await act(async () => { expect(await nativeF12()).toBe("nuinuiCAD.goToSourceDefinition"); });
+          if (draftF12Probe === "never-started" || draftF12Probe === "cancel-button" ||
+              draftF12Probe === "restart" || draftF12Probe === "different-hole") {
+            await settleDeliveredTransport();
+            expect(toHost.some(m => m.type === "canvasSourceDefinitionShortcutProof")).toBe(true);
+            expect(toView.some(m => m.type === "canvasSourceDefinitionRequest")).toBe(false);
+            expect(mocks.showTextDocument).not.toHaveBeenCalled();
+            expect(editor.revealRange).not.toHaveBeenCalled();
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(document.getText()).toBe(source);
+            return;
+          }
+          const request = await vi.waitFor(() => {
+            const request = toView.findLast(m => m.type === "canvasSourceDefinitionRequest");
+            if (!request) throw Error(JSON.stringify({toHost:toHost.map(m=>m.type),toView:toView.map(m=>m.type),errors:mocks.showErrorMessage.mock.calls,
+              pro:toHost.findLast(m=>m.type==="canvasSourceDefinitionShortcutProof"),
+              observation: toHost.findLast(m=>m.type==="canvasObservationPublication"),
+              active:window.document.activeElement===viewport, focused:window.document.hasFocus(),panel:panel?.active}));
+            return request;
+          }, {timeout:3000});
+          expect(request.selectedRuntimeElementId).toBe(rail.elementId);
+          if (holdOrdinaryDefinitionResponse) {
+            const response = await vi.waitFor(() => {
+              if (!heldOrdinaryDefinitionResponse) throw Error("No actual Webview proof to hold");
+              return heldOrdinaryDefinitionResponse;
+            });
+            expect(response.runtimeElementId).toBe(rail.elementId);
+            expect(response.partialGraph).toMatchObject({
+              rootDocumentId: String(semantic.snapshot.graph.rootDocumentId),
+              graphRevision: semantic.snapshot.graphRevision,
+              sourceRevision: semantic.snapshot.graph.rootSource.sourceRevision,
+              evaluationRequestId: expect.any(Number)
+            });
+            if (draftF12Probe === "saved" || draftF12Probe === "focus") {
+              let entered = false;
+              let resume = () => {};
+              const pending = new Promise<void>(resolve => { resume = resolve; });
+              const original = graphHost.verifySavedUnassignedPickGraph.bind(graphHost);
+              const hold = vi.spyOn(graphHost,"verifySavedUnassignedPickGraph").mockImplementationOnce(async (...args) => {
+                entered = true;
+                await pending;
+                return original(...args);
+              });
+              try {
+                const delivering = handle(response);
+                await vi.waitFor(() => expect(entered).toBe(true));
+                if (draftF12Probe === "saved") await writeFile(libraryPath, library + "// intervening saved bytes\n");
+                else {
+                  await act(async () => { focusSource(); focusCanvas(); });
+                  await settleDeliveredTransport();
+                }
+                resume();
+                await act(async () => { await delivering; });
+              } finally {
+                resume();
+                hold.mockRestore();
+              }
+              await settleDeliveredTransport();
+              expect(mocks.showTextDocument).not.toHaveBeenCalled();
+              expect(editor.revealRange).not.toHaveBeenCalled();
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(document.getText()).toBe(source);
+              return;
+            } else if (draftF12Probe === "source") {
+              await act(async () => {
+                document.setSourceText(source+"\n// intervening Source edit"); document.version++; document.isDirty=true; emitDocumentChange(document);
+              });
+              await settleDeliveredTransport();
+            }
+            if (draftF12Probe === "stale-selection") {
+              const p = worldToScreen({x:52,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+              await act(async () => {
+                fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:2700});
+                fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:p.x,clientY:p.y,pointerId:2700});
+              });
+              await vi.waitFor(() => expect(useCadUiStore.getState().selectedElementId).toBe(homonym.elementId));
+              await settleDeliveredTransport();
+            }
+            await act(async () => {
+              const stamp = response.partialGraph;
+              if (draftF12Probe === "forged") await handle({...response,runtimeElementId:homonym.elementId});
+              else if (draftF12Probe === "old-eval" && stamp) await handle({...response,partialGraph:{...stamp,evaluationRequestId:stamp.evaluationRequestId-1}});
+              else await handle(response);
+            });
+            await settleDeliveredTransport();
+            expect(mocks.showTextDocument).not.toHaveBeenCalled();
+            expect(editor.revealRange).not.toHaveBeenCalled();
+          } else {
+            const from = source.indexOf("Rail=segment");
+            await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({start:document.positionAt(from),end:document.positionAt(from+4)}), expect.anything()
+            ), {timeout:3000});
+            expect(mocks.showTextDocument.mock.calls.map(([doc]) => doc)).toEqual([document]);
+          }
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(document.getText()).toBe(draftF12Probe === "source" ? source+"\n// intervening Source edit" : source);
+          expect(errors).toEqual([]);
+        } finally {
+          focus.mockRestore();
+          mocks.historyActiveGroupOverride = previousActiveGroup;
+          mocks.tabGroupsForDefinition = previousGroups;
+        }
+        return;
+      }
       const readReadyResponse = () => vi.waitFor(() => {
         const state = useCadUiStore.getState();
         const eligible = generated ? state.generatedCanvasSelectionEligibility : state.canvasSelectionEligibleElementIds;
@@ -28352,6 +28975,221 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(patches).toEqual([]);
       }, undefined, undefined, library);
     });
+  const fileEndLibrary = "nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
+
+  it.each([0, 1, 2])("#2698 file-side segment.end with saved Module at depth %s", async depth => {
+    if (depth === 1) mocks.displayLanguage = "ja";
+    const source = ["nui 1", 'import "./lib.nui" as lib', "instance External = lib::Other()",
+      ...Array.from({ length: depth }, (_, i) => `group G${i} {`),
+      "point A = coordinate(x:1,y:2)", "point B = coordinate(x:6,y:2)",
+      "line Rail = segment(start: A, end: <?>)", ...Array.from({ length: depth }, () => "}"),
+      "example {", "point PreviewOnly = coordinate(x:3,y:4)", "}", ""].join("\n");
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo }) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
+      const published = () => (collection.entries.get(native.uri.toString()) ?? []) as vscode.Diagnostic[];
+      const expectedMessage = depth === 1 ? "図形参照が仮置きです。Canvasから選択するか、参照を入力してください。" :
+        "The geometry reference is a placeholder. Pick in Canvas or enter a reference.";
+      const expectWarning = () => {
+        const rows = published();
+        expect(rows).toEqual([expect.objectContaining({
+          code: "unassigned-geometry-reference", severity: vscode.DiagnosticSeverity.Warning, message: expectedMessage
+        })]);
+        expect([doc.offsetAt(rows[0]!.range.start), doc.offsetAt(rows[0]!.range.end)]).toEqual([proof.from, proof.to]);
+      };
+      await vi.waitFor(expectWarning);
+      const state = host.diagnosticsStateFor(native);
+      if (state.status !== "current" || state.owner !== "multi-document") throw Error("No saved native graph");
+      expect(state.snapshot.compiled?.diagnostics).toEqual([expect.objectContaining({
+        code: "unassigned-geometry-reference", severity: "error"
+      })]);
+      const formal = state.snapshot.formalOutput?.compiled;
+      expect(formal?.document).toBeNull();
+      expect(formal?.diagnostics.some(row => row.code === "unassigned-geometry-reference" && row.severity === "error")).toBe(true);
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to)).not.toBeNull();
+      await run();
+      const request = await vi.waitFor(() => {
+        const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+        if (result?.status !== "started") throw Error("Expected Pick on the file-owned segment end");
+        return result;
+      });
+      const picked = request.candidateReferences.find(candidate => candidate.base === "B");
+      if (!picked) throw Error("No same-owner end point B");
+      await emit(request);
+      await emit({ ...request, status: "confirmed", resultKind: "geometry", references: [picked] });
+      const filled = source.replace("<?>", "B");
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "B" }]));
+      expect(doc.getText()).toBe(filled);
+      const completed = await vi.waitFor(() => {
+        const current = host.diagnosticsStateFor(native);
+        if (current.status !== "current" || current.owner !== "multi-document") throw Error("Graph is not current");
+        const compiled = current.snapshot.formalOutput?.compiled;
+        if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== filled)
+          throw Error("Expected completed formal-output graph");
+        return compiled;
+      });
+      expect(completed.document.elements.some(element => element.name === "Rail")).toBe(true);
+      expect(completed.document.elements.some(element => element.name === "PreviewOnly")).toBe(false);
+      const result = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].find(shape => shape.name === "Rail")).toMatchObject({
+        kind: "line", start: { x: 1, y: 2 }, end: { x: 6, y: 2 }
+      });
+      await vi.waitFor(() => expect(published()).toEqual([]));
+      await undo();
+      expect(doc.getText()).toBe(source);
+      await vi.waitFor(expectWarning);
+    }, undefined, undefined, fileEndLibrary);
+  });
+
+  it.each(["en","ja","stale-source","stale-saved","wrong-fixed","nested","malformed","no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes"])(
+    "#2698 direct Example segment.end mode=%s",async(mode)=>{
+    const saved=mode!=="no-saved", example=true, depth=mode==="nested"?1:0;
+    if(mode==="ja")mocks.displayLanguage="ja";
+    const source=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),
+      ...(saved && mode!=="unused-saved"?["instance External = lib::Other()"]:[]),
+      ...(mode==="local-module"?["module Local() {","}"]:[]),
+      "point Outside = coordinate(x:100,y:99)", ...(example?["example {"]:[]),
+      ...Array.from({length:depth},(_,i)=>`group G${i} {`),
+      mode==="computed-fixed"?"point A = coordinate(x:1+0,y:2)":"point A = coordinate(x:1,y:2)","point B = coordinate(x:6,y:2)",
+      mode==="saved-fixed" ? "line Rail = segment(start: External.ExternalPoint, end: <?>)" :
+      mode==="two-holes" ? "line Rail = segment(start: <?>, end: <?>)" :
+      mode==="wrong-fixed" ? "line Rail = segment(start: Missing, end: <?>)" : mode==="malformed" ? "line Rail = segment(start: A, end: <?>x)" : "line Rail = segment(start: A, end: <?>)", "point Kept = coordinate(x:8,y:9)",
+      ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
+    const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo,savedPath})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
+      const published=await vi.waitFor(()=>{
+        const p=collection.entries.get(native.uri.toString()) as vscode.Diagnostic[]|undefined;
+        if(!p?.length)throw Error("no native rows");return p;
+      });
+      const state=host.diagnosticsStateFor(native);
+      const c=state.status==="current"&&state.owner==="multi-document"?state.snapshot.compiled:undefined;
+      const formal=saved&&example&&state.status==="current"&&state.owner==="multi-document"?state.snapshot.formalOutput?.compiled:
+        compileDslDocument(source,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true,
+          ...(saved&&c?.moduleRuntimeContext?{moduleRuntimeContext:c.moduleRuntimeContext}:{}),
+          ...(c?.statementMap?.statementIdByStatementIndex?{assignedStatementIds:c.statementMap.statementIdByStatementIndex}:{})});
+      if(saved) expect(state).toMatchObject({status:"current",owner:"multi-document"});
+      expect(formal?.document).toBeDefined();
+      expect(formal?.document?.elements.some(g=>g.name==="Outside")).toBe(true);
+      expect(formal?.unassignedReferenceDraft).toBeUndefined();
+      if(example) {
+        expect(formal?.document).not.toBeNull();
+        expect(formal?.document?.elements.some(g=>g.name==="A"||g.name==="Rail")).toBe(false);
+      }else expect(formal?.document??null).toBeNull();
+      const draft=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
+      if(["wrong-fixed","nested","malformed","no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes"].includes(mode)) {
+        expect(draft).toBeNull();
+        expect(published.some(row=>row.code==="unassigned-geometry-reference" && row.severity===vscode.DiagnosticSeverity.Warning)).toBe(false);
+        if (["no-saved", "unused-saved", "computed-fixed", "saved-fixed", "wrong-fixed"].includes(mode)) {
+          const atMarker = published.filter(row => doc.offsetAt(row.range.start) === proof.from);
+          expect(atMarker).toHaveLength(1);
+          const [row] = atMarker;
+          expect(row).toMatchObject({ code: "invalid-source-reference", severity: vscode.DiagnosticSeverity.Error,
+            message: "Invalid source reference '<?>'." });
+          expect(doc.offsetAt(row!.range.end)).toBe(proof.from + 1);
+        }
+        await run();
+        expect(replies().some(message=>message.type==="referencePickStartRequest" && message.graphSnapshot?.result.status==="started")).toBe(false);
+        expect(patches).toEqual([]);
+        return;
+      }
+      await run();
+      const current = await vi.waitFor(() => {
+        const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+        if (result?.status !== "started") throw Error("Expected a proved Pick from ordinary segment.end");
+        return result;
+      });
+      expect(draft).not.toBeNull();
+      expect(published.filter(row => row.code === "unassigned-geometry-reference")).toEqual([
+        expect.objectContaining({ severity: vscode.DiagnosticSeverity.Warning })
+      ]);
+      const marker = published.find(row => row.code === "unassigned-geometry-reference")!;
+      expect([doc.offsetAt(marker.range.start), doc.offsetAt(marker.range.end)]).toEqual([proof.from, proof.to]);
+      expect(marker.message).toBe(mode==="ja" ? "図形参照が仮置きです。Canvasから選択するか、参照を入力してください。" :
+        "The geometry reference is a placeholder. Pick in Canvas or enter a reference.");
+      expect(published).toHaveLength(1);
+      expect(published.some(row => row.code === "module-semantic-invalid")).toBe(false);
+      expect(current.candidateReferences.map(r=>r.base).sort()).toEqual(["A","B","Kept"]);
+      const p=current.candidateReferences.find(r=>r.base==="B");
+      if(!p)throw Error("no same-owner B");
+      await emit(current);
+      if(mode==="stale-source"){
+        doc.setSourceText(source+"// edited in Source\n");doc.version++;emitDocumentChange(doc);
+      }
+      if(mode==="stale-saved"){
+        await writeFile(savedPath,library.replace("x:90","x:92"));
+      }
+      await emit({...current,status:"confirmed",resultKind:"geometry",references:[p]});
+      if(mode.startsWith("stale-")){expect(patches).toEqual([]);expect(doc.getText()).toContain("<?>");return;}
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
+      const filled=source.replace("<?>","B");
+      await vi.waitFor(()=>expect(doc.getText()).toEqual(filled));
+      const completed=await vi.waitFor(async()=>{
+        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==filled)throw Error("no completed shape");
+        return c;
+      });
+      const finalState=host.diagnosticsStateFor(native);
+      if(finalState.status!=="current"||finalState.owner!=="multi-document")throw Error("missing current formal projection");
+      expect(finalState.snapshot.formalOutput?.compiled?.document?.elements).toEqual(formal?.document?.elements);
+      const e=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+      expect(e.errors).toEqual([]);
+      expect([...e.computedGeometry.values()].find(g=>g.name==="Rail")).toMatchObject({kind:"line",start:{x:1,y:2},end:{x:6,y:2}});
+      await vi.waitFor(()=>expect(((collection.entries.get(native.uri.toString())??[]) as vscode.Diagnostic[])
+        .some(x=>x.code==="unassigned-geometry-reference")).toBe(false));
+      await undo();expect(doc.getText()).toBe(source);
+    },undefined,undefined,library);
+  });
+
+  it.each([
+    ["nested-example", "A", "<?>", "invalid-source-reference"],
+    ["malformed", "A", "<?>x", "invalid-source-reference"],
+    ["real-reference-error", "Missing", "<?>", "undefined-geometry-reference"],
+    ["unused-module", "A", "<?>", "unassigned-geometry-reference"],
+    ["no-saved-module", "A", "<?>", "unassigned-geometry-reference"],
+    ["coordinate-expression", "A", "<?>", "unassigned-geometry-reference"],
+    ["different-scope", "A", "<?>", "unassigned-geometry-reference"],
+    ["saved-start", "External.ExternalPoint", "<?>", "unassigned-geometry-reference"],
+    ["depth-three", "A", "<?>", "unassigned-geometry-reference"]
+  ] as const)("#2698 file-side segment.end leaves %s unchanged", async (mode, fixed, marker, code) => {
+    const example = mode === "nested-example";
+    const groupDepth = mode === "depth-three" ? 3 : mode === "different-scope" || example ? 1 : 0;
+    const source = ["nui 1", ...(mode === "no-saved-module" ? [] : ['import "./lib.nui" as lib']),
+      ...(["unused-module", "no-saved-module"].includes(mode) ? [] : ["instance External = lib::Other()"]),
+      ...(mode === "different-scope" ? ["point A = coordinate(x:1,y:2)"] : []),
+      ...(example ? ["example {"] : []),
+      ...Array.from({ length: groupDepth }, (_, i) => `group G${i} {`),
+      ...(mode === "different-scope" ? [] : [`point A = coordinate(x:${mode === "coordinate-expression" ? "1+0" : "1"},y:2)`]),
+      "point B = coordinate(x:6,y:2)", `line Rail = segment(start: ${fixed}, end: ${marker})`,
+      ...Array.from({ length: groupDepth }, () => "}"), ...(example ? ["}"] : []), ""].join("\n");
+    await setupNative(source, source.indexOf(marker), marker, async ({ doc, proof, patches }) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
+      const rows = await vi.waitFor(() => {
+        const found = collection.entries.get(native.uri.toString()) as vscode.Diagnostic[] | undefined;
+        if (!found?.length) throw Error("No diagnostic rows");
+        return found;
+      });
+      expect(rows.some(row => row.message.includes("is a placeholder"))).toBe(false);
+      const current = rows.find(row => row.code === code);
+      expect(current).toBeDefined();
+      if (code === "unassigned-geometry-reference") {
+        expect(current).toMatchObject({
+          severity: vscode.DiagnosticSeverity.Error,
+          message: "Choose a geometry reference for argument 'end'."
+        });
+        expect([doc.offsetAt(current!.range.start), doc.offsetAt(current!.range.end)]).toEqual([proof.from, proof.to]);
+      }
+      if (code === "invalid-source-reference") expect(current?.severity).toBe(vscode.DiagnosticSeverity.Error);
+      if (mode === "real-reference-error") expect(current?.message).toBe("Geometry reference 'Missing' could not be resolved.");
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    }, undefined, undefined, fileEndLibrary);
+  });
+
   const moduleSegmentDistanceCases = [0, 1, 2].flatMap(depth => [false, true].map(withLength => ({ depth, withLength })));
   it.each(moduleSegmentDistanceCases)("#2670 preserves the authored pathDistance closure ($depth, length=$withLength)",
     async ({ depth, withLength }) => {

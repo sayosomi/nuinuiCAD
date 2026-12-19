@@ -168,7 +168,7 @@ export const createCanvasReferenceCopyFeature = ({
     const rejections: BatchRejection[] = [];
     for (const { identity, displayName, leaves, refusal } of members) {
       const bodies = new Map(leaves.flatMap(leaf =>
-        (leaf?.kind === "geometry" || leaf?.kind === "point") && isCanonicalReferencePickReference(leaf.reference) &&
+        (leaf?.kind === "geometry" || leaf?.kind === "point") && !leaf.exampleTailScope && isCanonicalReferencePickReference(leaf.reference) &&
         leaf.reference.pointKey === undefined && leaf.reference.occurrenceIndex === identity.generated?.ordinal &&
         leaf.key === JSON.stringify([referencePickReferenceKey(leaf.reference), null])
           ? [[leaf.key, leaf.reference] as const] : []));
@@ -192,7 +192,7 @@ export const createCanvasReferenceCopyFeature = ({
       const identities = request.proof.batch?.identities ?? [request.proof.identity];
       const validated = new Set<string>();
       const sourceScoped = !request.proof.batch &&
-        [...request.proof.leaves.values()].some(leaf => leaf.moduleDefinitionScope || leaf.ownExampleCoordinate);
+        [...request.proof.leaves.values()].some(leaf => leaf.moduleDefinitionScope || leaf.ownExampleCoordinate || leaf.exampleTailScope);
       for (const identity of identities) {
         const graphBound = identity.graph || identity.staleGraph || ((identity.generated || sourceScoped) && identity.localGraph);
         if (graphBound) {
@@ -275,7 +275,7 @@ export const createCanvasReferenceCopyFeature = ({
     // A same-file Module or Example can still depend on saved imports. Check
     // them again after the Webview confirms the selection generation.
     const localModule = graph && graph.sourceDocumentId === graph.rootDocumentId && graph.instancePath.length === 1;
-    const sourceScoped = leaf?.ownExampleCoordinate || leaf?.moduleDefinitionScope;
+    const sourceScoped = leaf?.ownExampleCoordinate || leaf?.moduleDefinitionScope || leaf?.exampleTailScope;
     if (batch || localModule || staleGraph || (sourceScoped && (graph || localGraph))) {
       // A replay of Confirmed cannot bypass the final asynchronous saved-source
       // fence, and a rejected stale proof may not reach the OS clipboard.

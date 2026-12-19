@@ -340,6 +340,14 @@ export type VscodeCoordinatePointConversionStartIdentity = {
   sourceStatementIndex: number;
 };
 
+/** Exact evaluation presented by an unfinished authoring draft, not edit authority. */
+export type CanvasDraftDefinitionFrameProof = {
+  rootDocumentId: string;
+  graphRevision: number;
+  sourceRevision: number;
+  evaluationRequestId: number;
+};
+
 export type VscodeToExtensionMessage =
   | VscodeCanvasLayerVisibilityEdit
   | VscodeCanvasLayerDeclarationDefinition
@@ -395,6 +403,7 @@ export type VscodeToExtensionMessage =
       documentVersion: number | null;
       runtimeElementId: string | null;
       range: NormalizedSourceRange | null;
+      partialGraph?: CanvasDraftDefinitionFrameProof;
     }
   | VscodeCanvasNavigationResult
   | VscodeRustEvaluationRequest

@@ -12,7 +12,7 @@ import {
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasPartialExampleTailPublicLineCopyLeaf, canvasExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { MAX_STALE_REFERENCE_COPY_CANDIDATES, validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
@@ -55,6 +55,7 @@ import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../
 import { analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, NormalizedSourceRange } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
+import { canvasDraftSourceDefinitionTarget } from "./canvasDraftSourceDefinition";
 import { RustEvaluationProcess } from "./rustEvaluationProcess";
 import { RustEvaluationProcessOwner } from "./rustEvaluationProcessOwner";
 import {
@@ -338,6 +339,8 @@ type DocumentSession = VscodeWebviewSessionBase & {
     focus?: ReturnType<typeof generatedDefinitionFocusFor>;
     noticeIsCurrent?: (runtimeElementId: string, documentVersion: number) => boolean;
     ordinaryNoticeGraph?: VscodeMultiDocumentDiagnosticSnapshot["graph"];
+    draftShortcut?: true;
+    draftFocus?: ReturnType<typeof generatedDefinitionFocusFor>;
     ordinarySelectionIsCurrent?: () => boolean;
     received?: true;
     confirmGenerated?: () => Promise<void>;
@@ -2359,6 +2362,40 @@ export const activate = (
       identity.localGraph?.sourceRevision === publication.graph.rootSource.sourceRevision;
   };
 
+  const partialCopySelectionByIdentity = new WeakMap<CanvasReferenceCopyIdentity, {
+    escaped: () => boolean;
+    generation: number;
+  }>();
+  const partialReferenceCopyAuthority = (session: DocumentSession, identity: CanvasReferenceCopyIdentity) => {
+    const host = activeVscodeMultiDocumentHost();
+    const state = host?.diagnosticsStateFor(session.document);
+    const runtime = currentCanvasGraphRuntimePublicationFor(session.document, state)?.canvasRuntime;
+    const escaped = referencePickFeature.currentDraftEscapeFor(session.document);
+    const observation = ordinaryDefinitionObservation(session);
+    const selection = observation?.nativeSelection;
+    const prior = partialCopySelectionByIdentity.get(identity);
+    if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
+        !runtime?.unassignedReferenceDraft || !runtime.evaluationOnly || !runtime.partialEvaluation ||
+        !identity.graph || identity.staleGraph || identity.localGraph || identity.localExample || identity.generated ||
+        identity.batchSelectionGeneration !== undefined ||
+        !escaped || observation?.documentVersion !== identity.documentVersion ||
+        observation.compiledDocumentRevision !== identity.graph.graphRevision ||
+        selection?.count !== 1 || selection.containsReadOnlyOrdinary !== true ||
+        observation.selectedElementIds[0] !== identity.runtimeElementId ||
+        (prior && (prior.escaped !== escaped || prior.generation !== selection.generation)) ||
+        referencePickFeature.isActiveFor(session.document) ||
+        !canvasReferenceCopyIdentityIsCurrent(session, identity)) return null;
+    const accepted = currentCanvasReferenceCopyGraph(session, identity);
+    if (!accepted || accepted.compiled !== state.snapshot.compiled) return null;
+    const compiled = accepted.compiled;
+    const origin = compiled.unassignedReferenceDraft?.compiled.moduleMaterialization
+      ?.originByRuntimeElementId.get(identity.runtimeElementId);
+    if (origin?.kind !== "moduleBody" || origin.sourceDocumentId !== identity.graph.sourceDocumentId ||
+        origin.sourceStatementId !== identity.graph.sourceStatementId ||
+        JSON.stringify(origin.instancePath) !== JSON.stringify(identity.graph.instancePath)) return null;
+    return { host, snapshot: state.snapshot, accepted, escaped, generation: selection.generation };
+  };
+
   const clearCanvasReferenceCopy = (session: DocumentSession): void => {
     session.staleCopyEvaluation = undefined;
     // Keep the existing diagnostic-request lifecycle and fingerprint unchanged.
@@ -3730,8 +3767,8 @@ export const activate = (
     if (!sourceDefinitionRequestIsCurrent()) return;
     const beginInactiveTransfer = (document: vscode.TextDocument, placement: CanvasDefinitionPlacement) => {
       // A delayed Host lookup must not open Source or replace a newer focus guard.
-      if (!placement.group || !sourceDefinitionRequestIsCurrent()) return undefined;
-      const focus = generatedDefinitionFocusFor(session.panel);
+      if ((!placement.group && !pending.draftShortcut) || !sourceDefinitionRequestIsCurrent()) return undefined;
+      const focus = pending.draftShortcut ? pending.draftFocus : generatedDefinitionFocusFor(session.panel);
       if (!focus?.beginTransfer(document, placement)) return undefined;
       inactiveDefinitionTransfer = { requestId: message.requestId, focus };
       return focus;
@@ -3744,7 +3781,47 @@ export const activate = (
       const documentVersion = message.documentVersion;
       const noticeIsCurrent = () => pending.noticeIsCurrent?.(runtimeElementId, documentVersion) === true;
       let dirtyDependency: CanvasDefinitionDirtyDependencyProof | undefined;
-      const resolved = pending.ordinaryNoticeGraph && noticeIsCurrent()
+      const resolveDraft = async (): Promise<VscodeCanvasSourceDefinitionTarget | undefined> => {
+        const stamp = message.partialGraph;
+        const escaped = referencePickFeature.currentDraftEscapeFor(session.document);
+        if (!pending.draftShortcut || !stamp || !escaped ||
+            ordinaryDefinitionObservation(session)?.selectedElementIds[0] !== runtimeElementId) return;
+        const current = () => {
+          if (!sourceDefinitionRequestIsCurrent() || activeVscodeMultiDocumentHost() !== activeHost ||
+              !escaped() || referencePickFeature.isActiveFor(session.document) || pending.draftFocus?.observe() !== true ||
+              ordinaryDefinitionObservation(session)?.selectedElementIds[0] !== runtimeElementId) return null;
+          const state = activeHost.diagnosticsStateFor(session.document);
+          if (state?.status !== "current" || state.owner !== "multi-document") return null;
+          const runtime = currentCanvasGraphRuntimePublicationFor(session.document, state)?.canvasRuntime;
+          const accepted = currentCanvasReferenceCopyGraph(session, { graph: stamp });
+          if (!runtime?.unassignedReferenceDraft || !runtime.evaluationOnly || !runtime.partialEvaluation ||
+              !accepted || accepted.compiled !== state.snapshot.compiled) return null;
+          return { snapshot: state.snapshot, accepted };
+        };
+        const authority = current();
+        if (!authority) return;
+        const { snapshot, accepted } = authority;
+        const evaluation = accepted.result.decoded ??= evaluationPayloadToResult(accepted.result.payload);
+        const target = canvasDraftSourceDefinitionTarget(accepted.compiled, snapshot.graph, evaluation, runtimeElementId);
+        if (!target) return;
+        const rootIsCurrent = () => {
+          const now = current();
+          return now?.snapshot === snapshot && now.accepted.result === accepted.result;
+        };
+        const check = async () => {
+          if (!rootIsCurrent()) return false;
+          const saved = await activeHost.verifySavedUnassignedPickGraph(session.document, snapshot);
+          return Boolean(saved?.() && rootIsCurrent());
+        };
+        if (!await check()) return;
+        return {
+          normalizedSource: snapshot.graph.rootSource.normalizedSource, sourceIdentity: target.source, range: target.range,
+          targetUri: session.document.uri, rootAuthorityIsCurrent: rootIsCurrent, revalidateSourceAuthority: check
+        };
+      };
+      const resolved = pending.draftShortcut || message.partialGraph
+        ? { handled: true as const, value: await resolveDraft() }
+        : pending.ordinaryNoticeGraph && noticeIsCurrent()
         ? await activeHost.canvasSourceDefinitionFor(session.document, runtimeElementId, {
           requireCurrentSnapshot: false,
           expectedDirtyDependencyGraph: pending.ordinaryNoticeGraph,
@@ -3787,7 +3864,7 @@ export const activate = (
         const placement = canvasDefinitionPlacementFor(targetDocument, session.document);
         const deferredSelection = redirected || rootSource !== undefined || placement.group || pending.ordinarySelectionIsCurrent !== undefined;
         const focus = beginInactiveTransfer(targetDocument, placement);
-        if (placement.group && !focus) return;
+        if ((placement.group || pending.draftShortcut) && !focus) return;
         let editor: vscode.TextEditor | undefined;
         try {
           editor = await vscode.window.showTextDocument(targetDocument, {
@@ -4633,7 +4710,9 @@ export const activate = (
         publication === currentCanvasGraphRuntimePublicationFor(session.document));
     };
     session.referenceCopy = createCanvasReferenceCopyFeature({
-      current: identity => canvasReferenceCopyIdentityIsCurrent(session, identity),
+      current: identity => currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft
+        ? partialReferenceCopyAuthority(session, identity) !== null
+        : canvasReferenceCopyIdentityIsCurrent(session, identity),
       stagedAuthoredGeometry: identity => {
         // Formatting is owned by the same accepted compile as the copy
         // identity. Never select a grammar from a webview label or token.
@@ -4672,6 +4751,15 @@ export const activate = (
       active: () => canvasSessionForCommand() === session && session.panel.active,
       checkGraph: async identity => {
         const host = activeVscodeMultiDocumentHost();
+        if (currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft) {
+          const current = () => partialReferenceCopyAuthority(session, identity);
+          const authority = current();
+          if (!authority) return false;
+          const saved = await authority.host.verifySavedUnassignedPickGraph(session.document, authority.snapshot);
+          const now = current();
+          return Boolean(saved?.() && now?.snapshot === authority.snapshot &&
+            now?.accepted.result === authority.accepted.result);
+        }
         if (identity.staleGraph) {
           if (!host || !currentStaleCanvasReferenceCopy(session, identity)) return false;
           const state = host.diagnosticsStateFor(session.document);
@@ -5460,6 +5548,16 @@ export const activate = (
         if (message.type === "canvasReferenceCopyProof" && !session.referenceCopy.canPublish(message.generation)) return;
         const prepare = (member: CanvasReferenceCopyBatchMember, forBatch: boolean) => {
           const { identity } = member;
+          if (currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft) {
+            const authority = forBatch ? null : partialReferenceCopyAuthority(session, identity);
+            const accepted = authority?.accepted;
+            const leaf = accepted ? canvasPartialExampleTailPublicLineCopyLeaf(accepted.compiled,
+              accepted.result.decoded ??= evaluationPayloadToResult(accepted.result.payload), identity.runtimeElementId) : null;
+            if (authority && leaf) partialCopySelectionByIdentity.set(identity, {
+              escaped: authority.escaped, generation: authority.generation
+            });
+            return { identity, leaves: leaf ? [leaf] : [], privateModule: false, unsupported: false, displayName: undefined };
+          }
           // Admission and publish stay synchronous; publish still validates freshness
           // after leaf construction. Replay must not reconstruct graph candidates.
           let displayName = !identity.graph && typeof member.displayName === "string" ? member.displayName : undefined;
@@ -5468,7 +5566,7 @@ export const activate = (
             !identity.graph && !identity.staleGraph && !identity.generated && !member.localLeaves?.length;
           let leaves: readonly CanvasReferenceCopyLeaf[] = identity.graph || identity.staleGraph ||
             identity.localExample || member.localPrivateModule ? [] :
-            (member.localLeaves ?? []).filter(leaf => !leaf.moduleDefinitionScope);
+            (member.localLeaves ?? []).filter(leaf => !leaf.moduleDefinitionScope && !leaf.exampleTailScope);
           if (identity.localExample === true) {
             // A local Example request names only the canonical Host occurrence.
             // Do not combine a rendered client ID with independent Source claims.
@@ -5550,6 +5648,10 @@ export const activate = (
                 privateModule = isPrivateModuleReferenceOrigin(originId, compiled) &&
                   (forBatch || !!templateId || !exampleTransformCopyReference(compiled, originId));
               }
+              const publicExampleLeaf = !forBatch && exactModuleCopyOwner && !templateId &&
+                identity.graph.sourceDocumentId === identity.graph.rootDocumentId
+                ? canvasExampleTailPublicLineCopyLeaf(compiled, geometry, identity.runtimeElementId) : null;
+              if (publicExampleLeaf) return { identity, leaves: [publicExampleLeaf], displayName, unsupported: false, privateModule: false };
               const definitionLeaf = !forBatch && exactModuleCopyOwner && !templateId
                 ? canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId, identity.graph.rootDocumentId) : null;
               if (definitionLeaf) {
@@ -6211,6 +6313,21 @@ export const activate = (
       return {
         document: matchingSession.document,
         panel: matchingSession.panel,
+        captureDraftEscapeFence: semantic => {
+          const doc = matchingSession.document;
+          const publication = currentCanvasGraphRuntimePublicationFor(doc);
+          const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(matchingSession.surfaceFeedbackSession);
+          const runtime = publication?.canvasRuntime;
+          if (!incarnationId || !publication || !runtime?.unassignedReferenceDraft || !runtime.partialEvaluation ||
+              !runtime.evaluationOnly || publication.documentVersion !== semantic.documentVersion ||
+              publication.graph.rootDocumentId !== semantic.rootDocumentId || publication.graph.revision !== semantic.graphRevision ||
+              publication.graph.rootSource.sourceRevision !== semantic.sourceRevision ||
+              publication.graph.rootSource.normalizedSource !== semantic.sourceText) return null;
+          return () => sessions.get(key, "canvas") === matchingSession && matchingSession.document === doc &&
+            matchingSession.inFlightCanvasHistory === null &&
+            surfaceFeedbackDiagnostics.isConfirmedIncarnation(matchingSession.surfaceFeedbackSession, incarnationId) &&
+            currentCanvasGraphRuntimePublicationFor(doc) === publication;
+        },
         verifyPreparedGraph: async semantic => {
           const doc = matchingSession.document;
           const host = activeVscodeMultiDocumentHost();
@@ -6628,6 +6745,8 @@ export const activate = (
     // A settled missing graph never grants a navigation request, including a stale
     // enablement or a refusal that becomes ineligible while its proof is checked.
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+    if (publication?.status === "current" && publication.canvasRuntime?.unassignedReferenceDraft &&
+        !referencePickFeature.currentDraftEscapeFor(session.document)) return;
     if (publication?.status === "current" && !publication.graph.valid &&
         publication.graph.edges.some(edge => edge.status === "failed" && edge.failureReason === "missing")) {
       if (context === undefined) requestCanvasRefusal(session, "source-definition", "missing-dependency");
@@ -6726,7 +6845,9 @@ export const activate = (
             observation.compiledDocumentRevision === ordinaryNoticeGraph.graphRevision &&
             ordinaryDefinitionGraph(session)?.graph === ordinaryNoticeGraph.graph));
     session.pendingSourceDefinitionRequest = {
-      requestId, generated, focus, noticeIsCurrent, ordinaryNoticeGraph: ordinaryNoticeGraph?.graph, ordinarySelectionIsCurrent
+      requestId, generated, focus, noticeIsCurrent, ordinaryNoticeGraph: ordinaryNoticeGraph?.graph, ordinarySelectionIsCurrent,
+      ...(!generated && shortcutProbeId !== undefined && publication?.status === "current" &&
+        publication.canvasRuntime?.unassignedReferenceDraft ? { draftShortcut: true as const, draftFocus: noticeFocus } : {})
     };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
@@ -7015,6 +7136,14 @@ export const activate = (
   const goToSourceDefinitionCommand = vscode.commands.registerCommand(
     "nuinuiCAD.goToSourceDefinition", (context?: unknown) => {
       if (isCanvasDefinitionShortcut(context)) {
+        const session = canvasDefinitionShortcutSession();
+        // Both native F12 bindings must correlate a draft request with the
+        // renderer key receipt. Do not change the completed/generated route.
+        if (session && !session.generatedSelection &&
+            currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft) {
+          goToSourceDefinitionFromCanvasShortcut();
+          return;
+        }
         retireCanvasDefinitionShortcut();
         goToSourceDefinition();
       } else goToSourceDefinition(context);
