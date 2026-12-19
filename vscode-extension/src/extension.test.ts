@@ -21560,6 +21560,56 @@ describe("VS Code native definition lifecycle", () => {
     expect(context.subscriptions).toContain(registration.disposable);
   });
 
+  it("finds the exact named transformCopy part from every character of a direct export RHS", async () => {
+    const source = [
+      "nui 1",
+      ...["First", "Second"].flatMap(name => [
+        `module ${name}() {`,
+        "  line Rail = segment(start: (0,0), end: (30,0))",
+        "  transformCopy Placed(startPoint: (0,0), endPoint: (8,4), parts: [Outline: Rail])",
+        "  point Read = offset(from: Placed.Outline#end, dx: 1, dy: 2)",
+        "  extract Trim(source: Rail, parts: [Edge: start..end])",
+        "  export { outline: Placed.Outline, tip: Placed.Outline#end, strip: Trim.Edge, Line: Rail }",
+        "}"
+      ]),
+      "instance Demo = First()",
+      "point Outside = offset(from: Demo.tip, dx: 1, dy: 2)"
+    ].join("\n");
+    const doc = documentFor("/tmp/copy-export-definition.nui", "file:///tmp/copy-export-definition.nui", source);
+    setup(false, null, [doc]);
+    const provider = mocks.definitionRegistrations[0]!.provider as {
+      provideDefinition: (document: TestDocument, position: ReturnType<TestDocument["positionAt"]>, token: undefined) =>
+        vscode.DefinitionLink[] | undefined | Promise<vscode.DefinitionLink[] | undefined>;
+    };
+    const at = async (offset: number) => (await provider.provideDefinition(doc, doc.positionAt(offset), undefined))?.[0];
+    for (const name of ["First", "Second"]) {
+      const start = source.indexOf(`module ${name}`);
+      const part = source.indexOf("Outline:", start);
+      const block = source.indexOf("export {", start);
+      for (const key of ["outline:", "tip:"]) {
+        const label = source.indexOf(key, block);
+        const rhs = source.indexOf("Placed.Outline", label);
+        for (let offset = rhs; offset < rhs + "Placed.Outline".length; offset++) {
+          const link = await at(offset);
+          expect(link?.targetSelectionRange.start).toEqual(doc.positionAt(part));
+          expect(link?.targetSelectionRange.end).toEqual(doc.positionAt(part + "Outline".length));
+          expect(link?.originSelectionRange?.start).toEqual(doc.positionAt(rhs));
+          expect(link?.originSelectionRange?.end).toEqual(doc.positionAt(rhs + "Placed.Outline".length));
+        }
+        expect(await at(label + 1)).toBeUndefined();
+      }
+      const trim = source.indexOf("Trim.Edge", block);
+      expect(await at(trim + 1)).toBeUndefined();
+      expect((await at(trim + "Trim.".length + 1))?.targetSelectionRange.start).toEqual(doc.positionAt(source.indexOf("Edge:", start)));
+      const ordinary = source.indexOf("Line: Rail", block) + "Line: ".length;
+      expect((await at(ordinary + 1))?.targetSelectionRange.start).toEqual(doc.positionAt(source.indexOf("Rail =", start)));
+      const use = source.indexOf("Placed.Outline#end", start);
+      expect((await at(use + "Placed.".length + 1))?.targetSelectionRange.start).toEqual(doc.positionAt(part));
+    }
+    expect((await at(source.indexOf("Demo.tip") + "Demo.".length + 1))?.targetSelectionRange.start)
+      .toEqual(doc.positionAt(source.indexOf("tip:")));
+  });
+
   it("shares the diagnostic session for definition lookup without Canvas or Rust", () => {
     const source = [
       "nui 1",
