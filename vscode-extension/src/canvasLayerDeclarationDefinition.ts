@@ -23,7 +23,8 @@ export const showCanvasLayerDeclarationDefinition = async (
   message: VscodeCanvasLayerDeclarationDefinition,
   authority: DefinitionAuthority,
   isSessionCurrent: () => boolean,
-  displayLanguage: string
+  displayLanguage: string,
+  targetViewColumn: (target: vscode.TextDocument) => vscode.ViewColumn | undefined
 ) => {
   const { compiled, graphRevision } = authority;
   const isCurrent = () => isSessionCurrent() && authority.isCurrent();
@@ -119,5 +120,10 @@ export const showCanvasLayerDeclarationDefinition = async (
   }
   const raw = target.getText();
   if (!isCurrent() || normalizedSourceFor(raw) !== location.source) return;
-  await vscode.window.showTextDocument(target, { selection: vscodeRangeForNormalized(target, raw, location.range) });
+  const viewColumn = targetViewColumn(target);
+  if (viewColumn === undefined || !isCurrent()) return;
+  await vscode.window.showTextDocument(target, {
+    viewColumn, preserveFocus: false, preview: false,
+    selection: vscodeRangeForNormalized(target, raw, location.range)
+  });
 };
