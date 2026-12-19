@@ -8027,7 +8027,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["#2582 atomic", "#2582 rapid", "#2582 settled", "#2582 CRLF", "#2582 undo", "#2582 outside", "#2582 gap", "#2582 end", "original", "native pointer fallback", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
+  it.each(["#2582 atomic", "#2582 rapid", "#2582 settled", "#2582 CRLF", "#2582 undo", "#2582 outside", "#2582 gap", "#2582 end", "original", "native pointer fallback", "native pointer fallback delayed delivery", "non-overlap", "two proven", "overflow", "pending layer", "pending Source", "pending dependency", "pending recovery"] as const)("#2037 C05 warm retained copy (%s)", async variant => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-stale-renderer-")));
     const rootPath = join(folder, "stage8.nui");
     const libraryPath = join(folder, "mini_lib.nui");
@@ -8085,7 +8085,7 @@ describe("VS Code production document lifecycle", () => {
     let panel: TestPanel | undefined;
     const pending = new Set<Promise<void>>();
     const errors: unknown[] = [];
-    const nativeBoundary = variant === "native pointer fallback" ? document.createElement("div") : undefined;
+    const nativeBoundary = variant.startsWith("native pointer fallback") ? document.createElement("div") : undefined;
     const blockReact = (event: Event) => event.stopImmediatePropagation();
     if (nativeBoundary) {
       document.body.append(nativeBoundary);
@@ -8108,13 +8108,27 @@ describe("VS Code production document lifecycle", () => {
       const replies: ExtensionToVscodeMessage[] = [];
       let holdCandidates = false;
       let heldCandidates: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyStaleCandidatesResult" }> | undefined;
+      type StaleReply = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
+      const appliedNativeStaleReplies = new Set<StaleReply>();
+      const heldNativeStaleReplies: StaleReply[] = [];
+      let holdNativeStaleReplies = variant === "native pointer fallback delayed delivery";
       const deliver = (message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
-        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+        if (nativeBoundary && message.type === "rustEvaluationResponse" && message.staleIncarnationId) {
+          // Posting a response to the webview is not equivalent to applying
+          // it; an intervening stale-frame update may retire a pointer gesture.
+          queueMicrotask(() => {
+            void Promise.resolve(act(async () => {
+              window.dispatchEvent(new MessageEvent("message", { data }));
+            })).then(() => { appliedNativeStaleReplies.add(message); }, error => { errors.push(error); });
+          });
+        } else queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
       };
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         replies.push(message);
         if (holdCandidates && message.type === "canvasReferenceCopyStaleCandidatesResult") heldCandidates = message;
+        else if (holdNativeStaleReplies && message.type === "rustEvaluationResponse" && message.staleIncarnationId)
+          heldNativeStaleReplies.push(message);
         else deliver(message);
         return Promise.resolve(true);
       });
@@ -8239,7 +8253,33 @@ describe("VS Code production document lifecycle", () => {
       const optionsMenu = () => screen.queryByRole("listbox", { name: "Choose geometry to copy" });
       const candidateRequests = () => requests.filter(m => m.type === "canvasReferenceCopyStaleCandidates");
       const candidateReplies = () => replies.filter(m => m.type === "canvasReferenceCopyStaleCandidatesResult");
-      await click(editSlotCase ? 10.6 : 10, editSlotCase ? 19.9 : 20);
+      let firstPointerStarted = false;
+      const startFirstPointer = async () => {
+        if (nativeBoundary) await vi.waitFor(() => {
+          const state = oldPublication.canvasRuntime!.staleForCurrent!;
+          const request = requests.findLast(message => message.type === "rustEvaluationRequest" &&
+            message.canvasStaleGraphIdentity?.documentVersion === doc.version &&
+            message.canvasStaleGraphIdentity.currentGraphRevision === state.graphRevision &&
+            message.canvasStaleGraphIdentity.currentSourceRevision === state.sourceRevision);
+          if (request?.type !== "rustEvaluationRequest") throw new Error("Missing requested retained Canvas frame");
+          const reply = replies.findLast((message): message is StaleReply =>
+            message.type === "rustEvaluationResponse" && message.id === request.id &&
+            message.staleIncarnationId === request.canvasStaleGraphIdentity?.incarnationId);
+          expect(reply && appliedNativeStaleReplies.has(reply)).toBe(true);
+          expect(mounted!.container.querySelector("[data-stale-reference-copy-indicator='true']")).not.toBeNull();
+        });
+        firstPointerStarted = true;
+        await click(editSlotCase ? 10.6 : 10, editSlotCase ? 19.9 : 20);
+      };
+      const firstPointer = startFirstPointer();
+      if (holdNativeStaleReplies) {
+        await Promise.resolve();
+        expect(heldNativeStaleReplies.length).toBeGreaterThan(0);
+        expect(firstPointerStarted).toBe(false);
+        holdNativeStaleReplies = false;
+        for (const reply of heldNativeStaleReplies) deliver(reply);
+      }
+      await firstPointer;
       if (variant === "#2582 outside" || variant === "#2582 gap" || variant === "#2582 undo") {
         await vi.waitFor(() => expect(mounted!.container.querySelector("[data-stale-reference-copy-refused]")).not.toBeNull());
         expect(cue()).toBeNull();
