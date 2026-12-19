@@ -3075,6 +3075,28 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       valueType?: DslValueType
     ) => geometryReference(rawValue, semanticSpan, expected === "point" ? "point" : "line", target, resolution, coordinate, referenceRole, referenceNameSpan, valueType);
     if (!trimmed) return semantic(null, "undefined");
+    let moduleBodyPoint: Extract<SourceLexicalLookup, { kind: "resolved" }> | null = null;
+    if (trimmed.startsWith("module::")) {
+      const prefix = { start: semanticSpan.start, end: semanticSpan.start + "module::".length };
+      const reject = (code: string, at: DslSpan, message: string) => {
+        addLocal(statementIndex, issue(code, at, message));
+        return semantic(null, "invalid");
+      };
+      if (ownerIndex === null) return reject("module-body-root-outside-module", prefix, "module:: は Module 定義の中でのみ使用できます。");
+      const parsed = parseDslSourceReference(trimmed);
+      const reference = parsed.kind === "valid" ? parsed.reference : null;
+      const initializer = statement?.kind === "typedDeclaration" ? statement.payloadSpans.initializer : undefined;
+      if (!reference?.path.moduleBody || expectedDiagnosticType !== "point" || options.requireOptional ||
+          (initializer?.start === semanticSpan.start && initializer.end === semanticSpan.end) ||
+          reference.path.segments.length !== 2 || reference.property !== null ||
+          reference.occurrenceIndex !== null || reference.postfix?.length) {
+        return reject("module-body-root-requires-whole-point", semanticSpan, "module:: には Module 直下の点名を一つだけ指定してください。");
+      }
+      const lookup = resolveSourceLexicalPath(sourceNamespace, lookupIndex, reference.path, { moduleBodyPoint: true });
+      if (lookup.kind !== "resolved") return reject("module-body-point-not-found",
+        { start: prefix.end, end: semanticSpan.start + reference.pathRange.end }, "Module 直下に指定した通常の点がありません。");
+      moduleBodyPoint = lookup;
+    }
     if (options.allowPointOffset && expectedDiagnosticType === "point") {
       const value = inlinePointOffsetFor(statementIndex, ownerIndex, trimmed, semanticSpan);
       if (value) {
@@ -3387,7 +3409,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       start: semanticSpan.start + reference.pathRange.start,
       end: semanticSpan.start + reference.pathRange.end
     };
-    referenceNameSpan = baseSpan;
+    referenceNameSpan = moduleBodyPoint ? { start: baseSpan.start + "module::".length, end: baseSpan.end } : baseSpan;
     const inputMembers = pointKey?.split(".") ?? [];
     if (input.stagedRootScalarReferenceRoles && inputMembers[0] === "input" && !authoredInput) {
       addLocal(statementIndex, issue("invalid-source-reference", semanticSpan,
@@ -3515,10 +3537,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const absoluteLookup = ownerIndex === null && path.absolute && reference.occurrenceIndex === null && inputMembers[0] !== "input"
       ? resolveSourceLexicalPath(sourceNamespace, lookupIndex, path)
       : null;
-    // A nearer instance with the same first name cannot capture an absolute
-    // path already proven to name ordinary source geometry.
-    const rootedGeometry = absoluteLookup?.kind === "resolved" && absoluteLookup.declaration.kind === "geometry"
-      ? absoluteLookup : null;
+    // Explicit lexical roots never fall back to instance exports. Keep the
+    // selected ordinary point in the same geometry and stage lowering as
+    // any other resolved source declaration.
+    const rootedGeometry = moduleBodyPoint ?? (absoluteLookup?.kind === "resolved" && absoluteLookup.declaration.kind === "geometry"
+      ? absoluteLookup : null);
     if (ownerIndex !== null && authoredMember?.kind === "member" && !path.absolute && path.segments.length === 1) {
       const name = authoredMember.name;
       const memberSpan = {
@@ -8697,6 +8720,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         : resolveRootGeometry(statementIndex, rawValue, span, referenceExpected, referenceOptions);
       const sitesFor = (reference: ModuleGeometryReferenceSemantic, parameterKey: string | null, span: DslSpan) => sites.push({ parameterKey, span, reference });
       const referenceKind = (value: string): "module" | "ordinary" | "skip" => {
+        if (value.trimStart().startsWith("module::")) return "module";
         if (input.stagedRootScalarReferenceRoles && parseDslAuthoredConstructionInputReference(value)) return "module";
         if (input.stagedRootScalarReferenceRoles && parseDslAuthoredGeometryOperandReference(value)) return "ordinary";
         const parsedReference = parseDslSourceReference(value);

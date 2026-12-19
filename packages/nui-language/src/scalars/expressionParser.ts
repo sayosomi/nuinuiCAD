@@ -544,6 +544,9 @@ class Parser {
         }
         const binderToken = !label.choiceMarker && option === "some" ? this.peek(1) : null;
         const hasBinder = binderToken?.kind === "reference" && this.peek(2)?.kind === "arrow";
+        if (hasBinder && binderToken.name === "module") {
+          return fail("reserved-module-identifier", binderToken.nameSpan, "「module」は予約語です。宣言名を変更してください。");
+        }
         const arrow = hasBinder ? this.peek(2) : this.peek(1);
         if (!arrow || arrow.kind !== "arrow") {
           return fail("value-match-missing-arrow", arrow ? tokenSpan(arrow) : { start: this.boundaryEnd, end: this.boundaryEnd }, "match ケースには「=>」が必要です。");

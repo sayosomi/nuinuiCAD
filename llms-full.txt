@@ -82,12 +82,16 @@ The first meaningful statement must be `nui 1`; comments and blank lines may
 come before it. Names follow the DSL identifier grammar, including non-ASCII
 names. Identifiers are always unquoted; quoted identifiers, including names
 with spaces, are not valid. Operator characters (`+ - * / % ^ < > = ! & | ?`)
-are not part of an authored name. Double-quoted string values and quoted import paths
+are not part of an authored name. The exact lowercase identifier `module`
+is reserved; if an older document declares that name, rename the declaration
+and its uses explicitly. `Module` and `modulePoint` are distinct names.
+Double-quoted string values and quoted import paths
 remain strings. Ordinary references use bare names, with role-specific
 selectors after a name:
 
 | Selector | Meaning | Example |
 | --- | --- | --- |
+| `module::` | Read one ordinary point directly in the current defining Module in a typed point argument or direct point export | `module::top` |
 | `::` | Traverse a lexical namespace such as a Group or an import alias | `Front::Sleeve` |
 | `.` | Select a public Module export, named generated part, record field or collection member | `Front::Sleeve.hem`, `Copy.side`, `paths.length` |
 | `#` | Read a geometry attribute or derived point | `Line[0]#length`, `Line#start#x` |
@@ -2753,6 +2757,35 @@ scalar, geometry value, group member, or loop binding; anything it needs must
 be declared as a parameter. Definitions and instances are resolved in their
 legal lexical scopes, and runtime dependencies use the document dependency
 graph.
+
+A static Group inside a Module can explicitly read a point declared directly
+in the Module body. Use `module::top` for a typed whole-point argument or on
+the right-hand side of a direct point export:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module Small(base: point) {
+  point Shift = offset(from: base, dx: 5, dy: 0)
+}
+
+module Face() {
+  point top = coordinate(x: 12, y: 4)
+  group notch {
+    instance top = Small(base: module::top)
+  }
+  export { top: module::top }
+}
+
+instance face = Face()
+point Read = offset(from: face.top, dx: 0, dy: 2)
+```
+
+Here the argument and the export both refer to the body point. A bare name
+still uses ordinary lexical lookup; `::top` still starts at the file root.
+`module::` does not look into a Group, another Module, a caller, or an
+instance. It cannot be combined with selectors such as `#x`, and cannot
+refer to a parameter or any geometry other than an ordinary named point.
 
 Module parameters may use scalar types, `point`, `line`, `path`, record types
 (including exported imported types such as `seam::SeamSettings`),

@@ -286,6 +286,8 @@ export type ResolveSourceLexicalPathOptions = {
   authoredRolePath?: true;
   /** Output selectors traverse ordinary containers and name a Layer only at the leaf. */
   terminalNamespace?: "layer";
+  /** Admit the explicit root only for an already typed whole-point operand. */
+  moduleBodyPoint?: true;
 };
 
 const declarationKindOf = (statement: DslStatement): SourceLexicalDeclarationKind | null => {
@@ -937,6 +939,21 @@ export function resolveSourceLexicalPath(
   path: DslReferencePath,
   options: ResolveSourceLexicalPathOptions = {}
 ): SourceLexicalLookupWithExternal {
+  if (path.moduleBody) {
+    const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
+    if (!options.moduleBodyPoint || options.terminalNamespace || path.segments.length !== 2 || !start) return { kind: "undefined" };
+    const scopes = closedModuleScopeChain(index.scopeIndex, start, options.spendWork);
+    const scopeId = scopes.at(-1);
+    if (!scopeId || index.scopeIndex.scopes.get(scopeId)?.kind !== "module") return { kind: "undefined" };
+    const bucket = index.declarationsByScopeAndName.get(scopeId)?.get(path.segments[1]!) ?? [];
+    if (options.spendWork && !options.spendWork(1 + bucket.length)) return { kind: "undefined" };
+    const declarations = sourceDeclarationsInNamespace(bucket);
+    if (declarations.length > 1) return { kind: "ambiguous", scopeId, declarations };
+    const declaration = declarations[0];
+    return declaration?.kind === "geometry" && declaration.statement.kind === "element" &&
+      declaration.statement.category === "point" && !declaration.statement.extractPart
+      ? { kind: "resolved", declaration } : { kind: "undefined" };
+  }
   if (path.segments.length === 0) return { kind: "undefined" };
   if (path.segments.length === 1 && options.terminalNamespace === "layer") {
     const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
@@ -1007,11 +1024,13 @@ export const resolveSourceLexicalPathSegments = (
   const lookup = resolveSourceLexicalPath(index, statementIndex, path, options);
   if (lookup.kind === "external") return { lookup, segments: [lookup.namespace] };
   if (lookup.kind !== "resolved") return { lookup, segments: [] };
+  // A keyword prefix has no source declaration or occurrence.
+  if (path.moduleBody) return { lookup, segments: [lookup.declaration] };
   const segments: SourceLexicalDeclaration[] = [];
   for (let segmentIndex = 0; segmentIndex < path.segments.length; segmentIndex += 1) {
     if (options.spendWork && !options.spendWork(segmentIndex + 1)) return { lookup: { kind: "undefined" }, segments: [] };
     const prefix = resolveSourceLexicalPath(index, statementIndex, {
-      absolute: path.absolute,
+      ...path,
       segments: path.segments.slice(0, segmentIndex + 1)
     }, segmentIndex === path.segments.length - 1 ? options : { ...options, terminalNamespace: undefined });
     if (prefix.kind === "external") {

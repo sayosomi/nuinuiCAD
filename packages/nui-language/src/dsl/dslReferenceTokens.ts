@@ -2,6 +2,8 @@ import { isDslSymbolicOperatorChar, unquoteDslString } from "./dslTokens";
 
 export type DslReferencePath = {
   absolute: boolean;
+  /** Explicit lexical Module-body root. Its first segment is syntax, not a declaration. */
+  moduleBody?: true;
   segments: string[];
 };
 
@@ -82,6 +84,7 @@ const readReferencePath = (
   isSegmentChar: (value: string) => boolean
 ): DslReferencePathReadResult => {
   const absolute = source.slice(start, start + 2) === "::";
+  const moduleBody = !absolute && source.slice(start, Math.min(end, start + "module::".length)) === "module::";
   let cursor = absolute ? start + 2 : start;
   const segments: string[] = [];
   const pathStart = start;
@@ -129,7 +132,7 @@ const readReferencePath = (
 
   return {
     kind: "valid",
-    path: { absolute, segments },
+    path: { absolute, ...(moduleBody ? { moduleBody: true as const } : {}), segments },
     name: source.slice(pathStart, cursor),
     end: cursor
   };
