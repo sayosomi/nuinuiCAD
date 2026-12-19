@@ -33364,6 +33364,15 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
   const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
   const previousApi = vscodeWebviewApi();
   const pending = new Set<Promise<void>>();
+  const delivering = new Set<Promise<void>>();
+  const drainBridge = async () => {
+    for (let pass = 0; pass < 10; pass += 1) {
+      const work = [...pending, ...delivering];
+      if (work.length === 0) return;
+      await Promise.all(work);
+    }
+    throw Error("Copy test bridge did not drain");
+  };
   const errors: unknown[] = [];
   const toHost: VscodeToExtensionMessage[] = [];
   const toView: ExtensionToVscodeMessage[] = [];
@@ -33409,7 +33418,9 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
     const inbound = messageHandlerFor(panel);
     const deliver = (message: ExtensionToVscodeMessage) => {
       const data = JSON.parse(JSON.stringify(message));
-      queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+      const dispatch = Promise.resolve().then(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
+      delivering.add(dispatch);
+      void dispatch.then(() => delivering.delete(dispatch));
     };
     panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
       toView.push(message);
@@ -33417,19 +33428,51 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
       else deliver(message);
       return Promise.resolve(true);
     });
+    // An identity-only graph may finish its local Rust render after the
+    // nominal poll deadline. Latch real frame and observation publications
+    // before mounting; never proceed from evaluation-ready alone.
+    type Frame = Extract<VscodeToExtensionMessage, { type: "canvasFrameDrawn" }>;
+    type Observation = Extract<VscodeToExtensionMessage, { type: "canvasObservationPublication" }>;
+    let frame: Frame | undefined;
+    let observed: NonNullable<Observation["snapshot"]> | undefined;
+    let markReady!: () => void;
+    const currentCanvasReady = new Promise<void>(resolve => { markReady = resolve; });
     const api: VscodeWebviewApi = { postMessage: message => {
       toHost.push(message);
       const delivery = Promise.resolve().then(() => inbound(JSON.parse(JSON.stringify(message))))
         .catch(error => { errors.push(error); });
       pending.add(delivery);
-      void delivery.then(() => pending.delete(delivery));
+      void delivery.then(() => {
+        pending.delete(delivery);
+        if (message.type === "canvasFrameDrawn" && message.documentVersion === doc.version) frame = message;
+        if (message.type === "canvasObservationPublication" &&
+            (message.snapshot?.documentVersion ?? message.documentVersion) === doc.version) {
+          observed = message.snapshot ?? undefined;
+        }
+        if (frame && observed?.isCurrent && observed.evaluationStatus === "ready" &&
+            !observed.isStale && frame.evaluationRequestRevision === observed.evaluationRequestRevision) markReady();
+      });
     } };
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState({ ...initialCadUiState(), showCanvasPoints: true });
     setVscodeWebviewApi(api);
-    mounted = render(createElement(VSCodeApp, { api }));
-    await vi.waitFor(() => expect(toHost).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
-    const viewport = mounted.container.querySelector<HTMLElement>(".canvas-viewport");
+    await act(async () => {
+      mounted = render(createElement(VSCodeApp, { api }));
+      await drainBridge();
+    });
+    let frameTimeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const failWithoutCurrentFrame = new Promise<never>((_resolve, reject) => {
+        frameTimeout = setTimeout(() => reject(new Error(
+          `Missing current drawn Canvas: ${JSON.stringify({ frame, observed, errors })}`
+        )), 8_000);
+      });
+      await Promise.race([currentCanvasReady, failWithoutCurrentFrame]);
+    } finally {
+      clearTimeout(frameTimeout);
+    }
+    await act(drainBridge);
+    const viewport = mounted!.container.querySelector<HTMLElement>(".canvas-viewport");
     if (!viewport) throw Error("no Canvas viewport");
     Object.assign(viewport, { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn(), hasPointerCapture: () => false });
     const at = (x: number, y: number) =>
@@ -33442,11 +33485,20 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
       });
     };
     await select(29, 47);
+    const exactPoint = at(29, 47);
+    const exposeMenuContext = () => act(async () => {
+      fireEvent.contextMenu(viewport, { clientX: exactPoint.x, clientY: exactPoint.y, button: 2 });
+      await drainBridge();
+    });
+    const currentMenuContext = () => JSON.parse(viewport.getAttribute("data-vscode-context") ?? "{}");
     await vi.waitFor(() => {
       const proof = toView.findLast(message => message.type === "canvasReferenceCopyProofResult");
       expect(proof?.leaves.map(leaf => leaf.sourceText)).toEqual(["ear_base", "ear_base#x", "ear_base#y"]);
       expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true);
-    });
+    }, { timeout: 5_000 });
+    // Host eligibility alone precedes the Webview consuming the proof reply.
+    // Drain both tracked sides of the test bridge before invoking a command.
+    await act(drainBridge);
     const identity = toHost.findLast(message => message.type === "canvasReferenceCopyProof")?.identity;
     if (!identity) throw Error("no published copy proof");
     if (savedMode === "identity-only") {
@@ -33456,17 +33508,20 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
       expect(identity.graph).toBeDefined();
     }
     const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
-    await act(async () => { await command(); });
-    const canceled = await screen.findByRole("tree", { name: "Copy Reference" });
+    await act(async () => { await command(); await drainBridge(); });
+    const canceled = await screen.findByRole("tree", { name: "Copy Reference" }).catch(error => {
+      throw new Error(JSON.stringify({ contexts: currentMenuContext(), errors,
+        visible: panel?.visible, active: panel?.active, info: mocks.showInformationMessage.mock.calls,
+        replies: toView.filter(m => m.type.startsWith("canvasReferenceCopy")),
+        requests: toHost.filter(m => m.type.startsWith("canvasReferenceCopy")).map(m => m.type)
+      }), { cause: error });
+    });
     await act(async () => { fireEvent.keyDown(canceled, { key: "Escape" }); });
     expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
-    const exactPoint = at(29, 47);
-    await act(async () => {
-      fireEvent.contextMenu(viewport, { clientX: exactPoint.x, clientY: exactPoint.y, button: 2 });
-    });
-    const menu = JSON.parse(viewport.getAttribute("data-vscode-context") ?? "{}");
+    await exposeMenuContext();
+    const menu = currentMenuContext();
     expect(menu).toMatchObject({ webviewSection: "element", "nuinuiCAD.canvasCanCopyReference": true });
-    await act(async () => { await command(menu); });
+    await act(async () => { await command(menu); await drainBridge(); });
     const popup = await screen.findByRole("tree", { name: "Copy Reference" });
     const body = await findCopyReferenceLeaf(popup, "ear_base", "Body");
     await act(async () => { fireEvent.click(body); });
@@ -33487,13 +33542,13 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
     expect(runInNewContext(mac!.when, contexts, { timeout: 100 })).toBe(true);
     expect(manifest.menus.commandPalette.some(item => item.command === id &&
       runInNewContext(item.when, contexts, { timeout: 100 }) === true)).toBe(true);
-    await act(async () => { await commandHandlerFor(mac!.command)!(); });
+    await act(async () => { await commandHandlerFor(mac!.command)!(); await drainBridge(); });
     const keyboardMenu = await screen.findByRole("tree", { name: "Copy Reference" });
     const keyboardBody = await findCopyReferenceLeaf(keyboardMenu, "ear_base", "Body");
     await act(async () => { keyboardBody.focus(); fireEvent.keyDown(keyboardBody, { key: "Enter" }); });
     await vi.waitFor(() => expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["ear_base"], ["ear_base"]]));
     holdConfirmation = true;
-    await act(async () => { await command(); });
+    await act(async () => { await command(); await drainBridge(); });
     const staleMenu = await screen.findByRole("tree", { name: "Copy Reference" });
     const staleBody = await findCopyReferenceLeaf(staleMenu, "ear_base", "Body");
     await act(async () => { fireEvent.click(staleBody); });
@@ -33508,7 +33563,7 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
     }
     await act(async () => {
       deliver(heldConfirmation!);
-      await Promise.allSettled(pending);
+      await drainBridge();
     });
     await vi.waitFor(() => expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull());
     expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["ear_base"], ["ear_base"]]);
