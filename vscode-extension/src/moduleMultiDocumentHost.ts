@@ -333,13 +333,65 @@ export const projectVscodeModuleDiagnostics = (
   const roots = targets?.size === 1 ? [...targets][0] : undefined;
   const owner = roots ? compiled?.statements[roots[0]] : undefined;
   const slot = roots?.[1].length === 1 ? roots[1][0] : undefined;
-  const marker = stagedRootScalarReferenceRoles && graph.dependencyFingerprints.size > 0 &&
+  let authored = owner?.enclosing;
+  let depth = 0;
+  while (authored && compiled?.statements[authored.statementIndex]?.kind === "group" &&
+      authored.branch === "then" && depth < 3) {
+    depth++;
+    authored = compiled?.statements[authored.statementIndex]?.enclosing;
+  }
+  const ordinaryExample = authored && authored.branch === "then" &&
+    compiled?.statements[authored.statementIndex]?.kind === "example" && !compiled.statements[authored.statementIndex]?.enclosing &&
+    slot?.authoredExampleStatementId === compiled.statementMap?.statementIdByStatementIndex?.get(authored.statementIndex) &&
+    !!slot?.authoredExampleStatementId;
+  // This ordinary slice was proved with no saved input or one independent
+  // saved Module that still materializes in the exact editing projection.
+  const draft = compiled?.unassignedReferenceDraft?.compiled;
+  const usedSavedModule = graph.dependencyFingerprints.size === 1 &&
+    compiled?.moduleSemanticAnalysis?.instances.some(instance => {
+      const callee = instance.callee?.definitionIdentity;
+      const alias = instance.authoredCalleeImport;
+      if (!callee || !alias || callee.documentId === graph.rootDocumentId ||
+          instance.calleeResolution !== "resolved" || instance.identity?.documentId !== graph.rootDocumentId ||
+          !graph.dependencyFingerprints.has(callee.documentId) ||
+          !graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === graph.rootDocumentId &&
+            edge.targetDocumentId === callee.documentId && edge.importIdentity.localIdentity === alias.statementId)) return false;
+      return Array.from(draft?.moduleMaterialization?.originByRuntimeElementId.values() ?? []).some(origin =>
+        origin.kind === "moduleInstance" && origin.sourceDocumentId === graph.rootDocumentId &&
+        origin.sourceStatementId === instance.statementId && origin.moduleDefinitionIdentity?.documentId === callee.documentId &&
+        origin.moduleDefinitionIdentity.localIdentity === callee.localIdentity);
+    });
+  // A retained saved instance alone does not establish independent
+  // coexistence: the unfinished segment could still read its public end.
+  const ownerId = roots && compiled?.statementMap?.statementIdByStatementIndex?.get(roots[0]);
+  const fixedEnds = ownerId && compiled?.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId.get(ownerId)
+    ?.filter(site => !site.runtimeOnly && site.parameterKey === "endPoint");
+  const fixedEnd = fixedEnds && fixedEnds.length === 1 ? fixedEnds[0]?.reference : undefined;
+  const endTarget = fixedEnd?.target;
+  const endNode = endTarget?.kind === "sourceGeometry" ? compiled?.statements[endTarget.statementIndex] : undefined;
+  const scopes = compiled?.sourceLexicalNamespace?.scopeIndex.scopeOfStatement;
+  const ownerScope = roots && scopes?.get(roots[0]);
+  const independentFixedEnd = !!ownerScope && fixedEnd?.resolution === "resolved" && endTarget?.kind === "sourceGeometry" &&
+    endTarget.identity?.documentId === graph.rootDocumentId && !endTarget.pointKey &&
+    endTarget.stagePath?.length === 1 && endTarget.stagePath[0] === "final" &&
+    compiled?.statementMap?.statementIdByStatementIndex?.get(endTarget.statementIndex) === endTarget.statementId &&
+    scopes?.get(endTarget.statementIndex) === ownerScope &&
+    endNode?.kind === "element" && endNode.category === "point" && endNode.construction === "coordinate" &&
+    endNode.attrs.filter(attr => attr.key === "x" || attr.key === "y").length === 2 &&
+    endNode.attrs.filter(attr => attr.key === "x" || attr.key === "y").every(attr =>
+      /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(attr.value.trim()));
+  const ordinaryProven = (graph.dependencyFingerprints.size === 0 || usedSavedModule && independentFixedEnd) &&
+    !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
+    !slot?.exampleInstanceIds && depth <= 2 &&
+    (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);
+  const moduleE1 = graph.dependencyFingerprints.size > 0 && slot?.exampleInstanceIds?.length === 1;
+  const marker = stagedRootScalarReferenceRoles && (moduleE1 || ordinaryProven) &&
     compiled?.document === null && compiled.moduleRuntimeContext?.graph === graph &&
     compiled.spans.sourceMap.source === root.normalizedSource &&
     compiled.spans.sourceMap.sourceRevision === root.sourceRevision &&
     draftGraph?.rootSource === root && draftGraph.dependencyFingerprints === graph.dependencyFingerprints &&
     owner?.kind === "element" && owner.category === "line" && owner.construction === "segment" &&
-    slot?.label === "start" && slot.geometryInterface === "point" && slot.exampleInstanceIds?.length === 1 &&
+    slot?.label === "start" && slot.geometryInterface === "point" &&
     slot.physicalSpan.sourceRevision === root.sourceRevision && slot.physicalSpan.segments.length === 1 &&
     slot.physicalSpan.segments[0]?.from === slot.range.from && slot.physicalSpan.segments[0]?.to === slot.range.to &&
     root.normalizedSource.slice(slot.range.from, slot.range.to) === "<?>" ? slot.range : undefined;
@@ -354,7 +406,7 @@ export const projectVscodeModuleDiagnostics = (
     const raw = diagnostic.authoredDiagnostic;
     const physical = raw?.physicalSpan;
     const seg = physical?.segments.length === 1 ? physical.segments[0] : undefined;
-    if (marker && placeholderDiagnostic && diagnostic.code === "module-semantic-invalid" && diagnostic.location.source.kind === "root-current" &&
+    if (moduleE1 && marker && placeholderDiagnostic && diagnostic.code === "module-semantic-invalid" && diagnostic.location.source.kind === "root-current" &&
         diagnostic.location.source.documentId === graph.rootDocumentId && raw?.line === owner?.line &&
         raw?.code === "invalid-source-reference" && raw.presentation?.key === "diagnostic.invalid-source-reference" &&
         raw.presentation.parameters?.reference === "<?>" && physical?.sourceRevision === root.sourceRevision && seg &&
