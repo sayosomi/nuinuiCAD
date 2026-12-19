@@ -258,6 +258,11 @@ const cases = [
     expected: flags({ node: true, parity: true })
   },
   {
+    name: "tangent angle runtime parity test",
+    paths: ["test/tangentAngleRuntime.test.ts"],
+    expected: flags({ node: true, parity: true })
+  },
+  {
     name: "transform copy declaration runtime parity test",
     paths: ["test/transformCopyDeclarationRuntime.test.ts"],
     expected: flags({ node: true, parity: true })

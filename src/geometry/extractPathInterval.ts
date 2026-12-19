@@ -1,6 +1,6 @@
 import type { ComputedGeometry, ComputedGeometryValue, ComputedJoinedPath, ComputedOffsetLineSegment, ComputedPoint } from "./evaluationTypes";
 import { isLineLikeGeometryInput, type LineLikeGeometryInput } from "./linePaths";
-import { approximateCubicLength, cubicPointAt, distance, interpolate, solveRealQuadratic, type Point } from "./bezierMath";
+import { approximateCubicLength, cubicDerivativeAt, cubicPointAt, distance, interpolate, solveRealQuadratic, type Point } from "./bezierMath";
 import { splitOffsetSegment } from "./splitLineEvaluator";
 import { offsetLineEndpointMeasurements } from "./lineMeasurements";
 import { reverseLineLikeGeometry } from "./reversePathGeometry";
@@ -143,6 +143,37 @@ export const pathDistance = (source: ComputedGeometry | ComputedGeometryValue, p
   const interval = intervalSegments(segments, Math.min(a, b), Math.max(a, b)).reduce((sum, s) => sum + s.length, 0);
   if (!Number.isFinite(interval)) return { ok: false, code: "invalid-source" };
   return { ok: true, distance: closed ? Math.min(interval, Math.max(0, total - interval)) : interval };
+};
+
+export type TangentAngleResult = { ok: true; angle: number } | { ok: false;
+  code: "invalid-source" | "off-source" | "ambiguous-station" | "unsupported-segments" | "unsupported-stationary" };
+
+/** Read the exact evaluated segment's forward tangent, using the same
+ * coordinate station proof as pathDistance, not a closest-point heuristic. */
+export const tangentAngle = (source: ComputedGeometry | ComputedGeometryValue, p: Point): TangentAngleResult => {
+  if (!isLineLikeGeometryInput(source) || !finitePoint(p)) return { ok: false, code: "invalid-source" };
+  const segments = validatedSegments(source);
+  if (!segments) return { ok: false, code: "invalid-source" };
+  if (segments.length !== 1) return { ok: false, code: "unsupported-segments" };
+  const s = segments[0]!;
+  if (s.kind === "arc" && p.x === s.center.x && p.y === s.center.y) return { ok: false, code: "off-source" };
+  const stations = segmentStations(s, p);
+  if (stations.length !== 1) return { ok: false, code: stations.length ? "ambiguous-station" : "off-source" };
+  const t = stations[0]!;
+  let degrees: number;
+  if (s.kind === "arc") {
+    degrees = (s.startAngleDeg % 360 + s.sweepAngleDeg * t) % 360 + (s.sweepAngleDeg > 0 ? 90 : -90);
+  } else {
+    const velocity = s.kind === "bezier" ? cubicDerivativeAt(s, t) :
+      { x: s.end.x - s.start.x, y: s.end.y - s.start.y };
+    if (!finitePoint(velocity)) return { ok: false, code: "invalid-source" };
+    if (velocity.x === 0 && velocity.y === 0) return { ok: false, code: "unsupported-stationary" };
+    degrees = Math.atan2(velocity.y, velocity.x) * 180 / Math.PI;
+  }
+  if (!Number.isFinite(degrees)) return { ok: false, code: "invalid-source" };
+  const wrapped = degrees % 360;
+  const angle = wrapped < 0 ? wrapped + 360 : wrapped;
+  return { ok: true, angle: angle >= 360 || angle === 0 ? 0 : angle };
 };
 
 /** Extract a directed interval without mutating the captured source. Segment

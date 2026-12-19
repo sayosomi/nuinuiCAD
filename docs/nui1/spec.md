@@ -779,7 +779,7 @@ order are owned by the builtin signature metadata. Positional-only and
 named-only signatures are semantically distinct; a call must use the declared
 style, and mixed positional/named calls are invalid in nui1 v1. Unknown,
 duplicate, or missing named arguments produce diagnostics. The current builtin
-catalog uses named-only signatures for `spreadAngle` and `pathDistance`; other
+catalog uses named-only signatures for `spreadAngle`, `pathDistance`, and `tangentAngle`; other
 listed builtins are positional. This syntax does not add named forms to
 any other existing builtin. After semantic validation, a valid named call is
 lowered to the existing canonical positional `TypedBuiltinArgument[]` runtime
@@ -810,6 +810,7 @@ The current builtin catalog is:
 | `distance` | `distance(point, point) -> number` |
 | `angle` | `angle(point, point) -> number` |
 | `pathDistance` | `pathDistance(path: path, point1: point, point2: point) -> number` (named-only) |
+| `tangentAngle` | `tangentAngle(path: path, point: point) -> number` (named-only) |
 | `lineDistance` | `lineDistance(point, line) -> number` |
 | `lineAngle` | `lineAngle(endpoint, endpoint) -> number` |
 
@@ -879,10 +880,16 @@ Measurement uses the exact captured evaluated prefix, including move, reverse,
 extend, offset, join and extract results. Segment lengths use the established
 line, analytic arc (`radius * abs(sweep radians)`) and cubic subinterval length
 rules, independent of Canvas rendering samples. Unlike `extract`, which follows
-the source traversal on closed paths, `pathDistance` returns the shorter distance.
-Runtime named arguments lower to
+the source traversal on closed paths, `pathDistance` returns the shorter distance. Runtime named arguments lower to
 canonical `[path, point1, point2]` geometry arguments through the existing
 compiler-resolved dependency graph.
+
+`tangentAngle(path: path, point: point)` returns the directed tangent of a
+single evaluated straight segment, circular arc, or cubic Bézier. Angles are
+Y-up degrees in `[0, 360)`. Reversing the path changes the tangent by 180° at
+the same point. The function requires a unique on-segment position and a
+nonzero first derivative. Multiple segments, off-path or ambiguous points,
+and stationary cubic positions do not produce a fallback direction.
 
 `lineDistance` requires the strict `line` interface for its second argument. It
 returns the perpendicular distance from the point to the infinite straight
@@ -913,7 +920,7 @@ Scalar-only builtins are available anywhere the shared typed-expression
 frontend already supports scalar expressions: typed declarations, `next`
 right-hand sides, boolean conditions, scalar property values, text-template
 holes, and scalar module arguments/body expressions. Geometry-argument builtins
-(`distance`, `angle`, `pathDistance`, `lineDistance`, and `lineAngle`) can be called directly
+(`distance`, `angle`, `pathDistance`, `tangentAngle`, `lineDistance`, and `lineAngle`) can be called directly
 only where the existing geometry-reference resolution path is available:
 typed declaration initializers, `next` right-hand sides, module scalar
 expressions, and numeric arguments of point, line, path, curve, and arc
@@ -1489,7 +1496,7 @@ argument, an optional or nonnumeric slot, and a duplicate, self, or later
 argument are not valid sources. An explicitly supplied number is eligible
 even when its declaration has a default. Each nested call owns only its own
 arguments. Parentheses alone do not start a new scope. Positional builtin
-calls have no local slots. `pathDistance` has no numeric argument slots;
+calls have no local slots. `pathDistance` and `tangentAngle` have no numeric argument slots;
 `spreadAngle(length: 100, spread: .length * 0.1)` supplies a spread of 10.
 
 ### Call-local numeric arguments in geometry constructions

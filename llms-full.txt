@@ -3710,7 +3710,7 @@ The generated catalog below is the source of truth for builtin function names,
 scalar constant spellings, signatures, calling styles, parameter types, and
 return types. The sections after it describe what each argument means, its
 units, and its runtime restrictions. Positional and named-only calling styles are distinct;
-`spreadAngle` and `pathDistance` are named-only; other listed builtins are
+`spreadAngle`, `pathDistance`, and `tangentAngle` are named-only; other listed builtins are
 positional.
 
 <!-- dsl-ref:generated:start builtins -->
@@ -3763,6 +3763,8 @@ positional.
 | `angle` | angle(point, point) -> number | `dsl-ref:builtin:angle` |
 <!-- dsl-ref:builtin:pathDistance -->
 | `pathDistance` | pathDistance(path: path, point1: point, point2: point) -> number | `dsl-ref:builtin:pathDistance` |
+<!-- dsl-ref:builtin:tangentAngle -->
+| `tangentAngle` | tangentAngle(path: path, point: point) -> number | `dsl-ref:builtin:tangentAngle` |
 <!-- dsl-ref:builtin:lineDistance -->
 | `lineDistance` | lineDistance(point, line) -> number | `dsl-ref:builtin:lineDistance` |
 <!-- dsl-ref:builtin:lineAngle -->
@@ -3847,8 +3849,8 @@ Non-finite inputs are invalid and non-finite results are evaluation errors.
 Named-only builtins may use a leading dot to reference an earlier explicitly
 supplied nonoptional numeric argument in that call. For example,
 `spreadAngle(length: 100, spread: .length * 0.1)` supplies a spread of
-10. This does not give `pathDistance` any eligible slots: its parameters
-are not numeric. Positional calls do not admit local argument references.
+10. This does not give `pathDistance` or `tangentAngle` any eligible slots:
+those parameters are not numeric. Positional calls do not admit local argument references.
 
 ## `spreadAngle`
 
@@ -3931,6 +3933,27 @@ point Result = coordinate(x: along, y: 0)
 
 `along` is 50 mm. Executable open/closed/Bezier examples and Human verification
 steps are in [the pathDistance fixture](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/testing/path-distance/README.md).
+
+## `tangentAngle`
+
+`tangentAngle(path: Edge, point: Notch)` returns the forward tangent angle
+of the evaluated Path in Y-up degrees, from 0 inclusive to 360 exclusive.
+For a straight segment, this is the direction from its start to its end,
+including when the point is an endpoint. Reversing the path reverses the
+tangent by 180 degrees at the same location.
+
+This function currently accepts an evaluated path containing exactly one
+non-degenerate straight segment, circular arc, or cubic Bézier segment.
+The point must match a unique location on that segment. Line extensions,
+points outside an arc's sweep, and ambiguous locations are rejected, not
+projected onto the path. A cubic station with zero first derivative and a
+path with more than one segment are not yet supported.
+
+```text
+line Edge = segment(start: (0, 0), end: (10, 10))
+point Notch = coordinate(x: 5, y: 5)
+const direction: number = tangentAngle(path: Edge, point: Notch)
+```
 
 ## Where calls are valid
 

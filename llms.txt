@@ -118,6 +118,7 @@ Stable IDs map to the linked source document for each section.
 - `distance: distance(point, point) -> number` — `dsl-ref:builtin:distance`
 - `angle: angle(point, point) -> number` — `dsl-ref:builtin:angle`
 - `pathDistance: pathDistance(path: path, point1: point, point2: point) -> number` — `dsl-ref:builtin:pathDistance`
+- `tangentAngle: tangentAngle(path: path, point: point) -> number` — `dsl-ref:builtin:tangentAngle`
 - `lineDistance: lineDistance(point, line) -> number` — `dsl-ref:builtin:lineDistance`
 - `lineAngle: lineAngle(endpoint, endpoint) -> number` — `dsl-ref:builtin:lineAngle`
 - `pi: number = 3.141592653589793` — `dsl-ref:builtin-constant:pi`

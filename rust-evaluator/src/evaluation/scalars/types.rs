@@ -240,6 +240,7 @@ pub(crate) enum BuiltinFunctionName {
     LineDistance,
     LineAngle,
     PathDistance,
+    TangentAngle,
 }
 
 impl BuiltinFunctionName {
@@ -268,6 +269,7 @@ impl BuiltinFunctionName {
             "lineDistance" => Some(Self::LineDistance),
             "lineAngle" => Some(Self::LineAngle),
             "pathDistance" => Some(Self::PathDistance),
+            "tangentAngle" => Some(Self::TangentAngle),
             _ => None,
         }
     }
@@ -304,6 +306,10 @@ impl BuiltinFunctionName {
                 BuiltinArgumentType::Geometry(GeometryInterfaceType::Point),
                 BuiltinArgumentType::Geometry(GeometryInterfaceType::Point),
             ]],
+            Self::TangentAngle => &[&[
+                BuiltinArgumentType::Geometry(GeometryInterfaceType::Path),
+                BuiltinArgumentType::Geometry(GeometryInterfaceType::Point),
+            ]],
             Self::LineAngle => &[&[
                 BuiltinArgumentType::GeometryEndpoint,
                 BuiltinArgumentType::GeometryEndpoint,
@@ -319,6 +325,7 @@ impl BuiltinFunctionName {
                 | Self::LineDistance
                 | Self::LineAngle
                 | Self::PathDistance
+                | Self::TangentAngle
         )
     }
 }
