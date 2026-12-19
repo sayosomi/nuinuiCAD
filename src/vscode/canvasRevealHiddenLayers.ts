@@ -50,13 +50,16 @@ export const canvasRevealHiddenLayers = (
   const namedGroups = layers.namedGroups ?? [];
   return rows.map(row => {
     const named = namedGroups.find(group => group.setting === false && group.rows.some(member => member.id === row.id));
-    const editable = row.sourceTarget && !row.sourceReadOnly && row.sourceVisible !== null &&
-      (row.sourceControl?.kind !== "binding" || row.sourceGroup);
+    // Removing a projected layer gate is not evidence for editing a Source
+    // Boolean that could also change geometry, enablement or visibility.
+    const independentLiteral = row.sourceControl?.kind === "literal";
+    const editable = independentLiteral && row.sourceTarget && !row.sourceReadOnly && row.sourceVisible !== null;
     return {
       id: row.id,
       label: row.label,
       ...(named ? (named.editableName ? { control: { kind: "named" as const, label: named.name } } : {})
-        : editable ? { control: { kind: "individual" as const, label: row.label } } : {})
+        : editable ? { control: { kind: "individual" as const, label: row.label } }
+        : row.sourceControl && !independentLiteral ? { visibilityDependsOnBinding: true as const } : {})
     };
   });
 };

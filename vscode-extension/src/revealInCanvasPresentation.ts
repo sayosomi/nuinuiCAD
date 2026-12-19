@@ -54,6 +54,10 @@ const revealInCanvasTranslationCatalog = {
     en: "The geometry is hidden by the following layer settings: {layers}.",
     ja: "レイヤー設定で図形が非表示になっています: {layers}。"
   },
+  "reveal.failure.visibility-bound": {
+    en: "Hidden layers include {layers}. Their visibility can also change other drawing conditions, so switching them on may not reveal the target.",
+    ja: "非表示のレイヤー: {layers}。表示設定が他の図形にも影響する可能性があるため、切り替えだけで対象を表示できるとは限りません。"
+  },
   "reveal.failure.enable-layers": {
     en: "Turn on {controls} to reveal it.",
     ja: "{controls}をオンにしてください。"
@@ -136,9 +140,11 @@ export const revealInCanvasNotificationFor = (
       const ja = resolveLocale(displayLanguage) === "ja";
       const quote = (label: string) => ja ? `「${label}」` : `“${label}”`;
       const join = (labels: string[]) => labels.join(ja ? "、" : ", ");
-      const text = translator("reveal.failure.hidden-layer", {
-        layers: join(layers.map(layer => quote(layer.label)))
-      });
+      const labels = join(layers.map(layer => quote(layer.label)));
+      if (layers.some(layer => layer.visibilityDependsOnBinding)) {
+        return { severity: "error", message: translator("reveal.failure.visibility-bound", { layers: labels }) };
+      }
+      const text = translator("reveal.failure.hidden-layer", { layers: labels });
       const instructions = layers.every(layer => layer.control) ? translator("reveal.failure.enable-layers", {
         controls: join([...new Set(layers.flatMap(({ control }) => control ?
           [control.kind === "named" ? translator("reveal.failure.named-layer-control", { label: quote(control.label) })

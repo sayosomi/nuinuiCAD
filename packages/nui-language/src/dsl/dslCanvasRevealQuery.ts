@@ -23,6 +23,8 @@ export type DslCanvasRevealHiddenLayer = {
   id: string;
   label: string;
   control?: { kind: "individual" | "named"; label: string };
+  /** The individual switch would change a Source binding, not just the layer gate. */
+  visibilityDependsOnBinding?: true;
 };
 
 export type DslCanvasRevealRuntimeOmissionCause =

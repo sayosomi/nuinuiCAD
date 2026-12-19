@@ -83,3 +83,15 @@ describe("revealInCanvasNotificationFor", () => {
     expect(notification?.message).toContain("非表示");
   });
 });
+
+it.each([
+  ["en", "Hidden layers include “Group Example / Guide”", "Turn on"],
+  ["ja", "非表示のレイヤー: 「Group Example / Guide」", "オンにしてください"]
+])("does not claim a bound layer switch will reveal the target (%s)", (language, expected, instruction) => {
+  const result = revealInCanvasNotificationFor({
+    status: "failed", reason: "no-revealable-runtime-target",
+    hiddenLayers: [{ id: "guide", label: "Group Example / Guide", visibilityDependsOnBinding: true }]
+  }, language);
+  expect(result?.message).toContain(expected);
+  expect(result?.message).not.toContain(instruction);
+});

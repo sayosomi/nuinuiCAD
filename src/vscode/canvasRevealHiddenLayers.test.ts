@@ -50,3 +50,31 @@ it("finds a specific layer in a large list but avoids an unbounded diagnostic se
   expect(canvasRevealHiddenLayers(layers, all)).toBeUndefined();
   expect(all.mock.calls.length).toBe(32);
 });
+
+it.each(["nonLayer", "unknown"] as const)("names a %s binding without promising that toggling it reveals geometry", impact => {
+  const bound: CanvasLayerRow = {
+    ...row("guide", "Group Example / Guide"),
+    sourceControl: { kind: "binding", bindingId: "source-show" },
+    sourceGroup: { bindingId: "source-show", name: "Show", impact },
+  };
+  const literal: CanvasLayerRow = { ...row("seam", "Seam"), sourceControl: { kind: "literal", value: false } };
+  const layers = presentation([bound, literal]);
+  expect(canvasRevealHiddenLayers(layers, candidate => candidate.hiddenLayerIds.size === 0)).toEqual([
+    { id: "guide", label: "Group Example / Guide", visibilityDependsOnBinding: true },
+    { id: "seam", label: "Seam", control: { kind: "individual", label: "Seam" } }
+  ]);
+});
+
+
+it("recommends an explicit named override without editing the shadowed binding", () => {
+  const bound: CanvasLayerRow = {
+    ...row("guide", "Group Example / Guide"),
+    sourceControl: { kind: "binding", bindingId: "source-show" },
+    sourceGroup: { bindingId: "source-show", name: "Show", impact: "nonLayer" },
+  };
+  const layers = presentation([bound]);
+  layers.namedGroups = [{ name: "Seam", state: "off", setting: false, editableName: true, rows: [bound] }];
+  expect(canvasRevealHiddenLayers(layers, candidate => candidate.hiddenLayerIds.size === 0)).toEqual([
+    { id: "guide", label: "Group Example / Guide", control: { kind: "named", label: "Seam" } }
+  ]);
+});

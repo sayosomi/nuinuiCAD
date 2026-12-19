@@ -31492,6 +31492,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       "layer Hide(visible: false)",
       "layer Inlet(visible: false)",
       "layer Alternate(visible: false)",
+      "const SharedRevealGate: boolean = false",
+      "group Coupled {",
+      "  layer CoupledGuide(visible: SharedRevealGate)",
+      "  line CoupledEdge in CoupledGuide = segment(start: (5, 110), end: (20, 110), visible: not SharedRevealGate)",
+      "}",
       "line HiddenSource in Inlet = segment(start: (30, 80), end: (55, 80))",
       "line AlternateSource in Alternate = segment(start: (40, 95), end: (55, 95))",
       "line HiddenMirror in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
@@ -31721,6 +31726,14 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         expect(alternative?.[0]).toBe("Hide");
         expect(["Inlet", "Alternate"]).toContain(alternative?.[1]);
         expect(await labels("HiddenGroup", "group")).toEqual(["Group HiddenGroup / Inlet"]);
+        const bound = await failure("Coupled", "group");
+        expect(bound).toMatchObject({ status: "failed", hiddenLayers: [
+          expect.objectContaining({ label: "Group Coupled / CoupledGuide", visibilityDependsOnBinding: true })
+        ] });
+        expect(bound.status === "failed" && bound.hiddenLayers?.[0]?.control).toBeUndefined();
+        expect(mocks.showErrorMessage).toHaveBeenLastCalledWith(
+          "Hidden layers include “Group Coupled / CoupledGuide”. Their visibility can also change other drawing conditions, so switching them on may not reveal the target."
+        );
         expect(await labels("Inactive")).toBeUndefined();
         expect(await labels("Unshown")).toBeUndefined();
       }
@@ -31750,6 +31763,34 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(await revealAt(edited.indexOf("line HiddenMirror") + "line ".length)).toMatchObject({ status: "resolved" });
       expect(doc.getText()).toBe(edited);
       expect(editor.edit).not.toHaveBeenCalled();
+      if (!moduleReverseReveal) {
+        const layerLanguage = await import("@nuinuicad/nui-language");
+        const layerDoc = compileFreshCanonicalText(edited, true);
+        if (layerDoc.status === "fatal") throw Error("Coupled layer fixture must compile");
+        const index = layerDoc.doc.statements.findIndex(statement =>
+          statement.kind === "layerDeclaration" && statement.name === "CoupledGuide");
+        const id = layerDoc.doc.statementMap?.statementIdByStatementIndex?.get(index);
+        if (!id) throw Error("Missing coupled layer identity");
+        const plan = layerLanguage.planDslLayerVisibilityOperation({
+          sourceText: edited, sourceRevision: layerDoc.doc.spans.sourceMap.sourceRevision, compiled: layerDoc.doc,
+          operation: { targets: [{ kind: "declaration", statementId: id }], visible: true }
+        });
+        expect(plan?.sourceText).toBe(edited.replace("SharedRevealGate: boolean = false", "SharedRevealGate: boolean = true"));
+        if (!plan) throw Error("Expected the actual layer planner to edit the shared Boolean");
+        await act(async () => {
+          doc.setSourceText(plan.sourceText);
+          doc.version += 1;
+          emitDocumentChange(doc);
+          await Promise.all([...pending]);
+        });
+        await vi.waitFor(expectCurrentFrame);
+        expect(await revealAt(plan.sourceText.indexOf("group Coupled") + "group ".length)).toMatchObject({
+          status: "failed", reason: "no-revealable-runtime-target"
+        });
+        expect(mocks.showErrorMessage).toHaveBeenLastCalledWith(
+          "No current Canvas geometry can be revealed for this source target."
+        );
+      }
       expect(errors).toEqual([]);
       return;
     }
