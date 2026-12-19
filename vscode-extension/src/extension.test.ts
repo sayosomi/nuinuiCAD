@@ -27351,6 +27351,128 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
+  const directPublicCases = [false, true].flatMap(saved => [
+    ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
+    ...[false, true].flatMap(example => [0, 1, 2].map(depth =>
+      ({ saved, form: "child" as const, seed: example || depth === 2, example, depth })))
+  ]);
+  it.each(directPublicCases)(
+    "#2656 replaces a direct public member (saved=$saved form=$form example=$example depth=$depth existing public=$seed)",
+  async ({ saved, form, seed, example, depth }) => {
+    const strictLine = form === "child";
+    const provider = strictLine ? [
+      "module Child(X: number) {",
+      "  line Rail = segment(start: (X, 10), end: (X+10, 10))", "  export { Rail }", "}",
+      "export module Maker(X: number) {", "  instance Inner = Child(X: X)",
+      "  transformCopy Guard(startPoint: (0, 0), parts: [Part: Inner.Rail])",
+      "  export { Edge: Inner.Rail, PathOnly: Guard.Part }", "}"
+    ] : [
+      "export module Maker(X: number) {", "  group SourceGroup {",
+      "    line Rail = segment(start: (X, 10), end: (X+10, 10))",
+      form === "extract" ? "    extract Build(source: Rail, parts: [Part: start..end])"
+        : "    transformCopy Build(startPoint: (0, 0), parts: [Part: Rail])",
+      "  }", "  export { Edge: SourceGroup::Build.Part }", "}"
+    ];
+    const old = seed ? "A.Edge" : "Seed";
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', ...(saved ? [] : provider),
+      ...(strictLine ? ["module Consumer(Trace: line) {", "  point Tip = offset(from: Trace#end, dx: 1, dy: 0)",
+        "  export { Tip }", "}"] : []),
+      ...(example ? ["example {"] : []), ...Array.from({ length: depth }, (_, index) => `group Level${index} {`),
+      `instance A = ${saved ? "lib::" : ""}Maker(X: 11)`,
+      `instance B = ${saved ? "lib::" : ""}Maker(X: 31)`,
+      `instance Hidden(visible: false) = ${saved ? "lib::" : ""}Maker(X: 61)`,
+      "line Seed = segment(start: (1, 2), end: (4, 2))",
+      strictLine ? `instance Use = Consumer(Trace: ${old})`
+        : `transformCopy Use(startPoint: (0, 0), endPoint: (1, 0), parts: [Check: ${old}])`,
+      strictLine ? "point BeforeAfter = offset(from: Use.Tip, dx: 0, dy: 0)"
+        : "point BeforeAfter = offset(from: Use.Check#end, dx: 0, dy: 0)", ...Array.from({ length: depth }, () => "}"),
+      ...(example ? ["}"] : []), ""
+    ].join("\n");
+    const libraryText = ["nui 1", ...(saved ? provider : ["export record Settings(value: number)"]), ""].join("\n");
+    await setupNative(source, strictLine ? "Trace" : "Check", old, async ({ run, replies, proof, doc, host, rust, emit, patches, undo, acknowledge, savedPath }) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const current = async (text: string) => vi.waitFor(async () => {
+        const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== text) {
+          throw new Error("Missing current saved-graph compile");
+        }
+        return compiled;
+      });
+      const pointAfter = async (compiled: Awaited<ReturnType<typeof current>>, x: number, y: number) => {
+        const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+        expect(result.errors).toEqual([]);
+        expect([...result.computedGeometry.values()].find(geometry => geometry.name === "BeforeAfter"))
+          .toMatchObject({ kind: "point", x, y });
+      };
+      const original = await current(source);
+      await pointAfter(original, seed ? 22 : 5, seed ? 10 : 2);
+      await run();
+      const start = await vi.waitFor(() => {
+        const m = replies().findLast(message => message.type === "referencePickStartRequest");
+        if (!m || m.mode !== "target-bound") throw new Error("Missing registered target-bound Pick");
+        return m;
+      });
+      expect(start).toMatchObject({ targetProof: { range: proof, oldText: old, expectedGeometryInterface: strictLine ? "line" : "path" } });
+      const started = start.graphSnapshot?.result ?? startVscodeReferencePickCanvasSession({
+        request: start, compiled: original, source: { normalizedSource: source, sourceRevision: original.spans.sourceMap.sourceRevision },
+        evaluation: evaluationPayloadToResult(await rust.evaluate(original.document.elements,
+          buildEvaluationOptions({ compiledDocument: original, evaluationLimitIndex: undefined }))),
+        evaluationIsCurrent: true, authoritativeDocumentUri: native.uri.toString(), authoritativeDocumentVersion: native.version
+      }).result;
+      if (started.status !== "started") throw new Error(`Valid seed did not start: ${started.status}`);
+      const candidates = started.candidateReferences ?? [];
+      for (const receiver of ["A", "B"]) {
+        expect(candidates).toContainEqual({ base: `${receiver}::Edge`, authoredMember: { receiver, name: "Edge" } });
+      }
+      expect(candidates.some(ref => ref.authoredMember?.name === "Part" ||
+        ref.authoredMember?.name === "Rail" || ref.authoredMember?.name === "PathOnly" || ref.authoredMember?.receiver === "Hidden")).toBe(false);
+      if (seed) expect(start.initialDraftReferences).toEqual([{ base: "A::Edge", authoredMember: { receiver: "A", name: "Edge" } }]);
+      const pick = candidates.find(ref => ref.authoredMember?.receiver === "B" && ref.authoredMember.name === "Edge")!;
+      let active = started;
+      const reopen = async () => {
+        const previous = active.requestId;
+        await run();
+        const fresh = await vi.waitFor(() => {
+          const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+          if (result?.status !== "started" || result.requestId === previous) throw new Error("No current reopened graph Pick");
+          return result;
+        });
+        active = fresh;
+      };
+      if (saved && form === "copy" && seed) {
+        await emit(active);
+        await emit({ ...active, status: "confirmed", resultKind: "geometry",
+          references: [{ base: "Hidden::Edge", authoredMember: { receiver: "Hidden", name: "Edge" } }] });
+        expect(patches).toEqual([]);
+        await reopen();
+        await emit(active);
+        await emit({ ...active, status: "canceled" });
+        await emit({ ...active, status: "confirmed", resultKind: "geometry", references: [pick] });
+        expect(patches).toEqual([]);
+        await reopen();
+      }
+      await emit(active);
+      await emit({ ...active, status: "confirmed", resultKind: "geometry", references: [pick] });
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "B.Edge" }]));
+      const changed = source.slice(0, proof.from) + "B.Edge" + source.slice(proof.to);
+      await pointAfter(await current(changed), 42, 10);
+      await undo();
+      expect(doc.getText()).toBe(source);
+      if (saved && form === "copy" && seed) {
+        await current(source);
+        await acknowledge();
+        await reopen();
+        await emit(active);
+        await writeFile(savedPath, libraryText.replace("X+10", "X+12"));
+        await emit({ ...active, status: "confirmed", resultKind: "geometry", references: [pick] });
+        expect(patches).toEqual([{ ...proof, text: "B.Edge" }]);
+        expect(doc.getText()).toBe(source);
+      }
+    }, undefined, undefined, libraryText);
+  });
+
   it.each([["root-hole","segment"],["root-hole","offset"],["example-blank","segment"],["example-blank","offset"],["example-filled","segment"],["example-filled","offset"],["root-hole","parts"],["example-blank","parts"],["example-filled","parts"],["example-direct","parts"],["example-direct","segment"],["example-direct","offset"],["example-no-import","parts"],["example-fixed-public-direct","segment"],["example-fixed-public-group","segment"],["example-fixed-public-group","parts"],["example-fixed-public-group","offset"],["example-fixed-public-endpoint","segment"]] as const)("#2655 registered Example typed slot $0 / $1",async (mode,kind)=>{
     const isRoot=mode==="root-hole", noImport=mode==="example-no-import", direct=mode==="example-direct" || mode==="example-fixed-public-direct" || noImport, fixedPublic=mode.startsWith("example-fixed-public"), hole=mode!=="example-filled", old=hole?"<?>":kind==="parts"?"L":"A";
     const fixedReceiver = direct ? "Other" : "Two::Demo";

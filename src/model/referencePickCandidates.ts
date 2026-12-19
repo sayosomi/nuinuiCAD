@@ -53,7 +53,7 @@ import type {
   CanonicalGeometrySourceReference,
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
-import { exampleTransformCopyReference, isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
+import { directPublishedGeometryResolverForPick, exampleTransformCopyReference, isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
 import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
@@ -1070,6 +1070,8 @@ export const referencePickCandidates = ({
   };
   const candidates: ReferencePickCandidate[] = [];
   const targetDefinition = target ? moduleDefinitionForScope(namespace, target.sourceAnchor.scopeId) : null;
+  const directPublication = target && moduleSemanticContext
+    ? directPublishedGeometryResolverForPick(compiled, target, moduleSemanticContext) : null;
 
   const edgeOrdinal = target ? concreteEdgeOperandOrdinalAtPickTarget(compiled, target) : null;
   const siblingEdgeTargets = edgeOrdinal !== null && target
@@ -1112,7 +1114,14 @@ export const referencePickCandidates = ({
     }
     const actualGeometryInterface = moduleGeometryInterfaceTypeOfElement(entry.statement);
     if (!actualGeometryInterface) continue;
-    let reference = canonicalReferenceForEntry(entry, element, context) ?? generatedModuleReferenceFor(candidateGeometry, entry, context);
+    let reference = canonicalReferenceForEntry(entry, element, context);
+    if (!reference && target && directPublication && candidateGeometry.generatedOccurrenceIndex === undefined &&
+        entry.statement.kind === "element" && (target.expectedGeometryInterface === "path"
+          ? !!entry.statement.extractPart : target.expectedGeometryInterface === "line" && !entry.statement.extractPart &&
+            actualGeometryInterface === "line")) {
+      reference = directPublication(entry.runtimeElementId);
+    }
+    reference ??= generatedModuleReferenceFor(candidateGeometry, entry, context);
     const generatedRootReference = reference === null
       ? sourceReferenceForGeneratedRootCandidate(candidateGeometry.generatedOccurrenceIndex, entry, element, context)
       : null;
