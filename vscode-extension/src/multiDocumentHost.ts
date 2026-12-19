@@ -2154,6 +2154,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       : undefined;
     if (requiresAdmittingDefinition && !admittingDefinition) return false;
     const admittingBody = admittingDefinition && new Set(admittingDefinition.bodyStatementIds);
+    const angleDefinitions = beforeDraft.moduleAnglePointOwners && bindingOwner && compiled.moduleSemanticAnalysis?.definitions
+      .filter(definition => definition.bodyStatementIds.includes(bindingOwner));
+    if (beforeDraft.moduleAnglePointOwners && (!angleDefinitions || angleDefinitions.length !== 1)) return false;
+    const angleBody = angleDefinitions ? new Set(angleDefinitions[0]!.bodyStatementIds) : undefined;
     const releasedModuleOwners = new Map<string, { id: ElementId; activeExample: boolean }[]>();
     if (exampleInstances?.size) {
       for (const [id, origin] of execution.moduleMaterialization?.originByRuntimeElementId ?? []) {
@@ -2194,7 +2198,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         // Within the admitting definition its current Example must occur;
         // a coincident runtime ID from another occurrence is not enough.
         if (!(elementId || moduleOwners.length) ||
-            (admittingBody?.has(id) || releasesModuleMovement || beforeDraft.moduleAnglePointOwners) &&
+            (admittingBody?.has(id) || releasesModuleMovement || angleBody?.has(id)) &&
               !moduleOwners.some(owner => owner.activeExample)) return false;
         const publication = statement.type === "symmetricCopyLine" ? "mirror-preview" : "geometry";
         if (elementId) releasedDrawables.set(elementId, publication);

@@ -27928,6 +27928,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   const moduleAngleInput = (depth: number, ordinal: number, calls: readonly string[], fixedOverride?: string) => {
     const fixed = fixedOverride ?? "B";
     const expression = ordinal === 0 ? `angle(<?>, ${fixed})` : `angle(${fixed}, <?>)`;
+    const exampleReader = calls.length === 1 && calls[0] === "instance Live = Draft()";
+    const after = [...Array.from({ length: depth }, (_, index) => `Level${index}`), "After"].join("::");
     return [
       "nui 1", 'import "./lib.nui" as lib',
       "point A = coordinate(x: -25,y: 4)",
@@ -27942,8 +27944,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point C = coordinate(x: Turn,y:0)", "line MeasuredLine = segment(start:A,end:C)",
       'text MeasuredLength = label(text: "${MeasuredLine#length}",anchor:B,size:3)',
       "instance Follower = lib::Follow(X: Turn)", "point Kept = coordinate(x: 8,y: 11)",
-      ...Array.from({ length: depth }, () => "}"), "}",
-      "example {", ...calls, "instance Saved = lib::Mark()", "}", ""
+      ...Array.from({ length: depth }, () => "}"),
+      ...(exampleReader ? [`export { Public: ${after} }`] : []),
+      "}", "example {", ...calls,
+      ...(exampleReader ? ["point Reader = offset(from: Live.Public, dx:1, dy:1)"] : []),
+      "instance Saved = lib::Mark()", "}", ""
     ].join("\n");
   };
   const moduleAngleLibrary = library + "export module Follow(X: number) {\n point FollowingPoint = coordinate(x:X,y:14)\n}\n";
@@ -27966,7 +27971,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect([...draft.excludedStatementIds].map(id => {
           const at = authored.compiled.statementMap?.statementIndexByStatementId?.get(id);
           return at === undefined ? undefined : authored.compiled.statements[at]?.name;
-        }).sort()).toEqual(["After", "C", "Follower", "Measured", "MeasuredLength", "MeasuredLine", "Tail", "Turn"]);
+        }).sort()).toEqual(["After", "C", "Follower", "Measured", "MeasuredLength", "MeasuredLine", "Reader", "Tail", "Turn"]);
         const evaluate = async (compiled: LastGoodDslDocument) => {
           const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
             buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
@@ -28017,7 +28022,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(after.find(g => g.name === "Tail")).toMatchObject({ kind: "point", x: angle+3, y: 17 });
         expect(after.find(g => g.name === "MeasuredLength")).toMatchObject({ kind: "text", text: String(angle) });
         expect(after.find(g => g.name === "FollowingPoint")).toMatchObject({ kind: "point", x: angle, y: 14 });
-        expect(after.filter(g => !["After", "Tail", "C", "MeasuredLength", "MeasuredLine", "FollowingPoint"].includes(g.name)))
+        expect(after.find(g => g.name === "Reader")).toMatchObject({ kind: "point", x: angle+1, y: 13 });
+        expect(after.filter(g => !["After", "Tail", "C", "MeasuredLength", "MeasuredLine", "FollowingPoint", "Reader"].includes(g.name)))
           .toEqual(before);
         await undo();
         expect(doc.getText()).toBe(source);
