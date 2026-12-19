@@ -173,6 +173,15 @@ export const vscodeWebviewContextDataFor = (
   preventDefaultContextMenuItems: true
 });
 
+type CanvasSnapshotMenuSelection = {
+  documentUri: string;
+  documentVersion: number;
+  incarnationId: string;
+  generation: number;
+  compiledDocumentRevision: number;
+  evaluationRequestRevision: number;
+};
+
 export const vscodeCanvasContextDataFor = (
   kind: VscodeCanvasContextMenuKind,
   hasSelection: boolean,
@@ -184,8 +193,18 @@ export const vscodeCanvasContextDataFor = (
   generatedSelection?: Pick<CanvasGeneratedSelectionProof, "generation" | "hostDocumentUri" | "incarnationId" | "canDefine">,
   multiCopy?: { generation: number; documentUri: string; incarnationId: string },
   ordinaryDefinition?: { generation: number; documentUri: string; incarnationId: string },
-  selectionReadOnly = false
+  selectionReadOnly = false,
+  snapshot?: CanvasSnapshotMenuSelection
 ): string => vscodeWebviewContextDataFor(kind, {
+  ...(kind === "element" && !selectionReadOnly && snapshot ? {
+    "nuinuiCAD.canvasSnapshotReady": true,
+    "nuinuiCAD.canvasSnapshotDocument": snapshot.documentUri,
+    "nuinuiCAD.canvasSnapshotDocumentVersion": snapshot.documentVersion,
+    "nuinuiCAD.canvasSnapshotIncarnation": snapshot.incarnationId,
+    "nuinuiCAD.canvasSnapshotGeneration": snapshot.generation,
+    "nuinuiCAD.canvasSnapshotCompiledRevision": snapshot.compiledDocumentRevision,
+    "nuinuiCAD.canvasSnapshotEvaluationRequestRevision": snapshot.evaluationRequestRevision
+  } : {}),
   ...((kind === "element" || kind === "staleReferenceCopy") && referenceCopy ? {
     "nuinuiCAD.canvasCanCopyReference": true,
     "nuinuiCAD.canvasReferenceCopyGeneration": referenceCopy.generation,

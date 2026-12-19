@@ -2654,6 +2654,22 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           (hasCurrentActionableSelection || Boolean(generatedContext) || Boolean(multiCopy) ||
             Boolean(referenceCopy.available?.identity.generated && copySelectionIsCurrent(referenceCopy.available)));
         const effectiveKind = promotesBlankContext ? "element" : kind;
+        // The native menu can open before VS Code publishes the active tab. Carry
+        // only the already presented selection, never the active tab or a copy proof.
+        const evaluationRequestRevision = canvasPresentation.renderEvaluationState?.evaluationRequestRevision;
+        const snapshot = selectionPriorityEligible && currentPresentationIsActionable &&
+          hasCurrentActionableSelection && !containsMirrorPreview && !canvasSelectionContainsReadOnly(currentSelection) &&
+          evaluationRequestRevision !== undefined && documentVersion !== null &&
+          currentSelectionGeneration && hostRootDocumentId && surfaceFeedbackIncarnationId
+          ? {
+              documentUri: hostRootDocumentId,
+              documentVersion,
+              incarnationId: surfaceFeedbackIncarnationId,
+              generation: currentSelectionGeneration(),
+              compiledDocumentRevision: presentationCompiledDocumentRevision,
+              evaluationRequestRevision
+            }
+          : undefined;
         const canSelectInstance = !graphFramePinned && effectiveKind === "element" && resolveOwningModuleInstanceId({
           selectedElementId: currentSelection.selectedElementId,
           elements: canvasPresentation.elements,
@@ -2683,7 +2699,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           generatedContext,
           multiCopy,
           ordinaryDefinition,
-          containsMirrorPreview
+          containsMirrorPreview,
+          snapshot
         );
       },
       flushSourceEditorOnCanvasPointerDown: () => "clean",
