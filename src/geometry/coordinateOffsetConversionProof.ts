@@ -30,7 +30,7 @@ const matches = (left: unknown, right: unknown): boolean => {
 
 export type CoordinateOffsetRuntimeProof = "proven" | "stale" | "rust-unavailable" | "runtime-mismatch";
 export const proveCoordinateOffsetConversion = async (
-  plan: CoordinateOffsetConversionPlan, transport: RustEvaluationTransport, isCurrent: () => boolean
+  plan: Pick<CoordinateOffsetConversionPlan, "before" | "candidate" | "statementIndex" | "statementId">, transport: RustEvaluationTransport, isCurrent: () => boolean
 ): Promise<CoordinateOffsetRuntimeProof> => {
   const run = async (compiledDocument: LastGoodDslDocument): Promise<EvaluationResult | null> => {
     const prepared = prepareRustEvaluation(compiledDocument.document.elements, buildEvaluationOptions({

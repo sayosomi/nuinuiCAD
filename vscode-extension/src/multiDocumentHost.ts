@@ -953,7 +953,19 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         graph.rootDocumentId !== documentId || rootNode.artifact.source !== root ||
         root.sourceRevision !== sourceRevision || normalizedSourceFor(raw) !== root.normalizedSource) return null;
     if (!rootNode.artifact.imports.length) {
-      return { owner: "local" as const, session, sourceRevision, rootGeneration, isCurrent: publicationIsCurrent };
+      // A local diagnostics owner can still have one settled graph-backed
+      // Module execution compile; borrow it without starting graph work.
+      const moduleCompiled = state.compiled;
+      return {
+        owner: "local" as const, session, sourceRevision, rootGeneration, isCurrent: publicationIsCurrent,
+        ...(moduleCompiled && isLastGoodDslDocument(moduleCompiled) && graph.valid && moduleCompiled.moduleRuntimeContext?.graph === graph &&
+          moduleCompiled.moduleRuntimeContext.rootDocumentId === documentId &&
+          moduleCompiled.statementMap.sourceRevision === sourceRevision &&
+          moduleCompiled.spans.sourceMap.sourceRevision === sourceRevision &&
+          moduleCompiled.spans.sourceMap.source === root.normalizedSource ? {
+          moduleCompiled, moduleCompiledIsCurrent: () => publicationIsCurrent() && state.compiled === moduleCompiled
+        } : {})
+      };
     }
     const compiled = diagnostics?.compiled;
     if (!diagnostics || diagnostics.graph !== graph || diagnostics.documentVersion !== documentVersion ||

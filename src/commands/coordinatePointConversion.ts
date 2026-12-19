@@ -1,4 +1,5 @@
 import {
+  applyLineSplices,
   commitLineSplicePatch,
   type CanonicalDocumentValue,
   type LastGoodDslDocument
@@ -7,9 +8,9 @@ import { mergeStatementComments } from "@nuinuicad/nui-language/document";
 import type { LineSplice } from "@nuinuicad/nui-language/document";
 import { matchingDslDelimiter } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
-import type { CompiledDslDocument, StatementInfo } from "@nuinuicad/nui-language";
+import type { CompiledDslDocument, SourceSnapshot, StatementInfo } from "@nuinuicad/nui-language";
 import { parseDslCallStatement } from "@nuinuicad/nui-language";
-import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
+import { moduleCoordinatePointStatementAt, prepareModuleCoordinatePointOffset, sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { referencePickCandidates, type ReferencePickPointOption } from "../model/referencePickCandidates";
 import { anchorReferenceElementId } from "../model/pointAnchors";
 import { sourceReferenceText, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
@@ -496,6 +497,109 @@ const rewriteStatement = (
     lexicalLines: compiled.spans.sourceMap.lexicalLines.slice(startLine - 1, endLine)
   });
   return { startLine, endLine, replacementLines };
+};
+
+export const moduleAbsoluteCoordinateAt = (
+  compiled: CompiledDslDocument, source: SourceSnapshot, position: number
+) => {
+  const owner = moduleCoordinatePointStatementAt(source, compiled, position);
+  if (!owner) return null;
+  const args = constantCoordinateArgumentsFor(owner.logicalText, owner.statementId);
+  return args.eligible ? { ...owner, x: args.x, y: args.y } : null;
+};
+
+type ModuleAbsoluteCoordinate = NonNullable<ReturnType<typeof moduleAbsoluteCoordinateAt>>;
+type ModuleCoordinateBase = { text: string; reference: CanonicalGeometrySourceReference; point: ComputedPoint };
+
+export const moduleCoordinateConversionFor = (
+  snapshot: CoordinatePointConversionSnapshot, owner: ModuleAbsoluteCoordinate
+) => {
+  const compiled = exactCurrentDocument(snapshot);
+  const materialized = compiled?.moduleMaterialization;
+  if (!compiled || !materialized) return null;
+  const targets = materialized.executionStatements.filter(({ origin, sourceStatementId, sourceStatementIndex }) =>
+    origin?.kind === "moduleBody" && sourceStatementId === owner.statementId &&
+    sourceStatementIndex === owner.statementIndex && origin.moduleDefinitionStatementId === owner.moduleDefinitionId &&
+    origin.sourceDocumentId === materialized.rootDocumentId
+  );
+  const occurrences = targets.map(entry => {
+    const id = entry.runtimeElementId;
+    const sourceOwner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, id);
+    const runtimePath = entry.runtimeInstancePath ?? entry.instancePath;
+    const element = compiled.document.elements.find(item => item.id === id);
+    const point = snapshot.evaluation.preMutationGeometry?.get(id) ?? evaluatedPointFor(snapshot.evaluation, id);
+    if (sourceOwner?.kind !== "moduleBody" || sourceOwner.sourceStatementIndex !== owner.statementIndex ||
+        sourceOwner.sourceStatementId !== owner.statementId || !runtimePath.length ||
+        element?.type !== "freePoint" || point?.kind !== "point" ||
+        !Object.is(point.x, owner.x) || !Object.is(point.y, owner.y) ||
+        snapshot.evaluation.errors.some(error => error.elementId === id) ||
+        snapshot.evaluation.forGroupGeneratedRows?.some(row => row.templateElementId === id)) return null;
+    const target: CoordinatePointConversionTarget = {
+      targetId: id, sourceStatementId: owner.statementId, sourceStatementIndex: owner.statementIndex,
+      statement: owner.statement, sourceElement: element, currentPoint: point, x: owner.x, y: owner.y
+    };
+    return { runtimePath, target };
+  });
+  if (!occurrences.length || occurrences.some(item => item === null)) return null;
+  const all = occurrences.filter(item => item !== null);
+  if (new Set(all.map(row => JSON.stringify(row.runtimePath))).size !== all.length) return null;
+  const pickTarget = pickTargetFor(all[0]!.target, compiled);
+  if (!pickTarget) return null;
+  const options = referencePickCandidates({
+    compiled, evaluation: snapshot.evaluation, target: pickTarget, includeHidden: true,
+    excludeCyclicSourceReferences: true, stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles,
+    retainModuleParameterBindings: true
+  });
+  const currentTargets = new Set(targets.map(row => row.runtimeElementId));
+  const maps = all.map(({ runtimePath }) => {
+    const candidates = new Map<string, ModuleCoordinateBase>();
+    const admittedIdentity = new Map<string, string>();
+    const ambiguous = new Set<string>();
+    for (const candidate of options) {
+      for (const option of candidate.options) {
+        if (option.kind !== "point") continue;
+        const anchorId = anchorReferenceElementId(option.anchor);
+        if (!anchorId || currentTargets.has(anchorId)) continue;
+        const origin = materialized.originByRuntimeElementId.get(anchorId);
+        // An authored parameter belongs to its receiving occurrence even
+        // when the point itself is evaluated in the caller's scope.
+        const parameter = option.moduleParameterBinding;
+        const basePath = parameter?.instancePath ?? origin?.runtimeInstancePath ?? origin?.instancePath;
+        if (!basePath || (parameter ? basePath.length !== runtimePath.length : basePath.length < runtimePath.length) ||
+            !runtimePath.every((part, index) => basePath[index] === part)) continue;
+        const text = sourceReferenceText(option.reference, compiled.stagedRootScalarReferenceRoles);
+        if (!text || !Number.isFinite(option.point.x) || !Number.isFinite(option.point.y)) continue;
+        const key = JSON.stringify([pointCandidateKey(option), option.moduleParameterBinding?.stagePath ?? null]);
+        const admitted = admittedIdentity.get(text);
+        if (admitted && admitted !== key) ambiguous.add(text);
+        else {
+          admittedIdentity.set(text, key);
+          candidates.set(text, { text, point: option.point, reference: option.reference });
+        }
+      }
+    }
+    for (const text of ambiguous) candidates.delete(text);
+    return candidates;
+  });
+  const first = maps[0]!;
+  const bases = [...first.values()].filter(({ text, point }) =>
+    Number.isFinite(owner.x - point.x) && Number.isFinite(owner.y - point.y) && maps.every(map => {
+      const other = map.get(text)?.point;
+      return other !== undefined && Object.is(owner.x - point.x, owner.x - other.x) &&
+        Object.is(owner.y - point.y, owner.y - other.y);
+    }));
+  return {
+    bases,
+    plan(baseText: string) {
+      const base = bases.find(({ text }) => text === baseText);
+      if (!base) return null;
+      const splice = rewriteStatement(snapshot, all[0]!.target, base.point, base.reference, "xy");
+      if (!splice) return null;
+      const proof = prepareModuleCoordinatePointOffset(compiled, owner.statementIndex,
+        applyLineSplices(snapshot.document.sourceText, [splice]), baseText);
+      return proof ? { splice, proof } : null;
+    }
+  };
 };
 
 const sameSplices = (left: readonly LineSplice[], right: readonly LineSplice[]) =>
