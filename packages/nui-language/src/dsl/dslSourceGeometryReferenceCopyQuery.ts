@@ -181,7 +181,7 @@ export const queryDslSourceGeometryReferenceCopy = (
     if (lexicalModule && path.absolute) return null;
     const resolved = path.moduleBody
       ? lexicalModule && !member && !property && target?.kind === "sourceGeometry" && target.geometryKind === "point"
-        ? resolveSourceLexicalPath(namespace, siteIndex, path, { moduleBodyPoint: true }) : null
+        ? resolveSourceLexicalPath(namespace, siteIndex, path, { moduleBodyGeometry: true }) : null
       : lexicalModule && !member ? resolveModuleLexicalPath(lexicalModule, siteIndex, path)
         : resolveSourceLexicalPath(namespace, siteIndex, path, { authoredRolePath: true });
     if (lexicalModule && member && resolveModuleLexicalPath(lexicalModule, siteIndex,
