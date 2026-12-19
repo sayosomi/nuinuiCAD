@@ -27005,6 +27005,116 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect.objectContaining({ code: "unassigned-geometry-reference", line: 6 })
     ]));
   });
+  it.each(["point", "point-no-import", "value-alias", "drawable-alias", "line", "endpoint"] as const)(
+    "#2655 accepts an occupied typed public value without adding it to Canvas Pick: %s", async kind => {
+      const noImport = kind === "point-no-import";
+      const line = kind === "line" || kind === "endpoint";
+      const parts = kind === "line";
+      const exported = kind === "value-alias" || kind === "drawable-alias" ? "Alias" : "Fixed";
+      const fixture = [
+        "nui 1", ...(noImport ? [] : ['import "./lib.nui" as lib']), "export module Face(X:number) {",
+        "  point Q = coordinate(x:X,y:11)", "  line Rail=segment(start:(X,31),end:(X+10,31))",
+        line ? "  const Fixed: line = segment(start:(X+24,15),end:(X+31,15))" : "  const Fixed: point = coordinate(x:X+24,y:15)",
+        ...(kind === "value-alias" ? ["  const Alias: point = Fixed"]
+          : kind === "drawable-alias" ? ["  const Alias: point = Q"] : []),
+        `  export { Point: Q, Out: Rail, Value: ${exported} }`, "}",
+        "example {", "  instance Demo = Face(X:55)", "  instance Other = Face(X:77)",
+        "  point A = coordinate(x:0,y:0)", ...(noImport ? [] : ["  instance Witness=lib::Mark()"]),
+        parts ? "  transformCopy Copy(startPoint:A,parts:[Top: <?>, Bottom: Other.Value])"
+          : `  line Trial = segment(start: <?>, end: Other.Value${kind === "endpoint" ? "#end" : ""})`,
+        "}", ""
+      ].join("\n");
+      await setupNative(fixture, fixture.indexOf("<?>"), "<?>", async ({doc,run,replies,host,proof,rust,emit,patches,undo,acknowledge,savedPath}) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const snapshot = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
+        expect(snapshot).not.toBeNull();
+        const start = async (previous?: number) => {
+          await run();
+          return vi.waitFor(() => {
+            const request = replies().findLast(reply => reply.type === "referencePickStartRequest");
+            const started = request?.graphSnapshot?.result;
+            if (!started || started.requestId === previous || started.status !== "started") throw new Error("Expected a native Example draft");
+            expect(request?.targetProof).toMatchObject({oldText:"<?>", range:proof});
+            return started;
+          });
+        };
+        let started = await start();
+        const member = parts ? "Out" : "Point";
+        const picked = started.candidateReferences?.find(ref => ref.authoredMember?.receiver === "Demo" && ref.authoredMember.name === member);
+        if (!picked) throw new Error("Expected the authored drawable of the selected instance");
+        expect(started.candidateReferences?.some(ref => ref.authoredMember?.name === "Value" || /(?:^|::)Value$/.test(ref.base))).toBe(false);
+        if (kind === "point") {
+          await emit(started);
+          await emit({ ...started, status: "confirmed", resultKind: "geometry",
+            references: [{base:"Other::Value", authoredMember:{receiver:"Other",name:"Value"}}] });
+          expect(doc.getText()).toBe(fixture);
+          expect(patches).toEqual([]);
+          started = await start(started.requestId);
+        }
+        await emit(started);
+        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [picked] });
+        const replacement = "Demo." + member;
+        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: replacement }]));
+        const completed = await vi.waitFor(async () => {
+          const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== doc.getText()) throw new Error("Not current");
+          return current;
+        });
+        const evaluation = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+          buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);
+        expect(evaluation.geometryValueErrors ?? []).toEqual([]);
+        const drawable = (name: string) => {
+          const element = completed.document.elements.find(el => el.name === name);
+          return element && evaluation.computedGeometry.get(element.id);
+        };
+        if (parts) {
+          expect(drawable("Top")).toMatchObject({start:{x:55,y:31},end:{x:65,y:31}});
+          expect(drawable("Bottom")).toMatchObject({start:{x:101,y:15},end:{x:108,y:15}});
+        } else {
+          const end = kind === "drawable-alias" ? {x:77,y:11} : {x:kind === "endpoint"?108:101,y:15};
+          expect(drawable("Trial")).toMatchObject({start:{x:55,y:11},end});
+        }
+        if (!noImport) expect(drawable("Fixed")).toMatchObject({kind:"point",x:31,y:41}); // independent saved witness, not the const
+        await undo();
+        await acknowledge();
+        const stale = await start(started.requestId);
+        await emit(stale);
+        const interveningSource = noImport ? fixture + "// intervening edit\n" : fixture;
+        if (noImport) {
+          doc.setSourceText(interveningSource);
+          doc.version++;
+          emitDocumentChange(doc);
+        } else await writeFile(savedPath, library.replace("31,y:41", "32,y:41"));
+        await emit({ ...stale, status: "confirmed", resultKind: "geometry", references: [picked] });
+        expect(doc.getText()).toBe(interveningSource);
+        expect(patches).toHaveLength(1);
+      });
+    }
+  );
+
+
+  it.each([
+    ["private", "Demo.Hidden"],
+    ["wrong interface", "Demo.FixedLine"],
+    ["different lexical owner", "Other.Fixed"]
+  ])("#2655 withholds an unproved occupied typed value: %s", async (_label, fixed) => {
+    const source = [
+      "nui 1", "export module Face(X:number) {",
+      "  point Q=coordinate(x:X,y:0)", "  const PublicPoint: point = coordinate(x:X+1,y:0)",
+      "  const Hidden: point = coordinate(x:X+2,y:0)",
+      "  const PublicLine: line = segment(start:(X,0),end:(X+20,0))",
+      "  export { Point: Q, Fixed: PublicPoint, FixedLine: PublicLine }", "}",
+      "example {", "  instance Demo=Face(X:0)", "  group Sibling {", "    instance Other=Face(X:100)", "  }",
+      `  line Trial = segment(start: <?>, end: ${fixed})`, "}", ""
+    ].join("\n");
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc,host,proof,patches}) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      expect(doc.getText()).toBe(source);
+      expect(patches).toEqual([]);
+    });
+  });
+
   const extractLibrary = library + "export module Pin() {\n point Origin = coordinate(x:60,y:4)\n export { Out: Origin }\n}\n";
   type ExtractSlot = "source" | "left" | "right";
   type ExtractProbeScope = "root" | "group" | "module";
