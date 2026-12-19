@@ -3156,6 +3156,7 @@ describe("VS Code production document lifecycle", () => {
     publicExampleCopy?: true;
     publicExampleLocal?: true;
     exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
+    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "pick-active" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
   };
   const registeredCanvasCases: RegisteredCanvasCase[] = [
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
@@ -3170,6 +3171,10 @@ describe("VS Code production document lifecycle", () => {
       name: `#2701 actual local Example public segment ${exampleCopyProbe}`, exampleCopyProbe,
       publicExampleCopy: true as const, publicExampleLocal: true as const,
       imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
+    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "fresh-early-escape", "pick-active", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
+      name: `#2699 actual draft Rail ${draftF12Probe}`, draftF12Probe, imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
     { name: "#1761 imported", publicMultiCopyProbe: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2035 imported ordinary Edge dirty dependency", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
@@ -3205,7 +3210,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, exampleCopyProbe, publicExampleCopy, publicExampleLocal, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, exampleCopyProbe, publicExampleCopy, publicExampleLocal, draftF12Probe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3235,7 +3240,25 @@ describe("VS Code production document lifecycle", () => {
       "line OverB = segment(start: (0, -50), end: (10, -50))"
     ] : [];
     const localExampleCopy = publicExampleLocal || exampleCopyProbe?.startsWith("local-");
-    const source = publicExampleCopy ? [
+    const source = draftF12Probe ? [
+      "nui 1", 'import "./library.nui" as lib', "export module Face(X:number) {",
+      ...(draftF12Probe === "cycle" ? [
+        "  line Rail=segment(start: Crossing, end:(X+10,31))",
+        "  line Axis = segment(start:(5,-5), end:(5,5))",
+        "  point Crossing = intersection(line1: Rail, line2: Axis, index: 0, extensions: false)"
+      ] : [`  line Rail=segment(start:(X,31), end:(X+10,31)${draftF12Probe === "hidden" ? ", visible:false" : ""})`]),
+      "  export { Out: Rail }", "}",
+      "example {", "  group One {", "    instance Demo = Face(X:14)", "  }",
+      "  group Two {", "    instance Demo = Face(X:47)", "  }",
+      "  group Work {", "    instance Demo = Face(X:81)", "    instance Saved = lib::M(y:48)",
+      "    point A=coordinate(x:0,y:8)", "    line L=segment(start:(0,2),end:(10,2))",
+      ...(draftF12Probe === "different-hole"
+        ? ["    line Unfinished=segment(start: <?>, end: A)", "    point Dependent = offset(from: Unfinished#start, dx: 0, dy: 0)"]
+        : [
+          `    transformCopy Copy(startPoint: A, endPoint: A, parts: [Top: ${draftF12Probe === "complete" ? "L" : "<?>"}])`,
+          "    point Dependent = offset(from: Copy.Top#start, dx: 0, dy: 0)"
+        ]), "  }", "}"
+    ].join("\n") : publicExampleCopy ? [
       "nui 1", ...(publicExampleLocal ? [] : ['import "./library.nui" as lib']),
       "line Rail = segment(start:(0,-20),end:(10,-20))",
       "module Face(y: number) {",
@@ -3419,7 +3442,13 @@ describe("VS Code production document lifecycle", () => {
           return true;
         });
       }
-      const handle = messageHandlerFor(panel);
+      const primary = rawMessageHandlerFor(panel);
+      const handle = !draftF12Probe ? messageHandlerFor(panel) : async (message: unknown) => {
+        const latest = rawMessageHandlerFor(panel!);
+        if (latest === primary) return messageHandlerFor(panel!)(message);
+        await primary(message);
+        await latest(message);
+      };
       const layerHandlers = panel.webview.onDidReceiveMessage.mock.calls.map(([listener]) =>
         listener as (message: unknown) => Promise<void> | void);
       const toHost: VscodeToExtensionMessage[] = [];
@@ -3736,6 +3765,307 @@ describe("VS Code production document lifecycle", () => {
         expect(editor.edit).not.toHaveBeenCalled();
         expect(document.getText()).toBe(exampleCopyProbe === "stale-source" ? newText : source);
         expect(errors).toEqual([]);
+        return;
+      }
+      if (draftF12Probe) {
+        const formal = draftF12Probe === "complete";
+        const focus = vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+        const previousGroups = mocks.tabGroupsForDefinition;
+        const previousActiveGroup = mocks.historyActiveGroupOverride;
+        const canvasInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        const canvasTab = { input: canvasInput };
+        const sourceTab = { input: new mocks.TabInputText(document.uri) };
+        const canvasGroup = { ...mockTabGroup(1,true), tabs:[canvasTab], activeTab:canvasTab };
+        const sourceGroup = { ...mockTabGroup(3,true), tabs:[sourceTab], activeTab:sourceTab };
+        const focusCanvas = () => {
+          mocks.tabGroupsForDefinition = [canvasGroup, sourceGroup];
+          mocks.historyActiveGroupOverride = canvasGroup;
+          mocks.activeTabInput = canvasInput;
+          panel!.active = true;
+          emitTabsChange();
+          emitPanelViewState(panel!);
+          viewport.focus();
+        };
+        const focusSource = () => {
+          mocks.historyActiveGroupOverride = sourceGroup;
+          mocks.activeTabInput = sourceTab.input;
+          mocks.activeTextEditor = editor;
+          panel!.active = false;
+          emitTabsChange();
+          emitPanelViewState(panel!);
+          emitActiveEditorChange(editor);
+          return editor;
+        };
+        const nativeF12 = async () => {
+          const manifest = JSON.parse(await readFile("vscode-extension/package.json","utf8")).contributes;
+          const context = {
+            activeWebviewPanelId: "nuinuiCAD.canvas", inputFocus: false, terminalFocus: false,
+            nuinuiCAD: Object.fromEntries([
+              "canvasHasSelection", "canvasHasMultipleSelection", "canvasCanDefineGeneratedSelection",
+              "canvasCanExplainOverlap", "canvasCanExplainMissingDefinition", "canvasCanExplainEmptyDefinition",
+              "canvasCanExplainMultiDefinition", "webviewEditableFocus"
+            ].map(key => [key, latestContextValueFor("nuinuiCAD." + key) === true]))
+          };
+          const binding = manifest.keybindings.filter((item: { key: string; when: string }) =>
+            item.key === "f12" && runInNewContext(item.when, context, {timeout:100}) === true).at(-1);
+          expect(binding).toBeDefined();
+          fireEvent.keyDown(viewport, {key:"F12",code:"F12"});
+          await commandHandlerFor(binding.command)!(binding.args);
+          return binding.command as string;
+        };
+        try {
+          const native = document as unknown as vscode.TextDocument;
+          if (draftF12Probe === "cycle") {
+            const diagnostics = await vi.waitFor(() => {
+              const state = graphHost.diagnosticsStateFor(native);
+              if (state.status !== "current" || state.owner !== "multi-document") throw Error("No current saved graph");
+              return state;
+            });
+            // Independently prove the fixture's cycle without the draft's
+            // separate marker diagnostic or saved-Module loading in the way.
+            const module = source.slice(source.indexOf("export module Face"), source.indexOf("example {")).replace("export module", "module");
+            const cyclic = compileDslDocument(`nui 1\n${module}instance Draw = Face(X:14)`);
+            expect(cyclic.diagnostics.map(d => d.code)).toContainEqual(expect.stringMatching(/cycl/));
+            expect(cyclic.document).toBeNull();
+            expect(diagnostics.snapshot.diagnostics.some(d => d.severity === "error")).toBe(true);
+            expect(diagnostics.snapshot.compiled?.unassignedReferenceDraft).toBeUndefined();
+            await act(async () => { focusCanvas(); await nativeF12(); });
+            await settleDeliveredTransport();
+            expect(editor.revealRange).not.toHaveBeenCalled();
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(document.getText()).toBe(source);
+            return;
+          }
+          const semantic = await vi.waitFor(async () => {
+            const state = graphHost.diagnosticsStateFor(native);
+            if (state.status !== "current" || state.owner !== "multi-document" || !state.snapshot.compiled) throw Error("No current graph compile");
+            const c = state.snapshot.compiled;
+            if (!formal && !c.unassignedReferenceDraft) throw Error("No authoring draft");
+            return state;
+          }, {timeout:3500});
+          expect(semantic.snapshot.graph.dependencyFingerprints.size).toBe(1);
+          expect(semantic.snapshot.compiled!.document === null).toBe(!formal);
+          const frame = await vi.waitFor(() => {
+            const response = toView.findLast((m): m is Response => m.type === "rustEvaluationResponse" &&
+              ((m.payload as EvaluationPayload).computedGeometry.filter(shape => shape.kind === "line" && shape.name === "Rail").length === 3));
+            if (!response) {
+              throw Error("Missing real current Rail frame "+JSON.stringify({
+                rust:toView.filter(m=>m.type==="rustEvaluationResponse").map(m=>(m.payload as EvaluationPayload).computedGeometry.map(g=>[g.name,g.kind])),
+                host:toHost.map(m=>m.type), view:toView.map(m=>m.type)
+              }));
+            }
+            return response.payload as EvaluationPayload;
+          }, {timeout:4000});
+          const all = frame.computedGeometry.filter(shape => shape.kind === "line" && shape.name === "Rail");
+          expect(new Set(all.map(shape => shape.elementId)).size).toBe(3);
+          const selectedX = draftF12Probe === "fresh-two" ? 47 : 14;
+          const rail = all.find(shape => shape.kind === "line" && shape.start.x === selectedX);
+          const homonym = all.find(shape => shape.kind === "line" && shape.start.x !== selectedX);
+          if (!rail || !homonym) throw Error("Missing distinct Rail occurrences");
+          const startDraftPick = async () => {
+            const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "started").length;
+            const from = source.indexOf("<?>"), to = from + 3;
+            const start = document.positionAt(from), end = document.positionAt(to);
+            Object.assign(editor.selection, { anchor:start,active:end,start,end,isEmpty:false });
+            editor.selections = [editor.selection];
+            mocks.activeTextEditor = editor;
+            mocks.activeTabInput = new mocks.TabInputText(document.uri);
+            await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
+            await vi.waitFor(() => expect(toHost.filter(m => m.type === "referencePickResult" && m.status === "started")).toHaveLength(before + 1), {timeout:3000});
+            viewport.focus();
+          };
+          const dismissDraftPick = async (escape: boolean, afterDelivery?: () => void) => {
+            const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "canceled").length;
+            const focusRestorations = mocks.showTextDocument.mock.calls.length;
+            await act(async () => {
+              if (escape) fireEvent.keyDown(viewport, {key:"Escape",code:"Escape"});
+              else fireEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+            });
+            const result = await vi.waitFor(() => {
+              const cancellations = toHost.filter(m => m.type === "referencePickResult" && m.status === "canceled");
+              expect(cancellations).toHaveLength(before + 1);
+              return cancellations.at(-1);
+            });
+            expect(result).toMatchObject({ status: "canceled" });
+            if (escape) expect(result).toHaveProperty("dismissedByEscape", true);
+            else expect(result).not.toHaveProperty("dismissedByEscape");
+            afterDelivery?.();
+            // Posting the cancellation is not the Host accepting it. Its
+            // existing focus restoration occurs only after receipt admission.
+            await vi.waitFor(() => expect(mocks.showTextDocument.mock.calls.length).toBeGreaterThan(focusRestorations));
+            await settleDeliveredTransport();
+          };
+          if (!formal && draftF12Probe !== "never-started") {
+            if (draftF12Probe === "fresh-early-escape") {
+              let startVerificationEntered = false;
+              let releaseStart = () => {};
+              const startGate = new Promise<void>(resolve => { releaseStart = resolve; });
+              const original = graphHost.unassignedReferencePickSemanticSnapshotFor.bind(graphHost);
+              const startedGate = vi.spyOn(graphHost, "unassignedReferencePickSemanticSnapshotFor").mockImplementation(async (...args) => {
+                if (!startVerificationEntered && toHost.some(m => m.type === "referencePickResult" && m.status === "started")) {
+                  startVerificationEntered = true;
+                  await startGate;
+                }
+                return original(...args);
+              });
+              try {
+                await startDraftPick();
+                await vi.waitFor(() => expect(startVerificationEntered).toBe(true));
+                await dismissDraftPick(true, releaseStart);
+              } finally {
+                releaseStart();
+                startedGate.mockRestore();
+              }
+            } else {
+              await startDraftPick();
+            }
+            if (draftF12Probe === "pick-active") {
+              mocks.showTextDocument.mockClear();
+              editor.revealRange.mockClear();
+              await act(async () => { focusCanvas(); await nativeF12(); });
+              await settleDeliveredTransport();
+              expect(mocks.showTextDocument).not.toHaveBeenCalled();
+              expect(editor.revealRange).not.toHaveBeenCalled();
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(document.getText()).toBe(source);
+              expect(toHost.some(m => m.type === "referencePickResult" && (m.status === "confirmed" || m.status === "canceled"))).toBe(false);
+              await dismissDraftPick(true);
+              return;
+            }
+            if (draftF12Probe !== "fresh-early-escape") await dismissDraftPick(draftF12Probe !== "cancel-button");
+            if (draftF12Probe === "restart") {
+              await startDraftPick();
+              await dismissDraftPick(false);
+            }
+          }
+          mocks.showTextDocument.mockClear();
+          editor.viewColumn = 3;
+          mocks.showTextDocument.mockImplementation(async (opened, options) =>
+            opened === document && options.viewColumn === 3 ? focusSource() : undefined);
+          editor.revealRange.mockClear();
+          await act(async () => { focusCanvas(); });
+          const coords = worldToScreen({x:selectedX+5,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+          await act(async () => {
+            fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:coords.x,clientY:coords.y,pointerId:2699});
+            fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:coords.x,clientY:coords.y,pointerId:2699});
+          });
+          if (draftF12Probe === "hidden") {
+            expect(frame.effectiveVisibleElementIds).not.toContain(rail.elementId);
+            expect(useCadUiStore.getState().selectedElementId).not.toBe(rail.elementId);
+            await act(async () => { await nativeF12(); });
+            await settleDeliveredTransport();
+            expect(mocks.showTextDocument).not.toHaveBeenCalled();
+            expect(editor.revealRange).not.toHaveBeenCalled();
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(document.getText()).toBe(source);
+            return;
+          }
+          await vi.waitFor(() => expect(useCadUiStore.getState().selectedElementId).toBe(rail.elementId));
+          await settleDeliveredTransport();
+          holdOrdinaryDefinitionResponse = !formal && !draftF12Probe.startsWith("fresh");
+          await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasHasSelection")).toBe(true));
+          await act(async () => { expect(await nativeF12()).toBe("nuinuiCAD.goToSourceDefinition"); });
+          if (draftF12Probe === "never-started" || draftF12Probe === "cancel-button" ||
+              draftF12Probe === "restart" || draftF12Probe === "different-hole") {
+            await settleDeliveredTransport();
+            expect(toHost.some(m => m.type === "canvasSourceDefinitionShortcutProof")).toBe(true);
+            expect(toView.some(m => m.type === "canvasSourceDefinitionRequest")).toBe(false);
+            expect(mocks.showTextDocument).not.toHaveBeenCalled();
+            expect(editor.revealRange).not.toHaveBeenCalled();
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(document.getText()).toBe(source);
+            return;
+          }
+          const request = await vi.waitFor(() => {
+            const request = toView.findLast(m => m.type === "canvasSourceDefinitionRequest");
+            if (!request) throw Error(JSON.stringify({toHost:toHost.map(m=>m.type),toView:toView.map(m=>m.type),errors:mocks.showErrorMessage.mock.calls,
+              pro:toHost.findLast(m=>m.type==="canvasSourceDefinitionShortcutProof"),
+              observation: toHost.findLast(m=>m.type==="canvasObservationPublication"),
+              active:window.document.activeElement===viewport, focused:window.document.hasFocus(),panel:panel?.active}));
+            return request;
+          }, {timeout:3000});
+          expect(request.selectedRuntimeElementId).toBe(rail.elementId);
+          if (holdOrdinaryDefinitionResponse) {
+            const response = await vi.waitFor(() => {
+              if (!heldOrdinaryDefinitionResponse) throw Error("No actual Webview proof to hold");
+              return heldOrdinaryDefinitionResponse;
+            });
+            expect(response.runtimeElementId).toBe(rail.elementId);
+            expect(response.partialGraph).toMatchObject({
+              rootDocumentId: String(semantic.snapshot.graph.rootDocumentId),
+              graphRevision: semantic.snapshot.graphRevision,
+              sourceRevision: semantic.snapshot.graph.rootSource.sourceRevision,
+              evaluationRequestId: expect.any(Number)
+            });
+            if (draftF12Probe === "saved" || draftF12Probe === "focus") {
+              let entered = false;
+              let resume = () => {};
+              const pending = new Promise<void>(resolve => { resume = resolve; });
+              const original = graphHost.verifySavedUnassignedPickGraph.bind(graphHost);
+              const hold = vi.spyOn(graphHost,"verifySavedUnassignedPickGraph").mockImplementationOnce(async (...args) => {
+                entered = true;
+                await pending;
+                return original(...args);
+              });
+              try {
+                const delivering = handle(response);
+                await vi.waitFor(() => expect(entered).toBe(true));
+                if (draftF12Probe === "saved") await writeFile(libraryPath, library + "// intervening saved bytes\n");
+                else {
+                  await act(async () => { focusSource(); focusCanvas(); });
+                  await settleDeliveredTransport();
+                }
+                resume();
+                await act(async () => { await delivering; });
+              } finally {
+                resume();
+                hold.mockRestore();
+              }
+              await settleDeliveredTransport();
+              expect(mocks.showTextDocument).not.toHaveBeenCalled();
+              expect(editor.revealRange).not.toHaveBeenCalled();
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(document.getText()).toBe(source);
+              return;
+            } else if (draftF12Probe === "source") {
+              await act(async () => {
+                document.setSourceText(source+"\n// intervening Source edit"); document.version++; document.isDirty=true; emitDocumentChange(document);
+              });
+              await settleDeliveredTransport();
+            }
+            if (draftF12Probe === "stale-selection") {
+              const p = worldToScreen({x:52,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+              await act(async () => {
+                fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:2700});
+                fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:p.x,clientY:p.y,pointerId:2700});
+              });
+              await vi.waitFor(() => expect(useCadUiStore.getState().selectedElementId).toBe(homonym.elementId));
+              await settleDeliveredTransport();
+            }
+            await act(async () => {
+              const stamp = response.partialGraph;
+              if (draftF12Probe === "forged") await handle({...response,runtimeElementId:homonym.elementId});
+              else if (draftF12Probe === "old-eval" && stamp) await handle({...response,partialGraph:{...stamp,evaluationRequestId:stamp.evaluationRequestId-1}});
+              else await handle(response);
+            });
+            await settleDeliveredTransport();
+            expect(mocks.showTextDocument).not.toHaveBeenCalled();
+            expect(editor.revealRange).not.toHaveBeenCalled();
+          } else {
+            const from = source.indexOf("Rail=segment");
+            await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({start:document.positionAt(from),end:document.positionAt(from+4)}), expect.anything()
+            ), {timeout:3000});
+            expect(mocks.showTextDocument.mock.calls.map(([doc]) => doc)).toEqual([document]);
+          }
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(document.getText()).toBe(draftF12Probe === "source" ? source+"\n// intervening Source edit" : source);
+          expect(errors).toEqual([]);
+        } finally {
+          focus.mockRestore();
+          mocks.historyActiveGroupOverride = previousActiveGroup;
+          mocks.tabGroupsForDefinition = previousGroups;
+        }
         return;
       }
       const readReadyResponse = () => vi.waitFor(() => {

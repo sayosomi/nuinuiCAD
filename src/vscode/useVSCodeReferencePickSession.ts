@@ -600,11 +600,13 @@ export const useVSCodeReferencePickSession = ({
   const copy = useCallback(() => explicit("copy"), [explicit]);
   const insert = useCallback(() => explicit("explicit-edit"), [explicit]);
 
-  const cancel = useCallback(() => {
+  const cancel = useCallback((reason?: "escape") => {
     const current = sessionRef.current;
     if (!current || !api) return;
     const canceled = cancelVscodeReferencePickCanvasSession(current);
-    if (canceled.result) api.postMessage(canceled.result);
+    const result = canceled.result;
+    api.postMessage(reason === "escape" && result.status === "canceled"
+      ? { ...result, dismissedByEscape: true } : result);
     replaceSession(null);
   }, [api, replaceSession]);
 

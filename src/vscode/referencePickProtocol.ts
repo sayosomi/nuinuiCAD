@@ -112,9 +112,10 @@ export type VscodeReferencePickConfirmedResult =
       property: NumericComputedGeometryProperty;
     });
 
-export type VscodeReferencePickTerminalResult = VscodeReferencePickResultBase & {
-  status: "canceled" | "stale" | "rejected";
-};
+export type VscodeReferencePickTerminalResult = VscodeReferencePickResultBase & (
+  | { status: "canceled"; dismissedByEscape?: true }
+  | { status: "stale" | "rejected" }
+);
 
 export type VscodeReferencePickExplicitResult = VscodeReferencePickResultBase & {
   status: "explicit-edit" | "copy";

@@ -55,6 +55,7 @@ import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../
 import { analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument, NormalizedSourceRange } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
+import { canvasDraftSourceDefinitionTarget } from "./canvasDraftSourceDefinition";
 import { RustEvaluationProcess } from "./rustEvaluationProcess";
 import { RustEvaluationProcessOwner } from "./rustEvaluationProcessOwner";
 import {
@@ -336,6 +337,8 @@ type DocumentSession = VscodeWebviewSessionBase & {
     focus?: ReturnType<typeof generatedDefinitionFocusFor>;
     noticeIsCurrent?: (runtimeElementId: string, documentVersion: number) => boolean;
     ordinaryNoticeGraph?: VscodeMultiDocumentDiagnosticSnapshot["graph"];
+    draftShortcut?: true;
+    draftFocus?: ReturnType<typeof generatedDefinitionFocusFor>;
     ordinarySelectionIsCurrent?: () => boolean;
     received?: true;
     confirmGenerated?: () => Promise<void>;
@@ -3728,8 +3731,8 @@ export const activate = (
     if (!sourceDefinitionRequestIsCurrent()) return;
     const beginInactiveTransfer = (document: vscode.TextDocument, placement: CanvasDefinitionPlacement) => {
       // A delayed Host lookup must not open Source or replace a newer focus guard.
-      if (!placement.group || !sourceDefinitionRequestIsCurrent()) return undefined;
-      const focus = generatedDefinitionFocusFor(session.panel);
+      if ((!placement.group && !pending.draftShortcut) || !sourceDefinitionRequestIsCurrent()) return undefined;
+      const focus = pending.draftShortcut ? pending.draftFocus : generatedDefinitionFocusFor(session.panel);
       if (!focus?.beginTransfer(document, placement)) return undefined;
       inactiveDefinitionTransfer = { requestId: message.requestId, focus };
       return focus;
@@ -3742,7 +3745,47 @@ export const activate = (
       const documentVersion = message.documentVersion;
       const noticeIsCurrent = () => pending.noticeIsCurrent?.(runtimeElementId, documentVersion) === true;
       let dirtyDependency: CanvasDefinitionDirtyDependencyProof | undefined;
-      const resolved = pending.ordinaryNoticeGraph && noticeIsCurrent()
+      const resolveDraft = async (): Promise<VscodeCanvasSourceDefinitionTarget | undefined> => {
+        const stamp = message.partialGraph;
+        const escaped = referencePickFeature.currentDraftEscapeFor(session.document);
+        if (!pending.draftShortcut || !stamp || !escaped ||
+            ordinaryDefinitionObservation(session)?.selectedElementIds[0] !== runtimeElementId) return;
+        const current = () => {
+          if (!sourceDefinitionRequestIsCurrent() || activeVscodeMultiDocumentHost() !== activeHost ||
+              !escaped() || referencePickFeature.isActiveFor(session.document) || pending.draftFocus?.observe() !== true ||
+              ordinaryDefinitionObservation(session)?.selectedElementIds[0] !== runtimeElementId) return null;
+          const state = activeHost.diagnosticsStateFor(session.document);
+          if (state?.status !== "current" || state.owner !== "multi-document") return null;
+          const runtime = currentCanvasGraphRuntimePublicationFor(session.document, state)?.canvasRuntime;
+          const accepted = currentCanvasReferenceCopyGraph(session, { graph: stamp });
+          if (!runtime?.unassignedReferenceDraft || !runtime.evaluationOnly || !runtime.partialEvaluation ||
+              !accepted || accepted.compiled !== state.snapshot.compiled) return null;
+          return { snapshot: state.snapshot, accepted };
+        };
+        const authority = current();
+        if (!authority) return;
+        const { snapshot, accepted } = authority;
+        const evaluation = accepted.result.decoded ??= evaluationPayloadToResult(accepted.result.payload);
+        const target = canvasDraftSourceDefinitionTarget(accepted.compiled, snapshot.graph, evaluation, runtimeElementId);
+        if (!target) return;
+        const rootIsCurrent = () => {
+          const now = current();
+          return now?.snapshot === snapshot && now.accepted.result === accepted.result;
+        };
+        const check = async () => {
+          if (!rootIsCurrent()) return false;
+          const saved = await activeHost.verifySavedUnassignedPickGraph(session.document, snapshot);
+          return Boolean(saved?.() && rootIsCurrent());
+        };
+        if (!await check()) return;
+        return {
+          normalizedSource: snapshot.graph.rootSource.normalizedSource, sourceIdentity: target.source, range: target.range,
+          targetUri: session.document.uri, rootAuthorityIsCurrent: rootIsCurrent, revalidateSourceAuthority: check
+        };
+      };
+      const resolved = pending.draftShortcut || message.partialGraph
+        ? { handled: true as const, value: await resolveDraft() }
+        : pending.ordinaryNoticeGraph && noticeIsCurrent()
         ? await activeHost.canvasSourceDefinitionFor(session.document, runtimeElementId, {
           requireCurrentSnapshot: false,
           expectedDirtyDependencyGraph: pending.ordinaryNoticeGraph,
@@ -3785,7 +3828,7 @@ export const activate = (
         const placement = canvasDefinitionPlacementFor(targetDocument, session.document);
         const deferredSelection = redirected || rootSource !== undefined || placement.group || pending.ordinarySelectionIsCurrent !== undefined;
         const focus = beginInactiveTransfer(targetDocument, placement);
-        if (placement.group && !focus) return;
+        if ((placement.group || pending.draftShortcut) && !focus) return;
         let editor: vscode.TextEditor | undefined;
         try {
           editor = await vscode.window.showTextDocument(targetDocument, {
@@ -6213,6 +6256,21 @@ export const activate = (
       return {
         document: matchingSession.document,
         panel: matchingSession.panel,
+        captureDraftEscapeFence: semantic => {
+          const doc = matchingSession.document;
+          const publication = currentCanvasGraphRuntimePublicationFor(doc);
+          const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(matchingSession.surfaceFeedbackSession);
+          const runtime = publication?.canvasRuntime;
+          if (!incarnationId || !publication || !runtime?.unassignedReferenceDraft || !runtime.partialEvaluation ||
+              !runtime.evaluationOnly || publication.documentVersion !== semantic.documentVersion ||
+              publication.graph.rootDocumentId !== semantic.rootDocumentId || publication.graph.revision !== semantic.graphRevision ||
+              publication.graph.rootSource.sourceRevision !== semantic.sourceRevision ||
+              publication.graph.rootSource.normalizedSource !== semantic.sourceText) return null;
+          return () => sessions.get(key, "canvas") === matchingSession && matchingSession.document === doc &&
+            matchingSession.inFlightCanvasHistory === null &&
+            surfaceFeedbackDiagnostics.isConfirmedIncarnation(matchingSession.surfaceFeedbackSession, incarnationId) &&
+            currentCanvasGraphRuntimePublicationFor(doc) === publication;
+        },
         verifyPreparedGraph: async semantic => {
           const doc = matchingSession.document;
           const host = activeVscodeMultiDocumentHost();
@@ -6624,6 +6682,8 @@ export const activate = (
     // A settled missing graph never grants a navigation request, including a stale
     // enablement or a refusal that becomes ineligible while its proof is checked.
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+    if (publication?.status === "current" && publication.canvasRuntime?.unassignedReferenceDraft &&
+        !referencePickFeature.currentDraftEscapeFor(session.document)) return;
     if (publication?.status === "current" && !publication.graph.valid &&
         publication.graph.edges.some(edge => edge.status === "failed" && edge.failureReason === "missing")) {
       if (context === undefined) requestCanvasRefusal(session, "source-definition", "missing-dependency");
@@ -6722,7 +6782,9 @@ export const activate = (
             observation.compiledDocumentRevision === ordinaryNoticeGraph.graphRevision &&
             ordinaryDefinitionGraph(session)?.graph === ordinaryNoticeGraph.graph));
     session.pendingSourceDefinitionRequest = {
-      requestId, generated, focus, noticeIsCurrent, ordinaryNoticeGraph: ordinaryNoticeGraph?.graph, ordinarySelectionIsCurrent
+      requestId, generated, focus, noticeIsCurrent, ordinaryNoticeGraph: ordinaryNoticeGraph?.graph, ordinarySelectionIsCurrent,
+      ...(!generated && shortcutProbeId !== undefined && publication?.status === "current" &&
+        publication.canvasRuntime?.unassignedReferenceDraft ? { draftShortcut: true as const, draftFocus: noticeFocus } : {})
     };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
@@ -7011,6 +7073,14 @@ export const activate = (
   const goToSourceDefinitionCommand = vscode.commands.registerCommand(
     "nuinuiCAD.goToSourceDefinition", (context?: unknown) => {
       if (isCanvasDefinitionShortcut(context)) {
+        const session = canvasDefinitionShortcutSession();
+        // Both native F12 bindings must correlate a draft request with the
+        // renderer key receipt. Do not change the completed/generated route.
+        if (session && !session.generatedSelection &&
+            currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft) {
+          goToSourceDefinitionFromCanvasShortcut();
+          return;
+        }
         retireCanvasDefinitionShortcut();
         goToSourceDefinition();
       } else goToSourceDefinition(context);

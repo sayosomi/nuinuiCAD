@@ -1348,6 +1348,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         useCadUiStore.getState().activePickModeSession || referencePickActiveRef.current
       )
     });
+    const dismissReferencePickByEscape = useCallback(() => cancelReferencePick("escape"), [cancelReferencePick]);
     referencePickActiveRef.current = referencePickSession !== null;
     const effectivePickModeActive = Boolean(activePickModeSession || referencePickSession);
     const canvasModalMode = canvasModalModeFor({
@@ -2939,7 +2940,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           onSelect={selectReferencePick}
           onSelectNumericProperty={selectReferencePickNumericProperty}
           onConfirm={confirmReferencePick}
-          onCancel={cancelReferencePick}
+          onCancel={dismissReferencePickByEscape}
           presentation={canvasPresentationAdapter}
         />
       ) : undefined,
@@ -3180,6 +3181,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       copyReferencePick,
       insertReferencePick,
       cancelReferencePick,
+      dismissReferencePickByEscape,
       postCanvasPointerPosition,
       postCanvasReferenceCopy,
       hostRootDocumentId,

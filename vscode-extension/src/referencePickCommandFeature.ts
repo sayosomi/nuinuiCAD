@@ -86,6 +86,7 @@ export type VscodeReferencePickCanvasEndpoint = {
   document: vscode.TextDocument;
   panel: vscode.WebviewPanel;
   isAuthoritativeReady: () => boolean;
+  captureDraftEscapeFence?: (semantic: VscodeMultiDocumentLanguageSemanticSnapshot) => (() => boolean) | null;
   verifyPreparedGraph?: (semantic: VscodeMultiDocumentLanguageSemanticSnapshot) => Promise<(() => boolean) | null>;
   evaluatePreparedGraph?: (
     semantic: VscodeMultiDocumentLanguageSemanticSnapshot,
@@ -110,6 +111,8 @@ type ActiveReferencePick = {
   terminalGraph?: NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["terminalReferencePickGraphFor"]>>>;
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
   requiresPublishedPointGraph?: true;
+  startedDraftEscapeFence?: () => boolean;
+  draftStartHandling?: Promise<void>;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
   initialNumericPropertyDraft?: VscodeReferencePickNumericPropertyDraft;
   expectedTargetProof?: VscodeReferencePickTargetProof;
@@ -1038,7 +1041,13 @@ export const registerVscodeReferencePickFeature = ({
   ) => VscodeReferencePickCanvasEndpoint | null | Promise<VscodeReferencePickCanvasEndpoint | null>;
   displayLanguageFor?: () => string;
   rustTransport?: RustEvaluationTransport;
-}): vscode.Disposable => {
+}): vscode.Disposable & {
+  isActiveFor: (document: vscode.TextDocument) => boolean;
+  currentDraftEscapeFor: (document: vscode.TextDocument) => (() => boolean) | null;
+} => {
+  // Temporary, read-only authority: the same genuinely started Pick, scope,
+  // source and Canvas frame. Reopening any Pick retires the earlier receipt.
+  const draftEscapeByDocument = new WeakMap<vscode.TextDocument, () => boolean>();
   let nextRequestId = 1;
   let active: ActiveReferencePick | null = null;
   let contextUpdate: Promise<void> = Promise.resolve();
@@ -1411,7 +1420,18 @@ export const registerVscodeReferencePickFeature = ({
     }
   };
 
+  const picksNamedDraftTransformPart = (current: ActiveReferencePick): boolean => {
+    const proof = current.graphPickResult?.targetProof;
+    const targets = current.graphSemantic?.compiled.graphUnassignedReferenceTargets;
+    const markers = proof && targets?.size === 1 ? targets.get(proof.sourceAnchor.statementIndex) : undefined;
+    const marker = markers?.length === 1 ? markers[0] : undefined;
+    return !!(marker && proof?.oldText === "<?>" && marker.label === "parts" &&
+      marker.structuredSlot?.field === "source" && marker.structuredSlot.name &&
+      marker.range.from === proof.range.from && marker.range.to === proof.range.to);
+  };
+
   const attachActive = (current: ActiveReferencePick): void => {
+    draftEscapeByDocument.delete(current.editor.document);
     active = current;
     current.webviewDisposable = current.endpoint.panel.webview.onDidReceiveMessage((message: unknown) => {
       if (active !== current || typeof message !== "object" || message === null || !("type" in message)) return;
@@ -1421,7 +1441,20 @@ export const registerVscodeReferencePickFeature = ({
         return;
       }
       if (typed.type === "referencePickResult") {
-        void handleReferencePickResult(message as VscodeReferencePickResult).catch(() => {
+        const result = message as VscodeReferencePickResult;
+        const scopedDraft = result.requestId === current.requestId && picksNamedDraftTransformPart(current);
+        // The overlay may send Escape while the preceding, already-delivered
+        // started result is still being validated against saved dependencies.
+        // Do not let that cancel retire the bridge before start is accepted.
+        const waitingForStart = scopedDraft && result.status === "canceled" && result.dismissedByEscape === true
+          ? current.draftStartHandling : undefined;
+        const handling = waitingForStart
+          ? waitingForStart.then(async () => { if (active === current) await handleReferencePickResult(result); })
+          : handleReferencePickResult(result);
+        if (scopedDraft && result.status === "started" && !current.draftStartHandling) {
+          current.draftStartHandling = handling;
+        }
+        void handling.catch(() => {
           if (active !== current) return;
           cancelActive();
           void vscode.window.showErrorMessage(referencePickTranslatorFor(displayLanguageFor())("referencePick.candidateUnavailable"));
@@ -1479,6 +1512,10 @@ export const registerVscodeReferencePickFeature = ({
     const outcome = await bridge.handleResult(result);
     if (active !== current) return;
     if (outcome === "started") {
+      const semantic = current.graphSemantic;
+      if (semantic && picksNamedDraftTransformPart(current)) {
+        current.startedDraftEscapeFence = current.endpoint.captureDraftEscapeFence?.(semantic) ?? undefined;
+      }
       current.endpoint.panel.reveal(vscode.ViewColumn.Beside, false);
       return;
     }
@@ -1491,6 +1528,12 @@ export const registerVscodeReferencePickFeature = ({
       return;
     }
     if (outcome === "canceled") {
+      const fence = current.startedDraftEscapeFence;
+      if (result.status === "canceled" && result.dismissedByEscape === true && fence?.()) {
+        const document = current.editor.document;
+        const receipt = () => draftEscapeByDocument.get(document) === receipt && fence();
+        draftEscapeByDocument.set(document, receipt);
+      }
       clearActive(false);
       try {
         await vscode.window.showTextDocument(current.editor.document, {
@@ -1657,7 +1700,7 @@ export const registerVscodeReferencePickFeature = ({
 
   refreshContext();
 
-  return vscode.Disposable.from(
+  const subscriptions = vscode.Disposable.from(
     command,
     activeEditorListener,
     selectionListener,
@@ -1672,5 +1715,14 @@ export const registerVscodeReferencePickFeature = ({
       }
     }
   );
+  return {
+    dispose: () => subscriptions.dispose(),
+    isActiveFor: document => active !== null && sameDocument(active.editor.document, document),
+    currentDraftEscapeFor: document => {
+      const receipt = draftEscapeByDocument.get(document);
+      return receipt?.() ? receipt : null;
+    }
+  };
 };
+
 import { compileFormalOutputFor } from "@nuinuicad/nui-language/document";
