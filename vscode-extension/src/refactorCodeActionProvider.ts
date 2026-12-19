@@ -172,7 +172,8 @@ export const createNuiRefactorCodeActionProvider = ({
           ? normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.active)) : -1;
         const moveAuthority = exact.graphCoordinateCompiled ?? local?.compiled;
         if (moveRequested && moveAuthority) {
-          offerMove = authoredFromPointGroupMoveOfferAt(exact.source, moveAuthority, position) ?? true;
+          const authoredOffer = authoredFromPointGroupMoveOfferAt(exact.source, moveAuthority, position);
+          if (authoredOffer !== null) offerMove = authoredOffer && selections.length === 1 && selection.isEmpty;
         }
         if (rewriteRequested) {
           if (local && canRetargetGeometryReferenceAtSource({

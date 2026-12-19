@@ -27238,13 +27238,16 @@ describe("#2565 registered Move to Another Group", () => {
     }, text);
   });
 
-  it.each([false, true])("#2638 moves an authored from point only when Module order is preserved (nonadjacent: %s)",
-    async nonadjacent => {
+  it.each(["safe", "nonadjacent", "foreign destination", "saved dependency changed"] as const)(
+    "#2638 registered authored from point: %s", async scenario => {
+      const nonadjacent = scenario === "nonadjacent";
       const point = "    point DraftBase = from(source: FaceRef.Tip, visible: false)";
       const destination = ["    group Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
       const source = [
         "nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x: 1)",
-        "module Face() {", "  point Tip = coordinate(x: 7, y: 9)", "  export { Tip }", "}",
+        "module Face() {", "  point Tip = coordinate(x: 7, y: 9)",
+        "  group Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }",
+        "  export { Tip }", "}",
         "module Pattern(S: lib::Config) {", "  instance FaceRef = Face()", "  group Outer {",
         ...(nonadjacent ? [point, "    line Intervening = segment(start: (5, 6), end: (7, 8))", ...destination]
           : [...destination, point]),
@@ -27264,31 +27267,59 @@ describe("#2565 registered Move to Another Group", () => {
         const original = await capture(source);
         const provider = mocks.codeActionRegistrations.find(reg => reg.providedCodeActionKinds.includes("refactor.move"))?.provider as vscode.CodeActionProvider | undefined;
         expect(provider).toBeDefined();
+        const list = () => provider!.provideCodeActions(
+          native, undefined as never,
+          { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: "refactor.move" as unknown as vscode.CodeActionKind },
+          { isCancellationRequested: false } as vscode.CancellationToken
+        );
+        const move = expect.objectContaining({ command: expect.objectContaining({ command: "nuinuiCAD.moveElementToGroup" }) });
         const compilerEntries = vi.fn();
         setDslCompilerEntryObserverForTest(compilerEntries);
-        let actions;
         try {
-          actions = await provider?.provideCodeActions(
-            native, undefined as never,
-            { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: "refactor.move" as unknown as vscode.CodeActionKind },
-            { isCancellationRequested: false } as vscode.CancellationToken
-          );
+          expect(await list()).toContainEqual(move);
+          if (scenario === "safe") {
+            const caret = editor.selection;
+            const start = native.positionAt(native.offsetAt(caret.active) - 1);
+            editor.selection = { ...caret, anchor: start, start, isEmpty: false };
+            editor.selections = [editor.selection];
+            expect(await list()).not.toContainEqual(move);
+            await command();
+            expect(mocks.showQuickPick).not.toHaveBeenCalled();
+            editor.selection = caret;
+            editor.selections = [caret, { ...caret, active: start, anchor: start, start, end: start }];
+            expect(await list()).not.toContainEqual(move);
+            await command();
+            expect(mocks.showQuickPick).not.toHaveBeenCalled();
+            expect(editor.edit).not.toHaveBeenCalled();
+            editor.selections = [caret];
+            mocks.showWarningMessage.mockClear();
+            expect(await list()).toContainEqual(move);
+          }
         } finally {
           setDslCompilerEntryObserverForTest();
         }
         expect(compilerEntries).not.toHaveBeenCalled();
-        expect(actions).toContainEqual(expect.objectContaining({
-          command: expect.objectContaining({ command: "nuinuiCAD.moveElementToGroup" })
-        }));
         mocks.showQuickPick.mockImplementation(async (rows: readonly {label: string}[]) => {
+          expect(rows.some(row => row.label.endsWith("Foreign"))).toBe(false);
           const option = rows.find(row => row.label.endsWith("Destination"));
           expect(option).toBeDefined();
+          if (scenario === "foreign destination") {
+            const id = original.sourceLexicalNamespace?.allDeclarations.find(declaration =>
+              declaration.kind === "group" && declaration.name === "Foreign")?.statementId;
+            expect(id).toBeDefined();
+            return { label: "Foreign", destination: { id, path: ["Foreign"] } };
+          }
+          if (scenario === "saved dependency changed") {
+            await writeFile(libPath, library + "// changed after showQuickPick\n");
+          }
           return option;
         });
         await command();
-        if (nonadjacent) {
+        if (scenario !== "safe") {
+          expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
           expect(editor.edit).not.toHaveBeenCalled();
-          expect(mocks.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(/Module.+execution order/));
+          expect(mocks.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(nonadjacent
+            ? /Module.+execution order/ : /Source changed.+Nothing was moved/));
           expect(doc.getText()).toBe(source);
           return;
         }
@@ -27306,15 +27337,20 @@ describe("#2565 registered Move to Another Group", () => {
         });
         try {
           const evaluate = async (compiled: Awaited<ReturnType<typeof capture>>) => {
-            const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements, buildEvaluationOptions({
+            const payload = await rust.evaluate(compiled.document.elements, buildEvaluationOptions({
               compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
-            })));
+            }));
+            const result = evaluationPayloadToResult(payload);
+            const baseOrder = payload.instanceBaseGeometry;
+            expect(baseOrder && baseOrder.length >= 2).toBeTruthy();
+            expect(baseOrder?.filter(row => row.geometry.some(item => item.name === "DraftBase"))).toHaveLength(2);
             expect(result.errors).toEqual([]);
             const values = [...result.computedGeometry.values()].filter(g => g.kind === "point" && g.name === "Use");
             expect(values.map(g => g.kind === "point" ? [g.x, g.y] : []).sort((a,b) => a[0]! - b[0]!)).toEqual([[8,12],[12,12]]);
             return {
               usedIds: values.map(g => g.elementId),
-              baseOrder: compiled.moduleMaterialization?.instanceBaseGeometrySnapshots,
+              baseOrder,
+              compilerBaseOrder: compiled.moduleMaterialization?.instanceBaseGeometrySnapshots,
               execution: compiled.moduleMaterialization?.executionStatements.map(entry => [entry.runtimeElementId, entry.sourceStatementId])
             };
           };
