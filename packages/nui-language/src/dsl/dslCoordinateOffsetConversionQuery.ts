@@ -131,18 +131,38 @@ const sourcePointKey = (target: SourceTarget): string | null => {
   }
   return null;
 };
+/** Cheap eligibility common to the listed inverse and the plan. The
+ * planner still proves authored spelling, exact target and runtime identity. */
+const supportsCoordinateBase = (target: SourceTarget, moduleDefinitionId: string | null): boolean => {
+  const slot = sourcePointKey(target);
+  switch (target.kind) {
+    case "sourceGeometry": case "sourceGeometryProperty":
+      return target.category === "point" || !!slot;
+    case "parameter": case "parameterProperty":
+      return (target.geometryKind === "point" || !!slot) && target.definitionStatementId === moduleDefinitionId;
+    case "geometryValue": case "geometryValueProperty":
+      return target.declaredInterfaceType === "point" && !slot;
+    case "deferredModuleExport": case "deferredModuleExportProperty":
+      return true;
+    case "forGroupOccurrence": case "forGroupOccurrenceProperty":
+    case "collectionIndex": case "geometryCollectionIndexProperty":
+      return !moduleDefinitionId && !slot;
+    default:
+      return false;
+  }
+};
+
 const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, axis?: Axis): Pick<PointBase, "key" | "index" | "indexed" | "runtimeAnchor"> | null => {
+  if (!supportsCoordinateBase(target, call.moduleDefinitionId)) return null;
   const slot = sourcePointKey(target);
   const path = "stagePath" in target ? stage(target.stagePath) : stage();
   switch (target.kind) {
     case "sourceGeometryProperty": case "sourceGeometry": {
-      if (target.category !== "point" && !slot) return null;
       const id = call.compiled.statementMap.elementIdByStatementIndex.get(target.statementIndex);
       return { index: target.statementIndex, ...(id ? { runtimeAnchor: { id, path } } : {}),
         key: comparable(["source", target.identity ?? target.statementId, slot, path]) };
     }
     case "parameterProperty": case "parameter": {
-      if ((target.geometryKind !== "point" && !slot) || target.definitionStatementId !== call.moduleDefinitionId) return null;
       const analysis = call.compiled.moduleSemanticAnalysis ?? call.compiled.sourceSemanticAnalysis;
       const definition = analysis?.definitionsByStatementId.get(target.definitionStatementId);
       const parameter = definition?.parameters[target.parameterIndex];
@@ -154,7 +174,6 @@ const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, ax
         parameter.parameterIndex, slot, path]) };
     }
     case "geometryValueProperty": case "geometryValue": {
-      if (target.declaredInterfaceType !== "point" || slot) return null;
       const parsed = parseDslSourceReference(spelling);
       const namespace = call.compiled.sourceLexicalNamespace;
       const analysis = call.compiled.moduleSemanticAnalysis ?? call.compiled.sourceSemanticAnalysis;
@@ -193,7 +212,6 @@ const geometryKey = (call: PointCall, target: SourceTarget, spelling: string, ax
     }
     case "forGroupOccurrenceProperty": case "forGroupOccurrence":
     case "geometryCollectionIndexProperty": case "collectionIndex": {
-      if (call.moduleDefinitionId || slot) return null;
       const id = call.compiled.statementMap.elementIdByStatementIndex.get(call.index);
       if (!id) return null;
       const collection = target.kind === "geometryCollectionIndexProperty" || target.kind === "collectionIndex";
@@ -727,9 +745,10 @@ export const canConvertOffsetToCoordinateAt = (
   const statementId = compiled.statementMap.statementIdByStatementIndex?.get(index);
   if (!statementId || statement?.kind !== "element" || statement.construction !== "offset" ||
       statement.type !== "offsetPoint" || statement.extractPart || statement.opensBlock) return false;
-  const { geometry, scalar } = pointSemanticSites(compiled, statementId);
+  const { geometry, scalar, moduleDefinitionId } = pointSemanticSites(compiled, statementId);
   const input = offsetReference(geometry);
   if (!input?.reference.nameSpan || input.reference.coordinate ||
+      !supportsCoordinateBase(input.target, moduleDefinitionId) ||
       ("statementIndex" in input.target && input.target.statementIndex === index)) return false;
   const validAxis = (key: "dx" | "dy") => {
     const sites = scalar.filter(site => site.parameterKey === key);

@@ -78,3 +78,20 @@ it("#2620 omits inverse conversion when a scalar consumer uses an offset input t
   const caret = text.indexOf("point Target");
   expect(canConvertOffsetToCoordinateAt(source, compiled, caret, caret)).toBe(false);
 });
+
+it("#2620 distinguishes a supported endpoint from a valid but unsupported construction-input base", () => {
+  const text = [
+    "nui 1",
+    "point A = coordinate(x: 0, y: 0)",
+    "line Edge = segment(start: A, end: (5, 0))",
+    "point Endpoint = offset(from: Edge#end, dx: 1, dy: 0)",
+    "point B = offset(from: A, dx: 1, dy: 0)",
+    "point C = offset(from: B#input#from, dx: 2, dy: 0)"
+  ].join("\n");
+  const { source, compiled } = compile(text);
+  const endpoint = text.indexOf("point Endpoint"), c = text.indexOf("point C");
+  expect(canConvertOffsetToCoordinateAt(source, compiled, endpoint, endpoint)).toBe(true);
+  expect(planCoordinateOffsetConversion(source, compiled, endpoint, endpoint, "to-coordinate").status).toBe("planned");
+  expect(canConvertOffsetToCoordinateAt(source, compiled, c, c)).toBe(false);
+  expect(planCoordinateOffsetConversion(source, compiled, c, c, "to-coordinate")).toEqual({ status: "rejected", reason: "base" });
+});
