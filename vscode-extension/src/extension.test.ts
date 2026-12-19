@@ -32330,3 +32330,166 @@ it.each([
     finally { rust.dispose(); await rm(folder, { recursive: true, force: true }); }
   }
 });
+
+it.each(["round trip", "stale dependency", "duplicate", "imported"] as const)("#2642 native XY conversion preserves exact authored Bézier knots (%s)", async variant => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2642-"));
+  const path = join(folder, "root.nui"), libraryPath = join(folder, "library.nui");
+  const b = "knot(point: P, angle: 32, incoming: 3, outgoing: 4)";
+  const c = "knot(point: Q, angle: 42, incoming: 6, outgoing: 7)";
+  const line = [
+    "    curve Curve = bezier(",
+    "      start: A, end: D, startAngle: 0, startLength: 5, endAngle: 20, endLength: 5,",
+    `      intermediates: [${b}, ${variant === "duplicate" ? b : c}],`,
+    "    )"
+  ].join("\n");
+  const source = [
+    "nui 1", 'import "./library.nui" as lib', "module Pattern(X: number) {",
+    "  instance Marker = lib::Marker(X: X)",
+    "  group Outer {",
+    "    point A = coordinate(x: 0, y: 3)",
+    "    point B = from(source: Marker.Anchor)",
+    "    point P = offset(from: B, dx: 4, dy: 3, visible: false)",
+    "    point Q = coordinate(x: 21, y: 37)",
+    "    point D = coordinate(x: 40, y: 41)",
+    line,
+    "    transformCopy Shift(startPoint: A, endPoint: D, parts: [Copy: Curve])",
+    "  }", "}", "example {", "  instance First = Pattern(X: 6)", "  instance Second = Pattern(X: 9)", "}", ""
+  ].join("\n");
+  const library = ["nui 1", "export module Marker(X: number) {",
+    "  point Anchor = coordinate(x: X, y: 9)",
+    ...(variant === "imported" ? ["  point V = coordinate(x: 12, y: 13)",
+      "  point W = coordinate(x: 18, y: 20)",
+      "  curve Extra = bezier(start: Anchor, end: W, startAngle: 0, startLength: 5, endAngle: 20, endLength: 5, intermediates: [knot(point: V, angle: 15, incoming: 3, outgoing: 4)])"] : []),
+    "  export { Anchor: Anchor }", "}", ""].join("\n");
+  const document = documentFor(path, `file://${path}`, source);
+  document.languageId = "nui";
+  const raw = document.getText;
+  document.getText = (range?: vscode.Range) => range ? raw().slice(document.offsetAt(range.start), document.offsetAt(range.end)) : raw();
+  const native = document as unknown as vscode.TextDocument;
+  const editor = editorFor(document);
+  const caret = source.indexOf("P = offset");
+  const at = document.positionAt(caret);
+  editor.selection = { anchor: at, active: at, start: at, end: at };
+  editor.selections = [editor.selection];
+  const rust = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+  });
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(libraryPath, library);
+    mocks.evaluateRust = input => rust.evaluateInput(input);
+    context = setupAuthoredNativeGraph(editor, document);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      status:"current", owner:"multi-document", documentVersion:1
+    }));
+    const semantic = (await host.languageSemanticSnapshotFor(native))!;
+    expect(semantic?.compiled.diagnostics).toEqual([]);
+    const language = await import("@nuinuicad/nui-language");
+    const {proveCoordinateOffsetConversion} = await import("../../src/geometry/coordinateOffsetConversionProof");
+    const prior = semantic.compiled;
+    const proposal = language.planCoordinateOffsetConversion({normalizedSource:source,sourceRevision:semantic.sourceRevision},prior,caret,caret,"to-coordinate");
+    expect(proposal.status).toBe("planned");
+    if (proposal.status !== "planned") return;
+    const plan = proposal.plan;
+    const next = plan.candidate.spans.sourceMap.source;
+    const before = (d: typeof prior) => d.document?.elements.flatMap(el => el.type === "bezierCurve"
+      ? [{ id: el.id, name: el.name, ids: el.intermediatePoints.map(x => x.id) }] : []);
+    const local = (d: typeof prior) => before(d)?.filter(el => el.name === "Curve");
+    expect(local(prior)).toHaveLength(2);
+    const preservesKnots = variant === "round trip" || variant === "stale dependency";
+    if (preservesKnots) expect(local(plan.candidate)).toEqual(local(prior));
+    else expect(before(plan.candidate)).not.toEqual(before(prior));
+    expect(plan.before.moduleRuntimeContext?.graph.dependencyFingerprints)
+      .toEqual(plan.candidate.moduleRuntimeContext?.graph.dependencyFingerprints);
+    const proof = (transport: Parameters<typeof proveCoordinateOffsetConversion>[1] = input => rust.evaluateInput(input)) =>
+      proveCoordinateOffsetConversion(plan, transport, () => true);
+    expect(await proof()).toBe(preservesKnots ? "proven" : "runtime-mismatch");
+    if (variant === "round trip") {
+      const evaluate = (compiled: typeof plan.before) => evaluateElementsReference(
+        compiled.document.elements, buildEvaluationOptions({
+          compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+        })
+      );
+      const oldTs = evaluate(plan.before), newTs = evaluate(plan.candidate);
+      expect(oldTs.errors).toEqual([]);
+      expect(newTs.errors).toEqual([]);
+      expect(newTs.computedGeometry).toEqual(oldTs.computedGeometry);
+      expect([...newTs.computedGeometry.values()].filter(geometry => geometry.name === "Copy")).toHaveLength(2);
+      // The exact comparison still refuses a geometry mutation even when all
+      // unaffected canonical knot IDs are carried successfully.
+      let evaluations = 0;
+      expect(await proof(async input => {
+        const value = await rust.evaluateInput(input);
+        if (++evaluations === 2) {
+          const point = value.computedGeometry.find(g => g.kind === "point" && g.name === "A");
+          if (point?.kind !== "point" || !Object.is(point.x, 0)) throw new Error("Missing positive zero control");
+          point.x = -0;
+        }
+        return value;
+      })).toBe("runtime-mismatch");
+      expect(evaluations).toBe(2);
+      expect(before(plan.candidate)).toEqual(before(prior));
+    }
+    if (variant === "imported") {
+      expect(local(plan.candidate)).toEqual(local(prior));
+      expect(before(prior)?.filter(curve => curve.name === "Extra")).toHaveLength(2);
+    }
+    if (variant === "stale dependency") {
+      let calls = 0;
+      mocks.evaluateRust = async input => {
+        const result = await rust.evaluateInput(input);
+        if (++calls === 1) await writeFile(libraryPath, library.replace("y: 9", "y: 20"));
+        return result;
+      };
+    }
+    const inverse = "nuinuiCAD.convertPointToCoordinate";
+    const provider = mocks.codeActionRegistrations.find(item => item.providedCodeActionKinds.includes("refactor.rewrite"))!
+      .provider as vscode.CodeActionProvider;
+    const actions = provider.provideCodeActions(native, undefined as never,
+      {diagnostics:[],triggerKind:vscode.CodeActionTriggerKind.Invoke,only:"refactor" as unknown as vscode.CodeActionKind},
+      {isCancellationRequested:false} as vscode.CancellationToken) as vscode.CodeAction[];
+    const action = actions.find(action => action.command?.command === inverse)?.command;
+    expect(action).toBeDefined();
+    await commandHandlerFor(inverse)!(...action!.arguments!);
+    if (variant !== "round trip") {
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(mocks.showInformationMessage.mock.calls.flat().join(" ")).toContain(
+        variant === "stale dependency" ? "Cannot verify the current Source or dependencies" : "Cannot safely convert");
+      expect(document.getText()).toBe(source);
+      return;
+    }
+    expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    const replacements = (editor.editBuilder.replace.mock.calls as [vscode.Range, string][]).map(([range, replacement]) =>
+      ({ from: document.offsetAt(range.start), to: document.offsetAt(range.end), replacement }));
+    const apply = [...replacements].sort((left, right) => right.from - left.from)
+      .reduce((text, edit) => text.slice(0, edit.from) + edit.replacement + text.slice(edit.to), source);
+    expect(apply).toBe(next);
+    expect(apply).toContain("point P = coordinate( x: B#x + 4, y: B#y + 3, visible: false)");
+    expect(apply).toContain(line);
+    const publish = async (text: string, reason?: number) => {
+      document.setSourceText(text);
+      document.version++;
+      emitDocumentChange(document, reason);
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: document.version
+      }));
+      const published = (await host.languageSemanticSnapshotFor(native))!.compiled;
+      expect(before(published)).toEqual(before(prior));
+      expect(published.diagnostics).toEqual([]);
+      return published;
+    };
+    await publish(apply);
+    await publish(source, 1); // One native Undo event.
+    expect(document.getText()).toBe(source);
+    await publish(apply, 2); // Native Redo.
+    expect(document.getText()).toBe(next);
+    expect(editor.edit).toHaveBeenCalledTimes(1);
+  } finally {
+    context?.subscriptions.forEach(s=>s.dispose());
+    await rust.dispose();
+    await rm(folder,{recursive:true,force:true});
+  }
+}, 18000);
