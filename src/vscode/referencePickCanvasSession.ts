@@ -1,5 +1,5 @@
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
-import { rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
+import { hasInvalidClosedExamplePickArgument, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
@@ -606,6 +606,9 @@ export const startVscodeReferencePickCanvasSession = ({
     return { session: null, result: rejected("stale") };
   }
 
+  if (request.mode !== "browse" && target && hasInvalidClosedExamplePickArgument(compiled, target)) {
+    return { session: null, result: rejected("rejected") };
+  }
   if (request.mode === "browse" || browseOnly) {
     const canvas = candidateSnapshot ?? { source, compiled, evaluation };
     if (canvas.temporaryExtract) {

@@ -135,13 +135,14 @@ const transformCopyPointArgumentNames = transformCopyDeclarationArguments.flatMa
 const transformCopyPointArgumentKeys = new Set<string>(transformCopyPointArgumentNames);
 
 /** The lexical publishing scope shared by ordinary and generated authored slots. */
-export const authoredReferenceSlotOwnerFor = (authored: ParseDslResult, statement: DslStatement) => {
+export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[], statement: DslStatement) => {
   let enclosing = statement.enclosing;
   while (enclosing) {
-    const owner = authored.statements[enclosing.statementIndex];
+    const owner = statements[enclosing.statementIndex];
     if (owner?.kind === "moduleDefinition" && !owner.enclosing) {
       return { kind: "module" as const, definitionIndex: enclosing.statementIndex };
     }
+    if (owner?.kind === "example" && !owner.enclosing) return { kind: "example" as const, exampleIndex: enclosing.statementIndex };
     if (owner?.kind !== "group") return null;
     enclosing = owner.enclosing;
   }
@@ -151,12 +152,26 @@ export const authoredReferenceSlotOwnerFor = (authored: ParseDslResult, statemen
 export const transformCopyHeadFor = (authored: ParseDslResult, index: number) => {
   const statement = authored.statements[index];
   if (statement?.kind !== "extract" || statement.declaration !== "transformCopy" ||
-      !authoredReferenceSlotOwnerFor(authored, statement)) return null;
+      !authoredReferenceSlotOwnerFor(authored.statements, statement)) return null;
   const names = new Set(statement.parts.map(part => part.name));
   if (!statement.parts.length || names.size !== statement.parts.length ||
       statement.parts.some(part => part.kind !== "source" || !part.nameSpan) ||
       transformCopyPointArgumentNames.some(key => statement.attrs.filter(attribute => attribute.key === key).length > 1)) return null;
   return statement;
+};
+
+/** The initial Example envelope uses existing ordinary geometry slot schema.
+ * A second hole in the same statement is not an admissible draft. */
+export const exampleOrdinaryUnassignedArgument = (
+  statement: Extract<DslStatement, { kind: "element" }>
+) => {
+  if (statement.exported || statement.extractPart) return undefined;
+  const key = statement.category === "line" && statement.construction === "segment" ? "start"
+    : statement.category === "point" && statement.construction === "offset" ? "from" : null;
+  if (!key) return undefined;
+  const holes = statement.attrs.filter(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN));
+  const attribute = holes.length === 1 && holes[0]?.key === key ? holes[0] : undefined;
+  return attribute && unassignedReferenceForOrdinaryArgument(statement, attribute) ? attribute : undefined;
 };
 
 /** Only the Source-only copy head owns these point slots and named part values. */
@@ -185,6 +200,12 @@ export const transformCopyUnassignedSlotsFor = (
     if (part.kind !== "source" || !collect("parts", part.source, part.sourceSpan, part.sourcePhysicalSpan,
       "path", { index: ordinal, field: "source", name: part.name })) return [];
   }
+  const scope = authoredReferenceSlotOwnerFor(authored.statements, statement);
+  if (scope?.kind === "example" &&
+      (targets.length !== 1 || !targets[0]?.structuredSlot ||
+       statement.attrs.some(attr => attr.key !== "parts" && attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) ||
+       statement.parts.some((part, index) => part.kind === "source" &&
+         part.source.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && targets[0]?.structuredSlot?.index !== index))) return [];
   return targets;
 };
 
@@ -196,7 +217,8 @@ type ExtractUnassignedSlot = Omit<TransformCopyUnassignedSlot, "structuredSlot">
  * The authoring projection separately proves generated member ownership. */
 export const extractUnassignedSlotsFor = (authored: ParseDslResult, index: number): ExtractUnassignedSlot[] => {
   const head = authored.statements[index];
-  if (head?.kind !== "extract" || head.declaration !== "extract" || !authoredReferenceSlotOwnerFor(authored, head) ||
+  const owner = head && authoredReferenceSlotOwnerFor(authored.statements, head);
+  if (head?.kind !== "extract" || head.declaration !== "extract" || !owner || owner.kind === "example" ||
       !head.parts.length ||
       head.parts.some(part => part.kind !== "interval" || !part.nameSpan) ||
       new Set(head.parts.map(part => part.name)).size !== head.parts.length) return [];

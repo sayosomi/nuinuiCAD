@@ -124,7 +124,12 @@ export const projectSourceWithoutExample = (parsed: ParseDslResult) => {
   const diagnostics = parsed.diagnostics.filter((item) =>
     !item.physicalSpan?.segments.length ||
     !item.physicalSpan.segments.every(({ from, to }) => ownsOffset(from, to)));
-  return { parsed: { ...parsed, statements, diagnostics }, indexes };
+  return { parsed: { ...parsed, statements, diagnostics,
+    unassignedReferenceStatementIndexes: parsed.unassignedReferenceStatementIndexes?.flatMap(index => {
+      const projected = indexes.get(index);
+      return projected === undefined ? [] : [projected];
+    })
+  }, indexes };
 };
 
 export const projectStatementIndexMap = <T>(

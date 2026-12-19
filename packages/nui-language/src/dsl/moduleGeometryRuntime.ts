@@ -22,6 +22,7 @@ import type {
 import { moduleMutationOwnershipDiagnostics } from "./moduleMutationOwnership";
 import { buildModuleGeometryArrayRuntime } from "./moduleGeometryArrayRuntime";
 import {
+  boundModuleGeometryExport,
   diagnosticForExport,
   diagnosticForExportNamespace,
   geometryCarrySourceForTarget,
@@ -134,6 +135,13 @@ export type ModuleGeometryRuntimeCompilation = {
     target: Extract<ModuleGeometrySourceTarget, { kind: "collectionIndex" }>,
     currentPath: readonly string[]
   ) => RuntimeGeometryInputTarget | null;
+  /** The canonical public binding, as well as the lowered input it supplies. */
+  resolvePublishedGeometryInput?: (target: Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>, instancePath: readonly string[]) => {
+    instancePath: readonly string[];
+    exported: Extract<ResolvedModuleExport, { kind: "geometry" }>;
+    input: RuntimeGeometryInputTarget;
+    coordinate?: ModulePointCoordinateSemantic;
+  } | undefined;
   resolveInputTarget?: (target: ModuleGeometrySourceTarget, instancePath: readonly string[]) => RuntimeGeometryInputTarget | null;
   coordinateForReference: (
     reference: ModuleGeometryReferenceSemantic,
@@ -886,6 +894,13 @@ export const buildModuleGeometryRuntime = ({
     resolveRootAuthoredDrawableMember,
     resolvePropertyTarget,
     resolveBuiltinTarget,
+    resolvePublishedGeometryInput: (target, instancePath) => {
+      const binding = boundModuleGeometryExport(target, instancePath, contextsByPath, exportsByPath);
+      const input = binding && geometryInputTargetSourceForAlias(binding.alias);
+      if (!binding || !input) return undefined;
+      return { instancePath: binding.instancePath, exported: binding.exported, input,
+        ...(binding.alias.kind === "point" && binding.alias.coordinate ? { coordinate: binding.alias.coordinate } : {}) };
+    },
     resolveInputTarget: (target, instancePath) => {
       const alias = sourceAliasForTarget(target, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       const input = alias ? geometryInputTargetSourceForAlias(alias) : null;
