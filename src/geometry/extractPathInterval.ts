@@ -18,8 +18,8 @@ const finitePoint = (p: Point) => Number.isFinite(p.x) && Number.isFinite(p.y);
 
 /** Isolate every root on monotonic polynomial intervals, including repeated roots.
  * This is a station solver, never a nearest-segment/sample heuristic. */
-const cubicRoots = (a: number, b: number, c: number, d: number, residuals: readonly [number, number, number, number]): number[] => {
-  const exactEnd = residuals[3] === 0;
+const cubicRoots = (a: number, b: number, c: number, d: number,
+  residuals: readonly [number, number, number, number], exactEnd: boolean): number[] => {
   const value = (t: number) => {
     if (!exactEnd) return ((a * t + b) * t + c) * t + d;
     // A terminal root is known from the original control data. Evaluate
@@ -75,9 +75,11 @@ const segmentStations = (s: ComputedOffsetLineSegment, p: Point): number[] => {
   const x = coefficients("x"), y = coefficients("y");
   const magnitude = (c: readonly number[]) => Math.max(...c.slice(0, 3).map(Math.abs));
   const axis = magnitude(x) >= magnitude(y) ? "x" : "y";
+  // A root on the selected coordinate alone need not be the endpoint.
+  const exactEnd = s.end.x === p.x && s.end.y === p.y;
   return cubicRoots(...(axis === "x" ? x : y), [
     s.start[axis] - p[axis], s.control1[axis] - p[axis], s.control2[axis] - p[axis], s.end[axis] - p[axis]
-  ]).filter(t => distance(cubicPointAt(s, t), p) <= TOLERANCE_MM);
+  ], exactEnd).filter(t => distance(cubicPointAt(s, t), p) <= TOLERANCE_MM);
 };
 
 const segmentsFor = (source: LineLikeGeometryInput): ComputedOffsetLineSegment[] => {

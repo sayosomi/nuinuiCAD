@@ -123,6 +123,25 @@ fn cubic_endpoint_roundoff_does_not_create_a_second_station_2685() {
 }
 
 #[test]
+fn matching_one_axis_does_not_snap_a_different_point_to_the_endpoint_2685() {
+    use super::extract_path_interval::path_distance;
+    let end = Point {
+        x: 1073741824.0,
+        y: 1073741824.0,
+    };
+    let probe = Point {
+        x: end.x,
+        y: end.y - 1.5,
+    };
+    let source = json!({"kind":"bezierCurve","segments":[{"start":p(0.0,0.0),
+        "control1":p(0.0,0.0),"control2":p(1073741825.0,0.0),"end":p(end.x,end.y)}]});
+    near(path_distance(&source, probe, probe).unwrap(), 0.0);
+    let cut = extract(&source, ExtractBoundary::Start, bound(probe.x, probe.y));
+    assert!(cut.right.1 < 1.0 && cut.right.1 > 1.0 - 1e-9);
+    assert!((cut.geometry["end"]["y"].as_f64().unwrap() - probe.y).abs() < 0.001);
+}
+
+#[test]
 fn genuine_revisit_near_cubic_endpoint_stays_ambiguous_2685() {
     use super::extract_path_interval::path_distance;
     // x(t) = 100(1-t)(t-r), y(t) = 0. Preserve the two real roots r and 1.

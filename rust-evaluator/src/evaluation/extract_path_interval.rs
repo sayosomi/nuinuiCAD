@@ -46,8 +46,7 @@ fn point_value(p: Point) -> Value {
     computed_point(String::new(), String::new(), p.x, p.y)
 }
 
-fn cubic_roots([a, b, c, d]: [f64; 4], [r0, r1, r2, r3]: [f64; 4]) -> Vec<f64> {
-    let exact_end = r3 == 0.0;
+fn cubic_roots([a, b, c, d]: [f64; 4], [r0, r1, r2, r3]: [f64; 4], exact_end: bool) -> Vec<f64> {
     let value = |t: f64| {
         if !exact_end {
             return ((a * t + b) * t + c) * t + d;
@@ -183,8 +182,10 @@ fn segment_stations(s: &Value, p: Point) -> Option<Vec<f64>> {
             } else {
                 (y, [start.y - p.y, c1.y - p.y, c2.y - p.y, end.y - p.y])
             };
+            // Matching only the chosen coordinate does not identify the endpoint.
+            let exact_end = end.x == p.x && end.y == p.y;
             Some(
-                cubic_roots(c, residuals)
+                cubic_roots(c, residuals, exact_end)
                     .into_iter()
                     .filter(|t| cubic_point(s, *t).is_some_and(|q| distance(q, p) <= TOLERANCE_MM))
                     .collect(),

@@ -77,6 +77,17 @@ describe("exact directed extract interval kernel", () => {
     expect(result(reversed, end, "end")).toEqual(result(reversed, "start", "end"));
     expect(pathDistance(reversed, end, end)).toEqual({ ok: true, distance: 0 });
   });
+  it("#2685 does not snap a different point with only one matching coordinate to the endpoint", () => {
+    const end = p(1073741824, 1073741824);
+    const probe = p(end.x, end.y - 1.5);
+    const source = stationCubic({ start: p(0, 0), control1: p(0, 0), control2: p(1073741825, 0), end });
+    expect(pathDistance(source, probe, probe)).toEqual({ ok: true, distance: 0 });
+    const cut = result(source, "start", probe);
+    expect(cut.right.t).toBeLessThan(1);
+    expect(cut.right.t).toBeGreaterThan(1 - 1e-9);
+    if (!cut.geometry.end) throw new Error("Missing truncated endpoint");
+    expect(Math.abs(cut.geometry.end.y - probe.y)).toBeLessThan(0.001);
+  });
   it("#2685 keeps a genuine separate passage close to the terminal parameter", () => {
     // x(t) = 100(1-t)(t-r), y(t) = 0. This retraces the endpoint
     // at both r and 1; unlike round-off at 1, those roots are distinct.
