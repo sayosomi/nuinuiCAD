@@ -458,7 +458,14 @@ export const buildSourceLexicalNamespaceIndex = (
   const isSourceOnlyDeclaration = (declaration: SourceLexicalDeclaration) =>
     isInUnloweredModuleSubtree(statements, declaration.statementIndex);
   for (const [scopeId, names] of declarationsByScopeAndName) {
+    const scopePath = closedModuleScopeChain(scopeIndex, scopeId);
+    const isStaticModuleGroup = scopePath.length > 1 &&
+      scopeIndex.scopes.get(scopePath.at(-1)!)?.kind === "module" &&
+      scopePath.slice(0, -1).every(id => scopeIndex.scopes.get(id)?.kind === "group");
     for (const [name, declarations] of names) {
+      const firstDiagnostic = diagnostics.length;
+      const firstCollision = collisions.length;
+      const ordinaryGeometryDiagnostics = isStaticModuleGroup ? new Set<DslDiagnostic>() : undefined;
       const prior: SourceLexicalDeclaration[] = [];
       for (const declaration of declarations) {
         const conflicting = prior.find(
@@ -509,7 +516,7 @@ export const buildSourceLexicalNamespaceIndex = (
                 presentation: { key: "diagnostic.related.first-export" }
               }]
             : undefined;
-        diagnostics.push({
+        const collisionDiagnostic: DslDiagnostic = {
           severity: "error",
           line: declaration.statement.line,
           column: (nameSpan?.start ?? declaration.statement.keywordSpan.start) + 1,
@@ -532,9 +539,64 @@ export const buildSourceLexicalNamespaceIndex = (
             ? { physicalSpan: declaration.statement.namePhysicalSpan }
             : { physicalSpan: declaration.statement.physicalSpan }),
           ...(relatedInformation ? { relatedInformation } : {})
-        });
+        };
+        diagnostics.push(collisionDiagnostic);
+        if (conflicting.kind === "geometry" && declaration.kind === "geometry") {
+          ordinaryGeometryDiagnostics?.add(collisionDiagnostic);
+        }
         prior.push(declaration);
       }
+      if (!isStaticModuleGroup || collisions.length === firstCollision) continue;
+      const bucketCollisions = collisions.slice(firstCollision);
+      const ordinaryCollisions = bucketCollisions.filter(({ declarations: [left] }) =>
+        sourceNamespaceForKind(left.kind) === "ordinary");
+      if (ordinaryCollisions.length === 0 ||
+          ordinaryCollisions.some(({ declarations: [left, right] }) => left.kind !== "geometry" || right.kind !== "geometry")) continue;
+      const participants = new Set(ordinaryCollisions.flatMap(collision => collision.declarations));
+      const ids = new Set<string>();
+      const spans = new Set<string>();
+      const geometry = [...participants].flatMap(declaration => {
+        const { statement, statementId, nameSpan } = declaration;
+        const physicalSpan = statement.namePhysicalSpan;
+        const segment = physicalSpan?.segments[0];
+        if (statement.kind !== "element" || statement.extractPart || !nameSpan || !physicalSpan || !segment ||
+            physicalSpan.segments.length !== 1 || segment.to - segment.from !== nameSpan.end - nameSpan.start ||
+            segment.to - segment.from !== name.length || ids.has(statementId)) return [];
+        const key = `${segment.from}:${segment.to}`;
+        if (spans.has(key)) return [];
+        ids.add(statementId);
+        spans.add(key);
+        return [{ declaration, nameSpan, physicalSpan, start: segment.from }];
+      }).sort((left, right) => left.start - right.start);
+      if (geometry.length !== participants.size ||
+          geometry.some(item => item.physicalSpan.sourceRevision !== geometry[0]?.physicalSpan.sourceRevision)) continue;
+
+      // Leave the canonical collision records and non-ordinary diagnostics
+      // intact. Replace only this bucket's exact ordinary presentation.
+      const retained = diagnostics.slice(firstDiagnostic).filter(item => !ordinaryGeometryDiagnostics?.has(item));
+      const symmetric: DslDiagnostic[] = geometry.map(({ declaration, nameSpan, physicalSpan }) => {
+        const peers = geometry.filter(item => item.declaration !== declaration);
+        const firstLine = peers[0]!.declaration.statement.line;
+        return {
+          severity: "error",
+          line: declaration.statement.line,
+          column: nameSpan.start + 1,
+          message: `同じlexical scopeで名前「${name}」が衝突しています: geometry(行 ${firstLine}) と geometry。`,
+          code: "source-namespace-collision",
+          physicalSpan,
+          exactSpanOnly: true,
+          presentation: {
+            key: "diagnostic.source-namespace-collision",
+            parameters: { name, firstKind: "geometry", secondKind: "geometry", firstLine }
+          },
+          relatedInformation: peers.map(peer => ({
+            message: "Conflicting geometry declaration",
+            physicalSpan: peer.physicalSpan,
+            presentation: { key: "diagnostic.related.conflicting-geometry" }
+          }))
+        };
+      });
+      diagnostics.splice(firstDiagnostic, diagnostics.length - firstDiagnostic, ...retained, ...symmetric);
     }
   }
 
