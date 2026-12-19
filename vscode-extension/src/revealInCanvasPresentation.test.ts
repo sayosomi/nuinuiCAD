@@ -37,6 +37,23 @@ describe("revealInCanvasNotificationFor", () => {
     });
   });
 
+  it("names actionable controls in Japanese and never suggests unavailable edits", () => {
+    const layers = [{ id: "A", label: "A.Seam", control: { kind: "named" as const, label: "seam" } }];
+    expect(revealInCanvasNotificationFor({
+      status: "failed", reason: "no-revealable-runtime-target", hiddenLayers: layers
+    }, "ja")).toEqual({
+      severity: "error",
+      message: "レイヤー設定で図形が非表示になっています: 「A.Seam」。「seam」の名前設定をオンにしてください。"
+    });
+    expect(revealInCanvasNotificationFor({
+      status: "failed", reason: "no-revealable-runtime-target",
+      hiddenLayers: [...layers, { id: "B", label: "B.Seam" }]
+    }, "en")).toEqual({
+      severity: "error",
+      message: "The geometry is hidden by the following layer settings: “A.Seam”, “B.Seam”."
+    });
+  });
+
   it("reports semantic owner fallback as one Warning", () => {
     const notification = revealInCanvasNotificationFor({
       status: "resolved",
@@ -65,4 +82,16 @@ describe("revealInCanvasNotificationFor", () => {
     expect(notification?.message).toContain("無効");
     expect(notification?.message).toContain("非表示");
   });
+});
+
+it.each([
+  ["en", "Hidden layers include “Group Example / Guide”", "Turn on"],
+  ["ja", "非表示のレイヤー: 「Group Example / Guide」", "オンにしてください"]
+])("does not claim a bound layer switch will reveal the target (%s)", (language, expected, instruction) => {
+  const result = revealInCanvasNotificationFor({
+    status: "failed", reason: "no-revealable-runtime-target",
+    hiddenLayers: [{ id: "guide", label: "Group Example / Guide", visibilityDependsOnBinding: true }]
+  }, language);
+  expect(result?.message).toContain(expected);
+  expect(result?.message).not.toContain(instruction);
 });

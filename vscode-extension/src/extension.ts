@@ -326,6 +326,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
   inFlightCanvasNavigation: {
     requestId: number;
     documentVersion: number;
+    graphRevision?: number;
     focusSent: boolean;
   } | null;
   pendingCanvasFocus: { requestId: number } | null;
@@ -3538,6 +3539,7 @@ export const activate = (
     session.inFlightCanvasNavigation = {
       requestId: request.requestId,
       documentVersion: request.documentVersion,
+      graphRevision: request.graphRevision,
       focusSent: false
     };
     void session.panel.webview.postMessage(request satisfies ExtensionToVscodeMessage);
@@ -3910,7 +3912,18 @@ export const activate = (
     }
     session.pendingCanvasFocus = null;
     session.inFlightCanvasNavigation = null;
-    presentRevealInCanvasOutcome({ status: "failed", reason: message.reason });
+    const currentGraph = message.hiddenLayers && inFlight.graphRevision !== undefined
+      ? latestVscodeMultiDocumentGraphPublicationFor(session.documentUri) : undefined;
+    const layerEvidenceCurrent = session.document.version === inFlight.documentVersion &&
+      session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null &&
+      (inFlight.graphRevision === undefined ||
+        (currentGraph?.status === "current" && currentGraph.graph.revision === inFlight.graphRevision));
+    if (!message.hiddenLayers || layerEvidenceCurrent) {
+      presentRevealInCanvasOutcome({
+        status: "failed", reason: message.reason,
+        ...(message.hiddenLayers ? { hiddenLayers: message.hiddenLayers } : {})
+      });
+    }
     deliverPendingCanvasNavigation(session);
   };
 
