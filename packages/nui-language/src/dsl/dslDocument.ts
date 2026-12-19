@@ -106,7 +106,7 @@ import {
   type UnassignedReferenceDraft
 } from "./dslUnassignedReferenceProjection";
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
-import { projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
+import { isSavedRootAngleMarkerOwner, projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
@@ -1258,7 +1258,11 @@ const compileDslDocumentInternal = (
   if (!options.skipScalarGeometryUnassignedDraft && (markedCoordinate >= 0 ||
       options.sourcePurpose !== "formal-output" && authored.statements.some(item => item.kind === "typedDeclaration" &&
         /^(?:angle|pathDistance)\s*\(/u.test(item.initializer) && item.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)))) {
-    const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: undefined,
+    // Only the audited saved-graph scalar owner may replace the direct-root
+    // analysis probe. Other marker types retain their existing behavior.
+    const savedContext = options.moduleRuntimeContext && options.moduleRuntimeContext.graph.nodes.size > 1 &&
+      authored.statements.some(isSavedRootAngleMarkerOwner) ? options.moduleRuntimeContext : undefined;
+    const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: savedContext,
       skipScalarGeometryUnassignedDraft: true });
     const draft = projectScalarGeometryUnassignedReference(authored, options, base,
       (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed }));

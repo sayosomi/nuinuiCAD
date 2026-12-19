@@ -24,6 +24,8 @@ export type UnassignedReferenceDraft = {
   missingScalarGeometryBindingId?: import("../scalars/bindingCatalog").BindingId;
   /** Stable retained identity of a withheld coordinate point, until real evaluation completes it. */
   missingScalarGeometryCoordinateId?: import("../model/cadDocumentTypes").ElementId;
+  /** Exact retained root point names and identities for the saved-graph angle slot. */
+  savedRootAnglePoints?: ReadonlyMap<string, import("../model/cadDocumentTypes").ElementId>;
 };
 
 type Compile = (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument;
