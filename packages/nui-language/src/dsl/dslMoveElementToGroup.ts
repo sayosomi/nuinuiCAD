@@ -65,6 +65,28 @@ export type MoveElementSource = {
   groups: readonly OrdinaryGroup[];
   module?: OrdinaryGroup;
   runtimeElementIds?: readonly string[];
+  subtreeStatementIndices?: readonly number[];
+};
+
+const authoredStaticGroup = (statement: CompiledDslDocument["statements"][number]) =>
+  statement.kind === "group" && !!statement.name;
+
+const staticSubtreeIndices = (compiled: CompiledDslDocument, index: number) => {
+  const close = compiled.statementMap?.statements[index]?.closeBraceLine;
+  if (close === undefined) return null;
+  const indices = [index];
+  const line = compiled.statements[index]!.documentRange.startLine;
+  for (const [childIndex, child] of compiled.statements.entries()) {
+    if (childIndex === index || child.documentRange.startLine < line || child.documentRange.startLine > close ||
+        child.kind === "blockEnd") continue;
+    if (child.documentRange.startLine === line || child.documentRange.startLine === close || !ordinaryOwner(compiled, childIndex)?.groups.some(group => group.statementIndex === index) ||
+        !(authoredStaticGroup(child) || child.kind === "element" && !!child.name && !child.exported &&
+          !child.opensBlock && !child.extractPart && child.type !== null &&
+          ["point", "line", "text"].includes(child.category) &&
+          (!child.type.startsWith("materialized") || authoredFromPoint(child)))) return null;
+    indices.push(childIndex);
+  }
+  return indices;
 };
 
 const authoredFromPoint = (statement: CompiledDslDocument["statements"][number]) =>
@@ -72,14 +94,14 @@ const authoredFromPoint = (statement: CompiledDslDocument["statements"][number])
   statement.type === "materializedPoint" && !!statement.name && !statement.extractPart && !statement.opensBlock &&
   statement.attrs.filter(attribute => attribute.key === "source").length === 1;
 
-/** This narrower menu projection leaves the previous ordinary Move offer
- * unchanged, but uses the same exact source admission for authored from. */
+/** Keep the previous generic offer for ordinary elements, but use exact
+ * Source admission for the authored from and static Group subtree routes. */
 export const authoredFromPointGroupMoveOfferAt = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   caret: number
 ): boolean | null => {
-  if (queryDslAuthoredStatementAtCaret(source, compiled, caret, authoredFromPoint, true) === null) return null;
+  if (queryDslAuthoredStatementAtCaret(source, compiled, caret, statement => authoredFromPoint(statement) || authoredStaticGroup(statement), true) === null) return null;
   return queryMoveElementSource(source, compiled, caret) !== null;
 };
 
@@ -90,7 +112,7 @@ export const queryMoveElementSource = (
 ): MoveElementSource | null => {
   if (!cleanSource(source, compiled)) return null;
   const statementIndex = queryDslAuthoredStatementAtCaret(source, compiled, caret, statement =>
-    statement.kind === "element" && Boolean(statement.name) && !statement.exported && !statement.extractPart &&
+    authoredStaticGroup(statement) || statement.kind === "element" && Boolean(statement.name) && !statement.exported && !statement.extractPart &&
     statement.type !== null && (!statement.type.startsWith("materialized") || authoredFromPoint(statement)) &&
     statement.type !== "forGroup" && statement.type !== "conditionalGroup" &&
     statement.type !== "moduleInstance" && statement.type !== "group"
@@ -100,8 +122,11 @@ export const queryMoveElementSource = (
   const elementId = compiled.statementMap?.elementIdByStatementIndex.get(statementIndex);
   const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex);
   const info = compiled.statementMap?.statements[statementIndex];
-  if (!owner || !statementId || !info || info.closeBraceLine !== undefined ||
-      (authoredFromPoint(compiled.statements[statementIndex]!) && !owner.module)) return null;
+  const isGroup = authoredStaticGroup(compiled.statements[statementIndex]!);
+  if (!owner || !statementId || !info || (!isGroup && info.closeBraceLine !== undefined) ||
+      ((isGroup || authoredFromPoint(compiled.statements[statementIndex]!)) && !owner.module)) return null;
+  const subtree = isGroup ? staticSubtreeIndices(compiled, statementIndex) : undefined;
+  if (isGroup && !subtree) return null;
   const { groups, module } = owner;
   if (module) {
     const entries = moduleRuntimeEntriesForSource(compiled, statementId, module.id);
@@ -114,7 +139,8 @@ export const queryMoveElementSource = (
         : parent.kind !== "moduleInstance") || JSON.stringify(parent.instancePath) !== JSON.stringify(entry.instancePath);
     })) return null;
     return { statementId, elementId: statementId, statementIndex, groups, module,
-      runtimeElementIds: entries.map(entry => entry.runtimeElementId) };
+      runtimeElementIds: entries.map(entry => entry.runtimeElementId),
+      ...(subtree ? { subtreeStatementIndices: subtree } : {}) };
   }
   if (!elementId) return null;
   const element = compiled.document?.elements.find(candidate => candidate.id === elementId);
@@ -137,13 +163,19 @@ export const queryMoveElementDestinations = (
   target: MoveElementSource
 ): MoveElementDestination[] => {
   const currentId = target.groups.at(-1)?.id ?? null;
-  const destinations: MoveElementDestination[] = currentId === null ? [] : [{ id: null, path: [],
+  const destinations: MoveElementDestination[] = currentId === null || target.subtreeStatementIndices ? [] : [{ id: null, path: [],
     ...(target.module ? { moduleBody: true } : {}) }];
   for (const declaration of compiled.sourceLexicalNamespace?.allDeclarations ?? []) {
     if (declaration.kind !== "group" || declaration.statementId === currentId) continue;
     const owner = ordinaryOwner(compiled, declaration.statementIndex);
     const info = compiled.statementMap?.statements[declaration.statementIndex];
     if (!owner || owner.module?.id !== target.module?.id || info?.closeBraceLine === undefined) continue;
+    if (target.subtreeStatementIndices) {
+      const start = compiled.statementMap?.statements[target.statementIndex]?.line;
+      if (owner.groups.at(-1)?.id !== (currentId ?? undefined) || start === undefined ||
+          info.closeBraceLine >= start ||
+          compiled.sourceLines.slice(info.closeBraceLine, start - 1).some(line => line.trim())) continue;
+    }
     destinations.push({ id: declaration.statementId, path: [...owner.groups.map(group => group.name), declaration.name] });
   }
   return destinations;
@@ -188,7 +220,8 @@ const projectMove = (
   if (!map || !ids || !info) return null;
   const original = source.normalizedSource.split("\n");
   const start = info.line - 1;
-  const end = info.endLine;
+  const end = target.subtreeStatementIndices ? info.closeBraceLine : info.endLine;
+  if (end === undefined) return null;
   const sourceIndent = original[start]?.match(/^[ \t]*/)?.[0];
   if (sourceIndent === undefined) return null;
   const destinationIndex = destinationId === null ? null : map.statementIndexByStatementId?.get(destinationId);
@@ -229,9 +262,18 @@ const projectMove = (
     }
     text += oldLine.slice(cursor);
     if (oldIndex >= start && oldIndex < end && text.trim()) {
-      if (!text.startsWith(sourceIndent)) return null;
-      text = destinationIndent + text.slice(sourceIndent.length);
-      offsetChanges.unshift({ at: sourceIndent.length, delta: destinationIndent.length - sourceIndent.length });
+      if (!text.startsWith(sourceIndent)) {
+        // A brace-owned internal comment need not match the Group's indent.
+        // Carry its physical bytes, but never exempt DSL code or edited text
+        // (including quoted strings which merely look like comments).
+        const lexical = compiled.spans.sourceMap.lexicalLines[oldIndex];
+        if (!target.subtreeStatementIndices || oldIndex <= start || oldIndex >= end - 1 ||
+            text !== oldLine || lexical?.text !== oldLine || !lexical.comments.length ||
+            lexical.code.trim()) return null;
+      } else {
+        text = destinationIndent + text.slice(sourceIndent.length);
+        offsetChanges.unshift({ at: sourceIndent.length, delta: destinationIndent.length - sourceIndent.length });
+      }
     }
     authored.push({ oldIndex, text, offsetChanges });
   }
@@ -606,7 +648,11 @@ const moduleMoveRuntimeRefusal = (
     return [item.activity, properties.map(([key, property]) =>
       [key, property.value, property.winner?.modifierSourceIdentity ?? null]), item.scalarSources, item.paintReads];
   };
-  return target.runtimeElementIds.every(id => {
+  const subtreeRuntimeIds = target.subtreeStatementIndices?.flatMap(index => {
+    const id = before.statementMap?.statementIdByStatementIndex?.get(index);
+    return id ? moduleRuntimeEntriesForSource(before, id, module.id).map(entry => entry.runtimeElementId) : [];
+  });
+  return (subtreeRuntimeIds ?? target.runtimeElementIds).every(id => {
     const oldPresentation = presentation(beforeStyle.get(id));
     const newPresentation = presentation(afterStyle.get(id));
     return oldPresentation && newPresentation && JSON.stringify(oldPresentation) === JSON.stringify(newPresentation);
@@ -844,12 +890,17 @@ export const planMoveElementReferenceProof = (
   // Identical static edges cannot prove the order of an executed root program.
   // The ordinary Source planner deliberately does not simulate ordered execution.
   if (!target.module && compiled.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");
-  const affectedStatements = new Set([target.statementIndex, ...target.groups.map(group => group.statementIndex)]);
+  const movedStatements = new Set(target.subtreeStatementIndices ?? [target.statementIndex]);
+  const affectedStatements = new Set([...movedStatements, ...target.groups.map(group => group.statementIndex)]);
   for (const edge of compiled.typedDependencyGraph?.edges ?? []) {
-    if (edge.from.statementIndex === target.statementIndex) affectedStatements.add(edge.to.statementIndex);
-    if (edge.to.statementIndex === target.statementIndex) affectedStatements.add(edge.from.statementIndex);
+    if (movedStatements.has(edge.from.statementIndex)) affectedStatements.add(edge.to.statementIndex);
+    if (movedStatements.has(edge.to.statementIndex)) affectedStatements.add(edge.from.statementIndex);
   }
-  const affectedOwners = new Set([target.elementId, ...target.groups.flatMap(group => {
+  const affectedOwners = new Set([...(target.subtreeStatementIndices ?? []).flatMap(index => {
+    const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+    return id && target.module ? [id, ...moduleRuntimeEntriesForSource(compiled, id, target.module.id)
+      .map(entry => entry.runtimeElementId)] : [];
+  }), target.elementId, ...target.groups.flatMap(group => {
     const id = compiled.statementMap?.elementIdByStatementIndex.get(group.statementIndex);
     return id ? [id] : [];
   })]);
@@ -908,6 +959,10 @@ export const planMoveElementReferenceProof = (
     // generated scope, or output); unproved impacted consumers block the plan.
     const siteStatement = compiled.statements[site.statementIndex];
     const extractPart = target.module && siteStatement?.kind === "element" ? siteStatement.extractPart : undefined;
+    if (target.subtreeStatementIndices && (extractPart || siteStatement?.kind === "extract" ||
+        siteStatement?.kind === "transformation" || siteStatement?.kind === "moduleExportBlock")) {
+      return reject("dependent-operation");
+    }
     const authoredUseIndex = extractPart?.declarationIndex ?? site.statementIndex;
     const use = compiled.statements[authoredUseIndex];
     const useOwner = ordinaryOwner(compiled, authoredUseIndex);
@@ -950,6 +1005,24 @@ export const planMoveElementReferenceProof = (
     ? moduleMoveRuntimeRefusal(compiled, projected.candidate, target, destinationId)
     : inheritedPresentationMatches(compiled, projected.candidate, target, moved) ? null : "drawing-gate";
   if (runtimeRefusal) return reject(runtimeRefusal);
+  if (target.subtreeStatementIndices) {
+    const layer = (document: CompiledDslDocument, index: number, useCandidate: boolean) => {
+      const memberships = document.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
+      const owners = ordinaryOwner(document, index, useCandidate);
+      if (!memberships || !owners) return undefined;
+      for (const item of [index, ...owners.groups.map(group => group.statementIndex).reverse()]) {
+        const membership = memberships.get(item);
+        if (membership?.explicit) return membership.layerIdentity;
+      }
+      return null;
+    };
+    for (const index of target.subtreeStatementIndices) {
+      const nextIndex = projected.newStatementIndexByOld.get(index);
+      const oldLayer = layer(compiled, index, false);
+      if (nextIndex === undefined || oldLayer === undefined ||
+          oldLayer !== layer(projected.candidate, nextIndex, true)) return reject("drawing-gate");
+    }
+  }
   // The newly admitted public/typed point move must not change its Layer.
   // Check authored identities too: an unmaterialized Module Layer must not
   // be mistaken for an equal default in the host presentation projection.
