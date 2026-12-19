@@ -655,6 +655,47 @@ const matchingPoint = (call: PointCall) => {
   return x && y && x.base.key === y.base.key ? { base: x.base, x: x.term, y: y.term } : null;
 };
 
+/** The exact authored point is independent of whether a Module instance was
+ * materialized. Listing callers use only the already-compiled Source. */
+export const moduleCoordinatePointStatementAt = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, position: number
+) => {
+  if (!isLastGood(compiled)) return null;
+  const index = queryDslAuthoredStatementAtCaret(source, compiled, position, statement =>
+    statement.kind === "element" && statement.category === "point" && statement.construction === "coordinate" &&
+    !!statement.name && !statement.extractPart && !statement.opensBlock);
+  const call = index === null ? null : functionCall(compiled, index);
+  const statement = call && compiled.statementMap.statementRangeById.get(call.id);
+  return call?.moduleDefinitionId && statement && call.construction === "coordinate" ? {
+    statement, statementId: call.id, statementIndex: call.index, moduleDefinitionId: call.moduleDefinitionId,
+    logicalText: call.logical
+  } : null;
+};
+
+/** Rebind a proposed one-statement module offset against the exact saved
+ * dependency owners and stable authored identities; runtime proof follows. */
+export const prepareModuleCoordinatePointOffset = (
+  before: LastGoodDslDocument, statementIndex: number, candidateSource: string, baseText: string
+): Pick<CoordinateOffsetConversionPlan, "before" | "candidate" | "statementIndex" | "statementId"> | null => {
+  const call = functionCall(before, statementIndex);
+  if (!call?.moduleDefinitionId || call.construction !== "coordinate") return null;
+  const ids = before.statementMap.statementIdByStatementIndex;
+  if (!ids) return null;
+  const candidate = before.moduleRuntimeContext ? compileSourceSemanticRenameCandidate(candidateSource, before)
+    : compileDslDocument(candidateSource, {
+      sourceRevision: before.spans.sourceMap.sourceRevision + 1, assignedStatementIds: ids,
+      stagedRootScalarReferenceRoles: referenceRoles(before)
+    });
+  if (!isLastGood(candidate) || candidate.statements.length !== before.statements.length ||
+      candidate.typedDependencyGraph?.cycles.length || !sameGraphInterface(before, candidate) ||
+      moduleInterfaceKey(before) !== moduleInterfaceKey(candidate) ||
+      [...ids].some(([index, id]) => candidate.statementMap.statementIdByStatementIndex?.get(index) !== id)) return null;
+  const next = functionCall(candidate, statementIndex);
+  if (next?.construction !== "offset" || next.moduleDefinitionId !== call.moduleDefinitionId ||
+      matchingPoint(next)?.base.spelling !== baseText) return null;
+  return { before, candidate, statementIndex, statementId: call.id };
+};
+
 export const planCoordinateOffsetConversion = (
   source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number, direction: CoordinateOffsetDirection
 ): CoordinateOffsetProposal => {
