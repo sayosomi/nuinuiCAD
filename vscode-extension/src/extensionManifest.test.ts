@@ -346,6 +346,7 @@ describe("VS Code extension manifest command contributions", () => {
     ];
     const retiredSubmenus = ["nuinuiCAD.sourceBake", "nuinuiCAD.webview.bake"];
     const snapshotId = "nuinuiCAD.duplicateAsSnapshot";
+    const snapshotMenuId = "nuinuiCAD.webview.duplicateAsSnapshot";
 
     expect(commands.filter(({ command }) => retiredCommandIds.includes(command))).toEqual([]);
     expect(keybindings.filter(({ command }) => retiredCommandIds.includes(command))).toEqual([]);
@@ -393,10 +394,18 @@ describe("VS Code extension manifest command contributions", () => {
     expect((menus?.commandPalette ?? []).filter(({ command }) => command === snapshotId)).toEqual([
       { command: snapshotId, when: activeCanvasTabPaletteWhen }
     ]);
-    expect((menus?.["webview/context"] ?? []).filter(({ command }) => command === snapshotId)).toEqual([
-      { command: snapshotId, when: duplicateSnapshotCanvasContextWhen, group: "1_modification@9" }
+    expect(commands.find(({ command }) => command === snapshotMenuId)).toEqual({
+      ...snapshot,
+      command: snapshotMenuId,
+      enablement: "nuinuiCAD.canvasSnapshotReady"
+    });
+    expect((menus?.commandPalette ?? []).filter(({ command }) => command === snapshotMenuId)).toEqual([
+      { command: snapshotMenuId, when: "false" }
     ]);
-    expect(keybindings.some(({ command }) => command === snapshotId)).toBe(false);
+    expect((menus?.["webview/context"] ?? []).filter(({ command }) => command === snapshotId || command === snapshotMenuId)).toEqual([
+      { command: snapshotMenuId, when: duplicateSnapshotCanvasContextWhen, group: "1_modification@9" }
+    ]);
+    expect(keybindings.some(({ command }) => command === snapshotId || command === snapshotMenuId)).toBe(false);
   });
 
   it("provides English and Japanese package NLS entries for every manifest token and localizes command contributions", async () => {
@@ -963,7 +972,7 @@ describe("VS Code extension manifest command contributions", () => {
       { command: "nuinuiCAD.goToSourceDefinition", when: `webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && ${canvasDefinitionWhen}`, group: "1_modification@4" },
       { command: "nuinuiCAD.inlineModuleInstance", when: inlineModuleCanvasContextWhen, group: "1_modification@7" },
       { command: "nuinuiCAD.extractModule", when: extractModuleCanvasContextWhen, group: "1_modification@8" },
-      { command: "nuinuiCAD.duplicateAsSnapshot", when: duplicateSnapshotCanvasContextWhen, group: "1_modification@9" },
+      { command: "nuinuiCAD.webview.duplicateAsSnapshot", when: duplicateSnapshotCanvasContextWhen, group: "1_modification@9" },
       { command: "nuinuiCAD.webview.showCanvasDraggableTargets",
         when: "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && !nuinuiCAD.showCanvasDraggableTargets", group: "2_view@4" },
       { command: "nuinuiCAD.webview.hideCanvasDraggableTargets",

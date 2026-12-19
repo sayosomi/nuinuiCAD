@@ -426,6 +426,10 @@
           "when": "nuinuiCAD.activeCanvasTab"
         },
         {
+          "command": "nuinuiCAD.webview.duplicateAsSnapshot",
+          "when": "false"
+        },
+        {
           "command": "nuinuiCAD.canvasUndo",
           "when": "false"
         },
@@ -576,7 +580,7 @@
           "group": "1_modification@8"
         },
         {
-          "command": "nuinuiCAD.duplicateAsSnapshot",
+          "command": "nuinuiCAD.webview.duplicateAsSnapshot",
           "when": "webviewId == 'nuinuiCAD.canvas' && webviewSection == 'element' && nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasSelectionReadOnly",
           "group": "1_modification@9"
         },
@@ -1055,6 +1059,13 @@
         "shortTitle": "%command.duplicateAsSnapshot.shortTitle%",
         "category": "nuinuiCAD",
         "enablement": "nuinuiCAD.activeCanvasTab && nuinuiCAD.canvasHasSelection && !nuinuiCAD.canvasSelectionReadOnly"
+      },
+      {
+        "command": "nuinuiCAD.webview.duplicateAsSnapshot",
+        "title": "%command.duplicateAsSnapshot.title%",
+        "shortTitle": "%command.duplicateAsSnapshot.shortTitle%",
+        "category": "nuinuiCAD",
+        "enablement": "nuinuiCAD.canvasSnapshotReady"
       },
       {
         "command": "nuinuiCAD.createFreePointAtPointer",
