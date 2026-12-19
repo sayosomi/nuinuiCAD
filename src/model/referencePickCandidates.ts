@@ -714,6 +714,7 @@ const pathElementsForSelectedElement = (
 export type ReferencePickSelectedCandidate = ReferencePickCandidate & {
   /** Copy-only proof for a coordinate authored directly in the current Example. */
   ownExampleCoordinate?: true;
+  exampleTailScope?: true;
   identity: {
     runtimeElementId: ElementId;
     sourceStatementId: string;
@@ -827,6 +828,46 @@ const exampleCoordinateCopyReference = (
     ? { base: formatDslReferencePath(token) } : null;
 };
 
+/** Exact author identity and spelling from the tail of its owning Example. */
+const scopedExampleBodyReference = (
+  compiled: CompiledDslDocument, runtimeElementId: ElementId, sourceStatementIndex: number, sourceStatementId: string
+) => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const statement = compiled.statements[sourceStatementIndex];
+  if (!namespace || compiled.moduleMaterialization?.originByRuntimeElementId.has(runtimeElementId) ||
+      statement?.kind !== "element" || statement.extractPart ||
+      !((statement.type === "freePoint" && statement.construction === "coordinate") ||
+        (statement.type === "line" && statement.construction === "segment"))) return null;
+  const { scopeOfStatement, scopes, rootScopeId } = namespace.scopeIndex;
+  const groupId = scopeOfStatement.get(sourceStatementIndex);
+  const group = groupId === undefined ? undefined : scopes.get(groupId);
+  if (group?.kind !== "group" || group.openingStatementIndex == null ||
+      statement.enclosing?.statementIndex !== group.openingStatementIndex) return null;
+  const example = group.parentId ? scopes.get(group.parentId) : undefined;
+  if (example?.kind !== "example" || example.parentId !== rootScopeId || example.openingStatementIndex == null ||
+      compiled.statements[example.openingStatementIndex]?.kind !== "example" ||
+      compiled.statements[group.openingStatementIndex]?.enclosing?.statementIndex !== example.openingStatementIndex ||
+      scopeOfStatement.get(example.exitStatementIndex) !== example.id || example.exitStatementIndex <= sourceStatementIndex) return null;
+  const groupDeclaration = namespace.declarationsByScope.get(example.id)?.find(declaration =>
+    declaration.kind === "group" && `group:${declaration.statementId}` === groupId &&
+    declaration.statementIndex === group.openingStatementIndex);
+  if (!groupDeclaration) return null;
+  const path = { absolute: false, segments: [groupDeclaration.name, statement.name] };
+  const proof = resolveSourceLexicalPath(namespace, example.exitStatementIndex, path);
+  if (proof.kind !== "resolved" || proof.declaration.kind !== "geometry" ||
+      proof.declaration.statementId !== sourceStatementId || proof.declaration.statementIndex !== sourceStatementIndex) return null;
+  return { reference: { base: formatDslReferencePath(path) }, declarationIndex: sourceStatementIndex,
+    groupIndex: group.openingStatementIndex, exampleIndex: example.openingStatementIndex };
+};
+
+export const scopedExampleBodyCopyFor = (compiled: CompiledDslDocument, runtimeElementId: ElementId) => {
+  const map = compiled.statementMap;
+  const index = map?.byElementId.get(runtimeElementId)?.statementIndex;
+  if (index === undefined || map?.elementIdByStatementIndex.get(index) !== runtimeElementId) return null;
+  const id = map.statementIdByStatementIndex?.get(index);
+  return id ? scopedExampleBodyReference(compiled, runtimeElementId, index, id) : null;
+};
+
 /**
  * Read one direct authored drawable from an exact-current Canvas frame.
  * The caller owns frame provenance and supplies its existing presentation
@@ -862,7 +903,12 @@ export const referencePickCandidateForSelectedElement = ({
   const { element, entry, actualGeometryInterface, context, identity } = resolved;
   const ordinary = canonicalReferenceForEntry(entry, element, context);
   const exampleCoordinate = !ordinary && singleCanvasCopy ? exampleCoordinateCopyReference(entry, element, context) : null;
-  const reference = ordinary ?? exampleCoordinate ??
+  const exampleTail = singleCanvasCopy && !ordinary && !exampleCoordinate && !entry.instancePath.length &&
+    !compiled.diagnostics.some(diagnostic => diagnostic.severity === "error") &&
+    !compiled.bindingIssueDiagnostics?.some(diagnostic => diagnostic.severity === "error") &&
+    ((element.type === "freePoint" && geometry.kind === "point") || (element.type === "line" && geometry.kind === "line"))
+    ? scopedExampleBodyReference(compiled, selectedElementId, entry.sourceStatementIndex, entry.sourceStatementId) : null;
+  const reference = ordinary ?? exampleCoordinate ?? exampleTail?.reference ??
     (singleCanvasCopy ? exampleTransformCopyReference(compiled, selectedElementId) : null);
   if (!reference) return null;
   // Point anchors need only the selected drawable's metadata (for example its
@@ -871,9 +917,12 @@ export const referencePickCandidateForSelectedElement = ({
     geometry, element, entry, actualGeometryInterface, reference, context,
     new Map([[selectedElementId, element]]), true
   );
-  if (!options?.length) return null;
-  return { elementId: selectedElementId, actualGeometryInterface, options, geometry, identity,
-    ...(exampleCoordinate ? { ownExampleCoordinate: true } : {}) };
+  const copyOptions = exampleTail ? options?.filter(option => option.kind !== "numericProperty" &&
+    option.reference.pointKey === undefined && option.reference.occurrenceIndex === undefined) : options;
+  if (!copyOptions?.length) return null;
+  return { elementId: selectedElementId, actualGeometryInterface, options: copyOptions, geometry, identity,
+    ...(exampleCoordinate ? { ownExampleCoordinate: true } : {}),
+    ...(exampleTail ? { exampleTailScope: true } : {}) };
 };
 
 const resolveGeneratedRoot = (
