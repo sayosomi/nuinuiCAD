@@ -23,7 +23,7 @@ import * as vscode from "vscode";
 import { sourceTestPanel, sourceTestPosition } from "./sourceEditorTestFixture";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, inject, it, vi, type Mock } from "vitest";
 import { AutomationDocument, compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
@@ -27394,7 +27394,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     acknowledge: () => Promise<unknown>;
     savedPath: string;
     undo: () => Promise<unknown>;
-  }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library) => {
+  }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library,
+  prepareSavedDependencies?: (dir: string) => Promise<void>) => {
     const dir = existingDirectory ?? realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
     const root = rootOnDisk ?? join(dir, "root.nui"), lib = join(dir, "lib.nui");
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
@@ -27404,6 +27405,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     try {
       await writeFile(root, raw);
       await writeFile(lib, savedLibrary);
+      await prepareSavedDependencies?.(dir);
       const doc = documentFor(root, `file://${root}`, raw);
       doc.languageId = "nui";
       const editor = editorFor(doc);
@@ -28103,22 +28105,36 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, moduleAngleLibrary);
   });
 
-  const oneHopPointCases = (["local", "saved", "unused-record", "used-record", "nested-record"] as const).flatMap(mode =>
+  const singleHopPointCases = (["local", "saved", "unused-record", "used-record", "nested-record"] as const).flatMap(mode =>
     [false, true].flatMap(seed => (mode === "unused-record" ? [false, true] : [true])
-      .map(forwarded => ({ mode, seed, forwarded }))));
-  it.each(oneHopPointCases)("#2656/#2691 root offset.from publication (mode=$mode forwarded=$forwarded public seed=$seed)",
-    async ({ mode, seed, forwarded }) => {
-      const saved = mode === "saved";
+      .map(forwarded => ({ mode, seed, forwarded, hops: 1 }))));
+  const twoHopPointCases = (["local", "saved", "saved-leaf"] as const).flatMap(mode =>
+    [false, true].flatMap(seed => (mode === "saved-leaf" ? [2] : [2, 3])
+      .map(hops => ({ mode, seed, forwarded: true, hops }))));
+  it.each([...singleHopPointCases, ...twoHopPointCases])(
+    "#2656/#2691 root offset.from publication (mode=$mode hops=$hops forwarded=$forwarded public seed=$seed)",
+    async ({ mode, seed, forwarded, hops }) => {
+      const savedLeaf = mode === "saved-leaf";
+      const saved = mode === "saved" || savedLeaf;
       const consumesRecord = mode === "used-record" || mode === "nested-record";
       const record = mode === "unused-record" || consumesRecord;
-      const provider = [
+      const child = [
         "module ChildPoint(X: number) {",
         "  point Tip = coordinate(x:X,y:3)",
         "  point Secret = coordinate(x:X,y:22)",
         "  line Wire = segment(start:Tip,end:Secret)",
-        "  export { Pin: Tip, Wire: Wire }", "}",
+        "  export { Pin: Tip, Wire: Wire }", "}"
+      ];
+      const provider = [
+        ...(savedLeaf ? ['import "./leaf.nui" as leaf', "module ChildPoint(X: number) {",
+          "  point Tip = coordinate(x:X+100,y:3)", "  export { Pin: Tip }", "}"] : child),
+        ...(hops >= 2 ? ["module WrapPoint(X: number) {",
+          `  instance Leaf = ${savedLeaf ? "leaf::" : ""}ChildPoint(X: X)`,
+          "  export { Pin: Leaf.Pin, Wire: Leaf.Wire }", "}"] : []),
+        ...(hops === 3 ? ["module MorePoint(X: number) {", "  instance Wrap = WrapPoint(X: X)",
+          "  export { Pin: Wrap.Pin, Wire: Wrap.Wire }", "}"] : []),
         "export module PanelPoint(X: number) {",
-        "  instance Inner = ChildPoint(X: X)",
+        `  instance Inner = ${hops === 3 ? "MorePoint" : hops === 2 ? "WrapPoint" : "ChildPoint"}(X: X)`,
         ...(forwarded ? ["  export { Edge: Inner.Pin, Wrong: Inner.Wire }"] :
           ["  point LocalPin = coordinate(x:X,y:3)", "  export { Edge: LocalPin, Wrong: Inner.Wire }"]), "}"
       ];
@@ -28138,6 +28154,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         `point Trial = offset(from: ${old}, dx:1, dy:0) // keep`, ""
       ].join("\n");
       const libraryText = ["nui 1", ...(record ? ["export record Config(value: number)"] : provider), ""].join("\n");
+      const leafSource = ["nui 1", "export " + child[0]!, ...child.slice(1), ""].join("\n");
       await setupNative(source, "from", old, async ({ doc, host, rust, run, replies, proof, emit, patches, undo, acknowledge, savedPath }) => {
         const native = doc as unknown as vscode.TextDocument;
         const compiled = async (text: string) => vi.waitFor(async () => {
@@ -28177,6 +28194,36 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           if (session.status !== "started") throw Error("The exact occupied point has no canonical Pick candidate");
           return session;
         };
+        if (hops === 3) {
+          await run();
+          if (saved && seed) {
+            await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
+            expect(replies().some(message => message.type === "referencePickStartRequest")).toBe(false);
+          } else {
+            const request = await vi.waitFor(() => {
+              const posted = replies().findLast(message => message.type === "referencePickStartRequest");
+              if (!posted) throw Error("Expected registered request for the bounded-occurrence control");
+              return posted;
+            });
+            const result = request.graphSnapshot?.result ?? startVscodeReferencePickCanvasSession({
+              request, compiled: before,
+              source: { normalizedSource: source, sourceRevision: before.spans.sourceMap.sourceRevision },
+              evaluation: state, evaluationIsCurrent: true, authoritativeDocumentUri: native.uri.toString(),
+              authoritativeDocumentVersion: native.version
+            }).result;
+            if (seed) expect(result.status).toBe("rejected");
+            else {
+              if (result.status !== "started") throw Error("Expected normal point Pick");
+              expect(result.candidateReferences.map(ref => sourceReferenceText(ref, true))).toEqual(["Seed"]);
+              await emit(result);
+              await emit({ ...result, status: "confirmed", resultKind: "geometry",
+                references: [{ base: "B::Edge", authoredMember: { receiver: "B", name: "Edge" } }] });
+            }
+          }
+          expect(patches).toEqual([]);
+          expect(doc.getText()).toBe(source);
+          return;
+        }
         let session = await open();
         const refs = session.candidateReferences ?? [];
         const choices = refs.filter(ref => ref.authoredMember?.name === "Edge");
@@ -28210,14 +28257,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           await acknowledge();
           session = await open(session.requestId);
           await emit(session);
-          await writeFile(savedPath, libraryText.replace("x:X,y:3", "x:X,y:7"));
+          if (savedLeaf) {
+            await writeFile(join(dirname(savedPath), "leaf.nui"), leafSource.replace("x:X,y:3", "x:X,y:7"));
+            expect(await readFile(savedPath, "utf8")).toBe(libraryText);
+          } else await writeFile(savedPath, libraryText.replace("x:X,y:3", "x:X,y:7"));
           await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [pick] });
           await vi.waitFor(() => expect(replies().some(message =>
             message.type === "referencePickCancelRequest" && message.requestId === session.requestId)).toBe(true));
           expect(patches).toEqual([{ ...proof, text: "B.Edge" }]);
           expect(doc.getText()).toBe(source);
         }
-      }, undefined, undefined, libraryText);
+      }, undefined, undefined, libraryText,
+        savedLeaf ? dir => writeFile(join(dir, "leaf.nui"), leafSource) : undefined);
     });
 
   it.each(["other-construction", "group-consumer", "endpoint-seed"] as const)(
