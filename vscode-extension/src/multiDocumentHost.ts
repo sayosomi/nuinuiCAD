@@ -1,6 +1,6 @@
 import { isUnassignedScalarGeometryName, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
 import { hasInvalidClosedExamplePickArgument, ordinaryExamplePickOwnerForReference, ordinaryExamplePickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
-import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasExampleTailCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
   type CanvasErrorShape, type CanvasShapeHistory
@@ -1596,7 +1596,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         state.graphRevision !== authority.graphRevision ||
         graph.rootSource.sourceRevision !== authority.sourceRevision ||
         compiled.moduleRuntimeContext?.graph !== graph) return null;
-    return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, authority.rootDocumentId);
+    return canvasExampleTailCopyLeaf(compiled, runtimeElementId) ??
+      canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, authority.rootDocumentId);
   }
 
   async isCanvasGraphCommitAuthorityCurrent(

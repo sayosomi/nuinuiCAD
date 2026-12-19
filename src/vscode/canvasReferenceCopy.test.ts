@@ -50,6 +50,37 @@ const setup = (compiled: CompiledDslDocument) => {
 };
 
 describe("#1761 canonical Canvas reference copy leaves", () => {
+  it("#2701 proves the whole Group member only for single-copy and preserves the Example-tail binding", () => {
+    const prefix = [
+      "nui 1", "point Dot = coordinate(x:1,y:2)", "example {",
+      "  group Work {", "    point Dot = coordinate(x:13,y:7)",
+      "    group Deep {", "      point Dot = coordinate(x:27,y:8)", "    }", "  }",
+      "  group Other {", "    point Dot = coordinate(x:45,y:9)", "  }"
+    ].join("\n");
+    const compiled = compile(prefix + "\n}", true);
+    const { elements, evaluation, eligible } = setup(compiled);
+    const copy = (x: number, singleCanvasCopy: boolean) => {
+      const selected = elements.find(element => {
+        const shape = evaluation.computedGeometry.get(element.id);
+        return shape?.kind === "point" && shape.x === x;
+      })!;
+      return canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({
+        compiled, evaluation, selectedElementId: selected.id, canvasEligibleElementIds: eligible,
+        stagedAuthoredMembers: true, singleCanvasCopy
+      }), true);
+    };
+    expect(copy(13, false)).toEqual([]);
+    expect(copy(27, true)).toEqual([]);
+    expect(copy(1, true).some(leaf => leaf.exampleTailScope)).toBe(false);
+    const work = copy(13, true);
+    expect(work).toHaveLength(1);
+    expect(work[0]).toMatchObject({ sourceText: "Work::Dot", exampleTailScope: true });
+    expect(copy(45, true)).toEqual([expect.objectContaining({ sourceText: "Other::Dot", exampleTailScope: true })]);
+    const pasted = setup(compile(prefix + `\n  point Pasted = from(source: ${work[0]!.sourceText})\n}`, true));
+    expect(pasted.evaluation.computedGeometry.get(pasted.elements.find(element => element.name === "Pasted")!.id))
+      .toMatchObject({ kind: "point", x: 13, y: 7 });
+  });
+
   it.each([false, true])("#2647 copies only the authored Example point (same-name root: %s)", shadow => {
     const source = [
       "nui 1", "module Helper() {", "  point Hidden = coordinate(x: 6, y: 7)", "}",

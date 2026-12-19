@@ -6,7 +6,7 @@ import type { ComputedGeometry } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
-  referencePickCandidateOptionKey,
+  referencePickCandidateOptionKey, scopedExampleBodyCopyFor,
   type ReferencePickCandidateOption,
   type ReferencePickSelectedCandidate
 } from "../model/referencePickCandidates";
@@ -28,6 +28,8 @@ export type CanvasReferenceCopyLeaf = {
   moduleDefinitionScope?: string;
   /** Copying this Example coordinate must recheck saved imports at native commit. */
   ownExampleCoordinate?: true;
+  /** Whole drawable whose spelling is valid only at the owning Example tail. */
+  exampleTailScope?: true;
 } & (
   | { kind: "geometry" | "point" }
   | { kind: "numericProperty"; property: NumericComputedGeometryProperty }
@@ -43,7 +45,8 @@ export const canvasReferenceCopyLeavesForCandidate = (
       candidate.authority?.status === "incompatible") return [];
 
   const leaves = new Map<string, CanvasReferenceCopyLeaf>();
-  const context = candidate.ownExampleCoordinate ? { ownExampleCoordinate: true } as const : {};
+  const context = candidate.ownExampleCoordinate ? { ownExampleCoordinate: true } as const
+    : candidate.exampleTailScope ? { exampleTailScope: true } as const : {};
   for (const option of candidate.options) {
     const { reference } = option;
     const generatedIndex = candidate.identity.generated?.ordinal;
@@ -134,11 +137,20 @@ export type CanvasExampleCopyOccurrence = {
   instanceIndex: number;
   definitionIndex: number;
   runtimeElementId: string;
+} | {
+  exampleTail: true; declarationIndex: number; groupIndex: number; exampleIndex: number; runtimeElementId: string;
 };
 
 export const canvasExampleCopyOccurrenceFor = (
   compiled: CompiledDslDocument, runtimeElementId: string, expectedGraphRoot?: string
 ): CanvasExampleCopyOccurrence | null => {
+  const graphRoot = compiled.moduleRuntimeContext?.rootDocumentId;
+  if (expectedGraphRoot !== undefined && expectedGraphRoot !== graphRoot) return null;
+  const tail = scopedExampleBodyCopyFor(compiled, runtimeElementId);
+  if (tail) return {
+    exampleTail: true, runtimeElementId, declarationIndex: tail.declarationIndex,
+    groupIndex: tail.groupIndex, exampleIndex: tail.exampleIndex
+  };
   const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
   const ids = compiled.statementMap?.statementIndexByStatementId;
   const namespace = compiled.sourceLexicalNamespace;
@@ -170,9 +182,29 @@ export const hostCanvasExampleCopyOccurrenceFor = (
 ): CanvasExampleCopyOccurrence | null => {
   const local = canvasExampleCopyOccurrenceFor(compiled, runtimeElementId);
   if (!local) return null;
-  const matching = publication.filter(occurrence => occurrence.declarationIndex === local.declarationIndex &&
-    occurrence.instanceIndex === local.instanceIndex && occurrence.definitionIndex === local.definitionIndex);
+  const matching = publication.filter(occurrence => {
+    if (occurrence.declarationIndex !== local.declarationIndex) return false;
+    if ("exampleTail" in local) return "exampleTail" in occurrence &&
+      occurrence.groupIndex === local.groupIndex && occurrence.exampleIndex === local.exampleIndex;
+    return !("exampleTail" in occurrence) &&
+      occurrence.instanceIndex === local.instanceIndex && occurrence.definitionIndex === local.definitionIndex;
+  });
   return matching.length === 1 ? matching[0]! : null;
+};
+
+/** Re-prove the Host-published ordinary occurrence; never accept local spelling. */
+export const canvasExampleTailCopyLeaf = (
+  compiled: CompiledDslDocument, runtimeElementId: string
+): CanvasReferenceCopyLeaf | null => {
+  const tail = scopedExampleBodyCopyFor(compiled, runtimeElementId);
+  if (!tail || !isCanonicalReferencePickReference(tail.reference)) return null;
+  const { reference } = tail;
+  const presentation: ReferencePickCandidateOption = { kind: "geometry", label: reference.base, reference };
+  return {
+    key: JSON.stringify([referencePickReferenceKey(reference), null]),
+    optionKey: referencePickCandidateOptionKey(presentation),
+    kind: presentation.kind, presentation, reference, sourceText: reference.base, exampleTailScope: true
+  };
 };
 
 /** Body copy currently uses the existing drawable reference candidate families. */

@@ -340,7 +340,7 @@ export const useVSCodeCanvasReferenceCopy = ({
       setAvailable(proof);
     } else if (message.type === "canvasReferenceCopyOpen") {
       const pending = requestRef.current;
-      const requiresChoice = proof.leaves.length > 1 || Boolean(proof.leaves[0]?.moduleDefinitionScope);
+      const requiresChoice = proof.leaves.length > 1 || Boolean(proof.leaves[0]?.moduleDefinitionScope || proof.leaves[0]?.exampleTailScope);
       if (proof.batch && pending?.id === message.requestId && pending.proof === proof && pending.batchPresentation) return;
       if (isEditableFocusTarget(document.activeElement) ||
           (proof.batch ? !pending || pending.id !== message.requestId || pending.proof !== proof || pending.chosen !== undefined : Boolean(pending)) ||

@@ -5466,7 +5466,7 @@ export const activate = (
             !identity.graph && !identity.staleGraph && !identity.generated && !member.localLeaves?.length;
           let leaves: readonly CanvasReferenceCopyLeaf[] = identity.graph || identity.staleGraph ||
             identity.localExample || member.localPrivateModule ? [] :
-            (member.localLeaves ?? []).filter(leaf => !leaf.moduleDefinitionScope);
+            (member.localLeaves ?? []).filter(leaf => !leaf.moduleDefinitionScope && !leaf.exampleTailScope);
           if (identity.localExample === true) {
             // A local Example request names only the canonical Host occurrence.
             // Do not combine a rendered client ID with independent Source claims.
