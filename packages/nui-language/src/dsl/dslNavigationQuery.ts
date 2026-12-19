@@ -1,4 +1,4 @@
-import { dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
+import { classifyDslAuthoredStatementCaret, dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
 import { sourceOwnerByRuntimeElementId, sourceOwnerForRuntimeElementId, type SourceOwner } from "./sourceOwnership";
 import { readDslReferencePathSegments } from "./dslReferenceTokens";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -246,18 +246,27 @@ export const queryDslAuthoredStatementAtCaret = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   position: number,
-  eligible: (statement: CompiledDslDocument["statements"][number], index: number) => boolean
+  eligible: (statement: CompiledDslDocument["statements"][number], index: number) => boolean,
+  preferInside = false
 ): number | null => {
   if (!sourceAndCompiledMatch(source, compiled) || !Number.isSafeInteger(position) ||
       position < 0 || position > source.normalizedSource.length) return null;
   let match: number | null = null;
+  let inside = false;
+  let ambiguous = false;
   for (const [index, statement] of compiled.statements.entries()) {
-    if (statement.sourceRevision !== source.sourceRevision || !eligible(statement, index) ||
-        !physicalSpanContains(source, statement.physicalSpan, position)) continue;
-    if (match !== null) return null;
-    match = index;
+    if (statement.sourceRevision !== source.sourceRevision || !eligible(statement, index)) continue;
+    const hit = classifyDslAuthoredStatementCaret(
+      safePhysicalSegments(source, statement.physicalSpan) ?? [], position, source.normalizedSource.length);
+    if (hit === "none" || (inside && hit === "terminal")) continue;
+    if (preferInside && hit === "inside" && !inside) {
+      inside = true;
+      match = index;
+      ambiguous = false;
+    } else if (match !== null) ambiguous = true;
+    else match = index;
   }
-  return match;
+  return ambiguous ? null : match;
 };
 
 /** Resolve an exact authored runtime-bearing statement at a normalized cursor. */

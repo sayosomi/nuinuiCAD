@@ -4344,6 +4344,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     return semantic(selectedPointTarget, "resolved", null, selectedRole);
   };
 
+  const authoredGeometryConstructionByStatementId = new Map<StatementIdentity, string>();
   const parseGeometryValueConstruction = (
     statementIndex: number,
     ownerIndex: number | null,
@@ -4380,6 +4381,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     const invocation = parsed.invocation;
     if (!invocation || invocation.categories.length === 0) return null;
+    const authored = statements[statementIndex];
+    const authoredSpan = authored?.kind === "typedDeclaration" ? authored.payloadSpans.initializer : undefined;
+    if (authoredSpan?.start === initializerSpan.start && authoredSpan.end === initializerSpan.end &&
+        invocation.callSpan.end === initializerSpan.start + rawValue.trimEnd().length - 1 &&
+        !parsed.diagnostics.length && invocation.pureValueInterface === expectedInterfaceType) {
+      authoredGeometryConstructionByStatementId.set(statementIdAt(stableStatementIdByIndex, statementIndex), invocation.construction);
+    }
     const constructionSpan = invocation.constructionSpan;
     const selectedArgumentNames = new Set((selectedSpec?.args ?? []).map((argument) => argument.arg));
     const drawableMetadataNames = new Set(commonArgSpecs.map((argument) => argument.arg));
@@ -10369,6 +10377,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     ...(geometryCarryNextValues.length ? { geometryCarryNextValues } : {}),
     geometryValuesByStatementId,
     geometryValuesByStatementIndex,
+    ...(authoredGeometryConstructionByStatementId.size ? { authoredGeometryConstructionByStatementId } : {}),
     rootParentReferencesByStatementId,
     diagnostics
   };

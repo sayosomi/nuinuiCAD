@@ -1,4 +1,4 @@
-import { classifyDslCaretHit, dslAuthoredStatementOwnsCaret } from "./dslCaretTarget";
+import { classifyDslAuthoredStatementCaret } from "./dslCaretTarget";
 import { DEFAULT_SOURCE_LAYER_ID, resolveSourceStyleDeclaration } from "./sourceLexicalNamespaceIndex";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
@@ -165,13 +165,12 @@ const sourceEvidence = (
 
 const conversionStatementOwners = (source: SourceSnapshot, compiled: CompiledDslDocument, caret: number) => {
   const length = source.normalizedSource.length;
-  const owners = compiled.statements.flatMap((statement, index) =>
-    statement.sourceRevision === source.sourceRevision && statement.physicalSpan.sourceRevision === source.sourceRevision &&
-      dslAuthoredStatementOwnsCaret(statement.physicalSpan.segments, caret, length)
-      ? [{ statement, index }] : []
-  );
-  const inside = owners.filter(({ statement }) =>
-    statement.physicalSpan.segments.some(span => classifyDslCaretHit(span, caret, length) === "inside"));
+  const owners = compiled.statements.flatMap((statement, index) => {
+    const hit = statement.sourceRevision === source.sourceRevision && statement.physicalSpan.sourceRevision === source.sourceRevision
+      ? classifyDslAuthoredStatementCaret(statement.physicalSpan.segments, caret, length) : "none";
+    return hit === "none" ? [] : [{ statement, index, hit }];
+  });
+  const inside = owners.filter(({ hit }) => hit === "inside");
   return inside.length ? inside : owners;
 };
 
@@ -187,13 +186,13 @@ const selectGeometryConstConversionTarget = (
   compiled: CompiledDslDocument,
   caretOffset: number,
   direction: GeometryConstConversionDirection,
-  ownersAtCaret?: ReturnType<typeof conversionStatementOwners>
+  listingOwners?: ReturnType<typeof conversionStatementOwners>
 ): HeaderTarget | HeaderRefusal | typeof outsideAuthoredStatement | null => {
   const text = source.normalizedSource;
   if (!Number.isSafeInteger(caretOffset) || caretOffset < 0 || caretOffset > text.length || text.includes("\r") ||
     !compiled.document || !compiled.statementMap || compiled.majorVersion !== 1 ||
     compiled.spans.sourceMap.source !== text || compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return null;
-  const owners = ownersAtCaret ?? conversionStatementOwners(source, compiled, caretOffset);
+  const owners = listingOwners ?? conversionStatementOwners(source, compiled, caretOffset);
   if (owners.length === 0) {
     // Absence is only proven when the authored fragments themselves are current.
     // A missing or inconsistent projection must keep the generic rejection.
@@ -246,18 +245,28 @@ const selectGeometryConstConversionTarget = (
     const annotation = oneRange(statement.payloadPhysicalSpans?.type, source);
     if (!annotation || annotation.from < name.to ||
       !/^[\t ]*:[\t ]*$/.test(text.slice(name.to, annotation.from))) return null;
-    const parsed = parseDslConstructionInvocation(statement.initializer);
-    if (!parsed.invocation || parsed.invocation.callSpan.end !== statement.initializer.trimEnd().length - 1) {
-      const values = (compiled.geometryValueProgram ?? []).filter(entry => entry.sourceStatementId === statementId);
-      return values.length === 1 && values[0]!.construction.kind === "reference"
-        ? { refusal: { kind: "alias" } }
-        : null;
+    let construction: string;
+    if (listingOwners) {
+      const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+      const checked = analysis?.geometryValuesByStatementIndex.get(index);
+      const authored = analysis?.authoredGeometryConstructionByStatementId?.get(statementId);
+      if (!checked?.construction || checked.statementId !== statementId || !authored) return null;
+      construction = authored;
+    } else {
+      const parsed = parseDslConstructionInvocation(statement.initializer);
+      if (!parsed.invocation || parsed.invocation.callSpan.end !== statement.initializer.trimEnd().length - 1) {
+        const values = (compiled.geometryValueProgram ?? []).filter(entry => entry.sourceStatementId === statementId);
+        return values.length === 1 && values[0]!.construction.kind === "reference"
+          ? { refusal: { kind: "alias" } }
+          : null;
+      }
+      construction = parsed.invocation.construction;
     }
-    const specs = constructionSpecsFor(parsed.invocation.construction)
+    const specs = constructionSpecsFor(construction)
       .filter(acceptedSpec).filter(candidate => candidate.pureValueInterface === statement.valueType?.kind);
     if (specs.length !== 1) return null;
     spec = specs[0]!;
-    if (parseDslConstructionInvocation(statement.initializer, { spec }).diagnostics.length) return null;
+    if (!listingOwners && parseDslConstructionInvocation(statement.initializer, { spec }).diagnostics.length) return null;
     to = annotation.to;
   }
   const selectors = authoredStyleSelectors(compiled, index, source, true);
