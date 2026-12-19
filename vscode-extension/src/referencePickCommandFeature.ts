@@ -109,6 +109,7 @@ type ActiveReferencePick = {
   graphSemantic?: VscodeMultiDocumentLanguageSemanticSnapshot;
   terminalGraph?: NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["terminalReferencePickGraphFor"]>>>;
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
+  requiresPublishedPointGraph?: true;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
   initialNumericPropertyDraft?: VscodeReferencePickNumericPropertyDraft;
   expectedTargetProof?: VscodeReferencePickTargetProof;
@@ -1353,10 +1354,11 @@ export const registerVscodeReferencePickFeature = ({
         const runtime = projectVscodeMultiDocumentCanvasRuntime({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision
         });
-        if (!runtime) return current.endpoint.panel.webview.postMessage(message);
-        const reusable = isReferencePickGraphRuntimeReusable(runtime, runtimeContext.graph.dependencyFingerprints.size);
+        if (!runtime && !savedRootOffsetFrom) return current.endpoint.panel.webview.postMessage(message);
+        if (savedRootOffsetFrom) current.requiresPublishedPointGraph = true;
         void (async () => {
-          if (!rustTransport) throw new Error("Graph runtime transport unavailable");
+          if (!runtime || !rustTransport) throw new Error("Graph runtime transport unavailable");
+          const reusable = isReferencePickGraphRuntimeReusable(runtime, runtimeContext.graph.dependencyFingerprints.size);
           const verify = reusable || partialRepair || graphDraftPick ? current.endpoint.verifyPreparedGraph : undefined;
           if (verify) {
             const currentGraph = await verify(graphSemantic);
@@ -1435,6 +1437,9 @@ export const registerVscodeReferencePickFeature = ({
     const current = active;
     const bridge = current?.bridge;
     if (!current || !bridge) return;
+    // The bridge is waiting while graph projection runs. A reply can only
+    // describe candidates from the Host result after that result is ready.
+    if (current.requiresPublishedPointGraph && !current.graphPickResult && result.status !== "canceled") return;
     if (current.terminalGraph && result.status !== "canceled") {
       if (!current.terminalGraph.isCurrent() || !current.endpoint.isAuthoritativeReady()) {
         cancelActive();

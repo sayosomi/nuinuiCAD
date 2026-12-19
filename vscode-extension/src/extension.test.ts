@@ -28193,6 +28193,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           await emit(session);
           await writeFile(savedPath, libraryText.replace("x:X,y:3", "x:X,y:7"));
           await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [pick] });
+          await vi.waitFor(() => expect(replies().some(message =>
+            message.type === "referencePickCancelRequest" && message.requestId === session.requestId)).toBe(true));
           expect(patches).toEqual([{ ...proof, text: "B.Edge" }]);
           expect(doc.getText()).toBe(source);
         }
