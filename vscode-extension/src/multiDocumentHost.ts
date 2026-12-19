@@ -1,5 +1,5 @@
 import { isUnassignedScalarGeometryName } from "@nuinuicad/nui-language";
-import { rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
+import { hasInvalidClosedExamplePickArgument, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -2061,6 +2061,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || normalizedSourceOffset < target.range.from ||
         normalizedSourceOffset > target.range.to) return null;
+    if (hasInvalidClosedExamplePickArgument(compiled, target)) return null;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
         !(await this.verifySavedUnassignedPickGraph(document, state.snapshot)) || !current.isCurrent()) return null;
@@ -2083,6 +2084,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
+    if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
     const beforeDraft = compiled.unassignedReferenceDraft;
     const bindingOwner = beforeDraft.missingScalarGeometryOwnerStatementId;
     if ((beforeDraft.missingScalarGeometryBindingId || beforeDraft.missingScalarGeometryCoordinateId) &&
@@ -2104,7 +2106,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2118,6 +2120,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const previouslyExcluded = compiled.unassignedReferenceDraft.excludedStatementIds;
     const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
       slot.range.from === edit.range.from && slot.range.to === edit.range.to);
+    const authoredExampleId = openingSlot?.authoredExampleStatementId;
+    if (authoredExampleId) {
+      const finalIndex = execution.statementMap.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
+      let enclosing = finalIndex === undefined ? undefined : execution.statements[finalIndex]?.enclosing;
+      while (enclosing && execution.statements[enclosing.statementIndex]?.kind === "group") {
+        enclosing = execution.statements[enclosing.statementIndex]?.enclosing;
+      }
+      if (!enclosing || execution.statements[enclosing.statementIndex]?.kind !== "example" ||
+          execution.statementMap.statementIdByStatementIndex?.get(enclosing.statementIndex) !== authoredExampleId) return false;
+    }
     const exampleInstances = openingSlot?.exampleInstanceIds ? new Set(openingSlot.exampleInstanceIds) : undefined;
     const admittedModuleStage = beforeDraft.moduleStagePoint;
     const moduleStage = admittedModuleStage?.ownerStatementId === target.sourceAnchor.statementId ? admittedModuleStage : undefined;
@@ -2165,7 +2177,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
-      if ((proveReleasedDrawables || releasesModuleMovement) && statement.kind === "element" && statement.type !== null &&
+      if ((authoredExampleId || proveReleasedDrawables || releasesModuleMovement) && statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
         // Within the admitting definition its current Example must occur;

@@ -71,7 +71,7 @@ import {
   parseModifierWidthValue
 } from "./dslModifierAuthoring";
 import { dslStatementKeywords } from "./dslStatementKeywords";
-import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, structuredReferenceMarkersFor, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
+import { authoredReferenceSlotOwnerFor, exampleOrdinaryUnassignedArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, structuredReferenceMarkersFor, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
 
 export { dslStatementKeywordCompletions, dslStatementKeywords } from "./dslStatementKeywords";
 
@@ -1257,14 +1257,16 @@ const applyBlockStructure = (
         diagnostics.push(diagnostic(statement.line, "example 内ではこの文を使用できません。", "example-invalid-statement"));
       }
     }
-    if (statement.kind === "element" && statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) &&
-        stack.every(frame => frame.kind === "group")) {
+    if (statement.kind === "element" && statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) {
+      const owner = authoredReferenceSlotOwnerFor(statements, statement);
+      const exampleArgument = owner?.kind === "example" ? exampleOrdinaryUnassignedArgument(statement) : undefined;
       const logical = logicalByRange.get(statement.documentRange.from);
       let marked = false;
       for (const attr of statement.attrs) {
+        if (owner?.kind !== "file" && attr !== exampleArgument) continue;
         const reference = unassignedReferenceForOrdinaryArgument(statement, attr);
         if (reference) { attr.unassignedReference = reference; marked = true; }
-        if (!logical) continue;
+        if (!logical || exampleArgument) continue;
         const markers = structuredReferenceMarkersFor(statement, attr, span => physicalSpanForLogicalRange(sourceMap, logical, span));
         if (markers) { attr.structuredReferenceMarkers = markers; marked = true; }
       }
