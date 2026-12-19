@@ -3,12 +3,44 @@ import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import { authoredGeometrySemanticCandidates, exactAuthoredGeometryRange, sourceAndCompiledMatch } from "./dslAuthoredGeometrySemanticSites";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
-import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
-import { resolveAuthoredSourceGeometryDeclaration, resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { formatDslSourceReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath, type DslSourceReference } from "./dslReferenceTokens";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
+import { transformationPrefixName } from "./transformationRecipes";
+import { isDslGeometryValueType } from "./dslValueTypes";
 import type { ModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 
 export type DslSourceGeometryReferenceCopyChoice = { text: string; kind: "full" | "equivalent" | "whole" };
+
+const provedSpellings = (
+  segments: readonly string[], absolute: boolean, parsed: DslSourceReference | null | undefined,
+  sameReceiver: (path: DslReferencePath) => boolean
+): DslSourceGeometryReferenceCopyChoice[] => {
+  const choices: DslSourceGeometryReferenceCopyChoice[] = [];
+  const postfix = parsed?.postfix ?? [];
+  const format = (path: DslReferencePath, steps = postfix) => {
+    try {
+      return formatDslSourceReference({ path, property: null, postfix: steps });
+    } catch {
+      return null;
+    }
+  };
+  let fullPath: DslReferencePath | undefined;
+  const add = (path: DslReferencePath) => {
+    if (!sameReceiver(path)) return;
+    const text = format(path);
+    if (!text || choices.some(choice => choice.text === text)) return;
+    fullPath ??= path;
+    choices.push({ text, kind: choices.length ? "equivalent" : "full" });
+  };
+  if (absolute) add({ absolute: true, segments: [...segments] });
+  for (let index = 0; index < segments.length; index++) add({ absolute: false, segments: segments.slice(index) });
+  if (fullPath && (parsed?.property === "start" || parsed?.property === "end")) {
+    const whole = format(fullPath, postfix.slice(0, -1));
+    if (whole && !choices.some(choice => choice.text === whole)) choices.push({ text: whole, kind: "whole" });
+  }
+  return choices;
+};
 
 export const queryDslSourceGeometryReferenceCopy = (
   source: SourceSnapshot, compiled: CompiledDslDocument, caret: number
@@ -24,13 +56,14 @@ export const queryDslSourceGeometryReferenceCopy = (
   };
   const hits: Hit[] = [];
   for (const declaration of namespace.allDeclarations) {
-    if (declaration.kind !== "geometry" || !declaration.nameSpan || declaration.statement.kind !== "element" ||
-        declaration.statement.extractPart) continue;
+    if (!declaration.nameSpan || !(declaration.kind === "geometry" && declaration.statement.kind === "element" &&
+        !declaration.statement.extractPart || declaration.kind === "typedDeclaration" &&
+        declaration.statement.kind === "typedDeclaration" && isDslGeometryValueType(declaration.statement.valueType))) continue;
     const range = exactAuthoredGeometryRange(source, compiled, declaration.statementIndex, declaration.nameSpan);
     if (range) hits.push({ range, index: declaration.statementIndex, declaration: declaration.statementId });
   }
   if (analysis) {
-    for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, true)) {
+    for (const site of authoredGeometrySemanticCandidates(source, compiled, analysis, true, "reference-copy")) {
       if (site.kind !== "geometry-reference" || site.exactOccurrence === "export-entry") continue;
       const { reference } = site;
       hits.push({ index: site.sourceStatementIndex, range: site.range, operand: {
@@ -62,8 +95,14 @@ export const queryDslSourceGeometryReferenceCopy = (
       parsed.postfix?.some(step => step.kind === "index" || step.optional))) return [];
   const property = parsed?.property ?? null;
   if (property && property !== "start" && property !== "end") return [];
-  if (target && "stagePath" in target && target.stagePath?.length &&
-      (target.stagePath.length !== 1 || target.stagePath[0] !== "final")) return [];
+  // An implicit compiler prefix is tied to the original use site and owner,
+  // not to how the receiver is written. Explicit stage selectors are excluded.
+  if (target && "stagePath" in target && target.stagePath?.length) {
+    const [stage] = target.stagePath;
+    const prefix = Number(stage?.slice(transformationPrefixName(0).length - 1));
+    if (target.stagePath.length !== 1 || stage !== "final" && stage !== "base" &&
+        (!Number.isSafeInteger(prefix) || prefix < 0 || prefix >= hit.index || stage !== transformationPrefixName(prefix))) return [];
+  }
   if (target && "pointKey" in target && (target.pointKey ?? null) !== property) return [];
   const moduleDefinition = owner.kind === "module" ? analysis?.definitions.find(x => x.bodyScopeId === owner.id) : undefined;
   const lexicalModule = moduleDefinition && map.statementIdByStatementIndex ? {
@@ -117,55 +156,47 @@ export const queryDslSourceGeometryReferenceCopy = (
     const provider = receiver && closedOwner(receiver.statementIndex);
     const groups = receiver && provider && referenceSpellingGroupPath(compiled, namespace, receiver.scopeId, provider.id);
     if (!receiver || !provider || !groups) return [];
-    const segments = [...groups, receiver.name];
-    const choices: DslSourceGeometryReferenceCopyChoice[] = [];
-    const add = (path: DslReferencePath) => {
-      if (!resolveInstance(path)) return;
-      const text = formatDslReferencePath(path) + "." + member + (property ? "#" + property : "");
-      if (!choices.some(choice => choice.text === text)) choices.push({ text, kind: choices.length ? "equivalent" : "full" });
-    };
-    if (provider.kind === "root") add({ absolute: true, segments });
-    for (let index = 0; index < segments.length; index++) add({ absolute: false, segments: segments.slice(index) });
-    if (property && choices[0]) choices.push({ text: choices[0].text.slice(0, -(property.length + 1)), kind: "whole" });
-    return choices;
+    return provedSpellings([...groups, receiver.name], provider.kind === "root", parsed,
+      path => resolveInstance(path) !== null);
   }
-  if (target && target.kind !== "sourceGeometry") return [];
+  if (target && target.kind !== "sourceGeometry" && target.kind !== "geometryValue") return [];
   if (target?.identity && (target.identity.localIdentity !== target.statementId ||
       target.identity.documentId !== analysis?.documentId)) return [];
   const targetId = target?.statementId ?? hit.declaration;
   const targetIndex = targetId && map.statementIndexByStatementId?.get(targetId);
   if (typeof targetIndex !== "number" || (target && target.statementIndex !== targetIndex)) return [];
   const destination = compiled.statements[targetIndex];
-  const provider = closedOwner(targetIndex);
-  if (!provider || (owner.kind === "module" || provider.kind !== "root") && provider.id !== owner.id ||
-      destination?.kind !== "element" || (property && destination.category !== "line" && destination.category !== "path")) return [];
+  const geometryValue = destination?.kind === "typedDeclaration" && isDslGeometryValueType(destination.valueType);
+  if (!destination || !geometryValue && destination.kind !== "element" ||
+      property && (target?.kind === "sourceGeometry" ? target.geometryKind !== "line"
+        : target?.kind !== "geometryValue" || target.declaredInterfaceType === "point")) return [];
 
   const siteIndex = hit.index;
-  const resolve = (path: DslReferencePath) => {
-    if (!lexicalModule) return resolveAuthoredSourceGeometryDeclaration(namespace, siteIndex, path, member);
-    if (path.absolute) return null;
-    const lookup = resolveModuleLexicalPath(lexicalModule, siteIndex, path);
-    if (lookup.kind !== "resolved") return null;
-    const selected = member ? resolveSourceGeneratedPart(namespace, lookup.declaration, member) : lookup;
-    return selected.kind === "resolved" && selected.declaration.kind === "geometry" ? selected.declaration : null;
-  };
   const resolveOwner = (path: DslReferencePath) => {
-    const resolved = resolveSourceLexicalPath(namespace, siteIndex, path, { authoredRolePath: true });
+    if (lexicalModule && path.absolute) return null;
+    const resolved = lexicalModule && !member ? resolveModuleLexicalPath(lexicalModule, siteIndex, path)
+      : resolveSourceLexicalPath(namespace, siteIndex, path, { authoredRolePath: true });
+    if (lexicalModule && member && resolveModuleLexicalPath(lexicalModule, siteIndex,
+      { absolute: false, segments: path.segments.slice(0, 1) }).kind !== "resolved") return null;
     return resolved.kind === "resolved" ? resolved.declaration : null;
   };
-  const receiver = parsed ? resolveOwner(parsed.path) : namespace.allDeclarations.find(d => d.statementId === targetId && d.kind === "geometry");
-  if (!receiver || (parsed && resolve(parsed.path)?.statementId !== targetId)) return [];
+  const resolve = (path: DslReferencePath) => {
+    if (!member) return resolveOwner(path);
+    const receiver = resolveOwner(path);
+    const selected = receiver && resolveSourceGeneratedPart(namespace, receiver, member);
+    return selected?.kind === "resolved" && selected.declaration.kind === "geometry" ? selected.declaration : null;
+  };
+  const receiver = parsed ? resolveOwner(parsed.path) : namespace.allDeclarations.find(d =>
+    d.statementId === targetId && d.statementIndex === targetIndex &&
+    d.kind === (geometryValue ? "typedDeclaration" : "geometry"));
+  const provider = receiver && closedOwner(receiver.statementIndex);
+  if (!receiver || !provider || ((owner.kind === "module" || provider.kind !== "root") && provider.id !== owner.id) ||
+      (parsed && (resolve(parsed.path)?.statementId !== targetId || resolve(parsed.path)?.statementIndex !== targetIndex))) return [];
   const groups = referenceSpellingGroupPath(compiled, namespace, receiver.scopeId, provider.id);
   if (!groups) return [];
-  const segments = [...groups, receiver.name];
-  const choices: DslSourceGeometryReferenceCopyChoice[] = [];
-  const add = (path: DslReferencePath) => {
-    if (resolve(path)?.statementId !== targetId) return;
-    const text = formatDslReferencePath(path) + (member ? "." + member : "") + (property ? "#" + property : "");
-    if (!choices.some(choice => choice.text === text)) choices.push({ text, kind: choices.length ? "equivalent" : "full" });
-  };
-  if (provider.kind === "root") add({ absolute: true, segments });
-  for (let index = 0; index < segments.length; index++) add({ absolute: false, segments: segments.slice(index) });
-  if (property && choices[0]) choices.push({ text: choices[0].text.slice(0, -(property.length + 1)), kind: "whole" });
-  return choices;
+  return provedSpellings([...groups, receiver.name], provider.kind === "root", parsed,
+    path => {
+      const resolved = resolve(path);
+      return resolved?.statementId === targetId && resolved?.statementIndex === targetIndex;
+    });
 };

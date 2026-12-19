@@ -1594,6 +1594,24 @@ it("#1950 exposes one read-only Source command through its three agreed entry po
   }
 });
 
+it("#2682 exposes Source reference copy only in the native Palette with localized titles", async () => {
+  const manifest = await readManifest();
+  const id = "nuinuiCAD.copySourceGeometryReference";
+  const { commands, menus, keybindings } = manifest.contributes ?? {};
+  expect(commands?.filter(row => row.command === id)).toEqual([{
+    command: id, title: "%command.copySourceGeometryReference.title%", category: "nuinuiCAD",
+    enablement: `${sourcePaletteWhen} && !editorHasMultipleSelections`
+  }]);
+  const placements = Object.entries(menus ?? {}).flatMap(([menu, rows]) =>
+    rows.filter(row => row.command === id).map(row => [menu, row.when]));
+  expect(placements).toEqual([["commandPalette", sourcePaletteWhen]]);
+  expect(keybindings?.filter(row => row.command === id)).toEqual([]);
+  for (const [path, title] of [[packageNlsPath, "Copy Geometry Reference from Source"], [packageNlsJaPath, "図形参照をコピー"]]) {
+    const strings = JSON.parse(await readFile(path!, "utf8")) as Record<string, string>;
+    expect(strings["command.copySourceGeometryReference.title"]).toBe(title);
+  }
+});
+
 describe("VS Code native Canvas copy keybinding admission", () => {
   it("resolves both platform shortcuts using when AND contributed command enablement", async () => {
     const { contributes } = JSON.parse(await readFile(resolve(process.cwd(), "vscode-extension/package.json"), "utf8")) as {

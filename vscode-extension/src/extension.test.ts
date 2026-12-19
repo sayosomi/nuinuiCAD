@@ -24747,8 +24747,8 @@ it("#2161 classifies every native and hidden command registration", async () => 
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
   };
-  expect(manifestIds).toHaveLength(68);
-  expect(new Set(manifestIds).size).toBe(68);
+  expect(manifestIds).toHaveLength(69);
+  expect(new Set(manifestIds).size).toBe(69);
   expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
   setup(false);
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));
@@ -35244,7 +35244,11 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
     "point Anchor = coordinate(x:3,y:4)", "point Use = offset(from: Anchor,dx:2,dy:0)",
     "point Parameter = offset(from: P,dx:2,dy:0)", "}", "}", "}", "}",
     "example {", "point First = coordinate(x:1,y:2)", "point Second = coordinate(x:8,y:7)",
-    "instance A = Cut(P: First)", "instance B = Cut(P: Second)", "}"
+    "instance A = Cut(P: First)", "instance B = Cut(P: Second)",
+    "group Face {", "point Anchor = coordinate(x:12,y:4)", "line L = segment(start:First,end:Second)",
+    "line M = segment(start:Second,end:Anchor)",
+    "line Solo = mirrorCopy(axis1:First,axis2:Second,baseLines: [L])",
+    "line Multi = mirrorCopy(axis1:First,axis2:Second,baseLines: [L, M])", "}", "}"
   ].join("\n");
   let context: ReturnType<typeof setup> | undefined;
   try {
@@ -35275,7 +35279,23 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
       select("from: P");
       mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => items.find(item => item.text === "P"));
       await copy();
-      expect(mocks.writeReferenceClipboard.mock.calls).toEqual([["One::Two::Three::Anchor"], ["P"]]);
+      for (const [needle, text] of [
+        ["Anchor = coordinate(x:3", "One::Two::Three::Anchor"], ["Anchor = coordinate(x:12", "Face::Anchor"],
+        ["baseLines: [L])", "Face::L"], ["M])", "Face::M"]
+      ]) {
+        select(needle);
+        mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => items.find(item => item.text === text));
+        await copy();
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(text);
+      }
+      expect(mocks.writeReferenceClipboard.mock.calls).toEqual([
+        ["One::Two::Three::Anchor"], ["P"], ["One::Two::Three::Anchor"], ["Face::Anchor"], ["Face::L"], ["Face::M"]
+      ]);
+      const lists = mocks.showQuickPick.mock.calls.length;
+      select("baseLines: [L, M])");
+      await copy();
+      expect(mocks.showQuickPick.mock.calls).toHaveLength(lists);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(6);
     } else {
       expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
     }
@@ -35292,14 +35312,15 @@ it.each([false, true])("#2682 registered saved generated endpoint and whole choi
   const path = join(folder, "pattern.nui");
   const library = join(folder, "library.nui");
   const provider = [
-    "nui 1", "export module Producer() {", "point Origin = coordinate(x:0,y:0)",
+    "nui 1", "export module Producer(Origin: point) {",
     "line Base = segment(start:(0,0),end:(20,0))",
     "transformCopy Copy(startPoint: Origin, parts:[Edge: Base])",
     "export { Edge: Copy.Edge }", "}"
   ].join("\n");
   const source = [
-    "nui 1", 'import "./library.nui" as lib', "group G {", "instance A = lib::Producer()",
-    "instance B = lib::Producer()", "point Use = offset(from: A.Edge#end,dx:2,dy:0)", "}"
+    "nui 1", 'import "./library.nui" as lib', "group G {",
+    "point AOrigin = coordinate(x:0,y:0)", "point BOrigin = coordinate(x:40,y:0)",
+    "instance A = lib::Producer(Origin:AOrigin)", "instance B = lib::Producer(Origin:BOrigin)", "point Use = offset(from: A.Edge#end,dx:2,dy:0)", "}"
   ].join("\n");
   let context: ReturnType<typeof setup> | undefined;
   try {

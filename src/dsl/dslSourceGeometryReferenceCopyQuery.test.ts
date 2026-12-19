@@ -65,3 +65,50 @@ it("uses the Example geometry and never substitutes the homonymous root", () => 
   expect(at("A = coordinate(x:7")).toEqual([{ text: "G::A", kind: "full" }, { text: "A", kind: "equivalent" }]);
   expect(at("from: A")).toEqual([{ text: "G::A", kind: "full" }, { text: "A", kind: "equivalent" }]);
 });
+
+it("re-resolves each offered generated endpoint through the compiler at the same authored stage", () => {
+  const template = [
+    "nui 1", "module Card() {", "group Body {",
+    "point A = coordinate(x:0,y:0)", "point B = coordinate(x:20,y:0)",
+    "line Base = segment(start:A,end:B)",
+    "transformCopy Copy(startPoint:A, endPoint:B, parts:[Edge:Base])",
+    "point Read = onLine(from: $,distance:2)", "}", "}"
+  ];
+  const compile = (operand: string) => view(template.map(line => line.replace("$", operand)));
+  const { at, compiled } = compile("Copy.Edge#start");
+  const identity = (model: typeof compiled) => {
+    expect(model.diagnostics).toEqual([]);
+    return model.moduleSemanticAnalysis?.definitions[0]?.bodyStatements.flatMap(body => body.geometryReferences)
+      .find(site => site.reference.source.endsWith(".Edge#start"))?.reference.target;
+  };
+  const choices = at("from: Copy.Edge");
+  expect(choices).toEqual([
+    { text: "Body::Copy.Edge#start", kind: "full" },
+    { text: "Copy.Edge#start", kind: "equivalent" },
+    { text: "Body::Copy.Edge", kind: "whole" }
+  ]);
+  expect(identity(compiled)).toMatchObject({ kind: "sourceGeometry", pointKey: "start", geometryKind: "line" });
+  for (const choice of choices.filter(x => x.kind !== "whole")) {
+    expect(identity(compile(choice.text).compiled)).toEqual(identity(compiled));
+  }
+});
+
+it("does not shorten a qualified reference to a same-name parameter", () => {
+  const { at, compiled } = view([
+    "nui 1", "module Card(Anchor: point) {", "group Other {",
+    "point Anchor = coordinate(x:7,y:2)", "}", "group Nested {",
+    "point Read = offset(from:Other::Anchor,dx:1,dy:0)", "}", "}"
+  ]);
+  expect(compiled.diagnostics).toEqual([]);
+  expect(at("from:Other")).toEqual([{ text: "Other::Anchor", kind: "full" }]);
+});
+
+it("rejects unresolved, duplicate, and empty authored list keys instead of counting one surviving member", () => {
+  for (const items of ["L, Missing", "L, L", ""]) {
+    const { at } = view([
+      "nui 1", "line L = segment(start:(0,0),end:(20,0))",
+      `line Mirrored = mirrorCopy(axis1:(0,0),axis2:(0,10),baseLines:[${items}])`
+    ]);
+    expect(at("baseLines")).toEqual([]);
+  }
+});

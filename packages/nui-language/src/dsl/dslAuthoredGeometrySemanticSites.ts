@@ -1,3 +1,4 @@
+import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
@@ -140,7 +141,7 @@ export const authoredGeometrySemanticCandidates = (
   compiled: CompiledDslDocument,
   analysis: ModuleSemanticAnalysis,
   includeExactSites: boolean,
-  preserveSameSpanCandidates = false
+  selection: "reveal" | "reference-copy" = "reveal"
 ): readonly SemanticCandidate[] => {
   const result: SemanticCandidate[] = [];
   const seen = new Set<string>();
@@ -163,27 +164,34 @@ export const authoredGeometrySemanticCandidates = (
       range
     });
   };
-  const revealableReference = (reference: ModuleGeometryReferenceSemantic) =>
+  const resolvedAuthoredReference = (reference: ModuleGeometryReferenceSemantic) =>
     reference.target && (reference.resolution === "resolved" || reference.resolution === "deferred");
 
   const addGeometrySite = (statementIndex: number, site: ModuleGeometryReferenceSite, siblings: readonly ModuleGeometryReferenceSite[]) => {
     if (site.runtimeOnly) return;
     const statement = compiled.statements[statementIndex];
     const containingArgs = includeExactSites && site.parameterKey && site.reference.role !== "lineReferenceList" &&
-      revealableReference(site.reference) && statement?.kind === "element"
+      resolvedAuthoredReference(site.reference) && statement?.kind === "element"
       // Match the compiler's whole typed operand span to the authored attribute,
       // not its parameter spelling (some public labels map to internal keys).
       ? statement.attrs.filter(attr => attr.valueStart === site.span.start &&
         attr.valueEnd === site.span.end && attr.keyStart + attr.key.length < attr.valueStart)
       : [];
-    const listArg = preserveSameSpanCandidates && includeExactSites && site.reference.role === "lineReferenceList" &&
-      site.parameterKey && revealableReference(site.reference) && statement?.kind === "element"
+    const listArg = selection === "reference-copy" && includeExactSites && site.reference.role === "lineReferenceList" &&
+      site.parameterKey && resolvedAuthoredReference(site.reference) && statement?.kind === "element"
       ? constructionFor(statement.category, statement.construction)?.args.find(arg =>
         (arg.parameterKey ?? arg.arg) === site.parameterKey) : undefined;
     const singletonAttrs = listArg && siblings.filter(other => !other.runtimeOnly &&
       other.parameterKey === site.parameterKey).length === 1 && statement?.kind === "element"
-      ? statement.attrs.filter(attr => attr.key === listArg.arg && attr.valueStart <= site.reference.span.start &&
-        attr.valueEnd >= site.reference.span.end) : [];
+      ? statement.attrs.filter(attr => {
+        if (attr.key !== listArg.arg) return false;
+        const text = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from)?.logicalText;
+        if (!text || text[attr.valueStart] !== "[" || text[attr.valueEnd - 1] !== "]") return false;
+        const members = splitDslTopLevelSpans(text, { start: attr.valueStart + 1, end: attr.valueEnd - 1 }, ",");
+        if (members.at(-1)?.start === members.at(-1)?.end) members.pop();
+        return members.length === 1 && members[0]!.start === site.reference.span.start &&
+          members[0]!.end === site.reference.span.end;
+      }) : [];
     const attr = containingArgs.length === 1 ? containingArgs[0]
       : singletonAttrs.length === 1 ? singletonAttrs[0] : undefined;
     addReference(statementIndex, site.reference, site.reference.span, undefined, attr ? true : undefined);
@@ -220,7 +228,7 @@ export const authoredGeometrySemanticCandidates = (
         if (slot.geometryOperand) {
           // A direct export has a public slot identity, not a drawable. Use its
           // compiler-resolved operand, including any qualified instance path.
-          if (revealableReference(slot.geometryOperand)) {
+          if (resolvedAuthoredReference(slot.geometryOperand)) {
             addReference(slot.blockStatementIndex, slot.geometryOperand, slot.nameSpan, "export-entry");
             addReference(slot.blockStatementIndex, slot.geometryOperand, slot.targetSpan, "export-entry");
           }
@@ -268,14 +276,14 @@ export const authoredGeometrySemanticCandidates = (
         const argument = statement?.kind === "moduleInstance" && binding.argumentIndex !== null
           ? statement.arguments[binding.argumentIndex] : undefined;
         const label = includeExactSites && argument?.label === binding.argumentLabel &&
-          binding.state === "supplied" && revealableReference(reference) ? argument?.labelSpan : undefined;
+          binding.state === "supplied" && resolvedAuthoredReference(reference) ? argument?.labelSpan : undefined;
         addReference(instance.statementIndex, reference, reference.span, undefined, label ? true : undefined);
         if (label) addReference(instance.statementIndex, reference, label, "argument-label");
       } else if (binding.value.kind === "scalar") addExpression(instance.statementIndex, binding.value.expression);
     }
   }
 
-  if (preserveSameSpanCandidates) return result;
+  if (selection === "reference-copy") return result;
   return result.filter((candidate) => {
     const key = `${candidate.kind}:${candidate.sourceStatementIndex}:${candidate.range.from}:${candidate.range.to}`;
     if (seen.has(key)) return false;
