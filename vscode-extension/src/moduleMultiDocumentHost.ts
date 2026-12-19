@@ -361,7 +361,26 @@ export const projectVscodeModuleDiagnostics = (
         origin.sourceStatementId === instance.statementId && origin.moduleDefinitionIdentity?.documentId === callee.documentId &&
         origin.moduleDefinitionIdentity.localIdentity === callee.localIdentity);
     });
-  const ordinaryProven = (graph.dependencyFingerprints.size === 0 || usedSavedModule) &&
+  // A retained saved instance alone does not establish independent
+  // coexistence: the unfinished segment could still read its public end.
+  const ownerId = roots && compiled?.statementMap?.statementIdByStatementIndex?.get(roots[0]);
+  const fixedEnds = ownerId && compiled?.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId.get(ownerId)
+    ?.filter(site => !site.runtimeOnly && site.parameterKey === "endPoint");
+  const fixedEnd = fixedEnds && fixedEnds.length === 1 ? fixedEnds[0]?.reference : undefined;
+  const endTarget = fixedEnd?.target;
+  const endNode = endTarget?.kind === "sourceGeometry" ? compiled?.statements[endTarget.statementIndex] : undefined;
+  const scopes = compiled?.sourceLexicalNamespace?.scopeIndex.scopeOfStatement;
+  const ownerScope = roots && scopes?.get(roots[0]);
+  const independentFixedEnd = !!ownerScope && fixedEnd?.resolution === "resolved" && endTarget?.kind === "sourceGeometry" &&
+    endTarget.identity?.documentId === graph.rootDocumentId && !endTarget.pointKey &&
+    endTarget.stagePath?.length === 1 && endTarget.stagePath[0] === "final" &&
+    compiled?.statementMap?.statementIdByStatementIndex?.get(endTarget.statementIndex) === endTarget.statementId &&
+    scopes?.get(endTarget.statementIndex) === ownerScope &&
+    endNode?.kind === "element" && endNode.category === "point" && endNode.construction === "coordinate" &&
+    endNode.attrs.filter(attr => attr.key === "x" || attr.key === "y").length === 2 &&
+    endNode.attrs.filter(attr => attr.key === "x" || attr.key === "y").every(attr =>
+      /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(attr.value.trim()));
+  const ordinaryProven = (graph.dependencyFingerprints.size === 0 || usedSavedModule && independentFixedEnd) &&
     !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
     !slot?.exampleInstanceIds && depth <= 2 &&
     (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);

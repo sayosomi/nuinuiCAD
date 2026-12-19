@@ -27661,13 +27661,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each([false, true].flatMap(example => (["unused-module", "used-record"] as const).map(kind => ({ example, kind }))))(
+  it.each([false, true].flatMap(example => (["unused-module", "used-record", "required-saved-end"] as const).map(kind => ({ example, kind }))))(
     "#2698 ordinary warning does not widen to $kind in Example=$example", async ({ example, kind }) => {
       const source = ["nui 1", 'import "./lib.nui" as lib',
         ...(kind === "used-record" ? ["const Settings: lib::Config = lib::Config(size: 7)",
           "point RecordProbe = coordinate(x:Settings.size,y:0)"] : []),
+        ...(kind === "required-saved-end" ? ["instance External = lib::Other()"] : []),
         ...(example ? ["example {"] : []),
-        "point B = coordinate(x:1,y:2)", "line Rail = segment(start: <?>, end: B)",
+        "point B = coordinate(x:1,y:2)",
+        kind === "required-saved-end" ? "line Rail = segment(start: <?>, end: External.Point)" :
+          "line Rail = segment(start: <?>, end: B)",
         ...(example ? ["}"] : []), ""].join("\n");
       const library = kind === "used-record" ? "nui 1\nexport record Config(size: number)\n" :
         "nui 1\nexport module Other() {\n point Point = coordinate(x:1,y:2)\n export { Point }\n}\n";
