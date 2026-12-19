@@ -108,7 +108,7 @@ import {
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
 import { projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
-import { projectModuleExtendToDraft } from "./moduleExtendUnassignedReferenceProjection";
+import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
@@ -1219,12 +1219,12 @@ const compileDslDocumentInternal = (
         slots.map(slot => rootStageUnassignedDiagnostic(slot, index, authored.statements[index]!.line)))
     };
   }
-  const moduleExtend = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectModuleExtendToDraft(
+  const moduleStage = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectModuleStagePointDraft(
     authored, options, (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed })
   );
-  if (moduleExtend) {
+  if (moduleStage) {
     const context = options.moduleRuntimeContext!;
-    const projected = moduleExtend.draft.compiled;
+    const projected = moduleStage.draft.compiled;
     return {
       ...projected,
       // Projected recipe indexes belong to the execution draft, never to the
@@ -1233,15 +1233,15 @@ const compileDslDocumentInternal = (
       runtimeTransformationRecipes: undefined,
       document: null, statements: authored.statements,
       statementMap: buildStatementMap(authored.statements, sourceLines.length, new Map(),
-        undefined, undefined, moduleExtend.ids),
+        undefined, undefined, moduleStage.ids),
       sourceElementsByStatementIndex: new Map(),
-      sourceLexicalNamespace: moduleExtend.namespace,
+      sourceLexicalNamespace: moduleStage.namespace,
       moduleSemanticAnalysis: context.documentFor(context.rootDocumentId)?.moduleSemanticAnalysis,
       moduleRuntimeContext: context,
-      graphUnassignedReferenceTargets: new Map([[moduleExtend.statementIndex, [moduleExtend.marker]]]),
-      unassignedReferenceDraft: moduleExtend.draft,
-      diagnostics: [rootStageUnassignedDiagnostic(moduleExtend.marker, moduleExtend.statementIndex,
-        authored.statements[moduleExtend.statementIndex]!.line)]
+      graphUnassignedReferenceTargets: new Map([[moduleStage.statementIndex, [moduleStage.marker]]]),
+      unassignedReferenceDraft: moduleStage.draft,
+      diagnostics: [rootStageUnassignedDiagnostic(moduleStage.marker, moduleStage.statementIndex,
+        authored.statements[moduleStage.statementIndex]!.line)]
     };
   }
   const markedCoordinate = authored.statements.findIndex(item => {
