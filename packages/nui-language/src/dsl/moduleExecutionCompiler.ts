@@ -31,13 +31,14 @@ import type { DslGeometryResolverOverrides } from "./dslApplyArgs";
  * Its knot namespace belongs to a materialized occurrence, not a bare
  * statement index or a document-level curve name shared by many instances. */
 const savedBezierKnotOwner = (
-  entry: MaterializedExecutionStatement, context: CompileDslContext
+  entry: MaterializedExecutionStatement, context: CompileDslContext, materialization: ModuleMaterialization
 ): string | undefined => {
-  const graph = context.moduleRuntimeContext?.graph;
+  const runtimeContext = context.moduleRuntimeContext;
+  const graph = runtimeContext?.graph;
   const origin = entry.origin;
   const sourceId = origin?.sourceDocumentId;
   const runtime = entry.runtimeIdentity;
-  if (entry.type !== "bezierCurve" || !graph?.valid || origin?.kind !== "moduleBody" ||
+  if (entry.type !== "bezierCurve" || !runtimeContext?.valid || !graph?.valid || origin?.kind !== "moduleBody" ||
       !sourceId || sourceId === graph.rootDocumentId || runtime?.kind !== "moduleBody" ||
       (origin.callerModuleDefinitionDocumentId !== null &&
         origin.callerModuleDefinitionDocumentId !== graph.rootDocumentId) ||
@@ -45,6 +46,21 @@ const savedBezierKnotOwner = (
       !origin.runtimeInstancePath?.length ||
       runtime.key !== encodeIdentityTuple(["moduleBody", ...origin.runtimeInstancePath, entry.sourceStatementId]) ||
       entry.runtimeElementId !== materializedRuntimeElementId("moduleBody", [...origin.runtimeInstancePath, entry.sourceStatementId])) return;
+  // A graph may also import the defining file directly for a different
+  // instance. Authorize this particular call through its authored edge.
+  const callOrigin = materialization.originByRuntimeElementId.get(
+    materializedRuntimeElementId("moduleInstance", origin.runtimeInstancePath)
+  );
+  const call = runtimeContext.instanceFor(callOrigin?.sourceIdentity);
+  const importSite = call?.authoredCalleeImport;
+  if (callOrigin?.kind !== "moduleInstance" || callOrigin.sourceDocumentId !== graph.rootDocumentId ||
+      callOrigin.sourceIdentity?.documentId !== graph.rootDocumentId ||
+      !call || call.calleeResolution !== "resolved" ||
+      call.statementId !== callOrigin.sourceStatementId || call.statementIndex !== callOrigin.sourceStatementIndex ||
+      call.callee?.definitionIdentity?.documentId !== sourceId ||
+      call.callee.definitionIdentity.localIdentity !== origin.moduleDefinitionStatementId || !importSite ||
+      !graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === graph.rootDocumentId &&
+        edge.importIdentity.localIdentity === importSite.statementId && edge.targetDocumentId === sourceId)) return;
   const node = graph.nodes.get(sourceId);
   if (!node) return;
   const saved = node.artifact.source;
@@ -53,8 +69,6 @@ const savedBezierKnotOwner = (
       location?.source.kind !== "dependency-saved" || location.source.documentId !== sourceId ||
       location.source.savedSourceFingerprint !== saved.savedSourceFingerprint ||
       graph.dependencyFingerprints.get(sourceId) !== saved.savedSourceFingerprint ||
-      !graph.edges.some(edge => edge.status === "resolved" &&
-        edge.importerDocumentId === graph.rootDocumentId && edge.targetDocumentId === sourceId) ||
       node.artifact.statementIdByStatementIndex.get(entry.sourceStatementIndex) !== entry.sourceStatementId ||
       node.artifact.parsed.statements[entry.sourceStatementIndex] !== entry.statement ||
       location.range.from !== entry.statement.documentRange.from ||
@@ -251,7 +265,7 @@ export const compileMaterializedExecution = ({
       {
         ...moduleGeometryRuntime?.resolversByRuntimeElementId.get(entry.runtimeElementId),
         stagedRootScalarReferenceRoles: context.stagedRootScalarReferenceRoles,
-        savedBezierKnotOwner: savedBezierKnotOwner(entry, context),
+        savedBezierKnotOwner: savedBezierKnotOwner(entry, context, materialization),
         assignedIntermediateIds: !entry.origin?.sourceDocumentId || entry.origin.sourceDocumentId === context.moduleRuntimeContext?.rootDocumentId
           ? context.assignedIntermediateIds?.get(entry.sourceStatementIndex) : undefined
       },
