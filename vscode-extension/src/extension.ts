@@ -12,7 +12,7 @@ import {
 } from "../../src/vscode/canvasGeneratedSelectionProtocol";
 import { indexGeneratedCanvasSelection, type GeneratedCanvasSelectionIndex } from "../../src/model/generatedCanvasSelection";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../../src/geometry/evaluationPayload";
-import { canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
+import { canvasExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf, canvasReferenceCopyBodyGeometrySupported, canvasReferenceCopyLeavesForCandidate, type CanvasReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import { MAX_STALE_REFERENCE_COPY_CANDIDATES, validCanvasReferenceCopyGeneratedIdentity, type CanvasReferenceCopyBatchMember, type CanvasReferenceCopyIdentity } from "../../src/vscode/canvasReferenceCopyProtocol";
 import { canvasGeneratedSelectionEligibility, canvasPresentationEligibleElementIds } from "../../src/geometry/canvasDrawingBounds";
 import { proveStaleCanvasReference, type StaleReferenceContinuity } from "../../src/model/staleCanvasReferenceProof";
@@ -5548,6 +5548,10 @@ export const activate = (
                 privateModule = isPrivateModuleReferenceOrigin(originId, compiled) &&
                   (forBatch || !!templateId || !exampleTransformCopyReference(compiled, originId));
               }
+              const publicExampleLeaf = !forBatch && exactModuleCopyOwner && !templateId &&
+                identity.graph.sourceDocumentId === identity.graph.rootDocumentId
+                ? canvasExampleTailPublicLineCopyLeaf(compiled, geometry, identity.runtimeElementId) : null;
+              if (publicExampleLeaf) return { identity, leaves: [publicExampleLeaf], displayName, unsupported: false, privateModule: false };
               const definitionLeaf = !forBatch && exactModuleCopyOwner && !templateId
                 ? canvasModuleDefinitionReferenceCopyLeaf(compiled, identity.runtimeElementId, identity.graph.rootDocumentId) : null;
               if (definitionLeaf) {

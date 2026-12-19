@@ -1,10 +1,10 @@
 import {
-  formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration,
+  formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
-import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import { sourceReferenceBaseForProvenMember, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   referencePickCandidateOptionKey, scopedExampleBodyCopyFor,
   type ReferencePickCandidateOption,
@@ -212,3 +212,86 @@ export const canvasReferenceCopyBodyGeometrySupported = (geometry: ComputedGeome
   geometry.kind === "point" || geometry.kind === "line" || geometry.kind === "arcLine" ||
   geometry.kind === "bezierCurve" || geometry.kind === "offsetLine" ||
   geometry.kind === "joinedPath" || geometry.kind === "polyline";
+
+/** Host-only proof: a direct authored segment read through its explicit public
+ * slot on the selected Example instance. No generated/member fallback. */
+export const canvasExampleTailPublicLineCopyLeaf = (
+  compiled: CompiledDslDocument, geometry: ComputedGeometry | undefined, runtimeElementId: string
+): CanvasReferenceCopyLeaf | null => {
+  const namespace = compiled.sourceLexicalNamespace;
+  const runtime = compiled.moduleRuntimeContext;
+  const materialization = compiled.moduleMaterialization;
+  const root = runtime?.rootDocumentId;
+  const origin = materialization?.originByRuntimeElementId.get(runtimeElementId);
+  if (!namespace || !runtime?.valid || !root || materialization?.rootDocumentId !== root ||
+      geometry?.kind !== "line" || geometry.elementId !== runtimeElementId ||
+      origin?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== root ||
+      origin.sourceIdentity.localIdentity !== origin.sourceStatementId || origin.moduleDefinitionIdentity?.documentId !== root ||
+      origin.instancePath.length !== 1 || origin.runtimeInstancePath?.length !== 1 ||
+      compiled.diagnostics.some(d => d.severity === "error") ||
+      compiled.bindingIssueDiagnostics?.some(d => d.severity === "error")) return null;
+  const instance = runtime.instanceFor({ documentId: root, localIdentity: origin.instancePath[0]! });
+  const definition = runtime.definitionFor(origin.moduleDefinitionIdentity);
+  const instanceStatement = instance && compiled.statements[instance.statementIndex];
+  const body = compiled.statements[origin.sourceStatementIndex];
+  if (!instance || instanceStatement?.kind !== "moduleInstance" || instance.identity?.documentId !== root ||
+      instance.identity.localIdentity !== origin.instancePath[0] || instance.calleeResolution !== "resolved" ||
+      instance.callee?.definitionIdentity?.documentId !== root ||
+      instance.callee.definitionIdentity.localIdentity !== definition?.statementId ||
+      runtime.runtimePathForInstance([], instance)[0] !== origin.runtimeInstancePath[0] ||
+      !definition || body?.kind !== "element" || body.extractPart || body.type !== "line" ||
+      body.construction !== "segment" || body.enclosing?.statementIndex !== definition.statementIndex) return null;
+
+  const { scopes, scopeOfStatement, rootScopeId } = namespace.scopeIndex;
+  const groupId = scopeOfStatement.get(instance.statementIndex);
+  const group = groupId ? scopes.get(groupId) : undefined;
+  const example = group?.parentId ? scopes.get(group.parentId) : undefined;
+  if (group?.kind !== "group" || group.openingStatementIndex == null ||
+      instanceStatement.enclosing?.statementIndex !== group.openingStatementIndex ||
+      example?.kind !== "example" || example.parentId !== rootScopeId || example.openingStatementIndex == null ||
+      compiled.statements[group.openingStatementIndex]?.enclosing?.statementIndex !== example.openingStatementIndex ||
+      example.exitStatementIndex <= instance.statementIndex || scopeOfStatement.get(example.exitStatementIndex) !== example.id) return null;
+  const groupDeclaration = namespace.declarationsByScope.get(example.id)?.find(declaration =>
+    declaration.kind === "group" && declaration.statementIndex === group.openingStatementIndex &&
+    `group:${declaration.statementId}` === groupId);
+  if (!groupDeclaration) return null;
+  const receiver = { absolute: false, segments: [groupDeclaration.name, instance.name] };
+  const receiverProof = resolveSourceLexicalPath(namespace, example.exitStatementIndex, receiver);
+  if (receiverProof.kind !== "resolved" || receiverProof.declaration.kind !== "moduleInstance" ||
+      receiverProof.declaration.statementId !== instance.statementId ||
+      receiverProof.declaration.statementIndex !== instance.statementIndex) return null;
+
+  const sameSourceToken = (span: NonNullable<NonNullable<typeof definition.sourceExportEntries>[number]["targetPhysicalSpan"]> | null | undefined, token: string) => {
+    const segment = span?.segments[0];
+    const { source, sourceRevision } = compiled.spans.sourceMap;
+    return span?.sourceRevision === sourceRevision && span.segments.length === 1 &&
+      !!segment && source.slice(segment.from, segment.to) === token;
+  };
+  const matches = definition.exports.filter(entry => {
+    const slot = entry.sourceSlot;
+    if (entry.kind !== "geometry" || entry.interfaceType !== "line" || entry.backingTarget ||
+        entry.ownerModuleDefinitionStatementId !== definition.statementId ||
+        entry.exportedIdentity?.documentId !== root || entry.exportedIdentity.localIdentity !== origin.sourceStatementId ||
+        entry.exportedStatementIndex !== origin.sourceStatementIndex || !slot || slot.shorthand || slot.moduleBodyPath ||
+        slot.geometryOperand || slot.referenceOperand || slot.directConstSpan || slot.layerKeywordSpan ||
+        slot.targetSegments.length !== 1 || slot.targetStatementId !== origin.sourceStatementId ||
+        slot.targetStatementIndex !== origin.sourceStatementIndex || slot.name !== entry.name) return false;
+    const block = compiled.statements[slot.blockStatementIndex];
+    return block?.kind === "moduleExportBlock" && block.enclosing?.statementIndex === definition.statementIndex &&
+      compiled.statementMap?.statementIdByStatementIndex?.get(slot.blockStatementIndex) === slot.blockStatementId &&
+      block.entries[slot.entryIndex]?.name === slot.name &&
+      sameSourceToken(slot.namePhysicalSpan, slot.name) && sameSourceToken(slot.targetPhysicalSpan, body.name);
+  });
+  if (matches.length !== 1) return null;
+  const authoredRoles = compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles;
+  if (!authoredRoles) return null;
+  const reference = sourceReferenceBaseForProvenMember(receiver, matches[0]!.name, authoredRoles);
+  if (!isCanonicalReferencePickReference(reference)) return null;
+  const sourceText = referencePickAuthoredText(reference, undefined, authoredRoles);
+  const presentation: ReferencePickCandidateOption = { kind: "geometry", label: sourceText, reference };
+  return {
+    key: JSON.stringify([referencePickReferenceKey(reference), null]),
+    optionKey: referencePickCandidateOptionKey(presentation),
+    kind: "geometry", presentation, reference, sourceText, exampleTailScope: true
+  };
+};

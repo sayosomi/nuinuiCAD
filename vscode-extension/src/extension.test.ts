@@ -3153,12 +3153,17 @@ describe("VS Code production document lifecycle", () => {
     snapshotProbe?: boolean;
     snapshotMissingCaret?: typeof missingCaretCases[number];
     reuseInactiveDefinitionTab?: boolean;
-    exampleCopyProbe?: "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
+    publicExampleCopy?: true;
+    exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
   };
   const registeredCanvasCases: RegisteredCanvasCase[] = [
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
       name: `#2701 actual Example tail ${exampleCopyProbe}`, exampleCopyProbe, imported: !exampleCopyProbe.startsWith("local-"),
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
+    ...(["line", "other-owner", "private", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
+      name: `#2701 actual Example public segment ${exampleCopyProbe}`, exampleCopyProbe, publicExampleCopy: true as const,
+      imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
     { name: "#1761 imported", publicMultiCopyProbe: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2035 imported ordinary Edge dirty dependency", imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, dirtyProbe: true, expected: ["Root::Edge", "G1::I::Edge", "G2::I::Edge"] },
@@ -3194,7 +3199,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, exampleCopyProbe, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, exampleCopyProbe, publicExampleCopy, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3224,7 +3229,19 @@ describe("VS Code production document lifecycle", () => {
       "line OverB = segment(start: (0, -50), end: (10, -50))"
     ] : [];
     const localExampleCopy = exampleCopyProbe?.startsWith("local-");
-    const source = exampleCopyProbe ? [
+    const source = publicExampleCopy ? [
+      "nui 1", 'import "./library.nui" as lib',
+      "line Rail = segment(start:(0,-20),end:(10,-20))",
+      "module Face(y: number) {",
+      " line Rail = segment(start:(0,y),end:(10,y))",
+      " line Hidden = segment(start:(0,y+8),end:(10,y+8))", " export { Out: Rail }", "}",
+      "example {", " group One {", " instance Demo = Face(y:0)", " }",
+      " group Two {", " instance Demo = Face(y:20)", " }",
+      " line Vertical = segment(start:(2,-5),end:(2,25),visible:false)",
+      " point W1 = intersection(line1:One::Demo.Out,line2:Vertical,visible:false)",
+      " point W2 = intersection(line1:Two::Demo.Out,line2:Vertical,visible:false)",
+      " instance Saved = lib::M(y:40)", "}"
+    ].join("\n") : exampleCopyProbe ? [
       "nui 1", ...(localExampleCopy ? [] : ['import "./library.nui" as lib']),
       "point A = coordinate(x:-20,y:30)",
       "line Rail = segment(start:(0,-20),end:(10,-20))",
@@ -3568,8 +3585,9 @@ describe("VS Code production document lifecycle", () => {
       type Response = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
       if (exampleCopyProbe) {
         const targetedPoint = exampleCopyProbe.endsWith("point");
-        const selectedY = exampleCopyProbe === "other-owner" ? 20 : 0;
-        const expected = exampleCopyProbe === "other-owner" ? "Sibling::Rail" : targetedPoint ? "Work::A" : "Work::Rail";
+        const selectedY = exampleCopyProbe === "other-owner" ? 20 : exampleCopyProbe === "private" ? 8 : 0;
+        const expected = publicExampleCopy ? (exampleCopyProbe === "other-owner" ? "Two::Demo.Out" : "One::Demo.Out")
+          : exampleCopyProbe === "other-owner" ? "Sibling::Rail" : targetedPoint ? "Work::A" : "Work::Rail";
         const frame = await vi.waitFor(() => {
           const response = toView.findLast((m): m is Response => m.type === "rustEvaluationResponse" &&
             ((m.payload as EvaluationPayload).computedGeometry.some(shape => shape.kind === "line" && shape.start.y === 40)));
@@ -3579,7 +3597,7 @@ describe("VS Code production document lifecycle", () => {
           return response.payload as EvaluationPayload;
         }, {timeout: 3000});
         const target = frame.computedGeometry.find(shape => targetedPoint ? shape.kind === "point" && shape.name === "A" &&
-          shape.x === -14 && shape.y === selectedY : shape.kind === "line" && shape.name === "Rail" && shape.start.y === selectedY);
+          shape.x === -14 && shape.y === selectedY : shape.kind === "line" && shape.name === (exampleCopyProbe === "private" ? "Hidden" : "Rail") && shape.start.y === selectedY);
         if (!target) throw Error("Missing selected geometry in real evaluated frame");
         await vi.waitFor(() => expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(target.elementId)).toBe(true));
         const screenPoint = worldToScreen({ x: targetedPoint ? -14 : 5, y: selectedY },
@@ -3600,12 +3618,25 @@ describe("VS Code production document lifecycle", () => {
           }
           return proof;
         });
-        if (!localExampleCopy) expect(proof.identity?.graph?.instancePath).toEqual([]);
+        if (publicExampleCopy) {
+          expect(proof.identity?.graph?.instancePath).toHaveLength(1);
+          const consumers = frame.computedGeometry.flatMap(shape =>
+            shape.kind === "point" && (shape.name === "W1" || shape.name === "W2") ? [[shape.name, shape.x, shape.y]] : []);
+          expect(consumers).toEqual([["W1", 2, 0], ["W2", 2, 20]]);
+        } else if (!localExampleCopy) expect(proof.identity?.graph?.instancePath).toEqual([]);
         const candidate = await vi.waitFor(() => {
           const reply = toView.findLast(m => m.type === "canvasReferenceCopyProofResult" && m.generation === proof.generation);
           if (reply?.type !== "canvasReferenceCopyProofResult") throw Error("Missing registered Copy Reference result");
           return reply;
         });
+        if (exampleCopyProbe === "private") {
+          expect(candidate.leaves).toEqual([]);
+          await act(async () => { await commandHandlerFor("nuinuiCAD.copyCanvasReference")!(); });
+          expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(document.getText()).toBe(source);
+          return;
+        }
         expect(candidate.leaves).toHaveLength(1);
         expect(candidate.leaves[0]).toMatchObject({ sourceText: expected, exampleTailScope: true });
         await vi.waitFor(() => {
@@ -3613,8 +3644,19 @@ describe("VS Code production document lifecycle", () => {
           expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true);
         });
         expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+        // The menu checks the Webview's accepted current proof, not just the
+        // fact that Host has queued a reply. Invoke only its exact generation.
+        let copyContext: Record<string, unknown> = {};
+        await vi.waitFor(() => {
+          fireEvent.contextMenu(viewport, { button: 2, clientX: screenPoint.x, clientY: screenPoint.y });
+          copyContext = JSON.parse(viewport.dataset.vscodeContext ?? "{}");
+          expect(copyContext).toMatchObject({
+            webviewSection: "element", "nuinuiCAD.canvasCanCopyReference": true,
+            "nuinuiCAD.canvasReferenceCopyGeneration": proof.generation
+          });
+        });
         const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
-        await act(async () => { await command(); await Promise.all([...pending]); });
+        await act(async () => { await command(copyContext); await Promise.all([...pending]); });
         const popup = await screen.findByRole("tree", { name: "Copy Reference" });
         expect(screen.getByText("Use inside this Example (at the end of the Example body)")).toBeVisible();
         expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
