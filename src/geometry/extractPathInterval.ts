@@ -18,8 +18,18 @@ const finitePoint = (p: Point) => Number.isFinite(p.x) && Number.isFinite(p.y);
 
 /** Isolate every root on monotonic polynomial intervals, including repeated roots.
  * This is a station solver, never a nearest-segment/sample heuristic. */
-const cubicRoots = (a: number, b: number, c: number, d: number): number[] => {
-  const value = (t: number) => ((a * t + b) * t + c) * t + d;
+const cubicRoots = (a: number, b: number, c: number, d: number, residuals: readonly [number, number, number, number]): number[] => {
+  const exactEnd = residuals[3] === 0;
+  const value = (t: number) => {
+    if (!exactEnd) return ((a * t + b) * t + c) * t + d;
+    // A terminal root is known from the original control data. Evaluate
+    // its brackets in Bernstein form, avoiding cancellation of large
+    // power-basis coefficients near that root, without dropping any cuts.
+    const [r0, r1, r2, r3] = residuals;
+    const lerp = (left: number, right: number) => (1 - t) * left + t * right;
+    const a0 = lerp(r0, r1), a1 = lerp(r1, r2), a2 = lerp(r2, r3);
+    return lerp(lerp(a0, a1), lerp(a1, a2));
+  };
   const cuts = [0, ...solveRealQuadratic(3 * a, 2 * b, c).filter(t => t > 0 && t < 1), 1].sort((x, y) => x - y);
   const roots = cuts.filter(t => Math.abs(value(t)) <= 1e-10);
   for (let i = 1; i < cuts.length; i++) {
@@ -32,7 +42,9 @@ const cubicRoots = (a: number, b: number, c: number, d: number): number[] => {
     }
     roots.push((lo + hi) / 2);
   }
-  return roots.sort((x, y) => x - y).filter((t, i, all) => i === 0 || t - all[i - 1] > EPS);
+  // Prefer the exact endpoint over its already-equivalent near-end cut.
+  return roots.map(t => exactEnd && 1 - t <= EPS ? 1 : t)
+    .sort((x, y) => x - y).filter((t, i, all) => i === 0 || t - all[i - 1] > EPS);
 };
 
 const segmentStations = (s: ComputedOffsetLineSegment, p: Point): number[] => {
@@ -62,8 +74,10 @@ const segmentStations = (s: ComputedOffsetLineSegment, p: Point): number[] => {
   ] as const;
   const x = coefficients("x"), y = coefficients("y");
   const magnitude = (c: readonly number[]) => Math.max(...c.slice(0, 3).map(Math.abs));
-  const c = magnitude(x) >= magnitude(y) ? x : y;
-  return cubicRoots(...c).filter(t => distance(cubicPointAt(s, t), p) <= TOLERANCE_MM);
+  const axis = magnitude(x) >= magnitude(y) ? "x" : "y";
+  return cubicRoots(...(axis === "x" ? x : y), [
+    s.start[axis] - p[axis], s.control1[axis] - p[axis], s.control2[axis] - p[axis], s.end[axis] - p[axis]
+  ]).filter(t => distance(cubicPointAt(s, t), p) <= TOLERANCE_MM);
 };
 
 const segmentsFor = (source: LineLikeGeometryInput): ComputedOffsetLineSegment[] => {

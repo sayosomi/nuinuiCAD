@@ -1,13 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { extractPathInterval, type ExtractBoundary } from "./extractPathInterval";
+import { extractPathInterval, pathDistance, type ExtractBoundary } from "./extractPathInterval";
 import type { LineLikeGeometryInput } from "./linePaths";
 import { reverseLineLikeGeometry } from "./reversePathGeometry";
-import type { ComputedJoinedPath } from "./evaluationTypes";
+import type { ComputedBezierCurve, ComputedBezierSegment, ComputedJoinedPath } from "./evaluationTypes";
 
 const p = (x: number, y: number) => ({ x, y });
 const line: LineLikeGeometryInput = { kind: "line", start: p(0, 0), end: p(100, 0), length: 100, startAngleDeg: 0, endAngleDeg: 180, startTangentAngleDeg: 0, endTangentAngleDeg: 180 };
 const arc: LineLikeGeometryInput = { kind: "arcLine", center: p(0, 0), radius: 100, start: p(100, 0), end: p(-100, 0), startAngleDeg: 0, endAngleDeg: 180, sweepAngleDeg: 180, length: 100 * Math.PI, startTangentAngleDeg: 90, endTangentAngleDeg: 90 };
 const cubic: LineLikeGeometryInput = { kind: "bezierCurve", segments: [{ start: p(0, 0), control1: p(0, 40), control2: p(100, 40), end: p(100, 0) }], length: 130 };
+const stationCubic = (segment: Pick<ComputedBezierSegment, "control1" | "control2"> &
+  { start: ReturnType<typeof p>; end: ReturnType<typeof p> }): ComputedBezierCurve => ({
+  kind: "bezierCurve", elementId: "curve", name: "curve", startPointId: null, endPointId: null,
+  intermediatePointIds: [], intermediateSlotIds: [],
+  segments: [{ ...segment, startPointId: null, endPointId: null, start: { ...segment.start, kind: "point", elementId: "start", name: "start" },
+    end: { ...segment.end, kind: "point", elementId: "end", name: "end" } }],
+  length: 130, startTangentAngleDeg: 90, endTangentAngleDeg: 270,
+  startHandleAngleDeg: 90, startHandleLength: 40, endHandleAngleDeg: 270, endHandleLength: 40
+});
 const result = (source: LineLikeGeometryInput, left: ExtractBoundary, right: ExtractBoundary) => {
   const r = extractPathInterval(source, left, right, "part", "part");
   expect(r.ok).toBe(true);
@@ -49,6 +58,35 @@ describe("exact directed extract interval kernel", () => {
     }
     expect(forward.left).toEqual({ segmentIndex: 0, t: 0.25 });
     expect(forward.right).toEqual({ segmentIndex: 0, t: 0.75 });
+  });
+  it("#2685 does not create a second station at the exact cubic endpoint", () => {
+    const start = p(0, 0), end = p(100, 0);
+    // Real evaluated handles for authored tangents 90° and 270°. The tiny
+    // horizontal components are significant to the old power-basis residual.
+    const segment = { start, control1: p(2.4492935982947065e-15, 40), control2: p(100.00000000000001, 40), end };
+    const source = stationCubic(segment);
+    const literal = result(source, "start", "end");
+    const viaPoint = result(source, "start", end);
+    expect(viaPoint).toEqual(literal);
+    expect(viaPoint.right).toEqual({ segmentIndex: 0, t: 1 });
+    expect(pathDistance(source, end, end)).toEqual({ ok: true, distance: 0 });
+    expect(pathDistance(source, start, end)).toEqual({ ok: true, distance: literal.geometry.length });
+    expect(pathDistance(source, p(100, -0.01), end)).toMatchObject({ ok: false, code: "off-source" });
+
+    const reversed = reverseLineLikeGeometry(source);
+    expect(result(reversed, end, "end")).toEqual(result(reversed, "start", "end"));
+    expect(pathDistance(reversed, end, end)).toEqual({ ok: true, distance: 0 });
+  });
+  it("#2685 keeps a genuine separate passage close to the terminal parameter", () => {
+    // x(t) = 100(1-t)(t-r), y(t) = 0. This retraces the endpoint
+    // at both r and 1; unlike round-off at 1, those roots are distinct.
+    const r = 0.999;
+    const end = p(0, 0);
+    const source = stationCubic({
+      start: p(-100*r, 0), control1: p(-100*r + 100*(1+r)/3, 0), control2: p(100*(1-r)/3, 0), end
+    });
+    expect(pathDistance(source, end, end)).toMatchObject({ ok: false, code: "ambiguous-station", boundary: "point1" });
+    expect(extractPathInterval(source, "start", end, "p", "p")).toMatchObject({ ok: false, code: "ambiguous-station", boundary: "right" });
   });
   it("supports explicit divisions, middle-only, gaps, overlap and equal intervals with independent owners", () => {
     const intervals: [ExtractBoundary, ExtractBoundary, number][] = [["start", p(40, 0), 40], [p(40, 0), p(70, 0), 30], [p(70, 0), "end", 30], ["start", p(70, 0), 70], [p(40, 0), "end", 60]];
