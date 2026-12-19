@@ -27719,7 +27719,7 @@ describe("#2565 registered Move to Another Group", () => {
       }, source, true, { focus: point, name: "DraftBase", type: "materializedPoint", library });
   });
 
-  it.each(["safe", "style", "layer", "visible", "stale", "forged", "nonadjacent", "public"] as const)(
+  it.each(["safe", "underindented comments", "style", "layer", "visible", "stale", "forged", "nonadjacent", "public"] as const)(
     "#2714 registered static Group subtree: %s", async scenario => {
       const destination = "    group Dest" + (scenario === "layer" ? " in Other" :
         scenario === "style" ? "[Guide]" : scenario === "visible" ? "(visible: false)" : "") + " {";
@@ -27730,8 +27730,10 @@ describe("#2565 registered Move to Another Group", () => {
         "    point Origin = offset(from: Base.Anchor, dx: 0, dy: 0)",
         destination, "      point Origin = coordinate(x: 900, y: 40)"
       ];
+      const exactComments = scenario === "underindented comments"
+        ? ["// column zero", "  // below Group indentation   "] : [];
       const box = [
-        "    group box {", "      // owned comment", "      point Tip = offset(from: Origin, dx: 2, dy: 3)",
+        "    group box {", "      // owned comment", ...exactComments, "      point Tip = offset(from: Origin, dx: 2, dy: 3)",
         "      group Token {", "        line Edge = segment(start: Tip, end: (10, 0))",
         '        text Label = label(anchor: Tip, text: "tip", size: 2)', "      }", "    }"
       ];
@@ -27743,7 +27745,7 @@ describe("#2565 registered Move to Another Group", () => {
         ...(scenario === "public" ? ["  export { Result: Seam::box::Tip }"] : []), ...instances
       ].join("\n");
       const expected = [
-        ...root, ...box.map(line => "  " + line.replace("from: Origin", "from: Seam::Origin")),
+        ...root, ...box.map(line => exactComments.includes(line) ? line : "  " + line.replace("from: Origin", "from: Seam::Origin")),
         "    }", "  }", "  point Read = offset(from: Seam::Dest::box::Tip, dx: 1, dy: 0)", ...instances
       ].join("\n");
       const library = "nui 1\nexport module Seed(X: number) {\npoint Anchor = coordinate(x: X, y: 0)\nexport { Anchor }\n}\n";
@@ -27772,7 +27774,7 @@ describe("#2565 registered Move to Another Group", () => {
         });
         await command();
         expect(mocks.showQuickPick).toHaveBeenCalledTimes(scenario === "nonadjacent" ? 0 : 1);
-        if (scenario !== "safe") {
+        if (scenario !== "safe" && scenario !== "underindented comments") {
           expect(editor.edit).not.toHaveBeenCalled();
           expect(doc.getText()).toBe(source);
           return;

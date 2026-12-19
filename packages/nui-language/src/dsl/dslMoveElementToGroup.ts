@@ -262,9 +262,18 @@ const projectMove = (
     }
     text += oldLine.slice(cursor);
     if (oldIndex >= start && oldIndex < end && text.trim()) {
-      if (!text.startsWith(sourceIndent)) return null;
-      text = destinationIndent + text.slice(sourceIndent.length);
-      offsetChanges.unshift({ at: sourceIndent.length, delta: destinationIndent.length - sourceIndent.length });
+      if (!text.startsWith(sourceIndent)) {
+        // A brace-owned internal comment need not match the Group's indent.
+        // Carry its physical bytes, but never exempt DSL code or edited text
+        // (including quoted strings which merely look like comments).
+        const lexical = compiled.spans.sourceMap.lexicalLines[oldIndex];
+        if (!target.subtreeStatementIndices || oldIndex <= start || oldIndex >= end - 1 ||
+            text !== oldLine || lexical?.text !== oldLine || !lexical.comments.length ||
+            lexical.code.trim()) return null;
+      } else {
+        text = destinationIndent + text.slice(sourceIndent.length);
+        offsetChanges.unshift({ at: sourceIndent.length, delta: destinationIndent.length - sourceIndent.length });
+      }
     }
     authored.push({ oldIndex, text, offsetChanges });
   }
