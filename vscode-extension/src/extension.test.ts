@@ -27260,7 +27260,8 @@ describe("#2565 registered Move to Another Group", () => {
         expect(snapshot.compiled.moduleRuntimeContext?.graph.nodes.size).toBe(1);
       }
       const compiled = snapshot.compiled;
-      const index = compiled.statements.findIndex(st => st.kind === "element" && st.name === fixture.name && st.type === fixture.type);
+      const index = compiled.statements.findIndex(st => st.name === fixture.name &&
+        (st.kind === "element" && st.type === fixture.type || fixture.type === "group" && st.kind === "group"));
       const authoredId = compiled.statementMap!.statementIdByStatementIndex!.get(index)!;
       expect(authoredId).toBeTruthy();
       expect(compiled.moduleMaterialization?.originByRuntimeElementId.size).toBeGreaterThan(0);
@@ -27717,6 +27718,102 @@ describe("#2565 registered Move to Another Group", () => {
         } finally { await rust.dispose(); }
       }, source, true, { focus: point, name: "DraftBase", type: "materializedPoint", library });
   });
+
+  it.each(["safe", "style", "layer", "visible", "stale", "forged", "nonadjacent", "public"] as const)(
+    "#2714 registered static Group subtree: %s", async scenario => {
+      const destination = "    group Dest" + (scenario === "layer" ? " in Other" :
+        scenario === "style" ? "[Guide]" : scenario === "visible" ? "(visible: false)" : "") + " {";
+      const root = [
+        "nui 1", 'import "./lib.nui" as Lib', "module Face(X: number) {",
+        "  layer Common", "  layer Other", "  style Guide {", "    width: 3px,", "  }",
+        "  instance Base = Lib::Seed(X: X)", "  group Seam in Common {",
+        "    point Origin = offset(from: Base.Anchor, dx: 0, dy: 0)",
+        destination, "      point Origin = coordinate(x: 900, y: 40)"
+      ];
+      const box = [
+        "    group box {", "      // owned comment", "      point Tip = offset(from: Origin, dx: 2, dy: 3)",
+        "      group Token {", "        line Edge = segment(start: Tip, end: (10, 0))",
+        '        text Label = label(anchor: Tip, text: "tip", size: 2)', "      }", "    }"
+      ];
+      const instances = ["}", "instance One = Face(X: 2)", "instance Two = Face(X: 7)"];
+      const source = [
+        ...root, "    }",
+        ...(scenario === "nonadjacent" ? ["    point Between = coordinate(x: 20, y: 30)"] : []),
+        ...box, "  }", "  point Read = offset(from: Seam::box::Tip, dx: 1, dy: 0)",
+        ...(scenario === "public" ? ["  export { Result: Seam::box::Tip }"] : []), ...instances
+      ].join("\n");
+      const expected = [
+        ...root, ...box.map(line => "  " + line.replace("from: Origin", "from: Seam::Origin")),
+        "    }", "  }", "  point Read = offset(from: Seam::Dest::box::Tip, dx: 1, dy: 0)", ...instances
+      ].join("\n");
+      const library = "nui 1\nexport module Seed(X: number) {\npoint Anchor = coordinate(x: X, y: 0)\nexport { Anchor }\n}\n";
+      await inRegisteredHost(async ({ doc, editor, libPath, command, host }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const capture = (text: string) => vi.waitFor(async () => {
+          const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== text) throw Error("No current graph");
+          return compiled;
+        });
+        const before = await capture(source);
+        const provider = mocks.codeActionRegistrations.find(reg => reg.providedCodeActionKinds.includes("refactor.move"))?.provider as vscode.CodeActionProvider;
+        expect(await provider.provideCodeActions(native, undefined as never, {
+          diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: "refactor.move" as unknown as vscode.CodeActionKind
+        }, { isCancellationRequested: false } as vscode.CancellationToken)).toContainEqual(expect.objectContaining({
+          command: expect.objectContaining({ command: "nuinuiCAD.moveElementToGroup" })
+        }));
+        mocks.showQuickPick.mockImplementationOnce(async (rows: readonly { label: string }[]) => {
+          expect(rows.map(row => row.label)).toEqual([expect.stringMatching(/Dest$/)]);
+          if (scenario === "stale") await writeFile(libPath, library + "// stale\n");
+          if (scenario === "forged") {
+            const id = before.sourceLexicalNamespace?.allDeclarations.find(declaration => declaration.kind === "group" && declaration.name === "Token")?.statementId;
+            return { label: "Token", destination: { id, path: ["Seam", "box", "Token"] } };
+          }
+          return rows[0];
+        });
+        await command();
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(scenario === "nonadjacent" ? 0 : 1);
+        if (scenario !== "safe") {
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(source);
+          return;
+        }
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+        const changes = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
+          [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const).sort((a,b) => b[0] - a[0]);
+        const changed = changes.reduce((text, [from,to,replacement]) => text.slice(0,from) + replacement + text.slice(to), source);
+        expect(changed).toBe(expected);
+        const rust = createRustStdioParityClient(process.cwd(), {
+          prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+        });
+        try {
+          const evaluate = async (compiled: typeof before) => {
+            const payload = await rust.evaluate(compiled.document.elements, buildEvaluationOptions({
+              compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+            }));
+            expect(payload.errors).toEqual([]);
+            const edges = compiled.typedDependencyGraph?.edges.map(({ from, to, kind, requiredness, activation }) => {
+              const withoutPosition = (endpoint: typeof from) =>
+                Object.fromEntries(Object.entries(endpoint).filter(([key]) => key !== "statementIndex"));
+              return JSON.stringify([withoutPosition(from), withoutPosition(to), kind, requiredness, activation]);
+            }).sort();
+            return {
+              geometry: payload.computedGeometry, order: compiled.document.elements.map(element => [element.id, element.type]),
+              instanceBaseGeometry: payload.instanceBaseGeometry, edges
+            };
+          };
+          const original = await evaluate(before);
+          expect(original.order).toHaveLength(26);
+          expect(original.geometry).toHaveLength(14);
+          for (const [bytes, reason] of [[changed, undefined], [source, 1], [changed, 2]] as const) {
+            doc.setSourceText(bytes);
+            doc.version++;
+            emitDocumentChange(doc, reason);
+            expect(await evaluate(await capture(bytes))).toEqual(original);
+          }
+        } finally { await rust.dispose(); }
+      }, source, true, { focus: "group box", name: "box", type: "group", library });
+    }
+  );
 
 });
 

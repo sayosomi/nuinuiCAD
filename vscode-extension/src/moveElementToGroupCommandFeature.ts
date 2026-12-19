@@ -95,7 +95,12 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           : ja ? "ルート（グループ外）" : "Root (outside groups)"
       }));
       if (!choices.length) {
-        warn("There is no other ordinary group in this file.", "このファイルに別の移動先グループはありません。");
+        if (target.subtreeStatementIndices) {
+          warn("There is no immediately preceding sibling Group in this Module. Nothing was moved.",
+            "同じModule内の同じ親に、直前の移動先グループがありません。変更はありません。");
+        } else {
+          warn("There is no other ordinary group in this file.", "このファイルに別の移動先グループはありません。");
+        }
         return;
       }
       const picked = await nativeShowQuickPick(choices, {
