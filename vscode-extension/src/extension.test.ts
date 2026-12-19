@@ -27008,20 +27008,24 @@ describe("#2565 registered Move to Another Group", () => {
   const inRegisteredHost = async (run: (p: { doc: TestDocument; editor: TestEditor; libPath: string;
     command: NonNullable<ReturnType<typeof commandHandlerFor>>;
     host: NonNullable<ReturnType<typeof import("./multiDocumentHost").activeVscodeMultiDocumentHost>>;
-    }) => Promise<void>, text = source, withImport = true) => {
+    }) => Promise<void>, text = source, withImport = true, fixture = {
+      focus: curve.trimStart(), name: "C", type: "bezierCurve", library: savedLibrary
+    }) => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2565-reg-"));
     const path = join(folder, "root.nui"), libPath = join(folder, "lib.nui");
     const doc = documentFor(path, `file://${path}`, text);
     doc.languageId = "nui";
     const native = doc as unknown as vscode.TextDocument;
     const editor = editorFor(doc);
-    const at = doc.positionAt(text.indexOf(curve.trimStart()) + "curve ".length);
+    const focus = text.indexOf(fixture.focus);
+    expect(focus).toBeGreaterThanOrEqual(0);
+    const at = doc.positionAt(focus + fixture.focus.indexOf(fixture.name));
     editor.selection = { start: at, end: at, anchor: at, active: at, isEmpty: true } as TestEditor["selection"];
     editor.selections = [editor.selection];
     let context: ReturnType<typeof setup> | undefined;
     try {
       await writeFile(path, text);
-      await writeFile(libPath, savedLibrary);
+      await writeFile(libPath, fixture.library);
       context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
       const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
       const owner = withImport ? "multi-document" : "local";
@@ -27042,7 +27046,7 @@ describe("#2565 registered Move to Another Group", () => {
         expect(snapshot.compiled.moduleRuntimeContext?.graph.nodes.size).toBe(1);
       }
       const compiled = snapshot.compiled;
-      const index = compiled.statements.findIndex(st => st.kind === "element" && st.name === "C" && st.type === "bezierCurve");
+      const index = compiled.statements.findIndex(st => st.kind === "element" && st.name === fixture.name && st.type === fixture.type);
       const authoredId = compiled.statementMap!.statementIdByStatementIndex!.get(index)!;
       expect(authoredId).toBeTruthy();
       expect(compiled.moduleMaterialization?.originByRuntimeElementId.size).toBeGreaterThan(0);
@@ -27232,6 +27236,98 @@ describe("#2565 registered Move to Another Group", () => {
       expect(doc.getText()).toBe(text);
       expect(mocks.showWarningMessage).toHaveBeenCalledWith(`nuinuiCAD: ${message} Nothing was changed.`);
     }, text);
+  });
+
+  it.each([false, true])("#2638 moves an authored from point only when Module order is preserved (nonadjacent: %s)",
+    async nonadjacent => {
+      const point = "    point DraftBase = from(source: FaceRef.Tip, visible: false)";
+      const destination = ["    group Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
+      const source = [
+        "nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x: 1)",
+        "module Face() {", "  point Tip = coordinate(x: 7, y: 9)", "  export { Tip }", "}",
+        "module Pattern(S: lib::Config) {", "  instance FaceRef = Face()", "  group Outer {",
+        ...(nonadjacent ? [point, "    line Intervening = segment(start: (5, 6), end: (7, 8))", ...destination]
+          : [...destination, point]),
+        "  }", "  point Use = offset(from: Outer::DraftBase, dx: S.x, dy: 3)", "}",
+        "example {", "  instance Sample = Pattern(S: Settings)", "  instance Other = Pattern(S: lib::Config(x: 5))", "}", ""
+      ].join("\n");
+      const library = "nui 1\nexport record Config(x: number)\n";
+      await inRegisteredHost(async ({ doc, editor, libPath, command, host }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const capture = async (text: string) => vi.waitFor(async () => {
+          const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== text) {
+            throw new Error("Missing current saved Module snapshot");
+          }
+          return compiled;
+        });
+        const original = await capture(source);
+        const provider = mocks.codeActionRegistrations.find(reg => reg.providedCodeActionKinds.includes("refactor.move"))?.provider as vscode.CodeActionProvider | undefined;
+        expect(provider).toBeDefined();
+        const compilerEntries = vi.fn();
+        setDslCompilerEntryObserverForTest(compilerEntries);
+        let actions;
+        try {
+          actions = await provider?.provideCodeActions(
+            native, undefined as never,
+            { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: "refactor.move" as unknown as vscode.CodeActionKind },
+            { isCancellationRequested: false } as vscode.CancellationToken
+          );
+        } finally {
+          setDslCompilerEntryObserverForTest();
+        }
+        expect(compilerEntries).not.toHaveBeenCalled();
+        expect(actions).toContainEqual(expect.objectContaining({
+          command: expect.objectContaining({ command: "nuinuiCAD.moveElementToGroup" })
+        }));
+        mocks.showQuickPick.mockImplementation(async (rows: readonly {label: string}[]) => {
+          const option = rows.find(row => row.label.endsWith("Destination"));
+          expect(option).toBeDefined();
+          return option;
+        });
+        await command();
+        if (nonadjacent) {
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(mocks.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(/Module.+execution order/));
+          expect(doc.getText()).toBe(source);
+          return;
+        }
+        expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {undoStopBefore:true, undoStopAfter:true});
+        const edits = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
+          [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const
+        ).sort((a,b) => b[0] - a[0]);
+        const changed = edits.reduce((text, [from,to,replacement]) => text.slice(0,from) + replacement + text.slice(to), source);
+        expect(changed).toBe(source.replace(destination[2]+"\n"+point, "  "+point+"\n"+destination[2])
+          .replace("from: Outer::DraftBase", "from: Outer::Destination::DraftBase"));
+        expect(await readFile(libPath, "utf8")).toBe(library);
+        const rust = createRustStdioParityClient(process.cwd(), {
+          prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+        });
+        try {
+          const evaluate = async (compiled: Awaited<ReturnType<typeof capture>>) => {
+            const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements, buildEvaluationOptions({
+              compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+            })));
+            expect(result.errors).toEqual([]);
+            const values = [...result.computedGeometry.values()].filter(g => g.kind === "point" && g.name === "Use");
+            expect(values.map(g => g.kind === "point" ? [g.x, g.y] : []).sort((a,b) => a[0]! - b[0]!)).toEqual([[8,12],[12,12]]);
+            return {
+              usedIds: values.map(g => g.elementId),
+              baseOrder: compiled.moduleMaterialization?.instanceBaseGeometrySnapshots,
+              execution: compiled.moduleMaterialization?.executionStatements.map(entry => [entry.runtimeElementId, entry.sourceStatementId])
+            };
+          };
+          const before = await evaluate(original);
+          for (const [bytes, reason] of [[changed, undefined], [source, 1], [changed, 2]] as const) {
+            doc.setSourceText(bytes);
+            doc.version++;
+            doc.isDirty = true;
+            emitDocumentChange(doc, reason);
+            expect(await evaluate(await capture(bytes))).toEqual(before);
+          }
+        } finally { await rust.dispose(); }
+      }, source, true, { focus: point, name: "DraftBase", type: "materializedPoint", library });
   });
 
 });

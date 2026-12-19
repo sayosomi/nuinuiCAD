@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { coordinateOffsetConversionTitle, polarConversionTicketFor, VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID } from "./coordinateOffsetConversionCommandFeature";
 import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import { canExtractModuleSourceTargets, canInlineModuleSourceTargets } from "@nuinuicad/nui-language/document";
-import { canConvertOffsetToCoordinateAt, canConvertXyOffsetToPolarAt, geometryConstConversionDirectionAt, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { authoredFromPointGroupMoveOfferAt, canConvertOffsetToCoordinateAt, canConvertXyOffsetToPolarAt, geometryConstConversionDirectionAt, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { normalizedOffsetFromRaw } from "./sourceOffsetAdapter";
 import {
   referenceSpellingCommandId,
@@ -136,18 +136,20 @@ export const createNuiRefactorCodeActionProvider = ({
     const requested = (kind: vscode.CodeActionKind): boolean => kindRequestedBy(kind, context.only);
     const actions: vscode.CodeAction[] = [];
     let moveInsertAt = 0;
+    let offerMove = true;
     let spelling: ReturnType<NonNullable<RefactorCodeActionProviderHost["referenceSpellingFor"]>> = [];
 
     const extractRequested = requested(vscode.CodeActionKind.RefactorExtract);
     const inlineRequested = requested(vscode.CodeActionKind.RefactorInline);
     const rewriteRequested = requested(vscode.CodeActionKind.RefactorRewrite);
+    const moveRequested = !!moveKind && requested(moveKind);
     if (context.triggerKind === vscode.CodeActionTriggerKind.Invoke && !token?.isCancellationRequested &&
-        (extractRequested || inlineRequested || rewriteRequested) && currentSourceFor &&
+        (extractRequested || inlineRequested || rewriteRequested || moveRequested) && currentSourceFor &&
         activeModuleSourceEditor() === editor && !document.isClosed) {
       const version = document.version;
       const selection = editor.selection;
       const selections = editor.selections;
-      const exact = currentSourceFor(document, rewriteRequested);
+      const exact = currentSourceFor(document, rewriteRequested || moveRequested);
       const isCurrent = () => !token?.isCancellationRequested && !document.isClosed && document.version === version &&
         activeModuleSourceEditor() === editor && sameSelection(editor.selection, selection) &&
         editor.selections.length === selections.length && editor.selections.every((value, i) => sameSelection(value, selections[i]!));
@@ -166,8 +168,13 @@ export const createNuiRefactorCodeActionProvider = ({
           ));
         }
         moveInsertAt = actions.length;
+        const position = rewriteRequested || moveRequested
+          ? normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.active)) : -1;
+        const moveAuthority = exact.graphCoordinateCompiled ?? local?.compiled;
+        if (moveRequested && moveAuthority) {
+          offerMove = authoredFromPointGroupMoveOfferAt(exact.source, moveAuthority, position) ?? true;
+        }
         if (rewriteRequested) {
-          const position = normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.active));
           if (local && canRetargetGeometryReferenceAtSource({
             source: local.source,
             semantic: { sourceRevision: local.source.sourceRevision, compiled: local.compiled }
@@ -210,11 +217,12 @@ export const createNuiRefactorCodeActionProvider = ({
         if (!isCurrent()) {
           actions.length = 0;
           spelling = [];
+          offerMove = false;
         }
       }
     }
 
-    if (moveKind && requested(moveKind) && activeModuleSourceEditor() === editor) {
+    if (offerMove && moveKind && moveRequested && activeModuleSourceEditor() === editor) {
       actions.splice(moveInsertAt, 0, actionFor(
         moveElementToGroupTitle(displayLanguageFor()),
         moveKind,
