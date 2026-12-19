@@ -27485,6 +27485,92 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
+  it.each(["valid","valid-ja","bad-reference","malformed","other-error","unsupported","formal"] as const)(
+    "#2698 registered E1 diagnostic %s",async mode=>{
+    const valid=mode==="valid"||mode==="valid-ja";
+    if(mode==="valid-ja")mocks.displayLanguage="ja";
+    const line=mode==="bad-reference"?"line Rail = segment(start: Missing, end: B)":
+      mode==="malformed"?"line Rail = segment(start: <?>x, end: B)":
+      mode==="other-error"?"line Rail = segment(start: <?>, end: Missing)":
+      mode==="unsupported"?"point Rail = coordinate(x: <?>#y, y:21)":"line Rail = segment(start: <?>, end: B)";
+    const selected=mode==="bad-reference"?"Missing":mode==="malformed"?"<?>x":"<?>";
+    const source=["nui 1",'import "./lib.nui" as lib',"module Draft() {","group Body {",
+      "point A = coordinate(x:0,y:0)","point B = coordinate(x:40,y:0)",line,"}","}",
+      ...(mode==="formal"?["instance Forbidden = Draft()"]:[]),
+      "example {","group Nested {","instance Preview = Draft()","}","instance Saved=lib::Mark()","}",""].join("\n");
+    await setupNative(source,source.indexOf(selected),selected,async({doc,host,proof,run,replies,patches,rust,emit,undo})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const id=native.uri.toString();
+      const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
+      const published=await vi.waitFor(()=>{
+        const values=collection.entries.get(id) as vscode.Diagnostic[]|undefined;
+        if(!values?.length)throw Error("no published diagnostics");
+        return values;
+      });
+      const state=host.diagnosticsStateFor(native);
+      const c=state.status==="current"&&state.owner==="multi-document"?state.snapshot.compiled:undefined;
+      const placeholderRows = published.filter(row =>
+        row.code === "module-semantic-invalid" || row.code === "unassigned-geometry-reference");
+      if (valid) {
+        expect(placeholderRows).toHaveLength(1);
+        expect(placeholderRows[0]).toMatchObject({severity:vscode.DiagnosticSeverity.Warning,code:"unassigned-geometry-reference"});
+        expect([doc.offsetAt(placeholderRows[0]!.range.start),doc.offsetAt(placeholderRows[0]!.range.end)]).toEqual([proof.from,proof.to]);
+        expect(placeholderRows[0]!.message).toBe(mode==="valid-ja"?"図形参照が仮置きです。Canvasから選択するか、参照を入力してください。":
+          "The geometry reference is a placeholder. Pick in Canvas or enter a reference.");
+        expect(c?.diagnostics.some(row => row.code === "unassigned-geometry-reference" && row.severity === "error")).toBe(true);
+      } else {
+        const expected = {
+          "bad-reference": ["Geometry 'Missing' is undefined."],
+          malformed: ["Invalid source reference '<?>x'."],
+          "other-error": ["Invalid source reference '<?>'.", "Geometry 'Missing' is undefined."],
+          unsupported: ["unexpected character '?'"],
+          formal: ["Invalid source reference '<?>'."]
+        } as const;
+        if (mode === "valid" || mode === "valid-ja") throw Error("Unexpected positive fixture");
+        const from = source.indexOf(line), to = from + line.length;
+        expect(placeholderRows.map(row => ({
+          code: row.code, severity: row.severity, message: row.message,
+          from: doc.offsetAt(row.range.start), to: doc.offsetAt(row.range.end)
+        }))).toEqual(expected[mode].map(message => ({
+          code: "module-semantic-invalid", severity: vscode.DiagnosticSeverity.Error, message, from, to
+        })));
+      }
+      if(valid){
+        const pick=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
+        expect(pick).not.toBeNull();expect(pick!.compiled.document).toBeNull();
+        await run();
+        const result=await vi.waitFor(()=>{
+          const r=replies().findLast(x=>x.type==="referencePickStartRequest")?.graphSnapshot?.result;
+          if(r?.status!=="started")throw Error("no valid Pick projection");
+          return r;
+        });
+        const selected=result.candidateReferences.find(ref=>ref.base==="A");
+        if(!selected)throw Error("no exact pick A");
+        await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected]});
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A"}]));
+        const c=await vi.waitFor(async()=>{
+          const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
+          if(!c||!isLastGoodDslDocument(c))throw Error("no complete graph");
+          return c;
+        });
+        const e=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+        expect(e.errors).toEqual([]);
+        expect([...e.computedGeometry.values()].find(x=>x.name==="Rail")).toMatchObject({kind:"line",end:{x:40,y:0}});
+        await vi.waitFor(()=>expect(((collection.entries.get(id)??[]) as vscode.Diagnostic[])
+          .some(d=>d.code==="unassigned-geometry-reference"||d.code==="module-semantic-invalid")).toBe(false));
+        await undo();expect(doc.getText()).toBe(source);
+      }else{
+        expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+        if(mode==="formal"){
+          expect(state).toMatchObject({status:"current",owner:"multi-document"});
+          if(state.status!=="current"||state.owner!=="multi-document")throw Error("missing formal owner");
+          expect(state.snapshot.formalOutput).toBeDefined();
+          expect(state.snapshot.formalOutput?.compiled?.document??null).toBeNull();
+        }
+      }
+    });
+  });
+
   const moduleSegmentDistanceCases = [0, 1, 2].flatMap(depth => [false, true].map(withLength => ({ depth, withLength })));
   it.each(moduleSegmentDistanceCases)("#2670 preserves the authored pathDistance closure ($depth, length=$withLength)",
     async ({ depth, withLength }) => {
