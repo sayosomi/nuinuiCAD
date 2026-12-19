@@ -91,13 +91,14 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       const choices = queryMoveElementDestinations(compiled, target).map(destination => ({
         destination,
         label: destination.path.length ? destination.path.join(" › ")
+          : destination.afterParent ? (ja ? `Module本体（「${destination.afterParent}」の直後）` : `Module body (after “${destination.afterParent}”)`)
           : destination.moduleBody ? (ja ? "Module本体（グループ外）" : "Module body (outside groups)")
           : ja ? "ルート（グループ外）" : "Root (outside groups)"
       }));
       if (!choices.length) {
         if (target.subtreeStatementIndices) {
-          warn("There is no immediately preceding sibling Group in this Module. Nothing was moved.",
-            "同じModule内の同じ親に、直前の移動先グループがありません。変更はありません。");
+          warn("There is no eligible preceding sibling Group or verified Module body position after the parent. Nothing was moved.",
+            "直前の兄弟グループか、親の直後のModule本体に、安全な移動先を確認できませんでした。変更はありません。");
         } else {
           warn("There is no other ordinary group in this file.", "このファイルに別の移動先グループはありません。");
         }
