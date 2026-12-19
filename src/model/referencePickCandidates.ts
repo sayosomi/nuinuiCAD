@@ -1195,9 +1195,24 @@ export const referencePickCandidates = ({
     });
   }
 
-  if (blockedAuthoredReferences.size === 0) return candidates;
+  // A Module cannot publish the same operand twice. Keep the current RHS
+  // selectable, and distinguish endpoints and indexed occurrences of one owner.
+  const statement = target && compiled.statements[target.sourceAnchor.statementIndex];
+  const siblingExports = new Set<string>();
+  if (statement?.kind === "moduleExportBlock" && target) {
+    for (const entry of statement.entries) {
+      const span = entry.targetPhysicalSpan?.segments[0];
+      if (entry.layerKeywordSpan || span?.from === target.range.from) continue;
+      siblingExports.add(entry.referenceOperand ?? formatDslReferencePath({
+        absolute: false, segments: entry.targetSegments.map(segment => segment.name)
+      }));
+    }
+  }
+  if (!blockedAuthoredReferences.size && !siblingExports.size) return candidates;
   return candidates.flatMap(candidate => {
-    const options = candidate.options.filter(option => !blockedAuthoredReferences.has(referenceReceiverKey(option.reference)));
+    const options = candidate.options.filter(option =>
+      !blockedAuthoredReferences.has(referenceReceiverKey(option.reference)) &&
+      (!siblingExports.size || !siblingExports.has(sourceReferenceText(option.reference, true) ?? "")));
     return options.length ? [{ ...candidate, options }] : [];
   });
 };

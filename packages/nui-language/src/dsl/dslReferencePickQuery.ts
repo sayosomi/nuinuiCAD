@@ -925,6 +925,23 @@ const targetCandidateAt = (
       }
     }
   }
+  if (authored?.kind === "moduleExportBlock") {
+    // Only an explicit mapping has a replaceable RHS independent of its public name.
+    const definition = compiled.moduleSemanticAnalysis?.definitions.find(item => item.bodyScopeId === anchor.scopeId);
+    const exported = definition?.exports.find(item => {
+      const slot = item.sourceSlot;
+      return item.kind === "geometry" && slot && !slot.shorthand && !slot.directConstSpan &&
+        slot.blockStatementId === anchor.statementId && slot.blockStatementIndex === anchor.statementIndex &&
+        slot.targetSpan.start <= exact.logicalPosition && exact.logicalPosition <= slot.targetSpan.end;
+    });
+    if (exported?.kind !== "geometry" || !exported.sourceSlot) return null;
+    const range = physicalRangeForLogical(exact, exported.sourceSlot.targetSpan, position);
+    if (!range) return null;
+    const target = targetFromExpectation(anchor, {
+      expectedGeometryInterface: exported.interfaceType, role: "geometry", multiplicity: "single"
+    }, range);
+    return { target, region: range, exactActivationOnly: true };
+  }
   if (authored?.kind === "moduleInstance" && compiled.unassignedReferenceDraft && compiled.graphUnassignedReferenceTargets) {
     const mode = compiled.moduleRuntimeContext;
     const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(anchor.statementId);
