@@ -63,7 +63,7 @@ export type DslCompletionContext =
   | { kind: "keyword"; from: number; to: number; options: readonly string[]; candidateKind?: "literal" }
   | { kind: "construction"; from: number; to: number; category: DslConstructionCategory }
   | { kind: "argument"; from: number; to: number; spec: DslConstructionSpec; usedArgumentNames: ReadonlySet<string> }
-  | { kind: "parameter"; from: number; to: number; parameter: DslCompletionParameter; extractBoundary?: true }
+  | { kind: "parameter"; from: number; to: number; parameter: DslCompletionParameter; extractBoundary?: true; copySource?: true }
   | {
       kind: "elementParameter";
       from: number;
@@ -889,8 +889,8 @@ export const dslCompletionContextAt = (
         }
         const qualified = token.lastIndexOf("::");
         if (qualified >= 0 && !token.startsWith("@")) return { kind: "moduleQualifiedMember", from: pos - (token.length - qualified - 2), to: pos,
-          qualifiedInstanceName: token.slice(0, qualified), expectedGeometryKind: point ? "point" : "path" };
-        return { kind: "parameter", from: span.start, to: pos, ...(point && head.declaration === "extract" ? { extractBoundary: true as const } : {}), parameter: { source: "attr", key: point ? "left" : "source",
+          qualifiedInstanceName: token.slice(0, qualified), expectedGeometryKind: point ? "point" : head.declaration === "extract" ? "path" : undefined };
+        return { kind: "parameter", from: span.start, to: pos, ...(!point && head.declaration === "transformCopy" ? { copySource: true as const } : {}), ...(point && head.declaration === "extract" ? { extractBoundary: true as const } : {}), parameter: { source: "attr", key: point ? "left" : "source",
           definition: point ? { key: "startPoint", label: "point", kind: "reference", allowCoordinate: head.declaration === "transformCopy" } : { key: "source", label: "path", kind: "lineReference" } } };
       }
       if (head.declaration === "transformCopy") {

@@ -316,6 +316,8 @@ export type DslModuleExportEntry = {
   /** Full ordinary const declaration span, excluding the entry delimiter. */
   directConstSpan?: DslSpan;
   directConstPhysicalSpan?: DslPhysicalSpan | null;
+  /** A read-only geometry operand. Its value and identity are bound by Module semantics. */
+  referenceOperand?: string;
   name: string;
   nameSpan: DslSpan;
   targetSpan: DslSpan;

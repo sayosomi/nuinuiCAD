@@ -28,13 +28,21 @@ describe("#1967 explicit Module export-block grammar", () => {
     }
   });
 
+  it.each(["A#start", "A[1]", "A.member"])("preserves complete geometry operand %s for semantic binding", operand => {
+    const authored = `export { tip: ${operand} }`;
+    const parsed = parseDslModuleExportBlock(authored)!;
+    expect(parsed.diagnostics).toEqual([]);
+    expect(parsed.entries[0]?.referenceOperand).toBe(operand);
+    const span = parsed.entries[0]!.targetSpan;
+    expect(authored.slice(span.start, span.end)).toBe(operand);
+  });
+
   it.each([
     ["export { group::tip }", "module-export-entry-invalid", "group::tip"],
     ["export { tip#start }", "module-export-entry-invalid", "tip#start"],
     ["export { tip[1] }", "module-export-entry-invalid", "tip[1]"],
-    ["export { tip: A#start }", "module-export-target-invalid", "A#start"],
-    ["export { tip: A[1] }", "module-export-target-invalid", "A[1]"],
-    ["export { tip: A.member }", "module-export-target-invalid", "A.member"],
+    ["export { tip: A#length }", "module-export-target-invalid", "A#length"],
+    ["export { tip: A?.member }", "module-export-target-invalid", "A?.member"],
     ["export { tip: 2+3 }", "module-export-target-invalid", "2+3"],
     ["export { " + '"tip"' + ": A }", "module-export-entry-invalid", '"tip": A'],
     ["export { tip: ::A }", "module-export-target-invalid", "::A"],

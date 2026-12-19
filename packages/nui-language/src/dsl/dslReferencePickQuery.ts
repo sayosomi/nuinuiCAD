@@ -96,6 +96,7 @@ export const transformationOwnerAllowedAtPickAnchor = (
 
 export type DslReferencePickTarget = {
   sourceAnchor: DslReferencePickSourceAnchor;
+  copySource?: true;
   expectedGeometryInterface: ModuleGeometryInterfaceType;
   role: DslReferencePickRole;
   multiplicity: DslReferencePickMultiplicity;
@@ -845,6 +846,7 @@ const sameTarget = (
   right: DslReferencePickTarget
 ): boolean =>
   left.sourceAnchor.statementIndex === right.sourceAnchor.statementIndex &&
+  left.copySource === right.copySource &&
   left.expectedGeometryInterface === right.expectedGeometryInterface &&
   left.role === right.role &&
   left.multiplicity === right.multiplicity &&
@@ -915,11 +917,30 @@ const targetCandidateAt = (
     if (marker) {
       const range = physicalRangeForLogical(exact, marker.logicalSpan, position);
       if (range && range.from === marker.range.from && range.to === marker.range.to) {
-        return { target: targetFromExpectation(anchor, {
+        const target = targetFromExpectation(anchor, {
           expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: "single"
-        }, range), region: range, ...(marker.structuredSlot ? { exactStructuredMarker: true } : {}) };
+        }, range);
+        if (authored?.kind === "extract" && authored.declaration === "transformCopy" && marker.structuredSlot?.field === "source") target.copySource = true;
+        return { target, region: range, ...(marker.structuredSlot ? { exactStructuredMarker: true } : {}) };
       }
     }
+  }
+  if (authored?.kind === "moduleExportBlock") {
+    // Only an explicit mapping has a replaceable RHS independent of its public name.
+    const definition = compiled.moduleSemanticAnalysis?.definitions.find(item => item.bodyScopeId === anchor.scopeId);
+    const exported = definition?.exports.find(item => {
+      const slot = item.sourceSlot;
+      return item.kind === "geometry" && slot && !slot.shorthand && !slot.directConstSpan &&
+        slot.blockStatementId === anchor.statementId && slot.blockStatementIndex === anchor.statementIndex &&
+        slot.targetSpan.start <= exact.logicalPosition && exact.logicalPosition <= slot.targetSpan.end;
+    });
+    if (exported?.kind !== "geometry" || !exported.sourceSlot) return null;
+    const range = physicalRangeForLogical(exact, exported.sourceSlot.targetSpan, position);
+    if (!range) return null;
+    const target = targetFromExpectation(anchor, {
+      expectedGeometryInterface: exported.interfaceType, role: "geometry", multiplicity: "single"
+    }, range);
+    return { target, region: range, exactActivationOnly: true };
   }
   if (authored?.kind === "moduleInstance" && compiled.unassignedReferenceDraft && compiled.graphUnassignedReferenceTargets) {
     const mode = compiled.moduleRuntimeContext;
@@ -1012,7 +1033,7 @@ const targetCandidateAt = (
     for (const part of authored.parts) {
       if (part.kind === "source") {
         const target = slot(part.sourceSpan, "path", { start: part.colonSpan.end, end: part.sourceSpan.end });
-        if (target) return target;
+        if (target) return { ...target, target: { ...target.target, copySource: true } };
         continue;
       }
       const left = slot(part.leftSpan, "point", { start: part.colonSpan.start + 1, end: part.leftSpan.end });

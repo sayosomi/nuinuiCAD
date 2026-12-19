@@ -3707,7 +3707,7 @@ fn evaluate_geometry_value_leaf(
             mirror_x,
             source,
         } => {
-            if entry.declared_interface_type != "path" {
+            if entry.declared_interface_type != "path" && entry.declared_interface_type != "point" {
                 append_geometry_value_error(
                     state,
                     entry,
@@ -3769,17 +3769,6 @@ fn evaluate_geometry_value_leaf(
                 );
                 return;
             };
-            let Some(geometry) = target_geometry(source, resolver, state, source_order)
-                .filter(|geometry| is_line_like_geometry(Some(geometry)))
-            else {
-                append_geometry_value_error(
-                    state,
-                    entry,
-                    "transformCopy member source is unavailable or non-line-like.",
-                );
-                return;
-            };
-            let source_segments = source_segments_for_geometry(&geometry);
             let transform = LineTransform::move_between(
                 super::offset_types::OffsetPoint {
                     x: start_point.0,
@@ -3793,20 +3782,46 @@ fn evaluate_geometry_value_leaf(
                 mirror_x,
                 scale,
             );
-            let Some(mut value) = copied_offset_line_geometry_value(&source_segments, &transform)
-            else {
-                append_geometry_value_error(
-                    state,
-                    entry,
-                    "transformCopy geometry value construction produced no transformed segments.",
-                );
-                return;
-            };
-            value["closed"] = json!(geometry
-                .get("closed")
-                .and_then(Value::as_bool)
-                .unwrap_or(false));
-            Some(value)
+            if entry.declared_interface_type == "point" {
+                let Some((x, y)) = target_point(source, resolver, state, source_order) else {
+                    append_geometry_value_error(
+                        state,
+                        entry,
+                        "transformCopy member source is unavailable or invalid.",
+                    );
+                    return;
+                };
+                transform
+                    .apply(super::offset_types::OffsetPoint { x, y })
+                    .map(|p| json!({ "kind": "point", "x": p.x, "y": p.y }))
+            } else {
+                let Some(geometry) = target_geometry(source, resolver, state, source_order)
+                    .filter(|geometry| is_line_like_geometry(Some(geometry)))
+                else {
+                    append_geometry_value_error(
+                        state,
+                        entry,
+                        "transformCopy member source is unavailable or non-line-like.",
+                    );
+                    return;
+                };
+                let source_segments = source_segments_for_geometry(&geometry);
+                let Some(mut value) =
+                    copied_offset_line_geometry_value(&source_segments, &transform)
+                else {
+                    append_geometry_value_error(
+                        state,
+                        entry,
+                        "transformCopy geometry value construction produced no transformed segments.",
+                    );
+                    return;
+                };
+                value["closed"] = json!(geometry
+                    .get("closed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false));
+                Some(value)
+            }
         }
         GeometryValueConstruction::MirrorCopy {
             axis1,

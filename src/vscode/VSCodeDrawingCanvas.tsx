@@ -1482,7 +1482,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       const authoredRoles = local.compiled.stagedRootScalarReferenceRoles;
       const localLeaves = canvasReferenceCopyLeavesForCandidate(referencePickCandidateForSelectedElement({
         compiled: local.compiled, evaluation: local.evaluation, selectedElementId,
-        canvasEligibleElementIds: eligibleIds, stagedAuthoredMembers: authoredRoles
+        canvasEligibleElementIds: eligibleIds, stagedAuthoredMembers: authoredRoles, singleCanvasCopy: !forBatch
       }), authoredRoles);
       const localExample = !forBatch && !localLeaves.length
         ? hostCanvasExampleCopyOccurrenceFor(local.compiled, selectedElementId,

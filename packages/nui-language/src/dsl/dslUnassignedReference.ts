@@ -11,16 +11,17 @@ import type { DslAttribute, DslDiagnostic, DslSpan, DslStatement, DslStructuredR
 
 export const UNASSIGNED_GEOMETRY_REFERENCE_TOKEN = "<?>";
 
-// The ordinary label's optional geometry anchor is a distinct named
-// reference slot. This does not admit textual interpolation or other optional
-// geometry roles, nor a label body owned by a Module or Group.
-const isRootTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
-  !statement.enclosing && !statement.exported && statement.category === "text" &&
-  statement.construction === "label" && statement.type === "text" && key === "anchor";
+// A private label has separate typed slots for its placement and measurement.
+export const isPrivateTextLabel = (statement: Extract<DslStatement, { kind: "element" }>) =>
+  !statement.exported && !statement.extractPart && statement.category === "text" &&
+  statement.construction === "label" && statement.type === "text";
+
+const isTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
+  isPrivateTextLabel(statement) && key === "anchor";
 
 const ordinaryArgument = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
   !statement.extractPart && statement.type &&
-    (isGeometryDeclarationCategory(statement.category) || isRootTextAnchor(statement, key))
+    (isGeometryDeclarationCategory(statement.category) || isTextAnchor(statement, key))
     ? constructionFor(statement.category, statement.construction)?.args.find(candidate =>
         candidate.arg === key && !candidate.positional) : undefined;
 
@@ -36,7 +37,7 @@ export const unassignedReferenceForOrdinaryArgument = (
   if (parameter?.kind !== "reference" && parameter?.kind !== "lineReference" &&
       parameter?.kind !== "lineEndpointReference") return undefined;
   const parameterType = dslValueTypeForParameterDefinition(parameter);
-  const valueType = isRootTextAnchor(statement, attribute.key) && parameter.kind === "reference" &&
+  const valueType = isTextAnchor(statement, attribute.key) && parameter.kind === "reference" &&
     parameterType?.kind === "optional" && parameterType.valueType.kind === "point"
     ? parameterType.valueType : parameterType;
   if (valueType?.kind !== "point" && valueType?.kind !== "line" && valueType?.kind !== "path") return undefined;
@@ -88,8 +89,7 @@ export const structuredReferenceMarkersFor = (
   project: (span: DslSpan) => DslPhysicalSpan | null
 ): readonly DslStructuredReferenceMarker[] | undefined => {
   if (!attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return undefined;
-  if (!statement.enclosing && !statement.exported && !statement.extractPart && statement.type === "text" &&
-      statement.category === "text" && statement.construction === "label" && attr.key === "text") {
+  if (isPrivateTextLabel(statement) && attr.key === "text") {
     const scan = scanLabelTextTemplate(attr.value, { start: 0, end: attr.value.length });
     if (!scan || scan.kind === "error" || scan.concatenated) return undefined;
     const markers: DslStructuredReferenceMarker[] = [];
