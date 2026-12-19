@@ -289,6 +289,11 @@ export const lowerAliasWithPointKey = (alias: GeometryAlias, pointKey: string | 
   if (!pointKey) return alias;
   if (alias.kind === "geometryCarry") return { ...alias, pointKey };
   if (alias.kind === "value" || alias.kind === "mappedValue") return { ...alias, geometryType: "point", pointKey };
+  if (alias.kind === "forGroupOccurrence") {
+    return !alias.pointKey && alias.geometryType !== "point" && isLineEndpointPointKey(pointKey)
+      ? { ...alias, geometryType: "point", pointKey }
+      : undefined;
+  }
   if (alias.kind !== "line") return undefined;
   return { kind: "point", anchor: { ...derivedAnchor(alias.elementId, pointKey), ...(alias.stagePath ? { stagePath: alias.stagePath } : {}) }, stagePath: alias.stagePath };
 };
@@ -616,6 +621,26 @@ export const recordFieldValueSourceFor = (
   return { expression, recordValueExpression, fieldContextPath, fieldOccurrencePath, fieldRecordTarget, mapBinders };
 };
 
+/** Resolve the existing public slot in the caller's immediate Module
+ * occurrence. Consumers that need provenance may retain this same binding
+ * instead of reconstructing the export route from its terminal geometry. */
+export const boundModuleGeometryExport = (
+  target: Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>,
+  currentPath: readonly string[],
+  contextsByPath: ReadonlyMap<string, InstanceContext>,
+  exportsByPath: ReadonlyMap<string, ReadonlyMap<string, ExportEntry>>
+) => {
+  const child = [...contextsByPath.values()].find(context =>
+    context.path.length === currentPath.length + 1 &&
+    currentPath.every((part, index) => context.path[index] === part) &&
+    context.instanceStatementId === target.instanceStatementId &&
+    (target.instanceIdentity === undefined || context.instanceDocumentId === target.instanceIdentity.documentId)
+  );
+  const entry = child && exportsByPath.get(pathKey(child.path))?.get(target.exportName);
+  const alias = entry && lowerAliasWithPointKey(lowerAliasWithStagePath(entry.alias, target.stagePath), target.pointKey);
+  return child && entry && alias ? { instancePath: child.path, exported: entry.exported, alias } : undefined;
+};
+
 export const sourceAliasForTarget = (
   target: ModuleGeometrySourceTarget,
   currentPath: readonly string[],
@@ -631,13 +656,6 @@ export const sourceAliasForTarget = (
     geometryType: carry.geometryKind, ...(carry.pointKey ? { pointKey: carry.pointKey } : {}),
     ...(carry.stagePath ? { stagePath: carry.stagePath } : {})
   };
-  const childContextFor = (statementId: string, documentId?: import("../document/multiDocumentPrimitives").DocumentId) =>
-    [...contextsByPath.values()].find((context) =>
-      context.path.length === currentPath.length + 1 &&
-      currentPath.every((part, index) => context.path[index] === part) &&
-      context.instanceStatementId === statementId &&
-      (documentId === undefined || context.instanceDocumentId === documentId)
-    );
   if (target.kind === "instanceViewMember") {
     for (let index = currentPath.length; index > 0; index -= 1) {
       const parameterOwner = contextsByPath.get(pathKey(currentPath.slice(0, index)));
@@ -898,9 +916,7 @@ export const sourceAliasForTarget = (
   }
   if (target.kind === "collectionIndex" || target.kind === "geometryValueForBinder") return undefined;
   if (target.kind === "geometryCarry") return undefined;
-  const child = childContextFor(target.instanceStatementId, target.instanceIdentity?.documentId);
-  const alias = child ? exportsByPath.get(pathKey(child.path))?.get(target.exportName)?.alias : undefined;
-  return alias ? lowerAliasWithPointKey(lowerAliasWithStagePath(alias, target.stagePath), target.pointKey) : undefined;
+  return boundModuleGeometryExport(target, currentPath, contextsByPath, exportsByPath)?.alias;
 };
 
 export type GeometryCarrySource = Extract<ModuleGeometrySourceTarget, { kind: "geometryCarry" }> & {

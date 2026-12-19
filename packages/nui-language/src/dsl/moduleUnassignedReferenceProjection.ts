@@ -5,10 +5,12 @@ import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocume
 import { projectUnassignedAuthoredStatements, type UnassignedReferenceDraft } from "./dslUnassignedReferenceProjection";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
 import {
-  importedUnassignedModuleGeometryEdges, resolveGraphUnassignedReferences
+  authoredExampleGeometrySites, importedUnassignedModuleGeometryEdges, resolveGraphUnassignedReferences
 } from "./moduleUnassignedReference";
 import { createModuleRuntimeContext, type ModuleRuntimeContext } from "./moduleRuntimeContext";
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite } from "./moduleSemanticTypes";
+import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
+import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { ParseDslResult } from "./dslTypes";
 
 const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
@@ -50,14 +52,16 @@ export const projectGraphUnassignedReferenceDraft = (
       root.source.sourceRevision !== authored.sourceRevision) return;
   const oldIds = root.statementIdByStatementIndex;
   const seeds = new Set<string>();
+  const authoredExampleSlots = new Set<number>();
   const copySeeds = new Set<number>();
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
-  const markerRanges: { from: number; to: number }[] = [];
+  const markerRanges: { from: number; to: number; lengthReceiver: boolean }[] = [];
   for (const [index, statement] of authored.statements.entries()) {
     if (statement.kind !== "moduleInstance" && statement.kind !== "element" && statement.kind !== "extract") continue;
     const markers = resolveGraphUnassignedReferences(authored, context, index);
     if (markers.length) {
+      if (markers.some(marker => marker.authoredExampleStatementId)) authoredExampleSlots.add(index);
       const id = oldIds.get(index);
       if (!id) return;
       if (statement.kind === "extract" && statement.declaration === "extract") {
@@ -69,7 +73,7 @@ export const projectGraphUnassignedReferenceDraft = (
         seeds.add(id);
         if (statement.kind === "extract" && statement.declaration === "transformCopy") copySeeds.add(index);
       }
-      markerRanges.push(...markers.map(marker => marker.range));
+      markerRanges.push(...markers.map(marker => ({ ...marker.range, lengthReceiver: marker.structuredSlot?.field === "lengthReceiver" })));
     }
   }
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
@@ -105,8 +109,12 @@ export const projectGraphUnassignedReferenceDraft = (
       if (statement.kind !== "element" || statement.extractPart?.declaration !== "extract") continue;
       const {declarationIndex,partIndex} = statement.extractPart;
       if (!extractSeeds.has(declarationIndex)) continue;
+      const head = authored.statements[declarationIndex];
       const id = oldIds.get(index);
-      if (!id || extractMembers.has(id)) return;
+      if (!id || extractMembers.has(id) || head?.kind !== "extract" || head.declaration !== "extract" ||
+          statement.enclosing?.statementIndex !== declarationIndex || statement.enclosing.branch !== "then" ||
+          statement.sourceRevision !== head.sourceRevision || statement.documentRange.from !== head.documentRange.from ||
+          statement.documentRange.to !== head.documentRange.to) return;
       const members = publishedMembersByOwner.get(declarationIndex) ?? new Map<number, { id: string; name: string }>();
       if (members.has(partIndex)) return;
       members.set(partIndex, {id,name:statement.name});
@@ -133,9 +141,12 @@ export const projectGraphUnassignedReferenceDraft = (
     const id = oldIds.get(index);
     return !id || !seeds.has(id);
   }) || root.moduleSemanticAnalysis.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
-    !(diagnostic.code === "invalid-source-reference" && diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
+    !(diagnostic.physicalSpan?.sourceRevision === authored.sourceRevision &&
       diagnostic.physicalSpan.segments.length > 0 && diagnostic.physicalSpan.segments.every(segment =>
-        markerRanges.some(marker => segment.from >= marker.from && segment.to <= marker.to))))) return;
+        markerRanges.some(marker =>
+          (diagnostic.code === "invalid-source-reference" ||
+            marker.lengthReceiver && diagnostic.code === "module-unexpected-token") &&
+          segment.from >= marker.from && segment.to <= marker.to))))) return;
   const moduleEdges = importedUnassignedModuleGeometryEdges(context);
   if (!moduleEdges) return;
   const consumers = new Map<string, Set<string>>();
@@ -236,5 +247,65 @@ export const projectGraphUnassignedReferenceDraft = (
   });
   if (!projected.document || projected.diagnostics.some(item => item.severity === "error") ||
       [...ids].some(([index, id]) => projected.statementMap?.statementIdByStatementIndex?.get(index) !== id)) return;
+  // A public fixed operand may remain deferred in Source analysis. The
+  // existing edge proof identifies its exact publication; require that the
+  // retained graph lowers it to that same concrete occurrence and type.
+  for (const index of authoredExampleSlots) {
+    const sites = authoredExampleGeometrySites(authored, root, index);
+    if (!sites) return;
+    for (const { consumerId, site } of sites) {
+      const reference = site.reference;
+      if (reference.resolution !== "deferred") continue;
+      const target = reference.target;
+      if (target?.kind !== "deferredModuleExport") return;
+      const edges = moduleEdges.filter(edge => edge.consumerId === consumerId && edge.producerId === target.instanceStatementId &&
+        edge.exportName === target.exportName && edge.argument === site.parameterKey && edge.from === site.span.start && edge.to === site.span.end);
+      const edge = edges.length === 1 ? edges[0] : undefined;
+      const instance = projectedContext.instanceFor(target.instanceIdentity);
+      const binding = projected.moduleGeometryRuntime?.resolvePublishedGeometryInput?.(target, []);
+      if (!edge || !instance || !binding ||
+          binding.exported.exportedIdentity?.documentId !== edge.exportDocumentId ||
+          binding.exported.exportedIdentity.localIdentity !== edge.exportStatementId ||
+          binding.exported.ownerModuleDefinitionStatementId !== edge.exportDefinitionId) return;
+      const path = projectedContext.runtimePathForInstance([], instance);
+      if (binding.instancePath.length !== path.length || path.some((part, ordinal) => binding.instancePath[ordinal] !== part)) return;
+
+      const input = binding.input;
+      const expected = target.expectedInterfaceType ?? target.expectedGeometryKind;
+      if (input.kind === "coordinate") {
+        // An inline coordinate can be an exact supplied point parameter. Its
+        // typed coordinate belongs to the canonical argument binding, not to
+        // a missing synthetic drawable or to the caller's argument spelling.
+        if (expected !== "point" || target.pointKey || target.stagePath?.length ||
+            binding.coordinate?.x?.type?.kind !== "number" || binding.coordinate.y?.type?.kind !== "number") return;
+        continue;
+      }
+      if ((input.kind !== "drawable" && input.kind !== "geometryValue") ||
+          (target.pointKey !== undefined && input.pointKey !== target.pointKey) ||
+          (target.stagePath && JSON.stringify(input.stagePath) !== JSON.stringify(target.stagePath)) ||
+          !isModuleGeometryInterfaceAssignable(input.geometryType, expected)) return;
+      const graph = projected.typedDependencyGraph;
+      if (!graph) return;
+      if (input.kind === "drawable") {
+        // Forwarded parameters can name a caller or sibling drawable. The
+        // binding proves its provenance; the retained graph proves that the
+        // resolved drawable and its exact requested stage still exist.
+        if (!projected.document.elements.some(element => element.id === input.elementId) ||
+            !graph.evaluationOrder.includes(input.elementId) ||
+            (input.stagePath?.length && !(input.stagePath.length === 1 && ["base", "final"].includes(input.stagePath[0]!)) &&
+              !graph.transformationPlans.some(plan => plan.outputStages.some(stage => stage.ownerId === input.elementId &&
+                JSON.stringify(stage.stagePath) === JSON.stringify(input.stagePath))))) return;
+        continue;
+      }
+      if (input.occurrence.mappedMemberIndex !== undefined || input.occurrence.runtimeGeneration !== undefined ||
+          (input.stagePath?.length && (input.stagePath.length !== 1 || input.stagePath[0] !== "final"))) return;
+      const key = geometryValueOccurrenceKey(input.occurrence);
+      const program = projected.geometryValueProgram?.filter(entry => geometryValueOccurrenceKey(entry.occurrence) === key);
+      const value = program?.length === 1 ? program[0] : undefined;
+      if (!value || value.sourceStatementId !== input.occurrence.sourceStatementId || value.lazy ||
+          !isModuleGeometryInterfaceAssignable(value.declaredInterfaceType, input.pointKey ? "path" : expected) ||
+          graph.geometryValueExecutionPositionByOccurrence.get(key) !== value.executionPosition) return;
+    }
+  }
   return { compiled: projected, excludedStatementIds: excluded };
 };

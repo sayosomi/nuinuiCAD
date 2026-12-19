@@ -1136,12 +1136,13 @@ the final argument has a trailing comma. A single-line call is parseable, but
 the Source Editor's canonical formatter emits the stable multi-line shape for a
 multi-argument call.
 
-### Named transformed path copies
+### Named transformed point and path copies
 
 `transformCopy` declares a source-only owner for independently drawable,
-named path parts. The required `startPoint` is a point reference or coordinate, and
+named point or path parts. The required `startPoint` is a point reference or coordinate, and
 `parts` is a nonempty list of unique named members. Each member takes one
-line-like reference or typed path value in the declaration's lexical scope.
+point reference, line-like reference or typed path value in the declaration's lexical scope.
+Point and path members may be mixed or used alone.
 The same source may be copied under distinct member names.
 
 ```nui
@@ -1149,7 +1150,7 @@ transformCopy Copied(
   startPoint: (0, 0),
   endPoint: (100, 50),
   angleDeg: 90,
-  parts: [shoulder: Shoulder, side: Side],
+  parts: [shoulder: Shoulder, apex: Apex],
 )
 ```
 
@@ -1160,12 +1161,14 @@ evaluated `startPoint` and the translation is zero. An explicit invalid
 endpoint remains an error. Scale must be finite and positive and defaults to
 `1`. The angle defaults to `0`, and `mirrorX` defaults to `false`.
 
-Each source retains its own directed segment sequence, exact line, arc and
+A point member such as `Copied.apex` is a drawable point usable wherever a point
+reference is required. It receives the same transform as a path vertex.
+Each path source retains its own directed segment sequence, exact line, arc and
 Bezier primitives, and closedness. Part order has no effect on geometry.
 The parts remain independent even if their sources touch. The declaration head
 allocates no drawable, Group or path value. Reference a member as
 `Copied.shoulder`. Use ordinary path consumers or transformations on
-individual members, and use explicit `join` when a single continuous path is
+individual path members, and use explicit `join` when a single continuous path is
 needed. Module exports can materialize a member with `path ... = from(...)`.
 
 Each copy captures the source's transformation prefix at the declaration.
@@ -2040,13 +2043,22 @@ a Layer. The builtin `default` is not
 publishable. This public slot creates no value export or drawable. It is
 available only as a Layer selector on an instance in `print` and `svg`.
 
-A relative path such as `Outline::Corner` can traverse ordinary Groups owned
-by the Module. The target cannot be a Group itself, a parameter, a nested
-instance’s member, an index or property, an expression, or a declaration
-inside a conditional or loop. The same declaration cannot be published
-twice. Placement within the Module is independent of declaration order;
-same-name mapping and a trailing comma are allowed. An absent or empty
+A relative declaration path such as `Outline::Corner` can traverse ordinary
+Groups owned by the Module. The same declaration cannot be published twice.
+Same-name mapping and a trailing comma are allowed. An absent or empty
 block publishes nothing.
+
+An explicit ordinary mapping may also publish an existing geometry operand,
+such as a generated named part, a public member of a nested instance, an
+endpoint, or a selected geometry occurrence. The right side must resolve in
+the table's ordinary Module scope and retains the exact `point`, `line`, or
+`path` type, source owner, and stage of the equivalent geometry read at that
+position. Index expressions evaluate in the defining instance; an invalid
+index does not select a different item. A whole collection, a Group, a scalar
+attribute, a preview-only drawable, and a construction or compound expression
+are not direct geometry exports. To construct a new value or explicitly widen
+its type, use a typed `const`. An operand export is read-only: it does not add
+a drawable or create another writable alias of an existing drawable.
 
 Callers use the public name, for example `foo.角`. An explicit reference to
 a private member gets the dedicated `module-private-member` visibility
@@ -2056,8 +2068,9 @@ The public entry and its internal target have separate source identities.
 Go to Definition from an external use lands on the entry’s left side; the
 right-side path segments resolve to their internal declarations. Find
 References and Rename on a public name use the public slot and its external
-uses, including external mutation selectors, not the backing name. Find
-References and Rename on an internal declaration use its internal references,
+uses (including mutation selectors where permitted for named drawables), not
+the backing name. Find References and Rename on an internal declaration use
+its internal references,
 including the relevant right-side export path segment, and never change the
 public slot or its external uses. A shorthand identifier has both identities.
 At that token, Go to Definition, Find References, Rename, and Hover select the
@@ -2066,7 +2079,8 @@ only the public name expands `Old` to `New: Old`; renaming only the backing
 name expands it to `Old: New`. Layer equivalents preserve both `layer`
 keywords in the expanded mapping. Formatting preserves the authored form.
 An export entry is not an executable declaration and does not create a new
-value, drawable, or runtime identity.
+drawable. A geometry-operand entry reads the existing value through its own
+public slot; the slot and the actual geometry owner remain distinct.
 
 The old Module member declaration modifier is not supported. File-level
 `export module`, `export record`, and `export alias::Name` are unchanged.

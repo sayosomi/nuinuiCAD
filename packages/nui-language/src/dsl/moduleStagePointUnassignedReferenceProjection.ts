@@ -3,8 +3,9 @@ import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImpor
 import { typedDependencyEndpointId, type TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { collectTransformationPrefixDeclarationsForSource } from "./dslCompiler";
 import type { CompiledDslDocument, CompileDslDocumentOptions } from "./dslDocument";
-import { parseDslAuthoredTransformationTarget } from "./dslReferenceTokens";
-import { exactRootStageUnassignedSlots } from "./dslRootStageUnassignedReference";
+import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
+import { exactStageUnassignedSlots } from "./dslRootStageUnassignedReference";
+import { rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import type { ParseDslResult } from "./dslTypes";
 import { projectUnassignedAuthoredStatements } from "./dslUnassignedReferenceProjection";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
@@ -14,17 +15,20 @@ import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
 import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
 
-export type ModuleExtendToDraft = {
+export type ModuleStagePointDraft = {
   ownerStatementId: string;
   moduleStatementId: string;
   exampleInstanceId: string;
   targetOwnerStatementId: string;
-  endpoint: "start" | "end";
+  operation: { kind: "extend"; endpoint: "start" | "end" } | {
+    kind: "move" | "mirrorMove";
+    fixedPoint: { ordinal: number; ownerStatementId: string };
+  };
   predecessorStatementId?: string;
   pointOwnerIds: ReadonlySet<string>;
 };
 
-export const projectModuleExtendToDraft = (
+export const projectModuleStagePointDraft = (
   authored: ParseDslResult,
   options: CompileDslDocumentOptions,
   compile: (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument
@@ -39,21 +43,23 @@ export const projectModuleExtendToDraft = (
 
   const ids = root.statementIdByStatementIndex;
   const pending = authored.statements.flatMap((statement, index) => {
-    if (statement.kind !== "transformation" || statement.construction !== "extend") return [];
-    const slots = exactRootStageUnassignedSlots(statement, authored);
+    if (statement.kind !== "transformation" || statement.targets.length !== 1) return [];
+    const construction = statement.construction;
+    if (construction !== "extend" && (statement.stageName || construction !== "move" && construction !== "mirrorMove")) return [];
+    const slots = exactStageUnassignedSlots(statement, authored);
     const slot = slots[0];
-    if (slots.length !== 1 || !slot || slot.phase !== "stagePoint" || slot.label !== "to") return [];
+    if (slots.length !== 1 || !slot || slot.phase !== "stagePoint") return [];
     let parent = statement.enclosing;
     while (parent && parent.branch === "then" && authored.statements[parent.statementIndex]?.kind === "group") {
       parent = authored.statements[parent.statementIndex]?.enclosing;
     }
     const moduleIndex = parent?.statementIndex;
     return parent?.branch === "then" && moduleIndex !== undefined &&
-      authored.statements[moduleIndex]?.kind === "moduleDefinition" ? [{ statement, index, moduleIndex, slot }] : [];
+      authored.statements[moduleIndex]?.kind === "moduleDefinition" ? [{ statement, construction, index, moduleIndex, slot }] : [];
   });
   const entry = pending[0];
   if (!entry || pending.length !== 1) return;
-  const { statement, index, moduleIndex, slot } = entry;
+  const { statement, construction, index, moduleIndex, slot } = entry;
   const ownerStatementId = ids.get(index);
   const moduleStatementId = ids.get(moduleIndex);
   const definition = moduleStatementId ? root.moduleSemanticAnalysis.definitionsByStatementId.get(moduleStatementId) : undefined;
@@ -73,14 +79,38 @@ export const projectModuleExtendToDraft = (
       authored.statements[exampleIndex]?.kind !== "example" || authored.statements[exampleIndex]?.enclosing) return;
   const exampleInstanceId = instance.statementId;
 
-  const target = parseDslAuthoredTransformationTarget(statement.targets[0]!.source);
-  if (!target || (target.property !== "start" && target.property !== "end") || target.occurrenceIndex !== null) return;
+  const targetSource = statement.targets[0]!.source;
+  const plainTarget = parseDslSourceReference(targetSource);
+  const target = construction === "extend" ? parseDslAuthoredTransformationTarget(targetSource)
+    : plainTarget.kind === "valid" && !plainTarget.reference.postfix?.length ? plainTarget.reference : undefined;
+  if (!target || target.occurrenceIndex !== null) return;
   const namespace = root.sourceLexicalNamespace;
   const lookup = resolveSourceLexicalPath(namespace, index, target.path);
   if (lookup.kind !== "resolved" || lookup.declaration.kind !== "geometry" ||
       !bodyIds.has(lookup.declaration.statementId) || lookup.declaration.statementIndex >= index) return;
   const targetOwnerStatementId = lookup.declaration.statementId;
-  const endpoint = target.property;
+  let operation: ModuleStagePointDraft["operation"];
+  if (construction === "extend") {
+    if (target.property !== "start" && target.property !== "end") return;
+    operation = { kind: construction, endpoint: target.property };
+  } else {
+    const line = authored.statements[lookup.declaration.statementIndex];
+    if (target.property !== null || line?.kind !== "element" || line.category !== "line" || line.extractPart) return;
+    const layout = rootStageReferenceLayoutFor(construction);
+    if (!layout) return;
+    const params = layout.pointParameters;
+    const ordinal = params[0] === slot.label ? 1 : 0;
+    const parameter = statement.attrs.find(attr => attr.key === params[ordinal]);
+    const point = parameter && parseDslSourceReference(parameter.value);
+    if (point?.kind !== "valid" || point.reference.property !== null || point.reference.occurrenceIndex !== null ||
+        point.reference.postfix?.length) return;
+    const resolved = resolveSourceLexicalPath(namespace, index, point.reference.path);
+    if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry" ||
+        !bodyIds.has(resolved.declaration.statementId)) return;
+    const declaration = authored.statements[resolved.declaration.statementIndex];
+    if (declaration?.kind !== "element" || declaration.category !== "point") return;
+    operation = { kind: construction, fixedPoint: { ordinal, ownerStatementId: resolved.declaration.statementId } };
+  }
   const originalIndices = new Map([...ids].map(([i, id]) => [id, i]));
   const prefixes = collectTransformationPrefixDeclarationsForSource({
     statements: authored.statements, stableStatementIdByIndex: ids, sourceNamespace: namespace, stagedAuthoredEndpoint: true
@@ -207,9 +237,9 @@ export const projectModuleExtendToDraft = (
     return inInstance(origin) && item && item.kind === "element" && item.category === "point" &&
       independentIds.has(runtimeId) ? [origin.sourceStatementId] : [];
   }));
-  if (!pointOwnerIds.size) return;
-  const moduleExtendTo: ModuleExtendToDraft = { ownerStatementId, moduleStatementId, exampleInstanceId,
-    targetOwnerStatementId, endpoint, ...(predecessorStatementId ? { predecessorStatementId } : {}), pointOwnerIds };
+  if (!pointOwnerIds.size || (operation.kind !== "extend" && !pointOwnerIds.has(operation.fixedPoint.ownerStatementId))) return;
+  const moduleStagePoint: ModuleStagePointDraft = { ownerStatementId, moduleStatementId, exampleInstanceId,
+    targetOwnerStatementId, operation, ...(predecessorStatementId ? { predecessorStatementId } : {}), pointOwnerIds };
   const marker: GraphUnassignedReferenceTarget = { ...slot, exampleInstanceIds: [exampleInstanceId] };
   return {
     statementIndex: index, marker, ids, namespace,
@@ -218,7 +248,7 @@ export const projectModuleExtendToDraft = (
         elements: independentDocument.elements.map(element => element.id === runtimeTarget
           ? { ...element, visible: false, activity: "hidden" as const } : element)
       } },
-      excludedStatementIds: excluded, moduleExtendTo
+      excludedStatementIds: excluded, moduleStagePoint
     }
   };
 };

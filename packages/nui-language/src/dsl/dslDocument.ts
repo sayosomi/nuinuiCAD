@@ -108,7 +108,7 @@ import {
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
 import { projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
-import { projectModuleExtendToDraft } from "./moduleExtendUnassignedReferenceProjection";
+import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
@@ -1197,6 +1197,8 @@ const compileDslDocumentInternal = (
   );
   if (rootStage) {
     const phase = rootStage.draft.rootStagePhase!;
+    const graphTargets = new Map<number, readonly GraphUnassignedReferenceTarget[]>([[rootStage.statementIndex, phase.slots]]);
+    if (rootStage.ordinarySlots) graphTargets.set(rootStage.ordinarySlots.index, rootStage.ordinarySlots.slots);
     const graph = options.moduleRuntimeContext;
     const root = graph?.documentFor(graph.rootDocumentId);
     const projected = rootStage.draft.compiled;
@@ -1211,18 +1213,18 @@ const compileDslDocumentInternal = (
       sourceLexicalNamespace: rootStage.namespace,
       moduleSemanticAnalysis: root?.moduleSemanticAnalysis,
       moduleRuntimeContext: graph,
-      ...(graph ? { graphUnassignedReferenceTargets: new Map([[rootStage.statementIndex, phase.slots]]) } : {}),
+      ...(graph ? { graphUnassignedReferenceTargets: graphTargets } : {}),
       unassignedReferenceDraft: rootStage.draft,
-      diagnostics: phase.slots.map(slot => rootStageUnassignedDiagnostic(slot, rootStage.statementIndex,
-        authored.statements[rootStage.statementIndex]!.line))
+      diagnostics: [...graphTargets].flatMap(([index, slots]) =>
+        slots.map(slot => rootStageUnassignedDiagnostic(slot, index, authored.statements[index]!.line)))
     };
   }
-  const moduleExtend = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectModuleExtendToDraft(
+  const moduleStage = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectModuleStagePointDraft(
     authored, options, (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed })
   );
-  if (moduleExtend) {
+  if (moduleStage) {
     const context = options.moduleRuntimeContext!;
-    const projected = moduleExtend.draft.compiled;
+    const projected = moduleStage.draft.compiled;
     return {
       ...projected,
       // Projected recipe indexes belong to the execution draft, never to the
@@ -1231,15 +1233,15 @@ const compileDslDocumentInternal = (
       runtimeTransformationRecipes: undefined,
       document: null, statements: authored.statements,
       statementMap: buildStatementMap(authored.statements, sourceLines.length, new Map(),
-        undefined, undefined, moduleExtend.ids),
+        undefined, undefined, moduleStage.ids),
       sourceElementsByStatementIndex: new Map(),
-      sourceLexicalNamespace: moduleExtend.namespace,
+      sourceLexicalNamespace: moduleStage.namespace,
       moduleSemanticAnalysis: context.documentFor(context.rootDocumentId)?.moduleSemanticAnalysis,
       moduleRuntimeContext: context,
-      graphUnassignedReferenceTargets: new Map([[moduleExtend.statementIndex, [moduleExtend.marker]]]),
-      unassignedReferenceDraft: moduleExtend.draft,
-      diagnostics: [rootStageUnassignedDiagnostic(moduleExtend.marker, moduleExtend.statementIndex,
-        authored.statements[moduleExtend.statementIndex]!.line)]
+      graphUnassignedReferenceTargets: new Map([[moduleStage.statementIndex, [moduleStage.marker]]]),
+      unassignedReferenceDraft: moduleStage.draft,
+      diagnostics: [rootStageUnassignedDiagnostic(moduleStage.marker, moduleStage.statementIndex,
+        authored.statements[moduleStage.statementIndex]!.line)]
     };
   }
   const markedCoordinate = authored.statements.findIndex(item => {
@@ -1316,9 +1318,23 @@ const compileDslDocumentInternal = (
         const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
       }
-      if (targets.size) {
+      const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
+      if (targets.size && (!exactExampleSlot || (targets.size === 1 && [...targets.values()][0]?.length === 1))) {
         const base = compileDslDocumentInternal(normalized, { ...options, preparsed: authored }, true);
-        const draft = projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, options,
+        // Projection omits the unfinished owner. Do not thereby hide a
+        // second error authored in one of its already-filled arguments.
+        const invalidExampleOwner = exactExampleSlot && [...targets].some(([index, slots]) => {
+          const statement = authored.statements[index]!;
+          return [...base.diagnostics, ...base.bindingIssueDiagnostics ?? []].some(diagnostic => {
+            if (diagnostic.severity !== "error" || diagnostic.line < statement.line ||
+                diagnostic.line > statement.endLine) return false;
+            const span = diagnostic.physicalSpan;
+            return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference") &&
+              span?.sourceRevision === authored.sourceRevision && span.segments.length > 0 &&
+              span.segments.every(segment => slots.some(slot => segment.from >= slot.range.from && segment.to <= slot.range.to)));
+          });
+        });
+        const draft = !invalidExampleOwner && projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, options,
           (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
         if (draft) {
           const projectedMap = draft.compiled.statementMap;
@@ -1369,6 +1385,19 @@ const compileDslDocumentInternal = (
       }
     }
   }
+  // Remove a proved Example before binding its editor-only slot markers.
+  const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
+    ? projectSourceWithoutExample(authored)
+    : null;
+  if (projection) {
+    return compileDslDocument(normalized, {
+      ...options,
+      preparsed: projection.parsed,
+      assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, projection.indexes),
+      assignedElementIds: projectStatementIndexMap(options.assignedElementIds, projection.indexes),
+      assignedStatementIds: projectStatementIndexMap(options.assignedStatementIds, projection.indexes)
+    });
+  }
   const incomplete = unassignedReferenceBindingInput(authored);
   if (incomplete) {
     const analysis = compileDslDocument(normalized, { ...options, preparsed: incomplete.parsed });
@@ -1383,19 +1412,6 @@ const compileDslDocumentInternal = (
       diagnostics: analysis.diagnostics.map(item =>
         isUnassignedReferenceBindingDiagnostic(item) ? { ...item, code: UNASSIGNED_GEOMETRY_REFERENCE_CODE } : item)
     };
-  }
-  const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext
-    ? projectSourceWithoutExample(authored)
-    : null;
-  if (projection) {
-    return compileDslDocument(normalized, {
-      ...options,
-      sourcePurpose: "authoring",
-      preparsed: projection.parsed,
-      assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, projection.indexes),
-      assignedElementIds: projectStatementIndexMap(options.assignedElementIds, projection.indexes),
-      assignedStatementIds: projectStatementIndexMap(options.assignedStatementIds, projection.indexes)
-    });
   }
   const unprovenExample = options.sourcePurpose === "formal-output"
     ? authored.statements.find((statement) => statement.kind === "example")
@@ -2532,7 +2548,7 @@ const compileDslDocumentInternal = (
             recipes: compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? []
           });
           const property = stage.propertyPath.join(".");
-          if (!numericGeometryPropertySupportedByStaticTarget({ kind: "family", family: "genericPath" }, property)) return null;
+          if (!numericGeometryPropertySupportedByStaticTarget({ kind: "family", family: lookup.declaration.statement.category === "point" ? "point" : "genericPath" }, property)) return null;
           return {
             elementId, property, stagePath: stage.stagePath, targetSourceOrder,
             type: { kind: "number" as const }

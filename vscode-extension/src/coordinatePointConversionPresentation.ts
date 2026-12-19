@@ -64,6 +64,10 @@ export const coordinatePointConversionTranslationCatalog = {
     en: "The current document or evaluation result could not be obtained. Try the command again.",
     ja: "現在の文書または評価結果を取得できませんでした。コマンドをもう一度実行してください。"
   },
+  "coordinatePointConversion.revalidation.moduleBaseMismatch": {
+    en: "No selected base can preserve the coordinate in every current Module instance. Source was not changed.",
+    ja: "現在のすべてのModuleインスタンスで座標を保持できる基準点を確認できません。Sourceは変更していません。"
+  },
   "coordinatePointConversion.revalidation.baseNotCandidate": {
     en: "The selected base point is not a current legal shared candidate. Try the command again.",
     ja: "選択した基準点は現在の合法な共有候補ではありません。コマンドをもう一度実行してください。"

@@ -11,16 +11,17 @@ import type { DslAttribute, DslDiagnostic, DslSpan, DslStatement, DslStructuredR
 
 export const UNASSIGNED_GEOMETRY_REFERENCE_TOKEN = "<?>";
 
-// The ordinary label's optional geometry anchor is a distinct named
-// reference slot. This does not admit textual interpolation or other optional
-// geometry roles, nor a label body owned by a Module or Group.
-const isRootTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
-  !statement.enclosing && !statement.exported && statement.category === "text" &&
-  statement.construction === "label" && statement.type === "text" && key === "anchor";
+// A private label has separate typed slots for its placement and measurement.
+export const isPrivateTextLabel = (statement: Extract<DslStatement, { kind: "element" }>) =>
+  !statement.exported && !statement.extractPart && statement.category === "text" &&
+  statement.construction === "label" && statement.type === "text";
+
+const isTextAnchor = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
+  isPrivateTextLabel(statement) && key === "anchor";
 
 const ordinaryArgument = (statement: Extract<DslStatement, { kind: "element" }>, key: string) =>
   !statement.extractPart && statement.type &&
-    (isGeometryDeclarationCategory(statement.category) || isRootTextAnchor(statement, key))
+    (isGeometryDeclarationCategory(statement.category) || isTextAnchor(statement, key))
     ? constructionFor(statement.category, statement.construction)?.args.find(candidate =>
         candidate.arg === key && !candidate.positional) : undefined;
 
@@ -36,7 +37,7 @@ export const unassignedReferenceForOrdinaryArgument = (
   if (parameter?.kind !== "reference" && parameter?.kind !== "lineReference" &&
       parameter?.kind !== "lineEndpointReference") return undefined;
   const parameterType = dslValueTypeForParameterDefinition(parameter);
-  const valueType = isRootTextAnchor(statement, attribute.key) && parameter.kind === "reference" &&
+  const valueType = isTextAnchor(statement, attribute.key) && parameter.kind === "reference" &&
     parameterType?.kind === "optional" && parameterType.valueType.kind === "point"
     ? parameterType.valueType : parameterType;
   if (valueType?.kind !== "point" && valueType?.kind !== "line" && valueType?.kind !== "path") return undefined;
@@ -88,8 +89,7 @@ export const structuredReferenceMarkersFor = (
   project: (span: DslSpan) => DslPhysicalSpan | null
 ): readonly DslStructuredReferenceMarker[] | undefined => {
   if (!attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return undefined;
-  if (!statement.enclosing && !statement.exported && !statement.extractPart && statement.type === "text" &&
-      statement.category === "text" && statement.construction === "label" && attr.key === "text") {
+  if (isPrivateTextLabel(statement) && attr.key === "text") {
     const scan = scanLabelTextTemplate(attr.value, { start: 0, end: attr.value.length });
     if (!scan || scan.kind === "error" || scan.concatenated) return undefined;
     const markers: DslStructuredReferenceMarker[] = [];
@@ -135,13 +135,14 @@ const transformCopyPointArgumentNames = transformCopyDeclarationArguments.flatMa
 const transformCopyPointArgumentKeys = new Set<string>(transformCopyPointArgumentNames);
 
 /** The lexical publishing scope shared by ordinary and generated authored slots. */
-export const authoredReferenceSlotOwnerFor = (authored: ParseDslResult, statement: DslStatement) => {
+export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[], statement: DslStatement) => {
   let enclosing = statement.enclosing;
   while (enclosing) {
-    const owner = authored.statements[enclosing.statementIndex];
+    const owner = statements[enclosing.statementIndex];
     if (owner?.kind === "moduleDefinition" && !owner.enclosing) {
       return { kind: "module" as const, definitionIndex: enclosing.statementIndex };
     }
+    if (owner?.kind === "example" && !owner.enclosing) return { kind: "example" as const, exampleIndex: enclosing.statementIndex };
     if (owner?.kind !== "group") return null;
     enclosing = owner.enclosing;
   }
@@ -151,12 +152,26 @@ export const authoredReferenceSlotOwnerFor = (authored: ParseDslResult, statemen
 export const transformCopyHeadFor = (authored: ParseDslResult, index: number) => {
   const statement = authored.statements[index];
   if (statement?.kind !== "extract" || statement.declaration !== "transformCopy" ||
-      !authoredReferenceSlotOwnerFor(authored, statement)) return null;
+      !authoredReferenceSlotOwnerFor(authored.statements, statement)) return null;
   const names = new Set(statement.parts.map(part => part.name));
   if (!statement.parts.length || names.size !== statement.parts.length ||
       statement.parts.some(part => part.kind !== "source" || !part.nameSpan) ||
       transformCopyPointArgumentNames.some(key => statement.attrs.filter(attribute => attribute.key === key).length > 1)) return null;
   return statement;
+};
+
+/** The initial Example envelope uses existing ordinary geometry slot schema.
+ * A second hole in the same statement is not an admissible draft. */
+export const exampleOrdinaryUnassignedArgument = (
+  statement: Extract<DslStatement, { kind: "element" }>
+) => {
+  if (statement.exported || statement.extractPart) return undefined;
+  const key = statement.category === "line" && statement.construction === "segment" ? "start"
+    : statement.category === "point" && statement.construction === "offset" ? "from" : null;
+  if (!key) return undefined;
+  const holes = statement.attrs.filter(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN));
+  const attribute = holes.length === 1 && holes[0]?.key === key ? holes[0] : undefined;
+  return attribute && unassignedReferenceForOrdinaryArgument(statement, attribute) ? attribute : undefined;
 };
 
 /** Only the Source-only copy head owns these point slots and named part values. */
@@ -185,6 +200,12 @@ export const transformCopyUnassignedSlotsFor = (
     if (part.kind !== "source" || !collect("parts", part.source, part.sourceSpan, part.sourcePhysicalSpan,
       "path", { index: ordinal, field: "source", name: part.name })) return [];
   }
+  const scope = authoredReferenceSlotOwnerFor(authored.statements, statement);
+  if (scope?.kind === "example" &&
+      (targets.length !== 1 || !targets[0]?.structuredSlot ||
+       statement.attrs.some(attr => attr.key !== "parts" && attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) ||
+       statement.parts.some((part, index) => part.kind === "source" &&
+         part.source.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && targets[0]?.structuredSlot?.index !== index))) return [];
   return targets;
 };
 
@@ -192,11 +213,13 @@ type ExtractUnassignedSlot = Omit<TransformCopyUnassignedSlot, "structuredSlot">
   structuredSlot?: { index: number; field: "left" | "right"; name: string };
 };
 
-/** Exact named source and interval fields of a file-scope Extract head. The
- * authoring projection must separately prove generated member ownership. */
+/** Exact named source and interval fields of a scoped authored Extract head.
+ * The authoring projection separately proves generated member ownership. */
 export const extractUnassignedSlotsFor = (authored: ParseDslResult, index: number): ExtractUnassignedSlot[] => {
   const head = authored.statements[index];
-  if (head?.kind !== "extract" || head.declaration !== "extract" || head.enclosing || !head.parts.length ||
+  const owner = head && authoredReferenceSlotOwnerFor(authored.statements, head);
+  if (head?.kind !== "extract" || head.declaration !== "extract" || !owner || owner.kind === "example" ||
+      !head.parts.length ||
       head.parts.some(part => part.kind !== "interval" || !part.nameSpan) ||
       new Set(head.parts.map(part => part.name)).size !== head.parts.length) return [];
   const source = head.attrs.filter(attribute => attribute.key === "source");

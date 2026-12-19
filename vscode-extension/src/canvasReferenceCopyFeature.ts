@@ -271,7 +271,11 @@ export const createCanvasReferenceCopyFeature = ({
     const leaf = request.proof.leaves.get(message.leafKey);
     const batch = request.proof.batch;
     if (!leaf && !batch) return;
-    if (batch || request.proof.identity.staleGraph ||
+    const { graph } = request.proof.identity;
+    // A same-file Module can still depend on saved imports. Check them
+    // again after the Webview confirms the selection generation.
+    const localModule = graph && graph.sourceDocumentId === graph.rootDocumentId && graph.instancePath.length === 1;
+    if (batch || localModule || request.proof.identity.staleGraph ||
         (leaf?.moduleDefinitionScope && (request.proof.identity.graph || request.proof.identity.localGraph))) {
       // A replay of Confirmed cannot bypass the final asynchronous saved-source
       // fence, and a rejected stale proof may not reach the OS clipboard.

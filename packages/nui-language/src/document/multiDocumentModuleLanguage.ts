@@ -300,8 +300,18 @@ const publicModuleMemberDeclarations = (
       for (const entry of definition.exports) {
         if (!entry.exportedIdentity || entry.exportedIdentity.documentId !== documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
-            entry.ownerModuleDefinitionStatementId !== definition.statementId ||
-            node.artifact.statementIdByStatementIndex.get(entry.exportedStatementIndex) !== entry.exportedStatementId) continue;
+            entry.ownerModuleDefinitionStatementId !== definition.statementId) continue;
+        const operandSlot = entry.kind === "geometry" && entry.backingTarget && entry.sourceSlot?.geometryOperand
+          ? entry.sourceSlot : undefined;
+        if (operandSlot) {
+          const range = exactPublicExportSlotRange(node.artifact, definition, operandSlot);
+          if (range && operandSlot.name === entry.name && operandSlot.blockStatementIndex === entry.exportedStatementIndex) result.push({
+            source: owner, identity: publicExportSlotIdentity(documentId, definition, operandSlot), range,
+            sourceSlot: { name: operandSlot.name, targetStatementId: operandSlot.targetStatementId }
+          });
+          continue;
+        }
+        if (node.artifact.statementIdByStatementIndex.get(entry.exportedStatementIndex) !== entry.exportedStatementId) continue;
         if (entry.sourceSlot) {
           const slot = entry.sourceSlot;
           if (slot.targetStatementId !== entry.exportedStatementId ||

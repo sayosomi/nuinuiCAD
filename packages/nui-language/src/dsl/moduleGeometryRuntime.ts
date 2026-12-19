@@ -22,6 +22,7 @@ import type {
 import { moduleMutationOwnershipDiagnostics } from "./moduleMutationOwnership";
 import { buildModuleGeometryArrayRuntime } from "./moduleGeometryArrayRuntime";
 import {
+  boundModuleGeometryExport,
   diagnosticForExport,
   diagnosticForExportNamespace,
   geometryCarrySourceForTarget,
@@ -134,6 +135,13 @@ export type ModuleGeometryRuntimeCompilation = {
     target: Extract<ModuleGeometrySourceTarget, { kind: "collectionIndex" }>,
     currentPath: readonly string[]
   ) => RuntimeGeometryInputTarget | null;
+  /** The canonical public binding, as well as the lowered input it supplies. */
+  resolvePublishedGeometryInput?: (target: Extract<ModuleGeometrySourceTarget, { kind: "deferredModuleExport" }>, instancePath: readonly string[]) => {
+    instancePath: readonly string[];
+    exported: Extract<ResolvedModuleExport, { kind: "geometry" }>;
+    input: RuntimeGeometryInputTarget;
+    coordinate?: ModulePointCoordinateSemantic;
+  } | undefined;
   resolveInputTarget?: (target: ModuleGeometrySourceTarget, instancePath: readonly string[]) => RuntimeGeometryInputTarget | null;
   coordinateForReference: (
     reference: ModuleGeometryReferenceSemantic,
@@ -202,6 +210,16 @@ export const buildModuleGeometryRuntime = ({
   };
 
   const exportAliasFor = (path: readonly string[], exported: Extract<ResolvedModuleExport, { kind: "geometry" }>): GeometryAlias | undefined => {
+    if (exported.sourceSlot?.geometryOperand) {
+      if (exported.backingTarget?.kind === "collectionIndex") {
+        // This is the actual authored slot's read program, not a fallback
+        // occurrence for a declaration that was never created.
+        return { kind: "value", occurrence: { sourceStatementId: exported.exportedStatementId, instancePath: [...path] },
+          geometryType: exported.interfaceType === "point" ? "point" : "line", interfaceType: exported.interfaceType };
+      }
+      return exported.backingTarget && sourceAliasForTarget(exported.backingTarget, path, contextsByPath, moduleMaterialization,
+        exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+    }
     // An indexed value must retain its declaration's lazy program and caller-
     // bound selector. It cannot be flattened to a static geometry alias.
     if (exported.backingTarget && exported.backingTarget.kind !== "collectionIndex") {
@@ -876,6 +894,13 @@ export const buildModuleGeometryRuntime = ({
     resolveRootAuthoredDrawableMember,
     resolvePropertyTarget,
     resolveBuiltinTarget,
+    resolvePublishedGeometryInput: (target, instancePath) => {
+      const binding = boundModuleGeometryExport(target, instancePath, contextsByPath, exportsByPath);
+      const input = binding && geometryInputTargetSourceForAlias(binding.alias);
+      if (!binding || !input) return undefined;
+      return { instancePath: binding.instancePath, exported: binding.exported, input,
+        ...(binding.alias.kind === "point" && binding.alias.coordinate ? { coordinate: binding.alias.coordinate } : {}) };
+    },
     resolveInputTarget: (target, instancePath) => {
       const alias = sourceAliasForTarget(target, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
       const input = alias ? geometryInputTargetSourceForAlias(alias) : null;
