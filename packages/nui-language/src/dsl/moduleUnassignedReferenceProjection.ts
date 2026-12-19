@@ -279,7 +279,23 @@ export const projectGraphUnassignedReferenceDraft = (
       extractOwners.set(index, { id, members: [...members.values()].map(member => member.id) });
     }
   }
-  if (!seeds.size || (moduleAngle && (seeds.size !== 1 || markerRanges.length !== 1)) ||
+  const ordinaryMarker = moduleAngle && solePointMarker;
+  const mixedOrdinaryId = (() => {
+    if (!moduleAngle || !ordinaryMarker || seeds.size !== 2 || markerRanges.length !== 2) return;
+    const { index, marker } = ordinaryMarker;
+    const ordinary = authored.statements[index];
+    const scalarIndex = root.statementMap.statementIndexByStatementId?.get(moduleAngle.scalarId);
+    const id = oldIds.get(index);
+    const scopes = root.sourceLexicalNamespace.scopeIndex.scopeOfStatement;
+    const scope = scopes.get(index);
+    if (!id || !scope || !seeds.has(id) || scalarIndex === undefined || scopes.get(scalarIndex) !== scope ||
+        ordinary?.kind !== "element" || ordinary.construction !== "segment" || ordinary.category !== "line" ||
+        ordinary.exported || ordinary.extractPart || marker.exampleInstanceIds?.length !== 1 ||
+        marker.exampleInstanceIds[0] !== moduleAngle.slot.exampleInstanceIds?.[0] ||
+        !root.moduleSemanticAnalysis.definitionsByStatementId.get(moduleAngle.definitionId)?.bodyStatementIds.includes(id)) return;
+    return id;
+  })();
+  if (!seeds.size || (moduleAngle && (seeds.size !== 1 || markerRanges.length !== 1) && !mixedOrdinaryId) ||
       authored.unassignedReferenceStatementIndexes?.some(index => {
     const id = oldIds.get(index);
     return !id || !seeds.has(id);
@@ -329,6 +345,19 @@ export const projectGraphUnassignedReferenceDraft = (
 
   for (const {id,members} of extractOwners.values()) for (const member of members) link(id,member);
 
+  // This slice only composes disjoint consumers. If the two edits meet
+  // at an authored reader (or reach the other seed), neither gets authority.
+  if (moduleAngle && mixedOrdinaryId) {
+    const reach = (seed: string) => {
+      const closure = new Set([seed]);
+      for (const producer of closure) {
+        for (const consumer of consumers.get(producer) ?? []) closure.add(consumer);
+      }
+      return closure;
+    };
+    const angleReaders = reach(moduleAngle.scalarId);
+    if ([...reach(mixedOrdinaryId)].some(id => angleReaders.has(id))) return;
+  }
   const excluded = seeds;
   const queue = [...seeds];
   for (let cursor = 0; cursor < queue.length; cursor += 1) {

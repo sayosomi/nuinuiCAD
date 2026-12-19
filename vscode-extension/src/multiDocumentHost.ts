@@ -2092,7 +2092,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         !isUnassignedScalarGeometryName(edit.replacement)) return false;
     if (beforeDraft.savedRootAnglePoints && (!bindingOwner || bindingOwner !== target.sourceAnchor.statementId ||
         !beforeDraft.savedRootAnglePoints.has(edit.replacement))) return false;
-    if (beforeDraft.moduleAnglePointOwners) {
+    if (beforeDraft.moduleAnglePointOwners && bindingOwner === target.sourceAnchor.statementId) {
       const namespace = compiled.sourceLexicalNamespace;
       if (!namespace || bindingOwner !== target.sourceAnchor.statementId || !isUnassignedScalarGeometryName(edit.replacement)) return false;
       const selected = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex,
