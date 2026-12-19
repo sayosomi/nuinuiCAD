@@ -1,4 +1,4 @@
-import type { CompiledDslDocument, DslReferencePath, StatementInfo } from "@nuinuicad/nui-language";
+import type { CompiledDslDocument, DslReferencePath, DslReferencePickTarget, StatementInfo } from "@nuinuicad/nui-language";
 import { formatDslReferencePath, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
@@ -301,6 +301,86 @@ const instanceReferenceAtTarget = (
   if (head.kind !== "resolved" || head.declaration.kind !== "group") return null;
   const absolute = { absolute: true, segments };
   return resolves(absolute) ? absolute : null;
+};
+
+const finalUnprojectedDrawable = (
+  input: ReturnType<NonNullable<NonNullable<CompiledDslDocument["moduleGeometryRuntime"]>["resolveInputTarget"]>>,
+  runtimeElementId: ElementId,
+  type: "line" | "path"
+) => input?.kind === "drawable" && input.elementId === runtimeElementId &&
+  (input.geometryType === type || (type === "path" && input.geometryType === "line")) &&
+  !input.pointKey && (!input.stagePath || (input.stagePath.length === 1 && input.stagePath[0] === "final"));
+
+/** Pick of an occupied whole-geometry slot may use a directly published
+ * member. Its public slot is not the rendered statement. */
+export const directPublishedGeometryResolverForPick = (
+  compiled: CompiledDslDocument,
+  target: DslReferencePickTarget,
+  context: ModuleSemanticCandidateContext
+): ((runtimeElementId: ElementId) => CanonicalGeometrySourceReference | null) | null => {
+  const anchor = target.sourceAnchor;
+  const { from, to } = target.range;
+  const source = compiled.spans.sourceMap;
+  const scope = sourcePositionForStatementIndex(anchor.statementIndex, null, context);
+  const expected = target.expectedGeometryInterface;
+  if (!context.stagedAuthoredMembers || target.syntax === "transformationTarget" ||
+      target.role !== "geometry" || target.multiplicity !== "single" ||
+      (expected !== "path" && expected !== "line") ||
+      anchor.sourceRevision !== source.sourceRevision ||
+      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
+      !scope || scope.scopeId !== anchor.scopeId || scope.moduleDefinitionStatementId !== null ||
+      !Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
+      from < anchor.statementRange.from || to > anchor.statementRange.to || from >= to ||
+      source.source.slice(from, to).trim() === "<?>") return null;
+  const scopes = scopeChainIncludingSelf(context, scope.scopeId)
+    .map(id => context.sourceLexicalNamespace?.scopeIndex.scopes.get(id)?.kind);
+  if (!scopes.length || scopes.at(-1) !== "root" ||
+      scopes.some(kind => kind !== "group" && kind !== "example" && kind !== "root") ||
+      (expected === "line" && scopes.filter(kind => kind === "group").length > 2)) return null;
+  const runtime = compiled.moduleGeometryRuntime;
+  if (!runtime) return null;
+  return runtimeElementId => {
+    const origin = originFor(runtimeElementId, context);
+    if (origin?.kind !== "moduleBody" || origin.instancePath.length !== (expected === "path" ? 1 : 2)) return null;
+    const outer = origin.instancePath.slice(0, 1);
+    const instance = instanceForPath(outer, context);
+    const callee = instance?.callee;
+    const definition = callee && (context.moduleRuntimeContext?.definitionFor(callee.definitionIdentity) ??
+      callee.definition ?? context.moduleSemanticAnalysis?.definitionsByStatementId.get(callee.definitionStatementId));
+    const originDefinition = definitionForOrigin(origin, context);
+    if (!definition || !originDefinition || instance?.calleeResolution !== "resolved" ||
+        callee?.definitionStatementId !== definition.statementId ||
+        (definition.documentId !== undefined && callee.definitionDocumentId !== definition.documentId)) return null;
+    const sameAuthoredGeometry = (backing: { statementId: string; statementIndex: number; identity?: { documentId: string } }) =>
+      backing.statementId === origin.sourceStatementId && backing.statementIndex === origin.sourceStatementIndex &&
+      (!backing.identity || backing.identity.documentId === origin.sourceDocumentId);
+    const matches = definition.exports.filter(entry => {
+      if (entry.kind !== "geometry" || entry.interfaceType !== expected || !entry.sourceSlot?.geometryOperand ||
+          entry.ownerModuleDefinitionStatementId !== definition.statementId ||
+          (entry.exportedIdentity && entry.exportedIdentity.documentId !== definition.documentId)) return false;
+      const backing = entry.backingTarget;
+      if (expected === "path") {
+        return definition.statementId === originDefinition.statementId && definition.documentId === originDefinition.documentId && backing?.kind === "sourceGeometry" &&
+          backing.category === "path" && !backing.pointKey && entry.sourceSlot.targetStatementId === backing.statementId &&
+          entry.sourceSlot.targetStatementIndex === backing.statementIndex && sameAuthoredGeometry(backing) &&
+          finalUnprojectedDrawable(runtime.resolveInputTarget?.(backing, outer) ?? null, runtimeElementId, "path");
+      }
+      if (backing?.kind !== "deferredModuleExport" || backing.expectedInterfaceType !== "line" ||
+          backing.pointKey || backing.instanceStatementId !== origin.instancePath[1]) return false;
+      const child = runtime.resolvePublishedGeometryInput?.(backing, outer);
+      if (!child || !sameInstancePath(child.instancePath, origin.instancePath) || child.exported.interfaceType !== "line" ||
+          child.exported.ownerModuleDefinitionStatementId !== originDefinition.statementId ||
+          (child.exported.exportedIdentity && child.exported.exportedIdentity.documentId !== origin.sourceDocumentId) ||
+          !finalUnprojectedDrawable(child.input, runtimeElementId, "line")) return false;
+      const childBacking = child.exported.backingTarget;
+      return child.exported.exportedStatementId === origin.sourceStatementId ||
+        (childBacking?.kind === "sourceGeometry" && childBacking.category === "line" &&
+          !childBacking.pointKey && sameAuthoredGeometry(childBacking));
+    });
+    if (matches.length !== 1) return null;
+    const instancePath = instanceReferenceAtTarget(outer, scope, context);
+    return instancePath ? sourceReferenceBaseForProvenMember(instancePath, matches[0]!.name, true) : null;
+  };
 };
 
 const isExportVisible = (
