@@ -24,7 +24,7 @@ import { sourceTestPanel, sourceTestPosition } from "./sourceEditorTestFixture";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, inject, it, vi, type Mock } from "vitest";
+import { afterEach, describe, expect, inject, it, onTestFinished, vi, type Mock } from "vitest";
 import { AutomationDocument, compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   compileDslDocument,
@@ -27821,11 +27821,39 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
       };
       const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
-      await receive({ type: "webviewReady" });
-      await vi.waitFor(() => {
-        const s = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
-        expect(s.status).toBe("current");
-      });
+      // Saved-graph preparation includes asynchronous dependency reads. Wait
+      // for the host's settled publication, not Vitest's default polling window.
+      const sourceVersion = doc.version;
+      const sourceUri = doc.uri.toString();
+      let diagnosticsSubscription: vscode.Disposable | undefined;
+      let stopWaiting: (() => void) | undefined;
+      onTestFinished(() => stopWaiting?.());
+      try {
+        const ready = new Promise<void>((resolve, reject) => {
+          stopWaiting = () => {
+            diagnosticsSubscription?.dispose();
+            diagnosticsSubscription = undefined;
+            reject(new Error("Registered fixture finished before diagnostics settled"));
+          };
+          const observe = () => {
+            const state = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+            if (doc.version !== sourceVersion || doc.uri.toString() !== sourceUri) {
+              reject(new Error("Registered fixture Source changed before diagnostics settled"));
+            } else if (state.documentVersion === sourceVersion) {
+              if (state.status === "current") resolve();
+              if (state.status === "unavailable") reject(new Error("Registered fixture diagnostics are unavailable"));
+            }
+          };
+          diagnosticsSubscription = host.onDiagnosticsChanged(uri => {
+            if (uri === sourceUri) observe();
+          });
+          observe();
+        });
+        await Promise.all([ready, receive({ type: "webviewReady" })]);
+      } finally {
+        diagnosticsSubscription?.dispose();
+        stopWaiting = undefined;
+      }
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
