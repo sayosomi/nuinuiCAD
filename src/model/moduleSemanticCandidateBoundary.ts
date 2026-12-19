@@ -330,6 +330,30 @@ export const isOccupiedRootOffsetFrom = (compiled: CompiledDslDocument, target: 
     span.from === target.range.from && span.to === target.range.to && source.source.slice(span.from, span.to) === attr.value;
 };
 
+/** Decide whether an already authorized geometry candidate uses the new
+ * one-hop public-point route and therefore needs a saved-input fence. */
+export const isForwardedPointPickCandidate = (
+  compiled: CompiledDslDocument, target: DslReferencePickTarget, candidate: CanonicalGeometrySourceReference
+) => {
+  const member = candidate.authoredMember;
+  const namespace = compiled.sourceLexicalNamespace;
+  const analysis = compiled.moduleSemanticAnalysis;
+  const runtime = compiled.moduleRuntimeContext;
+  if (!member || candidate.pointKey || candidate.occurrenceIndex !== undefined || !namespace || !analysis) return false;
+  const receiver = parseDslSourceReference(member.receiver);
+  if (receiver.kind !== "valid" || receiver.reference.property !== null || receiver.reference.occurrenceIndex !== null) return false;
+  const lookup = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, receiver.reference.path,
+    { authoredRolePath: true });
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "moduleInstance") return false;
+  const instance = analysis.instancesByStatementId.get(lookup.declaration.statementId);
+  const identity = instance?.callee?.definitionIdentity;
+  const definition = (identity && runtime?.definitionFor(identity)) ?? instance?.callee?.definition;
+  return instance?.calleeResolution === "resolved" && !!definition?.exports.some(entry => entry.kind === "geometry" &&
+    entry.name === member.name && entry.interfaceType === "point" && !!entry.sourceSlot?.geometryOperand &&
+    entry.backingTarget?.kind === "deferredModuleExport" && entry.backingTarget.expectedInterfaceType === "point" &&
+    entry.backingTarget.pointKey === undefined);
+};
+
 const finalUnprojectedDrawable = (
   input: ReturnType<NonNullable<NonNullable<CompiledDslDocument["moduleGeometryRuntime"]>["resolveInputTarget"]>>,
   runtimeElementId: ElementId,

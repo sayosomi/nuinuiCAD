@@ -32,7 +32,7 @@ import {
   type DslReferencePickTarget,
   type DslReferencePickTargetResolution
 } from "@nuinuicad/nui-language";
-import { isOccupiedRootOffsetFrom, type CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
+import { isForwardedPointPickCandidate, isOccupiedRootOffsetFrom, type CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
 import type {
   VscodeReferencePickResult,
   VscodeReferencePickNumericPropertyDraft,
@@ -1278,7 +1278,8 @@ export const registerVscodeReferencePickFeature = ({
     const savedRootOffsetFrom = !!(expected && freshTarget && graphSemantic &&
       graphSemantic.compiled.moduleRuntimeContext?.graph.dependencyFingerprints.size &&
       isOccupiedRootOffsetFrom(graphSemantic.compiled, freshTarget));
-    if ((partialRepair || graphDraftPick || savedRootOffsetFrom) && !current.endpoint.verifyPreparedGraph) {
+    let hasSavedForwardedPointCandidate = false;
+    if ((partialRepair || graphDraftPick) && !current.endpoint.verifyPreparedGraph) {
       clearActive(false);
       return;
     }
@@ -1310,7 +1311,7 @@ export const registerVscodeReferencePickFeature = ({
           if (active !== current || !latest || latest.compiled !== graphSemantic.compiled ||
               latest.sourceDocumentUri !== graphSemantic.sourceDocumentUri || latest.rootDocumentId !== graphSemantic.rootDocumentId ||
               latest.graphRevision !== graphSemantic.graphRevision || latest.documentVersion !== current.documentVersion) return false;
-          if (!partialRepair && !graphDraftPick && !savedRootOffsetFrom) return true;
+          if (!partialRepair && !graphDraftPick && !hasSavedForwardedPointCandidate) return true;
           const verified = await current.endpoint.verifyPreparedGraph?.(graphSemantic);
           return active === current && current.editor.document.version === current.documentVersion &&
             current.editor.document.getText() === capturedSource && Boolean(verified?.());
@@ -1356,7 +1357,7 @@ export const registerVscodeReferencePickFeature = ({
         const reusable = isReferencePickGraphRuntimeReusable(runtime, runtimeContext.graph.dependencyFingerprints.size);
         void (async () => {
           if (!rustTransport) throw new Error("Graph runtime transport unavailable");
-          const verify = reusable || partialRepair || graphDraftPick || savedRootOffsetFrom ? current.endpoint.verifyPreparedGraph : undefined;
+          const verify = reusable || partialRepair || graphDraftPick ? current.endpoint.verifyPreparedGraph : undefined;
           if (verify) {
             const currentGraph = await verify(graphSemantic);
             if (active !== current) return;
@@ -1380,6 +1381,14 @@ export const registerVscodeReferencePickFeature = ({
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation,
             ...(execution && draft?.rootStagePhase?.headerCandidate === execution ? { phaseRuntime: runtime } : {}) });
           if (!graphSnapshot) throw new Error("Graph Pick projection unavailable");
+          if (savedRootOffsetFrom && freshTarget && graphSnapshot.result.status === "started" &&
+              graphSnapshot.result.candidateReferences.some(candidate =>
+                isForwardedPointPickCandidate(graphSemantic.compiled, freshTarget, candidate))) {
+            const checked = verify ? graphStillCurrent : await current.endpoint.verifyPreparedGraph?.(graphSemantic);
+            if (active !== current) return;
+            if (!checked?.() || current.editor.document.getText() !== capturedSource) throw new Error("Saved point publication changed");
+            hasSavedForwardedPointCandidate = true;
+          }
           current.graphPickResult = graphSnapshot.result;
           await current.endpoint.panel.webview.postMessage({ ...message, graphSnapshot });
         })().catch(() => {
