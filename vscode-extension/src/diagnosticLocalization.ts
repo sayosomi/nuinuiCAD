@@ -9,6 +9,7 @@ import { createTranslator, resolveLocale, type TranslationCatalog } from "./loca
  */
 export const diagnosticTranslationCatalog = {
   "typoSuggestion.diagnosticSuffix": { en: "Did you mean '{candidate}'?", ja: "「{candidate}」のことですか？" },
+  "diagnostic.related.conflicting-geometry": { en: "Conflicting geometry declaration", ja: "同じ名前で衝突している図形の宣言" },
   "diagnostic.related.first-export": { en: "First export with this name", ja: "この名前の最初のexport" },
   "diagnostic.authoring-geometry-placeholder": { en: "The geometry reference is a placeholder. Pick in Canvas or enter a reference.", ja: "図形参照が仮置きです。Canvasから選択するか、参照を入力してください。" },
   "diagnostic.unassigned-geometry-reference": { en: "Choose a geometry reference for argument '{parameter}'.", ja: "引数「{parameter}」の参照を選んでください。" },

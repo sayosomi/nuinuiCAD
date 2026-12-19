@@ -20508,6 +20508,34 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     expect(rejected).toBeUndefined();
   });
 
+  it.each([1, 2, 3])("publishes exact static Module Group collision ranges and links (%i declarations)", (count) => {
+    const declaringLine = "    line Mirrored = mirrorCopy(axis1: AxisA, axis2: AxisB, baseLines: [Edge])";
+    const source = [
+      "nui 1", "module Face() {",
+      "  point AxisA = coordinate(x: 0, y: 0)", "  point AxisB = coordinate(x: 0, y: 10)",
+      "  line Edge = segment(start: (2, 0), end: (5, 0))",
+      "  group Near {", "    group Nested {", ...Array(count).fill(`  ${declaringLine}`), "    }", "  }",
+      "  group Sibling {", declaringLine, "  }", "}",
+      "example {", "  line Mirrored = segment(start: (10, 10), end: (11, 10))", "}"
+    ].join("\n");
+    const doc = documentFor("/tmp/module-group-collision.nui", "file:///tmp/module-group-collision.nui", source);
+    setup(false, null, [doc]);
+    const expected = [...source.matchAll(/line Mirrored/g)].slice(0, count).map(match => {
+      const start = match.index + "line ".length;
+      return { start: doc.positionAt(start), end: doc.positionAt(start + "Mirrored".length) };
+    });
+    const errors = ((collectionFor().entries.get(doc.uri.toString()) ?? []) as vscode.Diagnostic[])
+      .filter(item => item.severity === 0);
+    expect(errors.map(item => ({ code: item.code, range: item.range, links: item.relatedInformation?.map(({ location }) =>
+      ({ uri: location.uri.toString(), range: location.range })) }))).toEqual(count === 1 ? [] : expected.map((range, index) => ({
+      code: "source-namespace-collision", range,
+      links: expected.filter((_, other) => index !== other).map(peer => ({ uri: doc.uri.toString(), range: peer }))
+    })));
+    const formal = compileDslDocument(source, { sourcePurpose: "formal-output", stagedRootScalarReferenceRoles: true });
+    if (count === 1) expect(formal.document).not.toBeNull();
+    else expect(formal.document).toBeNull();
+  });
+
   it("does not warm typo suggestions when multi-document diagnostics republish the same version", () => {
     const source = [
       "nui 1",
