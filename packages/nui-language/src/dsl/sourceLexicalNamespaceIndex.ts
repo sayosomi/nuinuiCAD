@@ -1,5 +1,6 @@
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets } from "./moduleLexicalResolution";
+import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import { isGeometryDeclarationCategory } from "./dslConstructions";
 import { isInUnloweredModuleSubtree } from "./dslCompilationGuard";
 import { parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
@@ -286,8 +287,8 @@ export type ResolveSourceLexicalPathOptions = {
   authoredRolePath?: true;
   /** Output selectors traverse ordinary containers and name a Layer only at the leaf. */
   terminalNamespace?: "layer";
-  /** Admit the explicit root only for an already typed whole-point operand. */
-  moduleBodyPoint?: true;
+  /** Admit the explicit root only for a typed whole-geometry operand or an explicit ordinary geometry export. */
+  moduleBodyGeometry?: true;
 };
 
 const declarationKindOf = (statement: DslStatement): SourceLexicalDeclarationKind | null => {
@@ -916,6 +917,21 @@ export const resolveSourceGeneratedPart = (
   return { kind: "undefined" };
 };
 
+/** The explicit root follows the closed definition chain. New geometry
+ * operands use its static Group scopes; the original point reader also
+ * admitted control-flow sites inside that same defining Module. */
+export const sourceModuleBodyGeometryScope = (
+  index: SourceLexicalNamespaceIndex, statementIndex: number, spendWork?: (units: number) => boolean
+) => {
+  const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
+  if (!start) return null;
+  const scopes = closedModuleScopeChain(index.scopeIndex, start, spendWork);
+  const scopeId = scopes.at(-1);
+  if (!scopeId || index.scopeIndex.scopes.get(scopeId)?.kind !== "module") return null;
+  const staticUse = scopes.slice(0, -1).every(scope => index.scopeIndex.scopes.get(scope)?.kind === "group");
+  return { scopeId, staticUse };
+};
+
 /** Resolve a source-level qualified path using the same lexical visibility
  * rule as a simple name. The first segment is resolved through the nearest
  * visible scope; every later segment is a direct member of the container
@@ -940,19 +956,21 @@ export function resolveSourceLexicalPath(
   options: ResolveSourceLexicalPathOptions = {}
 ): SourceLexicalLookupWithExternal {
   if (path.moduleBody) {
-    const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
-    if (!options.moduleBodyPoint || options.terminalNamespace || path.segments.length !== 2 || !start) return { kind: "undefined" };
-    const scopes = closedModuleScopeChain(index.scopeIndex, start, options.spendWork);
-    const scopeId = scopes.at(-1);
-    if (!scopeId || index.scopeIndex.scopes.get(scopeId)?.kind !== "module") return { kind: "undefined" };
+    if (!options.moduleBodyGeometry || options.terminalNamespace || path.absolute ||
+        path.segments.length !== 2 || path.segments[0] !== "module") return { kind: "undefined" };
+    const owner = sourceModuleBodyGeometryScope(index, statementIndex, options.spendWork);
+    if (!owner) return { kind: "undefined" };
+    const { scopeId, staticUse } = owner;
     const bucket = index.declarationsByScopeAndName.get(scopeId)?.get(path.segments[1]!) ?? [];
     if (options.spendWork && !options.spendWork(1 + bucket.length)) return { kind: "undefined" };
     const declarations = sourceDeclarationsInNamespace(bucket);
     if (declarations.length > 1) return { kind: "ambiguous", scopeId, declarations };
     const declaration = declarations[0];
-    return declaration?.kind === "geometry" && declaration.statement.kind === "element" &&
-      declaration.statement.category === "point" && !declaration.statement.extractPart
-      ? { kind: "resolved", declaration } : { kind: "undefined" };
+    if (declaration?.kind !== "geometry" || declaration.statement.kind !== "element" || declaration.statement.extractPart) {
+      return { kind: "undefined" };
+    }
+    const type = moduleGeometryInterfaceTypeOfElement(declaration.statement);
+    return type !== null && (staticUse || type === "point") ? { kind: "resolved", declaration } : { kind: "undefined" };
   }
   if (path.segments.length === 0) return { kind: "undefined" };
   if (path.segments.length === 1 && options.terminalNamespace === "layer") {

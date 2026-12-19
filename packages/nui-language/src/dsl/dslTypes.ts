@@ -318,7 +318,7 @@ export type DslModuleExportEntry = {
   directConstPhysicalSpan?: DslPhysicalSpan | null;
   /** A read-only geometry operand. Its value and identity are bound by Module semantics. */
   referenceOperand?: string;
-  /** Explicit lexical root for a direct ordinary drawable point export. */
+  /** Explicit lexical root for a direct ordinary drawable geometry export. */
   moduleBodyPath?: DslReferencePath;
   name: string;
   nameSpan: DslSpan;

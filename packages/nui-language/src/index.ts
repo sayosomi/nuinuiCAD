@@ -210,7 +210,8 @@ export {
   planMoveElementReferenceProof,
   type MoveElementSource,
   type MoveElementDestination,
-  type MoveElementRefusal
+  type MoveElementRefusal,
+  type MoveElementRefusalDetail
 } from "./dsl/dslMoveElementToGroup";
 
 export {

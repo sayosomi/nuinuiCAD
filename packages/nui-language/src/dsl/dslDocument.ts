@@ -1564,7 +1564,7 @@ const compileDslDocumentInternal = (
   const hasSourceLayerStatements = parsed.statements.some(
     (statement) => statement.kind === "layerDeclaration"
   );
-  const hasModuleBodyPointExports = parsed.statements.some(statement =>
+  const hasModuleBodyGeometryExports = parsed.statements.some(statement =>
     statement.kind === "moduleExportBlock" && statement.entries.some(entry => entry.moduleBodyPath)
   );
   const hasModuleDrawableStatements = parsed.statements.some(
@@ -1597,7 +1597,7 @@ const compileDslDocumentInternal = (
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity("transformation"));
       }
       if (
-        (hasSourceLayerStatements || hasModuleDrawableStatements || hasSourceStyleStatements || hasModuleBodyPointExports) &&
+        (hasSourceLayerStatements || hasModuleDrawableStatements || hasSourceStyleStatements || hasModuleBodyGeometryExports) &&
         !stableStatementIdByIndex.has(statementIndex) &&
         (
           statement.kind === "moduleDefinition" ||
