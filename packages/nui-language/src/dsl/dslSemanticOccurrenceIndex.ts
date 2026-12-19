@@ -1633,6 +1633,16 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
       add("reference", physical.from, physical.to, { kind: "typed", bindingId: target.binderId });
       return;
     }
+    if (target.kind === "sourceGeometry" && reference.span) {
+      const source = physicalRange(compiled, statementIndex, reference.span);
+      const terminal = physicalRange(compiled, statementIndex, nameSpan);
+      if (source && terminal && terminal.from - source.from === "module::".length &&
+          compiled.spans.sourceMap.source.slice(source.from, terminal.from) === "module::") {
+        addPhysicalOccurrence(add, compiled, statementIndex, nameSpan,
+          semanticIdentityForModuleTarget(compiled, { kind: "moduleSource", statementId: target.statementId }), "reference");
+        return;
+      }
+    }
     let finalTarget: DslSemanticIdentity | null = null;
     if (
       target.kind === "geometryValue" ||

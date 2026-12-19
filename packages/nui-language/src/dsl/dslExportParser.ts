@@ -381,15 +381,17 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     const text = logicalText.slice(referenceStart, targetSpan.end);
     const parsed = parseDslSourceReference(text);
     const segments = readDslReferencePathSegments(logicalText, referenceStart, targetSpan.end);
-    const bareDeclaration = parsed.kind === "valid" && !parsed.reference.path.absolute &&
+    const moduleBodyPath = parsed.kind === "valid" && parsed.reference.path.moduleBody &&
+      parsed.reference.pathRange.end === text.length && !layerKeywordSpan ? parsed.reference.path : undefined;
+    const bareDeclaration = parsed.kind === "valid" && !parsed.reference.path.absolute && !parsed.reference.path.moduleBody &&
       parsed.reference.pathRange.end === text.length && segments.kind === "valid" && segments.end === targetSpan.end;
     const operand = !bareDeclaration && !layerKeywordSpan && !shorthand
       ? parseDslAuthoredConstructionInputReference(text) ?? parseDslAuthoredGeometryOperandReference(text) ??
         (parsed.kind === "valid" && parsed.reference.occurrenceIndex !== null && parsed.reference.property === null
           ? parsed.reference : null)
       : null;
-    const referenceOperand = operand && !operand.path.absolute && segments.kind === "valid" ? text : undefined;
-    if ((!bareDeclaration && !referenceOperand) || segments.kind !== "valid") {
+    const referenceOperand = operand && !operand.path.moduleBody && !operand.path.absolute && segments.kind === "valid" ? text : undefined;
+    if ((!bareDeclaration && !referenceOperand && !moduleBodyPath) || segments.kind !== "valid") {
       diagnostics.push({ code: "module-export-target-invalid", message: "Module 内の宣言を指す参照が必要です。", span: targetSpan });
       continue;
     }
@@ -401,7 +403,9 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     }
     names.set(nameKey, nameSpan);
     entries.push({
-      name: name.name, nameSpan, targetSpan, targetSegments: segments.segments,
+      name: name.name, nameSpan, targetSpan,
+      targetSegments: moduleBodyPath ? segments.segments.slice(1) : segments.segments,
+      ...(moduleBodyPath ? { moduleBodyPath } : {}),
       ...(referenceOperand ? { referenceOperand } : {}),
       ...(shorthand ? { shorthand: true as const } : {}),
       ...(layerKeywordSpan && publicLayerKeywordSpan ? { layerKeywordSpan, publicLayerKeywordSpan } : {})

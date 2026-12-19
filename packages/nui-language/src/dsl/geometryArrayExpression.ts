@@ -408,6 +408,11 @@ const parseValueMatch = (source: string, span: DslSpan, authored?: true): Geomet
         if (source.slice(arrow, arrow + 2) === "=>") {
           binder = source.slice(candidateStart, candidateEnd);
           binderSpan = { start: candidateStart, end: candidateEnd };
+          if (binder === "module") diagnostics.push({
+            code: "reserved-module-identifier",
+            message: "「module」は予約語です。宣言名を変更してください。",
+            span: binderSpan
+          });
           cursor = arrow;
         }
       }
@@ -450,6 +455,10 @@ const parseValueFor = (source: string, span: DslSpan): GeometryArrayExpressionPa
   while (cursor < span.end && identifierPartAt(source, cursor)) cursor += codePointWidthAt(source, cursor);
   const binderSpan = { start: binderStart, end: cursor };
   const binder = source.slice(binderSpan.start, binderSpan.end);
+  if (binder === "module") {
+    return { expression: null, diagnostics: [{ code: "reserved-module-identifier",
+      message: "「module」は予約語です。宣言名を変更してください。", span: binderSpan }] };
+  }
   if (getBuiltinConstantDefinition(binder)) {
     return { expression: null, diagnostics: [{ code: "reserved-builtin-constant-name", message: `組み込み定数「${binder}」は反復変数名に使えません。`, span: binderSpan }] };
   }

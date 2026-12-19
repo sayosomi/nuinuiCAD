@@ -1564,6 +1564,9 @@ const compileDslDocumentInternal = (
   const hasSourceLayerStatements = parsed.statements.some(
     (statement) => statement.kind === "layerDeclaration"
   );
+  const hasModuleBodyPointExports = parsed.statements.some(statement =>
+    statement.kind === "moduleExportBlock" && statement.entries.some(entry => entry.moduleBodyPath)
+  );
   const hasModuleDrawableStatements = parsed.statements.some(
     (statement, statementIndex) =>
       statement.kind === "element" && isGeometryDeclarationCategory(statement.category) &&
@@ -1594,7 +1597,7 @@ const compileDslDocumentInternal = (
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity("transformation"));
       }
       if (
-        (hasSourceLayerStatements || hasModuleDrawableStatements || hasSourceStyleStatements) &&
+        (hasSourceLayerStatements || hasModuleDrawableStatements || hasSourceStyleStatements || hasModuleBodyPointExports) &&
         !stableStatementIdByIndex.has(statementIndex) &&
         (
           statement.kind === "moduleDefinition" ||
@@ -5816,7 +5819,7 @@ const compileDslDocumentInternal = (
     ...(moduleScalarCompilation?.diagnostics ?? []),
     ...(moduleSemanticCompilation?.diagnostics ?? (hasBezierKnots ? sourceSemanticCompilation?.diagnostics : sourceSemanticCompilation?.diagnostics.filter(item => structuredDraftOwnerLines.has(item.line))) ?? [])
   ].concat(!moduleSemanticCompilation && !hasBezierKnots
-    ? sourceSemanticCompilation?.diagnostics.filter(item => item.code === EXAMPLE_OCCURRENCE_INACCESSIBLE) ?? []
+    ? sourceSemanticCompilation?.diagnostics.filter(item => item.code === EXAMPLE_OCCURRENCE_INACCESSIBLE || item.code === "module-body-root-outside-module") ?? []
     : []).map(withDiagnosticPresentation);
   // Task 48: see CompiledDslDocument.bindingIssueDiagnostics for why this is
   // never concatenated into allDiagnostics/finalDiagnostics below.

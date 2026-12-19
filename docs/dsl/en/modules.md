@@ -52,6 +52,35 @@ be declared as a parameter. Definitions and instances are resolved in their
 legal lexical scopes, and runtime dependencies use the document dependency
 graph.
 
+A static Group inside a Module can explicitly read a point declared directly
+in the Module body. Use `module::top` for a typed whole-point argument or on
+the right-hand side of a direct point export:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module Small(base: point) {
+  point Shift = offset(from: base, dx: 5, dy: 0)
+}
+
+module Face() {
+  point top = coordinate(x: 12, y: 4)
+  group notch {
+    instance top = Small(base: module::top)
+  }
+  export { top: module::top }
+}
+
+instance face = Face()
+point Read = offset(from: face.top, dx: 0, dy: 2)
+```
+
+Here the argument and the export both refer to the body point. A bare name
+still uses ordinary lexical lookup; `::top` still starts at the file root.
+`module::` does not look into a Group, another Module, a caller, or an
+instance. It cannot be combined with selectors such as `#x`, and cannot
+refer to a parameter or any geometry other than an ordinary named point.
+
 Module parameters may use scalar types, `point`, `line`, `path`, record types
 (including exported imported types such as `seam::SeamSettings`),
 or the immutable one-dimensional collection type `T[]` for any currently valid

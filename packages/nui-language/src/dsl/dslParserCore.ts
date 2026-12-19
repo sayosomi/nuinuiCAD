@@ -1646,7 +1646,12 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
       const checkDeclarationName = (nameSpan: DslSpan | null) => {
         if (!nameSpan) return;
         const rawName = logical.logicalText.slice(nameSpan.start, nameSpan.end);
-        if (/^['"]/.test(rawName)) {
+        if (rawName === "module") {
+          diagnostics.push({
+            ...diagnostic(statement.line, "「module」は予約語です。宣言名を変更してください。", "reserved-module-identifier", project(nameSpan) ?? undefined),
+            exactSpanOnly: true
+          });
+        } else if (/^['"]/.test(rawName)) {
           const physicalSpan = project(nameSpan) ?? undefined;
           if (physicalSpan && parsed.diagnostics.some(item =>
             item.code === "quoted-identifier-not-allowed" &&
@@ -1660,7 +1665,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
           diagnostics.push(diagnostic(statement.line, "宣言名に演算子は使えません。", "operator-in-identifier", project(nameSpan) ?? undefined));
         }
       };
-      checkDeclarationName(statement.nameSpan);
+      if (statement.kind !== "next") checkDeclarationName(statement.nameSpan);
       switch (statement.kind) {
         case "import":
           if (statement.aliasSpan !== statement.nameSpan &&
@@ -1686,7 +1691,11 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
         case "typedDeclaration":
           for (const optionSpan of statement.choiceOptionSpans) checkDeclarationName(optionSpan);
           break;
+        case "moduleExportBlock":
+          for (const entry of statement.entries) checkDeclarationName(entry.nameSpan);
+          break;
         case "element":
+          if (statement.type === "forGroup") checkDeclarationName(statement.payloadSpans.variable ?? null);
           for (const carry of statement.forCarries ?? []) {
             checkDeclarationName(carry.nameSpan);
             for (const optionSpan of carry.choiceOptionSpans) checkDeclarationName(optionSpan);

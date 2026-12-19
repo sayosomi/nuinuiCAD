@@ -206,6 +206,19 @@ line Outline[Outline] in Outline = segment(start: (0, 0), end: (30, 0))
 line Copy = segment(start: Outline#start, end: (0, -10))
 ```
 
+## Explicit Module-body point references
+
+Inside a Module, `module::top` selects the ordinary point `top` declared
+directly in that defining Module. For example, use
+`instance top = Small(base: module::top)` inside a Group to avoid selecting
+the same-name instance. To publish it, write `export { top: module::top }`;
+outside the Module the reference is still `face.top`. The bare name and
+the file-root notation `::top` keep their existing meanings. See the
+[Module example](dsl/en/modules.md#definition-and-instance).
+
+The exact lowercase name `module` is reserved. Rename an old declaration
+of that name and its uses; it is not migrated automatically.
+
 ## Source formatting
 
 The VS Code extension provides the standard **Format Document** and **Format

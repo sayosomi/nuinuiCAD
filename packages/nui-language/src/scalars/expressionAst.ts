@@ -525,6 +525,7 @@ export type ScalarExpressionAst =
   | ScalarValueMatchExpressionNode;
 
 export type ScalarExpressionIssueCode =
+  | "reserved-module-identifier"
   | "unexpected-token"
   | "invalid-number-literal-options"
   | "local-argument-nested-call"

@@ -326,7 +326,11 @@ In a value position, a bare identifier is an ordinary lexical reference. It
 does not fall back to a choice option according to the expected type; write a
 choice value as `@option`. Choice option declarations remain unprefixed inside
 `choice(...)`. Quoted identifiers are forbidden: quoting a name does not make
-an invalid identifier legal. The characters `+ - * / % ^ < > = ! & | ?`
+an invalid identifier legal. The exact lowercase identifier `module` is
+reserved in authored declaration and binding names, including public names.
+Rename an old declaration named `module` explicitly; a document containing
+one is invalid rather than being reinterpreted under the new root syntax.
+The Module declaration keyword is unchanged. The characters `+ - * / % ^ < > = ! & | ?`
 are operator syntax, not authored identifier characters. The words `and`,
 `or`, and `not` keep their whole-token meanings. Optional type markers, index syntax, and the existing model ID positions
 are separate from these reference selectors. Double-quoted string values, string interpolation,
@@ -1990,6 +1994,22 @@ instance foo(enabled: true, visible: false) = Foo(
 `enabled` and `visible` are options on the instance, not callee parameters.
 They accept boolean literals or shared boolean references.
 
+### Explicit Module-body point reference
+
+`module::top` names the ordinary drawable point `top` declared directly in
+the innermost enclosing **defining** Module. It works in typed whole-point
+arguments, including inside static Groups, and as the right-hand side of a
+direct ordinary point export. For example, a Group can declare
+`instance top = Small(base: module::top)` without that instance shadowing the
+point used as its argument. The call site and the instance name do not change
+the lexical root. A bare `top` still selects its usual nearest declaration and
+`::top` still starts at the file root.
+
+The qualifier accepts one ordinary point name, not a parameter, const,
+Group path, generated member, occurrence index, stage, or geometry selector.
+Outside the defining Module, or if that direct point cannot be resolved, the
+reference is an error; there is no fallback to any other namespace.
+
 ### Visibility and exports
 
 Module members are private unless listed in the Module’s optional, single
@@ -2014,6 +2034,10 @@ An ordinary entry may use `PublicName: InternalTarget`, or a simple unqualified
 identifier as same-name shorthand. `export { Corner }` means
 `export { Corner: Corner }`. The two forms can share a block. Qualified
 references, properties, indexes, and expressions are not bare entries.
+`export { top: module::top }` explicitly selects the owning Module's body
+point; this is the same ordinary export as `export { top: top }` when the
+two targets resolve to the same declaration. The key on the left names the
+public slot; a caller still writes `face.top`.
 
 A direct entry `const Name: Type = initializer` declares one ordinary const
 in the enclosing Module body and publishes it as if the table contained

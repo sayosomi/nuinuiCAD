@@ -99,6 +99,7 @@ export const resolveModuleLexicalPath = <T, D = unknown>(
   position: ModuleLexicalResolutionPosition = {}
 ): ModuleLexicalPathLookup<T, D> => {
   if (path.segments.length === 0) return { kind: "undefined" };
+  if (path.moduleBody) return { kind: "undefined" };
   if (path.absolute) return resolveSourceLexicalPath(input.sourceNamespace, statementIndex, path);
 
   const first = resolveModuleLexicalDeclaration(input, statementIndex, path.segments[0], position);
@@ -205,6 +206,14 @@ export const resolveModuleExportTable = <T, D, O = never>(
         continue;
       }
       bound = operand;
+    } else if (entry.moduleBodyPath) {
+      const lookup = resolveSourceLexicalPath(input.sourceNamespace, block.index, entry.moduleBodyPath, { moduleBodyPoint: true });
+      if (lookup.kind !== "resolved" || lookup.declaration.scopeId !== scope) {
+        invalid = true;
+        reportInvalid?.(block.index, entry, lookup.kind === "ambiguous" ? "ambiguous" : "ineligible", 0);
+        continue;
+      }
+      bound = { kind: "declaration", target: lookup.declaration, declarations: [lookup.declaration] };
     } else {
       const lookup = resolveModuleExportEntryTarget(input, block.index, scope,
         entry.targetSegments.map(segment => segment.name), isLayer);

@@ -13,7 +13,7 @@ import type {
 } from "../types/geometry";
 import type { DocumentRange, DslPhysicalSpan, LogicalStatement, LogicalStatementSourceMap, SourceRevision } from "./logicalStatementSourceMap";
 import type { DslMajorVersion } from "./dslVersion";
-import type { DslReferencePathSegment } from "./dslReferenceTokens";
+import type { DslReferencePath, DslReferencePathSegment } from "./dslReferenceTokens";
 import type { ModuleMaterialization } from "./moduleMaterialization";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
@@ -318,6 +318,8 @@ export type DslModuleExportEntry = {
   directConstPhysicalSpan?: DslPhysicalSpan | null;
   /** A read-only geometry operand. Its value and identity are bound by Module semantics. */
   referenceOperand?: string;
+  /** Explicit lexical root for a direct ordinary drawable point export. */
+  moduleBodyPath?: DslReferencePath;
   name: string;
   nameSpan: DslSpan;
   targetSpan: DslSpan;
