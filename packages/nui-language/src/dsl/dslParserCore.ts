@@ -1581,6 +1581,30 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
   const statements: DslStatement[] = [];
   const diagnostics: DslDiagnostic[] = [];
   const sourceMap = createLogicalStatementSourceMap(snapshot, stagedAuthoredEndpoint);
+  const checkDeclarationNameAt = (logical: LogicalStatement, line: number,
+    existing: readonly DslDiagnostic[], nameSpan: DslSpan | null) => {
+    const project = (span: DslSpan) => physicalSpanForLogicalRange(sourceMap, logical, span);
+    if (!nameSpan) return;
+    const rawName = logical.logicalText.slice(nameSpan.start, nameSpan.end);
+    if (rawName === "module") {
+      diagnostics.push({
+        ...diagnostic(line, "「module」は予約語です。宣言名を変更してください。", "reserved-module-identifier", project(nameSpan) ?? undefined),
+        exactSpanOnly: true
+      });
+    } else if (/^['"]/.test(rawName)) {
+      const physicalSpan = project(nameSpan) ?? undefined;
+      if (physicalSpan && existing.some(item =>
+        item.code === "quoted-identifier-not-allowed" &&
+        item.physicalSpan?.segments[0]?.from === physicalSpan.segments[0]?.from &&
+        item.physicalSpan?.segments.at(-1)?.to === physicalSpan.segments.at(-1)?.to
+      )) return;
+      diagnostics.push(diagnostic(line, "宣言名に引用符は使えません。", "quoted-identifier-not-allowed", physicalSpan));
+    } else if (rawName.includes("@")) {
+      diagnostics.push(diagnostic(line, "宣言名に「@」は使えません。", "marked-identifier-not-allowed", project(nameSpan) ?? undefined));
+    } else if ([...rawName].some(isDslSymbolicOperatorChar)) {
+      diagnostics.push(diagnostic(line, "宣言名に演算子は使えません。", "operator-in-identifier", project(nameSpan) ?? undefined));
+    }
+  };
   if (sourceMap.unterminatedBlockComment) {
     diagnostics.push({
       ...diagnostic(
@@ -1643,28 +1667,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     if (parsed.statement) {
       const statement = decorateStatement(parsed.statement, logical, sourceMap);
       if (opensOnNextLine) statement.openBraceLine = next!.range.startLine;
-      const checkDeclarationName = (nameSpan: DslSpan | null) => {
-        if (!nameSpan) return;
-        const rawName = logical.logicalText.slice(nameSpan.start, nameSpan.end);
-        if (rawName === "module") {
-          diagnostics.push({
-            ...diagnostic(statement.line, "「module」は予約語です。宣言名を変更してください。", "reserved-module-identifier", project(nameSpan) ?? undefined),
-            exactSpanOnly: true
-          });
-        } else if (/^['"]/.test(rawName)) {
-          const physicalSpan = project(nameSpan) ?? undefined;
-          if (physicalSpan && parsed.diagnostics.some(item =>
-            item.code === "quoted-identifier-not-allowed" &&
-            item.physicalSpan?.segments[0]?.from === physicalSpan.segments[0]?.from &&
-            item.physicalSpan?.segments.at(-1)?.to === physicalSpan.segments.at(-1)?.to
-          )) return;
-          diagnostics.push(diagnostic(statement.line, "宣言名に引用符は使えません。", "quoted-identifier-not-allowed", physicalSpan));
-        } else if (rawName.includes("@")) {
-          diagnostics.push(diagnostic(statement.line, "宣言名に「@」は使えません。", "marked-identifier-not-allowed", project(nameSpan) ?? undefined));
-        } else if ([...rawName].some(isDslSymbolicOperatorChar)) {
-          diagnostics.push(diagnostic(statement.line, "宣言名に演算子は使えません。", "operator-in-identifier", project(nameSpan) ?? undefined));
-        }
-      };
+      const checkDeclarationName = (span: DslSpan | null) => checkDeclarationNameAt(logical, statement.line, parsed.diagnostics, span);
       if (statement.kind !== "next") checkDeclarationName(statement.nameSpan);
       switch (statement.kind) {
         case "import":
@@ -1766,6 +1769,9 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
             if (!parsed.statement || parsed.diagnostics.length) break;
             const decl = declarationStatementToDslStatement(parsed.statement, sub.range.startLine, sub.range.endLine);
             if (decl.kind !== "typedDeclaration") break;
+            // The public/const name is already checked on the table entry.
+            // Its option declarations belong to the projected logical substatement.
+            for (const optionSpan of decl.choiceOptionSpans) checkDeclarationNameAt(sub, decl.line, [], optionSpan);
             decl.directModuleExportConst = true;
             local.push(decorateStatement(decl, sub, sourceMap));
             substatements.push(sub);

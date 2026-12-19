@@ -20470,6 +20470,23 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     expect(context.subscriptions).toContain(collection);
   });
 
+  it("publishes the exact reserved name of a multiline direct export choice option", () => {
+    const source = [
+      "nui 1", "module Face() {", "  export {", "    const Mode: choice(", "      module,",
+      "      other", "    ) = @module", "  }", "}", "instance FaceDraw = Face()"
+    ].join("\n");
+    const document = documentFor("/tmp/export-choice.nui", "file:///tmp/export-choice.nui", source);
+    setup(false, null, [document]);
+
+    const errors = ((collectionFor().entries.get(document.uri.toString()) ?? []) as Array<{
+      code?: string; severity: number; range: { start: MockPosition; end: MockPosition };
+    }>).filter(item => item.code === "reserved-module-identifier");
+    const from = source.indexOf("module,", source.indexOf("choice("));
+    expect(errors).toEqual([expect.objectContaining({
+      severity: 0, range: { start: document.positionAt(from), end: document.positionAt(from + "module".length) }
+    })]);
+  });
+
   it("does not warm typo suggestions when multi-document diagnostics republish the same version", () => {
     const source = [
       "nui 1",

@@ -122,3 +122,35 @@ it("does not offer file or Group points as module:: candidates", () => {
   expect(completion?.candidates.map(item => item.label) ?? []).not.toEqual(expect.arrayContaining(["FilePoint"]));
   expect(completion?.candidates.map(item => item.label) ?? []).not.toEqual(expect.arrayContaining(["GroupPoint"]));
 });
+
+const directChoiceRows = [
+  ["single-line", "export { const Mode: choice(module, other) = @module }"],
+  ["multiline", "export {\n    const Mode: choice(\n      module,\n      other\n    ) = @module\n  }"]
+] as const;
+
+it.each(directChoiceRows.flatMap(([layout, row]) =>
+  (["authoring", "formal-output"] as const).map(purpose => ({ layout, row, purpose }))
+))("reserves the direct export const option ($layout, $purpose)", ({ row, purpose }) => {
+  const source = ["nui 1", "module Face() {", "  " + row, "}", "instance FaceDraw = Face()"].join("\n");
+  const optionStart = source.indexOf("module", source.indexOf("choice("));
+  const compileExact = (text: string) => {
+    const preparsed = parseDslSnapshot({ normalizedSource: text, sourceRevision: 8 }, true);
+    return compileDslDocument(text, {
+      sourceRevision: 8, stagedRootScalarReferenceRoles: true, sourcePurpose: purpose, preparsed,
+      assignedStatementIds: new Map(preparsed.statements.map((_, index) => [index, `statement:${index}`]))
+    });
+  };
+  const result = compileExact(source);
+  expect(result.diagnostics.filter(item => item.code === "reserved-module-identifier")).toEqual([
+    expect.objectContaining({
+      severity: "error",
+      physicalSpan: expect.objectContaining({ segments: [{ from: optionStart, to: optionStart + "module".length }] })
+    })
+  ]);
+  expect(result.document).toBeNull();
+  for (const name of ["Module", "moduleMode"]) {
+    const control = compileExact(source.replace("module,", name + ",").replace("@module", "@" + name));
+    expect(control.diagnostics).toEqual([]);
+    expect(control.document).not.toBeNull();
+  }
+});
