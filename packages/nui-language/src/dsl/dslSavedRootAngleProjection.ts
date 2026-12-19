@@ -10,11 +10,19 @@ import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSemantic,
 import { projectUnassignedAuthoredStatements } from "./dslUnassignedReferenceProjection";
 import { isUnassignedScalarGeometryName } from "./dslScalarGeometryUnassignedCall";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { parseDslSourceReference } from "./dslReferenceTokens";
+import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import type { DslSpan, ParseDslResult } from "./dslTypes";
 
 type Edge = { consumer: string; producer: string; key: string };
+export type SavedRootAngleTextRead = { consumer: string; producer: string; raw: string; expected: "point" | "path" };
+const literalCoordinatePair = /^\(\s*([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)\s*\)$/u;
+export const isAngleDraftLiteralCoordinate = (raw: string) => {
+  const match = literalCoordinatePair.exec(raw);
+  return !!match && Number.isFinite(Number(match[1])) && Number.isFinite(Number(match[2]));
+};
 
-const authoredEdges = (root: ModuleRuntimeDocument, seed: string) => {
+const authoredEdges = (root: ModuleRuntimeDocument, seed: string, textReads: readonly SavedRootAngleTextRead[]) => {
   const { moduleSemanticAnalysis: analysis, statementIdByStatementIndex: ids } = root;
   const edges: Edge[] = [];
   const identity = (statementIndex: number, statementId: string, targetIdentity: {
@@ -68,6 +76,23 @@ const authoredEdges = (root: ModuleRuntimeDocument, seed: string) => {
       addTarget(consumer, ref.target, site, ref.span)) &&
     expr.geometryBuiltinArguments.every(arg => geometry(consumer, arg.reference, `${site}:${arg.argumentIndex}`));
 
+  // A legal-looking authored input is not evidence of an edge. Require
+  // every admitted ordinary input to have its exact compiler-owned site.
+  for (const [index, statement] of root.statements.entries()) {
+    const consumer = ids.get(index);
+    if (!consumer || consumer === seed) continue;
+    if (statement.kind === "typedDeclaration" && !analysis.rootScalarExpressionsByStatementId.has(consumer)) return;
+    if (statement.kind === "element" && ["coordinate", "offset", "segment"].includes(statement.construction)) {
+      const scalars = analysis.rootElementScalarExpressionsByStatementId.get(consumer) ?? [];
+      const geom = (analysis.rootGeometryReferencesByStatementId.get(consumer) ?? []).filter(site => !site.runtimeOnly);
+      for (const attr of statement.attrs) {
+        const numeric = ["x", "y", "dx", "dy"].includes(attr.key);
+        const sites = numeric ? scalars : geom;
+        if (!numeric && isAngleDraftLiteralCoordinate(attr.value)) continue;
+        if (!sites.some(site => site.span.start === attr.valueStart && site.span.end === attr.valueEnd)) return;
+      }
+    }
+  }
   // The same compiler source sites supply all three kinds of dependency:
   // scalar→scalar, geometry→scalar, and scalar→geometry/instance.
   for (const [consumer, entry] of analysis.rootScalarExpressionsByStatementId) {
@@ -80,12 +105,29 @@ const authoredEdges = (root: ModuleRuntimeDocument, seed: string) => {
     if (!entries.every(entry => entry.runtimeOnly || geometry(consumer, entry.reference, entry.parameterKey))) return;
   }
   for (const instance of analysis.instances) {
+    const statement = root.statements[instance.statementIndex];
+    if (statement?.kind !== "moduleInstance" || ids.get(instance.statementIndex) !== instance.statementId ||
+        statement.arguments.some((_, index) => !instance.parameterBindings.some(binding =>
+          binding.state === "supplied" && binding.argumentIndex === index))) return;
     for (const binding of instance.parameterBindings) {
       if (binding.state !== "supplied") continue;
       const value = binding.value;
       if (!value || !(value.kind === "scalar" ? scalar(instance.statementId, value.expression, binding.parameterIndex)
         : value.kind === "geometry" && geometry(instance.statementId, value.reference, binding.parameterIndex))) return;
     }
+  }
+  // Ordinary Text anchors and length holes are parsed by the shared draft
+  // inventory; these template reads are not scalar-expression sites.
+  const indexes = root.statementMap.statementIndexByStatementId;
+  for (const { consumer, producer, raw, expected } of textReads) {
+    const owner = indexes?.get(consumer);
+    const ref = parseDslSourceReference(raw);
+    if (owner === undefined || ref.kind !== "valid") return;
+    const resolved = resolveSourceLexicalPath(root.sourceLexicalNamespace, owner, ref.reference.path);
+    if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry" ||
+        resolved.declaration.statementId !== producer || ids.get(resolved.declaration.statementIndex) !== producer ||
+        !isModuleGeometryInterfaceAssignable(moduleGeometryInterfaceTypeOfElement(resolved.declaration.statement), expected)) return;
+    edges.push({ consumer, producer, key: JSON.stringify([consumer, producer, "text", raw, expected]) });
   }
   return edges;
 };
@@ -94,12 +136,13 @@ export const projectSavedRootAngle = (
   authored: ParseDslResult, options: CompileDslDocumentOptions, base: CompiledDslDocument,
   compile: (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument,
   context: ModuleRuntimeContext, root: ModuleRuntimeDocument, index: number,
-  targets: Map<number, readonly GraphUnassignedReferenceTarget[]>, fixed: ReadonlySet<number>
+  targets: Map<number, readonly GraphUnassignedReferenceTarget[]>, fixed: ReadonlySet<number>,
+  textReads: readonly SavedRootAngleTextRead[]
 ) => {
   const ids = root.statementIdByStatementIndex;
   const seed = ids.get(index);
   if (!seed || !base.sourceLexicalNamespace) return;
-  const edges = authoredEdges(root, seed);
+  const edges = authoredEdges(root, seed, textReads);
   if (!edges) return;
   const readers = new Map<string, Set<string>>();
   for (const { producer, consumer } of edges) {
@@ -120,7 +163,8 @@ export const projectSavedRootAngle = (
   if (!graph || graph.rootSource !== context.graph.rootSource || graph.dependencyFingerprints !== context.graph.dependencyFingerprints) return;
   const projected = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
   const projectedRoot = projected.documentFor(root.documentId);
-  const projectedEdges = projectedRoot && authoredEdges(projectedRoot, seed);
+  const projectedEdges = projectedRoot && authoredEdges(projectedRoot, seed,
+    textReads.filter(site => !excluded.has(site.consumer)));
   if (!projected.valid || !projectedEdges || edges.some(edge => excluded.has(edge.producer) && !excluded.has(edge.consumer)) ||
       JSON.stringify(projectedEdges.map(edge => edge.key).sort()) !==
       JSON.stringify(edges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort())) return;

@@ -16,11 +16,12 @@ import { resolveGraphUnassignedReferences, rootOrdinarySegmentDraftSlot, type Gr
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { projectUnassignedAuthoredStatements, sameRetainedEdges } from "./dslUnassignedReferenceProjection";
-import { projectSavedRootAngle } from "./dslSavedRootAngleProjection";
+import { isAngleDraftLiteralCoordinate, projectSavedRootAngle, type SavedRootAngleTextRead } from "./dslSavedRootAngleProjection";
 import { UNASSIGNED_GEOMETRY_REFERENCE_CODE, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedReference";
 
 const simpleScalar = /^[+\-*/().\s\p{ID_Continue}]+$/u;
-const plainGeometryOperand = /^(?:[\p{ID_Start}_][\p{ID_Continue}]*(?:#(?:start|end))?|\(\s*[-+]?\d+(?:\.\d+)?\s*,\s*[-+]?\d+(?:\.\d+)?\s*\))$/u;
+const plainGeometryOperand = (raw: string) =>
+  /^[\p{ID_Start}_][\p{ID_Continue}]*(?:#(?:start|end))?$/u.test(raw) || isAngleDraftLiteralCoordinate(raw);
 
 export const isSavedRootAngleMarkerOwner = (item: DslStatement) => item.kind === "typedDeclaration" &&
   !item.enclosing && !item.exported && item.valueType?.kind === "number" &&
@@ -87,6 +88,7 @@ export const projectScalarGeometryUnassignedReference = (
   if (!slots.length || (savedImports && (slots.length !== 1 || authored.unassignedReferenceStatementIndexes?.length))) return;
   const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>([[index, slots]]);
   const textInputs = new Map<number, Set<number>>();
+  const savedTextReads: SavedRootAngleTextRead[] = [];
   const textSeeds = new Set<number>();
   let measuredTextOwner = false;
   const angle = item.kind === "typedDeclaration" && /^angle\s*\(/u.test(expression) && !item.enclosing;
@@ -109,6 +111,12 @@ export const projectScalarGeometryUnassignedReference = (
     const inputs = textInputs.get(at) ?? new Set<number>();
     inputs.add(resolution.declaration.statementIndex);
     textInputs.set(at, inputs);
+    if (savedImports) {
+      const consumer = ids.get(at);
+      const producer = ids.get(resolution.declaration.statementIndex);
+      if (!consumer || !producer || producer !== resolution.declaration.statementId) return false;
+      savedTextReads.push({ consumer, producer, raw, expected });
+    }
     return true;
   };
   // Explicitly enumerate only consumer owners the inventory below can prove.
@@ -135,7 +143,7 @@ export const projectScalarGeometryUnassignedReference = (
     }
     if (at === rootOrdinary?.index) {
       if (statement.kind !== "element" || statement.attrs.some(attribute =>
-        !attribute.unassignedReference && !plainGeometryOperand.test(attribute.value))) return;
+        !attribute.unassignedReference && !plainGeometryOperand(attribute.value))) return;
       continue;
     }
     if (statement.kind === "group" && !statement.attrs.length) { groups.add(at); continue; }
@@ -145,8 +153,8 @@ export const projectScalarGeometryUnassignedReference = (
       ["coordinate", "segment", "offset"].includes(statement.construction) &&
       statement.attrs.every(a => ["x", "y", "dx", "dy"].includes(a.key)
         ? savedImports || simpleScalar.test(a.value) && !/[\p{ID_Continue}]\s*\(/u.test(a.value)
-        : ["from", "start", "end"].includes(a.key) && plainGeometryOperand.test(a.value))) continue;
-    if (angle && !coordinate && !parent && statement.kind === "element" && !statement.exported && !statement.extractPart &&
+        : ["from", "start", "end"].includes(a.key) && plainGeometryOperand(a.value))) continue;
+    if (angle && !coordinate && (!parent || savedImports) && statement.kind === "element" && !statement.exported && !statement.extractPart &&
         statement.type === "text" && statement.construction === "label") {
       const attrs = new Map(statement.attrs.map(attribute => [attribute.key, attribute]));
       const text = attrs.get("text");
@@ -165,7 +173,7 @@ export const projectScalarGeometryUnassignedReference = (
         if (content === `${marker}#length`) { missing++; continue; }
         if (!content.endsWith("#length") || !textInput(at, content.slice(0, -7), "path")) return;
       }
-      if (measured && measuredTextOwner) return;
+      if (measured && measuredTextOwner && !savedImports) return;
       measuredTextOwner ||= measured;
       if (missing) {
         if (!context) return;
@@ -178,7 +186,7 @@ export const projectScalarGeometryUnassignedReference = (
     }
     return;
   }
-  if ((measuredTextOwner && groups.size) || (rootOrdinary && (groups.size || measuredTextOwner))) return;
+  if ((!savedImports && measuredTextOwner && groups.size) || (rootOrdinary && (groups.size || measuredTextOwner))) return;
   const markerRanges = [...targets.values()].flatMap(ownerSlots => ownerSlots.map(slot => slot.range));
   if (base.diagnostics.some(d => d.severity === "warning" || d.severity === "error" &&
       !(d.physicalSpan?.sourceRevision === authored.sourceRevision && d.physicalSpan.segments.length &&
@@ -186,7 +194,7 @@ export const projectScalarGeometryUnassignedReference = (
         d.physicalSpan.segments.every(segment => markerRanges.some(range =>
           segment.from >= range.from && segment.to <= range.to))))) return;
   if (savedImports && context && root) return projectSavedRootAngle(authored, options, base, compile, context,
-    root, index, targets, retainedOperands);
+    root, index, targets, retainedOperands, savedTextReads);
   const elements = [...base.sourceElementsByStatementIndex.values()];
   const elementIdByStatementIndex = new Map([...base.sourceElementsByStatementIndex].map(([at, e]) => [at, e.id]));
   const analysis = analyzeTypedDeclarations({ statements: authored.statements, stableStatementIdByIndex: ids,

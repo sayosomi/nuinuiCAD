@@ -27784,12 +27784,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source = [
       "nui 1", 'import "./lib.nui" as lib',
       "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 20)",
-      "group Sibling {", "  point A = coordinate(x: 41, y: 19)", "}",
+      "group Sibling {", "  point A = coordinate(x: 41, y: 19)",
+      "  line StableMeasure = segment(start: A,end: (41,39))",
+      '  text StableLabel = label(text: "${StableMeasure#length}",anchor:A,size:3)', "}",
       `const Turn: number = ${expression}`,
       "point After = coordinate(x: Turn, y: 12)",
       "point Tail = offset(from: After, dx: 3, dy: 5)",
       ...(ordinal === 0 ? [
-        "const ReadX: number = After#x", "point FromProperty = coordinate(x: ReadX+1,y:13)"
+        "const ReadX: number = After#x", "point FromProperty = coordinate(x: ReadX+1,y:13)",
+        "point C = coordinate(x: Turn,y:0)", "line MeasuredLine = segment(start: A,end: C)",
+        'text MeasuredLength = label(text: "${MeasuredLine#length}",anchor:B,size:3)'
       ] : ["instance Follower = lib::Follow(X: Turn)"]),
       "instance Saved = lib::Mark()", ""
     ].join("\n");
@@ -27820,12 +27824,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect([...draft.excludedStatementIds].map(id => {
         const index = opening.compiled.statementMap?.statementIndexByStatementId?.get(id);
         return index === undefined ? undefined : opening.compiled.statements[index]?.name;
-      }).sort()).toEqual(ordinal === 0 ? ["After", "FromProperty", "ReadX", "Tail", "Turn"] : ["After", "Follower", "Tail", "Turn"]);
+      }).sort()).toEqual(ordinal === 0 ?
+        ["After", "C", "FromProperty", "MeasuredLength", "MeasuredLine", "ReadX", "Tail", "Turn"] : ["After", "Follower", "Tail", "Turn"]);
       const before = await evalDrawables(draft.compiled, rust);
       expect(before).toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: "point", name: "Fixed", x: 31, y: 41 }),
         expect.objectContaining({ kind: "point", name: "A", x: 0, y: 0 }),
-        expect.objectContaining({ kind: "point", name: "A", x: 41, y: 19 })
+        expect.objectContaining({ kind: "point", name: "A", x: 41, y: 19 }),
+        expect.objectContaining({ kind: "text", name: "StableLabel", text: "20" })
       ]));
       const open = async (previous?: number) => {
         await run();
@@ -27871,7 +27877,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ]));
       expect(after.find(g => g.name === (ordinal === 0 ? "FromProperty" : "FollowingPoint"))).toMatchObject(ordinal === 0
         ? { kind: "point", x: expected + 1, y: 13 } : { kind: "point", x: expected, y: 14 });
-      expect(after.filter(g => !["After", "Tail", "FromProperty", "FollowingPoint"].includes(g.name))).toEqual(before);
+      if (ordinal === 0) expect(after.find(g => g.name === "MeasuredLength")).toMatchObject({kind:"text", text:"90"});
+      expect(after.filter(g => !["After", "Tail", "FromProperty", "FollowingPoint", "MeasuredLength", "MeasuredLine", "C"]
+        .includes(g.name))).toEqual(before);
       await undo();
       expect(doc.getText()).toBe(source);
       if (ordinal === 0) {
