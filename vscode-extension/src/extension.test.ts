@@ -31957,6 +31957,7 @@ it.each([
   { name: "approximation cancelled", scope: "group", dx: "3", dy: "4", approximate: true, reject: "cancel" },
   { name: "saved dependency changed during confirmation", scope: "saved", dx: "3", dy: "4", approximate: true, reject: "during-saved" },
   { name: "document changed during confirmation", scope: "root", dx: "3", dy: "4", approximate: true, reject: "during-source" },
+  { name: "tab departure and return during confirmation", scope: "root", dx: "3", dy: "4", approximate: true, reject: "during-tab" },
   { name: "caret changed during confirmation", scope: "group", dx: "3", dy: "4", approximate: true, reject: "during-caret" },
   { name: "current large base exceeds geometry tolerance", scope: "root", dx: "1", dy: "1", reject: "large" },
   { name: "current condition would change", scope: "root", dx: "0", dy: "1", reject: "condition" },
@@ -32032,6 +32033,13 @@ it.each([
       if (reject === "cancel") return undefined;
       if (reject === "during-saved") await writeFile(join(folder, "anchor.nui"), library.join("\n").replace("x: 2", "x: 9"));
       if (reject === "during-source") { doc.setSourceText(source + "\n// a real user edit"); doc.version++; emitDocumentChange(doc); }
+      if (reject === "during-tab") {
+        const original = mocks.activeTabInput;
+        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        emitTabsChange();
+        mocks.activeTabInput = original;
+        emitTabsChange();
+      }
       if (reject === "during-caret") {
         const next = doc.positionAt(source.indexOf("point End") + 6);
         editor.selection = { start: next, end: next, anchor: next, active: next };

@@ -133,8 +133,25 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
       }
       if (!await saved()) return fail("stale");
       if (typeof proof !== "string") {
-        if (!await confirmApproximatePolar(proof, ja)) return "rejected";
-        if (!await saved()) return fail("stale");
+        // VS Code can retain activeTextEditor while a Canvas tab receives
+        // focus. Remember any departure even if the same Source returns
+        // before the user accepts the dialog.
+        const tabs = vscode.window.tabGroups;
+        const group = tabs?.activeTabGroup, tab = group?.activeTab;
+        let leftSourceTab = false;
+        const observe = () => {
+          leftSourceTab ||= host.activeSourceEditor() !== editor ||
+            tabs?.activeTabGroup !== group || tabs?.activeTabGroup.activeTab !== tab;
+        };
+        const tabChanges = tabs?.onDidChangeTabs(observe);
+        const groupChanges = tabs?.onDidChangeTabGroups(observe);
+        try {
+          if (!await confirmApproximatePolar(proof, ja)) return "rejected";
+          if (!await saved() || leftSourceTab) return fail("stale");
+        } finally {
+          groupChanges?.dispose();
+          tabChanges?.dispose();
+        }
       }
       const rangeFor = createVscodeRangeForNormalized(document, raw);
       const edits = proposal.plan.edits;
