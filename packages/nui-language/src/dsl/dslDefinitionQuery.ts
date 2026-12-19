@@ -512,6 +512,44 @@ const qualifiedPathDefinitionRangeAt = (
   };
 };
 
+/** A direct copy-part export reads one member, even when F12 starts on its receiver. */
+const directCopyPartExportDefinitionAt = (
+  compiled: CompiledDslDocument, index: DslSemanticOccurrenceIndex, position: number
+): DslDefinitionQueryResult | null => {
+  const { source, sourceRevision } = compiled.spans.sourceMap;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
+  for (const definition of analysis?.definitions ?? []) {
+    for (const slot of definition.sourceExportEntries ?? []) {
+      const physical = slot.targetPhysicalSpan;
+      const range = physical?.segments[0];
+      if (!range || physical.sourceRevision !== sourceRevision || physical.segments.length !== 1 ||
+          position < range.from || position >= range.to) continue;
+      const operand = slot.geometryOperand;
+      const target = operand?.target;
+      if (operand?.resolution !== "resolved" || target?.kind !== "sourceGeometry" ||
+          !definition.bodyStatementIds.includes(target.statementId) ||
+          compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId) continue;
+      const statement = compiled.statements[target.statementIndex];
+      if (statement?.kind !== "element" || statement.extractPart?.declaration !== "transformCopy") continue;
+
+      const parsed = parseDslAuthoredGeometryOperandReference(source.slice(range.from, range.to));
+      const member = parsed?.postfix?.[0];
+      if (member?.kind !== "member" || member.optional) continue;
+      const referenceRange = { from: range.from, to: range.from + member.nameRange.end };
+      if (position >= referenceRange.to) continue;
+
+      // Reuse the precise member occurrence so this is purely a Definition origin
+      // expansion, not a new reference binding for Rename or Find References.
+      const occurrence = dslSemanticReferenceOccurrenceAt(compiled, index, range.from + member.nameRange.start, source.length);
+      if (!occurrence || occurrence.kind !== "reference" ||
+          occurrence.from !== range.from + member.nameRange.start || occurrence.to !== referenceRange.to) continue;
+      const declarationRange = dslSemanticDeclarationRange(index, occurrence.identity);
+      if (declarationRange) return { referenceRange, declarationRange };
+    }
+  }
+  return null;
+};
+
 /** Query a resolved DSL reference without importing host APIs or CodeMirror. */
 export const queryDslDefinition = ({ source, position, semantic }: DslDefinitionQueryInput): DslDefinitionQueryResult | null => {
   if (source.normalizedSource.includes("\r") || position < 0 || position > source.normalizedSource.length) return null;
@@ -530,6 +568,8 @@ export const queryDslDefinition = ({ source, position, semantic }: DslDefinition
     semantic.compiled,
     semantic.bindingAnalysis ?? semantic.compiled.bindingAnalysis
   );
+  const directCopyPart = directCopyPartExportDefinitionAt(semantic.compiled, occurrenceIndex, position);
+  if (directCopyPart) return directCopyPart;
   const propertyDefinition = geometryPropertyDefinitionAt(semantic.compiled, occurrenceIndex, position);
   if (propertyDefinition.matched && propertyDefinition.hit === "inside") return propertyDefinition.result;
   const occurrence = dslSemanticReferenceOccurrenceAt(semantic.compiled, occurrenceIndex, position, length);
