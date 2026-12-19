@@ -6579,7 +6579,7 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
     });
   });
 
-  it.each(["off", "off-no-regrip", "delayed-release", "deferred-stale", "wheel", "deferred-wheel", "toggle-fills", "on", "single", "unselected", "fixed", "writable-derived", "ordinary-fixed-menu", "short", "later-selection", "dependency", "document"] as const)(
+  it.each(["off", "off-no-regrip", "delayed-release", "deferred-stale", "wheel", "deferred-wheel", "toggle-fills", "on", "on-mixed", "on-mixed-short", "on-mixed-line", "single", "unselected", "fixed", "writable-derived", "ordinary-fixed-menu", "short", "later-selection", "dependency", "document"] as const)(
     "#2648 carries only an explicit writable overlap choice into the next drag (%s)", async (mode) => {
       act(() => {
         useCadUiStore.setState(initialCadUiState());
@@ -6594,6 +6594,9 @@ describe("#2227 release through native Host messages and DrawingCanvas", () => {
       const rootUri = "file:///workspace/ear.nui";
       const dependencyUri = documentIdFromHost("file:///workspace/library.nui");
       const uri = documentIdFromHost(rootUri);
+      const mixed = mode === "on-mixed" || mode === "on-mixed-short" || mode === "on-mixed-line";
+      const showDraggable = mode === "on" || mixed;
+      const short = mode === "short" || mode === "on-mixed-short";
       const source = `nui 1
 import "./library.nui" as lib
 export module Ear(base: point) {
@@ -6610,6 +6613,7 @@ example {
   ${mode === "ordinary-fixed-menu" ? "point fixed_ref = from(source: ear_base)" : ""}
   ${mode === "writable-derived" ? "point writable_offset = offset(from: ear_base, dx: 0, dy: 0)" : ""}
   instance ear = Ear(base: ear_base)
+  ${mixed ? "line crossing = segment(start: (-50, 0), end: (50, 0))" : ""}
   point later = coordinate(x: 100, y: 0)
 }
 `;
@@ -6696,9 +6700,10 @@ export module Anchor(base: point) {
         viewport.setPointerCapture = vi.fn();
         viewport.releasePointerCapture = vi.fn();
         viewport.hasPointerCapture = vi.fn(() => true);
-        act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(mode === "on"));
+        act(() => useCadUiStore.getState().setShowCanvasDraggableTargets(showDraggable));
         const writable = points.find(item => item.name === "ear_base")!;
         const derived = points.find(item => item.name === "moved_notch")!;
+        const crossing = points.find(item => item.name === "crossing");
         const down = (x: number, pointerId: number) => fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: x, clientY: 200, pointerId });
         const move = (x: number, pointerId: number) => fireEvent.pointerMove(viewport, { buttons: 1, clientX: x, clientY: 200, pointerId });
         const up = (x: number, pointerId: number) => fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: x, clientY: 200, pointerId });
@@ -6722,7 +6727,14 @@ export module Anchor(base: point) {
             expect(messages("canvasCommit")).toHaveLength(0);
             return;
           }
-          if (mode !== "single") await choose(mode === "fixed" ? derived.id : mode === "writable-derived"
+          if (mixed) {
+            expect(crossing).toBeDefined();
+            expect(option(crossing!.id)).not.toBeNull();
+            expect(option(writable.id)).not.toBeNull();
+            expect(option(derived.id)).not.toBeNull();
+          }
+          if (mode === "on-mixed-line") await choose(crossing!.id);
+          else if (mode !== "single") await choose(mode === "fixed" ? derived.id : mode === "writable-derived"
             ? points.find(item => item.name === "writable_offset")!.id : writable.id);
         }
         if (mode === "later-selection") {
@@ -6753,12 +6765,12 @@ export module Anchor(base: point) {
         const deferred = mode === "delayed-release" || mode === "deferred-stale" || mode === "deferred-wheel";
         if (deferred) dragReleaseIntegration.holdPointerEvaluation = true;
         await act(async () => down(250, 1));
-        const movesWritable = mode === "off" || mode === "off-no-regrip" || mode === "delayed-release" || mode === "on" || mode === "single" || mode === "dependency";
+        const movesWritable = mode === "off" || mode === "off-no-regrip" || mode === "delayed-release" || mode === "on" || mode === "on-mixed" || mode === "single" || mode === "dependency";
         if (movesWritable) expect(selected(), "pointerdown must keep the exact writable target").toBe(writable.id);
-        if (mode !== "short") await act(async () => move(265, 1));
+        if (!short) await act(async () => move(265, 1));
         if (mode === "dependency") await settle(await publicationFor(source, initialVersion, 42, true), 0);
         if (deferred) expect(viewport).not.toHaveClass("is-point-dragging");
-        await act(async () => up(mode === "short" ? 250 : 265, 1));
+        await act(async () => up(short ? 250 : 265, 1));
         if (deferred) {
           expect(messages("canvasCommit")).toHaveLength(0);
           dragReleaseIntegration.holdPointerEvaluation = false;
@@ -6773,7 +6785,11 @@ export module Anchor(base: point) {
         if (!movesWritable || mode === "dependency") {
           expect(messages("canvasCommit")).toHaveLength(0);
           expect(useCadDocumentStore.getState().sourceText).toBe(source);
-          if (mode === "short") expect(option(writable.id)).not.toBeNull();
+          if (short) expect(option(writable.id)).not.toBeNull();
+          if (mode === "on-mixed-short") {
+            expect(option(crossing!.id)).not.toBeNull();
+            expect(option(derived.id)).not.toBeNull();
+          }
           if (mode === "writable-derived" || mode === "wheel" || mode === "toggle-fills") expect(selected()).toBe(derived.id);
           if (mode === "deferred-wheel") expect(selected()).toBe(writable.id);
           return;
@@ -6787,12 +6803,12 @@ export module Anchor(base: point) {
         });
         const ack = { type: "canvasCommitResult", operationId: commit.operationId, status: "accepted", documentVersion: 8 };
         const hostSource = { type: "commitText", sourceText: updated, documentVersion: 8, hostDocumentUri: rootUri, reason: "edit" };
-        await send(mode === "on" ? ack : hostSource);
-        await send(mode === "on" ? hostSource : ack);
+        await send(showDraggable ? ack : hostSource);
+        await send(showDraggable ? hostSource : ack);
         await settle(await publicationFor(updated, 8, 42), 15);
         expect(useCadUiStore.getState().commandErrorMessage).toBeNull();
         expect(selected()).toBe(writable.id);
-        if (mode === "on") {
+        if (mode === "on" || mode === "on-mixed") {
           await act(async () => { down(265, 2); move(275, 2); });
           expect(selected()).toBe(writable.id);
           expect(viewport).toHaveClass("is-point-dragging");

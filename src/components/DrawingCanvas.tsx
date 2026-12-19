@@ -628,6 +628,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     handleId?: string;
     pointOnly?: true;
     afterRelease?: true;
+    /** A mixed popup keeps its original hit list for a subsequent short click. */
+    mixedExplicitPoint?: true;
     /** Only an explicit OFF choice is consumed by a camera or Fills change. */
     hiddenExplicitPoint?: CanvasViewport & { showCanvasFills: boolean };
     evaluation: EvaluationResult;
@@ -2148,7 +2150,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const document = hostAdapter.getCurrentCanonicalDocument();
     const pointOnly = !hasHandle && session.selectionMode === "replace" &&
       !session.generatedVisibilityTokens?.size && (showCanvasDraggableTargets
-        ? session.candidates.every(choice => choice.kind === "point") && draggablePointIds?.has(candidate.elementId)
+        ? candidate.kind === "point" && draggablePointIds?.has(candidate.elementId) &&
+          session.candidates.some(choice => choice.kind === "point" && choice.elementId !== candidate.elementId)
         : candidate.kind === "point" && session.hiddenPointChoiceFrame?.evaluation === evaluation &&
           session.hiddenPointChoiceFrame.compiledDocumentRevision === document.compiledDocumentRevision &&
           session.authority.sourceRevision === document.sourceRevision && canGripHiddenExplicitPoint(candidate.elementId));
@@ -2157,6 +2160,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         elementId: candidate.elementId,
         handleId: candidate.bezierHandle?.id,
         ...(pointOnly ? { pointOnly: true } : {}),
+        ...(pointOnly && showCanvasDraggableTargets && session.candidates.some(choice => choice.kind !== "point")
+          ? { mixedExplicitPoint: true as const } : {}),
         ...(pointOnly && !showCanvasDraggableTargets ? { hiddenExplicitPoint: {
           ...canvasViewport, showCanvasFills
         } } : {}),
@@ -2244,7 +2249,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         ? { referenceCopyFrame: { evaluation, viewport: canvasViewport, size: viewportSize } }
         : {}),
       ...(candidates.some(candidate => candidate.bezierHandle) ||
-        (showCanvasDraggableTargets && !generatedVisibilityTokens.size && candidates.every(candidate => candidate.kind === "point")) ? {
+        (showCanvasDraggableTargets && !generatedVisibilityTokens.size && candidates.some(candidate =>
+          candidate.kind === "point" && draggablePointIds?.has(candidate.elementId) &&
+          candidates.some(other => other.kind === "point" && other.elementId !== candidate.elementId))) ? {
         dragFrame: { evaluation, compiledDocumentRevision: hostAdapter.getCurrentCanonicalDocument().compiledDocumentRevision }
       } : {}),
       // Do not invalidate the ordinary selection menu for the hidden grip.
@@ -2265,6 +2272,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, [
     canvasModalMode,
     canvasViewport,
+    draggablePointIds,
     clearHoveredElement,
     evaluation,
     generatedHitEligibility,
@@ -2863,7 +2871,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const hitCandidates = confirmedElementId ? allHits.filter(candidate => candidate.elementId === confirmedElementId) : allHits;
     // These one-shot grips do not reorder an ordinary short-click menu.
     const identityCandidates = identityCandidatesForHits(
-      confirmedPoint && (chosenDrag.afterRelease || chosenDrag.hiddenExplicitPoint) ? allHits : hitCandidates,
+      confirmedPoint && (chosenDrag.afterRelease || chosenDrag.hiddenExplicitPoint || chosenDrag.mixedExplicitPoint)
+        ? allHits : hitCandidates,
       includeGenerated
     );
     const frontmostCandidate = hitCandidates[0];
