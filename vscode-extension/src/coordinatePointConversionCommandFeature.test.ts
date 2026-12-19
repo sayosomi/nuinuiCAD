@@ -667,6 +667,33 @@ describe("explicit coordinate Source conversion", () => {
     } finally { feature.dispose(); }
   });
 
+  it("#2641 identifies an offset whose direct conversion could not be resolved without calling it unsupported", async () => {
+    const source = coordinateFixture.replace(
+      "point Target = coordinate(x: 13, y: 24)", "point Target = offset(from: Base, dx: 3, dy: 4)");
+    const { document, compiled, snapshotFor } = fixtureFor(source);
+    mocks.evaluateCurrent.mockImplementation(async (request: NuiRuntimeEvaluationRequest) => snapshotFor(request));
+    const direct = vi.fn();
+    const feature = registerVscodeCoordinatePointConversionFeature({
+      sourceToPolar: direct,
+      readModuleSourceAuthority: () => ({
+        compiled: compiled.doc, sourceRevision: -1, isCurrent: () => false,
+        savedDependenciesAreCurrent: async () => false
+      }),
+      languageAnalysisSessionFor: () => ({ getSource: () => source, getSourceRevision: () => 1 }) as never,
+      rustProcessOwner: { get: vi.fn() }, ensureCanvas: mocks.ensureCanvas, activeCanvasEndpoint: () => null,
+      applySourceLineSplices: mocks.applySplices, displayLanguageFor: () => "en"
+    });
+    try {
+      await mocks.commands.get(VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID)!();
+      expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(
+        "Cannot verify this point in the current scope"));
+      expect(direct).not.toHaveBeenCalled();
+      expect(mocks.showQuickPick).not.toHaveBeenCalled();
+      expect(mocks.applySplices).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(source);
+    } finally { feature.dispose(); }
+  });
+
   it.each(["caret", "edit", "editor", "close"] as const)("does not expose stale evaluation when %s changes in flight", async (change) => {
     const { document, editor, snapshotFor } = fixtureFor();
     let finish!: () => void;

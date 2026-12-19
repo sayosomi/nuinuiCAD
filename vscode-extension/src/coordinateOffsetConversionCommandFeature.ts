@@ -147,11 +147,13 @@ export const registerVscodeCoordinateOffsetConversionFeature = (host: Host) => {
       };
       if (!await saved()) return fail("stale");
       const proof = await proveCoordinateOffsetConversion(proposal.plan, host.transport, active);
+      // A failed proof is only a diagnosis while it still describes the
+      // saved dependency graph from the start of this operation.
+      if (!await saved()) return fail("stale");
       if (typeof proof === "string" && proof !== "proven") {
         return fail(proof === "stale" ? "stale" : proof === "rust-unavailable" ? "rust"
           : direction === "to-polar" ? "polar-runtime" : "runtime-mismatch");
       }
-      if (!await saved()) return fail("stale");
       if (typeof proof !== "string") {
         // VS Code can retain activeTextEditor while a Canvas tab receives
         // focus. Remember any departure even if the same Source returns

@@ -374,7 +374,8 @@ const sourceTargetResolutionFor = async (
   editor: vscode.TextEditor,
   session: NuiLanguageAnalysisSession,
   runtimeEvaluation: NuiRuntimeEvaluationService,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  allowsDirectOffset: boolean
 ): Promise<SourceTargetLookup> => {
   if (!isSupportedSourceEditor(editor)) return {
     status: "rejected", message: "coordinatePointConversion.revalidation.documentChanged"
@@ -419,8 +420,8 @@ const sourceTargetResolutionFor = async (
     statement => statement.kind === "element" && statement.category === "point" && Boolean(statement.name));
   const authored = index === null ? undefined : snapshot.compiled.statements[index];
   const message = authored?.kind !== "element" ? "coordinatePointConversion.source.noTarget"
-    : authored.construction !== "coordinate" ? "coordinatePointConversion.source.wrongConstruction"
-    : "coordinatePointConversion.source.unresolvedPoint";
+    : authored.construction === "coordinate" || (allowsDirectOffset && authored.construction === "offset")
+      ? "coordinatePointConversion.source.unresolvedPoint" : "coordinatePointConversion.source.wrongConstruction";
   return { status: "rejected", message };
 };
 
@@ -1074,7 +1075,10 @@ export const registerVscodeCoordinatePointConversionFeature = ({
     const { compiled } = authority;
     const version = editor.document.version;
     const current = () => stillCurrent() && authority.isCurrent() && editor.document.getText() === raw;
-    const saved = async () => current() && await authority.savedDependenciesAreCurrent() && current();
+    const saved = async () => {
+      try { return current() && await authority.savedDependenciesAreCurrent() && current(); }
+      catch { return false; }
+    };
     const report = (key: Parameters<typeof presentationText>[0]) => {
       if (stillCurrent()) presentWithoutWaiting(() => vscode.window.showErrorMessage(presentationText(key)));
     };
@@ -1109,11 +1113,11 @@ export const registerVscodeCoordinatePointConversionFeature = ({
       const plan = conversion.plan(selected.baseKey);
       if (!plan) return report("coordinatePointConversion.revalidation.moduleBaseMismatch");
       const proof = await proveCoordinateOffsetConversion(plan.proof, transport, current);
+      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
       if (proof !== "proven") return report(proof === "stale"
         ? "coordinatePointConversion.revalidation.staleEvaluation"
         : proof === "rust-unavailable" ? "coordinatePointConversion.revalidation.evaluationUnavailable"
         : "coordinatePointConversion.revalidation.runtimeMismatch");
-      if (!await saved()) return report("coordinatePointConversion.revalidation.staleEvaluation");
       if (!await applySourceLineSplices(editor, version, raw, [plan.splice])) {
         return report("coordinatePointConversion.revalidation.documentChanged");
       }
@@ -1121,7 +1125,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         "coordinatePointConversion.applied", { count: 1 }
       )));
     } catch {
-      report("coordinatePointConversion.revalidation.evaluationUnavailable");
+      report(await saved() ? "coordinatePointConversion.revalidation.evaluationUnavailable"
+        : "coordinatePointConversion.revalidation.staleEvaluation");
     }
   };
 
@@ -1181,7 +1186,8 @@ export const registerVscodeCoordinatePointConversionFeature = ({
         editor,
         session,
         runtimeEvaluation,
-        stillCurrent
+        stillCurrent,
+        mode === "angle-distance" && sourceToPolar !== undefined
       );
       current = stillCurrent();
     } finally {

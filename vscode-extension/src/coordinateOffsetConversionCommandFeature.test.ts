@@ -170,3 +170,19 @@ it.each([
     expect(read()).toBe(original);
   } finally { feature.dispose(); }
 });
+
+it.each(["runtime-mismatch", "rust-unavailable"])("#2641 reports stale saved dependencies before an obsolete %s result", async proof => {
+  const { editor, edit, authority, feature, read } = setup("offset(from: Base, dx: 3, dy: 4)");
+  const savedDependenciesAreCurrent = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  authority.mockReturnValue({ ...authority(), savedDependenciesAreCurrent });
+  mock.prove.mockResolvedValue(proof);
+  const original = read();
+  try {
+    expect(await mock.commands.get(VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID)!()).toBe("rejected");
+    expect(savedDependenciesAreCurrent).toHaveBeenCalledTimes(2);
+    expect(mock.info).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("Cannot verify the current Source or dependencies"));
+    expect(edit).not.toHaveBeenCalled();
+    expect(read()).toBe(original);
+    expect(editor.document.getText()).toBe(original);
+  } finally { feature.dispose(); }
+});
