@@ -1,7 +1,38 @@
-import { rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
+import { parseDslSourceReference, resolveSourceLexicalPath, rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
 export { rootStageSlotForPick };
 import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
+
+export const ordinaryExamplePickSlotFor = (compiled: CompiledDslDocument, target: DslReferencePickTarget) =>
+  compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(slot =>
+    slot.ordinaryExampleCandidatesOnly && slot.authoredExampleStatementId &&
+    slot.range.from === target.range.from && slot.range.to === target.range.to);
+
+export const ordinaryExamplePickOwnerForReference = (
+  compiled: CompiledDslDocument, target: DslReferencePickTarget, spelling: string
+): string | null => {
+  const slot = ordinaryExamplePickSlotFor(compiled, target);
+  const namespace = compiled.sourceLexicalNamespace;
+  const parsed = parseDslSourceReference(spelling);
+  if (!slot || !namespace || parsed.kind !== "valid" || parsed.reference.property !== null ||
+      parsed.reference.occurrenceIndex !== null) return null;
+  const resolved = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, parsed.reference.path,
+    { authoredRolePath: true });
+  if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry") return null;
+  const id = resolved.declaration.statementId;
+  const index = resolved.declaration.statementIndex;
+  if (compiled.statementMap?.statementIdByStatementIndex?.get(index) !== id) return null;
+  const owner = compiled.statements[index];
+  const expected = slot.geometryInterface === "point" ? "point" : "line";
+  if (owner?.kind !== "element" || owner.extractPart || owner.category !== expected) return null;
+  let enclosing = owner.enclosing;
+  while (enclosing?.branch === "then" && compiled.statements[enclosing.statementIndex]?.kind === "group") {
+    enclosing = compiled.statements[enclosing.statementIndex]?.enclosing;
+  }
+  if (enclosing?.branch !== "then" || compiled.statements[enclosing.statementIndex]?.kind !== "example" ||
+      compiled.statementMap?.statementIdByStatementIndex?.get(enclosing.statementIndex) !== slot.authoredExampleStatementId) return null;
+  return id;
+};
 
 /** An Example draft omits its unfinished drawable, so its independent fixed
  * scalar arguments are not evaluated by the draft's Rust frame. Evaluate only

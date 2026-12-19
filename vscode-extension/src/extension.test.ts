@@ -28395,7 +28395,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const line=kind==="segment"?"line Trial = segment(start: <?>, end: B)":kind==="offset"?"point Trial = offset(from: <?>, dx:1, dy:2)":"transformCopy Work(startPoint: A, endPoint: B, parts:[Top: <?>])";
     const replacement=kind==="parts"?"Rail":"A";
     const source=["nui 1",...(saved?['import "./lib.nui" as lib',"instance External = lib::Other()"]:[]),
-      "point Outside = coordinate(x:100,y:99)", "example {", ...Array.from({length:depth},(_,i)=>`group G${i} {`),
+      "point Outside = coordinate(x:100,y:99)", "line OutsideRail = segment(start:(20,0),end:(30,0))", "example {", ...Array.from({length:depth},(_,i)=>`group G${i} {`),
       "point A = coordinate(x:1,y:2)","point B = coordinate(x:6,y:2)", "line Rail = segment(start:(0,0),end:(10,0))", "point Inside = coordinate(x:8,y:9)",line,
       ...(kind==="segment"?["point Dependent = offset(from: Trial#end,dx:1,dy:1)"]:kind==="offset"?["point Dependent = offset(from:Trial, dx:1,dy:1)"]:["point Dependent = offset(from: Work.Top#end,dx:1,dy:1)"]),
       ...Array.from({length:depth},()=>"}"),"}",""].join("\n");
@@ -28432,6 +28432,23 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(pg.some(g=>["Trial","Top","Dependent"].includes(g.name))).toBe(false);
       const pick=result.candidateReferences.find(ref=>ref.base===replacement);
       if(!pick)throw Error("no canonical local candidate");
+      expect([...result.candidateReferences, ...(result.browseReferences ?? [])].some(ref =>
+        /Outside|External/.test(ref.base) || ref.authoredMember !== undefined ||
+        ref.pointKey !== undefined || ref.occurrenceIndex !== undefined)).toBe(false);
+      const foreign = kind === "parts" ? ["OutsideRail"] :
+        ["Outside", "OutsideRail#end", ...(saved ? ["External.ExternalPoint"] : [])];
+      const evaluateCandidate = vi.fn((prepared: Parameters<typeof evaluatePreparedRust>[0]) =>
+        evaluatePreparedRust(prepared, rust.evaluateInput));
+      for (const replacement of foreign) {
+        expect(await host.verifyUnassignedReferencePickCompletion(native,
+          { range: proof, replacement }, evaluateCandidate)).toBe(false);
+      }
+      expect(evaluateCandidate).not.toHaveBeenCalled();
+      expect(await host.verifyUnassignedReferencePickCompletion(native,
+        { range: proof, replacement }, evaluateCandidate)).toBe(true);
+      expect(evaluateCandidate).toHaveBeenCalledOnce();
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
       await emit(result); await emit({...result,status:"confirmed",resultKind:"geometry",references:[pick]});
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
       expect(doc.getText()).toBe(completed);
