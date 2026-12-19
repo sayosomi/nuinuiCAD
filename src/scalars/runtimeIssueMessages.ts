@@ -22,7 +22,7 @@ const RUNTIME_ISSUE_MESSAGES: Readonly<Record<string, string>> = {
   "evaluation-tangent-angle-off-source": "tangentAngleのpointは評価済みのpath上にありません。延長上の点ではなく、path上の点を指定してください。",
   "evaluation-tangent-angle-ambiguous-station": "tangentAngleのpointは複数の通過位置に一致します。path上で一度だけ通る点を指定してください。",
   "evaluation-tangent-angle-unsupported-segments": "tangentAngleは現在、直線・円弧・三次Bézierのいずれか1区間だけを含むpathに対応しています。",
-  "evaluation-tangent-angle-unsupported-stationary": "指定位置では第一微分がゼロです。tangentAngleが対応する、微分が非ゼロの位置を指定してください。",
+  "evaluation-tangent-angle-unsupported-stationary": "指定位置では第一微分がゼロ、または丸め誤差と区別できません。tangentAngleが対応する、方向が明確な位置を指定してください。",
   "evaluation-zero-length-line": "lineDistanceでは長さ0のlineを利用できません。",
   "evaluation-geometry-endpoint-tangent-unavailable": "lineAngleのendpoint tangentを有限な角度として評価できません。",
   "evaluation-sqrt-negative-input": "sqrtの引数は0以上である必要があります。",

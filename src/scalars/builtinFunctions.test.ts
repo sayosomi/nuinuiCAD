@@ -50,10 +50,23 @@ describe("nui1 builtin function catalog", () => {
 
   it("keeps the exact named-only set and other production signatures positional", () => {
     expect(BUILTIN_FUNCTION_DEFINITIONS.filter(definition => definition.signatures.some(signature => signature.callingStyle === "named"))
-      .map(definition => definition.name)).toEqual(["spreadAngle", "pathDistance"]);
+      .map(definition => definition.name)).toEqual(["spreadAngle", "pathDistance", "tangentAngle"]);
     expect(BUILTIN_FUNCTION_DEFINITIONS.every(definition => definition.signatures.every(signature =>
-      signature.callingStyle === (["spreadAngle", "pathDistance"].includes(definition.name) ? "named" : "positional")
+      signature.callingStyle === (["spreadAngle", "pathDistance", "tangentAngle"].includes(definition.name) ? "named" : "positional")
     ))).toBe(true);
+  });
+
+  it("defines tangentAngle as a named path and point to number", () => {
+    expect(definitionOf("tangentAngle")).toEqual({
+      name: "tangentAngle",
+      signatures: [{
+        callingStyle: "named",
+        parameters: [{ name: "path", type: "path" }, { name: "point", type: "point" }],
+        returnType: { kind: "number" }
+      }]
+    });
+    expect(isBuiltinFunctionName("tangentAngle")).toBe(true);
+    expect(formatBuiltinFunctionSignatures(definitionOf("tangentAngle")!)).toBe("tangentAngle(path: path, point: point) -> number");
   });
 
   it("defines pathDistance with its exact named geometry contract", () => {

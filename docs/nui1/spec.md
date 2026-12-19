@@ -888,8 +888,9 @@ compiler-resolved dependency graph.
 single evaluated straight segment, circular arc, or cubic Bézier. Angles are
 Y-up degrees in `[0, 360)`. Reversing the path changes the tangent by 180° at
 the same point. The function requires a unique on-segment position and a
-nonzero first derivative. Multiple segments, off-path or ambiguous points,
-and stationary cubic positions do not produce a fallback direction.
+first derivative distinguishable from zero at the working precision. Multiple
+segments, off-path or ambiguous points, and stationary cubic positions do not
+produce a fallback direction.
 
 `lineDistance` requires the strict `line` interface for its second argument. It
 returns the perpendicular distance from the point to the infinite straight

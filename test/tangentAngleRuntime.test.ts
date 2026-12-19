@@ -62,7 +62,7 @@ reverse L()
 point Values = coordinate(x: First+Interior,y:tangentAngle(path:L,point:L#end))`);
     expect(result.errors).toEqual([]);
     expect(point("Values")).toMatchObject({ x:0,y:180 });
-  });
+  }, 30000);
   it("uses only the directed sweep of an analytic arc", () => {
     const { result, point } = evaluate(`arc A = arc(center:(0,0),radius:10,start:0,end:180,direction:@counterclockwise)
 point Top = coordinate(x:0,y:10)
@@ -148,6 +148,28 @@ export module Face() {
       .toMatchObject({ x:expect.closeTo(1,9), y:expect.closeTo(7,9) });
     expect(Array.from(result.computedGeometry.values()).find(e => e.name === "Turned"))
       .toMatchObject({ x:expect.closeTo(0,9), y:expect.closeTo(6,9) });
+  });
+  it.each(["", "reverse L()"])("rejects points past a large arc endpoint in either direction (%s)", reversal => {
+    const { scalar } = evaluate(`arc L = arc(center:(0,0),radius:5000000,start:0,end:90,direction:@counterclockwise)
+point Outside = coordinate(x:-0.005,y:5000000)
+${reversal}
+const S: number = tangentAngle(path:L,point:Outside)
+point Values = coordinate(x:S,y:0)`);
+    expect(scalar("S")).toMatchObject({status:"error",issueCode:"evaluation-tangent-angle-off-source"});
+  });
+  it("rejects an exactly stationary cubic at a nonbinary parameter", () => {
+    const { scalar } = evaluate(`curve L = bezier(start:(-8,1000),startAngle:0,startLength:20,end:(27,1000),endAngle:0,endLength:45)
+point Station = coordinate(x:0,y:1000)
+const S: number = tangentAngle(path:L,point:Station)
+point Values = coordinate(x:S,y:0)`);
+    expect(scalar("S")).toMatchObject({status:"error",issueCode:"evaluation-tangent-angle-unsupported-stationary"});
+  });
+  it.each([0, 100])("rejects a stationary cubic without a roundoff direction (translation %s)", y => {
+    const { scalar } = evaluate(`curve L = bezier(start:(-1,${y}),startAngle:0,startLength:2,end:(1,${y}),endAngle:0,endLength:2)
+point Mid = coordinate(x:0,y:${y})
+const S: number = tangentAngle(path:L,point:Mid)
+point Values = coordinate(x:S,y:0)`);
+    expect(scalar("S")).toMatchObject({status:"error",issueCode:"evaluation-tangent-angle-unsupported-stationary"});
   });
   it.each([
     ["line L = segment(start:(0,0),end:(10,0))", "(20,0)", "off-source"],

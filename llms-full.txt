@@ -3946,8 +3946,9 @@ This function currently accepts an evaluated path containing exactly one
 non-degenerate straight segment, circular arc, or cubic Bézier segment.
 The point must match a unique location on that segment. Line extensions,
 points outside an arc's sweep, and ambiguous locations are rejected, not
-projected onto the path. A cubic station with zero first derivative and a
-path with more than one segment are not yet supported.
+projected onto the path. A cubic station whose first derivative is zero or
+indistinguishable from roundoff, and a path with more than one segment, are
+not yet supported.
 
 ```text
 line Edge = segment(start: (0, 0), end: (10, 10))

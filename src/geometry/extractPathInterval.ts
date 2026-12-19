@@ -157,7 +157,11 @@ export const tangentAngle = (source: ComputedGeometry | ComputedGeometryValue, p
   if (segments.length !== 1) return { ok: false, code: "unsupported-segments" };
   const s = segments[0]!;
   if (s.kind === "arc" && p.x === s.center.x && p.y === s.center.y) return { ok: false, code: "off-source" };
-  const stations = segmentStations(s, p);
+  // The shared arc station admits a small parameter tolerance before
+  // clamping. Confirm coordinate proximity after clamping, so a large
+  // radius cannot turn that parameter slack into an off-arc distance.
+  const stations = segmentStations(s, p).filter(t =>
+    s.kind !== "arc" || distance(t === 0 ? s.start : t === 1 ? s.end : arcPoint(s, t), p) <= TOLERANCE_MM);
   if (stations.length !== 1) return { ok: false, code: stations.length ? "ambiguous-station" : "off-source" };
   const t = stations[0]!;
   let degrees: number;
@@ -167,7 +171,14 @@ export const tangentAngle = (source: ComputedGeometry | ComputedGeometryValue, p
     const velocity = s.kind === "bezier" ? cubicDerivativeAt(s, t) :
       { x: s.end.x - s.start.x, y: s.end.y - s.start.y };
     if (!finitePoint(velocity)) return { ok: false, code: "invalid-source" };
-    if (velocity.x === 0 && velocity.y === 0) return { ok: false, code: "unsupported-stationary" };
+    // A derivative at the scale of control-vector rounding cannot prove a
+    // direction. Use local differences, not absolute coordinates or mm.
+    const rounding = s.kind === "bezier" ? 32 * Number.EPSILON * Math.max(
+      Math.abs(s.control1.x-s.start.x), Math.abs(s.control1.y-s.start.y),
+      Math.abs(s.control2.x-s.control1.x), Math.abs(s.control2.y-s.control1.y),
+      Math.abs(s.end.x-s.control2.x), Math.abs(s.end.y-s.control2.y)
+    ) : 0;
+    if (Math.max(Math.abs(velocity.x), Math.abs(velocity.y)) <= rounding) return { ok: false, code: "unsupported-stationary" };
     degrees = Math.atan2(velocity.y, velocity.x) * 180 / Math.PI;
   }
   if (!Number.isFinite(degrees)) return { ok: false, code: "invalid-source" };

@@ -356,7 +356,22 @@ pub(crate) fn tangent_angle(source: &Value, point: Point) -> Result<f64, Extract
             return Err(error("off-source"));
         }
     }
-    let stations = segment_stations(segment, point).ok_or_else(invalid)?;
+    let mut stations = segment_stations(segment, point).ok_or_else(invalid)?;
+    // Confirm the Euclidean tolerance after shared parameter clamping.
+    if kind == "arc" {
+        let start = point_field(segment, "start").ok_or_else(invalid)?;
+        let end = point_field(segment, "end").ok_or_else(invalid)?;
+        stations.retain(|&t| {
+            let position = if t == 0.0 {
+                Some(start)
+            } else if t == 1.0 {
+                Some(end)
+            } else {
+                point_at(segment, t)
+            };
+            position.is_some_and(|position| distance(position, point) <= TOLERANCE_MM)
+        });
+    }
     let [t] = stations.as_slice() else {
         return Err(error(if stations.is_empty() {
             "off-source"
@@ -384,7 +399,22 @@ pub(crate) fn tangent_angle(source: &Value, point: Point) -> Result<f64, Extract
         if !velocity.x.is_finite() || !velocity.y.is_finite() {
             return Err(invalid());
         }
-        if velocity.x == 0.0 && velocity.y == 0.0 {
+        // Control-vector rounding must not produce an arbitrary angle at
+        // a stationary point. The scale is invariant under translation.
+        let rounding = if kind == "bezier" {
+            let start = point_field(segment, "start").ok_or_else(invalid)?;
+            let end = point_field(segment, "end").ok_or_else(invalid)?;
+            let c1 = point_field(segment, "control1").ok_or_else(invalid)?;
+            let c2 = point_field(segment, "control2").ok_or_else(invalid)?;
+            let scale = [(start, c1), (c1, c2), (c2, end)]
+                .into_iter()
+                .map(|(a, b)| (b.x - a.x).abs().max((b.y - a.y).abs()))
+                .fold(0.0, f64::max);
+            32.0 * f64::EPSILON * scale
+        } else {
+            0.0
+        };
+        if velocity.x.abs().max(velocity.y.abs()) <= rounding {
             return Err(error("unsupported-stationary"));
         }
         velocity.y.atan2(velocity.x).to_degrees()
