@@ -5,7 +5,7 @@ import { registerVscodeCoordinateOffsetConversionFeature, VSCODE_CONVERT_POINT_T
 
 const mock = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
-  info: vi.fn(), prove: vi.fn(),
+  info: vi.fn(), warning: vi.fn(), prove: vi.fn(), progress: { isCancellationRequested: false },
   selection: undefined as ((event: { textEditor: unknown }) => void) | undefined
 }));
 vi.mock("../../src/geometry/coordinateOffsetConversionProof", () => ({ proveCoordinateOffsetConversion: mock.prove }));
@@ -17,7 +17,8 @@ vi.mock("vscode", () => ({
   } },
   window: {
     showInformationMessage: mock.info,
-    withProgress: (_: unknown, call: (event: unknown, token: unknown) => Promise<unknown>) => call({}, { isCancellationRequested: false }),
+    showWarningMessage: mock.warning,
+    withProgress: (_: unknown, call: (event: unknown, token: unknown) => Promise<unknown>) => call({}, mock.progress),
     onDidChangeActiveTextEditor: () => ({ dispose() {} }),
     onDidChangeTextEditorSelection: (listener: typeof mock.selection) => { mock.selection = listener; return { dispose() {} }; }
   },
@@ -25,7 +26,7 @@ vi.mock("vscode", () => ({
 // @ts-expect-error Vitest supports virtual modules.
 }), { virtual: true });
 
-const setup = (body: string) => {
+const setup = (body: string, language = "en") => {
   let raw = ["nui 1", "point Base = coordinate(x: 10, y: 20)", "point Target = " + body, ""].join("\r\n");
   const selection = { active: raw.indexOf("Target"), anchor: raw.indexOf("Target"), isEmpty: true };
   const document = {
@@ -49,14 +50,16 @@ const setup = (body: string) => {
     savedDependenciesAreCurrent: async () => true
   }));
   const feature = registerVscodeCoordinateOffsetConversionFeature({
-    activeSourceEditor: () => editor, readAuthority: authority, displayLanguageFor: () => "en",
+    activeSourceEditor: () => editor, readAuthority: authority, displayLanguageFor: () => language,
     transport: () => Promise.reject(Error("proof mocked; no direct transport"))
   });
   return { editor, edit, authority, feature, read: () => raw };
 };
 beforeEach(() => {
   mock.commands.clear();
+  mock.progress.isCancellationRequested = false;
   mock.info.mockReset();
+  mock.warning.mockReset();
   mock.prove.mockReset().mockResolvedValue("proven");
 });
 
@@ -104,4 +107,36 @@ it("does not apply a previously proved edit after saved dependencies change", as
   expect(savedDependenciesAreCurrent).toHaveBeenCalledTimes(2);
   expect(edit).not.toHaveBeenCalled();
   expect(read()).toBe(before);
+});
+
+it("#2640 does not write a proved candidate after progress cancellation", async () => {
+  const { editor, edit, feature, read } = setup("offset(from: Base, dx: 3, dy: 4)");
+  const before = read();
+  mock.prove.mockImplementation(async () => {
+    mock.progress.isCancellationRequested = true;
+    return "proven";
+  });
+  expect(await feature.sourceToPolar(editor, () => true)).toBe("rejected");
+  expect(mock.prove).toHaveBeenCalledOnce();
+  expect(mock.info).not.toHaveBeenCalled();
+  expect(edit).not.toHaveBeenCalled();
+  expect(read()).toBe(before);
+});
+
+it("#2640 uses a localized per-edit confirmation and treats dismissal as Cancel", async () => {
+  const { editor, edit, feature, read } = setup("offset(from: Base, dx: 1, dy: 1)", "ja");
+  mock.prove.mockResolvedValue({ status: "approximate", original: { x: 1, y: 1 },
+    rust: { x: 1.0000000000000002, y: 1 }, reference: { x: 1.0000000000000002, y: 1 } });
+  mock.warning.mockResolvedValueOnce(undefined).mockResolvedValueOnce("近似で変換");
+  const before = read();
+  expect(await feature.sourceToPolar(editor, () => true)).toBe("rejected");
+  expect(edit).not.toHaveBeenCalled();
+  expect(read()).toBe(before);
+  expect(await feature.sourceToPolar(editor, () => true)).toBe("applied");
+  expect(mock.warning).toHaveBeenCalledTimes(2);
+  expect(mock.warning).toHaveBeenLastCalledWith(expect.stringContaining("完全には一致しません"), {
+    modal: true, detail: expect.stringMatching(/\(1, 1\) → \(1\.0000000000000002, 1\)[\s\S]*基準点[\s\S]*条件分岐/)
+  }, "近似で変換");
+  expect(edit).toHaveBeenCalledOnce();
+  expect(read()).toContain("point Target = polar(");
 });
