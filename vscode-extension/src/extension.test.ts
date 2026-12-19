@@ -27483,6 +27483,160 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
+  it.each([0, 1, 2])("#2670 preserves the authored pathDistance closure for a Module segment hole at Group depth %s",
+    async depth => {
+      const source = [
+        "nui 1", 'import "./lib.nui" as lib',
+        "module Draft() {", ...Array.from({ length: depth }, (_, index) => `group Level${index} {`),
+        "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 40, y: 0)",
+        "point Off = coordinate(x: 0, y: 5)",
+        "line Rail = segment(start: <?>, end: B)",
+        "const Dist: number = pathDistance(point2: B, path: Rail, point1: A)",
+        "const Shift: number = Dist + 2", "point After = coordinate(x: Shift, y: 22)",
+        "const More: number = distance(After, B)", "point Downstream = coordinate(x: More, y: 18)",
+        "const Measured: number = Downstream#x", "point AfterTail = coordinate(x: Measured, y: 19)",
+        "point Independent = coordinate(x: 31, y: 17)", ...Array.from({ length: depth }, () => "}"), "}",
+        "example {", "  instance Preview = Draft()", "  instance Saved = lib::Mark()", "}", ""
+      ].join("\n");
+      let savedCompleted: string | undefined;
+      await setupNative(source, "start", "<?>", async ({ doc, host, rust, run, proof, replies, emit, patches, undo, acknowledge, savedPath }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const current = host.diagnosticsStateFor(native);
+        if (current.status !== "current" || current.owner !== "multi-document") throw new Error("No exact saved Graph");
+        const beforeDoc = current.snapshot.graph.rootSource.documentId;
+        const formal = current.snapshot.formalOutput?.compiled;
+        expect(formal?.unassignedReferenceDraft).toBeUndefined();
+        expect(formal?.document?.elements.some(element => element.name === "After" || element.name === "Rail") ?? false).toBe(false);
+        const fingerprints = current.snapshot.graph.dependencyFingerprints;
+        const incomplete = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
+        const draft = incomplete?.compiled.unassignedReferenceDraft;
+        if (!draft || !isLastGoodDslDocument(draft.compiled)) throw new Error("Missing editable closure");
+        expect(incomplete?.compiled.document).toBeNull();
+        const original = incomplete!.compiled;
+        expect([...draft.excludedStatementIds].map(id => {
+          const index = original.statementMap?.statementIndexByStatementId?.get(id);
+          return index === undefined ? undefined : original.statements[index]?.name;
+        }).sort()).toEqual(["After", "AfterTail", "Dist", "Downstream", "Measured", "More", "Rail", "Shift"]);
+        expect(draft.compiled.moduleRuntimeContext?.graph.rootDocumentId).toBe(beforeDoc);
+        expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toEqual(fingerprints);
+        const view = async (compiled: typeof draft.compiled) => {
+          const e = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+            buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+          expect(e.errors).toEqual([]);
+          return new Map([...e.computedGeometry.values()].map(geometry => [geometry.name, geometry]));
+        };
+        const before = await view(draft.compiled);
+        expect(before.has("Rail")).toBe(false);
+        expect(before.has("After")).toBe(false);
+        expect(before.has("Downstream")).toBe(false);
+        expect(before.has("AfterTail")).toBe(false);
+        expect(before.get("Independent")).toMatchObject({kind:"point",x:31,y:17});
+        expect(before.get("Fixed")).toMatchObject({kind:"point",x:31,y:41});
+        const open = async (previous?: number) => {
+          await run();
+          return vi.waitFor(() => {
+            const request = replies().findLast(message => message.type === "referencePickStartRequest");
+            const result = request?.graphSnapshot?.result;
+            if (request?.mode !== "target-bound" || result?.status !== "started" ||
+                previous === result.requestId) throw new Error("No current registered start slot");
+            expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: "point" });
+            return result;
+          });
+        };
+        let session = await open();
+        const correct = session.candidateReferences?.find(ref => ref.base === "A");
+        const off = session.candidateReferences?.find(ref => ref.base === "Off");
+        expect(correct).toBeDefined();
+        expect(off).toBeDefined();
+        if (depth === 2) {
+          const degenerate = session.candidateReferences?.find(ref => ref.base === "B");
+          expect(degenerate).toBeDefined();
+          expect(session.candidateReferences?.some(ref => ref.base === "Fixed" || ref.base === "Saved::Fixed")).toBe(false);
+          for (const invalid of [off!, degenerate!, { base: "Saved::Fixed", authoredMember: { receiver: "Saved", name: "Fixed" } }]) {
+            await emit(session);
+            await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [invalid] });
+            expect(patches).toEqual([]);
+            expect(doc.getText()).toBe(source);
+            session = await open(session.requestId);
+          }
+          await emit(session);
+          await emit({ ...session, status: "canceled" });
+          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [correct!] });
+          expect(patches).toEqual([]);
+          session = await open(session.requestId);
+        }
+        await emit(session);
+        await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [correct!] });
+        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+        const completed = source.slice(0, proof.from) + "A" + source.slice(proof.to);
+        savedCompleted = completed;
+        const compiled = await vi.waitFor(async () => {
+          const next = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!next || !isLastGoodDslDocument(next) || next.spans.sourceMap.source !== completed)
+            throw new Error("Missing exact completed compile");
+          return next;
+        });
+        const after = await view(compiled);
+        expect(after.get("Rail")).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:40,y:0}});
+        expect(after.get("After")).toMatchObject({kind:"point",x:42,y:22});
+        const tail = after.get("AfterTail");
+        expect(tail).toMatchObject({ kind: "point", y: 19 });
+        expect(tail?.kind === "point" ? tail.x : NaN).toBeCloseTo(Math.hypot(2, 22), 12);
+        expect(after.get("Independent")).toEqual(before.get("Independent"));
+        expect(after.get("Fixed")).toEqual(before.get("Fixed"));
+        await undo();
+        expect(doc.getText()).toBe(source);
+        if (depth === 2) {
+          await vi.waitFor(async () => expect((await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to))?.compiled.unassignedReferenceDraft).toBeDefined());
+          await acknowledge();
+          session = await open(session.requestId);
+          await emit(session);
+          const dependency = await readFile(savedPath, "utf8");
+          await writeFile(savedPath, dependency + "// changed after Pick was opened\n");
+          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [correct!] });
+          expect(patches).toEqual([{ ...proof, text: "A" }]);
+          expect(doc.getText()).toBe(source);
+        }
+      });
+      if (depth === 2) {
+        expect(savedCompleted).toBeDefined();
+        // Reopen the actual confirmed Source bytes as a fresh saved document.
+        await setupNative(savedCompleted!, "start", "A", async ({ doc, host, rust }) => {
+          const current = await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+          const compiled = current?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Completed saved Module did not reopen");
+          expect(compiled.unassignedReferenceDraft).toBeUndefined();
+          expect(compiled.moduleRuntimeContext?.graph.dependencyFingerprints.size).toBe(1);
+          const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+            buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+          expect(result.errors).toEqual([]);
+          expect([...result.computedGeometry.values()].find(geometry => geometry.name === "After"))
+            .toMatchObject({kind:"point",x:42,y:22});
+        });
+      }
+    });
+
+  it.each([
+    ["two direct instances", ["  instance Preview = Draft()", "  instance Duplicate = Draft()"]],
+    ["instance inside Example Group", ["  group Nested {", "    instance Preview = Draft()", "  }"]]
+  ] as const)("#2670 does not extend the saved Module graph to %s", async (_, instances) => {
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', "module Draft() {",
+      "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 40, y: 0)",
+      "  line Rail = segment(start: <?>, end: B)",
+      "  const Dist: number = pathDistance(path: Rail, point1: A, point2: B)",
+      "  point After = coordinate(x: Dist, y: 22)", "}",
+      "example {", ...instances, "  instance Saved = lib::Mark()", "}", ""
+    ].join("\n");
+    await setupNative(source, "start", "<?>", async ({ doc, host, proof, run, replies, patches }) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      await run();
+      expect(replies().every(message => message.type !== "referencePickStartRequest" || !message.graphSnapshot)).toBe(true);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    });
+  });
+
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
     ...[false, true].flatMap(example => [0, 1, 2].map(depth =>

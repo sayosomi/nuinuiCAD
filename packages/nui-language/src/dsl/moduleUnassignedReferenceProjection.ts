@@ -1,14 +1,14 @@
-import { extractUnassignedSlotsFor, transformCopyHeadFor } from "./dslUnassignedReference";
+import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, transformCopyHeadFor } from "./dslUnassignedReference";
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
 import { projectUnassignedAuthoredStatements, type UnassignedReferenceDraft } from "./dslUnassignedReferenceProjection";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
 import {
-  authoredExampleGeometrySites, importedUnassignedModuleGeometryEdges, resolveGraphUnassignedReferences
+  authoredExampleGeometrySites, importedUnassignedModuleGeometryEdges, resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget
 } from "./moduleUnassignedReference";
-import { createModuleRuntimeContext, type ModuleRuntimeContext } from "./moduleRuntimeContext";
-import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite } from "./moduleSemanticTypes";
+import { createModuleRuntimeContext, type ModuleRuntimeContext, type ModuleRuntimeDocument } from "./moduleRuntimeContext";
+import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, type ModuleScalarExpressionSemantic } from "./moduleSemanticTypes";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { ParseDslResult } from "./dslTypes";
@@ -38,6 +38,120 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
   return result;
 };
 
+type ScalarClosure = {
+  definitionId: string;
+  distanceId: string;
+  railId: string;
+};
+
+const pathDistanceClosureForModuleSegment = (
+  authored: ParseDslResult, root: ModuleRuntimeDocument, index: number, marker: GraphUnassignedReferenceTarget
+): ScalarClosure | null => {
+  const segment = authored.statements[index];
+  const railId = root.statementIdByStatementIndex.get(index);
+  if (!railId || segment?.kind !== "element" || segment.category !== "line" || segment.construction !== "segment" ||
+      segment.exported || segment.extractPart || marker.label !== "start" || marker.geometryInterface !== "point" ||
+      marker.role !== "geometry" || marker.structuredSlot || marker.exampleInstanceIds?.length !== 1) return null;
+  const owner = authoredReferenceSlotOwnerFor(authored.statements, segment);
+  if (owner?.kind !== "module") return null;
+  let enclosing = segment.enclosing;
+  let depth = 0;
+  while (enclosing && enclosing.statementIndex !== owner.definitionIndex) {
+    const group = authored.statements[enclosing.statementIndex];
+    if (group?.kind !== "group" || enclosing.branch !== "then" || ++depth > 2) return null;
+    enclosing = group.enclosing;
+  }
+  if (!enclosing || enclosing.branch !== "then") return null;
+  const definitionId = root.statementIdByStatementIndex.get(owner.definitionIndex);
+  const definition = definitionId && root.moduleSemanticAnalysis.definitionsByStatementId.get(definitionId);
+  if (!definition || definition.identity?.documentId !== root.documentId) return null;
+  const instances = root.moduleSemanticAnalysis.instances.filter(instance =>
+    instance.callee?.definitionIdentity?.documentId === root.documentId &&
+    instance.callee.definitionIdentity.localIdentity === definitionId);
+  if (instances.length !== 1 || instances[0]!.statementId !== marker.exampleInstanceIds[0]) return null;
+  const scopes = root.sourceLexicalNamespace?.scopeIndex;
+  const scope = scopes?.scopeOfStatement.get(index);
+  if (!scope || !scopes) return null;
+  const pointId = (site: ModuleGeometryReferenceSite["reference"]) => {
+    const target = site.target;
+    const point = target?.kind === "sourceGeometry" ? authored.statements[target.statementIndex] : undefined;
+    return site.resolution === "resolved" && target?.kind === "sourceGeometry" &&
+      target.category === "point" && !target.pointKey && target.stagePath?.length === 1 && target.stagePath[0] === "final" &&
+      root.statementIdByStatementIndex.get(target.statementIndex) === target.statementId &&
+      target.identity?.documentId === root.documentId && target.identity.localIdentity === target.statementId &&
+      scopes.scopeOfStatement.get(target.statementIndex) === scope &&
+      point?.kind === "element" && point.category === "point" && !point.extractPart && !!point.name
+      ? target.statementId : null;
+  };
+  const body = definition.bodyStatements.find(member => member.statementId === railId && member.statementIndex === index);
+  const end = body?.geometryReferences.filter(site => !site.runtimeOnly && site.parameterKey === "endPoint");
+  const endId = end?.length === 1 ? pointId(end[0]!.reference) : null;
+  if (!endId) return null;
+  const readers = definition.localScalars.filter(value => {
+    const statement = authored.statements[value.statementIndex];
+    const expr = value.initializer;
+    if (root.statementIdByStatementIndex.get(value.statementIndex) !== value.statementId ||
+        scopes.scopeOfStatement.get(value.statementIndex) !== scope || statement?.kind !== "typedDeclaration" ||
+        statement.exported || value.type?.kind !== "number" ||
+        expr?.ast.kind !== "call" || expr.ast.name !== "pathDistance" || expr.geometryBuiltinArguments.length !== 3 ||
+        !expr.geometryBuiltinArguments.every(arg => arg.builtinName === "pathDistance")) return false;
+    const path = expr.geometryBuiltinArguments.find(arg => arg.argumentIndex === 0 && arg.expectedGeometryType === "path");
+    const p1 = expr.geometryBuiltinArguments.find(arg => arg.argumentIndex === 1 && arg.expectedGeometryType === "point");
+    const p2 = expr.geometryBuiltinArguments.find(arg => arg.argumentIndex === 2 && arg.expectedGeometryType === "point");
+    const target = path?.reference.target;
+    return path?.reference.resolution === "resolved" && target?.kind === "sourceGeometry" &&
+      target.statementIndex === index && target.statementId === railId && target.category === "line" && !target.pointKey &&
+      target.identity?.documentId === root.documentId && target.identity.localIdentity === railId &&
+      target.stagePath?.length === 1 && target.stagePath[0] === "final" &&
+      !!p1 && !!p2 && !!pointId(p1.reference) && !!pointId(p2.reference);
+  });
+  return readers.length === 1 ? { definitionId: definition.statementId, distanceId: readers[0]!.statementId, railId } : null;
+};
+
+/** Source-side scalar edges survive even when none of this Module can yet be
+ * materialized. Only the separately proven pathDistance can admit the
+ * segment marker. Once admitted, each ordinary authored scalar read of this
+ * exact Module contributes to the transitive closure, including geometry
+ * builtins and numeric properties in consumers downstream of that distance. */
+const authoredModuleScalarEdges = (root: ModuleRuntimeDocument, closure: ScalarClosure) => {
+  const definition = root.moduleSemanticAnalysis.definitionsByStatementId.get(closure.definitionId);
+  const edges: { consumer: string; producer: string; key: string }[] = [];
+  if (!definition) return edges;
+  const ids = root.statementIdByStatementIndex;
+  const members = new Set(definition.bodyStatementIds);
+  const proven = (target: {
+    statementIndex: number; statementId: string; identity?: { documentId: string; localIdentity: string }
+  }) => ids.get(target.statementIndex) === target.statementId && members.has(target.statementId) &&
+    target.identity?.documentId === root.documentId && target.identity.localIdentity === target.statementId;
+  const addEdge = (consumer: string, producer: string, evidence: readonly unknown[]) =>
+    edges.push({ consumer, producer, key: JSON.stringify([consumer, producer, ...evidence]) });
+  const add = (consumer: string, expr: ModuleScalarExpressionSemantic) => {
+    for (const { target, span, resolution } of expr.references) {
+      if (resolution !== "resolved" || target?.kind !== "moduleLocal" || target.carryBindingId || !proven(target)) continue;
+      addEdge(consumer, target.statementId, ["moduleLocal", span]);
+    }
+    for (const { reference, span, builtinName, argumentIndex, expectedGeometryType, endpointKey } of expr.geometryBuiltinArguments) {
+      const target = reference.target;
+      if (reference.resolution !== "resolved" || target?.kind !== "sourceGeometry" || !proven(target)) continue;
+      addEdge(consumer, target.statementId, ["builtinArgument", span, builtinName, argumentIndex, expectedGeometryType,
+        endpointKey, target.category, target.stagePath, target.pointKey]);
+    }
+    for (const { resolution, target, span, property } of expr.geometryProperties) {
+      if (resolution !== "resolved" || target?.kind !== "sourceGeometryProperty" || !proven(target)) continue;
+      addEdge(consumer, target.statementId, ["geometryProperty", span, property, target.property,
+        target.category, target.stagePath, target.pointKey]);
+    }
+  };
+  for (const value of definition.localScalars) {
+    if (value.initializer && ids.get(value.statementIndex) === value.statementId) add(value.statementId, value.initializer);
+  }
+  for (const statement of definition.bodyStatements) {
+    if (ids.get(statement.statementIndex) !== statement.statementId) continue;
+    for (const site of statement.scalarExpressions) add(statement.statementId, site.expression);
+  }
+  return edges;
+};
+
 export const projectGraphUnassignedReferenceDraft = (
   authored: ParseDslResult,
   bindingAnalysis: CompiledDslDocument,
@@ -57,10 +171,14 @@ export const projectGraphUnassignedReferenceDraft = (
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number; lengthReceiver: boolean }[] = [];
+  let solePointMarker: { index: number; marker: GraphUnassignedReferenceTarget } | undefined;
   for (const [index, statement] of authored.statements.entries()) {
     if (statement.kind !== "moduleInstance" && statement.kind !== "element" && statement.kind !== "extract") continue;
     const markers = resolveGraphUnassignedReferences(authored, context, index);
     if (markers.length) {
+      if (markers.length === 1 && markers[0]!.label === "start" && statement.kind === "element") {
+        solePointMarker = { index, marker: markers[0]! };
+      }
       if (markers.some(marker => marker.authoredExampleStatementId)) authoredExampleSlots.add(index);
       const id = oldIds.get(index);
       if (!id) return;
@@ -159,6 +277,12 @@ export const projectGraphUnassignedReferenceDraft = (
     if (exportDocumentId === context.rootDocumentId) link(exportStatementId, consumerId);
   }
   const authoredEdges = authoredGeometryEdges(context);
+  const scalarClosure = seeds.size === 1 && markerRanges.length === 1 && solePointMarker
+    ? pathDistanceClosureForModuleSegment(authored, root, solePointMarker.index, solePointMarker.marker) : null;
+  const scalarEdges = scalarClosure ? authoredModuleScalarEdges(root, scalarClosure) : [];
+  if (scalarClosure && !scalarEdges.some(edge => edge.consumer === scalarClosure.distanceId &&
+      edge.producer === scalarClosure.railId)) return;
+  for (const { producer, consumer } of scalarEdges) link(producer, consumer);
   for (const { producer, consumer } of authoredEdges) link(producer, consumer);
   for (const edge of typed.edges) {
     const producer = oldIds.get(edge.to.statementIndex);
@@ -226,6 +350,10 @@ export const projectGraphUnassignedReferenceDraft = (
   const projectedContext = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph));
   if (!projectedContext.valid || JSON.stringify(authoredGeometryEdges(projectedContext).map(edge => edge.key).sort()) !==
     JSON.stringify(authoredEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort())) return;
+
+  const projectedDocument = projectedContext.documentFor(projectedContext.rootDocumentId);
+  if (scalarClosure && (!projectedDocument || JSON.stringify(authoredModuleScalarEdges(projectedDocument, scalarClosure).map(edge => edge.key).sort()) !==
+      JSON.stringify(scalarEdges.filter(edge => !excluded.has(edge.consumer)).map(edge => edge.key).sort()))) return;
 
   const exportKeys = (value: typeof root.moduleSemanticAnalysis, omit?: ReadonlySet<string>) => value.definitions.flatMap(definition =>
     definition.exports.flatMap(slot => omit?.has(slot.exportedStatementId) ? [] : [JSON.stringify([
