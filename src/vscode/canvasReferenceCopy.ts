@@ -2,7 +2,7 @@ import {
   formatDslReferencePath, moduleGeometryInterfaceTypeOfElement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalPath,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
-import type { ComputedGeometry } from "../types/geometry";
+import type { ComputedGeometry, EvaluationResult } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
 import { sourceReferenceBaseForProvenMember, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
@@ -241,11 +241,13 @@ export const canvasReferenceCopyBodyGeometrySupported = (geometry: ComputedGeome
   geometry.kind === "bezierCurve" || geometry.kind === "offsetLine" ||
   geometry.kind === "joinedPath" || geometry.kind === "polyline";
 
+type ExampleTailReceiver = Parameters<typeof resolveSourceLexicalPath>[2];
+
 /** Resolve the author-side occurrence for both Host-graph and local-frame
  * presentation. This does not prove a frame or authorize clipboard writes. */
 const resolveCanvasExampleTailPublicLine = (
   compiled: CompiledDslDocument, runtimeElementId: string
-): { occurrence: Extract<CanvasExampleCopyOccurrence, { exampleTailPublic: true }>; leaf: CanvasReferenceCopyLeaf } | null => {
+): { occurrence: Extract<CanvasExampleCopyOccurrence, { exampleTailPublic: true }>; leaf: CanvasReferenceCopyLeaf; receiver: ExampleTailReceiver; slot: { name: string; blockId: string; entryIndex: number; sourceSpans: string } } | null => {
   const namespace = compiled.sourceLexicalNamespace;
   const runtime = compiled.moduleRuntimeContext;
   const materialization = compiled.moduleMaterialization;
@@ -312,11 +314,15 @@ const resolveCanvasExampleTailPublicLine = (
   if (matches.length !== 1) return null;
   const authoredRoles = compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles;
   if (!authoredRoles) return null;
-  const reference = sourceReferenceBaseForProvenMember(receiver, matches[0]!.name, authoredRoles);
+  const exported = matches[0]!;
+  const sourceSlot = exported.sourceSlot!;
+  const reference = sourceReferenceBaseForProvenMember(receiver, exported.name, authoredRoles);
   if (!isCanonicalReferencePickReference(reference)) return null;
   const sourceText = referencePickAuthoredText(reference, undefined, authoredRoles);
   const presentation: ReferencePickCandidateOption = { kind: "geometry", label: sourceText, reference };
   return {
+    receiver, slot: { name: exported.name, blockId: sourceSlot.blockStatementId, entryIndex: sourceSlot.entryIndex,
+      sourceSpans: JSON.stringify([sourceSlot.namePhysicalSpan, sourceSlot.targetPhysicalSpan]) },
     occurrence: {
       exampleTailPublic: true, runtimeElementId, declarationIndex: origin.sourceStatementIndex,
       groupIndex: group.openingStatementIndex, exampleIndex: example.openingStatementIndex,
@@ -341,3 +347,76 @@ export const canvasExampleTailPublicLineCopyLeaf = (
   compiled: CompiledDslDocument, geometry: ComputedGeometry | undefined, runtimeElementId: string
 ): CanvasReferenceCopyLeaf | null => geometry?.kind === "line" && geometry.elementId === runtimeElementId
   ? canvasLocalExampleTailPublicLineCopyLeaf(compiled, runtimeElementId) : null;
+
+/** Prove the exact public slot against both lexical snapshots at their own
+ * Example tails. Projected indexes may differ; stable authored IDs do not. */
+export const canvasPartialExampleTailPublicLineCopyLeaf = (
+  authored: CompiledDslDocument, evaluation: EvaluationResult, runtimeElementId: string
+): CanvasReferenceCopyLeaf | null => {
+  const original = authored.moduleRuntimeContext;
+  const projection = authored.unassignedReferenceDraft;
+  const draft = projection?.compiled;
+  const graph = original?.graph;
+  const root = original?.documentFor(original.rootDocumentId);
+  const projected = draft?.moduleRuntimeContext?.graph;
+  if (authored.document !== null || !graph || !root || !projection || !draft?.document ||
+      root.source !== graph.rootSource || projected?.rootSource !== graph.rootSource ||
+      projected.dependencyFingerprints !== graph.dependencyFingerprints ||
+      draft.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
+      draft.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
+      draft.statementMap?.sourceRevision !== graph.rootSource.sourceRevision ||
+      evaluation.errors.length || evaluation.geometryValueErrors?.length ||
+      !evaluation.effectiveEnabledElementIds?.has(runtimeElementId) ||
+      !evaluation.effectiveVisibleElementIds?.has(runtimeElementId) ||
+      !evaluation.evaluatedElementIds?.has(runtimeElementId)) return null;
+  const geometry = evaluation.computedGeometry.get(runtimeElementId);
+  if (geometry?.kind !== "line" || geometry.elementId !== runtimeElementId) return null;
+  const result = resolveCanvasExampleTailPublicLine(draft, runtimeElementId);
+  const draftIds = draft.statementMap.statementIdByStatementIndex;
+  const markers = authored.graphUnassignedReferenceTargets;
+  const entry = markers?.size === 1 ? markers.entries().next().value : undefined;
+  const marker = entry?.[1].length === 1 ? entry[1][0] : undefined;
+  if (!result || !draftIds || !marker || !entry) return null;
+  const { exampleIndex, groupIndex, definitionIndex, instanceIndex, declarationIndex } = result.occurrence;
+  const originalIndex = (projectedIndex: number) => {
+    const id = draftIds.get(projectedIndex);
+    if (!id || projection.excludedStatementIds.has(id)) return undefined;
+    const matches = [...root.statementIdByStatementIndex].filter(([, authoredId]) => authoredId === id);
+    return matches.length === 1 ? matches[0]?.[0] : undefined;
+  };
+  const [exampleAt, groupAt, definitionAt, instanceAt, declarationAt] =
+    [exampleIndex, groupIndex, definitionIndex, instanceIndex, declarationIndex].map(originalIndex);
+  if (exampleAt === undefined || groupAt === undefined || definitionAt === undefined ||
+      instanceAt === undefined || declarationAt === undefined) return null;
+  const [example, group, definition, instance, declaration] =
+    [exampleAt, groupAt, definitionAt, instanceAt, declarationAt].map(index => root.statements[index]);
+  const head = root.statements[entry[0]];
+  const headId = root.statementIdByStatementIndex.get(entry[0]);
+  if (head?.kind !== "extract" || head.declaration !== "transformCopy" ||
+      marker.label !== "parts" || marker.geometryInterface !== "path" ||
+      marker.structuredSlot?.field !== "source" || !marker.structuredSlot.name ||
+      marker.authoredExampleStatementId !== draftIds.get(exampleIndex) ||
+      !headId || !projection.excludedStatementIds.has(headId) ||
+      example?.kind !== "example" || example.enclosing ||
+      group?.kind !== "group" || group.enclosing?.statementIndex !== exampleAt ||
+      instance?.kind !== "moduleInstance" || instance.enclosing?.statementIndex !== groupAt ||
+      definition?.kind !== "moduleDefinition" || declaration?.kind !== "element" ||
+      declaration.enclosing?.statementIndex !== definitionAt) return null;
+  const namespace = root.sourceLexicalNamespace;
+  const scope = [...namespace.scopeIndex.scopes.values()].find(scope => scope.kind === "example" && scope.openingStatementIndex === exampleAt);
+  if (scope?.kind !== "example" || scope.openingStatementIndex !== exampleAt) return null;
+  const receiver = resolveSourceLexicalPath(namespace, scope.exitStatementIndex, result.receiver);
+  if (receiver.kind !== "resolved" || receiver.declaration.kind !== "moduleInstance" ||
+      receiver.declaration.statementId !== draftIds.get(instanceIndex) ||
+      receiver.declaration.statementIndex !== instanceAt) return null;
+  const authoredInstance = root.moduleSemanticAnalysis.instancesByStatementId.get(receiver.declaration.statementId);
+  const callee = authoredInstance?.callee?.definitionIdentity;
+  const authoredDefinition = callee && root.moduleSemanticAnalysis.definitionsByStatementId.get(callee.localIdentity);
+  if (authoredInstance?.calleeResolution !== "resolved" || callee?.documentId !== graph.rootDocumentId ||
+      authoredDefinition?.statementId !== draftIds.get(definitionIndex)) return null;
+  const slots = authoredDefinition?.exports.filter(slot => slot.kind === "geometry" && slot.interfaceType === "line" &&
+    slot.exportedStatementId === draftIds.get(declarationIndex) && slot.name === result.slot.name &&
+    slot.sourceSlot?.blockStatementId === result.slot.blockId && slot.sourceSlot.entryIndex === result.slot.entryIndex &&
+    JSON.stringify([slot.sourceSlot.namePhysicalSpan, slot.sourceSlot.targetPhysicalSpan]) === result.slot.sourceSpans);
+  return slots?.length === 1 ? result.leaf : null;
+};

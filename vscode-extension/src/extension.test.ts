@@ -3156,7 +3156,8 @@ describe("VS Code production document lifecycle", () => {
     publicExampleCopy?: true;
     publicExampleLocal?: true;
     exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
-    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "pick-active" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
+    draftCopyProbe?: true;
+    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "private" | "chooser-cancel" | "pick-active" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
   };
   const registeredCanvasCases: RegisteredCanvasCase[] = [
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
@@ -3171,6 +3172,11 @@ describe("VS Code production document lifecycle", () => {
       name: `#2701 actual local Example public segment ${exampleCopyProbe}`, exampleCopyProbe,
       publicExampleCopy: true as const, publicExampleLocal: true as const,
       imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
+    ...(["fresh", "fresh-two", "saved", "source", "old-eval", "forged", "pick-active", "never-started",
+      "cancel-button", "restart", "stale-selection", "hidden", "private", "chooser-cancel", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
+      name: `#2701 draft Copy ${draftF12Probe}`, draftF12Probe, draftCopyProbe: true as const, imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
     ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "fresh-early-escape", "pick-active", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
       name: `#2699 actual draft Rail ${draftF12Probe}`, draftF12Probe, imported: true,
@@ -3210,7 +3216,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, exampleCopyProbe, publicExampleCopy, publicExampleLocal, draftF12Probe, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, exampleCopyProbe, publicExampleCopy, publicExampleLocal, draftF12Probe, draftCopyProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3247,9 +3253,11 @@ describe("VS Code production document lifecycle", () => {
         "  line Axis = segment(start:(5,-5), end:(5,5))",
         "  point Crossing = intersection(line1: Rail, line2: Axis, index: 0, extensions: false)"
       ] : [`  line Rail=segment(start:(X,31), end:(X+10,31)${draftF12Probe === "hidden" ? ", visible:false" : ""})`]),
+      ...(draftF12Probe === "private" ? [" line Secret=segment(start:(X,40), end:(X+10,40))"] : []),
       "  export { Out: Rail }", "}",
-      "example {", "  group One {", "    instance Demo = Face(X:14)", "  }",
-      "  group Two {", "    instance Demo = Face(X:47)", "  }",
+      "example {",
+      ...(!draftCopyProbe ? ["  group One {", "    instance Demo = Face(X:14)", "  }",
+        "  group Two {", "    instance Demo = Face(X:47)", "  }"] : []),
       "  group Work {", "    instance Demo = Face(X:81)", "    instance Saved = lib::M(y:48)",
       "    point A=coordinate(x:0,y:8)", "    line L=segment(start:(0,2),end:(10,2))",
       ...(draftF12Probe === "different-hole"
@@ -3257,7 +3265,14 @@ describe("VS Code production document lifecycle", () => {
         : [
           `    transformCopy Copy(startPoint: A, endPoint: A, parts: [Top: ${draftF12Probe === "complete" ? "L" : "<?>"}])`,
           "    point Dependent = offset(from: Copy.Top#start, dx: 0, dy: 0)"
-        ]), "  }", "}"
+        ]), "  }",
+      ...(draftCopyProbe ? ["  group One {", "    instance Demo = Face(X:14)", "  }",
+        "  group Two {", "    instance Demo = Face(X:47)", "  }",
+        "  line Axis1=segment(start:(17,27),end:(17,36),visible:false)",
+        "  line Axis2=segment(start:(50,27),end:(50,36),visible:false)",
+        "  point PastedOne=intersection(line1:One::Demo.Out,line2:Axis1,visible:false)",
+        "  point PastedTwo=intersection(line1:Two::Demo.Out,line2:Axis2,visible:false)"] : []),
+      "}"
     ].join("\n") : publicExampleCopy ? [
       "nui 1", ...(publicExampleLocal ? [] : ['import "./library.nui" as lib']),
       "line Rail = segment(start:(0,-20),end:(10,-20))",
@@ -3829,9 +3844,10 @@ describe("VS Code production document lifecycle", () => {
             expect(cyclic.document).toBeNull();
             expect(diagnostics.snapshot.diagnostics.some(d => d.severity === "error")).toBe(true);
             expect(diagnostics.snapshot.compiled?.unassignedReferenceDraft).toBeUndefined();
-            await act(async () => { focusCanvas(); await nativeF12(); });
+            await act(async () => { focusCanvas(); await (draftCopyProbe ? commandHandlerFor("nuinuiCAD.copyCanvasReference")!() : nativeF12()); });
             await settleDeliveredTransport();
             expect(editor.revealRange).not.toHaveBeenCalled();
+            expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
             expect(editor.edit).not.toHaveBeenCalled();
             expect(document.getText()).toBe(source);
             return;
@@ -3859,8 +3875,11 @@ describe("VS Code production document lifecycle", () => {
           const all = frame.computedGeometry.filter(shape => shape.kind === "line" && shape.name === "Rail");
           expect(new Set(all.map(shape => shape.elementId)).size).toBe(3);
           const selectedX = draftF12Probe === "fresh-two" ? 47 : 14;
-          const rail = all.find(shape => shape.kind === "line" && shape.start.x === selectedX);
-          const homonym = all.find(shape => shape.kind === "line" && shape.start.x !== selectedX);
+          const rail = draftF12Probe === "private"
+            ? frame.computedGeometry.find(shape => shape.kind === "line" && shape.name === "Secret" && shape.start.x === selectedX)
+            : all.find(shape => shape.kind === "line" && shape.start.x === selectedX);
+          const homonym = all.find(shape => shape.kind === "line" &&
+            (draftCopyProbe ? shape.start.x === (selectedX === 14 ? 47 : 14) : shape.start.x !== selectedX));
           if (!rail || !homonym) throw Error("Missing distinct Rail occurrences");
           const startDraftPick = async () => {
             const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "started").length;
@@ -3922,10 +3941,11 @@ describe("VS Code production document lifecycle", () => {
             if (draftF12Probe === "pick-active") {
               mocks.showTextDocument.mockClear();
               editor.revealRange.mockClear();
-              await act(async () => { focusCanvas(); await nativeF12(); });
+              await act(async () => { focusCanvas(); await (draftCopyProbe ? commandHandlerFor("nuinuiCAD.copyCanvasReference")!() : nativeF12()); });
               await settleDeliveredTransport();
               expect(mocks.showTextDocument).not.toHaveBeenCalled();
               expect(editor.revealRange).not.toHaveBeenCalled();
+              expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
               expect(editor.edit).not.toHaveBeenCalled();
               expect(document.getText()).toBe(source);
               expect(toHost.some(m => m.type === "referencePickResult" && (m.status === "confirmed" || m.status === "canceled"))).toBe(false);
@@ -3944,7 +3964,7 @@ describe("VS Code production document lifecycle", () => {
             opened === document && options.viewColumn === 3 ? focusSource() : undefined);
           editor.revealRange.mockClear();
           await act(async () => { focusCanvas(); });
-          const coords = worldToScreen({x:selectedX+5,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+          const coords = worldToScreen({x:selectedX+5,y:draftF12Probe === "private" ? 40 : 31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
           await act(async () => {
             fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:coords.x,clientY:coords.y,pointerId:2699});
             fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:coords.x,clientY:coords.y,pointerId:2699});
@@ -3952,16 +3972,100 @@ describe("VS Code production document lifecycle", () => {
           if (draftF12Probe === "hidden") {
             expect(frame.effectiveVisibleElementIds).not.toContain(rail.elementId);
             expect(useCadUiStore.getState().selectedElementId).not.toBe(rail.elementId);
-            await act(async () => { await nativeF12(); });
+            await act(async () => { await (draftCopyProbe ? commandHandlerFor("nuinuiCAD.copyCanvasReference")!() : nativeF12()); });
             await settleDeliveredTransport();
             expect(mocks.showTextDocument).not.toHaveBeenCalled();
             expect(editor.revealRange).not.toHaveBeenCalled();
+            expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
             expect(editor.edit).not.toHaveBeenCalled();
             expect(document.getText()).toBe(source);
             return;
           }
           await vi.waitFor(() => expect(useCadUiStore.getState().selectedElementId).toBe(rail.elementId));
           await settleDeliveredTransport();
+          if (draftCopyProbe) {
+            const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
+            if (draftF12Probe === "fresh" || draftF12Probe === "fresh-two") {
+              const root = semantic.snapshot.compiled!.moduleRuntimeContext!.documentFor(semantic.snapshot.graph.rootDocumentId)!;
+              const projection = semantic.snapshot.compiled!.unassignedReferenceDraft!.compiled;
+              const owner = (compiled: typeof root) => [...compiled.sourceLexicalNamespace.scopeIndex.scopes.values()]
+                .find(scope => scope.kind === "example")!.exitStatementIndex;
+              const projectedRoot = projection.moduleRuntimeContext!.documentFor(semantic.snapshot.graph.rootDocumentId)!;
+              expect(owner(root)).not.toBe(owner(projectedRoot));
+              const actual = frame.computedGeometry.flatMap(g =>
+                g.kind === "point" && ["PastedOne", "PastedTwo"].includes(g.name ?? "") ? [[g.name, g.x, g.y]] : []);
+              expect(actual).toEqual([["PastedOne", 17, 31], ["PastedTwo", 50, 31]]);
+            }
+            const unsupported = ["never-started", "cancel-button", "restart", "different-hole", "private"].includes(draftF12Probe);
+            if (unsupported || draftF12Probe === "forged" || draftF12Probe === "old-eval") {
+              if (!unsupported) {
+                const proof = toHost.findLast(m => m.type === "canvasReferenceCopyProof" && m.identity?.runtimeElementId === rail.elementId);
+                if (proof?.type !== "canvasReferenceCopyProof" || !proof.identity?.graph) throw Error("No current partial proof");
+                const generation = proof.generation + 1;
+                await act(async () => { await handle({ ...proof, generation, identity: { ...proof.identity, generation,
+                  runtimeElementId: draftF12Probe === "forged" ? homonym.elementId : rail.elementId,
+                  graph: { ...proof.identity!.graph!, evaluationRequestId: proof.identity!.graph!.evaluationRequestId -
+                    (draftF12Probe === "old-eval" ? 1 : 0) }
+                } }); });
+                await settleDeliveredTransport();
+              }
+              await act(async () => { await command(); });
+              await settleDeliveredTransport();
+              expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+              expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(document.getText()).toBe(source);
+              return;
+            }
+            const expectedText = draftF12Probe === "fresh-two" ? "Two::Demo.Out" : "One::Demo.Out";
+            await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
+            await act(async () => { await command(); });
+            const popup = await screen.findByRole("tree", { name: "Copy Reference" });
+            expect(within(popup).getByRole("heading", { name: expectedText })).toBeVisible();
+            expect(screen.getByText("Use inside this Example (at the end of the Example body)")).toBeVisible();
+            expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+            if (draftF12Probe === "chooser-cancel") {
+              await act(async () => { fireEvent.keyDown(popup, {key:"Escape",code:"Escape"}); });
+              await settleDeliveredTransport();
+              expect(screen.queryByRole("tree", { name: "Copy Reference" })).toBeNull();
+              expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(document.getText()).toBe(source);
+              return;
+            }
+            holdConfirm = ["saved", "source", "focus", "stale-selection"].includes(draftF12Probe);
+            await act(async () => { fireEvent.click(within(popup).getByRole("treeitem", { name: /Body Use inside this Example/ })); });
+            const changedSource = source + "\n// intervening Source edit";
+            if (holdConfirm) {
+              await vi.waitFor(() => expect(heldConfirm).toHaveLength(1));
+              if (draftF12Probe === "saved") await writeFile(libraryPath, library + "// intervening saved bytes\n");
+              else if (draftF12Probe === "focus") focusSource();
+              else if (draftF12Probe === "source") {
+                await act(async () => {
+                  document.setSourceText(changedSource); document.version++; document.isDirty=true; emitDocumentChange(document);
+                });
+              } else {
+                const point = worldToScreen({x:52,y:31},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+                const click = async () => act(async () => {
+                  fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:point.x,clientY:point.y,pointerId:2701});
+                  fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:point.x,clientY:point.y,pointerId:2701});
+                });
+                await click();
+                if (useCadUiStore.getState().selectedElementId !== homonym.elementId) await click();
+                await vi.waitFor(() => expect(useCadUiStore.getState().selectedElementId).toBe(homonym.elementId));
+              }
+              await settleDeliveredTransport();
+              holdConfirm = false;
+              await act(async () => { postToView(heldConfirm[0]!); });
+              await settleDeliveredTransport();
+              expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+            } else {
+              await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(expectedText));
+            }
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(document.getText()).toBe(draftF12Probe === "source" ? changedSource : source);
+            return;
+          }
           holdOrdinaryDefinitionResponse = !formal && !draftF12Probe.startsWith("fresh");
           await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasHasSelection")).toBe(true));
           await act(async () => { expect(await nativeF12()).toBe("nuinuiCAD.goToSourceDefinition"); });
