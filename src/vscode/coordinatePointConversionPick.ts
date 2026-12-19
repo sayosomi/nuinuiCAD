@@ -33,7 +33,7 @@ export const coordinatePointConversionBaseKeyForPick = ({
     if (!anchorEquals(candidate.anchor, anchor)) return false;
     if (!sourceText) return true;
     const candidateReference = session.targetIds
-      .map((targetId) => candidate.referencesByTargetId.get(targetId))
+      .map((targetId) => candidate.usesByTargetId.get(targetId)?.reference)
       .find((value) => value !== undefined);
     return sourceReferenceText(candidateReference ?? null, session.stagedAuthoredGeometry) === sourceText;
   })?.key ?? null;

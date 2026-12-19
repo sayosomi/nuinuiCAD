@@ -17677,6 +17677,47 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
+  it.each(["xy", "angle-distance"] as const)(
+    "#2617 preserves both selected points with a shared authored endpoint at two stages (%s)",
+    async mode => {
+      const source = [
+        "nui 1", "line L = segment(start: (0, 0), end: (100, 0))",
+        "point A = coordinate(x: 120, y: 30)", "reverse L()", "point B = coordinate(x: 20, y: 70)"
+      ].join("\n");
+      const { compileFreshCanonicalText } = await import("@nuinuicad/nui-language/document");
+      const { coordinatePointConversionBaseCandidates, planCoordinatePointConversion, applyCoordinatePointConversionPlan } =
+        await import("../../src/commands/coordinatePointConversion");
+      const document = compileFreshCanonicalText(source);
+      if (document.status === "fatal") throw new Error("Stage fixture must be valid.");
+      const [a, b] = ["A", "B"].map(name => document.doc.document.elements.find(element => element.name === name)!.id);
+      const rust = createRustStdioParityClient(process.cwd(), {
+        prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+      });
+      const evaluate = (doc: typeof document.doc) => evaluatePreparedRust(prepareRustEvaluation(doc.document.elements,
+        buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex })), rust.evaluateInput);
+      try {
+        const snapshot = { document, evaluation: await evaluate(document.doc) };
+        expect(snapshot.evaluation.errors).toEqual([]);
+        const targetIds = [a!, b!];
+        const base = coordinatePointConversionBaseCandidates({ snapshot, targetIds }).find(candidate => {
+          const reference = candidate.usesByTargetId.get(a!)?.reference;
+          return reference?.base === "L" && reference.pointKey === "end";
+        })!;
+        expect(base.usesByTargetId.get(a!)?.point).toMatchObject({ x: 100, y: 0 });
+        expect(base.usesByTargetId.get(b!)?.point).toMatchObject({ x: 0, y: 0 });
+        const result = applyCoordinatePointConversionPlan(planCoordinatePointConversion({ snapshot, targetIds, base, mode }), snapshot);
+        if (result.status !== "applied") throw new Error("One transaction must update both Source declarations.");
+        expect(result.document.sourceText.match(/from: L#end/g)).toHaveLength(2);
+        const after = await evaluate(result.document.doc);
+        expect(after.errors).toEqual([]);
+        expect(after.computedGeometry.get(a!)).toMatchObject({ x: expect.closeTo(120, 9), y: expect.closeTo(30, 9) });
+        expect(after.computedGeometry.get(b!)).toMatchObject({ x: expect.closeTo(20, 9), y: expect.closeTo(70, 9) });
+      } finally {
+        await rust.dispose();
+      }
+    }
+  );
+
   it.each([
     ["nuinuiCAD.convertPointToXYOffset", "xy"],
     ["nuinuiCAD.convertPointToAngleDistanceOffset", "angle-distance"]
@@ -18025,9 +18066,9 @@ describe("VS Code production document lifecycle", () => {
       const evaluation = await evaluate(compiled.doc);
       const snapshot = { document: compiled, evaluation };
       const candidates = coordinatePointConversionBaseCandidates({ snapshot, targetIds: [targetId] });
-      expect(candidates.some(candidate => candidate.referencesByTargetId.get(targetId)?.base === "Circular")).toBe(false);
+      expect(candidates.some(candidate => candidate.usesByTargetId.get(targetId)?.reference.base === "Circular")).toBe(false);
       const base = candidates.find(candidate => {
-        const reference = candidate.referencesByTargetId.get(targetId);
+        const reference = candidate.usesByTargetId.get(targetId)?.reference;
         return reference?.base === "Independent" && reference.pointKey === "end";
       })!;
       expect(base).toBeDefined();
