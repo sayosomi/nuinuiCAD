@@ -583,6 +583,10 @@ export const queryDslSourceValueStepIntent = (
       if (moduleIndex !== null && spec?.elementType === statement.type) {
         const options = statement.attrs.filter(attribute => {
           if (attribute.key !== "enabled" && attribute.key !== "visible") return false;
+          // The boolean target is a bare value. Existing numeric Step still
+          // owns number tokens inside an expression assigned to a gate.
+          const token = logical.logicalText.slice(attribute.valueStart, attribute.valueEnd);
+          if (token !== "false" && token !== "true") return false;
           const argument = [...spec.args, ...commonArgSpecs].find(arg => arg.arg === attribute.key);
           return argument && !argument.special &&
             commonParameterDefinitionFor(argument.parameterKey ?? argument.arg)?.kind === "boolean" &&
@@ -592,10 +596,8 @@ export const queryDslSourceValueStepIntent = (
         if (option) {
           const span = { start: option.valueStart, end: option.valueEnd };
           const range = physicalEditRange(compiled, statement, span);
-          const token = logical.logicalText.slice(span.start, span.end);
           if (options.length !== 1 || statement.attrs.filter(attr => attr.key === option.key).length !== 1 ||
-              (token !== "false" && token !== "true") || !range ||
-              !containsSelection(range, selection, source.normalizedSource.length)) return { kind: "noop" };
+              !range || !containsSelection(range, selection, source.normalizedSource.length)) return { kind: "noop" };
           const context = compiled.moduleRuntimeContext;
           if (!context && compiled.statements.some(item => item.kind === "import")) return { kind: "none", needsGraph: true };
           const ids = compiled.statementMap?.statementIdByStatementIndex;

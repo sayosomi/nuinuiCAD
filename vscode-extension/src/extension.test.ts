@@ -32518,16 +32518,18 @@ describe("#2643 registered Source Value Step on authored drawable boolean fields
     { scope: "Module", construction: "offset", key: "enabled", literal: "false", stale: "saved", noEdit: true },
     { scope: "Module", construction: "offset", key: "enabled", literal: "true", stale: "selection", noEdit: true },
     { scope: "Local", construction: "offset", key: "enabled", literal: "false" },
+    { scope: "Local", construction: "offset", key: "visible", literal: "1 == 1", selection: "first-number", nativeNumber: true, noEdit: true },
+    { scope: "Module", construction: "offset", key: "visible", literal: "1 == 1", selection: "first-number", nativeNumber: true, noEdit: true, backward: true },
   ] as const;
   type BooleanStepCase = {
     scope: "Module" | "Group" | "Instance" | "Local";
     construction: "from" | "offset"; key: string; literal: string;
-    selection?: "token" | "partial" | "comment";
-    backward?: boolean; noEdit?: true; stale?: "saved" | "selection";
+    selection?: "token" | "partial" | "comment" | "first-number";
+    backward?: boolean; noEdit?: true; stale?: "saved" | "selection"; nativeNumber?: true;
   };
 
   it.each<BooleanStepCase>(cases)("$scope $construction $key=$literal ($selection, $stale)", async ({
-    scope, construction, key, literal, selection, backward, noEdit, stale
+    scope, construction, key, literal, selection, backward, noEdit, stale, nativeNumber
   }) => {
     const local = scope === "Local", fileGroup = scope === "Group", instance = scope === "Instance";
     const option = `${key}: ${literal}`;
@@ -32611,8 +32613,10 @@ describe("#2643 registered Source Value Step on authored drawable boolean fields
         ? "nuinuiCAD.stepSourceValueBackward.keybinding" : "nuinuiCAD.stepSourceValueForward");
       if (!command) throw Error("Missing registered Source Value Step");
       await command();
-      expect(mocks.executeCommand.mock.calls.some(([command]) => String(command).startsWith("editor.action.inPlaceReplace"))).toBe(false);
+      const nativeSteps = mocks.executeCommand.mock.calls.filter(([command]) => String(command).startsWith("editor.action.inPlaceReplace"));
+      expect(nativeSteps).toEqual(nativeNumber ? [[backward ? "editor.action.inPlaceReplace.up" : "editor.action.inPlaceReplace.down"]] : []);
       if (noEdit) {
+        if (nativeNumber) expect(lookup).not.toHaveBeenCalled();
         if (stale) expect(lookup).toHaveBeenCalledExactlyOnceWith(native);
         expect(edits).toEqual([]);
         expect(doc.getText()).toBe(source);
