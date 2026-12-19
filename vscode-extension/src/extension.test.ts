@@ -33355,7 +33355,8 @@ it.each(["saved external", "same file only"] as const)(
   }
 });
 
-it.each([false, true])("#2647 opens native Copy Reference for the selected Example coordinate (saved import: %s)", async saved => {
+it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native Copy Reference for the selected Example coordinate (saved import: %s)", async savedMode => {
+  const saved = savedMode !== "none";
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2647-copy-example-"));
   const bin = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: bin });
@@ -33386,7 +33387,8 @@ it.each([false, true])("#2647 opens native Copy Reference for the selected Examp
   let panel: TestPanel | undefined;
   try {
     const source = [
-      "nui 1", ...(saved ? ['import "./lib.nui" as lib', "instance Saved = lib::Marker()"] : []),
+      "nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
+      ...(savedMode === "materialized" ? ["instance Saved = lib::Marker()"] : []),
       "module Helper() {", "  point Hidden = coordinate(x: 20, y: 20)", "}",
       "point ear_base = coordinate(x: -40, y: -30)", "example {",
       "  point ear_base = coordinate(x: 29, y: 47)", "}", ""
@@ -33445,6 +33447,14 @@ it.each([false, true])("#2647 opens native Copy Reference for the selected Examp
       expect(proof?.leaves.map(leaf => leaf.sourceText)).toEqual(["ear_base", "ear_base#x", "ear_base#y"]);
       expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true);
     });
+    const identity = toHost.findLast(message => message.type === "canvasReferenceCopyProof")?.identity;
+    if (!identity) throw Error("no published copy proof");
+    if (savedMode === "identity-only") {
+      expect(identity.localGraph).toBeDefined();
+      expect(identity.graph).toBeUndefined();
+    } else if (savedMode === "materialized") {
+      expect(identity.graph).toBeDefined();
+    }
     const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
     await act(async () => { await command(); });
     const canceled = await screen.findByRole("tree", { name: "Copy Reference" });

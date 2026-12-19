@@ -191,10 +191,10 @@ export const createCanvasReferenceCopyFeature = ({
     try {
       const identities = request.proof.batch?.identities ?? [request.proof.identity];
       const validated = new Set<string>();
-      const definitionScoped = !request.proof.batch &&
-        [...request.proof.leaves.values()].some(leaf => leaf.moduleDefinitionScope);
+      const sourceScoped = !request.proof.batch &&
+        [...request.proof.leaves.values()].some(leaf => leaf.moduleDefinitionScope || leaf.ownExampleCoordinate);
       for (const identity of identities) {
-        const graphBound = identity.graph || identity.staleGraph || ((identity.generated || definitionScoped) && identity.localGraph);
+        const graphBound = identity.graph || identity.staleGraph || ((identity.generated || sourceScoped) && identity.localGraph);
         if (graphBound) {
           const key = JSON.stringify([identity.hostDocumentUri, identity.documentVersion,
             "rootDocumentId" in graphBound ? graphBound.rootDocumentId : null,
@@ -271,12 +271,12 @@ export const createCanvasReferenceCopyFeature = ({
     const leaf = request.proof.leaves.get(message.leafKey);
     const batch = request.proof.batch;
     if (!leaf && !batch) return;
-    const { graph } = request.proof.identity;
+    const { graph, localGraph, staleGraph } = request.proof.identity;
     // A same-file Module or Example can still depend on saved imports. Check
     // them again after the Webview confirms the selection generation.
     const localModule = graph && graph.sourceDocumentId === graph.rootDocumentId && graph.instancePath.length === 1;
-    if (batch || localModule || (leaf?.ownExampleCoordinate && graph) || request.proof.identity.staleGraph ||
-        (leaf?.moduleDefinitionScope && (request.proof.identity.graph || request.proof.identity.localGraph))) {
+    const sourceScoped = leaf?.ownExampleCoordinate || leaf?.moduleDefinitionScope;
+    if (batch || localModule || staleGraph || (sourceScoped && (graph || localGraph))) {
       // A replay of Confirmed cannot bypass the final asynchronous saved-source
       // fence, and a rejected stale proof may not reach the OS clipboard.
       request.phase = "finalizing";
