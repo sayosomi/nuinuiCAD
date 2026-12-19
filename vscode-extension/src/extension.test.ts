@@ -2702,7 +2702,9 @@ describe("VS Code production document lifecycle", () => {
     const path = join(folder, "convert.nui");
     const source = [
       "nui 1", "point Base = coordinate(x: 10, y: 20)", "point Target = coordinate(x: 13, y: 24)",
-      overlap ? "point Other = coordinate(x: 16, y: 28)" : "point Other = coordinate(x: 80, y: 80)", ...(overlap ? ["line Use = segment(start: Target, end: Base)"] : []), ""
+      overlap ? "point Other = coordinate(x: 16, y: 28)" : "point Other = coordinate(x: 80, y: 80)",
+      // The coincident derived endpoint must be independent of either conversion target.
+      ...(overlap ? ["point Anchor = coordinate(x: 80, y: 80)", "line Use = segment(start: Anchor, end: Base)"] : []), ""
     ].join("\n");
     const doc = documentFor(path, `file://${path}`, source);
     doc.languageId = "nui";
@@ -3099,7 +3101,7 @@ describe("VS Code production document lifecycle", () => {
       expect(editor.edit.mock.calls[0]?.[1]).toEqual({ undoStopBefore: true, undoStopAfter: true });
       expect(doc.getText()).toContain(derived ? "point Target = coordinate(x: 13, y: 24)" :
         overlap ? "point Other = coordinate(x: 16, y: 28)" : "point Other = coordinate(x: 80, y: 80)");
-      if (overlap) expect(doc.getText()).toContain("line Use = segment(start: Target, end: Base)");
+      if (overlap) expect(doc.getText()).toContain("line Use = segment(start: Anchor, end: Base)");
       if (gesture === "Enter overlap" || nativeReturn) {
         const translated = doc.getText();
         for (const [bytes, reason] of [[source, 1], [translated, 2]] as const) {
