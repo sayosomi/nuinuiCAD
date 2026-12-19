@@ -69,9 +69,10 @@ export type CoordinatePointConversionBaseCandidate = {
   key: string;
   sourceElementId: ElementId;
   anchor: PointAnchor;
+  /** Representative Canvas marker only; do not use it for Source deltas. */
   point: ComputedPoint;
-  /** The legal source spelling can differ by target scope. */
-  referencesByTargetId: ReadonlyMap<ElementId, CanonicalGeometrySourceReference>;
+  /** Each written reference must use the geometry at its own Source stage. */
+  usesByTargetId: ReadonlyMap<ElementId, { reference: CanonicalGeometrySourceReference; point: ComputedPoint }>;
 };
 
 export type CoordinatePointConversionPlan = {
@@ -361,6 +362,9 @@ const legalCandidatesFor = (
   if (!pickTarget) return new Map();
   return new Map(
     referencePickCandidates({ compiled, evaluation: snapshot.evaluation, target: pickTarget, includeHidden: true,
+      // Convert is an authored replacement, so judge the reference that
+      // will be written, not the rendered row or its x/y position.
+      excludeCyclicSourceReferences: true,
       stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles })
       .flatMap((candidate) => candidate.options
         .filter((option): option is ReferencePickPointOption => option.kind === "point")
@@ -402,10 +406,10 @@ export const coordinatePointConversionBaseCandidates = ({
       sourceElementId: firstCandidate.sourceElementId,
       anchor: firstCandidate.option.anchor,
       point: firstCandidate.option.point,
-      referencesByTargetId: new Map(targets.map((target, index) => [
-        target.targetId,
-        candidateMaps[index]!.get(key)!.option.reference
-      ]))
+      usesByTargetId: new Map(targets.map((target, index) => {
+        const { reference, point } = candidateMaps[index]!.get(key)!.option;
+        return [target.targetId, { reference, point }];
+      }))
     }));
 };
 
@@ -658,12 +662,12 @@ export const planCoordinatePointConversion = ({
       skippedTargets.push({ targetId, reason: { code: "base-is-target", message: "対象点自身を基準点にはできません。" } });
       continue;
     }
-    const reference = currentBase.referencesByTargetId.get(targetId);
-    if (!reference || !Number.isFinite(currentBase.point.x) || !Number.isFinite(currentBase.point.y)) {
+    const use = currentBase.usesByTargetId.get(targetId);
+    if (!use || !Number.isFinite(use.point.x) || !Number.isFinite(use.point.y)) {
       skippedTargets.push({ targetId, reason: { code: "base-not-evaluated", message: "基準点の現在の評価座標がありません。" } });
       continue;
     }
-    const splice = rewriteStatement(snapshot, eligibility.target, currentBase.point, reference, mode);
+    const splice = rewriteStatement(snapshot, eligibility.target, use.point, use.reference, mode);
     if (!splice) {
       skippedTargets.push({ targetId, reason: { code: "source-rewrite-failed", message: "対象 statement を安全に書き換えられません。" } });
       continue;

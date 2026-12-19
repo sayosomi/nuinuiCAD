@@ -127,7 +127,7 @@ export const selectCoordinatePointConversionBase = (
   const candidate = session.baseCandidates.find((item) => item.key === baseKey);
   if (!candidate) return session;
   const reference = session.targetIds
-    .map((targetId) => candidate.referencesByTargetId.get(targetId))
+    .map((targetId) => candidate.usesByTargetId.get(targetId)?.reference)
     .find((value) => value !== undefined);
   return {
     ...session,
@@ -158,7 +158,7 @@ const suggestionFor = (
   candidate: CoordinatePointConversionBaseCandidate
 ): CoordinatePointConversionBaseSuggestion | null => {
   const reference = session.targetIds
-    .map((targetId) => candidate.referencesByTargetId.get(targetId))
+    .map((targetId) => candidate.usesByTargetId.get(targetId)?.reference)
     .find((value) => value !== undefined);
   const canonicalToken = sourceReferenceText(reference ?? null, session.stagedAuthoredGeometry);
   if (!canonicalToken) return null;
@@ -209,7 +209,7 @@ export const coordinatePointConversionBaseForInput = (
   if (!normalizedInput) return null;
   return session.baseCandidates.find((candidate) => {
     const reference = session.targetIds
-      .map((targetId) => candidate.referencesByTargetId.get(targetId))
+      .map((targetId) => candidate.usesByTargetId.get(targetId)?.reference)
       .find((value) => value !== undefined);
     const token = sourceReferenceText(reference ?? null, session.stagedAuthoredGeometry);
     if (!token) return false;
@@ -227,7 +227,7 @@ export const coordinatePointConversionReferenceSuggestions = (
   session: CoordinatePointConversionSession
 ): CoordinatePointConversionReferenceSuggestion[] => session.baseCandidates.flatMap((candidate) => {
   const reference = session.targetIds
-    .map((targetId) => candidate.referencesByTargetId.get(targetId))
+    .map((targetId) => candidate.usesByTargetId.get(targetId)?.reference)
     .find((value) => value !== undefined);
   const canonicalToken = sourceReferenceText(reference ?? null, session.stagedAuthoredGeometry);
   if (!canonicalToken || candidate.anchor.mode === "coordinate") return [];
