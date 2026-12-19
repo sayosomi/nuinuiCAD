@@ -31490,7 +31490,20 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       : "line Preview = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
     ...(reverseReveal ? [
       "layer Hide(visible: false)",
-      "line HiddenMirror in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])"
+      "layer Inlet(visible: false)",
+      "layer Alternate(visible: false)",
+      "line HiddenSource in Inlet = segment(start: (30, 80), end: (55, 80))",
+      "line AlternateSource in Alternate = segment(start: (40, 95), end: (55, 95))",
+      "line HiddenMirror in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [Right])",
+      "line FromHiddenSource = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource])",
+      "line Inactive in Hide = segment(start: (5, 33), end: (10, 33), enabled: false)",
+      "line Unshown in Hide = segment(start: (5, 36), end: (10, 36), visible: false)",
+      "line BothHidden in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource])",
+      "line Alternative in Hide = mirrorCopy(axis1: (0, 0), axis2: (0, 30), baseLines: [HiddenSource, AlternateSource])",
+      "group HiddenGroup {",
+      "  layer Inlet(visible: false)",
+      "  line Inner in Inlet = segment(start: (10, 120), end: (35, 120))",
+      "}",
     ] : [])
   ] : [
     "nui 1", 'import "./lib.nui" as lib', "module Face() {",
@@ -31687,12 +31700,35 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(await revealAt(source.lastIndexOf("[Right]") + 2)).toMatchObject({ status: "resolved" });
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
       const beforeFailure = useCadUiStore.getState().canvasViewport;
-      expect(await revealAt(source.indexOf("line HiddenMirror") + "line ".length))
-        .toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+      const failure = (name: string, kind = "line") => revealAt(source.indexOf(`${kind} ${name}`) + kind.length + 1);
+      const labels = async (name: string, kind?: string) => {
+        const result = await failure(name, kind);
+        expect(result).toMatchObject({ status: "failed", reason: "no-revealable-runtime-target" });
+        return result.status === "failed" ? result.hiddenLayers?.map(layer => layer.label) : undefined;
+      };
+      if (moduleReverseReveal) {
+        expect(await labels("HiddenMirror")).toEqual([expect.stringMatching(/Hide$/)]);
+      } else {
+        expect(await labels("HiddenMirror")).toEqual(["Hide"]);
+        expect(mocks.showErrorMessage).toHaveBeenLastCalledWith(
+          "The geometry is hidden by the following layer settings: “Hide”. Turn on “Hide” to reveal it."
+        );
+        expect(await labels("HiddenSource")).toEqual(["Inlet"]);
+        expect(await labels("FromHiddenSource")).toEqual(["Inlet"]);
+        expect(await labels("BothHidden")).toEqual(["Hide", "Inlet"]);
+        const alternative = await labels("Alternative");
+        expect(alternative).toHaveLength(2);
+        expect(alternative?.[0]).toBe("Hide");
+        expect(["Inlet", "Alternate"]).toContain(alternative?.[1]);
+        expect(await labels("HiddenGroup", "group")).toEqual(["Group HiddenGroup / Inlet"]);
+        expect(await labels("Inactive")).toBeUndefined();
+        expect(await labels("Unshown")).toBeUndefined();
+      }
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
       expect(useCadUiStore.getState().canvasViewport).toEqual(beforeFailure);
       expect(doc.getText()).toBe(source);
-      const edited = source.replace(moduleReverseReveal ? "baseLines: [Right, Upper]" : "baseLines: [Right, OverlapSource]", "baseLines: [Right]");
+      const edited = source.replace(moduleReverseReveal ? "baseLines: [Right, Upper]" : "baseLines: [Right, OverlapSource]", "baseLines: [Right]")
+        .replace("layer Hide(visible: false)", "layer Hide(visible: true)");
       await act(async () => {
         doc.setSourceText(edited);
         doc.version += 1;
@@ -31711,7 +31747,9 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       })));
       expect(useCadUiStore.getState().selectedElementIds).toEqual(atVersionTwo.selectedElementIds);
       expect(useCadUiStore.getState().canvasViewport).toEqual(atVersionTwo.canvasViewport);
+      expect(await revealAt(edited.indexOf("line HiddenMirror") + "line ".length)).toMatchObject({ status: "resolved" });
       expect(doc.getText()).toBe(edited);
+      expect(editor.edit).not.toHaveBeenCalled();
       expect(errors).toEqual([]);
       return;
     }

@@ -69,6 +69,7 @@ import {
 import { getSelectedElementIds } from "../commands/commandRuntime";
 import { replaceCanvasSelection, resolveOwningModuleInstanceId } from "../commands/selectionCommands";
 import { canvasObservationSnapshot } from "./canvasObservation";
+import { canvasRevealHiddenLayers } from "./canvasRevealHiddenLayers";
 import { canvasNavigationContainerTarget } from "./canvasNavigationContainerTarget";
 import {
   canvasModalCanvasCommandAllowed,
@@ -3421,13 +3422,6 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           evaluation: currentEvaluation,
           sourceVisibility: true
         });
-        const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
-          elements: runtimeElements,
-          evaluation: currentEvaluation,
-          moduleMaterialization: runtimeModuleMaterialization,
-          showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
-          canvasLayerPresentation: layerPresentation
-        });
         // Render-only mirrors may participate in Reveal for an exact authored
         // declaration. Graph-backed Module bodies require one current,
         // same-document owner; no matching by name or by a visible subset.
@@ -3455,40 +3449,77 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         const revealMirror = exactOwner
           ? runtimeElements.find(element => element.id === mirrorId && element.type === "symmetricCopyLine")
           : undefined;
-        const mirrorBounds = revealMirror && !canvasModalMode()
-          ? canvasPathSegmentsDrawingBounds(navigableMirrorCopyPreviewGroups(
-              revealMirror,
-              currentEvaluation,
-              effectiveCanvasVisibleElementIds({ elements: runtimeElements, evaluation: currentEvaluation, canvasLayerPresentation: layerPresentation })
-            ).flatMap(group => group.segments))
-          : null;
-        const revealEligibility = revealMirror && mirrorBounds
-          ? new Set([...selectionEligibleIds, revealMirror.id])
-          : selectionEligibleIds;
-        const revealPresentation = {
-          elements: runtimeElements,
-          effectiveVisibleElementIds,
-          effectiveEnabledElementIds,
-          selectionEligibleElementIds: revealEligibility
+        // The diagnostic replays this same presentation query, never the evaluator.
+        const resolveRevealForLayers = (layers: typeof layerPresentation) => {
+          const selectionEligibleIds = computeCanvasSelectionEligibleElementIds({
+            elements: runtimeElements,
+            evaluation: currentEvaluation,
+            moduleMaterialization: runtimeModuleMaterialization,
+            showCanvasPoints: useCadUiStore.getState().showCanvasPoints,
+            canvasLayerPresentation: layers
+          });
+          const mirrorBounds = revealMirror && !canvasModalMode()
+            ? canvasPathSegmentsDrawingBounds(navigableMirrorCopyPreviewGroups(
+                revealMirror,
+                currentEvaluation,
+                effectiveCanvasVisibleElementIds({ elements: runtimeElements, evaluation: currentEvaluation, canvasLayerPresentation: layers })
+              ).flatMap(group => group.segments))
+            : null;
+          const revealEligibility = revealMirror && mirrorBounds
+            ? new Set([...selectionEligibleIds, revealMirror.id])
+            : selectionEligibleIds;
+          const revealPresentation = {
+            elements: runtimeElements,
+            effectiveVisibleElementIds,
+            effectiveEnabledElementIds,
+            selectionEligibleElementIds: revealEligibility
+          };
+          const revealResult = graphBackedProjectedRequest
+            ? sourceTarget.target.kind === "semantic" && projectedSemantic
+              ? queryDslCanvasRevealRuntimeSemantic(sourceTarget.target, projectedSemantic, revealPresentation)
+              : queryDslCanvasRevealRuntimeStatementOwner({
+                  ...revealPresentation, candidates: runtimeProjection!.candidates
+                })
+            : queryDslCanvasRevealRuntimeTarget({
+                ...revealPresentation,
+                target: sourceTarget.target,
+                compiled: revealCompiled!,
+                moduleGeometryRuntime: current!.compiled.moduleGeometryRuntime
+              });
+          return { mirrorBounds, revealEligibility, revealResult };
         };
-        const revealResult = graphBackedProjectedRequest
-          ? sourceTarget.target.kind === "semantic" && projectedSemantic
-            ? queryDslCanvasRevealRuntimeSemantic(sourceTarget.target, projectedSemantic, revealPresentation)
-            : queryDslCanvasRevealRuntimeStatementOwner({
-                ...revealPresentation, candidates: runtimeProjection!.candidates
-              })
-          : queryDslCanvasRevealRuntimeTarget({
-              ...revealPresentation,
-              target: sourceTarget.target,
-              compiled: revealCompiled!,
-              moduleGeometryRuntime: current!.compiled.moduleGeometryRuntime
-            });
+        const { mirrorBounds, revealEligibility, revealResult } = resolveRevealForLayers(layerPresentation);
         if (revealResult.status === "failed") {
+          const hiddenLayers = revealResult.reason === "no-revealable-runtime-target" &&
+              !canvasModalMode() && currentEvaluation.computedGeometry instanceof Map
+            ? canvasRevealHiddenLayers(layerPresentation, (layers) => {
+                const proposed = resolveRevealForLayers(layers);
+                if (proposed.revealResult.status !== "resolved" || proposed.revealResult.degradations.length > 0) return false;
+                const [id, ...otherIds] = proposed.revealResult.runtimeElementIds;
+                if (!id || otherIds.length || currentEvaluation.errors.some(error => error.elementId === id)) return false;
+                if (id === revealMirror?.id) return Boolean(proposed.mirrorBounds);
+                const container = canvasNavigationContainerTarget({
+                  runtimeElementIds: [id],
+                  elements: runtimeElements,
+                  evaluation: currentEvaluation,
+                  evaluationIsCurrent: currentEvaluationIsCurrent,
+                  moduleMaterialization: runtimeModuleMaterialization,
+                  canvasLayerPresentation: layers,
+                });
+                return container.status === "ready" || (container.status === "ordinary" &&
+                  Boolean(canvasElementDrawingBounds({
+                    elementId: id,
+                    elements: runtimeElements,
+                    evaluation: currentEvaluation
+                  })));
+              })
+            : undefined;
           api.postMessage({
             type: "canvasNavigationResult",
             requestId: message.requestId,
             status: "failed",
-            reason: revealResult.reason
+            reason: revealResult.reason,
+            ...(hiddenLayers ? { hiddenLayers } : {})
           });
           return;
         }
