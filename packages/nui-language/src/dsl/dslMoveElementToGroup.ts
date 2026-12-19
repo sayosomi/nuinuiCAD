@@ -156,15 +156,44 @@ const moduleRuntimeEntriesForSource = (compiled: CompiledDslDocument, statementI
     entry.origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId &&
     entry.origin.moduleDefinitionStatementId === moduleId && entry.sourceStatementId === statementId) ?? [];
 
-export type MoveElementDestination = { id: string | null; path: readonly string[]; moduleBody?: true };
+export type MoveElementDestination = { id: string | null; path: readonly string[]; moduleBody?: true; afterParent?: string };
 
-export const queryMoveElementDestinations = (
+/** One narrow promotion: cross only the old parent's own closing boundary.
+ * The parser finds both closes; intervening trivia remains with the parent. */
+const moduleBodyLiftAnchor = (compiled: CompiledDslDocument, target: MoveElementSource) => {
+  if (!target.subtreeStatementIndices || !target.module || target.groups.length !== 1) return null;
+  const parent = target.groups[0]!;
+  const owner = ordinaryOwner(compiled, parent.statementIndex);
+  const parentStatement = compiled.statements[parent.statementIndex];
+  const child = compiled.statements[target.statementIndex];
+  const map = compiled.statementMap;
+  const childClose = map?.statements[target.statementIndex]?.closeBraceLine;
+  const parentClose = map?.statements[parent.statementIndex]?.closeBraceLine;
+  const bodyClose = map?.statements[target.module.statementIndex]?.closeBraceLine;
+  if (!child || !authoredStaticGroup(child) || child.enclosing?.statementIndex !== parent.statementIndex ||
+      child.enclosing.branch !== "then" || map?.statementIdByStatementIndex?.get(parent.statementIndex) !== parent.id ||
+      !parentStatement || !authoredStaticGroup(parentStatement) || owner?.module?.id !== target.module.id ||
+      owner.groups.length || childClose === undefined || parentClose === undefined || bodyClose === undefined ||
+      childClose >= parentClose || parentClose >= bodyClose) return null;
+  const lines = compiled.spans.sourceMap.lexicalLines;
+  const braceOnly = (line: number) => lines[line - 1]?.code.trim() === "}";
+  if (!braceOnly(childClose) || !braceOnly(parentClose)) return null;
+  for (let line = childClose; line < parentClose - 1; line++) {
+    const lexical = lines[line];
+    if (!lexical || lexical.code.trim() || (lexical.text.trim() && !lexical.comments.length)) return null;
+  }
+  return { lineAfterParent: parentClose, parentLine: parentStatement.documentRange.startLine };
+};
+
+const structuralMoveElementDestinations = (
   compiled: CompiledDslDocument,
   target: MoveElementSource
 ): MoveElementDestination[] => {
   const currentId = target.groups.at(-1)?.id ?? null;
-  const destinations: MoveElementDestination[] = currentId === null || target.subtreeStatementIndices ? [] : [{ id: null, path: [],
-    ...(target.module ? { moduleBody: true } : {}) }];
+  const lift = moduleBodyLiftAnchor(compiled, target);
+  const destinations: MoveElementDestination[] =
+    (currentId !== null && !target.subtreeStatementIndices) || lift ? [{ id: null, path: [],
+      ...(target.module ? { moduleBody: true } : {}), ...(lift ? { afterParent: target.groups[0]!.name } : {}) }] : [];
   for (const declaration of compiled.sourceLexicalNamespace?.allDeclarations ?? []) {
     if (declaration.kind !== "group" || declaration.statementId === currentId) continue;
     const owner = ordinaryOwner(compiled, declaration.statementIndex);
@@ -180,6 +209,22 @@ export const queryMoveElementDestinations = (
   }
   return destinations;
 };
+
+/** Invoked command only. Do not advertise the body lift without the same
+ * semantic proof used again on confirmation. Preserve ordinary destinations. */
+export const queryMoveElementDestinations = (
+  compiled: CompiledDslDocument,
+  target: MoveElementSource,
+  onBodyLiftRefusal?: (parent: string, reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
+): MoveElementDestination[] => structuralMoveElementDestinations(compiled, target).filter(destination => {
+  const parent = destination.afterParent;
+  if (!parent) return true;
+  const revision = compiled.statementMap?.sourceRevision;
+  return revision !== undefined && planMoveElementReferenceProof(
+    { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
+    (reason, detail) => onBodyLiftRefusal?.(parent, reason, detail)
+  ) !== null;
+});
 
 type AuthoredLine = { oldIndex: number; text: string; offsetChanges: readonly { at: number; delta: number }[] };
 
@@ -228,13 +273,16 @@ const projectMove = (
   const groupInfo = destinationIndex == null ? undefined : map.statements[destinationIndex];
   const outer = target.groups[0];
   const outerInfo = outer && map.statements[outer.statementIndex];
-  const insertion = destinationId === null ? outerInfo?.closeBraceLine :
+  const lift = destinationId === null && target.subtreeStatementIndices ? moduleBodyLiftAnchor(compiled, target) : null;
+  if (destinationId === null && target.subtreeStatementIndices && !lift) return null;
+  const insertion = destinationId === null ? lift?.lineAfterParent ?? outerInfo?.closeBraceLine :
     groupInfo?.closeBraceLine === undefined ? undefined : groupInfo.closeBraceLine - 1;
   if (insertion === undefined || (start <= insertion && insertion <= end)) return null;
   const moduleInfo = target.module && map.statements[target.module.statementIndex];
   const moduleBodyIndent = moduleInfo
     ? (original[moduleInfo.line - 1]?.match(/^[ \t]*/)?.[0] ?? "") + DSL_INDENT : "";
-  const destinationIndent = destinationId === null ? moduleBodyIndent :
+  const destinationIndent = destinationId === null
+    ? lift ? (original[lift.parentLine - 1]?.match(/^[ \t]*/)?.[0] ?? moduleBodyIndent) : moduleBodyIndent :
     (original[(groupInfo?.line ?? 0) - 1]?.match(/^[ \t]*/)?.[0] ?? "") + DSL_INDENT;
 
   const oldStarts = lineOffsets(original);
@@ -624,6 +672,9 @@ const moduleMoveRuntimeRefusal = (
     entry.origin?.sourceIdentity, entry.origin?.moduleDefinitionIdentity, entry.origin?.callerModuleDefinitionIdentity
   ]));
   const resultingEntries = moduleRuntimeEntriesForSource(next, target.statementId, module.id);
+  const bodyLift = Boolean(target.subtreeStatementIndices) && destinationId === null;
+  if (bodyLift && (oldPlan.executionStatements.some(entry => moved.has(entry.runtimeElementId) && !entry.sourceBlockChild) ||
+      resultingEntries.some(entry => entry.sourceBlockChild))) return "module-execution";
   if (resultingEntries.some(entry => {
     const parent = entry.parentGroupId ? newPlan.originByRuntimeElementId.get(entry.parentGroupId) : undefined;
     return !parent || (destinationId !== null
@@ -886,7 +937,7 @@ export const planMoveElementReferenceProof = (
       compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
       (target.module ? ordinaryOwner(compiled, target.statementIndex)?.module?.id !== target.module.id ||
         !target.runtimeElementIds?.length : compiled.statementMap?.elementIdByStatementIndex.get(target.statementIndex) !== target.elementId) ||
-      !queryMoveElementDestinations(compiled, target).some(destination => destination.id === destinationId)) return reject("stale");
+      !structuralMoveElementDestinations(compiled, target).some(destination => destination.id === destinationId)) return reject("stale");
   // Identical static edges cannot prove the order of an executed root program.
   // The ordinary Source planner deliberately does not simulate ordered execution.
   if (!target.module && compiled.bindingVersions?.requiresExecutionOrdering) return reject("dependent-operation");

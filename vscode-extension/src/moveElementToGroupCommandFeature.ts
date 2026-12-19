@@ -88,33 +88,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         warn("No editable ordinary drawable declaration was proven at the caret.", "カーソル位置で移動できる通常の図形宣言を確認できませんでした。");
         return;
       }
-      const choices = queryMoveElementDestinations(compiled, target).map(destination => ({
-        destination,
-        label: destination.path.length ? destination.path.join(" › ")
-          : destination.moduleBody ? (ja ? "Module本体（グループ外）" : "Module body (outside groups)")
-          : ja ? "ルート（グループ外）" : "Root (outside groups)"
-      }));
-      if (!choices.length) {
-        if (target.subtreeStatementIndices) {
-          warn("There is no immediately preceding sibling Group in this Module. Nothing was moved.",
-            "同じModule内の同じ親に、直前の移動先グループがありません。変更はありません。");
-        } else {
-          warn("There is no other ordinary group in this file.", "このファイルに別の移動先グループはありません。");
-        }
-        return;
-      }
-      const picked = await nativeShowQuickPick(choices, {
-        placeHolder: ja ? "移動先のグループを選ぶ" : "Choose the destination group"
-      });
-      if (!picked) return;
-      if (!choices.includes(picked) || !current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();
-      let refusal: MoveElementRefusal | undefined;
-      let detail: MoveElementRefusalDetail | undefined;
-      const plan = planMoveElementReferenceProof(source, compiled, target, picked.destination.id, (reason, site) => {
-        refusal = reason;
-        detail = site;
-      });
-      if (!plan) {
+      const warnRefusal = (refusal?: MoveElementRefusal, detail?: MoveElementRefusalDetail, parent?: string) => {
         if (refusal === "stale") return stale();
         if (detail) {
           const position = document.positionAt(rawOffsetFromNormalized(raw, detail.from));
@@ -148,9 +122,43 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           diagnostic: ["An affected Source site has a diagnostic, or an existing diagnostic would change.", "影響範囲に診断があるか、移動すると既存の診断が変わります。"]
         };
         const [en, jp] = why[refusal ?? "reference"];
-        warn(`${en} Nothing was changed.`, `${jp} 変更はありません。`);
+        warn(
+          `${parent ? `Module body after “${parent}”: ` : ""}${en} Nothing was changed.`,
+          `${parent ? `「${parent}」の直後のModule本体: ` : ""}${jp} 変更はありません。`
+        );
+      };
+      let liftRefusal: { parent: string; reason: MoveElementRefusal; detail?: MoveElementRefusalDetail } | undefined;
+      const choices = queryMoveElementDestinations(compiled, target, (parent, reason, detail) => {
+        liftRefusal = { parent, reason, detail };
+      }).map(destination => ({
+        destination,
+        label: destination.path.length ? destination.path.join(" › ")
+          : destination.afterParent ? (ja ? `Module本体（「${destination.afterParent}」の直後）` : `Module body (after “${destination.afterParent}”)`)
+          : destination.moduleBody ? (ja ? "Module本体（グループ外）" : "Module body (outside groups)")
+          : ja ? "ルート（グループ外）" : "Root (outside groups)"
+      }));
+      if (!choices.length) {
+        if (liftRefusal) return warnRefusal(liftRefusal.reason, liftRefusal.detail, liftRefusal.parent);
+        if (target.subtreeStatementIndices) {
+          warn("There is no eligible preceding sibling Group or verified Module body position after the parent. Nothing was moved.",
+            "直前の兄弟グループか、親の直後のModule本体に、安全な移動先を確認できませんでした。変更はありません。");
+        } else {
+          warn("There is no other ordinary group in this file.", "このファイルに別の移動先グループはありません。");
+        }
         return;
       }
+      const picked = await nativeShowQuickPick(choices, {
+        placeHolder: ja ? "移動先のグループを選ぶ" : "Choose the destination group"
+      });
+      if (!picked) return;
+      if (!choices.includes(picked) || !current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();
+      let refusal: MoveElementRefusal | undefined;
+      let detail: MoveElementRefusalDetail | undefined;
+      const plan = planMoveElementReferenceProof(source, compiled, target, picked.destination.id, (reason, site) => {
+        refusal = reason;
+        detail = site;
+      });
+      if (!plan) return warnRefusal(refusal, detail);
       const runtimeIds = target.runtimeElementIds ?? [target.elementId];
       const layersBefore = runtimeIds.map(id => layerFor(compiled!, id));
       const layersAfter = runtimeIds.map(id => layerFor(plan.candidate, id));

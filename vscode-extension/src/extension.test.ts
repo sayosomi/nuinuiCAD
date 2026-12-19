@@ -27845,6 +27845,161 @@ describe("#2565 registered Move to Another Group", () => {
     }
   );
 
+  it.each(["safe", "early", "layer", "style", "visible", "stale", "foreign", "collision", "collision-ja", "public", "nested", "sibling only"] as const)(
+    "#2714 registered Module-body Group lift: %s", async testCase => {
+      const scenario = testCase === "collision-ja" ? "collision" : testCase;
+      if (testCase === "collision-ja") mocks.displayLanguage = "ja";
+      const box = [
+        "    group Box {  \t", "// internal column-zero comment  \t", "      // internal owned comment  \t",
+        "      point Tip = offset(from: Origin, dx: 2, dy: 3)", "      group Sub {",
+        "        line Edge = segment(start: Tip, end: (20, 0))",
+        '        text Caption = label(anchor: Tip, text: "tip", size: 2)', "      }", "    }  \t"
+      ];
+      const head = [
+        "nui 1", 'import "./lib.nui" as lib', "module Face(X: number) {", "  layer Common",
+        "  style Guide {", "    width: 3px,", "  }", "  instance Seed = lib::Seed(X: X)",
+        "  point Origin = coordinate(x: 100, y: 200)",
+        "  group Seam" + ((scenario === "layer" || scenario === "sibling only") ? " in Common" : scenario === "style" ? "[Guide]" :
+          scenario === "visible" ? "(visible: false)" : "") + " {",
+        "    point Origin = offset(from: Seed.Anchor, dx: 0, dy: 0)"
+      ];
+      const close = ["    // belongs to Seam  \t", "  } // Seam closing comment  \t"];
+      const tail = [
+        "  \t", `  point Read = offset(from: Seam::${scenario === "nested" ? "Wrapper::" : ""}Box::Tip, dx: 1, dy: 0)`,
+        "  line After = segment(start: Read, end: (30, 0))", "}",
+        ...(scenario === "foreign" ? ["module Other() {", "  group Decoy {", "    point Tip = coordinate(x: 100, y: 200)", "  }", "}"] : []),
+        "group Sheet {", "  instance One = Face(X: 2)", "  instance Two = Face(X: 7)", "}",
+        "layout L {", "  place Sheet(at: (0, 0))", "}",
+        "svg Vector(layout: L, layers: [default], margin: 1)",
+        "print Paper(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 0)",
+        "example {", "  point PreviewOnly = coordinate(x: 91, y: 2)", "}", ""
+      ];
+      const source = [
+        ...head, ...(scenario === "sibling only" ? ["    group Dest {", "      point Mark = coordinate(x: 40, y: 20)", "    }"] : []),
+        ...(scenario === "nested" ? ["    group Wrapper {"] : []), ...box,
+        ...(scenario === "nested" ? ["    }"] : []),
+        ...(scenario === "early" ? ["    point Later = coordinate(x: 80, y: 2)"] : []),
+        ...close,
+        ...(scenario === "collision" ? ["  group Box {", "    point Decoy = coordinate(x: 80, y: 2)", "  }"] : []),
+        ...(scenario === "public" ? ["  export { Result: Seam::Box::Tip }"] : []), ...tail
+      ].join("\r\n");
+      const expected = [...head, ...close, ...box.map(line => line.startsWith("//") ? line :
+        line.slice(2).replace("from: Origin", "from: Seam::Origin")), ...tail.map(line =>
+          line.replace("from: Seam::Box::Tip", "from: Box::Tip"))].join("\r\n");
+      const library = "nui 1\nexport module Seed(X: number) {\n point Anchor = coordinate(x: X, y: 0)\n export { Anchor }\n}\n";
+      await inRegisteredHost(async ({ doc, editor, libPath, command, host }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const capture = (raw: string) => vi.waitFor(async () => {
+          const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          const current = host.diagnosticsStateFor(native);
+          if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== raw.replace(/\r\n/g, "\n") ||
+              current.status !== "current" || current.owner !== "multi-document" || current.snapshot.compiled !== compiled) {
+            throw Error("Expected the current saved graph");
+          }
+          const formal = current.snapshot.formalOutput?.compiled;
+          if (!formal || !isLastGoodDslDocument(formal)) throw Error("Expected formal output graph");
+          return { compiled, formal };
+        });
+        const before = await capture(source);
+        mocks.showQuickPick.mockImplementationOnce(async (rows: readonly { label: string }[]) => {
+          expect(rows.map(row => row.label)).toEqual(scenario === "sibling only" ? ["Seam › Dest"] : ["Module body (after “Seam”)"]);
+          if (scenario === "sibling only") return undefined;
+          if (scenario === "stale") await writeFile(libPath, library + "// replaced during choice\n");
+          return rows[0];
+        });
+        await command();
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(["safe", "stale", "foreign", "sibling only"].includes(scenario) ? 1 : 0);
+        if (scenario !== "safe" && scenario !== "foreign") {
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(source);
+          if (scenario === "collision") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(testCase === "collision-ja"
+              ? "nuinuiCAD: 「Seam」の直後のModule本体: 移動先に同じ名前の宣言があります。 変更はありません。"
+              : "nuinuiCAD: Module body after “Seam”: The destination already has a declaration with this name. Nothing was changed.");
+          } else if (scenario === "layer" || scenario === "style" || scenario === "visible") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+              "nuinuiCAD: Module body after “Seam”: The move could not preserve visibility, enabled state, or an explicit Style or Layer. Nothing was changed.");
+          } else if (scenario === "public") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+              "nuinuiCAD: Module body after “Seam”: A dependent operation could not be preserved. Nothing was changed.");
+          } else if (scenario === "sibling only") {
+            expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+          } else if (scenario === "early" || scenario === "nested") {
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+              "nuinuiCAD: There is no eligible preceding sibling Group or verified Module body position after the parent. Nothing was moved.");
+          }
+          return;
+        }
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+        const changes = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
+          [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const).sort((a, b) => b[0] - a[0]);
+        const changed = changes.reduce((text, [from, to, replacement]) => text.slice(0, from) + replacement + text.slice(to), source);
+        expect(changed).toBe(expected);
+        expect(await readFile(libPath, "utf8")).toBe(library);
+        const { buildOutputPlan } = await import("../../src/output/outputCore");
+        const { canvasAuthoredPaintOrder } = await import("../../src/components/canvasDrawOrder");
+        const rust = createRustStdioParityClient(process.cwd(), {
+          prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+        });
+        try {
+          const evaluate = async ({ compiled, formal }: typeof before) => {
+            const run = async (document: typeof compiled) => {
+              const payload = await rust.evaluate(document.document.elements, buildEvaluationOptions({
+                compiledDocument: document, evaluationLimitIndex: document.document.evaluationLimitIndex
+              }));
+              expect(payload.errors).toEqual([]);
+              return payload;
+            };
+            const payload = await run(compiled);
+            const evaluation = evaluationPayloadToResult(payload);
+            const exported = evaluationPayloadToResult(await run(formal));
+            const output = [formal.document.svgOutputs[0]!, formal.document.printOutputs[0]!].map(spec => {
+              const plan = buildOutputPlan({ compiledDocument: formal, output: spec, evaluation: exported });
+              expect(plan.placements.some(placement => placement.drawables.length)).toBe(true);
+              return plan;
+            });
+            const endpoints = compiled.typedDependencyGraph?.edges.map(({ from, to, kind, requiredness, activation }) => {
+              const stable = (endpoint: typeof from) =>
+                Object.fromEntries(Object.entries(endpoint).filter(([key]) => key !== "statementIndex"));
+              return JSON.stringify([stable(from), stable(to), kind, requiredness, activation]);
+            }).sort();
+            const plan = compiled.moduleMaterialization!;
+            const rows = plan.executionStatements.map(row => ({
+              id: row.runtimeElementId, stage: plan.sourceExecutionPositionByRuntimeElementId.get(row.runtimeElementId),
+              parent: row.parentGroupId, child: row.sourceBlockChild,
+              origin: [row.origin?.kind, row.origin?.sourceIdentity, row.origin?.moduleDefinitionIdentity,
+                row.origin?.callerModuleDefinitionIdentity, row.runtimeInstancePath, row.conditionalBranch]
+            }));
+            const moved = compiled.document.elements.filter(element => element.name === "Box").map(element => element.id);
+            return {
+              rows, moved, endpoints, output, geometry: payload.computedGeometry, base: payload.instanceBaseGeometry,
+              order: compiled.document.elements.map(element => [element.id, element.type]),
+              hitOrder: [...evaluation.computedGeometry.keys()], paint: canvasAuthoredPaintOrder(compiled.document.elements, evaluation)
+            };
+          };
+          const original = await evaluate(before);
+          expect(original.geometry).toHaveLength(17);
+          expect(original.moved).toHaveLength(2);
+          for (const [bytes, reason] of [[changed, undefined], [source, 1], [changed, 2]] as const) {
+            doc.setSourceText(bytes); doc.version++; doc.isDirty = true; emitDocumentChange(doc, reason);
+            const result = await evaluate(await capture(bytes));
+            if (bytes === source) expect(result).toEqual(original);
+            else {
+              expect(result.rows.filter(row => !original.moved.includes(row.id))).toEqual(
+                original.rows.filter(row => !original.moved.includes(row.id)));
+              result.rows.forEach((row, index) => {
+                if (!original.moved.includes(row.id)) return;
+                expect(row).toEqual({ ...original.rows[index], parent: row.parent, child: false });
+                expect(row.parent).not.toBe(original.rows[index]!.parent);
+              });
+              expect({ ...result, rows: original.rows }).toEqual(original);
+            }
+          }
+        } finally { await rust.dispose(); }
+      }, source, true, { focus: "group Box", name: "Box", type: "group", library });
+    }
+  );
+
 });
 
 describe("#2570 S2a registered transformCopy slot command (contract fixture)", () => {
