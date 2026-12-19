@@ -195,6 +195,14 @@ it("#2403 transports only the caller name gate and keeps actual public and priva
   const seam = presentation.namedGroups?.find(group => group.name === "Seam");
   expect(seam?.rows).toHaveLength(5);
   expect(new Set(seam?.rows.map(row => row.id)).size).toBe(5);
+  // Five runtime rows, but only three authored destinations. Private and
+  // aliased public rows retain the same provenance through graph transport.
+  const definitions = seam?.rows.flatMap(row => row.definition ? [row.definition] : []) ?? [];
+  expect(definitions).toHaveLength(5);
+  expect(new Set(definitions.map(item => JSON.stringify([item.documentId, item.statementId]))).size).toBe(3);
+  expect(definitions.every(({ documentId, nameRange }) =>
+    (documentId === libraryId ? library : source).slice(nameRange.from, nameRange.to) === "Seam")).toBe(true);
+
   expect(seam?.rows.find(row => row.label === "A.Alias" || row.label === "::A.Alias"))
     .toMatchObject({ sourceVisible: false, effectiveSourceVisible: true, hasPublicOverride: true });
   const privateRows = seam?.rows.filter(row => row.sourceTarget === undefined) ?? [];

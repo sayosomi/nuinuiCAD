@@ -1189,6 +1189,39 @@ describe("VSCodeDrawingCanvas adapter", () => {
     expect(postLayerBindingDefinition.mock.calls).toEqual([expected, expected]);
   });
 
+  it("#2636 dispatches the named or exact local detail from the actual Canvas ribbon", () => {
+    const source = "nui 1\nlayer Seam(visible: true)\npoint Mark in Seam = coordinate(x: 0, y: 0)\n";
+    act(() => useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false }));
+    const state = useCadDocumentStore.getState();
+    const revision = state.doc.spans.sourceMap.sourceRevision;
+    const postLayerVisibilityEdit = vi.fn(), postLayerDeclarationDefinition = vi.fn();
+    const props = {
+      evaluation: emptyEvaluationResult(state.doc.document.elements),
+      canvasFocusRef: createRef<HTMLDivElement>(), postCanonicalSourceText: vi.fn(),
+      currentReferencePickAuthorityFor: () => null, postLayerVisibilityEdit, postLayerDeclarationDefinition
+    };
+    const canvas = render(<VSCodeDrawingCanvas {...props} />);
+    const overlay = () => mocks.hostAdapter?.renderHostOverlay?.({ width: 400, height: 300 }, { canvasModeChromeHeight: 0 });
+    const panel = render(<div className="canvas-viewport">{overlay()}</div>);
+    const action = { name: "Go to Layer Definition" };
+    const group = screen.getByRole("checkbox", { name: "Show all layers named Seam" });
+    fireEvent.contextMenu(group);
+    fireEvent.click(screen.getByRole("menuitem", action));
+    expect(postLayerDeclarationDefinition).toHaveBeenCalledExactlyOnceWith({ kind: "group", name: "Seam" }, revision, undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Individual layers for Seam" }));
+    fireEvent.contextMenu(screen.getByRole("checkbox", { name: "Show layer Seam" }));
+    const from = source.indexOf("Seam");
+    fireEvent.click(screen.getByRole("menuitem", action));
+    expect(postLayerDeclarationDefinition).toHaveBeenLastCalledWith({ kind: "row", name: "Seam", from, to: from + 4 }, revision, undefined);
+    canvas.rerender(<VSCodeDrawingCanvas {...props} compilerFailureMessage="stale" />);
+    panel.rerender(<div className="canvas-viewport">{overlay()}</div>);
+    fireEvent.contextMenu(group);
+    expect(screen.queryByRole("menuitem", action)).toBeNull();
+    expect(postLayerDeclarationDefinition).toHaveBeenCalledTimes(2);
+    expect(postLayerVisibilityEdit).not.toHaveBeenCalled();
+    expect(useCadDocumentStore.getState().sourceText).toBe(source);
+  });
+
   it("#2403 emits a single name setting from mixed, leaves Source untouched before echo, and refuses stale edits", () => {
     const source = [
       "nui 1", "layer Seam(visible: true)", "point A in Seam = coordinate(x: 0, y: 0)",

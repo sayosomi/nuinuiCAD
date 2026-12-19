@@ -1,3 +1,4 @@
+import type { CanvasLayerDefinitionSelection } from "../model/canvasLayerPresentation";
 import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import { readDslLocalPublicLayerResetWitness, type DslLayerVisibilityOperation,
   type DslLocalPublicLayerResetWitness } from "@nuinuicad/nui-language";
@@ -178,6 +179,7 @@ type VSCodeDrawingCanvasProps = {
   postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
   postLayerVisibilityEdit?: (operation: DslLayerVisibilityOperation, sourceRevision: number, graphRevision?: number,
     localPublicResetWitness?: DslLocalPublicLayerResetWitness) => void;
+  postLayerDeclarationDefinition?: (selection: CanvasLayerDefinitionSelection, sourceRevision: number, graphRevision?: number) => void;
   postLayerBindingDefinition?: (bindingId: string, sourceRevision: number, graphRevision?: number,
     localWitness?: VscodeCanvasLocalLayerBindingWitness) => void;
   postCanvasPointerPosition?: (pointer: VscodeCanvasPointer) => void;
@@ -278,6 +280,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     postCanvasCommit,
     postLayerVisibilityEdit,
     postLayerBindingDefinition,
+    postLayerDeclarationDefinition,
     postCanvasPointerPosition,
     canvasTheme = LEGACY_CANVAS_THEME,
     canvasGridSettings = DEFAULT_CANVAS_GRID_SETTINGS,
@@ -3014,6 +3017,15 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
               if (group?.setting === undefined) return;
               postCurrentLayerEdit({ targets: [{ kind: "name", name }], visible: true, resetToDefault: true });
             }}
+            onLayerDefinition={postLayerDeclarationDefinition && usableLayerSourceRevision !== undefined ? (target) => {
+              if ("rows" in target) {
+                postLayerDeclarationDefinition({ kind: "group", name: target.name }, usableLayerSourceRevision, usableLayerGraphRevision);
+              } else if (target.definition) {
+                postLayerDeclarationDefinition({ kind: "row", name: target.name, ...target.definition.nameRange,
+                  ...(usableLayerGraphRevision !== undefined ? { rowId: target.id } : {})
+                }, usableLayerSourceRevision, usableLayerGraphRevision);
+              }
+            } : undefined}
             onGroupDefinition={sourceMatchesLastGoodDocument ? (bindingId) => {
               const revision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
               if (revision !== undefined && !compilerEditingBlocked && !canvasPresentation.isPinned && sourceMatchesLastGoodDocument) {
@@ -3123,6 +3135,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       usableLayerSourceRevision,
       usableLayerGraphRevision,
       postLayerBindingDefinition,
+      postLayerDeclarationDefinition,
       sourceMatchesLastGoodDocument,
       executeRibbonCommand,
       onCanvasRibbonPositionCommit,

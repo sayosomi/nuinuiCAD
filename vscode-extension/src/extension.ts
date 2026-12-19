@@ -1,3 +1,4 @@
+import { showCanvasLayerDeclarationDefinition } from "./canvasLayerDeclarationDefinition";
 import { applyCanvasLayerVisibilityEdit } from "./canvasLayerVisibilityFeature";
 import {
   canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, resolveCanvasDisplayDefaults,
@@ -5233,6 +5234,46 @@ export const activate = (
       }
       if (message.type === "canvasNavigationResult") {
         handleCanvasNavigationResult(session, message);
+        return;
+      }
+      if (message.type === "canvasLayerDeclarationDefinition") {
+        const document = session.document;
+        const authority = readSourceConversionAuthority(document);
+        const panel = session.panel;
+        const tabs = vscode.window.tabGroups;
+        const originGroup = tabs.activeTabGroup;
+        const originTab = originGroup.activeTab;
+        if (!authority || !panel.active || !isNuiCanvasTab(originTab?.input)) return;
+        const originEditor = vscode.window.activeTextEditor ?? undefined;
+        let retired = false;
+        const observeDeparture = () => {
+          const editor = vscode.window.activeTextEditor ?? undefined;
+          // Quick Pick can temporarily take focus without changing the
+          // workbench's active tab or selecting another text editor.
+          retired ||= !panel.visible || !vscode.window.state.focused ||
+            tabs.activeTabGroup !== originGroup || originGroup.activeTab !== originTab ||
+            (editor !== undefined && editor !== originEditor);
+        };
+        const stillCurrent = () => {
+          observeDeparture();
+          return !retired && session.surfaceKind === "canvas" && session.document === document &&
+            sessions.get(session.documentUri, "canvas") === session && isOpenDocument(document) &&
+            message.documentUri === session.hostDocumentUri && message.documentVersion === document.version;
+        };
+        const observers = [
+          tabs.onDidChangeTabs(observeDeparture), tabs.onDidChangeTabGroups(observeDeparture),
+          vscode.window.onDidChangeActiveTextEditor(editor => {
+            if (editor !== undefined && editor !== originEditor) retired = true;
+            observeDeparture();
+          }),
+          vscode.window.onDidChangeWindowState(observeDeparture),
+          panel.onDidChangeViewState(observeDeparture)
+        ];
+        try {
+          await showCanvasLayerDeclarationDefinition(document, message, authority, stillCurrent, extensionDisplayLanguage());
+        } finally {
+          for (const observer of observers) observer.dispose();
+        }
         return;
       }
       if (message.type === "canvasLayerBindingDefinition") {
