@@ -27637,6 +27637,148 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  const groupedExampleSource = (kind: "point" | "line" | "path", occurrence: readonly string[]) => [
+    "nui 1", 'import "./lib.nui" as lib',
+    "point A = coordinate(x: 71, y: 17)",
+    "module Draft() {",
+    "group Sibling {", "  point A = coordinate(x: 81, y: 18)", "}",
+    "group Body {",
+    "  point A = coordinate(x: 0, y: 0)", "  point B = coordinate(x: 40, y: 0)",
+    ...(kind === "point" ? ["  line Rail = segment(start: <?>, end: B)"] : [
+      "  line Seed = segment(start: A, end: B)", `  ${kind} Rail = from(source: <?>)`
+    ]),
+    "}", "}",
+    "example {", ...occurrence, "  instance Saved = lib::Mark()", "}", ""
+  ].join("\n");
+
+  it.each([
+    { kind: "point", groups: ["Outer"], replacement: "A", key: "start" },
+    { kind: "line", groups: ["Outer"], replacement: "Seed", key: "source" },
+    { kind: "path", groups: ["Outer", "Inner"], replacement: "Seed", key: "source" },
+  ] as const)("#2654 registered $kind slot uses the exact Module instance under Example $groups",
+    async ({ kind, groups, replacement, key }) => {
+      const source = groupedExampleSource(kind, [
+        ...groups.map(name => `group ${name} {`), "instance Preview = Draft()", ...groups.map(() => "}")
+      ]);
+      const completed = source.replace("<?>", replacement);
+      const evaluate = async (compiled: LastGoodDslDocument, rust: ReturnType<typeof createRustStdioParityClient>) => {
+        const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+        expect(result.errors).toEqual([]);
+        return [...result.computedGeometry.values()];
+      };
+      await setupNative(source, key, "<?>", async ({ doc, host, rust, run, proof, replies, emit, patches, undo, acknowledge, savedPath }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const diagnostics = host.diagnosticsStateFor(native);
+        if (diagnostics.status !== "current" || diagnostics.owner !== "multi-document") throw Error("Expected current saved graph");
+        expect(diagnostics.snapshot.formalOutput?.compiled?.unassignedReferenceDraft).toBeUndefined();
+        const snapshot = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
+        const draft = snapshot?.compiled.unassignedReferenceDraft;
+        if (!snapshot || !draft || !isLastGoodDslDocument(draft.compiled)) throw Error("Expected private grouped occurrence draft");
+        expect(snapshot.compiled.document).toBeNull();
+        const ownerIndex = snapshot.compiled.statements.findIndex(row => row.kind === "element" && row.name === "Rail");
+        const previewIndex = snapshot.compiled.statements.findIndex(row => row.kind === "moduleInstance" && row.name === "Preview");
+        const previewId = snapshot.compiled.statementMap?.statementIdByStatementIndex?.get(previewIndex);
+        expect(previewId).toBeDefined();
+        expect(snapshot.compiled.graphUnassignedReferenceTargets?.get(ownerIndex)?.map(target => target.exampleInstanceIds))
+          .toEqual([[previewId]]);
+        expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toEqual(diagnostics.snapshot.graph.dependencyFingerprints);
+        const before = await evaluate(draft.compiled, rust);
+        expect(before.some(g => g.name === "Rail")).toBe(false);
+        const independent = before.filter(g => g.name === "A" || g.name === "Fixed");
+        expect(independent).toEqual(expect.arrayContaining([
+          expect.objectContaining({ kind: "point", name: "A", x: 0, y: 0 }),
+          expect.objectContaining({ kind: "point", name: "A", x: 71, y: 17 }),
+          expect.objectContaining({ kind: "point", name: "A", x: 81, y: 18 }),
+          expect.objectContaining({ kind: "point", name: "Fixed", x: 31, y: 41 })
+        ]));
+        const open = async (previous?: number) => {
+          await run();
+          return vi.waitFor(() => {
+            const request = replies().findLast(msg => msg.type === "referencePickStartRequest");
+            const result = request?.graphSnapshot?.result;
+            if (request?.mode !== "target-bound" || result?.status !== "started" || result.requestId === previous)
+              throw Error("Expected current registered grouped Pick");
+            expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: kind });
+            return result;
+          });
+        };
+        let session = await open();
+        const select = () => {
+          const ref = session.candidateReferences.find(candidate => sourceReferenceText(candidate, true) === replacement);
+          if (!ref) throw Error("Missing exact in-Module candidate");
+          return ref;
+        };
+        const submit = async () => {
+          const ref = select();
+          await emit(session);
+          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [ref] });
+        };
+        expect(session.candidateReferences.some(ref => ref.base === "Fixed" || ref.authoredMember?.name === "Fixed")).toBe(false);
+        if (kind === "point") {
+          await emit(session);
+          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [{ base: "Saved.Fixed" }] });
+          expect(patches).toEqual([]);
+          session = await open(session.requestId);
+          await emit(session);
+          await emit({ ...session, status: "canceled" });
+          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [select()] });
+          expect(patches).toEqual([]);
+          session = await open(session.requestId);
+        }
+        await submit();
+        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: replacement }]));
+        expect(doc.getText()).toBe(completed);
+        const compiled = await vi.waitFor(async () => {
+          const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== completed)
+            throw Error("Expected completed grouped Module");
+          return current;
+        });
+        const after = await evaluate(compiled, rust);
+        expect(after.find(g => g.name === "Rail")).toMatchObject({ kind: "line", start: { x: 0, y: 0 }, end: { x: 40, y: 0 } });
+        expect(after.filter(g => g.name === "A" || g.name === "Fixed")).toEqual(independent);
+        await undo();
+        expect(doc.getText()).toBe(source);
+        if (kind === "point") {
+          await vi.waitFor(async () => expect((await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to))
+            ?.compiled.unassignedReferenceDraft).toBeDefined());
+          await acknowledge();
+          session = await open(session.requestId);
+          await emit(session);
+          await writeFile(savedPath, (await readFile(savedPath, "utf8")) + "// changed after Pick opened\n");
+          await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [select()] });
+          expect(patches).toEqual([{ ...proof, text: replacement }]);
+          expect(doc.getText()).toBe(source);
+        }
+      });
+      if (kind === "path") {
+        await setupNative(completed, completed.indexOf("source: Seed") + "source: ".length, replacement, async ({ doc, host, rust }) => {
+          const snapshot = await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+          const compiled = snapshot?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("Completed grouped Module did not reopen");
+          expect(compiled.unassignedReferenceDraft).toBeUndefined();
+          expect((await evaluate(compiled, rust)).find(g => g.name === "Rail"))
+            .toMatchObject({ kind: "line", start: { x: 0, y: 0 }, end: { x: 40, y: 0 } });
+        });
+      }
+    });
+
+  it.each([
+    ["same-name calls in sibling Groups", ["group Outer {", "instance Preview = Draft()", "}", "group Other {", "instance Preview = Draft()", "}"]],
+    ["a dynamic enclosing statement", ["if (true) {", "group Outer {", "instance Preview = Draft()", "}", "}"]],
+    ["no Example occurrence", ["point Independent = coordinate(x: 1, y: 2)"]]
+  ] as const)("#2654 does not open the bounded grouped slot with %s", async (_, instance) => {
+    const source = groupedExampleSource("point", instance);
+    await setupNative(source, "start", "<?>", async ({ doc, host, proof, run, replies, patches }) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      await run();
+      expect(replies().every(message => message.type !== "referencePickStartRequest" || !message.graphSnapshot)).toBe(true);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    });
+  });
+
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
     ...[false, true].flatMap(example => [0, 1, 2].map(depth =>

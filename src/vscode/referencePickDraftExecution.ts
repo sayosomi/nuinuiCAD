@@ -62,7 +62,8 @@ export const referencePickDraftExecutionFor = (compiled: CompiledDslDocument, ta
 };
 
 
-/** An editor-only draft occurrence is the direct Example call of this authored file, never an unrelated materialization. */
+/** Match an admitted authored Example call, never an unrelated materialization.
+ * Static Groups may enclose the call, but add no runtime Module instance hop. */
 export const referencePickDraftExampleOccurrenceMatches = (
   compiled: CompiledDslDocument | undefined,
   elementId: string,
