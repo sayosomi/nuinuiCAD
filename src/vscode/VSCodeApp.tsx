@@ -1,4 +1,5 @@
 import type { CanvasLayerDefinitionSelection } from "../model/canvasLayerPresentation";
+import { currentImmutableRevealLine, immutableRevealLineBounds } from "./canvasImmutableLineReveal";
 import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
@@ -45,7 +46,7 @@ import {
   queryDslCanvasSourceDefinition,
   sourceOwnerForRuntimeElementId
 } from "@nuinuicad/nui-language";
-import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
+import { projectDslRevealImmutableLine, queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import {
   queryDslCanvasRevealRuntimeSemantic,
   queryDslCanvasRevealRuntimeStatementOwner,
@@ -425,6 +426,20 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const canvasHistoryInFlightRef = useRef<CanvasHistoryInFlight | null>(null);
   const nextCanvasHistoryIdRef = useRef(0);
   const canvasFocusRef = useRef<HTMLDivElement>(null);
+  const [immutableLineReveal, setImmutableLineReveal] = useState<{
+    line: NonNullable<ReturnType<typeof currentImmutableRevealLine>>;
+    evaluation: EvaluationResult;
+    documentVersion: number;
+    graphRevision: number | null;
+    localGraph: boolean;
+  } | null>(null);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setImmutableLineReveal(null);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
   const drawingCanvasRef = useRef<VSCodeDrawingCanvasHandle>(null);
   const canvasPickModeActive = useCallback(
     () => Boolean(useCadUiStore.getState().activePickModeSession || drawingCanvasRef.current?.isReferencePickActive()),
@@ -3280,6 +3295,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "inlineModuleSelectionRequest") {
         handleInlineModuleSelectionRequest(message);
       } else if (message.type === "canvasNavigationRequest") {
+        setImmutableLineReveal(null);
         pendingCanvasFocusRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
         latestCanvasNavigationRequestRef.current = message.requestId;
@@ -3383,6 +3399,39 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         );
         if (!currentEvaluationIsCurrent) {
           deferredCanvasNavigationRequestRef.current = message;
+          return;
+        }
+
+        const localImmutableLine = !graphBackedRequest && !runtimePresentation && current
+          ? projectDslRevealImmutableLine({
+              target: sourceTarget.target, compiled: current.compiled,
+              moduleGeometryRuntime: current.compiled.moduleGeometryRuntime
+            }) : undefined;
+        const occurrence = graphBackedProjectedRequest ? projectedSemantic?.immutableLine : localImmutableLine;
+        if (occurrence !== undefined) {
+          const line = occurrence ? currentImmutableRevealLine(currentEvaluation, occurrence) : null;
+          const viewport = canvasFocusRef.current;
+          if (!line || !viewport) {
+            api.postMessage({ type: "canvasNavigationResult", requestId: message.requestId,
+              status: "failed", reason: "no-revealable-runtime-target" });
+            return;
+          }
+          const rect = viewport.getBoundingClientRect();
+          const uiState = useCadUiStore.getState();
+          const fittedViewport = fitCanvasViewportToBounds({
+            bounds: immutableRevealLineBounds(line),
+            size: { width: rect.width, height: rect.height },
+            currentZoom: uiState.canvasViewport.zoom,
+            paddingPx: CANVAS_FIT_PADDING_PX, maxZoom: MAX_CANVAS_ZOOM
+          });
+          if (fittedViewport) uiState.setCanvasViewport(fittedViewport);
+          const publication = multiDocumentGraphPublicationRef.current;
+          setImmutableLineReveal({ line, evaluation: currentEvaluation,
+            documentVersion: message.documentVersion, localGraph: !graphBackedRequest,
+            graphRevision: graphBackedRequest ? message.graphRevision
+              : publication?.status === "current" ? publication.graph.revision : null });
+          api.postMessage({ type: "canvasNavigationResult", requestId: message.requestId,
+            status: "resolved", degradations: [] });
           return;
         }
 
@@ -4104,6 +4153,29 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       ...(localWitness ? { localWitness, normalizedSource: source.normalizedSource } : {}) });
   }, [api]);
 
+  const currentImmutableLineReveal = immutableLineReveal &&
+    immutableLineReveal.documentVersion === latestHostDocumentVersion &&
+    (immutableLineReveal.localGraph
+      ? !multiDocumentRuntimePresentation &&
+        (immutableLineReveal.graphRevision === null ? multiDocumentGraphPublication === null
+          : multiDocumentGraphPublication?.status === "current" &&
+            multiDocumentGraphPublication.graph.valid &&
+            immutableLineReveal.graphRevision === multiDocumentGraphPublication.graph.revision) &&
+        evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision)
+      : immutableLineReveal.graphRevision !== null &&
+        immutableLineReveal.graphRevision === multiDocumentRuntimePresentation?.graphRevision &&
+        multiDocumentGraphPublication?.status === "current" &&
+        immutableLineReveal.graphRevision === multiDocumentGraphPublication.graph.revision &&
+        evaluationStateIsCurrentFor(evaluationState, immutableLineReveal.graphRevision)) &&
+    authoritativeHostSourceIsApplied &&
+    immutableLineReveal.evaluation === evaluationState.evaluation
+    ? immutableLineReveal.line : null;
+  useEffect(() => {
+    if (immutableLineReveal && !currentImmutableLineReveal) {
+      queueMicrotask(() => setImmutableLineReveal(value => value === immutableLineReveal ? null : value));
+    }
+  }, [immutableLineReveal, currentImmutableLineReveal]);
+
   const surfaceStyle = benchmarkConfig?.expectedRenderSurface
     ? {
         width: `${benchmarkConfig.expectedRenderSurface.cssWidthPx}px`,
@@ -4115,6 +4187,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     <main className="canvas-workspace" style={surfaceStyle}>
       <VSCodeDrawingCanvas
         ref={drawingCanvasRef}
+        immutableLineReveal={currentImmutableLineReveal}
         postLayerVisibilityEdit={postLayerVisibilityEdit}
         postLayerBindingDefinition={postLayerBindingDefinition}
         postLayerDeclarationDefinition={postLayerDeclarationDefinition}

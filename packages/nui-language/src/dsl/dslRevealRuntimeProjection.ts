@@ -1,3 +1,4 @@
+import type { GeometryValueOccurrence } from "../model/cadDocumentTypes";
 import type { ElementId, CadElement } from "../types/geometry";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { ModuleGeometryRuntimeCompilation } from "./moduleGeometryRuntime";
@@ -30,6 +31,8 @@ export type DslRevealRuntimeStatementOwnerProjection = Pick<DslRevealRuntimeProj
 /** Exact graph-side semantic projection; Canvas still owns live revealability. */
 export type DslRevealRuntimeSemanticProjection = DslRevealRuntimeProjection & {
   unresolvedCause: "ambiguous" | "unresolved";
+  /** null indicates an ambiguous or incomplete immutable-line occurrence. */
+  immutableLine?: GeometryValueOccurrence | null;
 };
 
 export type DslRevealRuntimeNavigationProjection =
@@ -75,12 +78,36 @@ const semanticInstancePaths = (
     .filter((entry) =>
       entry.type === "moduleInstance" &&
       entry.origin?.moduleDefinitionStatementId === definition.statementId &&
-      (!exact || !definition.identity ||
-        (entry.origin.moduleDefinitionIdentity?.documentId === definition.identity.documentId &&
-          entry.origin.moduleDefinitionIdentity.localIdentity === definition.identity.localIdentity))
+      (!exact || (definition.identity
+        ? entry.origin.moduleDefinitionIdentity?.documentId === definition.identity.documentId &&
+          entry.origin.moduleDefinitionIdentity.localIdentity === definition.identity.localIdentity
+        : analysis?.documentId === undefined || entry.origin.moduleDefinitionDocumentId === analysis.documentId))
     )
     .map((entry) => entry.instancePath) ?? [];
   return uniquePaths(paths);
+};
+
+/** Reuse the compiler's canonical lowering; never infer a value from a
+ * drawable owner, definition name, or a different live instance. */
+export const projectDslRevealImmutableLine = (
+  { target, compiled, moduleGeometryRuntime }: Omit<DslRevealRuntimeProjectionInput, "elements">
+): GeometryValueOccurrence | null | undefined => {
+  if (target.kind !== "semantic" || target.semantic.kind !== "geometry-reference") return undefined;
+  const reference = target.semantic.reference;
+  const destination = reference.target;
+  if (!destination || !["resolved", "deferred"].includes(reference.resolution)) return undefined;
+  if (reference.expectedGeometryKind !== "line") return undefined;
+  const lowered = semanticInstancePaths(compiled, target.semantic.sourceStatementIndex, true)
+    .map(path => moduleGeometryRuntime?.resolveBuiltinTarget(destination, path, "line"));
+  if (!lowered.some(item => item?.kind === "geometryValue")) {
+    // A known non-drawable line with no live occurrence is not permission
+    // to reveal its containing intersection as if it were the same value.
+    return destination.kind === "geometryValue" && destination.declaredInterfaceType === "line" &&
+      !destination.backingTarget ? null : undefined;
+  }
+  const only = lowered[0];
+  return lowered.length === 1 && only?.kind === "geometryValue" && !only.pointKey && (!only.stagePath || (only.stagePath.length === 1 && only.stagePath[0] === "final"))
+    ? only.occurrence : null;
 };
 
 const runtimeElementIdForSourceGeometry = (

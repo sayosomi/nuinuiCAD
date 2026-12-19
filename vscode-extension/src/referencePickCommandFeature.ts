@@ -13,6 +13,7 @@ import * as vscode from "vscode";
 import {
   projectDslRevealRuntimeStatementOwner,
   projectDslRevealRuntimeTarget,
+  projectDslRevealImmutableLine,
   queryDslCanvasRevealSourceTarget,
   sourceOwnerForRuntimeElementId,
   type CompiledDslDocument,
@@ -549,6 +550,9 @@ const revealFromCurrentGraphPublication = (
   });
   if (target.status !== "resolved") return null;
   const sourceTarget = target.target;
+  const immutableLine = projectDslRevealImmutableLine({
+    target: sourceTarget, compiled, moduleGeometryRuntime: compiled.moduleGeometryRuntime
+  });
   if (sourceTarget.kind === "semantic" && sourceTarget.semantic.kind === "geometry-reference" &&
       sourceTarget.semantic.exactOccurrence) {
     const projection = projectDslRevealRuntimeTarget({
@@ -570,6 +574,7 @@ const revealFromCurrentGraphPublication = (
         runtimeProjection: {
           candidates: [owner ? candidate : null],
           ownerCandidates: [],
+          ...(immutableLine === undefined ? {} : { immutableLine }),
           unresolvedCause: "unresolved"
         }
       }
@@ -583,7 +588,7 @@ const revealFromCurrentGraphPublication = (
   const ownerCandidates = id !== null ? [id] : isModuleBodyOwnerAt(compiled, ownerIndex, state.normalizedSourceOffset)
     ? rootModuleBodyIdsAt(authority, ownerIndex)
     : [];
-  if (ownerCandidates.length === 0) return null;
+  if (ownerCandidates.length === 0 && immutableLine === undefined) return null;
 
   let runtimeProjection: DslRevealRuntimeNavigationProjection = { candidates: ownerCandidates };
   if (sourceTarget.kind === "semantic") {
@@ -608,6 +613,7 @@ const revealFromCurrentGraphPublication = (
       candidates: directRootTarget ? candidates.map(candidate =>
         candidate !== null && (candidate === expectedDirectId || expectedBodyIds?.has(candidate)) ? candidate : null) : candidates,
       ownerCandidates,
+      ...(immutableLine === undefined ? {} : { immutableLine }),
       unresolvedCause: !destination || !["resolved", "deferred"].includes(reference.resolution)
         ? canvasRevealSemanticResolutionCause(sourceTarget.semantic, compiled)
         : "unresolved"
@@ -698,7 +704,10 @@ export const revealInCanvasSourceTargetForEditor = async (
             moduleGeometryRuntime: graphSemantic.compiled.moduleGeometryRuntime,
             elements: graphSemantic.compiled.document?.elements ?? []
           });
-          if (candidates.length === 1 && candidates[0]) return local;
+          if ((candidates.length === 1 && candidates[0]) || projectDslRevealImmutableLine({
+            target: graphTarget.target, compiled: graphSemantic.compiled,
+            moduleGeometryRuntime: graphSemantic.compiled.moduleGeometryRuntime
+          })) return local;
         }
       }
       if (semantic.exactOccurrence) return { status: "failed", reason: "source-mismatch" };

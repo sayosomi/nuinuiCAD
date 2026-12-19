@@ -31446,7 +31446,12 @@ it.each([
   }
 });
 
-it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit", "#2611 nested Module reveal", "#2611 ambiguous Module reveal"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit",
+  "#2611 nested Module reveal", "#2611 ambiguous Module reveal",
+  "#2615 root const", "#2615 Module Example const", "#2615 saved external const"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
+  const revealConst = kind.startsWith("#2615");
+  const externalConst = kind === "#2615 saved external const";
+  const exampleConst = kind === "#2615 Module Example const";
   const moduleReverseReveal = kind === "#2611 nested Module reveal";
   const ambiguousModuleReveal = kind === "#2611 ambiguous Module reveal";
   const reverseReveal = kind === "#2596 root reveal" || moduleReverseReveal || ambiguousModuleReveal;
@@ -31456,7 +31461,18 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-2558-host-canvas-")));
   const root = join(folder, "root.nui");
   const lib = join(folder, "lib.nui");
-  const source = (fitMirror ? [
+  const source = (revealConst ? [
+    "nui 1", ...(externalConst ? ['import "./lib.nui" as lib', "instance A = lib::Draft(y: 6)", "instance B = lib::Draft(y: 15)"] :
+      exampleConst ? ['import "./lib.nui" as lib', "module LocalFace() {",
+        "group FaceParts {", "const Local: line = segment(start: (2, 6), end: (14, 6))",
+        "line Ordinary = segment(start: (8, 0), end: (8, 22))",
+        "point Probe = intersection(line1: Local, line2: Ordinary, index: 0, extensions: false)",
+        "}", "}", "example {", "instance Face = LocalFace()", "instance Import = lib::Neighbor(dy: 15)", "}"] : [
+      "group G {", "const Local: line = segment(start: (2, 6), end: (14, 6))", "}"
+    ]),
+    ...(!exampleConst ? ["line Ordinary = segment(start: (8, 0), end: (8, 22))",
+      "point Probe = intersection(line1: " + (externalConst ? "A.Out" : "G::Local") + ", line2: Ordinary, index: 0, extensions: false)"] : [])
+  ] : fitMirror ? [
     "nui 1",
     "line Right = segment(start: (20, 10), end: (40, 10))",
     "line Upper = segment(start: (30, 55), end: (75, 55))",
@@ -31528,7 +31544,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       "  line Choice2 = segment(start: (-70, 140), end: (-90, 140))"
     ] : ["  instance External = lib::Neighbor(dy: 10)"]), "}"
   ]).join("\n");
-  const libSource = ["nui 1", "export module Neighbor(dy: number) {",
+  const libSource = externalConst ? [
+    "nui 1", "export module Draft(y: number) {", "group G {",
+    "const Local: line = segment(start: (2, y), end: (14, y))",
+    "}", "export { Out: G::Local }", "}"
+  ].join("\n") : ["nui 1", "export module Neighbor(dy: number) {",
     "  point AxisStart = coordinate(x: 0, y: 0)",
     "  point AxisEnd = coordinate(x: 0, y: 30)",
     "  line Other = segment(start: (70, dy), end: (90, dy))",
@@ -31609,6 +31629,68 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       });
       expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.disabled).toBe(false);
     };
+    if (revealConst) {
+      const payload = await vi.waitFor(() => {
+        expectCurrentFrame();
+        const message = toView.findLast(item => item.type === "rustEvaluationResponse");
+        if (message?.type !== "rustEvaluationResponse") throw Error("No native evaluation");
+        return message.payload as EvaluationPayload;
+      });
+      const line = payload.computedGeometryValues?.find(entry => entry.value.kind === "line" && entry.value.start.y === 6);
+      expect(line?.value).toMatchObject({ kind: "line", start: { x: 2, y: 6 }, end: { x: 14, y: 6 } });
+      if (externalConst) expect(payload.computedGeometryValues?.some(entry => entry.value.kind === "line" &&
+        entry.value.start.y === 15 && entry.occurrence.instancePath[0] !== line?.occurrence.instancePath[0])).toBe(true);
+      const revealAt = async (offset: number) => {
+        editor.selection.active = doc.positionAt(offset);
+        const from = toView.length;
+        await act(async () => {
+          await commandHandlerFor("nuinuiCAD.revealInCanvas")!();
+          await Promise.all([...pending]);
+        });
+        return vi.waitFor(() => {
+          const message = toView.slice(from).find(item => item.type === "canvasNavigationRequest");
+          if (message?.type !== "canvasNavigationRequest") throw Error("No registered Reveal request");
+          expect(toHost).toContainEqual(expect.objectContaining({
+            type: "canvasNavigationResult", requestId: message.requestId, status: "resolved"
+          }));
+          return message;
+        });
+      };
+      const offset = source.indexOf("line1: ") + "line1: ".length + (externalConst ? "A.".length : exampleConst ? 0 : "G::".length);
+      const selectBefore = useCadUiStore.getState().selectedElementIds;
+      const request = await revealAt(offset);
+      if (externalConst || exampleConst) expect("runtimeProjection" in request ? request.runtimeProjection : undefined).toMatchObject({ immutableLine: line?.occurrence });
+      await vi.waitFor(() => expect(toView).toContainEqual({ type: "focusCanvas", requestId: request.requestId }));
+      expect(useCadUiStore.getState().selectedElementIds).toEqual(selectBefore);
+      const overlay = () => mounted?.container.querySelector("[data-immutable-line-reveal]");
+      await vi.waitFor(() => expect(overlay()).not.toBeNull());
+      const centre = worldToScreen({ x: 8, y: 6 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      expect(centre.x).toBeCloseTo(250, 5);
+      expect(centre.y).toBeCloseTo(200, 5);
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+      expect(overlay()).toBeNull();
+      const fromLabel = await revealAt(source.indexOf("line1: ") + 1);
+      if (externalConst || exampleConst) {
+        expect("runtimeProjection" in fromLabel ? fromLabel.runtimeProjection : undefined).toMatchObject({ immutableLine: line?.occurrence });
+      }
+      await vi.waitFor(() => expect(overlay()).not.toBeNull());
+      const staleRequest = { ...request, requestId: request.requestId + 9000, documentVersion: request.documentVersion - 1 };
+      await act(async () => {
+        window.dispatchEvent(new MessageEvent("message", { data: staleRequest }));
+      });
+      expect(toHost).toContainEqual(expect.objectContaining({
+        type: "canvasNavigationResult", requestId: staleRequest.requestId, status: "failed", reason: "source-mismatch"
+      }));
+      expect(overlay()).toBeNull();
+      await revealAt(offset);
+      await vi.waitFor(() => expect(overlay()).not.toBeNull());
+      await revealAt(source.indexOf("line Ordinary") + "line ".length);
+      expect(overlay()).toBeNull();
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(source);
+      expect(errors).toEqual([]);
+      return;
+    }
     const owner = await vi.waitFor(() => {
       expectCurrentFrame();
       for (const message of [...toView].reverse()) {
