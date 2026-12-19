@@ -262,50 +262,49 @@ export const projectGraphUnassignedReferenceDraft = (
         edge.exportName === target.exportName && edge.argument === site.parameterKey && edge.from === site.span.start && edge.to === site.span.end);
       const edge = edges.length === 1 ? edges[0] : undefined;
       const instance = projectedContext.instanceFor(target.instanceIdentity);
-      const input = projected.moduleGeometryRuntime?.resolveInputTarget?.(target, []);
-      if (!edge || !instance || (input?.kind !== "drawable" && input?.kind !== "geometryValue") ||
-          input.pointKey !== target.pointKey ||
-          (target.stagePath && JSON.stringify(input.stagePath) !== JSON.stringify(target.stagePath)) ||
-          !isModuleGeometryInterfaceAssignable(input.geometryType, target.expectedInterfaceType ?? target.expectedGeometryKind)) return;
+      const binding = projected.moduleGeometryRuntime?.resolvePublishedGeometryInput?.(target, []);
+      if (!edge || !instance || !binding ||
+          binding.exported.exportedIdentity?.documentId !== edge.exportDocumentId ||
+          binding.exported.exportedIdentity.localIdentity !== edge.exportStatementId ||
+          binding.exported.ownerModuleDefinitionStatementId !== edge.exportDefinitionId) return;
       const path = projectedContext.runtimePathForInstance([], instance);
-      const samePath = (actual: readonly string[] | undefined) =>
-        actual?.length === path.length && path.every((part, ordinal) => actual[ordinal] === part);
-      const origin = input.kind === "drawable" ? projected.moduleMaterialization?.originByRuntimeElementId.get(input.elementId) : undefined;
-      if (origin?.kind === "moduleBody" && origin.sourceStatementId === edge.exportStatementId &&
-          origin.sourceDocumentId === edge.exportDocumentId && samePath(origin.runtimeInstancePath ?? origin.instancePath)) continue;
+      if (binding.instancePath.length !== path.length || path.some((part, ordinal) => binding.instancePath[ordinal] !== part)) return;
 
-      // Immutable local geometry can be published without a drawable. Keep
-      // checking the exact export slot, then follow its existing typed binding
-      // proof to a runtime value program or its already-materialized source.
-      // This is evidence for an occupied argument, not candidate authority.
-      const definition = projectedContext.definitionFor(instance.callee?.definitionIdentity);
-      const publication = definition?.exports.find(slot => slot.kind === "geometry" && slot.name === edge.exportName &&
-        slot.exportedIdentity?.documentId === edge.exportDocumentId && slot.exportedIdentity.localIdentity === edge.exportStatementId);
-      const publishedValue = publication?.kind === "geometry" && !publication.category &&
-        publication.sourceSlot?.targetStatementId === edge.exportStatementId && !publication.sourceSlot.geometryOperand
-        ? publication.backingTarget : undefined;
-      if (!definition || definition.identity?.documentId !== edge.exportDocumentId ||
-          definition.statementId !== edge.exportDefinitionId || publishedValue?.kind !== "geometryValue" ||
-          publishedValue.statementId !== edge.exportStatementId ||
-          publishedValue.ownerModuleDefinitionStatementId !== definition.statementId) return;
-      const backing = unwrapModuleGeometrySourceTarget(publishedValue).target;
-      if (backing.kind === "sourceGeometry" && origin?.kind === "moduleBody" &&
-          origin.sourceStatementId === backing.statementId && origin.sourceStatementIndex === backing.statementIndex &&
-          (!backing.identity || backing.identity.documentId === edge.exportDocumentId) &&
-          definition.bodyStatements.some(body => body.statementId === backing.statementId && body.statementIndex === backing.statementIndex) &&
-          origin.sourceDocumentId === edge.exportDocumentId && samePath(origin.runtimeInstancePath ?? origin.instancePath)) continue;
-      if (backing.kind !== "geometryValue" || input.kind !== "geometryValue" ||
-          backing.ownerModuleDefinitionStatementId !== definition.statementId ||
-          input.occurrence.sourceStatementId !== backing.statementId || !samePath(input.occurrence.instancePath) ||
-          input.occurrence.mappedMemberIndex !== undefined || input.occurrence.runtimeGeneration !== undefined ||
+      const input = binding.input;
+      const expected = target.expectedInterfaceType ?? target.expectedGeometryKind;
+      if (input.kind === "coordinate") {
+        // An inline coordinate can be an exact supplied point parameter. Its
+        // typed coordinate belongs to the canonical argument binding, not to
+        // a missing synthetic drawable or to the caller's argument spelling.
+        if (expected !== "point" || target.pointKey || target.stagePath?.length ||
+            binding.coordinate?.x?.type?.kind !== "number" || binding.coordinate.y?.type?.kind !== "number") return;
+        continue;
+      }
+      if ((input.kind !== "drawable" && input.kind !== "geometryValue") ||
+          (target.pointKey !== undefined && input.pointKey !== target.pointKey) ||
+          (target.stagePath && JSON.stringify(input.stagePath) !== JSON.stringify(target.stagePath)) ||
+          !isModuleGeometryInterfaceAssignable(input.geometryType, expected)) return;
+      const graph = projected.typedDependencyGraph;
+      if (!graph) return;
+      if (input.kind === "drawable") {
+        // Forwarded parameters can name a caller or sibling drawable. The
+        // binding proves its provenance; the retained graph proves that the
+        // resolved drawable and its exact requested stage still exist.
+        if (!projected.document.elements.some(element => element.id === input.elementId) ||
+            !graph.evaluationOrder.includes(input.elementId) ||
+            (input.stagePath?.length && !(input.stagePath.length === 1 && ["base", "final"].includes(input.stagePath[0]!)) &&
+              !graph.transformationPlans.some(plan => plan.outputStages.some(stage => stage.ownerId === input.elementId &&
+                JSON.stringify(stage.stagePath) === JSON.stringify(input.stagePath))))) return;
+        continue;
+      }
+      if (input.occurrence.mappedMemberIndex !== undefined || input.occurrence.runtimeGeneration !== undefined ||
           (input.stagePath?.length && (input.stagePath.length !== 1 || input.stagePath[0] !== "final"))) return;
-      const declaration = definition.localGeometryValues.find(value => value.statementId === backing.statementId &&
-        value.statementIndex === backing.statementIndex && value.declaredInterfaceType === backing.declaredInterfaceType);
       const key = geometryValueOccurrenceKey(input.occurrence);
       const program = projected.geometryValueProgram?.filter(entry => geometryValueOccurrenceKey(entry.occurrence) === key);
-      if (!declaration || program?.length !== 1 || program[0]?.sourceStatementId !== declaration.statementId ||
-          program[0].sourceStatementIndex !== declaration.statementIndex || program[0].declaredInterfaceType !== declaration.declaredInterfaceType ||
-          program[0].lazy || projected.typedDependencyGraph?.geometryValueExecutionPositionByOccurrence.get(key) !== program[0].executionPosition) return;
+      const value = program?.length === 1 ? program[0] : undefined;
+      if (!value || value.sourceStatementId !== input.occurrence.sourceStatementId || value.lazy ||
+          !isModuleGeometryInterfaceAssignable(value.declaredInterfaceType, input.pointKey ? "path" : expected) ||
+          graph.geometryValueExecutionPositionByOccurrence.get(key) !== value.executionPosition) return;
     }
   }
   return { compiled: projected, excludedStatementIds: excluded };

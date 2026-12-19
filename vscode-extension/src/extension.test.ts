@@ -27115,6 +27115,129 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  it.each([
+    "argument-drawable", "argument-const", "argument-coordinate", "argument-coordinate-formula", "argument-alias-chain",
+    "argument-line", "argument-line-endpoint", "argument-reversed-line", "argument-derived-line", "argument-imported",
+    "argument-point-part", "argument-path", "argument-optional", "argument-instance-view",
+    "publication-derived", "publication-parameter-endpoint", "nested-argument"
+  ] as const)("#2655 occupied binding across canonical value routes: %s", async mode => {
+    const lineParameter = ["argument-line", "argument-line-endpoint", "argument-reversed-line", "publication-parameter-endpoint"].includes(mode);
+    const parts = ["argument-line", "argument-point-part", "argument-path"].includes(mode);
+    const view = mode === "argument-instance-view";
+    const optional = mode === "argument-optional";
+    const imported = mode === "argument-imported";
+    const derivedPublication = mode === "publication-derived";
+    const directPublication = mode === "publication-parameter-endpoint";
+    const nested = mode === "nested-argument";
+    const provider = ["export module Provider(Base: point) {", "  const P: point = Base", "  export { Fixed: P }", "}"];
+    const viewProvider = ["module Producer() {", "point Fixed = coordinate(x:24,y:15)", "export { Fixed }", "}"];
+    const libraryFixture = ["nui 1", ...provider, "export module Witness() {",
+      "point Marker = coordinate(x:91,y:12)", "}", ""].join("\n");
+    const face = [
+      `export module Face(Base: ${view ? "instance Producer" : mode === "argument-path" ? "path" : optional ? "point?" : lineParameter ? "line" : "point"}) {`,
+      "  point Q = coordinate(x:55,y:11)", "  line RootRail=segment(start:(55,31),end:(65,31))",
+      ...(derivedPublication || directPublication ? []
+        : nested ? ["  instance Link = Provider(Base: Base)", "  const P: point = Link.Fixed"]
+        : view ? ["  const P: point = Base.Fixed"]
+        : optional ? ["  const P: point = Base ?? coordinate(x:24,y:15)"]
+        : mode === "argument-alias-chain" ? ["  const Link: point = Base", "  const P: point = Link"]
+        : [`  const P: ${mode === "argument-path" ? "path" : lineParameter ? "line" : "point"} = Base`]),
+      `  export { Point: Q, Out: RootRail, Fixed: ${derivedPublication?"RootRail#end":directPublication?"Base#end":"P"} }`, "}"
+    ];
+    const input = view ? "Viewing" : mode === "argument-path" ? "InputPath" : mode === "argument-coordinate" ? "(24,15)" : mode === "argument-coordinate-formula" ? "(12 + 12,15)"
+      : mode === "argument-derived-line" ? "InputRail#start" : lineParameter ? "InputRail" : "Base";
+    const fixture = [
+      "nui 1", ...(imported ? ['import "./lib.nui" as lib'] : []),
+      ...(nested ? provider : []), ...(view ? viewProvider : []),
+      ...face,
+      "example {", "  point A=coordinate(x:0,y:0)",
+      mode === "argument-const" ? "  const Base: point = coordinate(x:24,y:15)" : "  point Base=coordinate(x:24,y:15)",
+      "  line InputRail=segment(start:(24,15),end:(41,15))",
+      ...(view ? ["instance Viewing = Producer()"] : []),
+      ...(mode === "argument-path" ? ["arc InputPath=arc(center:(24,15),radius:10,start:0,end:90)"] : []),
+      ...(mode === "argument-reversed-line" ? ["  reverse InputRail()"] : []),
+      `  instance Demo = Face(Base: ${input})`,
+      ...(imported ? ["  instance Other = lib::Provider(Base: Base)", "  instance Kept = lib::Witness()"] : []),
+      parts ? "  transformCopy Copy(startPoint:A,parts:[Top: <?>, Bottom: Demo.Fixed])"
+        : `  line Trial = segment(start: <?>, end: ${imported?"Other":"Demo"}.Fixed${["argument-line-endpoint", "argument-reversed-line"].includes(mode) ? "#end" : ""})`,
+      "}", ""
+    ].join("\n");
+    const member = parts ? "Out" : "Point";
+    const expected = mode === "publication-derived" ? {x:65,y:31} : (mode === "argument-line-endpoint" || directPublication) ? {x:41,y:15} : {x:24,y:15};
+    const evaluate = async (compiled: LastGoodDslDocument, rust: ReturnType<typeof createRustStdioParityClient>) => {
+      const value = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+        buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(value.errors).toEqual([]);
+      expect(value.geometryValueErrors ?? []).toEqual([]);
+      const evaluated = (name: string) => {
+        const element = compiled.document.elements.find(item => item.name === name);
+        return element && value.computedGeometry.get(element.id);
+      };
+      if (mode === "argument-point-part") expect(evaluated("Bottom")).toMatchObject({kind:"point", x:24, y:15});
+      else if (mode === "argument-path") {
+        const bottom = evaluated("Bottom");
+        if (!bottom || !("start" in bottom) || !("end" in bottom)) throw new Error("Expected transformed path");
+        expect(bottom.start.x).toBeCloseTo(34); expect(bottom.start.y).toBeCloseTo(15);
+        expect(bottom.end.x).toBeCloseTo(24); expect(bottom.end.y).toBeCloseTo(25);
+      } else if (parts) expect(evaluated("Bottom")).toMatchObject({start:{x:24,y:15},end:{x:41,y:15}});
+      else expect(evaluated("Trial")).toMatchObject({end:expected});
+      if (imported) expect(evaluated("Marker")).toMatchObject({kind:"point",x:91,y:12});
+    };
+    // The control proves this exact operand is legal in today's DSL before
+    // attributing a missing provisional draft to Reference Pick.
+    const filled = fixture.replace("<?>", parts ? "InputRail" : "A");
+    await setupNative(filled, filled.indexOf(parts ? "Top: InputRail" : "start: A") + (parts ? 5 : 7), parts ? "InputRail" : "A",
+      async ({doc,host,rust}) => {
+        const current = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if (!current || !isLastGoodDslDocument(current)) throw new Error("Filled syntax is not accepted");
+        await evaluate(current, rust);
+      }, undefined, undefined, libraryFixture);
+    await setupNative(fixture, fixture.indexOf("<?>"), "<?>", async ({doc,host,rust,run,replies,emit,proof,patches}) => {
+      const native = doc as unknown as vscode.TextDocument;
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to)).not.toBeNull();
+      await run();
+      const started = await vi.waitFor(() => {
+        const result = replies().findLast(reply => reply.type === "referencePickStartRequest")?.graphSnapshot?.result;
+        if (result?.status !== "started") throw new Error("Missing registered Pick authority");
+        return result;
+      });
+      const pick = started.candidateReferences?.find(ref => ref.authoredMember?.receiver === "Demo" && ref.authoredMember.name === member);
+      expect(started.candidateReferences?.some(ref => ref.authoredMember?.name === "Fixed" && ref.authoredMember.receiver !== "Viewing")).toBe(false);
+      if (!pick) throw new Error("Missing ordinary public drawable");
+      await emit(started);
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [pick] });
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "Demo." + member }]));
+      const complete = await vi.waitFor(async () => {
+        const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== doc.getText()) throw new Error("Missing exact completion");
+        return current;
+      });
+      await evaluate(complete, rust);
+    }, undefined, undefined, libraryFixture);
+  });
+
+  it("#2655 does not claim support for an unbound bare parameter publication", () => {
+    const source = [
+      "nui 1", "export module Face(Base: point) {", "point Q=coordinate(x:55,y:11)", "export { Point: Q, Fixed: Base }", "}",
+      "example {", "point A=coordinate(x:0,y:0)", "instance Demo=Face(Base:A)", "line Trial=segment(start:A,end:Demo.Fixed)", "}", ""
+    ].join("\n");
+    const completed = compileDslDocument(source);
+    expect(completed.document).toBeNull();
+    expect(completed.diagnostics.some(issue => issue.severity === "error" && issue.line === 4)).toBe(true);
+  });
+
+  it("#2655 does not guess the binding of an ambiguous occupied parameter alias", async () => {
+    const source = ["nui 1", "export module Face(Base: point) {",
+      "point Q=coordinate(x:55,y:11)", "const P: point = Base", "const P: point = coordinate(x:71,y:17)",
+      "export { Point: Q, Fixed: P }", "}", "example {",
+      "point A=coordinate(x:24,y:15)", "instance Demo=Face(Base:A)", "line Trial=segment(start: <?>,end:Demo.Fixed)", "}", ""].join("\n");
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc,host,proof,patches}) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      expect(doc.getText()).toBe(source);
+      expect(patches).toEqual([]);
+    });
+  });
+
   const extractLibrary = library + "export module Pin() {\n point Origin = coordinate(x:60,y:4)\n export { Out: Origin }\n}\n";
   type ExtractSlot = "source" | "left" | "right";
   type ExtractProbeScope = "root" | "group" | "module";
