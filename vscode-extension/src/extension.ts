@@ -3747,11 +3747,12 @@ export const activate = (
       let dirtyDependency: CanvasDefinitionDirtyDependencyProof | undefined;
       const resolveDraft = async (): Promise<VscodeCanvasSourceDefinitionTarget | undefined> => {
         const stamp = message.partialGraph;
-        if (!pending.draftShortcut || !stamp ||
+        const escaped = referencePickFeature.currentDraftEscapeFor(session.document);
+        if (!pending.draftShortcut || !stamp || !escaped ||
             ordinaryDefinitionObservation(session)?.selectedElementIds[0] !== runtimeElementId) return;
         const current = () => {
           if (!sourceDefinitionRequestIsCurrent() || activeVscodeMultiDocumentHost() !== activeHost ||
-              referencePickFeature.isActiveFor(session.document) || pending.draftFocus?.observe() !== true ||
+              !escaped() || referencePickFeature.isActiveFor(session.document) || pending.draftFocus?.observe() !== true ||
               ordinaryDefinitionObservation(session)?.selectedElementIds[0] !== runtimeElementId) return null;
           const state = activeHost.diagnosticsStateFor(session.document);
           if (state?.status !== "current" || state.owner !== "multi-document") return null;
@@ -6255,6 +6256,21 @@ export const activate = (
       return {
         document: matchingSession.document,
         panel: matchingSession.panel,
+        captureDraftEscapeFence: semantic => {
+          const doc = matchingSession.document;
+          const publication = currentCanvasGraphRuntimePublicationFor(doc);
+          const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(matchingSession.surfaceFeedbackSession);
+          const runtime = publication?.canvasRuntime;
+          if (!incarnationId || !publication || !runtime?.unassignedReferenceDraft || !runtime.partialEvaluation ||
+              !runtime.evaluationOnly || publication.documentVersion !== semantic.documentVersion ||
+              publication.graph.rootDocumentId !== semantic.rootDocumentId || publication.graph.revision !== semantic.graphRevision ||
+              publication.graph.rootSource.sourceRevision !== semantic.sourceRevision ||
+              publication.graph.rootSource.normalizedSource !== semantic.sourceText) return null;
+          return () => sessions.get(key, "canvas") === matchingSession && matchingSession.document === doc &&
+            matchingSession.inFlightCanvasHistory === null &&
+            surfaceFeedbackDiagnostics.isConfirmedIncarnation(matchingSession.surfaceFeedbackSession, incarnationId) &&
+            currentCanvasGraphRuntimePublicationFor(doc) === publication;
+        },
         verifyPreparedGraph: async semantic => {
           const doc = matchingSession.document;
           const host = activeVscodeMultiDocumentHost();
@@ -6666,6 +6682,8 @@ export const activate = (
     // A settled missing graph never grants a navigation request, including a stale
     // enablement or a refusal that becomes ineligible while its proof is checked.
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
+    if (publication?.status === "current" && publication.canvasRuntime?.unassignedReferenceDraft &&
+        !referencePickFeature.currentDraftEscapeFor(session.document)) return;
     if (publication?.status === "current" && !publication.graph.valid &&
         publication.graph.edges.some(edge => edge.status === "failed" && edge.failureReason === "missing")) {
       if (context === undefined) requestCanvasRefusal(session, "source-definition", "missing-dependency");

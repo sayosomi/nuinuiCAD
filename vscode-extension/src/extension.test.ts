@@ -3156,7 +3156,7 @@ describe("VS Code production document lifecycle", () => {
     publicExampleCopy?: true;
     publicExampleLocal?: true;
     exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
-    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "pick-active" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
+    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "pick-active" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
   };
   const registeredCanvasCases: RegisteredCanvasCase[] = [
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
@@ -3172,7 +3172,7 @@ describe("VS Code production document lifecycle", () => {
       publicExampleCopy: true as const, publicExampleLocal: true as const,
       imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
-    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "pick-active", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
+    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "pick-active", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
       name: `#2699 actual draft Rail ${draftF12Probe}`, draftF12Probe, imported: true,
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
@@ -3862,7 +3862,8 @@ describe("VS Code production document lifecycle", () => {
           const rail = all.find(shape => shape.kind === "line" && shape.start.x === selectedX);
           const homonym = all.find(shape => shape.kind === "line" && shape.start.x !== selectedX);
           if (!rail || !homonym) throw Error("Missing distinct Rail occurrences");
-          if (!formal) {
+          const startDraftPick = async () => {
+            const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "started").length;
             const from = source.indexOf("<?>"), to = from + 3;
             const start = document.positionAt(from), end = document.positionAt(to);
             Object.assign(editor.selection, { anchor:start,active:end,start,end,isEmpty:false });
@@ -3870,8 +3871,31 @@ describe("VS Code production document lifecycle", () => {
             mocks.activeTextEditor = editor;
             mocks.activeTabInput = new mocks.TabInputText(document.uri);
             await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
-            await vi.waitFor(() => expect(toHost.some(m => m.type === "referencePickResult" && m.status === "started")).toBe(true), {timeout:3000});
+            await vi.waitFor(() => expect(toHost.filter(m => m.type === "referencePickResult" && m.status === "started")).toHaveLength(before + 1), {timeout:3000});
             viewport.focus();
+          };
+          const dismissDraftPick = async (escape: boolean) => {
+            const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "canceled").length;
+            const focusRestorations = mocks.showTextDocument.mock.calls.length;
+            await act(async () => {
+              if (escape) fireEvent.keyDown(viewport, {key:"Escape",code:"Escape"});
+              else fireEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+            });
+            const result = await vi.waitFor(() => {
+              const cancellations = toHost.filter(m => m.type === "referencePickResult" && m.status === "canceled");
+              expect(cancellations).toHaveLength(before + 1);
+              return cancellations.at(-1);
+            });
+            expect(result).toMatchObject({ status: "canceled" });
+            if (escape) expect(result).toHaveProperty("dismissedByEscape", true);
+            else expect(result).not.toHaveProperty("dismissedByEscape");
+            // Posting the cancellation is not the Host accepting it. Its
+            // existing focus restoration occurs only after receipt admission.
+            await vi.waitFor(() => expect(mocks.showTextDocument.mock.calls.length).toBeGreaterThan(focusRestorations));
+            await settleDeliveredTransport();
+          };
+          if (!formal && draftF12Probe !== "never-started") {
+            await startDraftPick();
             if (draftF12Probe === "pick-active") {
               mocks.showTextDocument.mockClear();
               editor.revealRange.mockClear();
@@ -3882,12 +3906,14 @@ describe("VS Code production document lifecycle", () => {
               expect(editor.edit).not.toHaveBeenCalled();
               expect(document.getText()).toBe(source);
               expect(toHost.some(m => m.type === "referencePickResult" && (m.status === "confirmed" || m.status === "canceled"))).toBe(false);
-              await act(async () => { fireEvent.keyDown(viewport,{key:"Escape",code:"Escape"}); });
-              await vi.waitFor(() => expect(toHost.some(m => m.type === "referencePickResult" && m.status === "canceled")).toBe(true));
+              await dismissDraftPick(true);
               return;
             }
-            await act(async () => { fireEvent.keyDown(viewport, {key:"Escape",code:"Escape"}); });
-            await vi.waitFor(() => expect(toHost.some(m => m.type === "referencePickResult" && m.status === "canceled")).toBe(true));
+            await dismissDraftPick(draftF12Probe !== "cancel-button");
+            if (draftF12Probe === "restart") {
+              await startDraftPick();
+              await dismissDraftPick(false);
+            }
           }
           mocks.showTextDocument.mockClear();
           editor.viewColumn = 3;
@@ -3916,6 +3942,17 @@ describe("VS Code production document lifecycle", () => {
           holdOrdinaryDefinitionResponse = !formal && !draftF12Probe.startsWith("fresh");
           await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasHasSelection")).toBe(true));
           await act(async () => { expect(await nativeF12()).toBe("nuinuiCAD.goToSourceDefinition"); });
+          if (draftF12Probe === "never-started" || draftF12Probe === "cancel-button" ||
+              draftF12Probe === "restart" || draftF12Probe === "different-hole") {
+            await settleDeliveredTransport();
+            expect(toHost.some(m => m.type === "canvasSourceDefinitionShortcutProof")).toBe(true);
+            expect(toView.some(m => m.type === "canvasSourceDefinitionRequest")).toBe(false);
+            expect(mocks.showTextDocument).not.toHaveBeenCalled();
+            expect(editor.revealRange).not.toHaveBeenCalled();
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(document.getText()).toBe(source);
+            return;
+          }
           const request = await vi.waitFor(() => {
             const request = toView.findLast(m => m.type === "canvasSourceDefinitionRequest");
             if (!request) throw Error(JSON.stringify({toHost:toHost.map(m=>m.type),toView:toView.map(m=>m.type),errors:mocks.showErrorMessage.mock.calls,

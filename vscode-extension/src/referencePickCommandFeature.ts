@@ -86,6 +86,7 @@ export type VscodeReferencePickCanvasEndpoint = {
   document: vscode.TextDocument;
   panel: vscode.WebviewPanel;
   isAuthoritativeReady: () => boolean;
+  captureDraftEscapeFence?: (semantic: VscodeMultiDocumentLanguageSemanticSnapshot) => (() => boolean) | null;
   verifyPreparedGraph?: (semantic: VscodeMultiDocumentLanguageSemanticSnapshot) => Promise<(() => boolean) | null>;
   evaluatePreparedGraph?: (
     semantic: VscodeMultiDocumentLanguageSemanticSnapshot,
@@ -110,6 +111,7 @@ type ActiveReferencePick = {
   terminalGraph?: NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["terminalReferencePickGraphFor"]>>>;
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
   requiresPublishedPointGraph?: true;
+  startedDraftEscapeFence?: () => boolean;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
   initialNumericPropertyDraft?: VscodeReferencePickNumericPropertyDraft;
   expectedTargetProof?: VscodeReferencePickTargetProof;
@@ -1038,7 +1040,13 @@ export const registerVscodeReferencePickFeature = ({
   ) => VscodeReferencePickCanvasEndpoint | null | Promise<VscodeReferencePickCanvasEndpoint | null>;
   displayLanguageFor?: () => string;
   rustTransport?: RustEvaluationTransport;
-}): vscode.Disposable & { isActiveFor: (document: vscode.TextDocument) => boolean } => {
+}): vscode.Disposable & {
+  isActiveFor: (document: vscode.TextDocument) => boolean;
+  currentDraftEscapeFor: (document: vscode.TextDocument) => (() => boolean) | null;
+} => {
+  // Temporary, read-only authority: the same genuinely started Pick, scope,
+  // source and Canvas frame. Reopening any Pick retires the earlier receipt.
+  const draftEscapeByDocument = new WeakMap<vscode.TextDocument, () => boolean>();
   let nextRequestId = 1;
   let active: ActiveReferencePick | null = null;
   let contextUpdate: Promise<void> = Promise.resolve();
@@ -1412,6 +1420,7 @@ export const registerVscodeReferencePickFeature = ({
   };
 
   const attachActive = (current: ActiveReferencePick): void => {
+    draftEscapeByDocument.delete(current.editor.document);
     active = current;
     current.webviewDisposable = current.endpoint.panel.webview.onDidReceiveMessage((message: unknown) => {
       if (active !== current || typeof message !== "object" || message === null || !("type" in message)) return;
@@ -1479,6 +1488,16 @@ export const registerVscodeReferencePickFeature = ({
     const outcome = await bridge.handleResult(result);
     if (active !== current) return;
     if (outcome === "started") {
+      const semantic = current.graphSemantic;
+      const proof = current.graphPickResult?.targetProof;
+      const targets = semantic?.compiled.graphUnassignedReferenceTargets;
+      const markers = proof && targets?.size === 1 ? targets.get(proof.sourceAnchor.statementIndex) : undefined;
+      const marker = markers?.length === 1 ? markers[0] : undefined;
+      if (semantic && marker && proof?.oldText === "<?>" && marker.label === "parts" &&
+          marker.structuredSlot?.field === "source" && marker.structuredSlot.name &&
+          marker.range.from === proof.range.from && marker.range.to === proof.range.to) {
+        current.startedDraftEscapeFence = current.endpoint.captureDraftEscapeFence?.(semantic) ?? undefined;
+      }
       current.endpoint.panel.reveal(vscode.ViewColumn.Beside, false);
       return;
     }
@@ -1491,6 +1510,12 @@ export const registerVscodeReferencePickFeature = ({
       return;
     }
     if (outcome === "canceled") {
+      const fence = current.startedDraftEscapeFence;
+      if (result.status === "canceled" && result.dismissedByEscape === true && fence?.()) {
+        const document = current.editor.document;
+        const receipt = () => draftEscapeByDocument.get(document) === receipt && fence();
+        draftEscapeByDocument.set(document, receipt);
+      }
       clearActive(false);
       try {
         await vscode.window.showTextDocument(current.editor.document, {
@@ -1674,7 +1699,11 @@ export const registerVscodeReferencePickFeature = ({
   );
   return {
     dispose: () => subscriptions.dispose(),
-    isActiveFor: document => active !== null && sameDocument(active.editor.document, document)
+    isActiveFor: document => active !== null && sameDocument(active.editor.document, document),
+    currentDraftEscapeFor: document => {
+      const receipt = draftEscapeByDocument.get(document);
+      return receipt?.() ? receipt : null;
+    }
   };
 };
 
