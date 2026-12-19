@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { compileDslDocument, parseDslSnapshot, queryDslSourceGeometryReferenceCopy } from "@nuinuicad/nui-language";
+import { compileDslDocument, parseDslSnapshot, queryDslReferenceSpellingEdits, queryDslSourceGeometryReferenceCopy } from "@nuinuicad/nui-language";
 
 const view = (rows: string[]) => {
   const normalizedSource = rows.join("\n");
@@ -7,7 +7,7 @@ const view = (rows: string[]) => {
   const preparsed = parseDslSnapshot(source, true);
   const compiled = compileDslDocument(normalizedSource, { preparsed, stagedRootScalarReferenceRoles: true,
     assignedStatementIds: new Map(preparsed.statements.map((_, i) => [i, `copy:${i}`])) });
-  return { compiled, at: (text: string, delta = 0) => queryDslSourceGeometryReferenceCopy(
+  return { source, compiled, at: (text: string, delta = 0) => queryDslSourceGeometryReferenceCopy(
     source, compiled, normalizedSource.lastIndexOf(text) + delta) };
 };
 
@@ -219,4 +219,16 @@ it("uses caller-local geometry for a typed literal, never a homonymous root or a
       { text: "Caller::L", kind: "full" }, { text: "L", kind: "equivalent" }
     ]);
   }
+});
+
+it("keeps a proved module-root marker distinct from shadowed names and Group paths", () => {
+  const { source, at, compiled } = view([
+    "nui 1", "point Anchor = coordinate(x:90,y:0)", "module M() {",
+    "point Anchor = coordinate(x:3,y:4)", "group G {", "point Anchor = coordinate(x:8,y:1)",
+    "point Out = offset(from:module::Anchor,dx:1,dy:2)", "}", "}"
+  ]);
+  expect(compiled.diagnostics).toEqual([]);
+  expect(at("from:module::")).toEqual([{ text: "module::Anchor", kind: "full" }]);
+  expect(at("module::Anchor", 8)).toEqual([{ text: "module::Anchor", kind: "full" }]);
+  expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf("module::Anchor") + 8)).toEqual({});
 });

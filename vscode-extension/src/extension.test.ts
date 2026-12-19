@@ -35438,12 +35438,17 @@ it("#2682 R1 registered labels, geometry-array members and symbolic parameter en
     "nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:20,y:0)",
     "line L = segment(start:A,end:B)", "line N = segment(start:(0,5),end:(30,5))",
     "const Measure: number = pathDistance(path:L,point1:A,point2:B)",
+    "const Nested: number = 2 + pathDistance(path: L,point1: A,point2: B)",
+    "const Inside: number = abs(pathDistance(path:  L,point1:  A,point2:  B))",
     "const Origin: point = onLine(from:L#end,distance:5)",
     "line Outline = polyline(points:[A, B],closed:false)",
+    "line Mixed = polyline(points:[A, (20,0)],closed:false)",
+    "module PointList(Points: point[]) {", "point Dummy = coordinate(x:1,y:2)", "}",
     "module M(Edge: line, Edges: line[]) {", "group G1 {", "group G2 {", "group G3 {",
     "line L = segment(start:(5,10),end:(10,10))",
     "point C = onLine(from:Edge#end,distance:5)", "}", "}", "}", "}",
-    "example {", "instance Single = M(Edge:L,Edges: [L])", "instance Multiple = M(Edge:N,Edges: [L, N])", "}"
+    "example {", "instance Single = M(Edge:L,Edges: [L])", "instance Multiple = M(Edge:N,Edges: [L, N])",
+    "instance Mixed = PointList(Points: [A,  (20,0)])", "}"
   ].join("\n");
   let context: ReturnType<typeof setup> | undefined;
   try {
@@ -35465,6 +35470,9 @@ it("#2682 R1 registered labels, geometry-array members and symbolic parameter en
     const copy = commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!;
     for (const [token, delta, text] of [
       ["path:L", 0, "::L"], ["path:L", 5, "::L"], ["point1:A", 0, "::A"], ["point2:B", 0, "::B"],
+      ["path: L", 0, "::L"], ["path: L", 6, "::L"], ["point1: A", 0, "::A"],
+      ["path:  L", 0, "::L"], ["point1:  A", 0, "::A"],
+      ["[A, (20,0)]", 1, "::A"], ["[A,  (20,0)]", 1, "::A"],
       ["from:L#end", 0, "::L#end"], ["from:L#end", 5, "::L#end"],
       ["[A, B]", 1, "::A"], ["[A, B]", 4, "::B"],
       ["Edges: [L]", 0, "::L"], ["Edges: [L]", 8, "::L"],
@@ -35476,14 +35484,17 @@ it("#2682 R1 registered labels, geometry-array members and symbolic parameter en
       select(token, delta);
       mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => items.find(item => item.text === text));
       await copy();
-      expect.soft(mocks.showQuickPick, `${token}:${delta}`).toHaveBeenCalledTimes(1);
+      expect.soft(mocks.showQuickPick, `${token}:${delta}`).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Array), expect.objectContaining({ ignoreFocusOut: true })
+      );
       expect.soft(mocks.writeReferenceClipboard, `${token}:${delta}`).toHaveBeenCalledExactlyOnceWith(text);
       if (text === "Edge#end") {
         const items = mocks.showQuickPick.mock.calls[0]?.[0] as readonly { text?: string }[] | undefined;
         expect.soft(items?.flatMap(item => item.text ? [item.text] : [])).toEqual(["Edge#end", "Edge"]);
       }
     }
-    for (const [token, delta] of [["points:[A, B]", 0], ["Edges: [L, N]", 0], ["distance:5", 0]] as const) {
+    for (const [token, delta] of [["points:[A, B]", 0], ["Edges: [L, N]", 0], ["distance:5", 0], ["points:[A, (20,0)]", 0],
+      ["[A, (20,0)]", 5], ["Points: [A,  (20,0)]", 0], ["[A,  (20,0)]", 6]] as const) {
       mocks.showQuickPick.mockClear();
       mocks.writeReferenceClipboard.mockClear();
       select(token, delta);

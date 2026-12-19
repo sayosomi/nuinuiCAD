@@ -91,15 +91,11 @@ const addExpressionCandidates = (
       range
     });
   }
-  const topCall = includeBuiltinLabels && expression.ast.kind === "call" ? expression.ast : null;
   for (const argument of expression.geometryBuiltinArguments) {
     const range = exactAuthoredGeometryRange(source, compiled, statementIndex, argument.reference.span);
     if (!range) continue;
-    const matchingArgs = topCall?.name === argument.builtinName ? topCall.args.filter(arg => arg.kind === "named" &&
-      sameSpan(arg.expression.span, argument.span) && sameSpan(argument.reference.span, argument.span)) : [];
-    const matched = matchingArgs.length === 1 ? matchingArgs[0] : null;
-    const named = matched?.kind === "named" && topCall?.args.filter(arg => arg.kind === "named" && arg.name === matched.name).length === 1
-      ? exactAuthoredGeometryRange(source, compiled, statementIndex, matched.nameSpan) : null;
+    const named = includeBuiltinLabels && argument.labelSpan && sameSpan(argument.reference.span, argument.span)
+      ? exactAuthoredGeometryRange(source, compiled, statementIndex, argument.labelSpan) : null;
     const add = (range: SourceRange, label: boolean) => result.push({
       kind: "geometry-reference",
       sourceStatementIndex: statementIndex,
@@ -233,7 +229,7 @@ export const authoredGeometrySemanticCandidates = (
     if (parsed.diagnostics.length || literal?.kind !== "literal") return;
     const proof = retained ? null : compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis
       ?.resolveTypedArrayLiteralAt({ statementIndex, statementId, expectedValueType, expectedType,
-        literal, expressionOffset: valueSpan.start });
+        literal, expressionOffset: valueSpan.start, allowPointCoordinates: true });
     const resolved = retained ?? (!proof?.diagnostics.length && proof?.value?.kind === "literal" ? proof.value : null);
     if (!resolved || resolved.members.length !== literal.members.length) return;
     for (const [ordinal, member] of resolved.members.entries()) {

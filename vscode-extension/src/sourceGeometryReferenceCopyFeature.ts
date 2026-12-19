@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import type { CompiledDslDocument, SourceSnapshot } from "@nuinuicad/nui-language";
 import type { ReferenceSpellingExecutionAuthority } from "./referenceSpellingCommandFeature";
+import { nativeShowQuickPick } from "./nativeQuickInput";
 import { normalizedOffsetFromRaw, normalizedSourceFor } from "./sourceOffsetAdapter";
 
 export const sourceGeometryReferenceCopyCommandId = "nuinuiCAD.copySourceGeometryReference";
@@ -83,7 +84,7 @@ export const registerVscodeSourceGeometryReferenceCopyFeature = ({
           ? ja ? "完全参照" : "Full reference"
           : candidate.kind === "equivalent" ? ja ? "現在の文脈で有効" : "Valid in the current context" : undefined });
     }
-    const choice = await vscode.window.showQuickPick(items, { title });
+    const choice = await nativeShowQuickPick(items, { title });
     if (!choice?.text || !items.includes(choice) || !isCurrent()) return;
     const graphProof = await verifyGraph();
     if (!graphProof || !isCurrent() || (typeof graphProof === "function" && !graphProof())) return;

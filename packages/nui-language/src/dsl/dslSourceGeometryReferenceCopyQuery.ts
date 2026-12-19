@@ -34,6 +34,7 @@ const provedSpellings = (
     fullPath ??= path;
     choices.push({ text, kind: choices.length ? "equivalent" : "full" });
   };
+  if (parsed?.path.moduleBody) add(parsed.path);
   if (absolute) add({ absolute: true, segments: [...segments] });
   for (let index = 0; index < segments.length; index++) add({ absolute: false, segments: segments.slice(index) });
   if (fullPath && (parsed?.property === "start" || parsed?.property === "end")) {
@@ -178,11 +179,14 @@ export const queryDslSourceGeometryReferenceCopy = (
   const siteIndex = hit.index;
   const resolveOwner = (path: DslReferencePath) => {
     if (lexicalModule && path.absolute) return null;
-    const resolved = lexicalModule && !member ? resolveModuleLexicalPath(lexicalModule, siteIndex, path)
-      : resolveSourceLexicalPath(namespace, siteIndex, path, { authoredRolePath: true });
+    const resolved = path.moduleBody
+      ? lexicalModule && !member && !property && target?.kind === "sourceGeometry" && target.geometryKind === "point"
+        ? resolveSourceLexicalPath(namespace, siteIndex, path, { moduleBodyPoint: true }) : null
+      : lexicalModule && !member ? resolveModuleLexicalPath(lexicalModule, siteIndex, path)
+        : resolveSourceLexicalPath(namespace, siteIndex, path, { authoredRolePath: true });
     if (lexicalModule && member && resolveModuleLexicalPath(lexicalModule, siteIndex,
       { absolute: false, segments: path.segments.slice(0, 1) }).kind !== "resolved") return null;
-    return resolved.kind === "resolved" ? resolved.declaration : null;
+    return resolved?.kind === "resolved" ? resolved.declaration : null;
   };
   const resolve = (path: DslReferencePath) => {
     if (!member) return resolveOwner(path);
