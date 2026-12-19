@@ -2,7 +2,7 @@ import { rootStageSlotForPick, referencePickDraftExecutionFor } from "../../src/
 import { isReferencePickGraphRuntimeReusable } from "./referencePickGraphEvaluationReuse";
 import { canvasRevealSemanticResolutionCause } from "../../src/dsl/dslCanvasRevealRuntime";
 import { projectReferencePickGraphSnapshot } from "../../src/vscode/referencePickGraphSnapshot";
-import { isProvenVscodeMissingSegmentPickTarget, projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
+import { isProvenVscodeMissingSegmentPickTarget, projectVscodeMultiDocumentCanvasIdentity, projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 import { latestVscodeMultiDocumentGraphPublicationFor } from "../../src/vscode/vscodeWebviewSession";
 import {
   sameOutputPreviewGraphAuthority,
@@ -1354,7 +1354,10 @@ export const registerVscodeReferencePickFeature = ({
         const runtime = projectVscodeMultiDocumentCanvasRuntime({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision
         });
-        if (!runtime && !savedRootOffsetFrom) return current.endpoint.panel.webview.postMessage(message);
+        if (!runtime && (!savedRootOffsetFrom || projectVscodeMultiDocumentCanvasIdentity({
+          graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision,
+          requireLocalEvaluation: true
+        }))) return current.endpoint.panel.webview.postMessage(message);
         if (savedRootOffsetFrom) current.requiresPublishedPointGraph = true;
         void (async () => {
           if (!runtime || !rustTransport) throw new Error("Graph runtime transport unavailable");
