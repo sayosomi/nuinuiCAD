@@ -143,6 +143,9 @@ export type ModuleGeometryRuntimeCompilation = {
     coordinate?: ModulePointCoordinateSemantic;
   } | undefined;
   resolveInputTarget?: (target: ModuleGeometrySourceTarget, instancePath: readonly string[]) => RuntimeGeometryInputTarget | null;
+  coordinateAliasForReference?: (
+    reference: ModuleGeometryReferenceSemantic, instancePath: readonly string[]
+  ) => { coordinate: ModulePointCoordinateSemantic; path: readonly string[] } | undefined;
   coordinateForReference: (
     reference: ModuleGeometryReferenceSemantic,
     instancePath: readonly string[]
@@ -740,12 +743,23 @@ export const buildModuleGeometryRuntime = ({
     return alias ? propertyForAlias(alias, target.property, elementsById) : undefined;
   };
 
-  const coordinateForReference = (reference: ModuleGeometryReferenceSemantic, instancePath: readonly string[]) => {
-    if (reference.coordinate) return reference.coordinate;
+  const pointAliasForReference = (
+    reference: ModuleGeometryReferenceSemantic, instancePath: readonly string[]
+  ) => {
     if (!reference.target) return undefined;
-    const alias = sourceAliasForTarget(reference.target, instancePath, contextsByPath, moduleMaterialization, exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
-    return alias?.kind === "point" ? alias.coordinate : undefined;
+    const alias = sourceAliasForTarget(reference.target, instancePath, contextsByPath, moduleMaterialization,
+      exportsByPath, rootRecordValuesByStatementId, recordCollectionLookup);
+    return alias?.kind === "point" ? alias : undefined;
   };
+
+  const coordinateAliasForReference: NonNullable<ModuleGeometryRuntimeCompilation["coordinateAliasForReference"]> = (reference, instancePath) => {
+    const alias = pointAliasForReference(reference, instancePath);
+    return alias?.coordinate && alias.coordinatePath
+      ? { coordinate: alias.coordinate, path: alias.coordinatePath } : undefined;
+  };
+
+  const coordinateForReference = (reference: ModuleGeometryReferenceSemantic, instancePath: readonly string[]) =>
+    reference.coordinate ?? pointAliasForReference(reference, instancePath)?.coordinate;
 
   const resolveBuiltinTarget = (
     target: ModuleGeometrySourceTarget,
@@ -910,6 +924,7 @@ export const buildModuleGeometryRuntime = ({
     resolveGeometryCollectionIndexPoint,
     resolveGeometryCollectionIndexLine,
     coordinateForReference,
+    coordinateAliasForReference,
     resolveGeometryArrayAliasesForValueId: geometryArrayRuntime.resolveGeometryArrayAliasesForValueId,
     resolveGeometryArrayCollectionForValueId: geometryArrayRuntime.resolveGeometryArrayCollectionForValueId
   };

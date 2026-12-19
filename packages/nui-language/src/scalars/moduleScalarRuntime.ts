@@ -8571,7 +8571,23 @@ export const compileModuleScalarRuntime = ({
       if (selected) return { kind: "target", target: selected };
     }
     const lowered = moduleGeometryRuntime.resolveBuiltinTarget(reference.target, path, "point");
-    if (!lowered) return undefined;
+    if (!lowered) {
+      // A tuple passed as a point has no drawable target. Its operands
+      // still belong to the occurrence where the tuple was authored.
+      if (reference.resolution !== "resolved" && reference.resolution !== "deferred") return undefined;
+      if (stagePath?.length && (stagePath.length !== 1 || stagePath[0] !== "final")) return undefined;
+      const inherited = moduleGeometryRuntime.coordinateAliasForReference?.(reference, path);
+      if (inherited) {
+        const caller = inherited.path.length ? contextsByKey.get(pathKey(inherited.path)) : undefined;
+        if ((inherited.path.length && !caller) || !inherited.coordinate.x || !inherited.coordinate.y) return undefined;
+        return {
+          kind: "coordinate",
+          x: lowerGeometryValueScalar(inherited.coordinate.x, caller),
+          y: lowerGeometryValueScalar(inherited.coordinate.y, caller)
+        };
+      }
+      return undefined;
+    }
     const resolvedStagePath = stagePath ?? lowered.stagePath;
     if (lowered.kind === "geometryValue") {
       return {
