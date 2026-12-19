@@ -139,6 +139,10 @@ export type CanvasExampleCopyOccurrence = {
   runtimeElementId: string;
 } | {
   exampleTail: true; declarationIndex: number; groupIndex: number; exampleIndex: number; runtimeElementId: string;
+} | {
+  exampleTailPublic: true;
+  declarationIndex: number; groupIndex: number; exampleIndex: number;
+  instanceIndex: number; definitionIndex: number; runtimeElementId: string;
 };
 
 export const canvasExampleCopyOccurrenceFor = (
@@ -151,6 +155,8 @@ export const canvasExampleCopyOccurrenceFor = (
     exampleTail: true, runtimeElementId, declarationIndex: tail.declarationIndex,
     groupIndex: tail.groupIndex, exampleIndex: tail.exampleIndex
   };
+  const publicLine = resolveCanvasExampleTailPublicLine(compiled, runtimeElementId);
+  if (publicLine) return publicLine.occurrence;
   const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
   const ids = compiled.statementMap?.statementIndexByStatementId;
   const namespace = compiled.sourceLexicalNamespace;
@@ -165,10 +171,29 @@ export const canvasExampleCopyOccurrenceFor = (
       compiled.statements[instanceIndex]?.kind !== "moduleInstance" ||
       compiled.statements[definitionIndex]?.kind !== "moduleDefinition") return null;
   const scopes = namespace.scopeIndex;
-  const example = scopes.scopeOfStatement.get(instanceIndex);
-  if (!example || scopes.scopes.get(example)?.kind !== "example" ||
-      scopes.scopeOfStatement.get(definitionIndex) !== scopes.rootScopeId) return null;
+  const instanceScopeId = scopes.scopeOfStatement.get(instanceIndex);
+  const instanceScope = instanceScopeId ? scopes.scopes.get(instanceScopeId) : undefined;
+  if (!instanceScope || scopes.scopeOfStatement.get(definitionIndex) !== scopes.rootScopeId) return null;
   const declaration = compiled.statements[origin.sourceStatementIndex];
+  // A local rendered frame deliberately has no document-qualified semantic
+  // runtime. Match only its physical owner sites to a unique Host-published
+  // public occurrence from the same source; the local side supplies no leaf.
+  if (expectedGraphRoot === undefined && !compiled.moduleRuntimeContext &&
+      instanceScope.kind === "group" && instanceScope.openingStatementIndex != null &&
+      declaration?.kind === "element" && declaration.type === "line" && declaration.construction === "segment" &&
+      !declaration.extractPart && declaration.enclosing?.statementIndex === definitionIndex &&
+      compiled.statements[instanceIndex]?.enclosing?.statementIndex === instanceScope.openingStatementIndex) {
+    const example = instanceScope.parentId ? scopes.scopes.get(instanceScope.parentId) : undefined;
+    if (example?.kind === "example" && example.parentId === scopes.rootScopeId && example.openingStatementIndex != null &&
+        compiled.statements[instanceScope.openingStatementIndex]?.enclosing?.statementIndex === example.openingStatementIndex) {
+      return {
+        exampleTailPublic: true, runtimeElementId, declarationIndex: origin.sourceStatementIndex,
+        groupIndex: instanceScope.openingStatementIndex, exampleIndex: example.openingStatementIndex,
+        instanceIndex, definitionIndex
+      };
+    }
+  }
+  if (instanceScope.kind !== "example") return null;
   if (declaration?.kind !== "element" || declaration.extractPart ||
       !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
   let owner = scopes.scopeOfStatement.get(origin.sourceStatementIndex);
@@ -186,7 +211,10 @@ export const hostCanvasExampleCopyOccurrenceFor = (
     if (occurrence.declarationIndex !== local.declarationIndex) return false;
     if ("exampleTail" in local) return "exampleTail" in occurrence &&
       occurrence.groupIndex === local.groupIndex && occurrence.exampleIndex === local.exampleIndex;
-    return !("exampleTail" in occurrence) &&
+    if ("exampleTailPublic" in local) return "exampleTailPublic" in occurrence &&
+      occurrence.groupIndex === local.groupIndex && occurrence.exampleIndex === local.exampleIndex &&
+      occurrence.instanceIndex === local.instanceIndex && occurrence.definitionIndex === local.definitionIndex;
+    return !("exampleTail" in occurrence) && !("exampleTailPublic" in occurrence) &&
       occurrence.instanceIndex === local.instanceIndex && occurrence.definitionIndex === local.definitionIndex;
   });
   return matching.length === 1 ? matching[0]! : null;
@@ -213,18 +241,17 @@ export const canvasReferenceCopyBodyGeometrySupported = (geometry: ComputedGeome
   geometry.kind === "bezierCurve" || geometry.kind === "offsetLine" ||
   geometry.kind === "joinedPath" || geometry.kind === "polyline";
 
-/** Host-only proof: a direct authored segment read through its explicit public
- * slot on the selected Example instance. No generated/member fallback. */
-export const canvasExampleTailPublicLineCopyLeaf = (
-  compiled: CompiledDslDocument, geometry: ComputedGeometry | undefined, runtimeElementId: string
-): CanvasReferenceCopyLeaf | null => {
+/** Resolve the author-side occurrence for both Host-graph and local-frame
+ * presentation. This does not prove a frame or authorize clipboard writes. */
+const resolveCanvasExampleTailPublicLine = (
+  compiled: CompiledDslDocument, runtimeElementId: string
+): { occurrence: Extract<CanvasExampleCopyOccurrence, { exampleTailPublic: true }>; leaf: CanvasReferenceCopyLeaf } | null => {
   const namespace = compiled.sourceLexicalNamespace;
   const runtime = compiled.moduleRuntimeContext;
   const materialization = compiled.moduleMaterialization;
   const root = runtime?.rootDocumentId;
   const origin = materialization?.originByRuntimeElementId.get(runtimeElementId);
   if (!namespace || !runtime?.valid || !root || materialization?.rootDocumentId !== root ||
-      geometry?.kind !== "line" || geometry.elementId !== runtimeElementId ||
       origin?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== root ||
       origin.sourceIdentity.localIdentity !== origin.sourceStatementId || origin.moduleDefinitionIdentity?.documentId !== root ||
       origin.instancePath.length !== 1 || origin.runtimeInstancePath?.length !== 1 ||
@@ -290,8 +317,27 @@ export const canvasExampleTailPublicLineCopyLeaf = (
   const sourceText = referencePickAuthoredText(reference, undefined, authoredRoles);
   const presentation: ReferencePickCandidateOption = { kind: "geometry", label: sourceText, reference };
   return {
-    key: JSON.stringify([referencePickReferenceKey(reference), null]),
-    optionKey: referencePickCandidateOptionKey(presentation),
-    kind: "geometry", presentation, reference, sourceText, exampleTailScope: true
+    occurrence: {
+      exampleTailPublic: true, runtimeElementId, declarationIndex: origin.sourceStatementIndex,
+      groupIndex: group.openingStatementIndex, exampleIndex: example.openingStatementIndex,
+      instanceIndex: instance.statementIndex, definitionIndex: definition.statementIndex
+    },
+    leaf: {
+      key: JSON.stringify([referencePickReferenceKey(reference), null]),
+      optionKey: referencePickCandidateOptionKey(presentation),
+      kind: "geometry", presentation, reference, sourceText, exampleTailScope: true
+    }
   };
 };
+
+/** Call only after proving the selected ID's current local presentation and
+ * its published Host occurrence; clipboard authority is still rechecked. */
+export const canvasLocalExampleTailPublicLineCopyLeaf = (
+  compiled: CompiledDslDocument, runtimeElementId: string
+): CanvasReferenceCopyLeaf | null => resolveCanvasExampleTailPublicLine(compiled, runtimeElementId)?.leaf ?? null;
+
+/** The full graph route additionally has the exact delivered Rust result. */
+export const canvasExampleTailPublicLineCopyLeaf = (
+  compiled: CompiledDslDocument, geometry: ComputedGeometry | undefined, runtimeElementId: string
+): CanvasReferenceCopyLeaf | null => geometry?.kind === "line" && geometry.elementId === runtimeElementId
+  ? canvasLocalExampleTailPublicLineCopyLeaf(compiled, runtimeElementId) : null;
