@@ -327,8 +327,38 @@ export const projectVscodeModuleDiagnostics = (
     }
   }
 
+  const root = graph.rootSource;
+  const draftGraph = compiled?.unassignedReferenceDraft?.compiled.moduleRuntimeContext?.graph;
+  const targets = compiled?.graphUnassignedReferenceTargets;
+  const roots = targets?.size === 1 ? [...targets][0] : undefined;
+  const owner = roots ? compiled?.statements[roots[0]] : undefined;
+  const slot = roots?.[1].length === 1 ? roots[1][0] : undefined;
+  const marker = stagedRootScalarReferenceRoles && graph.dependencyFingerprints.size > 0 &&
+    compiled?.document === null && compiled.moduleRuntimeContext?.graph === graph &&
+    compiled.spans.sourceMap.source === root.normalizedSource &&
+    compiled.spans.sourceMap.sourceRevision === root.sourceRevision &&
+    draftGraph?.rootSource === root && draftGraph.dependencyFingerprints === graph.dependencyFingerprints &&
+    owner?.kind === "element" && owner.category === "line" && owner.construction === "segment" &&
+    slot?.label === "start" && slot.geometryInterface === "point" && slot.exampleInstanceIds?.length === 1 &&
+    slot.physicalSpan.sourceRevision === root.sourceRevision && slot.physicalSpan.segments.length === 1 &&
+    slot.physicalSpan.segments[0]?.from === slot.range.from && slot.physicalSpan.segments[0]?.to === slot.range.to &&
+    root.normalizedSource.slice(slot.range.from, slot.range.to) === "<?>" ? slot.range : undefined;
+  const placeholderDiagnostic = marker && compiled?.diagnostics.find(diagnostic => {
+    const span = diagnostic.physicalSpan;
+    return diagnostic.code === "unassigned-geometry-reference" && diagnostic.severity === "error" &&
+      span?.sourceRevision === root.sourceRevision && span.segments.length === 1 &&
+      span.segments[0]?.from === marker.from && span.segments[0]?.to === marker.to;
+  });
   const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
   for (const diagnostic of analysis.diagnostics) {
+    const raw = diagnostic.authoredDiagnostic;
+    const physical = raw?.physicalSpan;
+    const seg = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+    if (marker && placeholderDiagnostic && diagnostic.code === "module-semantic-invalid" && diagnostic.location.source.kind === "root-current" &&
+        diagnostic.location.source.documentId === graph.rootDocumentId && raw?.line === owner?.line &&
+        raw?.code === "invalid-source-reference" && raw.presentation?.key === "diagnostic.invalid-source-reference" &&
+        raw.presentation.parameters?.reference === "<?>" && physical?.sourceRevision === root.sourceRevision && seg &&
+        seg.from >= marker.from && seg.to <= marker.to && seg.to > seg.from) continue;
     addQualified(
       "error",
       diagnostic.code,
@@ -356,7 +386,10 @@ export const projectVscodeModuleDiagnostics = (
     const sourceIdentity = sourceIdentityOf(graph.rootSource);
     const base = compilerDiagnosticsFor(
       graph.rootSource.normalizedSource,
-      diagnosticCompiled.diagnostics,
+      diagnosticCompiled.diagnostics.map(diagnostic => diagnostic === placeholderDiagnostic
+        ? { ...diagnostic, severity: "warning" as const, message: "The geometry reference is a placeholder. Pick in Canvas or enter a reference.",
+            presentation: { key: "diagnostic.authoring-geometry-placeholder" } }
+        : diagnostic),
       diagnosticCompiled.bindingIssueDiagnostics ?? []
     );
     for (const diagnostic of base) add(projectCompilerDiagnostic(graph.rootSource.normalizedSource, sourceIdentity, diagnostic));

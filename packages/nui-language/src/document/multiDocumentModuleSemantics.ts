@@ -91,6 +91,8 @@ export const moduleDeclarationContributor: MultiDocumentDeclarationContributor<M
 export type MultiDocumentModuleSemanticDiagnostic = {
   code: "module-recursion" | "module-semantic-invalid" | "module-undefined-geometry-reference";
   isolatedExtractPart?: DslDiagnostic["isolatedExtractPart"];
+  /** Original precise diagnostic for an editor projector; not severity authority. */
+  authoredDiagnostic?: DslDiagnostic;
   message: string;
   presentation?: DslDiagnosticPresentation;
   location: DocumentQualifiedSourceLocation;
@@ -377,6 +379,7 @@ export const analyzeMultiDocumentModuleSemantics = (
       return location
         ? [{
             code: "module-semantic-invalid",
+            authoredDiagnostic: diagnostic,
             message: diagnostic.message,
             presentation: diagnostic.presentation ?? { key: "diagnostic.module-semantic-invalid" },
             location
