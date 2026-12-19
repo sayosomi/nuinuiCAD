@@ -1,6 +1,6 @@
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
-import { isGeometryDeclarationCategory } from "./dslConstructions";
+import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { rootCompiledGeometryPropertyOccurrences } from "./dslCompiledGeometryProperty";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
 import type {
@@ -38,7 +38,7 @@ export const sourceAndCompiledMatch = (source: SourceSnapshot, compiled: Compile
   compiled.spans.sourceMap.sourceRevision === source.sourceRevision &&
   compiled.statementMap?.sourceRevision === source.sourceRevision;
 
-const exactRange = (
+export const exactAuthoredGeometryRange = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   statementIndex: number,
@@ -71,7 +71,7 @@ const addExpressionCandidates = (
   expression: ModuleScalarExpressionSemantic
 ) => {
   for (const reference of expression.geometryProperties) {
-    const range = exactRange(source, compiled, statementIndex, reference.span);
+    const range = exactAuthoredGeometryRange(source, compiled, statementIndex, reference.span);
     if (!range) continue;
     result.push({
       kind: "geometry-property",
@@ -82,7 +82,7 @@ const addExpressionCandidates = (
     });
   }
   for (const argument of expression.geometryBuiltinArguments) {
-    const range = exactRange(source, compiled, statementIndex, argument.reference.span);
+    const range = exactAuthoredGeometryRange(source, compiled, statementIndex, argument.reference.span);
     if (!range) continue;
     result.push({
       kind: "geometry-reference",
@@ -123,7 +123,7 @@ const addRootCompiledGeometryPropertyCandidates = (
       type: isDslOptionalValueType(occurrence.type) ? null : occurrence.type,
       resolution: "resolved"
     };
-    const range = exactRange(source, compiled, occurrence.statementIndex, reference.span);
+    const range = exactAuthoredGeometryRange(source, compiled, occurrence.statementIndex, reference.span);
     if (!range) continue;
     result.push({
       kind: "geometry-property",
@@ -151,7 +151,7 @@ export const authoredGeometrySemanticCandidates = (
     exactOccurrence?: "argument-label" | "export-entry",
     pairedArgumentValue?: true
   ) => {
-    const range = exactRange(source, compiled, statementIndex, span);
+    const range = exactAuthoredGeometryRange(source, compiled, statementIndex, span);
     if (!range) return;
     result.push({
       kind: "geometry-reference",
@@ -166,7 +166,7 @@ export const authoredGeometrySemanticCandidates = (
   const revealableReference = (reference: ModuleGeometryReferenceSemantic) =>
     reference.target && (reference.resolution === "resolved" || reference.resolution === "deferred");
 
-  const addGeometrySite = (statementIndex: number, site: ModuleGeometryReferenceSite) => {
+  const addGeometrySite = (statementIndex: number, site: ModuleGeometryReferenceSite, siblings: readonly ModuleGeometryReferenceSite[]) => {
     if (site.runtimeOnly) return;
     const statement = compiled.statements[statementIndex];
     const containingArgs = includeExactSites && site.parameterKey && site.reference.role !== "lineReferenceList" &&
@@ -176,7 +176,16 @@ export const authoredGeometrySemanticCandidates = (
       ? statement.attrs.filter(attr => attr.valueStart === site.span.start &&
         attr.valueEnd === site.span.end && attr.keyStart + attr.key.length < attr.valueStart)
       : [];
-    const attr = containingArgs.length === 1 ? containingArgs[0] : undefined;
+    const listArg = preserveSameSpanCandidates && includeExactSites && site.reference.role === "lineReferenceList" &&
+      site.parameterKey && revealableReference(site.reference) && statement?.kind === "element"
+      ? constructionFor(statement.category, statement.construction)?.args.find(arg =>
+        (arg.parameterKey ?? arg.arg) === site.parameterKey) : undefined;
+    const singletonAttrs = listArg && siblings.filter(other => !other.runtimeOnly &&
+      other.parameterKey === site.parameterKey).length === 1 && statement?.kind === "element"
+      ? statement.attrs.filter(attr => attr.key === listArg.arg && attr.valueStart <= site.reference.span.start &&
+        attr.valueEnd >= site.reference.span.end) : [];
+    const attr = containingArgs.length === 1 ? containingArgs[0]
+      : singletonAttrs.length === 1 ? singletonAttrs[0] : undefined;
     addReference(statementIndex, site.reference, site.reference.span, undefined, attr ? true : undefined);
     if (attr) {
       addReference(statementIndex, site.reference, { start: attr.keyStart, end: attr.keyStart + attr.key.length }, "argument-label");
@@ -189,7 +198,7 @@ export const authoredGeometrySemanticCandidates = (
     const statementIndex = statementIndexForId(compiled, statementId);
     if (statementIndex === null) continue;
     // Evaluator-only self references can share the exact authored operand span.
-    for (const site of sites) addGeometrySite(statementIndex, site);
+    for (const site of sites) addGeometrySite(statementIndex, site, sites);
   }
   for (const [statementId, site] of analysis.rootScalarExpressionsByStatementId) {
     const statementIndex = statementIndexForId(compiled, statementId);
@@ -245,7 +254,7 @@ export const authoredGeometrySemanticCandidates = (
       }
     }
     for (const body of definition.bodyStatements) {
-      for (const site of body.geometryReferences) addGeometrySite(body.statementIndex, site);
+      for (const site of body.geometryReferences) addGeometrySite(body.statementIndex, site, body.geometryReferences);
       for (const site of body.scalarExpressions) addExpression(body.statementIndex, site.expression);
       for (const hole of body.textTemplateHoles) addExpression(body.statementIndex, hole.expression);
     }

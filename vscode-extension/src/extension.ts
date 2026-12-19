@@ -146,6 +146,8 @@ import {
 } from "./referencePickCommandFeature";
 import { registerVscodeGeometryConstConversionFeature } from "./geometryConstConversionCommandFeature";
 import { registerVscodeCoordinateOffsetConversionFeature } from "./coordinateOffsetConversionCommandFeature";
+import { registerVscodeSourceGeometryReferenceCopyFeature } from "./sourceGeometryReferenceCopyFeature";
+import { queryDslSourceGeometryReferenceCopy } from "@nuinuicad/nui-language";
 import { registerVscodeReferenceSpellingFeature, type ReferenceSpellingExecutionAuthority } from "./referenceSpellingCommandFeature";
 import { registerVscodeGeometryReferenceRetargetFeature } from "./geometryReferenceRetargetCommandFeature";
 import {
@@ -6321,6 +6323,12 @@ export const activate = (
     readExecutionAuthority: readReferenceSpellingAuthority,
     displayLanguageFor: extensionDisplayLanguage
   });
+  const sourceGeometryReferenceCopyFeature = registerVscodeSourceGeometryReferenceCopyFeature({
+    activeSourceEditor: activeNuiTextEditorForCommand,
+    readAuthority: readReferenceSpellingAuthority,
+    query: queryDslSourceGeometryReferenceCopy,
+    language: extensionDisplayLanguage
+  });
   const geometryConstConversionFeature = registerVscodeGeometryConstConversionFeature({
     activeSourceEditor: activeNuiTextEditorForCommand,
     displayLanguageFor: extensionDisplayLanguage,
@@ -7097,6 +7105,7 @@ export const activate = (
     referencePickFeature,
     geometryReferenceRetargetFeature,
     referenceSpellingFeature,
+    sourceGeometryReferenceCopyFeature,
     geometryConstConversionFeature,
     moveElementToGroupFeature,
     refactorCodeActionProvider,
