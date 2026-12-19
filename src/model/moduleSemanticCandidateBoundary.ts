@@ -1,5 +1,5 @@
 import type { CompiledDslDocument, DslReferencePath, DslReferencePickTarget, StatementInfo } from "@nuinuicad/nui-language";
-import { formatDslReferencePath, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, parseDslAuthoredGeometryOperandReference, parseDslSourceReference, physicalSpanForLogicalRange, resolveSourceGeneratedPart, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ModuleSemanticAnalysis } from "@nuinuicad/nui-language";
 import type { ModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -303,10 +303,37 @@ const instanceReferenceAtTarget = (
   return resolves(absolute) ? absolute : null;
 };
 
+/** A whole occupied point input in a root XY offset, not a selector,
+ * numeric expression, nested declaration, or marker. */
+export const isOccupiedRootOffsetFrom = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+  const anchor = target.sourceAnchor;
+  const source = compiled.spans.sourceMap;
+  const statement = compiled.statements[anchor.statementIndex];
+  const index = compiled.sourceLexicalNamespace?.scopeIndex;
+  if (target.expectedGeometryInterface !== "point" || target.role !== "geometry" ||
+      target.multiplicity !== "single" || target.syntax === "transformationTarget" || target.numericProperty || target.copySource ||
+      statement?.kind !== "element" || statement.type !== "offsetPoint" || statement.construction !== "offset" ||
+      statement.extractPart || statement.enclosing || statement.sourceRevision !== source.sourceRevision ||
+      anchor.sourceRevision !== source.sourceRevision ||
+      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
+      index?.scopeOfStatement.get(anchor.statementIndex) !== anchor.scopeId || index.scopes.get(anchor.scopeId)?.kind !== "root") return false;
+  const operands = statement.attrs.filter(attribute => attribute.key === "from");
+  const attr = operands[0];
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if (!logical || !attr || operands.length !== 1) return false;
+  const plain = parseDslSourceReference(attr.value);
+  const text = parseDslAuthoredGeometryOperandReference(attr.value) ?? (plain.kind === "valid" ? plain.reference : null);
+  const segments = physicalSpanForLogicalRange(source, logical, { start: attr.valueStart, end: attr.valueEnd })?.segments;
+  const span = segments?.[0];
+  return !!text && text.property === null && text.occurrenceIndex === null &&
+    (text.postfix ?? []).every(part => part.kind === "member" && !part.optional) && !!span && segments?.length === 1 &&
+    span.from === target.range.from && span.to === target.range.to && source.source.slice(span.from, span.to) === attr.value;
+};
+
 const finalUnprojectedDrawable = (
   input: ReturnType<NonNullable<NonNullable<CompiledDslDocument["moduleGeometryRuntime"]>["resolveInputTarget"]>>,
   runtimeElementId: ElementId,
-  type: "line" | "path"
+  type: "line" | "path" | "point"
 ) => input?.kind === "drawable" && input.elementId === runtimeElementId &&
   (input.geometryType === type || (type === "path" && input.geometryType === "line")) &&
   !input.pointKey && (!input.stagePath || (input.stagePath.length === 1 && input.stagePath[0] === "final"));
@@ -325,7 +352,7 @@ export const directPublishedGeometryResolverForPick = (
   const expected = target.expectedGeometryInterface;
   if (!context.stagedAuthoredMembers || target.syntax === "transformationTarget" ||
       target.role !== "geometry" || target.multiplicity !== "single" ||
-      (expected !== "path" && expected !== "line") ||
+      (expected !== "path" && expected !== "line" && (expected !== "point" || !isOccupiedRootOffsetFrom(compiled, target))) ||
       anchor.sourceRevision !== source.sourceRevision ||
       compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
       !scope || scope.scopeId !== anchor.scopeId || scope.moduleDefinitionStatementId !== null ||
@@ -351,6 +378,9 @@ export const directPublishedGeometryResolverForPick = (
     if (!definition || !originDefinition || instance?.calleeResolution !== "resolved" ||
         callee?.definitionStatementId !== definition.statementId ||
         (definition.documentId !== undefined && callee.definitionDocumentId !== definition.documentId)) return null;
+    if (expected === "point" && (!definition.documentId || !origin.sourceDocumentId ||
+        originDefinition.documentId !== origin.sourceDocumentId || origin.moduleDefinitionStatementId !== originDefinition.statementId ||
+        !sameInstancePath(origin.runtimeInstancePath ?? origin.instancePath, origin.instancePath))) return null;
     const sameAuthoredGeometry = (backing: { statementId: string; statementIndex: number; identity?: { documentId: string } }) =>
       backing.statementId === origin.sourceStatementId && backing.statementIndex === origin.sourceStatementIndex &&
       (!backing.identity || backing.identity.documentId === origin.sourceDocumentId);
@@ -365,16 +395,29 @@ export const directPublishedGeometryResolverForPick = (
           entry.sourceSlot.targetStatementIndex === backing.statementIndex && sameAuthoredGeometry(backing) &&
           finalUnprojectedDrawable(runtime.resolveInputTarget?.(backing, outer) ?? null, runtimeElementId, "path");
       }
-      if (backing?.kind !== "deferredModuleExport" || backing.expectedInterfaceType !== "line" ||
+      if (backing?.kind !== "deferredModuleExport" || backing.expectedInterfaceType !== expected ||
           backing.pointKey || backing.instanceStatementId !== origin.instancePath[1]) return false;
+      if (expected === "point") {
+        const documentId = definition.documentId;
+        if (!documentId) return false;
+        const owner = context.moduleRuntimeContext?.documentFor(documentId)?.moduleSemanticAnalysis ??
+          (context.moduleSemanticAnalysis?.documentId === documentId ? context.moduleSemanticAnalysis : undefined);
+        const nested = owner?.instancesByStatementId.get(backing.instanceStatementId);
+        if (!nested || nested.identity?.documentId !== documentId ||
+            nested.identity?.localIdentity !== backing.instanceStatementId || nested.statementIndex !== backing.instanceStatementIndex ||
+            nested.callerModuleDefinitionStatementId !== definition.statementId || nested.calleeResolution !== "resolved") return false;
+      }
       const child = runtime.resolvePublishedGeometryInput?.(backing, outer);
-      if (!child || !sameInstancePath(child.instancePath, origin.instancePath) || child.exported.interfaceType !== "line" ||
+      if (!child || !sameInstancePath(child.instancePath, origin.instancePath) || child.exported.interfaceType !== expected ||
           child.exported.ownerModuleDefinitionStatementId !== originDefinition.statementId ||
           (child.exported.exportedIdentity && child.exported.exportedIdentity.documentId !== origin.sourceDocumentId) ||
-          !finalUnprojectedDrawable(child.input, runtimeElementId, "line")) return false;
+          !finalUnprojectedDrawable(child.input, runtimeElementId, expected)) return false;
+      if (expected === "point" && (child.exported.exportedIdentity?.documentId !== origin.sourceDocumentId ||
+          child.exported.exportedIdentity?.localIdentity !== origin.sourceStatementId)) return false;
       const childBacking = child.exported.backingTarget;
-      return child.exported.exportedStatementId === origin.sourceStatementId ||
-        (childBacking?.kind === "sourceGeometry" && childBacking.category === "line" &&
+      return (child.exported.exportedStatementId === origin.sourceStatementId &&
+          (expected === "line" || child.exported.exportedStatementIndex === origin.sourceStatementIndex)) ||
+        (childBacking?.kind === "sourceGeometry" && childBacking.category === expected &&
           !childBacking.pointKey && sameAuthoredGeometry(childBacking));
     });
     if (matches.length !== 1) return null;

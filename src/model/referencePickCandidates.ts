@@ -1117,8 +1117,9 @@ export const referencePickCandidates = ({
     let reference = canonicalReferenceForEntry(entry, element, context);
     if (!reference && target && directPublication && candidateGeometry.generatedOccurrenceIndex === undefined &&
         entry.statement.kind === "element" && (target.expectedGeometryInterface === "path"
-          ? !!entry.statement.extractPart : target.expectedGeometryInterface === "line" && !entry.statement.extractPart &&
-            actualGeometryInterface === "line")) {
+          ? !!entry.statement.extractPart : !entry.statement.extractPart &&
+            (target.expectedGeometryInterface === "point" || target.expectedGeometryInterface === "line") &&
+            actualGeometryInterface === target.expectedGeometryInterface)) {
       reference = directPublication(entry.runtimeElementId);
     }
     reference ??= generatedModuleReferenceFor(candidateGeometry, entry, context);

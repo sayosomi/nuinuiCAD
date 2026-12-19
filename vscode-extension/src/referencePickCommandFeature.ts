@@ -32,7 +32,7 @@ import {
   type DslReferencePickTarget,
   type DslReferencePickTargetResolution
 } from "@nuinuicad/nui-language";
-import type { CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
+import { isOccupiedRootOffsetFrom, type CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
 import type {
   VscodeReferencePickResult,
   VscodeReferencePickNumericPropertyDraft,
@@ -1275,7 +1275,10 @@ export const registerVscodeReferencePickFeature = ({
       isProvenVscodeMissingSegmentPickTarget(graphSemantic.compiled, freshTarget));
     const graphDraftPick = Boolean(graphSemantic?.compiled.unassignedReferenceDraft &&
       graphSemantic.compiled.graphUnassignedReferenceTargets && freshTarget && expected);
-    if ((partialRepair || graphDraftPick) && !current.endpoint.verifyPreparedGraph) {
+    const savedRootOffsetFrom = !!(expected && freshTarget && graphSemantic &&
+      graphSemantic.compiled.moduleRuntimeContext?.graph.dependencyFingerprints.size &&
+      isOccupiedRootOffsetFrom(graphSemantic.compiled, freshTarget));
+    if ((partialRepair || graphDraftPick || savedRootOffsetFrom) && !current.endpoint.verifyPreparedGraph) {
       clearActive(false);
       return;
     }
@@ -1307,7 +1310,7 @@ export const registerVscodeReferencePickFeature = ({
           if (active !== current || !latest || latest.compiled !== graphSemantic.compiled ||
               latest.sourceDocumentUri !== graphSemantic.sourceDocumentUri || latest.rootDocumentId !== graphSemantic.rootDocumentId ||
               latest.graphRevision !== graphSemantic.graphRevision || latest.documentVersion !== current.documentVersion) return false;
-          if (!partialRepair && !graphDraftPick) return true;
+          if (!partialRepair && !graphDraftPick && !savedRootOffsetFrom) return true;
           const verified = await current.endpoint.verifyPreparedGraph?.(graphSemantic);
           return active === current && current.editor.document.version === current.documentVersion &&
             current.editor.document.getText() === capturedSource && Boolean(verified?.());
@@ -1353,7 +1356,7 @@ export const registerVscodeReferencePickFeature = ({
         const reusable = isReferencePickGraphRuntimeReusable(runtime, runtimeContext.graph.dependencyFingerprints.size);
         void (async () => {
           if (!rustTransport) throw new Error("Graph runtime transport unavailable");
-          const verify = reusable || partialRepair || graphDraftPick ? current.endpoint.verifyPreparedGraph : undefined;
+          const verify = reusable || partialRepair || graphDraftPick || savedRootOffsetFrom ? current.endpoint.verifyPreparedGraph : undefined;
           if (verify) {
             const currentGraph = await verify(graphSemantic);
             if (active !== current) return;
