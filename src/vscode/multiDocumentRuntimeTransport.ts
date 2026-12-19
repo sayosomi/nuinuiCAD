@@ -13,6 +13,7 @@ import {
   type CompiledDslDocument,
   type DslDocumentData,
   type DslStatement,
+  type DslValueType,
   type StatementMap
 } from "@nuinuicad/nui-language";
 import type {
@@ -338,11 +339,36 @@ const hasImportedNominalRecordDependency = (
     }
   }
   if (importedDefinitionIdentities.size === 0) return false;
-  const referencedIdentities = [
-    ...[...rootRecordAnalysis.valuesByStatementId.values()].map((value) => value.typeReference.typeIdentity),
-    ...rootRecordAnalysis.moduleParameters.map((parameter) => parameter.typeReference.typeIdentity)
-  ];
-  return referencedIdentities.some((identity) => identity !== null && importedDefinitionIdentities.has(identity));
+  const referencedIdentities = new Set<string>();
+  const enqueue = (identity: string | null | undefined) => {
+    if (identity) referencedIdentities.add(identity);
+  };
+  const enqueueType = (type: DslValueType | null | undefined): void => {
+    if (type?.kind === "record") enqueue(type.identity);
+    else if (type?.kind === "optional") enqueueType(type.valueType);
+    else if (type?.kind === "array") enqueueType(type.elementType);
+  };
+  for (const value of rootRecordAnalysis.valuesByStatementId.values()) {
+    enqueue(value.typeReference.typeIdentity);
+    enqueueType(value.declaredValueType);
+  }
+  for (const parameter of rootRecordAnalysis.moduleParameters) {
+    enqueue(parameter.typeReference.typeIdentity);
+    enqueueType(parameter.valueType);
+  }
+  for (const use of compiled.moduleSemanticAnalysis?.authoredRecordImports ?? []) {
+    if (use.role === "constructor") enqueue(use.nominalIdentity);
+  }
+  // A live local record is not necessarily local-only: its fields can
+  // carry imported nominal values, including through optional/array types
+  // and further local wrappers. Traverse canonical identities, not names.
+  for (const identity of referencedIdentities) {
+    if (importedDefinitionIdentities.has(identity)) return true;
+    const definition = rootRecordAnalysis.definitionsByStatementId.get(identity);
+    for (const field of definition?.fields ?? []) enqueueType(field.type);
+    for (const field of definition?.computedFields ?? []) enqueueType(field.type);
+  }
+  return false;
 };
 
 const exactLastGoodDocument = (compiled: CompiledDslDocument): LastGoodDslDocument | null =>
