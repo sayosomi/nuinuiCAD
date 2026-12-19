@@ -379,10 +379,20 @@ export const projectGraphUnassignedReferenceDraft = (
     const angleReaders = reach(moduleAngle.scalarId);
     const ordinaryReaders = reach(mixedOrdinaryId);
     if ([...ordinaryReaders].some(id => angleReaders.has(id))) return;
-    // After the angle edit, any scalar users of the remaining segment must
-    // still be representable by the standalone segment projection.
-    if (scalarEdges.some(edge => ordinaryReaders.has(edge.producer)) &&
-        (!ordinaryMarker || !scalarClosureForModuleSegment(authored, root, ordinaryMarker.index, ordinaryMarker.marker))) return;
+    // A valid witness alone does not prove the standalone closure that will
+    // remain after the angle edit. Check that every reachable outgoing edge
+    // is also recognized in that mode (e.g. pathDistance does not yet omit
+    // text-template consumers). Do not offer a one-way composition.
+    const standalone = ordinaryMarker &&
+      scalarClosureForModuleSegment(authored, root, ordinaryMarker.index, ordinaryMarker.marker);
+    if (standalone?.kind !== "length") {
+      const standaloneScalarKeys = new Set(standalone ?
+        authoredModuleScalarEdges(root, standalone.definitionId).map(edge => edge.key) : []);
+      if (scalarEdges.some(edge => ordinaryReaders.has(edge.producer) && !standaloneScalarKeys.has(edge.key)) ||
+          moduleEdges.some(edge => edge.scalarRead &&
+            (ordinaryReaders.has(edge.producerId) ||
+              edge.exportDocumentId === context.rootDocumentId && ordinaryReaders.has(edge.exportStatementId)))) return;
+    }
   }
   const excluded = seeds;
   const queue = [...seeds];

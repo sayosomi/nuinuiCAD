@@ -28364,7 +28364,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
   const unsupportedMixedAngleCases = (["start:<?>", "angle(<?>"] as const)
-    .flatMap(at => (["shared", "unsupported-scalar"] as const).map(reason => ({ at, reason })));
+    .flatMap(at => (["shared", "unsupported-scalar", "unsupported-standalone-tail"] as const).map(reason => ({ at, reason })));
   it.each(unsupportedMixedAngleCases)("#2627 mixed Module angle audit rejects $reason ($at)", async ({ at, reason }) => {
     const source = [
       "nui 1", 'import "./lib.nui" as lib',
@@ -28373,7 +28373,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point C = coordinate(x:27,y:13)", "line Seam = segment(start:<?>,end:B)",
       "const Tilt: number = angle(<?>,C)", "point Read = coordinate(x:Tilt,y:31)",
       ...(reason === "shared" ? ["line Shared = segment(start:Read,end:Seam#end)"] :
-        ["const SeamLength: number = Seam#length+1", "point SeamRead = coordinate(x:SeamLength,y:54)"]),
+        reason === "unsupported-scalar" ?
+          ["const SeamLength: number = Seam#length+1", "point SeamRead = coordinate(x:SeamLength,y:54)"] : [
+            "const SeamLength: number = pathDistance(path:Seam,point1:A,point2:B)",
+            "point SeamRead = coordinate(x:SeamLength,y:54)",
+            'text Label = label(text: "${Seam#length}",anchor:B,size:3)'
+          ]),
       "}", "}",
       "example {", "instance Current = Pattern()", "instance Neighbor = lib::Mark()", "}", ""
     ].join("\n");
