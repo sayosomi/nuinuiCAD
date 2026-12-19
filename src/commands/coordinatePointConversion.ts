@@ -361,6 +361,9 @@ const legalCandidatesFor = (
   if (!pickTarget) return new Map();
   return new Map(
     referencePickCandidates({ compiled, evaluation: snapshot.evaluation, target: pickTarget, includeHidden: true,
+      // Convert is an authored replacement, so judge the reference that
+      // will be written, not the rendered row or its x/y position.
+      excludeCyclicSourceReferences: true,
       stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles })
       .flatMap((candidate) => candidate.options
         .filter((option): option is ReferencePickPointOption => option.kind === "point")

@@ -17620,6 +17620,64 @@ describe("VS Code production document lifecycle", () => {
   });
 
   it.each([
+    ["nuinuiCAD.convertPointToXYOffset", "offset"],
+    ["nuinuiCAD.convertPointToAngleDistanceOffset", "polar"]
+  ] as const)("#2617 rejects cyclic candidates in the registered Source %s picker", async (command, construction) => {
+    const source = [
+      "nui 1", "point Base = coordinate(x: 10, y: 20)", "point Target = coordinate(x: 30, y: 5)",
+      "point Downstream = offset(from: Target, dx: -20, dy: 15)", "point Indirect = offset(from: Downstream, dx: 0, dy: 0)",
+      "line Circular = segment(start: Target, end: Base)",
+      "line Independent = segment(start: (0, 10), end: Base)"
+    ].join("\n");
+    const document = documentFor("/tmp/2617-base.nui", "file:///tmp/2617-base.nui", source);
+    document.languageId = "nui";
+    const editor = editorFor(document);
+    const active = document.positionAt(source.indexOf("Target"));
+    editor.selection = { anchor: active, active, start: active, end: active };
+    editor.selections = [editor.selection];
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const native = vi.fn(rust.evaluateInput);
+    mocks.evaluateRust = native;
+    const context = setup(false, editor, [document]);
+    try {
+      mocks.activeTabInput = new mocks.TabInputText(document.uri);
+      mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string; label?: string }[]) => {
+        const labels = items.filter(item => item.kind === "base").map(item => item.label);
+        expect(labels).toEqual(expect.arrayContaining(["Base", "Independent#end"]));
+        expect(labels.filter(label => /^(?:Downstream|Indirect|Circular)(?:$|#)/.test(label ?? ""))).toEqual([]);
+        return items.find(item => item.kind === "base" && item.label === "Independent#end");
+      });
+      await commandHandlerFor(command)!();
+      expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+      expect(native).toHaveBeenCalled();
+      expect(editor.edit).toHaveBeenCalledTimes(1);
+      const replacements = (editor.editBuilder.replace.mock.calls as [vscode.Range, string][]).map(([range, replacement]) =>
+        ({ from: document.offsetAt(range.start), to: document.offsetAt(range.end), replacement }));
+      const rewritten = [...replacements].sort((left, right) => right.from - left.from)
+        .reduce((text, edit) => text.slice(0, edit.from) + edit.replacement + text.slice(edit.to), source);
+      expect(rewritten).toContain(`point Target = ${construction}(`);
+      expect(rewritten).toContain("from: Independent#end");
+      const { compileDslDocument } = await import("@nuinuicad/nui-language");
+      const compiled = compileDslDocument(rewritten);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the chosen independent reference to compile.");
+      const target = compiled.document.elements.find(element => element.name === "Target")!;
+      const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      }));
+      const evaluation = await evaluatePreparedRust(prepared, rust.evaluateInput);
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.computedGeometry.get(target.id)).toMatchObject({
+        x: expect.closeTo(30, 9), y: expect.closeTo(5, 9)
+      });
+    } finally {
+      context.subscriptions.forEach(subscription => subscription.dispose());
+      await rust.dispose();
+    }
+  });
+
+  it.each([
     ["nuinuiCAD.convertPointToXYOffset", "xy"],
     ["nuinuiCAD.convertPointToAngleDistanceOffset", "angle-distance"]
   ] as const)("routes a Source editor resource argument to native QuickPick for %s", async (command, mode) => {
@@ -17894,7 +17952,9 @@ describe("VS Code production document lifecycle", () => {
     const source = [
       "nui 1",
       "point Base = coordinate(x: 0, y: 0)",
-      "point Target = coordinate(x: 10, y: 5)"
+      "point Target = coordinate(x: 10, y: 5)",
+      "line Circular = segment(start: Target, end: Base)",
+      "line Independent = segment(start: (0, 10), end: Base)"
     ].join("\n");
     const document = documentFor("/tmp/conversion-canvas-visual-pick.nui", "file:///tmp/conversion-canvas-visual-pick.nui", source);
     const editor = editorFor(document);
@@ -17949,9 +18009,39 @@ describe("VS Code production document lifecycle", () => {
     const held = starts().at(-1)!;
     await publish(11, true);
     await publish(12);
-    const committedSource = source.replace("coordinate(x: 10, y: 5)", mode === "xy"
-      ? "offset(from: Base, dx: 10, dy: 5)"
-      : "polar(from: Base, angle: 26.565051177078, distance: 11.180339887499)");
+    const { compileFreshCanonicalText } = await import("@nuinuicad/nui-language/document");
+    const { coordinatePointConversionBaseCandidates, planCoordinatePointConversion, applyCoordinatePointConversionPlan } =
+      await import("../../src/commands/coordinatePointConversion");
+    const compiled = compileFreshCanonicalText(source);
+    if (compiled.status === "fatal") throw new Error("Expected valid conversion Canvas fixture.");
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const evaluate = (doc: typeof compiled.doc) => evaluatePreparedRust(prepareRustEvaluation(doc.document.elements,
+      buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex })), rust.evaluateInput);
+    let committedSource: string;
+    try {
+      const targetId = compiled.doc.document.elements.find(element => element.name === "Target")!.id;
+      const evaluation = await evaluate(compiled.doc);
+      const snapshot = { document: compiled, evaluation };
+      const candidates = coordinatePointConversionBaseCandidates({ snapshot, targetIds: [targetId] });
+      expect(candidates.some(candidate => candidate.referencesByTargetId.get(targetId)?.base === "Circular")).toBe(false);
+      const base = candidates.find(candidate => {
+        const reference = candidate.referencesByTargetId.get(targetId);
+        return reference?.base === "Independent" && reference.pointKey === "end";
+      })!;
+      expect(base).toBeDefined();
+      const plan = planCoordinatePointConversion({ snapshot, targetIds: [targetId], base, mode });
+      const applied = applyCoordinatePointConversionPlan(plan, snapshot);
+      if (applied.status !== "applied") throw new Error("Expected an exact Canvas base conversion.");
+      committedSource = applied.document.sourceText;
+      expect(committedSource).toContain("from: Independent#end");
+      const completed = await evaluate(applied.document.doc);
+      expect(completed.errors).toEqual([]);
+      expect(completed.computedGeometry.get(targetId)).toMatchObject({ x: expect.closeTo(10, 9), y: expect.closeTo(5, 9) });
+    } finally {
+      await rust.dispose();
+    }
     const send = (requestId: number, operationId: number) => hostReceive({
       type: "canvasCommit", sourceText: committedSource, expectedDocumentVersion: 1,
       mutationKind: "reset", operationId, coordinatePointConversionRequestId: requestId
@@ -24655,6 +24745,8 @@ it.each([
     ] : []),
     `export module Ear(${parameterBasis ? "BaseParam: point" : "Shift: number"}) {`, "  group EarParts {",
     ...(parameterBasis ? [] : ["    point Notch = coordinate(x: Shift, y: 2)"]),
+    `    point SafeEnd = offset(from: ${primaryBasis}, dx: 13, dy: 18)`,
+    `    line Stable = segment(start: ${primaryBasis}, end: SafeEnd)`,
     "    point Target = coordinate(", "      x: 10, // preserve nearby text", "      y: 5,", "    )",
     `    line Witness = segment(start: ${primaryBasis}, end: Target)`, "  }",
     "  export { Witness: EarParts::Witness }", "}",
@@ -24750,7 +24842,8 @@ it.each([
     mocks.showQuickPick.mockImplementation(async (items: readonly { kind?: string; label?: string }[]) => {
       expect(editor.edit).not.toHaveBeenCalled();
       expect(items.filter(item => item.label === primaryBasis)).toHaveLength(1);
-      expect(items.some(item => item.label === "Target")).toBe(false);
+      expect(items.some(item => item.label === "Target" || /^Witness[#.]/.test(item.label ?? ""))).toBe(false);
+      expect(items.some(item => item.label === "Stable#start")).toBe(true);
       if (entry === "cancel") return undefined;
       if (entry === "changed Source") {
         document.version++;

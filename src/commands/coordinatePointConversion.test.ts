@@ -29,6 +29,43 @@ const elementId = (document: CanonicalDocumentValue, name: string) =>
   document.doc.document.elements.find((element) => element.name === name)!.id;
 
 describe("coordinate point conversion", () => {
+  it.each(["xy", "angle-distance"] as const)(
+    "#2617 filters the actual cyclic base reference, not another candidate at the same position (%s)",
+    mode => {
+      const document = compile([
+        "nui 1",
+        "point Base = coordinate(x: 10, y: 20)",
+        "point Target = coordinate(x: 30, y: 5)",
+        "point Downstream = offset(from: Target, dx: -20, dy: 15)",
+        "point Indirect = offset(from: Downstream, dx: 0, dy: 0)",
+        "line Cyclic = segment(start: Target, end: Base)",
+        "line Independent = segment(start: (0, 10), end: Base)"
+      ].join("\n"));
+      const snapshot = snapshotFor(document);
+      const targetId = elementId(document, "Target");
+      const candidates = coordinatePointConversionBaseCandidates({ snapshot, targetIds: [targetId] });
+      const almostSamePosition = candidates.filter(candidate => candidate.point.x === 10 && candidate.point.y === 20);
+      const references = almostSamePosition.map(candidate => candidate.referencesByTargetId.get(targetId));
+      expect(references).toEqual(expect.arrayContaining([
+        { base: "Base" }, { base: "Independent", pointKey: "end" }
+      ]));
+      expect(references).not.toEqual(expect.arrayContaining([{ base: "Downstream" }]));
+      expect(references).not.toEqual(expect.arrayContaining([{ base: "Indirect" }]));
+      expect(references).not.toEqual(expect.arrayContaining([{ base: "Cyclic", pointKey: "end" }]));
+      const independent = almostSamePosition.find(candidate =>
+        candidate.referencesByTargetId.get(targetId)?.base === "Independent")!;
+      const plan = planCoordinatePointConversion({ snapshot, targetIds: [targetId], base: independent, mode });
+      expect(plan.classification).toBe("all-success");
+      const result = applyCoordinatePointConversionPlan(plan, snapshot);
+      expect(result.status).toBe("applied");
+      if (result.status !== "applied") return;
+      expect(result.document.sourceText).toContain("from: Independent#end");
+      expect(snapshotFor(result.document).evaluation.computedGeometry.get(targetId)).toMatchObject({
+        x: expect.closeTo(30, 10), y: expect.closeTo(5, 10)
+      });
+    }
+  );
+
   it("keeps XY conversion on the base endpoint at the target's source use before reverse (#1567)", () => {
     const document = compile(`nui 1
 line L = segment(start: (0, 0), end: (100, 0))
