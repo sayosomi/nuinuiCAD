@@ -2144,16 +2144,20 @@ const moduleBodyEntryAt = (
     ? entry : null;
 };
 
-/** Only the authored ordinary point used by a static Module label, not
- * the synthesized offset value or any one materialized occurrence. */
-export const localModuleLabelAnchorSpellingSiteAt = (
+const moduleSegmentPointSlots = [["start", "startPoint"], ["end", "endPoint"]] as const;
+
+/** Prove the authored ordinary point in the supported static Module slots,
+ * not a synthesized value or any one materialized occurrence. */
+export const localModuleStaticPointSpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
   const map = compiled.statementMap;
   const namespace = compiled.sourceLexicalNamespace;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (use.kind !== "element" || use.category !== "text" || use.construction !== "label" ||
-      use.extractPart || use.sourceRevision !== source.sourceRevision || !compiled.document ||
+  if (use.kind !== "element") return null;
+  const label = use.category === "text" && use.construction === "label";
+  const segment = use.category === "line" && use.construction === "segment";
+  if ((!label && !segment) || use.extractPart || use.sourceRevision !== source.sourceRevision || !compiled.document ||
       !map || map.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
       (compiled.moduleRuntimeContext && (!compiled.moduleRuntimeContext.valid ||
         analysis.documentId !== compiled.moduleRuntimeContext.rootDocumentId))) return null;
@@ -2171,17 +2175,32 @@ export const localModuleLabelAnchorSpellingSiteAt = (
       map.statementIndexByStatementId?.get(useId) !== useIndex ||
       referenceSpellingGroupPath(compiled, namespace, useScope, owner.bodyScopeId, false) === null) return null;
 
-  const authoredSpan = attributeValueSpan(use, "anchor");
   const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, useId, use.kind, analysis.documentId);
-  const slots = authoredSpan && entry?.geometryReferences.filter(site =>
-    !site.runtimeOnly && site.parameterKey === "anchor" && sameSpan(site.span, authoredSpan));
-  const anchor = slots?.length === 1 ? slots[0]?.reference : undefined;
-  if (!authoredSpan || !anchor || anchor.resolution !== "resolved" || anchor.role !== "pointReference" ||
+  if (!entry) return null;
+  const keys = segment ? moduleSegmentPointSlots : [["anchor", "anchor"]] as const;
+  const candidates = keys.flatMap(([attribute, key]) => {
+    const span = attributeValueSpan(use, attribute);
+    if (!span) return [];
+    if (segment) {
+      const physical = exactPhysicalSpan(compiled.spans, use, span);
+      const range = physical?.segments[0];
+      if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
+          classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return [];
+    }
+    const slots = entry.geometryReferences.filter(site =>
+      !site.runtimeOnly && site.parameterKey === key && sameSpan(site.span, span));
+    return slots.length === 1 && slots[0] ? [{ span, reference: slots[0].reference }] : [];
+  });
+  if (candidates.length !== 1) return null;
+  const { span: authoredSpan, reference: anchor } = candidates[0]!;
+  if (anchor.resolution !== "resolved" || anchor.role !== "pointReference" ||
       anchor.expectedGeometryKind !== "point" || anchor.coordinate !== null ||
       !sameSpan(anchor.span, authoredSpan)) return null;
 
   let point = anchor;
   if (anchor.target?.kind === "geometryValue") {
+    // Only label.anchor has an admitted inline-offset form.
+    if (!label) return null;
     const target = anchor.target;
     const value = analysis.geometryValuesByStatementId.get(target.statementId);
     const offset = value?.construction;
@@ -2224,7 +2243,8 @@ export const localModuleLabelAnchorSpellingSiteAt = (
   const declaration = resolve(parsed.reference.path);
   if (declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
       declaration.statement.category !== "point" || declaration.statement.extractPart ||
-      declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex) return null;
+      declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
+      (segment && referenceSpellingGroupPath(compiled, namespace, declaration.scopeId, owner.bodyScopeId, false) === null)) return null;
   return { reference: parsed.reference, range, declaration, closedScopeId: owner.bodyScopeId,
     terminalNamespace: undefined, shortenOnly: true as const,
     // A plain path to the same declaration at the same lookup position
