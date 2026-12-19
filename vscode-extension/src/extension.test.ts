@@ -26024,7 +26024,7 @@ describe("#2636 registered layer declaration navigation", () => {
         documentVersion: document.version, normalizedSource: document.getText().replace(/\r\n/g, "\n"),
         sourceRevision, graphRevision
       }),
-      current, receive, editor, dispose: () => {
+      current, receive, editor, panel, dispose: () => {
         (panel as unknown as vscode.WebviewPanel).dispose();
         for (const entry of context.subscriptions.splice(0)) entry.dispose();
       }
@@ -26150,6 +26150,74 @@ describe("#2636 registered layer declaration navigation", () => {
       await session.receive(seam);
       expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam"));
       mocks.showTextDocument.mockClear();
+
+      const originalSnapshot = session.current();
+      const live = session;
+      const rootVersion = document.version;
+      const otherPath = join(dir, "elsewhere.nui");
+      const other = documentFor(otherPath, `file://${otherPath}`, "nui 1\n");
+      const otherEditor = editorFor(other);
+      mocks.textDocuments = [...mocks.textDocuments, other];
+      const originalInput = mocks.activeTabInput;
+      const canvasTab = { input: originalInput };
+      const otherTab = { input: new mocks.TabInputText(other.uri), isPreview: false };
+      const canvasGroup = { viewColumn: 1, tabs: [canvasTab], activeTab: canvasTab };
+      const otherGroup = { viewColumn: 2, tabs: [otherTab], activeTab: otherTab };
+      mocks.tabGroupsForDefinition = [canvasGroup, otherGroup];
+      mocks.historyActiveGroupOverride = canvasGroup;
+      const previousEditor = mocks.activeTextEditor;
+      const restoreOrigin = () => {
+        mocks.historyActiveGroupOverride = canvasGroup;
+        mocks.activeTabInput = originalInput;
+        mocks.activeTextEditor = previousEditor;
+        live.panel.active = true;
+        emitPanelViewState(live.panel);
+        emitTabsChange();
+        emitActiveEditorChange(previousEditor ?? undefined);
+      };
+      for (const departure of ["tab", "tab ABA", "editor ABA", "modal"] as const) {
+        mocks.showQuickPick.mockImplementationOnce(async (items: { detail: string }[]) => {
+          if (departure === "modal") {
+            live.panel.active = false;
+            mocks.activeTextEditor = null;
+            emitPanelViewState(live.panel);
+            emitActiveEditorChange(undefined);
+            restoreOrigin();
+          } else {
+            if (departure !== "editor ABA") {
+              mocks.historyActiveGroupOverride = otherGroup;
+              mocks.activeTabInput = otherTab.input;
+              live.panel.active = false;
+              emitPanelViewState(live.panel);
+              emitTabsChange();
+            }
+            mocks.activeTextEditor = otherEditor;
+            emitActiveEditorChange(otherEditor);
+            if (departure !== "tab") restoreOrigin();
+          }
+          expect(document.version).toBe(rootVersion);
+          expect(live.current()).toEqual(originalSnapshot);
+          return items.find(item => item.detail === libraryFile);
+        });
+        await live.receive(seam);
+        if (departure === "modal") {
+          expect(mocks.showTextDocument).toHaveBeenCalledExactlyOnceWith(dependency, selected(6, 8, "Seam"));
+        } else {
+          expect(mocks.showTextDocument).not.toHaveBeenCalled();
+        }
+        mocks.showTextDocument.mockClear();
+        restoreOrigin();
+      }
+
+      mocks.openTextDocument.mockImplementationOnce(async () => {
+        // A navigation started from one exact row also loses authority if
+        // another editor was selected while opening its saved Source.
+        emitActiveEditorChange(otherEditor);
+        emitActiveEditorChange(previousEditor ?? undefined);
+        return dependency;
+      });
+      await live.receive(privateGroup);
+      expect(mocks.showTextDocument).not.toHaveBeenCalled();
 
       dependency.isDirty = true;
       await session.receive(privateGroup);
