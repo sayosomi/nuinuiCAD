@@ -388,11 +388,13 @@ export const projectVscodeModuleDiagnostics = (
   const ordinaryStart = ordinaryOwner && (graph.dependencyFingerprints.size === 0 ||
     usedSavedModule && independentCoordinateAt("endPoint")) &&
     (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);
-  // The separate end slice is file-owned only and requires a materialized,
-  // independent saved Module and the sole, exact core diagnostic.
+  // End slots require a materialized independent saved Module and the
+  // sole exact core diagnostic. The typed graph has already proved the
+  // fixed start for its direct Example-only end slot.
   const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
-  const ordinaryEnd = ordinaryOwner && !authored && slot?.authoredExampleStatementId === undefined &&
-    slot?.label === "end" && usedSavedModule && independentCoordinateAt("startPoint", true) &&
+  const ordinaryEnd = ordinaryOwner && slot?.label === "end" && usedSavedModule &&
+    (authored ? !!ordinaryExample && depth === 0 && slot.ordinaryExampleCandidatesOnly === true
+      : slot.authoredExampleStatementId === undefined && independentCoordinateAt("startPoint", true)) &&
     compiled?.diagnostics.length === 1 && !compiled.bindingIssueDiagnostics?.length &&
     graph.diagnostics.length === 0 && analysis.diagnostics.length === 0;
   const moduleE1 = graph.dependencyFingerprints.size > 0 && slot?.exampleInstanceIds?.length === 1;

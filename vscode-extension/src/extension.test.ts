@@ -28910,8 +28910,101 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, fileEndLibrary);
   });
 
+  it.each(["en","ja","stale-source","stale-saved","wrong-fixed","nested","malformed","no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes"])(
+    "#2698 direct Example segment.end mode=%s",async(mode)=>{
+    const saved=mode!=="no-saved", example=true, depth=mode==="nested"?1:0;
+    if(mode==="ja")mocks.displayLanguage="ja";
+    const source=["nui 1",...(saved?['import "./lib.nui" as lib']:[]),
+      ...(saved && mode!=="unused-saved"?["instance External = lib::Other()"]:[]),
+      ...(mode==="local-module"?["module Local() {","}"]:[]),
+      "point Outside = coordinate(x:100,y:99)", ...(example?["example {"]:[]),
+      ...Array.from({length:depth},(_,i)=>`group G${i} {`),
+      mode==="computed-fixed"?"point A = coordinate(x:1+0,y:2)":"point A = coordinate(x:1,y:2)","point B = coordinate(x:6,y:2)",
+      mode==="saved-fixed" ? "line Rail = segment(start: External.ExternalPoint, end: <?>)" :
+      mode==="two-holes" ? "line Rail = segment(start: <?>, end: <?>)" :
+      mode==="wrong-fixed" ? "line Rail = segment(start: Missing, end: <?>)" : mode==="malformed" ? "line Rail = segment(start: A, end: <?>x)" : "line Rail = segment(start: A, end: <?>)", "point Kept = coordinate(x:8,y:9)",
+      ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
+    const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo,savedPath})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
+      const published=await vi.waitFor(()=>{
+        const p=collection.entries.get(native.uri.toString()) as vscode.Diagnostic[]|undefined;
+        if(!p?.length)throw Error("no native rows");return p;
+      });
+      const state=host.diagnosticsStateFor(native);
+      const c=state.status==="current"&&state.owner==="multi-document"?state.snapshot.compiled:undefined;
+      const formal=saved&&example&&state.status==="current"&&state.owner==="multi-document"?state.snapshot.formalOutput?.compiled:
+        compileDslDocument(source,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true,
+          ...(saved&&c?.moduleRuntimeContext?{moduleRuntimeContext:c.moduleRuntimeContext}:{}),
+          ...(c?.statementMap?.statementIdByStatementIndex?{assignedStatementIds:c.statementMap.statementIdByStatementIndex}:{})});
+      if(saved) expect(state).toMatchObject({status:"current",owner:"multi-document"});
+      expect(formal?.document).toBeDefined();
+      expect(formal?.document?.elements.some(g=>g.name==="Outside")).toBe(true);
+      expect(formal?.unassignedReferenceDraft).toBeUndefined();
+      if(example) {
+        expect(formal?.document).not.toBeNull();
+        expect(formal?.document?.elements.some(g=>g.name==="A"||g.name==="Rail")).toBe(false);
+      }else expect(formal?.document??null).toBeNull();
+      const draft=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
+      if(["wrong-fixed","nested","malformed","no-saved","unused-saved","local-module","computed-fixed","saved-fixed","two-holes"].includes(mode)) {
+        expect(draft).toBeNull();
+        expect(published.some(row=>row.code==="unassigned-geometry-reference" && row.severity===vscode.DiagnosticSeverity.Warning)).toBe(false);
+        await run();
+        expect(replies().some(message=>message.type==="referencePickStartRequest" && message.graphSnapshot?.result.status==="started")).toBe(false);
+        expect(patches).toEqual([]);
+        return;
+      }
+      await run();
+      const current = await vi.waitFor(() => {
+        const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+        if (result?.status !== "started") throw Error("Expected a proved Pick from ordinary segment.end");
+        return result;
+      });
+      expect(draft).not.toBeNull();
+      expect(published.filter(row => row.code === "unassigned-geometry-reference")).toEqual([
+        expect.objectContaining({ severity: vscode.DiagnosticSeverity.Warning })
+      ]);
+      const marker = published.find(row => row.code === "unassigned-geometry-reference")!;
+      expect([doc.offsetAt(marker.range.start), doc.offsetAt(marker.range.end)]).toEqual([proof.from, proof.to]);
+      expect(marker.message).toBe(mode==="ja" ? "図形参照が仮置きです。Canvasから選択するか、参照を入力してください。" :
+        "The geometry reference is a placeholder. Pick in Canvas or enter a reference.");
+      expect(published).toHaveLength(1);
+      expect(published.some(row => row.code === "module-semantic-invalid")).toBe(false);
+      expect(current.candidateReferences.map(r=>r.base).sort()).toEqual(["A","B","Kept"]);
+      const p=current.candidateReferences.find(r=>r.base==="B");
+      if(!p)throw Error("no same-owner B");
+      await emit(current);
+      if(mode==="stale-source"){
+        doc.setSourceText(source+"// edited in Source\n");doc.version++;emitDocumentChange(doc);
+      }
+      if(mode==="stale-saved"){
+        await writeFile(savedPath,library.replace("x:90","x:92"));
+      }
+      await emit({...current,status:"confirmed",resultKind:"geometry",references:[p]});
+      if(mode.startsWith("stale-")){expect(patches).toEqual([]);expect(doc.getText()).toContain("<?>");return;}
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
+      const filled=source.replace("<?>","B");
+      await vi.waitFor(()=>expect(doc.getText()).toEqual(filled));
+      const completed=await vi.waitFor(async()=>{
+        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==filled)throw Error("no completed shape");
+        return c;
+      });
+      const finalState=host.diagnosticsStateFor(native);
+      if(finalState.status!=="current"||finalState.owner!=="multi-document")throw Error("missing current formal projection");
+      expect(finalState.snapshot.formalOutput?.compiled?.document?.elements).toEqual(formal?.document?.elements);
+      const e=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+      expect(e.errors).toEqual([]);
+      expect([...e.computedGeometry.values()].find(g=>g.name==="Rail")).toMatchObject({kind:"line",start:{x:1,y:2},end:{x:6,y:2}});
+      await vi.waitFor(()=>expect(((collection.entries.get(native.uri.toString())??[]) as vscode.Diagnostic[])
+        .some(x=>x.code==="unassigned-geometry-reference")).toBe(false));
+      await undo();expect(doc.getText()).toBe(source);
+    },undefined,undefined,library);
+  });
+
   it.each([
-    ["example", "A", "<?>", "invalid-source-reference"],
+    ["nested-example", "A", "<?>", "invalid-source-reference"],
     ["malformed", "A", "<?>x", "invalid-source-reference"],
     ["real-reference-error", "Missing", "<?>", "undefined-geometry-reference"],
     ["unused-module", "A", "<?>", "unassigned-geometry-reference"],
@@ -28921,8 +29014,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["saved-start", "External.ExternalPoint", "<?>", "unassigned-geometry-reference"],
     ["depth-three", "A", "<?>", "unassigned-geometry-reference"]
   ] as const)("#2698 file-side segment.end leaves %s unchanged", async (mode, fixed, marker, code) => {
-    const example = mode === "example";
-    const groupDepth = mode === "depth-three" ? 3 : mode === "different-scope" ? 1 : 0;
+    const example = mode === "nested-example";
+    const groupDepth = mode === "depth-three" ? 3 : mode === "different-scope" || example ? 1 : 0;
     const source = ["nui 1", ...(mode === "no-saved-module" ? [] : ['import "./lib.nui" as lib']),
       ...(["unused-module", "no-saved-module"].includes(mode) ? [] : ["instance External = lib::Other()"]),
       ...(mode === "different-scope" ? ["point A = coordinate(x:1,y:2)"] : []),

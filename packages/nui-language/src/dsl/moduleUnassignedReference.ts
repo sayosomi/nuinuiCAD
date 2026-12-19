@@ -266,6 +266,43 @@ const resolveExtractHeadUnassignedReferences = (
   return exampleInstanceIds.length === 1 ? slots.map(slot => ({ ...slot, exampleInstanceIds })) : [];
 };
 
+/** The direct Example end has its own proven fixed point and a separately
+ * used root import. The marker schema alone proves neither. */
+const directExampleSegmentEndIsProven = (
+  authored: ParseDslResult, context: ModuleRuntimeContext, root: ModuleRuntimeDocument,
+  index: number, exampleIndex: number
+): boolean => {
+  const statement = root.statements[index];
+  if (statement?.enclosing?.branch !== "then" || statement.enclosing.statementIndex !== exampleIndex ||
+      authored.unassignedReferenceStatementIndexes?.length !== 1 || context.graph.dependencyFingerprints.size !== 1) return false;
+  const usedSavedModule = root.moduleSemanticAnalysis.instances.some(instance => {
+    const callee = instance.callee?.definitionIdentity;
+    const alias = instance.authoredCalleeImport;
+    const declaration = root.statements[instance.statementIndex];
+    return declaration?.kind === "moduleInstance" && !declaration.enclosing &&
+      instance.calleeResolution === "resolved" && instance.identity?.documentId === root.documentId &&
+      callee && alias && callee.documentId !== root.documentId && context.graph.dependencyFingerprints.has(callee.documentId) &&
+      context.graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === root.documentId &&
+        edge.targetDocumentId === callee.documentId && edge.importIdentity.localIdentity === alias.statementId);
+  });
+  if (!usedSavedModule) return false;
+  const fixedSites = authoredExampleGeometrySites(authored, root, index)?.filter(({ site }) => site.parameterKey === "startPoint");
+  const fixed = fixedSites?.length === 1 ? fixedSites[0]?.site.reference : undefined;
+  const target = fixed?.target;
+  if (fixed?.resolution !== "resolved" || target?.kind !== "sourceGeometry" ||
+      target.identity?.documentId !== root.documentId || target.pointKey ||
+      target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
+      root.statementIdByStatementIndex.get(target.statementIndex) !== target.statementId) return false;
+  const node = root.statements[target.statementIndex];
+  if (node?.kind !== "element" || node.category !== "point" || node.construction !== "coordinate" ||
+      node.exported || node.extractPart || node.enclosing?.branch !== "then" || node.enclosing.statementIndex !== exampleIndex) return false;
+  return (["x", "y"] as const).every(key => {
+    const values = node.attrs.filter(attr => attr.key === key);
+    const value = values.length === 1 ? values[0]?.value.trim() : undefined;
+    return value !== undefined && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value));
+  });
+};
+
 export const resolveGraphUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget[] => {
@@ -293,7 +330,9 @@ export const resolveGraphUnassignedReferences = (
     // the exact Example boundary and admit only the separately proven sites.
     const slot = slots[0]!;
     const supported = statement.kind === "element" ?
-      (statement.category === "line" && statement.construction === "segment" && slot.label === "start" ||
+      (statement.category === "line" && statement.construction === "segment" && (slot.label === "start" || slot.label === "end" &&
+        slot.geometryInterface === "point" && slot.role === "geometry" &&
+        directExampleSegmentEndIsProven(authored, context, root, index, owner.exampleIndex)) ||
         statement.category === "point" && statement.construction === "offset" && slot.label === "from") :
       statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";
