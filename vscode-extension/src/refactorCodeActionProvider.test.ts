@@ -184,7 +184,7 @@ describe("VS Code Refactor Code Action provider", () => {
 
     for (const { line, character, eligible } of [
       { line: 1, character: 8, eligible: [0, 4, 5] }, // ordinary coordinate point
-      { line: 2, character: rawSource.split("\n")[2]!.indexOf("Alpha") + 1, eligible: [0, 3] }, // authored reference within the offset
+      { line: 2, character: rawSource.split("\n")[2]!.indexOf("Alpha") + 1, eligible: [0, 3, 5] }, // authored reference within the XY offset
       { line: 6, character: 11, eligible: [0, 1] } // authored Module instance
     ]) {
       editor.selection = selectionAt(line, character);
@@ -209,7 +209,9 @@ describe("VS Code Refactor Code Action provider", () => {
           expect(actions.map(({ title, kind, command }) => [title, kind, command])).toEqual(
             rows.map(({ v: [en, ja, kind, command, fixedTicket], index }) => {
               const title = `nuinuiCAD: ${locale === "ja" ? ja : en}`;
-              const ticket = index >= 6 && index < 9 ? conversion : fixedTicket;
+              const ticket = index === 5 && line === 2
+                ? { ...conversion, kind: "nuinuiCAD.xyOffsetToPolar", anchor: conversion.caret }
+                : index >= 6 && index < 9 ? conversion : fixedTicket;
               return [title, kind, { title, command, ...(ticket ? { arguments: [ticket] } : {}) }];
             })
           );

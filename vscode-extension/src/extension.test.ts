@@ -21452,7 +21452,7 @@ it.each([0, 1000])("#2105 registered provider filters the five target-dependent 
     for (const [token, at, expected] of [
       ["nui 1", 1, []], ["plain comment", 2, []], ["width:", 1, [ids.E]], ["x: width", 4, [ids.E]],
       ["Alpha = coordinate", 2, [ids.E, ids.X, ids.P]], ["x: 20", 4, [ids.E, ids.X, ids.P]],
-      ["Use =", 1, [ids.E]], ["from: Alpha", 7, [ids.E, ids.R]], ["Copy = Stamp", 2, [ids.E, ids.I]]
+      ["Use =", 1, [ids.E, ids.P]], ["from: Alpha", 7, [ids.E, ids.R, ids.P]], ["Copy = Stamp", 2, [ids.E, ids.I]]
     ] as const) {
       select(source.indexOf(token) + at);
       const beforeListing = work();
@@ -21500,7 +21500,7 @@ it.each([0, 1000])("#2105 registered provider filters the five target-dependent 
       select(bad.indexOf("widht") + 2);
       expect(onlyFive(invoke)).toEqual([]);
       select(bad.indexOf("from: Alpha") + 7);
-      expect(onlyFive(invoke)).toEqual([ids.R]);
+      expect(onlyFive(invoke)).toEqual([ids.R, ids.P]);
       select(bad.indexOf("Copy = Stamp") + 2);
       expect(onlyFive(invoke)).toEqual([]);
     }
@@ -31944,5 +31944,146 @@ it("#2608 Shorten Reference changes only the receiver of a generated Module part
     } finally {
       await rm(folder, { recursive: true, force: true });
     }
+  }
+});
+
+it.each([
+  { name: "root/palette", scope: "root", dx: "3", dy: "4", angle: "53.13010235415598", distance: "5", approximate: true },
+  { name: "Group/refactor", scope: "group", dx: "-3", dy: "4", angle: "126.86989764584402", distance: "5", approximate: true },
+  { name: "Module Example and same-file public point", scope: "same", dx: "3", dy: "-4", angle: "-53.13010235415598", distance: "5", approximate: true },
+  { name: "two simultaneous Module occurrences with different bases", scope: "same-twice", dx: "3", dy: "-4", angle: "-53.13010235415598", distance: "5", approximate: true },
+  { name: "saved imported public point and zero", scope: "saved", dx: "0", dy: "0", angle: "0", distance: "0" },
+  { name: "exact palette", scope: "root", dx: "3", dy: "0", angle: "0", distance: "3" },
+  { name: "approximation cancelled", scope: "group", dx: "3", dy: "4", approximate: true, reject: "cancel" },
+  { name: "saved dependency changed during confirmation", scope: "saved", dx: "3", dy: "4", approximate: true, reject: "during-saved" },
+  { name: "document changed during confirmation", scope: "root", dx: "3", dy: "4", approximate: true, reject: "during-source" },
+  { name: "tab departure and return during confirmation", scope: "root", dx: "3", dy: "4", approximate: true, reject: "during-tab" },
+  { name: "caret changed during confirmation", scope: "group", dx: "3", dy: "4", approximate: true, reject: "during-caret" },
+  { name: "current large base exceeds geometry tolerance", scope: "root", dx: "1", dy: "1", reject: "large" },
+  { name: "current condition would change", scope: "root", dx: "0", dy: "1", reject: "condition" },
+  { name: "symbolic deltas", scope: "same", dx: "D", dy: "4", reject: "symbolic" },
+  { name: "overflowing distance", scope: "root", dx: "17" + "0".repeat(307), dy: "17" + "0".repeat(307), reject: "overflow" },
+  { name: "nonfinite selected point with exact displacement", scope: "root", dx: "1" + "0".repeat(308), dy: "0", reject: "nonfinite" },
+  { name: "nonfinite dependent with approximate displacement", scope: "root", dx: "1", dy: "1", reject: "nonfinite-dependent" },
+  { name: "only one of two Module placements overflows", scope: "same-twice", dx: "1" + "0".repeat(308), dy: "0", reject: "nonfinite-placed" },
+  { name: "stale Refactor caret ticket", scope: "same", dx: "3", dy: "4", reject: "stale" },
+  { name: "changed saved dependency", scope: "saved", dx: "3", dy: "4", reject: "saved" }
+])("#2640 registered Source direct conversion: $name", async ({ scope, dx, dy, angle, distance, approximate, reject }) => {
+  const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-polar-")));
+  const path = join(folder, "root.nui");
+  const library = ["nui 1", "export module Anchors() {", "point Anchor = coordinate(x: 2, y: 7)", "export { Anchor: Anchor }", "}"];
+  const big = "1" + "0".repeat(308);
+  const twoInstances = scope === "same-twice";
+  const nested = scope.startsWith("same") || scope === "saved";
+  const base = "point B = " + (nested ? twoInstances ? "offset(from: I.Anchor, dx: X, dy: 0)" : "from(source: I.Anchor)" : reject === "large" ? "coordinate(x: 9007199254740992, y: 7)" :
+        reject === "condition" ? "coordinate(x: 0, y: 0)" :
+        reject?.startsWith("nonfinite") ? `coordinate(x: ${big}, y: 0)` : "coordinate(x: 2, y: 7)");
+  const point = ["point P = offset(", "  from: B, // keep the same base",
+    "  dx: " + dx + ", // first delta", "  dy: " + dy + ",", ")"];
+  const downstream = reject === "nonfinite-dependent" ? [`point Bad = offset(from: P, dx: ${big}, dy: 0)`] : reject?.startsWith("nonfinite") ? [] : [
+    "point End = coordinate(x: 12, y: 15)", "line L = segment(start: P, end: End)",
+    "curve C = bezier(start: P, end: End, startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+    ...(reject === "condition" ? ["if (P#x > 0) {", "  point Witness=coordinate(x: 512, y: 47)", "}"] : [])
+  ];
+  const body = [...(nested ? [`instance I = ${scope === "saved" ? "lib::" : ""}Anchors()`] : []), base, ...point, ...downstream];
+  const source = [
+    "nui 1",
+    ...(scope.startsWith("same") ? library.slice(1) : scope === "saved" ? ['import "./anchor.nui" as lib'] : []),
+    ...(nested ? [reject === "symbolic" ? "export module Target(D: number) {" : twoInstances ? "export module Target(X: number) {" : "export module Target() {"] : []),
+    ...(scope !== "root" ? ["group G {", ...body.map(line => "  " + line), "}"] : body),
+    ...(nested ? ["}", "example {", ...(twoInstances ? ["instance First = Target(X: 0)", `instance Second = Target(X: ${reject === "nonfinite-placed" ? big : "30"})`] :
+      [reject === "symbolic" ? "instance Example = Target(D: 3)" : "instance Example = Target()"]), "}"] : [])
+  ].join("\n");
+  const doc = documentFor(path, `file://${path}`, source);
+  doc.languageId = "nui";
+  const raw = doc.getText;
+  doc.getText = (range?: vscode.Range) => range
+    ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+  const editor = editorFor(doc);
+  const caret = doc.positionAt(source.indexOf("point P =") + 6);
+  editor.selection = { start: caret, end: caret, anchor: caret, active: caret };
+  editor.selections = [editor.selection];
+  let context: ReturnType<typeof setup> | undefined;
+  const rust = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+  });
+  try {
+    await writeFile(path, source);
+    if (scope === "saved") await writeFile(join(folder, "anchor.nui"), library.join("\n"));
+    mocks.evaluateRust = input => rust.evaluateInput(input);
+    context = setupAuthoredNativeGraph(editor, doc);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = doc as unknown as vscode.TextDocument;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", documentVersion: 1 }));
+    const snapshot = await host.languageSemanticSnapshotFor(native);
+    expect(snapshot?.compiled.diagnostics).toEqual([]);
+    const provider = mocks.codeActionRegistrations.find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const actions = await provider.provideCodeActions(native, undefined as never, {
+      diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: vscode.CodeActionKind.RefactorRewrite
+    }, { isCancellationRequested: false } as vscode.CancellationToken);
+    const commands = actions?.flatMap(item => "command" in item && typeof item.command === "object" ? [item.command.command] : []);
+    const command = "nuinuiCAD.convertPointToAngleDistanceOffset";
+    if (reject === "symbolic" || reject === "overflow") expect(commands).not.toContain(command);
+    else expect(commands).toContain(command);
+    const action = actions?.find(item => "command" in item && typeof item.command === "object" &&
+      item.command.command === "nuinuiCAD.convertPointToAngleDistanceOffset") as vscode.CodeAction;
+    if (reject === "stale") {
+      const next = doc.positionAt(source.indexOf("point End") + 6);
+      editor.selection = { start: next, end: next, anchor: next, active: next };
+      editor.selections = [editor.selection];
+    }
+    if (reject === "saved") await writeFile(join(folder, "anchor.nui"), library.join("\n").replace("x: 2", "x: 9"));
+    mocks.showWarningMessage.mockImplementation(async (_message, _options, choice: string) => {
+      expect(editor.edit).not.toHaveBeenCalled();
+      if (reject === "cancel") return undefined;
+      if (reject === "during-saved") await writeFile(join(folder, "anchor.nui"), library.join("\n").replace("x: 2", "x: 9"));
+      if (reject === "during-source") { doc.setSourceText(source + "\n// a real user edit"); doc.version++; emitDocumentChange(doc); }
+      if (reject === "during-tab") {
+        const original = mocks.activeTabInput;
+        mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+        emitTabsChange();
+        mocks.activeTabInput = original;
+        emitTabsChange();
+      }
+      if (reject === "during-caret") {
+        const next = doc.positionAt(source.indexOf("point End") + 6);
+        editor.selection = { start: next, end: next, anchor: next, active: next };
+        editor.selections = [editor.selection];
+      }
+      return choice;
+    });
+    const invoke = commandHandlerFor(command)!;
+    await invoke(...(scope === "root" || !action ? [] : action.command!.arguments ?? []));
+    expect(mocks.showQuickPick).not.toHaveBeenCalled();
+    if (approximate) {
+      expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("not identical"),
+        { modal: true, detail: expect.stringMatching(/Displacement \(dx, dy\): .*→.*[\s\S]*same base point[\s\S]*conditional results/) },
+        "Convert Approximately"
+      );
+      const detail = (mocks.showWarningMessage.mock.calls[0]?.[1] as { detail: string }).detail;
+      const shownPairs = [...detail.matchAll(/\((-?\d[^)]*), (-?\d[^)]*)\)/g)].map(m => m[0]);
+      expect(shownPairs[0]).toBe(`(${dx}, ${dy})`);
+      expect(shownPairs.slice(1).some(pair => pair !== shownPairs[0])).toBe(true);
+    } else expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+    if (reject) {
+      expect(editor.edit).not.toHaveBeenCalled();
+      if (reject !== "cancel") expect(mocks.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining(
+        reject === "symbolic" || reject === "overflow" ? "finite numeric literals" :
+          reject === "large" || reject === "condition" || reject.startsWith("nonfinite") ? "Cannot verify the same base point and geometry" : "Source or dependencies"
+      ));
+    } else {
+      expect(mocks.showInformationMessage.mock.calls).toEqual([]);
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+      expect(editor.editBuilder.replace).toHaveBeenCalledOnce();
+      const rewritten = editor.editBuilder.replace.mock.calls.reduceRight((text, [range, replacement]) =>
+        text.slice(0, doc.offsetAt(range.start)) + replacement + text.slice(doc.offsetAt(range.end)), source);
+      expect(rewritten).toBe(source.replace("P = offset", "P = polar")
+        .replace("dx: " + dx, "angle: " + angle).replace("dy: " + dy, "distance: " + distance));
+    }
+
+  } finally {
+    try { for (const subscription of context?.subscriptions ?? []) subscription.dispose(); }
+    finally { rust.dispose(); await rm(folder, { recursive: true, force: true }); }
   }
 });
