@@ -395,6 +395,7 @@ it.each(["line", "path"] as const)("admits only the canonical ordered join vecto
   expect(canUseRustEvaluationForElements(elements, options)).toBe(true);
   for (const replacement of [
     [], [seed], seed, [tail, seed], [{ ...seed, geometryType: "point" }, tail],
+    [{ ...seed, pointKey: "end" }, tail], [seed, { ...tail, pointKey: "start" }],
     [seed, { ...tail, elementId: "missing" }]
   ] as const) expect(canUseRustEvaluationForElements(elements, withTargets(replacement))).toBe(false);
   expect(canUseRustEvaluationForElements(elements, { ...options, geometryValueProgram: [] })).toBe(false);

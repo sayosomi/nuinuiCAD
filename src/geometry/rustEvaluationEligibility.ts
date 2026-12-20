@@ -473,7 +473,7 @@ const canUseRustEvaluationForElement = (
     return Array.isArray(targets) && targets.length > 0 && targets.length === element.pathIds.length &&
       targets.every((target, index) => {
         if (target.kind !== "geometryValue" && target.kind !== "drawable") return false;
-        if (target.geometryType !== "line" && target.geometryType !== "path") return false;
+        if (target.pointKey !== undefined || (target.geometryType !== "line" && target.geometryType !== "path")) return false;
         if (target.kind === "drawable") {
           return target.elementId === element.pathIds[index] && referencesRustSupportedLine(target.elementId, elementsById);
         }
