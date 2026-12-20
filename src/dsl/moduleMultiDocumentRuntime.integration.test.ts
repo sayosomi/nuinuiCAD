@@ -4576,9 +4576,10 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     "  }", "}"
   ].join("\n"))]]);
 
-  it.each(["literal", "saved-value", "saved-source-name", "saved-defaults"] as const)("changes the Canvas label and Module fill together, including SVG/PDF (%s)", async mode => {
+  it.each(["literal", "saved-value", "saved-source-name", "saved-defaults", "saved-default-refresh"] as const)("changes the Canvas label and Module fill together, including SVG/PDF (%s)", async mode => {
     const saved = mode !== "literal";
-    const provenance = mode === "saved-source-name" || mode === "saved-defaults";
+    const defaults = mode === "saved-defaults" || mode === "saved-default-refresh";
+    const provenance = mode === "saved-source-name" || defaults;
     const rust = exactRustProcessFor2392();
     const out = mkdtempSync(join(tmpdir(), "nui-2779-"));
     const cache = new SavedDocumentArtifactCache();
@@ -4587,11 +4588,11 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
         ? [[colors[0], "DMC300"], [colors[0], "SameRGB"], [colors[1], "DMC301"]] as const
         : mode === "saved-defaults"
           ? [[colors[0], "DMC300"], ["#334455", "DMC301"], [colors[0], "Unnamed"]] as const
-          : colors.map(hex => [hex, "Ink"] as const);
+          : colors.map(hex => [hex, mode === "saved-default-refresh" ? "DMC300" : "Ink"] as const);
       for (const [i, [hex, slot]] of cases.entries()) {
         const text = provenance ? slot : hex;
         let source = pattern(saved ? `Palette.${slot}` : `"${hex}"`, saved);
-        if (mode === "saved-defaults") {
+        if (defaults) {
           const defaultValue = slot === "Unnamed" ? '"#123456"' : "Palette.DMC300";
           source = source
             .replace("record ColorSet(ink: string)", [
@@ -4607,7 +4608,12 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
         const labeled = provenance
           ? source.replace('text: "${Colors.ink}"', 'text: sourceName(Colors.ink) ?? "Unnamed"') : source;
         const root = { ...rootSource(rootId, labeled), sourceRevision: i + 1 };
-        const savedValues = provenance ? namedDependencies : saved ? dependencies(hex) : new Map();
+        const savedValues = mode === "saved-default-refresh"
+          ? new Map([[`${rootId}|./colors.nui`, savedSource(paletteId, `refresh-${hex}`, [
+              "nui 1", "export module PaletteSource() {", "  export {",
+              `    const DMC300: string = "${hex}"`, "  }", "}"
+            ].join("\n"))]])
+          : provenance ? namedDependencies : saved ? dependencies(hex) : new Map();
         const { graph, compiled } = await compileImported(root, savedValues, cache, undefined, true);
         expect(compiled.diagnostics).toEqual([]);
         if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled document");
@@ -4698,6 +4704,20 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     expect(isLastGoodDslDocument(compiled)).toBe(false);
     const line = source.split("\n").findIndex(row => row.includes("Palette.Hidden")) + 1;
     expect(compiled.diagnostics.some(row => row.severity === "error" && row.line === line)).toBe(true);
+  });
+
+
+  it("does not extend provenance to a bare scalar alias used as a default", async () => {
+    const source = [
+      "nui 1", 'const Tone: string = "#123456"', "record Swatch(ink: string = Tone)",
+      "const Colors: Swatch = Swatch()", 'text Caption = label(text: "${Colors.ink}", anchor: (0,0), size: 3)'
+    ].join("\n");
+    const ok = await compileImported(rootSource(rootId, source), new Map(), undefined, undefined, true);
+    expect(ok.compiled.diagnostics).toEqual([]);
+    const unsupported = await compileImported(rootSource(rootId,
+      source.replace('text: "${Colors.ink}"', 'text: sourceName(Colors.ink) ?? "Unnamed"')),
+      new Map(), undefined, undefined, true);
+    expect(unsupported.compiled.diagnostics.some(row => row.code === "source-name-unresolved")).toBe(true);
   });
 
   it("keeps lexical owners and distinguishes anonymous record fields from invalid reads", async () => {

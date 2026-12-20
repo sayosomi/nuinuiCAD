@@ -1291,6 +1291,8 @@ export const analyzeTypedDeclarations = ({
       ? inputSlot.resolution.bindingId : null;
     const origin = publicName !== undefined ? { kind: "name" as const, name: publicName }
       : inputBindingId ? { kind: "alias" as const, bindingId: inputBindingId }
+      : recordField && additional?.sourceAuthoredExpression === "recordFieldDefault"
+        ? authored.kind === "stringLiteral" ? { kind: "anonymous" as const } : undefined
       : recordField || additional?.sourceAuthoredExpression === "numericConstructionInput"
         ? classifyScalarInitializer(parsed.ast, null, node => node.kind === "reference" &&
             !node.localArgumentDotSpan && resolved.length === 1 && resolved[0]?.kind === "resolved"
