@@ -32208,9 +32208,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode: `position${ordinal}-depth${depth}-${local}`, ordinal, depth, local, outcome: "complete" as const
     }))));
   const examplePolylineLayouts = [
-    ...exampleDistanceLayouts.map(layout => ({ ...layout, mode: `polyline-${layout.mode}` })),
-    { mode: "polyline-first-interior", ordinal: 1, depth: 1, local: "none", outcome: "complete" },
-    { mode: "polyline-second-interior", ordinal: 2, depth: 2, local: "none", outcome: "complete" }
+    ...exampleDistanceLayouts.filter(layout => layout.local !== "none").map(layout => ({ ...layout, mode: `polyline-${layout.mode}` })),
+    { mode: "no-local-polyline-candidate", ordinal: 0, depth: 1, local: "none", outcome: "no-write" },
+    { mode: "polyline-no-local-fixed", ordinal: 1, depth: 1, local: "none", outcome: "no-start" },
+    { mode: "polyline-indirect-consumer", ordinal: 0, depth: 1, local: "instance", outcome: "complete" },
+    { mode: "polyline-near-seam", ordinal: 0, depth: 2, local: "definition", outcome: "no-write" },
+    { mode: "example-import-path", ordinal: 0, depth: 0, local: "none", outcome: "complete" },
+    { mode: "example-import-first", ordinal: 1, depth: 1, local: "none", outcome: "complete" },
+    { mode: "example-import-second", ordinal: 2, depth: 2, local: "none", outcome: "complete" },
+    { mode: "polyline-first-interior", ordinal: 1, depth: 1, local: "definition", outcome: "complete" },
+    { mode: "polyline-second-interior", ordinal: 2, depth: 2, local: "definition", outcome: "complete" }
   ] as const;
   const exampleDistanceControls = ([
     "first-interior", "second-interior", "first-near", "second-near", "off-line", "first-off-line", "off-path", "no-reader", "outside-consumer", "complex-consumer", "indirect-consumer",
@@ -32234,28 +32241,30 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const point2 = ordinal === 2 ? "<?>" : ordinal === 1 ? fixedName : "B";
     const args = `point2: ${point2}, path: ${path}, point1: ${point1}`;
     const dynamic = mode === "dynamic";
-    const chosen = mode === "off-path" ? "InvalidRail" : mode.endsWith("off-line") ? "Off" : mode.endsWith("-near") ? "Near" : mode.endsWith("interior") ? polyline ? "InBend" : "Interior" : ordinal === 0 ? rail : ordinal === 1 ? "A" : "B";
+    const chosen = mode === "no-local-polyline-candidate" ? "Bent" : mode === "polyline-near-seam" ? "NearSeam" : mode === "off-path" ? "InvalidRail" : mode.endsWith("off-line") ? "Off" : mode.endsWith("-near") ? "Near" : mode.endsWith("interior") ? polyline ? "InBend" : "Interior" : ordinal === 0 ? rail : ordinal === 1 ? "A" : "B";
     const measured = polyline ? chosen === "InBend" ? ordinal === 1 ? 5 : 15 : 20 : chosen === "Interior" || chosen === "Near" ? ordinal === 1 ? 9 : 3 : 12;
     const raw = [
-      "nui 1", 'import "./lib.nui" as lib', ...(mode === "no-used-import" ? [] : ["instance Saved = lib::Mark()"]),
+      "nui 1", 'import "./lib.nui" as lib', ...(mode === "no-used-import" || mode.startsWith("example-import") ? [] : ["instance Saved = lib::Mark()"]),
       ...(local === "none" ? [] : ["module Local() {", "point Own = coordinate(x:71,y:8)", "export { Own: Own }", "}"]),
       "point RootPoint = coordinate(x:0,y:0)", "line RootRail = segment(start:(0,0),end:(12,0))",
-      "example {", ...(local === "instance" ? ["instance LocalExample = Local()"] : []),
+      "example {", ...(mode.startsWith("example-import") ? ["instance Saved = lib::Mark()"] : []), ...(local === "instance" ? ["instance LocalExample = Local()"] : []),
       ...(depth ? ["point Parent = coordinate(x:7,y:0)"] : []),
       "group Other {", "point Foreign = coordinate(x:7,y:0)", "}",
       ...(dynamic ? ["if (true) {"] : []),
       ...Array.from({ length: depth }, (_, i) => i ? `group Deep${i} {` : "group Work {"),
       "point A = coordinate(x:0,y:0)", "point B = coordinate(x:12,y:0)", "point Interior = coordinate(x:3,y:0)",
       ...(polyline ? ["point K = coordinate(x:6,y:8)", "point InBend = coordinate(x:9,y:4)",
-        "line Bent = polyline(points:[A,K,B], closed:false)", "line Closed = polyline(points:[A,K,B], closed:true)"]
-        : ["line Rail = segment(start:A,end:B)"]), "point Off = coordinate(x:6,y:2)",
+        "line Bent = polyline(points:[A,K,B], closed:false)", "line Closed = polyline(points:[A,K,B], closed:true)",
+        ...(mode === "polyline-near-seam" ? ["line NearSeam = polyline(points:[A,B,(12,10),(0,10),(0,0.0000000005)], closed:false)"] : [])]
+        : ["line Rail = segment(start:A,end:B)",
+          ...(mode === "no-local-polyline-candidate" ? ["line Bent = polyline(points:[A,(6,8),B], closed:false)"] : [])]), "point Off = coordinate(x:6,y:2)",
       "line InvalidRail = segment(start:(0,2),end:(12,2))", "line ShortRail = segment(start:(0,0),end:(2,0))",
       "line Looped = polyline(points:[A,B,A], closed:false)", "point Near = coordinate(x:3,y:0.00099)",
       "point JustOutside = coordinate(x:3,y:0.00101)",
       `const L: number = pathDistance(${args})${mode === "expression" ? " + 1" : ""}`,
       ...(mode === "no-reader" || mode === "outside-consumer" ? [] :
         [`point Read = coordinate(x:${mode === "complex-consumer" ? "L+1" : "L"},y:42)`]),
-      ...(mode === "indirect-consumer" ? ["point Tail = offset(from:Read,dx:1,dy:2)"] : []),
+      ...(mode.endsWith("indirect-consumer") ? ["point Tail = offset(from:Read,dx:1,dy:2)"] : []),
       "point Independent = coordinate(x:77,y:21)",
       ...(mode === "mixed" ? ["line Other = segment(start: <?>,end:B)"] : []),
       ...(mode === "duplicate" ? ["line Rail = segment(start:(0,0),end:(12,0))"] : []),
@@ -32275,7 +32284,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(formal?.unassignedReferenceDraft).toBeUndefined();
       if(!formal || !isLastGoodDslDocument(formal)) throw Error("no valid clean formal projection");
       const published=await view(formal);
-      expect(published.map(g=>g.name).sort()).toEqual([...(mode==="no-used-import"?[]:["Fixed"]),"RootPoint","RootRail"]);
+      expect(published.map(g=>g.name).sort()).toEqual([...(mode==="no-used-import"||mode.startsWith("example-import")?[]:["Fixed"]),"RootPoint","RootRail"]);
       const snap=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
       const idleListenerCount = pickListenerCount();
       await run();
@@ -32288,7 +32297,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if(!projected || !isLastGoodDslDocument(projected)) throw Error("no draft");
       const before=await view(projected);
       expect(before.map(g=>g.name)).not.toContain("Read");
-      expect(before.find(g=>g.name==="Fixed")).toEqual(published.find(g=>g.name==="Fixed"));
+      if (mode.startsWith("example-import")) expect(before.find(g=>g.name==="Fixed")).toBeDefined();
+      else expect(before.find(g=>g.name==="Fixed")).toEqual(published.find(g=>g.name==="Fixed"));
       const request=await vi.waitFor(()=>{
         const q=replies().findLast(m=>m.type==="referencePickStartRequest");
         if(!q || q.graphSnapshot?.result.status!=="started") throw Error("no request");
@@ -32300,7 +32310,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>",expectedGeometryInterface: ordinal === 0 ? "path" : "point"});
       expect(pick.candidateReferences.map(candidate => candidate.base).sort()).toEqual(ordinal === 0 ? [rail] : polyline ? ["A","B","InBend","K"] : ["A","B","Interior","Near"]);
       const found=pick.candidateReferences.find(r=>r.base===chosen);
-      if (mode.endsWith("off-line") || mode === "off-path") expect(found).toBeUndefined();
+      if (mode.endsWith("off-line") || mode === "off-path" || mode === "polyline-near-seam" || mode === "no-local-polyline-candidate") expect(found).toBeUndefined();
       else expect(found).toBeDefined();
       expect(pick.candidateReferences.map(r=>r.base)).not.toContain("RootPoint");
       expect(pick.candidateReferences.some(r=> /Parent|Other|Foreign/.test(r.base))).toBe(false);
@@ -32334,7 +32344,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         return [...frame.computedGeometry.values()];
       });
       if (mode !== "no-reader") expect(after.find(g=>g.name==="Read")).toMatchObject({kind:"point",x:measured,y:42});
-      expect(after.filter(g=>g.name!=="Read")).toEqual(before);
+      if (mode==="polyline-indirect-consumer") expect(after.find(g=>g.name==="Tail")).toMatchObject({kind:"point",x:measured+1,y:44});
+      expect(after.filter(g=>g.name!=="Read"&&(mode!=="polyline-indirect-consumer"||g.name!=="Tail"))).toEqual(before);
       const completedDiagnostics = host.diagnosticsStateFor(native);
       if (completedDiagnostics.status !== "current" || completedDiagnostics.owner !== "multi-document") {
         throw Error("no completed saved Graph");

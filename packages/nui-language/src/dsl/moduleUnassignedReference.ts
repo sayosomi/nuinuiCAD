@@ -30,7 +30,7 @@ export type GraphUnassignedReferenceTarget = {
   /** This anchor releases a Text label only after validating its runtime drawable. */
   textLabelAnchor?: true;
   /** Example pathDistance uses ordinary authored operands in one exact saved-graph owner. */
-  examplePathDistance?: { enclosingStatementId: string; fixedOperandStatementIds: Readonly<Record<number, string>> };
+  examplePathDistance?: { enclosingStatementId: string; allowOpenPolyline: boolean; fixedOperandStatementIds: Readonly<Record<number, string>> };
 };
 
 /**
@@ -338,9 +338,9 @@ const resolveDirectExampleSegmentEnd = (
 
 /** Only whole paths declared as an ordinary line in the Example are eligible.
  * Open/closed status is subsequently checked on the exact evaluated geometry. */
-export const isOrdinaryExampleDistancePath = (statement: DslStatement): boolean =>
+export const isOrdinaryExampleDistancePath = (statement: DslStatement, allowOpenPolyline: boolean): boolean =>
   statement.kind === "element" && statement.category === "line" &&
-  (statement.construction === "segment" || statement.construction === "polyline");
+  (statement.construction === "segment" || (allowOpenPolyline && statement.construction === "polyline"));
 
 /** Prove one unassigned named operand of a private Example pathDistance. This
  * is an editor-only Graph admission, not a general parser marker. */
@@ -389,11 +389,22 @@ export const examplePathDistanceSlotFor = (
     scopeId = scope.parentId;
   }
 
+  const isActualImportUse = (call: DslStatement): boolean => {
+    let enclosing = call.enclosing;
+    if (!enclosing) return true;
+    while (enclosing?.branch === "then") {
+      if (enclosing.statementIndex === exampleIndex) return true;
+      const group: DslStatement | undefined = authored.statements[enclosing.statementIndex];
+      if (group?.kind !== "group") return false;
+      enclosing = group.enclosing;
+    }
+    return false;
+  };
   const usedSavedImport = root.moduleSemanticAnalysis.instances.some(instance => {
     const call = root.statements[instance.statementIndex];
     const dependency = instance.callee?.definitionIdentity?.documentId;
     const alias = instance.authoredCalleeImport;
-    return call?.kind === "moduleInstance" && !call.enclosing && instance.calleeResolution === "resolved" &&
+    return call?.kind === "moduleInstance" && isActualImportUse(call) && instance.calleeResolution === "resolved" &&
       instance.identity?.documentId === rootDocumentId && instance.identity.localIdentity === instance.statementId &&
       root.statementIdByStatementIndex.get(instance.statementIndex) === instance.statementId &&
       dependency && alias && graph.dependencyFingerprints.has(dependency) && graph.edges.some(edge =>
@@ -402,6 +413,9 @@ export const examplePathDistanceSlotFor = (
   });
   if (!usedSavedImport) return;
 
+  const allowOpenPolyline = root.moduleSemanticAnalysis.definitions.some(definition =>
+    definition.identity?.documentId === rootDocumentId &&
+    root.statementIdByStatementIndex.get(definition.statementIndex) === definition.statementId);
   const fixedOperandStatementIds: Record<number, string> = {};
   for (const fixed of operands) {
     if (fixed === missing) continue;
@@ -414,7 +428,7 @@ export const examplePathDistanceSlotFor = (
         resolved.declaration.scopeId !== ownerScope) return;
     const operand = resolved.declaration.statement;
     if (operand.kind !== "element" ||
-        (fixed.geometryInterface === "point" ? operand.category !== "point" : !isOrdinaryExampleDistancePath(operand)) ||
+        (fixed.geometryInterface === "point" ? operand.category !== "point" : !isOrdinaryExampleDistancePath(operand, allowOpenPolyline)) ||
         operand.extractPart || operand.exported || operand.enclosing?.branch !== "then" ||
         operand.enclosing.statementIndex !== ownerIndex ||
         root.statementIdByStatementIndex.get(resolved.declaration.statementIndex) !== resolved.declaration.statementId) return;
@@ -433,7 +447,7 @@ export const examplePathDistanceSlotFor = (
   return {
     label: missing.arg.key, logicalSpan, physicalSpan, range, geometryInterface: missing.geometryInterface, role: "geometry",
     structuredSlot: { index: missing.ordinal }, authoredExampleStatementId: exampleId, ordinaryExampleCandidatesOnly: true,
-    examplePathDistance: { enclosingStatementId: ownerId, fixedOperandStatementIds }
+    examplePathDistance: { enclosingStatementId: ownerId, allowOpenPolyline, fixedOperandStatementIds }
   };
 };
 

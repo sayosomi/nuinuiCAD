@@ -453,10 +453,21 @@ export const projectGraphUnassignedReferenceDraft = (
     }
   }
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
-  if (examplePathDistance && (Object.values(examplePathDistance.scope.fixedOperandStatementIds).some(id => excluded.has(id)) ||
-      excluded.size !== distanceClosure.size || [...excluded].some(id => !distanceClosure.has(id)))) return;
   const indexById = root.statementMap.statementIndexByStatementId;
   if (!indexById) return;
+  if (examplePathDistance) {
+    if (Object.values(examplePathDistance.scope.fixedOperandStatementIds).some(id => excluded.has(id)) ||
+        [...distanceClosure].some(id => !excluded.has(id))) return;
+    for (const id of excluded) {
+      if (distanceClosure.has(id)) continue;
+      const at = indexById.get(id);
+      const dependent = at === undefined ? undefined : authored.statements[at];
+      if (!examplePathDistance.scope.allowOpenPolyline || dependent?.kind !== "element" || dependent.exported ||
+          dependent.extractPart || dependent.category !== "point" || dependent.construction !== "offset" ||
+          dependent.enclosing?.branch !== "then" ||
+          oldIds.get(dependent.enclosing.statementIndex) !== examplePathDistance.scope.enclosingStatementId) return;
+    }
+  }
   for (const id of excluded) {
     const index = indexById.get(id);
     const statement = index === undefined ? undefined : authored.statements[index];

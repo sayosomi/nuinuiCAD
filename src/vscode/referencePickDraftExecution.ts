@@ -26,7 +26,7 @@ export const ordinaryExamplePickOwnerForReference = (
   if (owner?.kind !== "element" || owner.extractPart ||
       (slot.geometryInterface === "point" ? owner.category !== "point" :
         owner.category !== "line" && !(target.copySource && owner.category === "point"))) return null;
-  if (slot.examplePathDistance && ((slot.geometryInterface === "path" ? !isOrdinaryExampleDistancePath(owner) : owner.category !== "point") || owner.exported || owner.enclosing?.branch !== "then" ||
+  if (slot.examplePathDistance && ((slot.geometryInterface === "path" ? !isOrdinaryExampleDistancePath(owner, slot.examplePathDistance.allowOpenPolyline) : owner.category !== "point") || owner.exported || owner.enclosing?.branch !== "then" ||
       compiled.statementMap?.statementIdByStatementIndex?.get(owner.enclosing.statementIndex) !==
         slot.examplePathDistance.enclosingStatementId)) return null;
   let enclosing = owner.enclosing;

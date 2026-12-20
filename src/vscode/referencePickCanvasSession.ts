@@ -710,11 +710,9 @@ export const startVscodeReferencePickCanvasSession = ({
           if (missing === undefined || missing < 0 || missing > 2) return [];
           tuple[missing] = picked;
           const [line, first, second] = tuple;
-          const openPath = line?.kind === "line" ||
-            (line?.kind === "polyline" && !line.closed &&
-              (line.start.x !== line.end.x || line.start.y !== line.end.y));
-          if (!line || !openPath || first?.kind !== "point" || second?.kind !== "point" ||
-              !pathDistance(line, first, second).ok) return [];
+          const ordinaryPath = line?.kind === "line" || (line?.kind === "polyline" && pathSlot.allowOpenPolyline);
+          if (!line || !ordinaryPath || first?.kind !== "point" || second?.kind !== "point" ||
+              !pathDistance(line, first, second, { requireOpen: true }).ok) return [];
         }
         const options = candidate.options.filter(({ reference }) =>
           !reference.authoredMember && reference.pointKey === undefined && reference.occurrenceIndex === undefined &&
