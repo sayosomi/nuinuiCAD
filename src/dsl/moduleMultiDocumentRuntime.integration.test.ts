@@ -4442,3 +4442,104 @@ it.each(["mapped", "direct"] as const)("#2391/#2398 shares a saved %s palette ac
     rmSync(out, { recursive: true, force: true });
   }
 }, 30_000);
+
+describe("#2780 direct record constructor public string arguments", () => {
+  const rootId = "file:///record-2780/main.nui";
+  const paletteId = "file:///record-2780/palette.nui";
+  const palette = (mode: "required" | "optional" | "number" | "private" | "unknown", external: boolean) => [
+    `${external ? "export " : ""}module PaletteSource(seed: string) {`,
+    `  const Value: ${mode === "optional" ? "string?" : mode === "number" ? "number" : "string"} = ${mode === "number" ? "7" : "seed"}`,
+    ...(mode === "private" ? [] : [`  export { ${mode === "unknown" ? "Other" : "Ink"}: Value }`]), "}"
+  ].join("\n");
+  const sourceFor = (external: boolean, group: boolean, mode: Parameters<typeof palette>[0] = "required", shadow = false) => {
+    const setup = [
+      `instance Left = ${external ? "lib::" : ""}PaletteSource(seed: "#123456")`,
+      `instance Right = ${external ? "lib::" : ""}PaletteSource(seed: "#562413")`
+    ];
+    const record = "const Colors: PaletteFields = PaletteFields(first: Left.Ink, second: Right.Ink)";
+    const drawables = ["instance A = Note(value: Colors.first, position: (1, 1))",
+      "instance B = Note(value: Colors.second, position: (20, 1))"];
+    return [
+      "nui 1", external ? 'import "./palette.nui" as lib' : palette(mode, false),
+      "record PaletteFields(first: string, second: string)",
+      "module Note(value: string, position: point) {",
+      '  text Answer = label(anchor: position, text: "${value}")', "}",
+      ...setup, ...(!group ? [record] : []),
+      "group Drawing {", ...(shadow ? ['  const Left: string = "shadow"'] : []),
+      ...(group ? [`  ${record}`] : []), ...drawables.map(line => `  ${line}`), "}",
+      "layout Sheet {", "  place Drawing(at: (0, 0))", "}",
+      "svg Vector(layout: Sheet, layers: [default], margin: 0)"
+    ].join("\n");
+  };
+  const deps = (mode: Parameters<typeof palette>[0], fingerprint = "current") =>
+    new Map([[`${rootId}|./palette.nui`, savedSource(paletteId, fingerprint, ["nui 1", palette(mode, true)].join("\n"))]]);
+
+  it.each([[false, false], [false, true], [true, false], [true, true]] as const)(
+    "keeps distinct instance values (saved import %s, Group %s) through real evaluation and formal SVG", async (external, group) => {
+      const { compiled } = await compileImported(rootSource(rootId, sourceFor(external, group)),
+        external ? deps("required") : new Map(), undefined, undefined, true);
+      expect(compiled.diagnostics).toEqual([]);
+      if (!compiled.document) throw new Error("Expected the current compiled document");
+      const labels = (evaluation: ReturnType<typeof evaluateCompiled>) =>
+        [...evaluation.computedGeometry.values()].flatMap(shape => shape.kind === "text" ? [shape.text] : []);
+      const expected = ["#123456", "#562413"];
+      expect(labels(evaluateCompiled(compiled))).toEqual(expected);
+      const rust = exactRustProcessFor2392();
+      const out = mkdtempSync(join(tmpdir(), "nui-2780-"));
+      try {
+        const evaluate = async (elements: Parameters<typeof prepareRustEvaluation>[0], options: Parameters<typeof prepareRustEvaluation>[1]) =>
+          evaluatePreparedRust(prepareRustEvaluation(elements, options), async input => await rust.request(input) as EvaluationPayload);
+        const live = await evaluate(compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+        expect(live.errors).toEqual([]);
+        expect(labels(live)).toEqual(expected);
+        const plan = await evaluateOutputPlan({ compiledDocument: compiled, output: compiled.document.svgOutputs[0]!, evaluate });
+        expect(plan.drawables.flatMap(item => item.kind === "text" ? [item.text] : [])).toEqual(expected);
+        const path = join(out, "actual.svg");
+        expect(await rust.exportOutput({ path, payload: plan.rustPayload })).toEqual({ exported: true });
+        const svg = new DOMParser().parseFromString(readFileSync(path, "utf8"), "image/svg+xml");
+        expect([...svg.querySelectorAll("text")].map(node => node.textContent)).toEqual(expected);
+      } finally {
+        rust.dispose();
+        rmSync(out, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each(["optional", "number", "private", "unknown"] as const)(
+    "does not accept a %s public backing as a required string", async mode => {
+      const { compiled } = await compileImported(rootSource(rootId, sourceFor(true, true)), deps(mode), undefined, undefined, true);
+      expect(isLastGoodDslDocument(compiled)).toBe(false);
+      expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "scalar-type-mismatch" })]));
+    }
+  );
+
+  it("does not fall through a nearer same-name binding to a valid saved instance", async () => {
+    const { compiled } = await compileImported(rootSource(rootId, sourceFor(true, true, "required", true)),
+      deps("required"), undefined, undefined, true);
+    expect(isLastGoodDslDocument(compiled)).toBe(false);
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "scalar-type-mismatch" })]));
+  });
+
+  it("does not reuse a valid old import after the saved loader reports a stale dependency", async () => {
+    const root = rootSource(rootId, sourceFor(true, true));
+    const cache = new SavedDocumentArtifactCache();
+    const before = await compileImported(root, deps("required"), cache, undefined, true);
+    expect(isLastGoodDslDocument(before.compiled)).toBe(true);
+    const next = { ...root, sourceRevision: 2 };
+    const graph = await buildMultiDocumentImportGraph({
+      root: next, stagedAuthoredEndpoint: true, cache,
+      loader: { async loadSavedDependency() { return { status: "failed", reason: "stale" }; } },
+      declarationContributors: [moduleDeclarationContributor]
+    });
+    const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
+    const context = createModuleRuntimeContext(graph, semantics);
+    expect(context.valid).toBe(false);
+    const artifact = graph.nodes.get(root.documentId)!.artifact;
+    const compiled = compileDslDocument(root.normalizedSource, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+      sourceRevision: next.sourceRevision, stagedRootScalarReferenceRoles: true, moduleRuntimeContext: context
+    });
+    expect(isLastGoodDslDocument(compiled)).toBe(false);
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "scalar-type-mismatch" })]));
+  });
+});

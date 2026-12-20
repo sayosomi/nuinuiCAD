@@ -32,6 +32,13 @@ as a point boundary. Bare `start` and `end` refer to the extracted source.
 Choice values use
 `@option`; their names remain unprefixed in `choice(...)` declarations.
 
+A direct record constructor in the file or a single static Group can read a
+public Module string const: `const Colors: ColorSet = ColorSet(ink: Palette.Tone)`.
+Here `ink` is a required `string` field without a default and `Tone` must be a
+public non-optional `string` const of the preceding instance, including a
+Module from a current saved import. This does not allow record fields as
+fixed-color Style sources.
+
 A Module parameter such as `face: instance faceLib::Face` reads public
 geometry from an existing instance of that exact definition; see
 [Modules](dsl/en/modules.md#arguments-and-exports).

@@ -1087,6 +1087,16 @@ as a whole with `name` or read through a scalar field such as `first.x`.
 Record values do not become scalar runtime values and are not a replacement for
 geometry elements.
 
+For a direct record constructor at file scope or in a single static Group, an
+explicit required `string` field without a default may read a preceding Module
+instance's public non-optional `string` const, for example
+`const Colors: ColorSet = ColorSet(ink: Palette.Tone)`. Resolve the receiver
+in the constructor's lexical scope and the public backing declaration in its
+own Module, including a current saved import. A private, unknown, wrong-type,
+or optional backing declaration is not a string argument. This does not make
+record fields fixed-color Style sources.
+
+
 Module parameters may use a record type, and Module locals and exports may use
 record values. Module record parameters and record values are read-only. A
 record value passed to another Module must have the exact nominal type expected
