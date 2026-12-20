@@ -2208,6 +2208,70 @@ line CallerPreview = from(source: callerCapture)
     }
   });
 
+  it("keeps typed knot numbers on exact saved drawable Bézier occurrences (#2731)", async () => {
+    const body = `export module Shape(h: number) {
+  curve Wire = bezier(start: (0, 0), end: (10, 0), startAngle: 20, startLength: h,
+    endAngle: .startAngle, endLength: .startLength, intermediates: [
+      knot(point: (4, 2), angle: 15, incoming: .startLength, outgoing: .incoming),
+      knot(point: (7, -3), angle: 30, incoming: h + 0.5, outgoing: .incoming + 0.1),
+    ])
+  export { Wire }
+}`;
+    const importer = rootSource("saved-knot-root", `nui 1
+import "./knots.nui" as lib
+example {
+  instance A = lib::Shape(h: 3.1)
+  instance B = lib::Shape(h: 4.2)
+  point Used = from(source: B.Wire#end)
+}`);
+    const dependency = savedSource("saved-knot-provider", "sha256:saved-knot-provider", `nui 1\n${body}`);
+    const deps = new Map([["saved-knot-root|./knots.nui", dependency]]);
+    const local = rootSource("local-knot-root", importer.normalizedSource
+      .replace('import "./knots.nui" as lib', body).replaceAll("lib::Shape", "Shape"));
+    const { compiled: localCompiled } = await compileImported(local, new Map(), undefined, undefined, true);
+    const { compiled, context, graph } = await compileImported(importer, deps, undefined, undefined, true);
+    expect(localCompiled.diagnostics).toEqual([]);
+    expect(compiled.diagnostics).toEqual([]);
+    const shapeIds = (doc: typeof compiled) => doc.document?.elements.flatMap(el =>
+      el.type === "bezierCurve" ? el.intermediatePoints.map(knot => knot.id) : []) ?? [];
+    const savedIds = shapeIds(compiled);
+    expect(new Set(savedIds).size).toBe(4);
+    expect(savedIds.every(id => id.startsWith("saved-bezier-knot:"))).toBe(true);
+    const artifact = graph.nodes.get(importer.documentId)!.artifact;
+    const replay = compileDslDocument(importer.normalizedSource, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+      sourceRevision: importer.sourceRevision, moduleRuntimeContext: context, stagedRootScalarReferenceRoles: true
+    });
+    expect(shapeIds(replay)).toEqual(savedIds);
+
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    try {
+      for (const doc of [localCompiled, compiled]) {
+        if (!doc.document || !doc.statementMap || doc.majorVersion === null) throw new Error("missing model");
+        const opts = buildEvaluationOptions({
+          compiledDocument: { ...doc, document: doc.document, statementMap: doc.statementMap, majorVersion: doc.majorVersion },
+          evaluationLimitIndex: doc.document.evaluationLimitIndex
+        });
+        for (const result of [evaluateCompiled(doc), evaluationPayloadToResult(await rust.evaluate(doc.document.elements, opts))]) {
+          expect(result.errors).toEqual([]);
+          expect(result.geometryValueErrors ?? []).toEqual([]);
+          expect([...result.computedGeometry.values()].find(shape => shape.name === "Used"))
+            .toMatchObject({ kind: "point", x: 10, y: 0 });
+          const curves = [...result.computedGeometry.values()].filter(shape => shape.kind === "bezierCurve");
+          expect(curves.map(curve => ("intermediateHandleParameters" in curve && Array.isArray(curve.intermediateHandleParameters)
+            ? curve.intermediateHandleParameters : []).map(knot =>
+            [knot.incomingHandleLength, knot.outgoingHandleLength]))).toEqual([
+            [[3.1, 3.1], [3.6, 3.7]], [[4.2, 4.2], [4.7, 4.8]]
+          ]);
+        }
+      }
+    } finally {
+      await rust.dispose();
+    }
+  });
+
   it("lowers named Bezier knots using imported record values and Module point parameters (#1537)", async () => {
     const library = savedSource("knot-library", "sha256:knot-library", `nui 1
 export record Handles(angle: number, incoming: number, outgoing: number)

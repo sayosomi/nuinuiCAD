@@ -1,10 +1,21 @@
 import { pointAnchorForElement, referenceAnchor } from "../model/pointAnchors";
 import type { CadElement, NumericValue, PointAnchor } from "../types/geometry";
 
+const intermediateFields = ["point", "handleAngleDeg", "incomingHandleLength", "outgoingHandleLength"] as const;
+
 export const parseIntermediateParameterKey = (key: string) => {
-  const [, intermediatePointId, field] = key.split(":");
-  if (!key.startsWith("intermediate:") || !intermediatePointId || !field) return null;
-  return { intermediatePointId, field };
+  const prefix = "intermediate:";
+  if (!key.startsWith(prefix)) return null;
+  const field = intermediateFields.find(candidate => key.endsWith(`:${candidate}`));
+  if (!field) return null;
+  // Saved knot IDs are opaque, including any embedded separators.
+  const intermediatePointId = key.slice(prefix.length, -(field.length + 1));
+  return intermediatePointId ? { intermediatePointId, field } : null;
+};
+
+const uniqueIntermediate = (element: Extract<CadElement, { type: "bezierCurve" }>, id: string) => {
+  const matches = element.intermediatePoints.filter(point => point.id === id);
+  return matches.length === 1 ? matches[0] : undefined;
 };
 
 export const parseAnchorCoordinateParameterKey = (key: string) => {
@@ -22,7 +33,7 @@ export const getPointAnchor = (element: CadElement, key: string): PointAnchor | 
   }
   const parsed = parseIntermediateParameterKey(key);
   if (parsed && element.type === "bezierCurve" && parsed.field === "point") {
-    return element.intermediatePoints.find((point) => point.id === parsed.intermediatePointId)?.point ?? null;
+    return uniqueIntermediate(element, parsed.intermediatePointId)?.point ?? null;
   }
   if (
     key === "startPoint" &&
@@ -98,6 +109,7 @@ export const setPointAnchor = (
   }
   const parsed = parseIntermediateParameterKey(key);
   if (parsed && element.type === "bezierCurve" && parsed.field === "point") {
+    if (!uniqueIntermediate(element, parsed.intermediatePointId)) return element;
     return {
       ...element,
       intermediatePoints: element.intermediatePoints.map((point) =>
@@ -185,9 +197,7 @@ export const getParameterValue = (element: CadElement, key: string) => {
   if (anchor) return anchor;
   const parsed = parseIntermediateParameterKey(key);
   if (parsed && element.type === "bezierCurve") {
-    const intermediate = element.intermediatePoints.find(
-      (point) => point.id === parsed.intermediatePointId
-    );
+    const intermediate = uniqueIntermediate(element, parsed.intermediatePointId);
     return intermediate?.[parsed.field as keyof typeof intermediate];
   }
   if (
@@ -224,6 +234,7 @@ export const setParameterValue = (
   }
   const parsed = parseIntermediateParameterKey(key);
   if (parsed && element.type === "bezierCurve") {
+    if (parsed.field === "point" || !uniqueIntermediate(element, parsed.intermediatePointId)) return element;
     return {
       ...element,
       intermediatePoints: element.intermediatePoints.map((point) =>
@@ -237,6 +248,7 @@ export const setParameterValue = (
   ) {
     return { ...element, placement: { kind: key, value: value as NumericValue } };
   }
+  if (key.startsWith("intermediate:")) return element;
   return { ...element, [key]: value } as CadElement;
 };
 
