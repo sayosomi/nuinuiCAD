@@ -27,6 +27,10 @@ export const renameTranslationCatalog = {
     en: "Rename rejected: '{name}' already exists in this scope on line {line}. Choose a different name.",
     ja: "名前を変更できませんでした。'{name}' はこのスコープの {line} 行目にすでに存在します。別の名前を指定してください。"
   },
+  "rename.revealConflictingDeclaration": {
+    en: "Go to Conflicting Declaration",
+    ja: "衝突した宣言へ移動"
+  },
   "rename.typedReferenceChange": {
     en: "Rename would change the reference resolved by '{name}'.",
     ja: "名前を変更すると '{name}' の参照先が変わります。"

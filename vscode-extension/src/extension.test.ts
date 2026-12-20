@@ -38029,7 +38029,8 @@ describe("#2728 registered F2 for a saved Module Group", () => {
     "module Panel() {",
     "  layer placed", "  layer draft",
     "  instance guide in draft = lib::Guide()",
-    ...(mode === "Group collision" ? ["  group Taken {", "    point Other = coordinate(x: 2, y: 3)", "  }"] : []),
+    ...(mode.startsWith("Group collision") ? ["  group Taken {", "    point Other = coordinate(x: 2, y: 3)", "  }"] : []),
+    ...(mode === "Group collision ambiguous" ? ["  group Taken {", "  }"] : []),
     ...(mode === "geometry collision" ? ["  point Taken = coordinate(x: 2, y: 3)"] : []),
     "  group draft in placed {",
     "    point A = coordinate(x: 0, y: 0)",
@@ -38065,6 +38066,14 @@ describe("#2728 registered F2 for a saved Module Group", () => {
     { name: "draft_repro", mode: "select unused spelling" },
     { name: "draft_repro", mode: "other owner" },
     { name: "Taken", mode: "Group collision" },
+    { name: "Taken", mode: "Group collision dismiss" },
+    { name: "Taken", mode: "Group collision stale Source" },
+    { name: "Taken", mode: "Group collision stale dependency" },
+    { name: "Taken", mode: "Group collision closed" },
+    { name: "Taken", mode: "Group collision replaced" },
+    { name: "Taken", mode: "Group collision superseded" },
+    { name: "Taken", mode: "Group collision newer input" },
+    { name: "Taken", mode: "Group collision ambiguous" },
     { name: "Taken", mode: "geometry collision" },
     { name: "Taken", mode: "lexical capture" },
     { name: "draft_repro", mode: "bare Group reference" },
@@ -38087,7 +38096,8 @@ describe("#2728 registered F2 for a saved Module Group", () => {
       doc.getText = (range?: vscode.Range) => range
         ? getSource().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : getSource();
       const native = doc as unknown as vscode.TextDocument;
-      context = setup(false, editorFor(doc), [doc], undefined, undefined, activateProductionEntry);
+      const editor = editorFor(doc);
+      context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
       mocks.displayLanguage = "ja";
       const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
       const ready = async (expected: string) => vi.waitFor(async () => {
@@ -38105,7 +38115,6 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         }
         return compiled;
       });
-      const original = await ready(source);
       const provider = mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
       const declaration = source.indexOf("group draft in placed") + "group ".length;
       const numericPrefix = source.indexOf("draft::Axis#startAngleDeg");
@@ -38113,6 +38122,20 @@ describe("#2728 registered F2 for a saved Module Group", () => {
       const delta = name === "placed" ? 0 : mode === "other owner" ? 5 : 1;
       const position = doc.positionAt(caretFrom + delta) as unknown as vscode.Position;
       const token = undefined as never;
+      if (mode === "Group collision ambiguous") {
+        await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+          status: "current", owner: "multi-document", snapshot: {
+            diagnostics: expect.arrayContaining([expect.objectContaining({ code: "source-namespace-collision" })])
+          }
+        }));
+        await expect(Promise.resolve().then(() => provider.provideRenameEdits(native, position, name, token))).rejects.toThrow();
+        expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+        expect(editor.revealRange).not.toHaveBeenCalled();
+        expect(mocks.applyEdit).not.toHaveBeenCalled();
+        expect(doc.getText()).toBe(source);
+        return;
+      }
+      const original = await ready(source);
       await expect(Promise.resolve(provider.prepareRename!(native, position, token))).resolves.toMatchObject({
         placeholder: "draft", range: { start: doc.positionAt(caretFrom), end: doc.positionAt(caretFrom + "draft".length) }
       });
@@ -38124,9 +38147,71 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         emitDocumentChange(doc, reason, changes);
       };
 
-      if (mode.endsWith("collision")) {
+      if (mode.startsWith("Group collision")) {
+        let choose!: (action: string | undefined) => void;
+        mocks.showErrorMessage.mockImplementationOnce(() => new Promise<string | undefined>(resolve => { choose = resolve; }));
+        await expect(Promise.resolve(provider.provideRenameEdits(native, position, name, token))).rejects.toThrow("すでに存在します");
+        const action = "衝突した宣言へ移動";
+        await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("すでに存在します"), action));
+        expect(editor.revealRange).not.toHaveBeenCalled();
+        expect(mocks.showTextDocument).not.toHaveBeenCalled();
+        expect(mocks.applyEdit).not.toHaveBeenCalled();
+        expect(doc.getText()).toBe(source);
+        if (mode.endsWith("stale Source")) publish(source + "// new Source\n");
+        let recheckedDependency: Promise<void> | undefined;
+        if (mode.endsWith("stale dependency")) {
+          await writeFile(dependency, savedSource + "// new dependency\n");
+          const read = vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
+          recheckedDependency = new Promise<void>(resolve => {
+            const spy = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async uri => {
+              const bytes = await read(uri);
+              if (uri.fsPath === dependency) resolve();
+              return bytes;
+            });
+            restoreRead = () => spy.mockRestore();
+          });
+        }
+        if (mode.endsWith("closed") || mode.endsWith("replaced")) {
+          mocks.textDocuments = [];
+          mocks.visibleTextEditors = [];
+          emitDocumentClose(doc);
+          if (mode.endsWith("replaced")) {
+            const reopened = documentFor(path, native.uri.toString(), source);
+            reopened.languageId = "nui";
+            mocks.textDocuments = [reopened];
+            mocks.visibleTextEditors = [editorFor(reopened)];
+          }
+        }
+        if (mode.endsWith("superseded")) {
+          await expect(Promise.resolve(provider.provideRenameEdits(native, position, "placed", token))).resolves.toBeInstanceOf(vscode.WorkspaceEdit);
+        }
+        if (mode.endsWith("newer input")) {
+          await expect(Promise.resolve(provider.prepareRename!(native, position, token))).resolves.toMatchObject({ placeholder: "draft" });
+        }
+        choose(mode.endsWith("dismiss") ? undefined : action);
+        if (mode === "Group collision") {
+          const start = source.indexOf("group Taken") + "group ".length;
+          const from = doc.positionAt(start) as unknown as vscode.Position;
+          const to = doc.positionAt(start + name.length) as unknown as vscode.Position;
+          await vi.waitFor(() => expect(editor.revealRange).toHaveBeenCalledExactlyOnceWith(
+            new vscode.Range(from, to), vscode.TextEditorRevealType.InCenterIfOutsideViewport
+          ));
+          expect(editor.selection).toEqual(new vscode.Selection(from, to));
+        } else {
+          if (recheckedDependency) await recheckedDependency;
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(editor.revealRange).not.toHaveBeenCalled();
+          for (const visible of mocks.visibleTextEditors) expect(visible.revealRange).not.toHaveBeenCalled();
+        }
+        expect(mocks.showTextDocument).not.toHaveBeenCalled();
+        expect(mocks.applyEdit).not.toHaveBeenCalled();
+        expect(doc.getText()).toBe(mode.endsWith("stale Source") ? source + "// new Source\n" : source);
+        return;
+      }
+      if (mode === "geometry collision") {
         await expect(Promise.resolve(provider.provideRenameEdits(native, position, name, token)))
           .rejects.toThrow("すでに存在します");
+        expect(mocks.showErrorMessage).not.toHaveBeenCalled();
         expect(doc.getText()).toBe(source);
         expect(mocks.applyEdit).not.toHaveBeenCalled();
         return;
@@ -38162,6 +38247,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         replacements: Array<{ uri: vscode.Uri; range: vscode.Range; replacement: string }>;
       };
       expect(edit).toBeInstanceOf(vscode.WorkspaceEdit);
+      expect(mocks.showErrorMessage).not.toHaveBeenCalled();
       const ranges = edit.replacements.map(item => {
         expect(item.uri.toString()).toBe(native.uri.toString());
         return { from: doc.offsetAt(item.range.start), to: doc.offsetAt(item.range.end), text: item.replacement, range: item.range };

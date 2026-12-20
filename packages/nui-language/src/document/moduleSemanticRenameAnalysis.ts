@@ -16,13 +16,16 @@ import {
 } from "../dsl/moduleSemanticEditor";
 import { planDirectConstRelocation, type DirectConstRelocation, type ExactRenameEdit, type SourceSemanticRenameSpliceEntry } from "./typedRenameSplice";
 
+type ModuleGroupCollision = { statementId: string; range: { from: number; to: number } };
+
 type ModuleRenameCollision = {
   conflictingName: string;
   conflictingRange?: { from: number; to: number };
+  conflictingGroup?: ModuleGroupCollision;
 };
 
 export type ModuleRenameAnalysisRejected =
-  | { verdict: "rejected"; reason: "same-scope-collision"; detail: string; conflictingRange?: { from: number; to: number } }
+  | { verdict: "rejected"; reason: "same-scope-collision"; detail: string; conflictingRange?: { from: number; to: number }; conflictingGroup?: ModuleGroupCollision }
   | { verdict: "rejected"; reason: "target-not-found" | "stale" | "span-mismatch" | "invalid-name" | "capture" | "overlap"; detail?: string };
 
 export type ModuleRenameAnalysis =
@@ -133,11 +136,24 @@ const sameScopeCollision = (
   }
   const declaration = namespace.allDeclarations.find((candidate) => candidate.statementId === target.statementId);
   if (!declaration) return unavailable();
-  const conflictingDeclaration = sourceDeclarationsInNamespace(namespace.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName) ?? [])
-    .find((candidate) => candidate.statementId !== target.statementId);
+  const conflicts = sourceDeclarationsInNamespace(namespace.declarationsByScopeAndName.get(declaration.scopeId)?.get(newName) ?? [])
+    .filter((candidate) => candidate.statementId !== target.statementId);
+  const conflictingDeclaration = conflicts[0];
   if (!conflictingDeclaration) return null;
   const conflictingRange = declarationNameRange(conflictingDeclaration);
-  return { conflictingName: conflictingDeclaration.name, ...(conflictingRange ? { conflictingRange } : {}) };
+  const enclosing = declaration.statement.enclosing;
+  // A refusal is unchanged even without an exact, unique jump destination.
+  const conflictingGroup = conflicts.length === 1 && directSavedModuleGroup(compiled, target) &&
+    conflictingDeclaration.kind === "group" &&
+    enclosing?.branch === "then" && compiled.statements[enclosing.statementIndex]?.kind === "moduleDefinition" &&
+    conflictingDeclaration.statement.enclosing?.branch === "then" &&
+    conflictingDeclaration.statement.enclosing.statementIndex === enclosing.statementIndex &&
+    compiled.statementMap?.statementIdByStatementIndex?.get(conflictingDeclaration.statementIndex) === conflictingDeclaration.statementId &&
+    conflictingDeclaration.statement.namePhysicalSpan?.sourceRevision === compiled.spans.sourceMap.sourceRevision &&
+    conflictingRange && compiled.spans.sourceMap.source.slice(conflictingRange.from, conflictingRange.to) === newName
+      ? { statementId: conflictingDeclaration.statementId, range: conflictingRange } : undefined;
+  return { conflictingName: conflictingDeclaration.name, ...(conflictingRange ? { conflictingRange } : {}),
+    ...(conflictingGroup ? { conflictingGroup } : {}) };
 };
 
 const canonicalModuleOccurrences = (
@@ -595,7 +611,8 @@ export const analyzeModuleSemanticRename = (
       verdict: "rejected",
       reason: "same-scope-collision",
       detail: collision.conflictingName,
-      ...(collision.conflictingRange ? { conflictingRange: collision.conflictingRange } : {})
+      ...(collision.conflictingRange ? { conflictingRange: collision.conflictingRange } : {}),
+      ...(collision.conflictingGroup ? { conflictingGroup: collision.conflictingGroup } : {})
     };
   }
   if (direct) return analyzeDirectConstRename(sourceText, compiled, target, oldName, newName, direct, options.compileCandidate);

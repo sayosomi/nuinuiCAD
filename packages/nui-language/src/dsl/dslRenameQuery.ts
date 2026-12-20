@@ -62,7 +62,8 @@ export type DslRenameEditPlan = {
 
 export type DslRenameRejection =
   | { reason: "invalid-name"; message: string }
-  | { reason: "same-scope-collision"; conflictingName: string; conflictingLine?: number }
+  | { reason: "same-scope-collision"; conflictingName: string; conflictingLine?: number;
+      conflictingGroup?: { statementId: string; sourceRevision: SourceRevision; range: { from: number; to: number } } }
   | { reason: "reference-resolution-change"; family: "typed"; referencedName: string }
   | { reason: "reference-resolution-change"; family: "element"; line?: number }
   | { reason: "reference-resolution-change"; family: "module" }
@@ -295,7 +296,10 @@ const moduleRenameRejection = (
       return {
         reason: "same-scope-collision",
         conflictingName: analysis.detail ?? newName,
-        ...(conflictingLine === undefined ? {} : { conflictingLine })
+        ...(conflictingLine === undefined ? {} : { conflictingLine }),
+        ...(analysis.conflictingGroup ? { conflictingGroup: {
+          ...analysis.conflictingGroup, sourceRevision: compiled.spans.sourceMap.sourceRevision
+        } } : {})
       };
     }
     case "capture":

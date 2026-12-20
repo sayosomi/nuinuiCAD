@@ -272,6 +272,10 @@ export type VscodeMultiDocumentHandled<T> =
   | { handled: false }
   | { handled: true; value: T; rejection?: DslRenameRejection };
 
+type VscodeRenameHandled = VscodeMultiDocumentHandled<vscode.WorkspaceEdit | undefined> & {
+  groupConflictIsCurrent?: () => Promise<boolean>;
+};
+
 export type VscodeCanvasSourceDefinitionTarget = {
   targetUri: vscode.Uri;
   normalizedSource: string;
@@ -1924,7 +1928,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     document: vscode.TextDocument,
     position: vscode.Position,
     newName: string
-  ): Promise<VscodeMultiDocumentHandled<vscode.WorkspaceEdit | undefined>> {
+  ): Promise<VscodeRenameHandled> {
     const query = await this.queryContext(document, position);
     if (!query || !query.isCurrent()) return { handled: true, value: undefined };
     if (!query.selected?.publicIdentity && !query.selected?.importAliasIdentity) {
@@ -2695,7 +2699,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     query: SemanticQuery & { selected: SelectedOccurrence },
     authority: ImportedModuleRenameAuthority,
     newName: string
-  ): Promise<VscodeMultiDocumentHandled<vscode.WorkspaceEdit | undefined>> {
+  ): Promise<VscodeRenameHandled> {
     if (
       !query.isCurrent() ||
       query.documentId !== authority.documentId ||
@@ -2716,7 +2720,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       return { handled: true, value: undefined };
     }
     if (result.status === "rejected") {
-      return { handled: true, value: undefined, rejection: result.rejection };
+      const conflict = result.rejection.reason === "same-scope-collision" ? result.rejection.conflictingGroup : undefined;
+      return { handled: true, value: undefined, rejection: result.rejection,
+        ...(conflict?.sourceRevision === authority.sourceRevision ? {
+          groupConflictIsCurrent: async () => query.isCurrent() &&
+            await this.importedModuleRenameSourcesStillCurrent(document, authority) && query.isCurrent()
+        } : {})
+      };
     }
 
     const { plan } = result;
