@@ -1311,15 +1311,44 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     canvasViewport, viewportSize, canvasFills, canvasPaintOrder, visibleElementIds, evaluationState,
     compiledDocumentRevision, showCanvasFills, projectedDrawing
   ]);
-  const paintedFillReceipt = useRef<{ key: object; ranks: ReadonlyMap<ElementId, number> } | null>(null);
-  useLayoutEffect(() => () => { paintedFillReceipt.current = null; }, [fillFrameKey]);
-  const paintedFillHitRank = useCallback<NonNullable<CanvasHostOverlayLayout["paintedFillHitRank"]>>((geometry, screen) => {
+  const { zoom: fillZoom, panX: fillPanX, panY: fillPanY } = canvasViewport;
+  const { width: fillWidth, height: fillHeight } = viewportSize;
+  // A semantically identical redraw may renew the receipt, but a change of
+  // Source/Graph revision, Fill state or CSS viewport retires old gestures.
+  const fillDrawMayAuthorize = showCanvasFills && !projectedDrawing &&
+    evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision);
+  const fillGestureScope = useMemo(() => ({
+    compiledDocumentRevision, fillDrawMayAuthorize, fillZoom, fillPanX, fillPanY, fillWidth, fillHeight
+  }), [compiledDocumentRevision, fillDrawMayAuthorize, fillZoom, fillPanX, fillPanY, fillWidth, fillHeight]);
+  const paintedFillReceipt = useRef<{
+    key: object;
+    scope: object;
+    ranks: ReadonlyMap<ElementId, number>;
+  } | null>(null);
+  const committedFillFrame = useRef<{ key: typeof fillFrameKey; scope: object } | null>(null);
+  useLayoutEffect(() => {
+    committedFillFrame.current = { key: fillFrameKey, scope: fillGestureScope };
+    return () => { committedFillFrame.current = null; };
+  }, [fillFrameKey, fillGestureScope]);
+  const paintedFillHit = useCallback<NonNullable<CanvasHostOverlayLayout["paintedFillHit"]>>((geometry, screen) => {
     const receipt = paintedFillReceipt.current;
     if (receipt?.key !== fillFrameKey) return undefined;
     const rank = receipt.ranks.get(geometry.elementId);
     const fill = canvasFills.get(geometry.elementId);
-    return rank !== undefined && fill && sameCanvasFillPath(fill.geometry, geometry) &&
-      isFilledInterior(geometry.elementId, screen) ? rank : undefined;
+    if (rank === undefined || !fill || !sameCanvasFillPath(fill.geometry, geometry) ||
+        !isFilledInterior(geometry.elementId, screen)) return undefined;
+    const scope = receipt.scope;
+    return { rank, isCurrent: () => {
+      const live = committedFillFrame.current;
+      const painted = paintedFillReceipt.current;
+      if (live?.scope !== scope || painted?.scope !== scope || live.key.projectedDrawing ||
+          !evaluationStateIsCurrentFor(live.key.evaluationState, live.key.compiledDocumentRevision) ||
+          !live.key.visibleElementIds.has(geometry.elementId) || !painted.ranks.has(geometry.elementId)) return false;
+      const currentFill = live.key.canvasFills.get(geometry.elementId);
+      // The original Path2D hit still proves containment: the CSS viewport and
+      // exact traced contour must be unchanged. A redraw needs no second hit.
+      return Boolean(currentFill && sameCanvasFillPath(currentFill.geometry, geometry));
+    } };
   }, [fillFrameKey, canvasFills, isFilledInterior]);
   const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false, includeNavigation = false) => hitTestCanvasGeometryAll({
     screen,
@@ -1485,7 +1514,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           onImageAssetSettled: scheduleImageRender
         });
         if (isCurrent && !projectedDrawing) {
-          if (showCanvasFills) paintedFillReceipt.current = { key: fillFrameKey, ranks: result };
+          if (showCanvasFills) paintedFillReceipt.current = { key: fillFrameKey, scope: fillGestureScope, ranks: result };
           notifyProductionDrawCompleted(compiledDocumentRevision, true);
         }
         if (onProductionDrawCompleted) {
@@ -1520,6 +1549,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     isNumericReferencePickActive,
     isLinePickActive,
     fillFrameKey,
+    fillGestureScope,
     arcs,
     canvasViewport,
     compiledDocumentRevision,
@@ -4254,7 +4284,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           ) : null}
           {hostAdapter.renderHostDrawingOverlay?.(viewportSize, {
             canvasModeChromeHeight,
-            ...(showCanvasFills && canvasFills.size ? { paintedFillHitRank } : {}),
+            ...(showCanvasFills && canvasFills.size ? { paintedFillHit } : {}),
             referenceCopyAnchorFor: hostAdapter.canvasReferenceCopyPopupOpen ? referenceCopyAnchorFor : undefined
           })}
           {conversionPreview && conversionPreviewId ? (

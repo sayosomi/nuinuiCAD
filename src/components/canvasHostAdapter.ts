@@ -55,8 +55,9 @@ export type CanvasWorldPoint = { x: number; y: number };
 
 export type CanvasHostOverlayLayout = {
   canvasModeChromeHeight: number;
-  /** Paint index for a hit in the current fill of the exact rendered occurrence. */
-  paintedFillHitRank?: (geometry: ComputedGeometry, screen: { x: number; y: number }) => number | undefined;
+  /** A current painted interior hit, with a live check for deferred selection/confirmation. */
+  paintedFillHit?: (geometry: ComputedGeometry, screen: { x: number; y: number }) =>
+    { rank: number; isCurrent: () => boolean } | undefined;
   /** Current rendered position for an already-authorized copy target. */
   referenceCopyAnchorFor?: (elementId: ElementId) => { x: number; y: number } | null;
 };

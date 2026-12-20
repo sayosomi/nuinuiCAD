@@ -9923,7 +9923,7 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
-  it.each(["confirm", "stale Source"] as const)("#2763 selects the painted public occurrence: %s", async outcome => {
+  it.each(["confirm", "stale Source", "Fill off after click", "stroke then Fill off"] as const)("#2763 selects the painted public occurrence: %s", async outcome => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2763-")));
     const rootPath = join(directory, "root.nui"), libraryPath = join(directory, "lib.nui");
     const source = [
@@ -10037,12 +10037,23 @@ describe("VS Code production document lifecycle", () => {
       await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
         type: "referencePickResult", status: "started", candidateReferences: expect.arrayContaining([nativeReference])
       })));
-      const p = worldToScreen({ x: 20, y: 20 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      const p = worldToScreen({ x: 20, y: outcome === "stroke then Fill off" ? 0 : 20 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
       await act(async () => {
         fireEvent.pointerDown(viewport, { clientX: p.x + 13, clientY: p.y + 9, pointerId: 1, button: 0, buttons: 1 });
       });
-      expect(inside).toHaveBeenCalledWith(expect.any(TestPath), p.x, p.y, "nonzero");
+      if (outcome === "stroke then Fill off") {
+        expect(inside).not.toHaveBeenCalled();
+        act(() => useCadUiStore.setState({ showCanvasFills: false }));
+      } else expect(inside).toHaveBeenCalledWith(expect.any(TestPath), p.x, p.y, "nonzero");
       expect(edits).toEqual([]);
+      if (outcome === "Fill off after click") {
+        act(() => useCadUiStore.setState({ showCanvasFills: false }));
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^(Confirm|確定)$/ })); });
+        expect(requests.filter(message => message.type === "referencePickResult" && message.status === "confirmed")).toEqual([]);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(source);
+        return;
+      }
       if (outcome === "stale Source") {
         await act(async () => {
           doc.setSourceText(source + "\n// changed after the interior click");

@@ -2636,7 +2636,7 @@ describe("Canvas drag frame continuity", () => {
     return drawingContext;
   };
 
-  it.each(["root", "Example Group", "Fill off", "hidden", "transparent", "stroke", "old draw", "overlap"] as const)(
+  it.each(["root", "Example Group", "Fill off", "hidden", "transparent", "stroke", "old draw", "overlap", "overlap Fill off", "selected Fill off", "selected old draw", "stroke Fill off", "redraw unchanged"] as const)(
     "#2763 offers only the painted current figure for whole-reference Pick (%s)", async scenario => {
       const drawing = useRealCanvas();
       const { queryDslReferencePickTarget } = await import("@nuinuicad/nui-language");
@@ -2663,7 +2663,7 @@ describe("Canvas drag frame continuity", () => {
         ...(scenario === "transparent" ? ["  fillOpacity: 0,"] : []), "}",
         ...(group ? ["example {", "  group Sample {"] : []),
         "line Box [Paint] = polyline(points: [(0, 0), (40, 0), (40, 40), (0, 40)], closed: true)",
-        ...(scenario === "overlap" ? [
+        ...(scenario === "overlap" || scenario === "overlap Fill off" ? [
           "line Front [Paint] = polyline(points: [(5, 5), (35, 5), (35, 35), (5, 35)], closed: true)"
         ] : []),
         "line Other = segment(start: (70, 0), end: (80, 0))",
@@ -2712,16 +2712,39 @@ describe("Canvas drag frame continuity", () => {
         type: "referencePickResult", status: "started"
       }));
       if (scenario === "old draw") view.rerender(viewWithFrame(true));
-      const point = worldToScreen({ x: 20, y: scenario === "stroke" ? 0 : 20 }, { width: 500, height: 400 }, viewportConfig);
+      const point = worldToScreen({ x: 20, y: scenario === "stroke" || scenario === "stroke Fill off" ? 0 : 20 }, { width: 500, height: 400 }, viewportConfig);
       fireEvent.pointerDown(canvasFocusRef.current!, {
         button: 0, buttons: 1, clientX: point.x + 33, clientY: point.y + 21, pointerId: 23
       });
       expect(confirmed()).toHaveLength(0);
-      if (scenario === "overlap") {
+      if (scenario === "overlap" || scenario === "overlap Fill off") {
         const rows = screen.getAllByRole("option");
         expect(rows.map(row => row.querySelector("strong")?.textContent)).toEqual(["Front", "Box"]);
+        if (scenario === "overlap Fill off") {
+          act(() => useCadUiStore.setState({ showCanvasFills: false }));
+          expect(screen.queryAllByRole("option")).toHaveLength(0);
+          fireEvent.keyDown(window, { key: "Enter" });
+          fireEvent.keyDown(window, { key: "Enter" });
+          expect(confirmed()).toHaveLength(0);
+          return;
+        }
         fireEvent.keyDown(window, { key: "Enter" });
         expect(confirmed()).toHaveLength(0);
+      }
+      if (scenario === "selected Fill off" || scenario === "stroke Fill off") {
+        act(() => useCadUiStore.setState({ showCanvasFills: false }));
+      } else if (scenario === "selected old draw") {
+        view.rerender(viewWithFrame(true));
+      } else if (scenario === "redraw unchanged") {
+        const drawsBefore = drawing.fill.mock.calls.length;
+        act(() => useCadUiStore.setState({ showCanvasDirectionArrows: true, canvasViewport: { ...viewportConfig } }));
+        expect(drawing.fill.mock.calls.length).toBeGreaterThan(drawsBefore);
+      }
+      if (scenario === "selected Fill off" || scenario === "selected old draw") {
+        expect(interior).toHaveBeenCalledWith(expect.any(TestPath), point.x, point.y, "nonzero");
+        fireEvent.keyDown(window, { key: "Enter" });
+        expect(confirmed()).toHaveLength(0);
+        return;
       }
       fireEvent.keyDown(window, { key: "Enter" });
       if (scenario === "Fill off" || scenario === "hidden" || scenario === "transparent" || scenario === "old draw") {
@@ -2729,7 +2752,7 @@ describe("Canvas drag frame continuity", () => {
         expect(interior).not.toHaveBeenCalled();
       } else {
         expect(confirmed()).toEqual([expect.objectContaining({ references: [{ base: scenario === "overlap" ? "Front" : "Box" }] })]);
-        if (scenario !== "stroke") {
+        if (scenario !== "stroke" && scenario !== "stroke Fill off") {
           expect(drawing.fill).toHaveBeenCalledWith("nonzero");
           expect(interior).toHaveBeenCalledWith(expect.any(TestPath), point.x, point.y, "nonzero");
         }
