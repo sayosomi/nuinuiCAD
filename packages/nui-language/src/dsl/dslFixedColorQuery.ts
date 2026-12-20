@@ -155,21 +155,22 @@ export const queryDslSourceColorSwatches = ({ source, semantic }: DslFixedColorQ
       compiled.spans.sourceMap.source !== source.normalizedSource) return [];
   const swatches = directStyleColors(source, createModifierAuthoringIndex(compiled).properties);
   for (const statement of compiled.statements) {
-    if (statement.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
-        statement.valueType?.kind !== "string") continue;
-    const { initializer } = statement;
-    const span = statement.payloadSpans?.initializer;
-    const quote = initializer[0];
-    if (!span || (quote !== '"' && quote !== "'") || !initializer.endsWith(quote)) continue;
-    const hex = initializer.slice(1, -1);
-    const color = hex.length === 7 ? parseFixedColor(hex) : null;
-    if (!color) continue;
-    // Prove the entire token, including its quotes, before returning only its editable contents.
-    const physical = exactPhysicalSpan(compiled.spans, statement, span);
-    if (physical?.segments.length !== 1) continue;
-    const token = physical.segments[0]!;
-    if (source.normalizedSource.slice(token.from, token.to) !== initializer) continue;
-    swatches.push({ color, hex, range: { from: token.from + 1, to: token.to - 1 } });
+    const tokens = statement.kind === "recordDefinition"
+      ? statement.fields.flatMap(field => field.type?.kind === "string" && field.defaultInitializer ? [field.defaultInitializer] : [])
+      : statement.kind === "typedDeclaration" && statement.bindingKind === "const" && statement.valueType?.kind === "string" &&
+        statement.payloadSpans?.initializer ? [{ text: statement.initializer, span: statement.payloadSpans.initializer }] : [];
+    for (const { text: initializer, span } of tokens) {
+      const quote = initializer[0];
+      if ((quote !== '"' && quote !== "'") || !initializer.endsWith(quote)) continue;
+      const hex = initializer.slice(1, -1);
+      const color = hex.length === 7 ? parseFixedColor(hex) : null;
+      if (!color) continue;
+      const physical = exactPhysicalSpan(compiled.spans, statement, span);
+      if (physical?.segments.length !== 1) continue;
+      const token = physical.segments[0]!;
+      if (source.normalizedSource.slice(token.from, token.to) !== initializer) continue;
+      swatches.push({ color, hex, range: { from: token.from + 1, to: token.to - 1 } });
+    }
   }
   return swatches.sort((left, right) => left.range.from - right.range.from);
 };

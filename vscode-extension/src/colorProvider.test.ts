@@ -71,6 +71,47 @@ const documentFor = (initialSource: string, fileName = "/tmp/guide.nui") => {
 };
 
 describe("VS Code fixed-color provider", () => {
+  it("#2789 displays direct record default colors and edits just the chosen quoted token", () => {
+    const source = "\uFEFF" + [
+      "nui 1",
+      'const Same: string = "#000000"',
+      'record Theme(accent: string = "#aAbBcC")',
+      "export record Colors(",
+      '  face: string = "#000000",',
+      '  rim: string = "#000000", // another literal, same RGB',
+      '  caption: string = "color #000000",',
+      '  short: string = "#FFF",',
+      '  invalid: string = "#FAZ000",',
+      ")",
+      "// #112233"
+    ].join("\r\n");
+    const doc = documentFor(source);
+    const session = createLanguageAnalysisSession(source);
+    const provider = createNuiColorProvider(() => session);
+    const colors = provider.provideDocumentColors(doc, token) as vscode.ColorInformation[];
+    expect(colors.map(({ range, color }) => [
+      range.start.line, source.slice(doc.offsetAt(range.start), doc.offsetAt(range.end)), color
+    ])).toEqual([
+      [1, "#000000", new vscode.Color(0, 0, 0, 1)],
+      [2, "#aAbBcC", new vscode.Color(170 / 255, 187 / 255, 204 / 255, 1)],
+      [4, "#000000", new vscode.Color(0, 0, 0, 1)],
+      [5, "#000000", new vscode.Color(0, 0, 0, 1)]
+    ]);
+    const context = { document: doc, range: colors[2]!.range };
+    const picked = new vscode.Color(1, 0, 128 / 255, 0.5);
+    const options = provider.provideColorPresentations(picked, context, token) as vscode.ColorPresentation[];
+    expect(options).toHaveLength(1);
+    const edit = options[0]!.textEdit!;
+    const updated = source.slice(0, doc.offsetAt(edit.range.start)) + edit.newText + source.slice(doc.offsetAt(edit.range.end));
+    expect(updated).toBe(source.replace('face: string = "#000000"', 'face: string = "#ff0080"'));
+    doc.setSourceText(updated);
+    expect((provider.provideDocumentColors(doc, token) as vscode.ColorInformation[])[2]?.color)
+      .toEqual(new vscode.Color(1, 0, 128 / 255, 1));
+    expect(session.fixedColors()).toEqual([]);
+    doc.setSourceText(updated.replace('face: string = "#ff0080"', 'face: string = "#ff0"'));
+    expect(provider.provideColorPresentations(picked, context, token)).toEqual([]);
+  });
+
   it("#2254 edits the shared string swatch in CRLF/BOM Source without changing its Style references", () => {
     const source = "\uFEFF" + [
       "nui 1",
