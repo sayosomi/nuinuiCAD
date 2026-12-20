@@ -232,3 +232,18 @@ it("keeps a proved module-root marker distinct from shadowed names and Group pat
   expect(at("module::Anchor", 8)).toEqual([{ text: "module::Anchor", kind: "full" }]);
   expect(queryDslReferenceSpellingEdits(source, compiled, source.normalizedSource.indexOf("module::Anchor") + 8)).toEqual({});
 });
+
+it("copies Module-root line and path operands without copying their shadowing Group names", () => {
+  const { at, compiled } = view([
+    "nui 1", "module M() {",
+    "line Edge = segment(start:(0,0),end:(10,0))", "path Track = from(source:Edge)",
+    "group G {", "line Edge = segment(start:(0,4),end:(10,4))", "path Track = from(source:Edge)",
+    "path ReadEdge = from(source:module::Edge)", "path ReadTrack = from(source:module::Track)", "}", "}"
+  ]);
+  expect(compiled.diagnostics).toEqual([]);
+  for (const target of ["Edge", "Track"]) {
+    const token = `module::${target}`;
+    expect(at(`source:${token}`)).toEqual([{ text: token, kind: "full" }]);
+    expect(at(token, "module::".length)).toEqual([{ text: token, kind: "full" }]);
+  }
+});

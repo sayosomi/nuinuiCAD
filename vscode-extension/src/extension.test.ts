@@ -37515,7 +37515,10 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
   const path = join(folder, "pattern.nui");
   const source = [
     "nui 1", "point Anchor = coordinate(x:90,y:0)",
-    "module Cut(P: point) {", "group One {", "group Two {", "group Three {",
+    "module Cut(P: point) {", "line Edge = segment(start:(0,0),end:(10,0))", "path Track = from(source:Edge)",
+    "group One {", "group Two {", "group Three {",
+    "line Edge = segment(start:(0,4),end:(10,4))", "path Track = from(source:Edge)",
+    "path ReadEdge = from(source:module::Edge)", "path ReadTrack = from(source:module::Track)",
     "point Anchor = coordinate(x:3,y:4)", "point Use = offset(from: Anchor,dx:2,dy:0)",
     "point Parameter = offset(from: P,dx:2,dy:0)", "}", "}", "}", "}",
     "example {", "point First = coordinate(x:1,y:2)", "point Second = coordinate(x:8,y:7)",
@@ -37563,14 +37566,27 @@ it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference
         await copy();
         expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(text);
       }
+      for (const target of ["Edge", "Track"]) {
+        const text = `module::${target}`;
+        for (const needle of [`source:${text}`, text]) {
+          select(needle);
+          mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => {
+            expect(items.flatMap(item => item.text === undefined ? [] : [item.text])).toEqual([text]);
+            return items.find(item => item.text === text);
+          });
+          await copy();
+          expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(text);
+        }
+      }
       expect(mocks.writeReferenceClipboard.mock.calls).toEqual([
-        ["One::Two::Three::Anchor"], ["P"], ["One::Two::Three::Anchor"], ["Face::Anchor"], ["Face::L"], ["Face::M"]
+        ["One::Two::Three::Anchor"], ["P"], ["One::Two::Three::Anchor"], ["Face::Anchor"], ["Face::L"], ["Face::M"],
+        ["module::Edge"], ["module::Edge"], ["module::Track"], ["module::Track"]
       ]);
       const lists = mocks.showQuickPick.mock.calls.length;
       select("baseLines: [L, M])");
       await copy();
       expect(mocks.showQuickPick.mock.calls).toHaveLength(lists);
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(6);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(10);
     } else {
       expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
     }
