@@ -1,5 +1,5 @@
-import { formatDslReferencePath, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
-import type { DslReferencePickSourceAnchor, SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, sourceModuleBodyGeometryScope, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
+import type { CompiledDslDocument, DslReferencePickTarget, DslReferencePickSourceAnchor, SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
 import type { ModuleOrigin, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ElementId } from "../types/geometry";
 import {
@@ -21,6 +21,25 @@ const moduleDefinitionForScope = (
     current = scopes.get(current)?.parentId ?? null;
   }
   return null;
+};
+
+/** This populated static slot is the only Pick surface proved for a
+ * shadowed direct Module line. Use the physical operand, not caret spelling. */
+export const shadowedModuleLinePickScope = (
+  compiled: CompiledDslDocument, target: DslReferencePickTarget
+): string | null => {
+  const { sourceAnchor, range } = target;
+  const namespace = compiled.sourceLexicalNamespace;
+  const statement = compiled.statements[sourceAnchor.statementIndex];
+  if (!namespace || target.expectedGeometryInterface !== "path" || target.role !== "geometry" ||
+      statement?.kind !== "element" || statement.construction !== "intersection" || statement.extractPart) return null;
+  const operand = statement.attrs.find(attr => attr.key === "line2");
+  const span = operand?.physicalSpan ?? statement.payloadPhysicalSpans?.line2Id;
+  if (!operand?.value || operand.value === "<?>" || span?.sourceRevision !== sourceAnchor.sourceRevision ||
+      span.segments.length !== 1 || span.segments[0]?.from !== range.from || span.segments[0]?.to !== range.to) return null;
+  const scope = namespace.scopeIndex.scopes.get(sourceAnchor.scopeId);
+  const owner = sourceModuleBodyGeometryScope(namespace, sourceAnchor.statementIndex);
+  return owner?.staticUse && scope?.kind === "group" && scope.parentId === owner.scopeId ? owner.scopeId : null;
 };
 
 const lexicalDeclarationPath = (
@@ -132,13 +151,15 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
   target,
   context,
   pointKey,
-  occurrenceIndex
+  occurrenceIndex,
+  shadowedLineScope
 }: {
   runtimeElementId: ElementId;
   target: DslReferencePickSourceAnchor;
   context: ModuleSemanticCandidateContext;
   pointKey?: string;
   occurrenceIndex?: number;
+  shadowedLineScope?: string | null;
 }): CanonicalGeometrySourceReference | null => {
   const origin = context.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
   const namespace = context.sourceLexicalNamespace;
@@ -149,6 +170,19 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
       (originDocumentId === undefined || originDocumentId === context.moduleRuntimeContext?.rootDocumentId)) {
     if (origin.sourceStatementId === target.statementId) return null;
     const lexical = lexicalDeclarationPath(namespace, target.statementIndex, origin.sourceStatementId);
+    if (!lexical && shadowedLineScope === `module:${localDefinition}`) {
+      const declaration = namespace.allDeclarations.find(item => item.statementId === origin.sourceStatementId);
+      if (declaration?.scopeId !== shadowedLineScope || declaration.kind !== "geometry" ||
+          declaration.statement.kind !== "element" || declaration.statement.construction !== "segment") return null;
+      const bare = resolveSourceLexicalPath(namespace, target.statementIndex, { absolute: false, segments: [declaration.name] });
+      if (bare.kind !== "resolved" || bare.declaration.kind !== "geometry" || bare.declaration.scopeId !== target.scopeId ||
+          bare.declaration.statementId === declaration.statementId || bare.declaration.statement.kind !== "element" ||
+          bare.declaration.statement.category !== "line" || bare.declaration.statement.extractPart) return null;
+      const path = { absolute: false, moduleBody: true as const, segments: ["module", declaration.name] };
+      const rooted = resolveSourceLexicalPath(namespace, target.statementIndex, path, { moduleBodyGeometry: true });
+      return rooted.kind === "resolved" && rooted.declaration.statementId === declaration.statementId
+        ? { base: formatDslReferencePath(path) } : null;
+    }
     if (!lexical) return null;
     const { path, declaration } = lexical;
     const reference = context.stagedAuthoredMembers && declaration.statement.kind === "element" && declaration.statement.extractPart

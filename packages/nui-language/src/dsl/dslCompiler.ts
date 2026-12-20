@@ -1397,6 +1397,39 @@ const compileModuleTransformationRecipes = ({
       resolveModuleOwner: (target, statementIndex) => nestedEdgeOwner(definition, target, statementIndex),
       sourceNamespace,
       sourceElementIds: scope.sourceElementIds,
+      // The writable line can live outside the recipe's Group. Use the
+      // canonical point operand at the authored site, not the line's scope.
+      resolveArgumentAnchor: (token, statementIndex) => {
+        if (!stagedAuthoredEndpoint || statements !== rootStatements || !/^[\p{L}_][\p{L}\p{N}_]*$/u.test(token)) return undefined;
+        const statement = statements[statementIndex];
+        if (statement?.kind !== "transformation" || statement.construction !== "extend" ||
+            statement.targets.length !== 1 || statement.enclosing?.statementIndex === undefined) return undefined;
+        const selector = parseDslAuthoredTransformationTarget(statement.targets[0]!.source);
+        if (!selector || (selector.property !== "start" && selector.property !== "end") || selector.occurrenceRange) return undefined;
+        const groupIndex = statement.enclosing.statementIndex;
+        const group = statements[groupIndex];
+        if (group?.kind !== "group" || group.enclosing?.statementIndex !== definition.statementIndex) return undefined;
+        const attrs = statement.attrs.filter(item => item.key === "to");
+        const attr = attrs[0];
+        if (attrs.length !== 1 || attr?.value !== token || attr.physicalSpan?.sourceRevision !== statement.sourceRevision ||
+            attr.physicalSpan?.segments.length !== 1) return undefined;
+        const bodies = definition.bodyStatements.filter(body => body.statementIndex === statementIndex);
+        const body = bodies[0];
+        if (bodies.length !== 1 || !body || body.statementId !== stableStatementIdByIndex.get(statementIndex)) return undefined;
+        const sites = body.geometryReferences.filter(site => !site.runtimeOnly && site.parameterKey === "point" &&
+          site.span.start === attr.valueStart && site.span.end === attr.valueEnd);
+        const site = sites[0];
+        if (sites.length !== 1 || site?.reference.resolution !== "resolved" || site.reference.source !== token) return undefined;
+        const target = site.reference.target;
+        if (target?.kind !== "sourceGeometry" || target.category !== "point" || target.geometryKind !== "point" ||
+            target.identity?.documentId !== body.identity?.documentId ||
+            target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
+            target.statementIndex >= statementIndex || scope.sourceElementIds.get(target.statementIndex) !== target.statementId) return undefined;
+        const point = statements[target.statementIndex];
+        if (point?.kind !== "element" || point.extractPart || point.name !== token ||
+            point.enclosing?.statementIndex !== groupIndex) return undefined;
+        return { mode: "reference", pointId: target.statementId, stagePath: target.stagePath };
+      },
       stableStatementIdByIndex,
       includeStatement: includeDefinitionTransformation,
       diagnostics

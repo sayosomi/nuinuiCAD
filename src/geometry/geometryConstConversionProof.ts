@@ -2,6 +2,7 @@ import { geometryValueOccurrenceKey, type GeometryConstConversionSemanticCandida
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluatePreparedRust, prepareRustEvaluation, type RustEvaluationTransport } from "./rustEvaluationRunner";
+import { buildOutputPlan } from "../output/outputCore";
 import { EPSILON } from "./offsetPathMath";
 import { runtimeScalarDiagnostics } from "../scalars/runtimeScalarDiagnostics";
 import type { ComputedGeometry, ComputedGeometryValue, EvaluationResult } from "./evaluationTypes";
@@ -168,21 +169,26 @@ export const proveGeometryConstConversion = async (
   const afterElements = new Map(after.computedGeometry);
   const beforeValues = new Map(before.computedGeometryValues ?? []);
   const afterValues = new Map(after.computedGeometryValues ?? []);
-  const valueKey = plan.valueKey as Parameters<typeof beforeValues.get>[0];
-  const toConst = plan.before.statementMap.elementIdByStatementIndex.has(plan.header.statementIndex);
-  const drawable = (toConst ? beforeElements : afterElements).get(plan.drawableId);
-  const immutable = (toConst ? afterValues : beforeValues).get(valueKey)?.value;
-  if (!drawable || !immutable || (toConst ? afterElements : beforeElements).has(plan.drawableId) ||
-    (toConst ? beforeValues : afterValues).has(valueKey)) return fail;
   const finiteShape = (value: unknown): boolean =>
     Array.isArray(value) ? value.every(finiteShape) :
       value === null || value === undefined || typeof value === "string" || typeof value === "boolean" ||
       typeof value === "number" && Number.isFinite(value);
-  const a = shape(drawable, true), b = shape(immutable, true);
-  if (a === undefined || b === undefined) return fail;
-  if (!equivalent(a, b)) return finiteShape(a) && finiteShape(b) ? { ...fail, changed: true } : fail;
-  (toConst ? beforeElements : afterElements).delete(plan.drawableId);
-  (toConst ? afterValues : beforeValues).delete(valueKey);
+  const toConst = plan.direction === "to-const";
+  const scopedModule = plan.proofScope === "module-static-on-line";
+  const drawableIds = new Set(plan.pairs.map(pair => pair.drawableId));
+  for (const { drawableId, valueKey: key } of plan.pairs) {
+    const valueKey = key as Parameters<typeof beforeValues.get>[0];
+    const drawable = (toConst ? beforeElements : afterElements).get(drawableId);
+    const immutable = (toConst ? afterValues : beforeValues).get(valueKey)?.value;
+    if (!drawable || !immutable || (toConst ? afterElements : beforeElements).has(drawableId) ||
+      (toConst ? beforeValues : afterValues).has(valueKey)) return fail;
+    const a = shape(drawable, true), b = shape(immutable, true);
+    if (a === undefined || b === undefined) return fail;
+    if (!equivalent(a, b)) return finiteShape(a) && finiteShape(b) ? { ...fail, changed: true } : fail;
+    if (scopedModule && JSON.stringify(a) !== JSON.stringify(b)) return fail;
+    (toConst ? beforeElements : afterElements).delete(drawableId);
+    (toConst ? afterValues : beforeValues).delete(valueKey);
+  }
   let comparableShapeChanged = false;
   const compareShape = (x: Shape, y: Shape) => {
     const left = shape(x, false), right = shape(y, false);
@@ -195,8 +201,8 @@ export const proveGeometryConstConversion = async (
     !mapMatches(beforeValues, afterValues, (x, y) => compareShape(x.value, y.value))) {
     return comparableShapeChanged ? { ...fail, changed: true } : fail;
   }
-  const visible = (result: EvaluationResult) => new Set([...(result.effectiveVisibleElementIds ?? [])].filter(id => id !== plan.drawableId));
-  const enabled = (result: EvaluationResult) => new Set([...(result.effectiveEnabledElementIds ?? [])].filter(id => id !== plan.drawableId));
+  const visible = (result: EvaluationResult) => new Set([...(result.effectiveVisibleElementIds ?? [])].filter(id => !drawableIds.has(id)));
+  const enabled = (result: EvaluationResult) => new Set([...(result.effectiveEnabledElementIds ?? [])].filter(id => !drawableIds.has(id)));
   const scalarSuccesses = (result: EvaluationResult) => new Map(
     [...result.computedScalarBindings ?? []].filter(([, value]) => value.status === "ok")
   );
@@ -214,5 +220,19 @@ export const proveGeometryConstConversion = async (
     }
     return equal;
   })) return comparableScalarChanged ? { ...fail, changed: true } : fail;
+  if (scopedModule) {
+    const exact = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    if (!mapMatches(beforeElements, afterElements, exact) || !mapMatches(beforeValues, afterValues, exact)) return fail;
+    // A Module point can disappear from Canvas, but not from any formal output.
+    // Reuse the evaluated snapshots, without re-running the solver per output.
+    const outputs = (document: LastGoodDslDocument, evaluation: EvaluationResult) =>
+      [...document.document.svgOutputs, ...document.document.printOutputs].map(output =>
+        buildOutputPlan({ compiledDocument: document, output, evaluation }));
+    try {
+      if (JSON.stringify(outputs(plan.before, before)) !== JSON.stringify(outputs(plan.candidate, after))) return fail;
+    } catch {
+      return fail;
+    }
+  }
   return { status: "proven" };
 };

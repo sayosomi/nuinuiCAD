@@ -197,6 +197,7 @@ export * from "./dsl/dslEvaluationResultQuery";
 
 export {
   geometryConstConversionDirectionAt,
+  usesLocalModuleGraphForGeometryConstConversion,
   verifyGeometryConstConversionSemantics,
   type GeometryConstConversionDirection,
   type GeometryConstConversionSemanticCandidate,
