@@ -1405,7 +1405,7 @@ const compileModuleTransformationRecipes = ({
         if (statement?.kind !== "transformation" || statement.construction !== "extend" ||
             statement.targets.length !== 1 || statement.enclosing?.statementIndex === undefined) return undefined;
         const selector = parseDslAuthoredTransformationTarget(statement.targets[0]!.source);
-        if (selector?.property !== "start" || selector.occurrenceRange) return undefined;
+        if (!selector || (selector.property !== "start" && selector.property !== "end") || selector.occurrenceRange) return undefined;
         const groupIndex = statement.enclosing.statementIndex;
         const group = statements[groupIndex];
         if (group?.kind !== "group" || group.enclosing?.statementIndex !== definition.statementIndex) return undefined;

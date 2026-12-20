@@ -37879,15 +37879,18 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
   });
 });
 
-it.each([false, true])("#2735 publishes only current extend point diagnostics (saved import: %s)", async saved => {
+it.each((["start", "end"] as const).flatMap(endpoint =>
+  [false, true].map(saved => ({ endpoint, saved })))
+)("#2735 publishes only current extend point diagnostics (#$endpoint, saved import: $saved)", async ({ endpoint, saved }) => {
+  const x = endpoint === "start" ? -3 : 13;
   const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2735-")));
   let context: ReturnType<typeof setup> | undefined;
   const path = join(dir, "pattern.nui");
   const source = [
     "nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
     "module M() {", "line L = segment(start:(0,0),end:(10,0))",
-    "line V = segment(start:(-3,-1),end:(-3,1))", "group G {",
-    "point P = intersection(line1:L,line2:V)", "extend L#start(to: P)", "}",
+    `line V = segment(start:(${x},-1),end:(${x},1))`, "group G {",
+    "point P = intersection(line1:L,line2:V)", `extend L#${endpoint}(to: P)`, "}",
     "export { L }", "}", "example {", "instance I = M()", "instance J = M()", "}", ""
   ].join("\n");
   try {
@@ -37921,7 +37924,9 @@ it.each([false, true])("#2735 publishes only current extend point diagnostics (s
       const lines = [...evaluated.computedGeometry.entries()].filter(([, item]) => item.name === "L");
       expect(lines).toHaveLength(2);
       expect(new Set(lines.map(([id]) => id)).size).toBe(2);
-      for (const [, line] of lines) expect(line).toMatchObject({ start: { x: -3, y: 0 }, end: { x: 10, y: 0 } });
+      for (const [, line] of lines) expect(line).toMatchObject({
+        start: { x: endpoint === "start" ? x : 0, y: 0 }, end: { x: endpoint === "end" ? x : 10, y: 0 }
+      });
     } finally {
       await client.dispose();
     }
@@ -37979,12 +37984,13 @@ it.each([false, true])("#2735 publishes only current extend point diagnostics (s
         phases.dispose();
         canvas.dispose();
       }
-    } else {
-      doc.setSourceText(source.replaceAll("-3", "13").replace("extend L#start", "extend L#end"));
-      doc.version++;
-      emitDocumentChange(doc);
-      await settled(["undefined-geometry-reference"]);
     }
+    doc.setSourceText(source.replace("to: P", "to: V"));
+    doc.version++;
+    emitDocumentChange(doc);
+    await settled([saved ? "module-semantic-invalid" : "module-geometry-type-mismatch"]);
+    const wrongType = (diagnostics.entries.get(doc.uri.toString()) as readonly vscode.Diagnostic[] | undefined)?.[0];
+    expect(wrongType?.message).toContain("wrong type");
     expect(await readFile(path, "utf8")).toBe(source);
   } finally {
     for (const subscription of context?.subscriptions ?? []) subscription.dispose();
