@@ -402,10 +402,15 @@ export const projectVscodeModuleDiagnostics = (
     onlyPlaceholderDiagnostic;
   // Warn only for the existing typed XY Offset operand in the exact ordinary
   // Example envelope. Pick and formal compilation keep their own contracts.
+  // A single saved file is not necessarily a single used Module. For this
+  // Offset slice require one authored instance, even if two calls would use
+  // the same declaration. Keep the established segment admission separate.
+  const singleSavedOffsetInstance = usedSavedModule &&
+    compiled?.statements.filter(statement => statement.kind === "moduleInstance").length === 1;
   const ordinaryExampleOffset = ordinaryOwner && !!ordinaryExample && slot?.label === "from" &&
     slot.role === "geometry" && slot.ordinaryExampleCandidatesOnly === true &&
     owner?.kind === "element" && owner.category === "point" && owner.construction === "offset" && !!owner.name &&
-    (graph.dependencyFingerprints.size === 0 || usedSavedModule) &&
+    (graph.dependencyFingerprints.size === 0 || singleSavedOffsetInstance) &&
     ["dx", "dy"].every(key => {
       const attrs = owner.attrs.filter(attribute => attribute.key === key);
       return attrs.length === 1 && numericLiteral(attrs[0]!.value, true);

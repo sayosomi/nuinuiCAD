@@ -31909,6 +31909,40 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, library);
   });
 
+  it.each([
+    { mode: "one used declaration", second: "", warning: true },
+    { mode: "two different used declarations", second: "instance Second = lib::Second()", warning: false },
+    { mode: "two uses of the same declaration", second: "instance Reused = lib::First()", warning: false }
+  ])("#2774 counts authored imported uses rather than files: $mode", async ({ second, warning }) => {
+    const source = ["nui 1", 'import "./lib.nui" as lib', "instance Saved = lib::First()",
+      ...(second ? [second] : []), "example {", "point A = coordinate(x:1,y:2)",
+      "point Trial = offset(from: <?>, dx:1, dy:2)", "}"].join("\n");
+    const library = ["nui 1", "export module First() {", "point FirstPoint = coordinate(x:8,y:1)", "}",
+      "export module Second() {", "point SecondPoint = coordinate(x:9,y:2)", "}"].join("\n");
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, proof, host, patches }) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const state = host.diagnosticsStateFor(native);
+      if (state.status !== "current" || state.owner !== "multi-document") throw Error("no settled saved Graph");
+      expect(state.snapshot.graph.dependencyFingerprints.size).toBe(1);
+      const compiled = state.snapshot.compiled;
+      expect(compiled?.moduleSemanticAnalysis?.instances).toHaveLength(second ? 2 : 1);
+      expect(compiled?.diagnostics).toEqual([expect.objectContaining({
+        code: "unassigned-geometry-reference", severity: "error"
+      })]);
+      const projected = compiled?.unassignedReferenceDraft?.compiled;
+      expect(projected?.document).toBeTruthy();
+      const instanceIds = new Set([...projected?.moduleMaterialization?.originByRuntimeElementId.values() ?? []]
+        .filter(origin => origin.kind === "moduleInstance" && origin.sourceDocumentId === state.snapshot.graph.rootDocumentId)
+        .map(origin => origin.sourceStatementId));
+      expect(instanceIds.size).toBe(second ? 2 : 1);
+      const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
+      const rows = (collection.entries.get(native.uri.toString()) ?? []) as vscode.Diagnostic[];
+      expect(rows).toEqual([expect.objectContaining({ code: "unassigned-geometry-reference",
+        severity: warning ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error })]);
+      expect([doc.offsetAt(rows[0]!.range.start), doc.offsetAt(rows[0]!.range.end)]).toEqual([proof.from, proof.to]);
+      expect(patches).toEqual([]);
+    }, undefined, undefined, library);
+  });
   it.each(["source", "saved Graph"] as const)("#2774 does not publish a stale warning after a newer %s", async change => {
     const source = ["nui 1", 'import "./lib.nui" as lib', "instance External = lib::Other()", "example {",
       "point A = coordinate(x:1,y:2)", "point Trial = offset(from: A, dx:1, dy:2)", "}", ""].join("\n");
