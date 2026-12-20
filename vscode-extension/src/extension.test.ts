@@ -37942,7 +37942,7 @@ it.each([false, true])("#2735 publishes only current extend point diagnostics (s
         ]));
         const newDiagnostics = diagnostics.set.mock.calls.slice(writesAfterObsoletePrepared)
           .filter(([uri]) => uri.toString() === doc.uri.toString())
-          .flatMap(([, values]) => values.map(item => item.code));
+          .flatMap(([, values]) => (values as readonly vscode.Diagnostic[]).map(item => item.code));
         expect(newDiagnostics).toContain("unused-import");
         expect(newDiagnostics).not.toContain("module-semantic-invalid");
       } finally {
