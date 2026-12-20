@@ -212,6 +212,13 @@ const createBridge = () => ({
   appliedHandoff: vi.fn<() => VscodeReferencePickAppliedHandoff | null>(() => null)
 });
 
+const resultEnvelopeForLastMockBridge = () => {
+  const args = mocks.bridgeFactory.mock.lastCall?.[0];
+  if (!args) throw new Error("Expected a registered Pick bridge");
+  return { type: "referencePickResult" as const, requestId: args.requestId,
+    documentUri: args.editor.document.uri.toString(), documentVersion: args.editor.document.version };
+};
+
 const importedCallerLibrarySource = [
   "nui 1",
   "export module Panel(value: number) {",
@@ -1850,7 +1857,7 @@ group Outer {
     expect(bridge.start).toHaveBeenCalledTimes(1);
 
     for (const listener of [...webviewListeners]) {
-      listener({ type: "referencePickResult", status: "started" });
+      listener({ ...resultEnvelopeForLastMockBridge(), status: "started" });
     }
     await flush();
     expect(bridge.handleResult).toHaveBeenCalledTimes(1);
@@ -1894,7 +1901,7 @@ group Outer {
     if (!resultListener) throw new Error("reference pick webview listener was not installed");
 
     editor.selection = selectionAt(editor.document.getText(), 0);
-    resultListener({ type: "referencePickResult", status: "canceled" });
+    resultListener({ ...resultEnvelopeForLastMockBridge(), status: "canceled" });
     await flush();
 
     expect(webviewListeners).toHaveLength(0);
@@ -1943,7 +1950,7 @@ group Outer {
     await command();
     const listener = webviewListeners[0];
     if (!listener) throw new Error("reference pick listener was not installed");
-    listener({ type: "referencePickResult", status: "rejected" });
+    listener({ ...resultEnvelopeForLastMockBridge(), status: "rejected" });
     await flush();
 
     expect(bridge.handleResult).toHaveBeenCalledTimes(1);
@@ -2094,7 +2101,8 @@ group Outer {
     await command();
     const initialListener = webviewListeners[0];
     if (!initialListener) throw new Error("initial webview listener was not installed");
-    initialListener({ type: "referencePickResult", status: "started" });
+    const resultEnvelope = await vi.waitFor(resultEnvelopeForLastMockBridge);
+    initialListener({ ...resultEnvelope, status: "started" });
     await flush();
 
     bridge.isApplying.mockReturnValue(true);
@@ -2106,7 +2114,7 @@ group Outer {
 
     if (imported) bridge.handleResult.mockReset().mockImplementationOnce(async () => { setDocument(postSource, 8); return "applied"; });
     else setDocument(postSource, 8);
-    initialListener({ type: "referencePickResult", status: "confirmed" });
+    initialListener({ ...resultEnvelope, status: "confirmed" });
     await flush();
     expect(editor.document.getText()).toBe(postSource);
     expect(editor.document.version).toBe(8);
@@ -2138,7 +2146,7 @@ group Outer {
     await vi.waitFor(() => expect(nextBridge.start).toHaveBeenCalledTimes(1));
     expect(webviewListeners).toHaveLength(1);
     nextBridge.handleResult.mockResolvedValueOnce("canceled");
-    webviewListeners[0]?.({ type: "referencePickResult", status: "canceled" });
+    webviewListeners[0]?.({ ...resultEnvelopeForLastMockBridge(), status: "canceled" });
     await flush();
     expect(webviewListeners).toHaveLength(0);
     expect(editor.document.getText()).toBe(source);
