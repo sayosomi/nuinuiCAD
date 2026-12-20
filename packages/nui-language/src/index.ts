@@ -209,6 +209,7 @@ export {
   queryMoveElementSource,
   queryMoveElementDestinations,
   planMoveElementReferenceProof,
+  prepareStaticSegmentOrderChange,
   type MoveElementSource,
   type MoveElementDestination,
   type MoveElementRefusal,
@@ -239,3 +240,5 @@ export { isLegacyCoordinateKey, legacyBezierCoordinate, legacyPolylineCoordinate
 export { createSelectedNumericSpanProjection } from "./geometry/selectedNumericSpanProjection";
 
 export { prepareSelectedGeneratedLegacyCoordinateExcerpt, type SelectedGeneratedLegacyCoordinateTarget, type SelectedLegacyCoordinateReferenceTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
+
+export { proveFormalStaticSegmentMoveCorrespondence } from "./dsl/moduleSegmentMoveProof";

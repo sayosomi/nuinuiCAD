@@ -29856,6 +29856,175 @@ describe("#2565 registered Move to Another Group", () => {
     }, text);
   });
 
+  it.each(["confirm", "cancel", "dependency drift", "tab departed", "caret departed", "formal outputs", "formal-only point changed", "same Canvas order"] as const)(
+    "#2761 registered sibling segment with an overlap-order change: %s", async action => {
+      const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
+      const formal = action === "formal outputs" || action === "formal-only point changed";
+      const sameOrder = action === "same Canvas order";
+      const text = [
+        "nui 1", 'import "./lib.nui" as lib',
+        "module Pattern(X: number) {",
+        "  group Destination {", "    point Mark = coordinate(x: X, y: 4)", "  }",
+        "  group Between {", ...(sameOrder ? ["    point Guide = coordinate(x: X, y: 4)"] :
+          ["    line Rail = segment(start: (0, 0), end: (12, 0))",
+            "    extract Pieces(source: Rail, parts: [Whole: start..end])"]), "  }",
+        "  group Origin {", moving, "  }",
+        "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)", "}",
+        ...(formal ? ["group G1 {", "  instance One = Pattern(X: 1)", "}", "group G2 {",
+          "  instance Two = Pattern(X: 3)", "}"] : []),
+        "example {", ...(formal ? [] : ["  instance One = Pattern(X: 1)", "  instance Two = Pattern(X: 3)"]),
+        "  instance Control = lib::Other()", "}",
+        ...(formal ? ["layout Sheet {", "  place G1(at: (20,20))", "  place G2(at: (40,20))", "}",
+          "svg SOut(layout:Sheet,layers:[default],margin:1)",
+          "print POut(layout:Sheet,layers:[default],paper:a4,orientation:portrait,overlap:0)"] : []), ""
+      ].join("\n");
+      await inRegisteredHost(async ({doc, editor, libPath, command}) => {
+        const rust = createRustStdioParityClient(process.cwd(), {
+          prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+        });
+        const previous = mocks.evaluateRust;
+        let forcedFormalChange = false;
+        mocks.evaluateRust = async input => {
+          const result = await rust.evaluateInput(input);
+          // The formal projection excludes Example's Control. The moved
+          // occurrence is in Destination only in the prospective evaluation.
+          const destination = input.elements.find(element => element.type === "group" && element.name === "Destination");
+          if (action === "formal-only point changed" && destination &&
+              !input.elements.some(element => element.name === "Control") &&
+              input.elements.some(element => element.name === "Travel" && element.parentGroupId === destination.id)) {
+            const mark = result.computedGeometry.find(element => element.kind === "point" && element.name === "Mark");
+            if (!mark || mark.kind !== "point") throw Error("Formal projection omitted unpainted Mark");
+            forcedFormalChange = true;
+            return {
+              ...result,
+              computedGeometry: result.computedGeometry.map(value => value === mark ? { ...mark, x: mark.x + 1 } : value)
+            };
+          }
+          return result;
+        };
+        try {
+          mocks.showQuickPick.mockImplementation(async (items: readonly { label: string }[]) =>
+            items.find(item => item.label === "Destination"));
+          mocks.showWarningMessage.mockImplementation(async (...args: unknown[]) => {
+            if (action === "dependency drift") await writeFile(libPath, savedLibrary + "// changed\n");
+            if (action === "tab departed") {
+              mocks.activeTabColumn = 2;
+              for (const listener of mocks.tabGroupListeners) listener();
+              mocks.activeTabColumn = 1;
+              for (const listener of mocks.tabGroupListeners) listener();
+            }
+            if (action === "caret departed") {
+              const original = editor.selection;
+              const active = doc.positionAt(doc.offsetAt(original.active) + 1);
+              const changed = { start: active, end: active, anchor: active, active, isEmpty: true } as TestEditor["selection"];
+              for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, selections: [changed] });
+              for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, selections: [original] });
+            }
+            return action === "cancel" ? undefined : args[2];
+          });
+          await command();
+          if (action === "formal-only point changed") {
+            expect(forcedFormalChange).toBe(true);
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/SVG or print result could not be verified/));
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(doc.getText()).toBe(text);
+            return;
+          }
+          if (sameOrder) expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+          else {
+            expect(mocks.showWarningMessage).toHaveBeenCalledWith(
+              "If these figures overlap, their front-to-back order changes.",
+              expect.objectContaining({ modal: true, detail: expect.stringMatching(/One.+Rail.+Travel[\s\S]+Two.+Rail.+Travel/) }),
+              "Move with these order changes"
+            );
+            const detail = (mocks.showWarningMessage.mock.calls[0]?.[1] as { detail?: string } | undefined)?.detail;
+            expect(detail).toMatch(/One.*Pieces\.Whole.*Travel/);
+            if (formal) {
+              expect(detail).toMatch(/SVG SOut \/ G1.*Rail.*Travel/);
+              expect(detail).toMatch(/Print POut \/ G2.*Rail.*Travel/);
+            }
+            if (action !== "confirm" && !formal) {
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(doc.getText()).toBe(text);
+              return;
+            }
+          }
+          expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+          const edits = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
+            [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const).sort((a,b) => b[0] - a[0]);
+          const actual = edits.reduce((source, [from, to, value]) => source.slice(0, from) + value + source.slice(to), text);
+          expect(actual.indexOf(moving)).toBeLessThan(actual.indexOf("  group Between {"));
+          expect(actual).toContain("from: Destination::Travel#end");
+        } finally {
+          mocks.evaluateRust = previous;
+          await rust.dispose();
+        }
+      }, text, true, { focus: moving.trimStart(), name: "Travel", type: "line", library: savedLibrary });
+    }
+  );
+
+  it("#2761 refuses crossing a geometry reader even when native coordinates stay equal", async () => {
+    const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
+    const mark = "    point Mark = coordinate(x: X, y: 4)";
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', "module Pattern(X: number) {",
+      "  group Origin {", moving, "  }",
+      "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)",
+      "  group Destination {", mark, "  }", "}",
+      "example {", "  instance One = Pattern(X: 1)", "  instance Two = Pattern(X: 3)",
+      "  instance Control = lib::Other()", "}", ""
+    ].join("\n");
+    await inRegisteredHost(async ({doc, editor, command, host}) => {
+      mocks.showQuickPick.mockImplementation(async (items: readonly { label: string }[]) =>
+        items.find(item => item.label === "Destination"));
+      await command();
+      expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/Cannot move “Travel”.+A dependency or the order it reads and writes geometry/)
+      );
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(source);
+
+      // An independent edit builds the forbidden candidate without calling
+      // the registered command. Equal final coordinates do not satisfy the
+      // compiler's order constraints for a stage/geometry consumer.
+      const hypothetical = source.replace(moving + "\n", "").replace(mark, mark + "\n" + moving)
+        .replace("Origin::Travel", "Destination::Travel");
+      const native = doc as unknown as vscode.TextDocument;
+      const rust = createRustStdioParityClient(process.cwd(), {
+        prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+      });
+      try {
+        const read = (text: string) => vi.waitFor(async () => {
+          const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== text)
+            throw Error("Missing current Module evaluation");
+          return compiled;
+        });
+        const evaluate = async (compiled: Awaited<ReturnType<typeof read>>) => {
+          const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements, buildEvaluationOptions({
+            compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+          })));
+          expect(result.errors).toEqual([]);
+          expect(result.geometryValueErrors).toEqual([]);
+          return [...result.computedGeometry.values()].flatMap(geometry =>
+            geometry.kind === "point" && geometry.name === "Read" ? [[geometry.x, geometry.y]]
+              : geometry.kind === "line" && geometry.name === "Travel"
+                ? [[geometry.start.x, geometry.start.y, geometry.end.x, geometry.end.y]] : []
+          ).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        };
+        const before = await evaluate(await read(source));
+        expect(before).toHaveLength(4);
+        doc.setSourceText(hypothetical);
+        doc.version++;
+        doc.isDirty = true;
+        emitDocumentChange(doc);
+        expect(await evaluate(await read(hypothetical))).toEqual(before);
+      } finally {
+        await rust.dispose();
+      }
+    }, source, true, { focus: moving.trimStart(), name: "Travel", type: "line", library: savedLibrary });
+  });
+
   it.each(["safe", "nonadjacent", "foreign destination", "saved dependency changed"] as const)(
     "#2638 registered authored from point: %s", async scenario => {
       const nonadjacent = scenario === "nonadjacent";

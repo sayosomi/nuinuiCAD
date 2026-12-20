@@ -1274,6 +1274,28 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return this.savedGraphSourcesCurrent(graph, snapshotIsCurrent);
   }
 
+  /** Hypothetical formal compile for a source move. Rebind only to the
+   * saved inputs of the formal root; never publish the candidate. */
+  async compileFormalStaticSegmentMove(
+    document: vscode.TextDocument, snapshot: VscodeMultiDocumentDiagnosticSnapshot,
+    candidate: CompiledDslDocument
+  ): Promise<LastGoodDslDocument | null> {
+    const base = snapshot.formalOutput ?? snapshot;
+    const context = candidate.moduleRuntimeContext;
+    const artifact = context?.graph.nodes.get(context.rootDocumentId)?.artifact;
+    const ids = artifact?.authoredStatementIds ?? artifact?.statementIdByStatementIndex;
+    if (!ids || !context || context.rootDocumentId !== base.graph.rootDocumentId ||
+        !await this.isSavedGraphSnapshotCurrent(document, base)) return null;
+    const rebuild = savedReferencePickGraphRebuilder(
+      base.graph, this.options.declarationContributors, this.options.stagedRootScalarReferenceRoles,
+      snapshot.formalOutput ? "formal-output" : undefined
+    );
+    const graph = await rebuild?.(context.graph.rootSource.normalizedSource, ids);
+    if (!graph || !await this.isSavedGraphSnapshotCurrent(document, base)) return null;
+    const compiled = this.options.semanticRootCompiler?.(graph);
+    return compiled?.moduleRuntimeContext?.graph === graph && isLastGoodDslDocument(compiled) ? compiled : null;
+  }
+
   private savedDiagnosticEdgeUriMatches(
     snapshot: VscodeMultiDocumentDiagnosticSnapshot, predicate: (uri: string) => boolean
   ): boolean {

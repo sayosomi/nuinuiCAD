@@ -5,6 +5,7 @@ import {
   screenSpaceCumulativeLengthMidpoint,
   textHitBounds
 } from "./DrawingCanvasHitTest";
+import { proveStaticSegmentMoveSelectionAtPoint } from "./staticSegmentMoveCanvasOrderProof";
 import type { ComputedLine, ComputedPoint, ComputedPolyline } from "../types/geometry";
 
 const point = (elementId: string, name: string): ComputedPoint => ({
@@ -159,5 +160,46 @@ describe("screen-space identity representative helpers", () => {
     const bounds = textHitBounds({ text: "abc\ndef", screen: { x: 10, y: 20 }, fontSizePx: 10 });
     expect(bounds.left + bounds.width / 2).toBeCloseTo(19.3, 12);
     expect(bounds.top + bounds.height / 2).toBe(31);
+  });
+});
+
+
+describe("#2761 normal selection uses authored order only for eligible co-hits", () => {
+  const reversal = {
+    behindBefore: "outline",
+    inFrontBefore: "moved",
+    layers: ["color", "draft"] as const,
+    fillEligible: [true, false] as const
+  };
+  const order = { reversals: [reversal] };
+  const moved = new Set(["moved"]);
+
+  it.each([
+    { name: "stroke co-hit when zoomed out", zoom: 1, fill: false, hidden: false, reverses: true },
+    { name: "no co-hit when zoomed in", zoom: 10, fill: false, hidden: false, reverses: false },
+    { name: "visible painted interior restores co-hit", zoom: 10, fill: true, hidden: false, reverses: true },
+    { name: "hidden layer cannot enter the hit set", zoom: 1, fill: true, hidden: true, reverses: false }
+  ])("$name", ({ zoom, fill, hidden, reverses }) => {
+    const screen = { x: 50 * zoom, y: 3 * zoom };
+    const bounds = [{ x: 0, y: 0 }, { x: 100 * zoom, y: 0 },
+      { x: 100 * zoom, y: 20 * zoom }, { x: 0, y: 20 * zoom }, { x: 0, y: 0 }];
+    const hits = {
+      screen,
+      lines: [{ line: line("moved", "Moved"), start: { x: 0, y: screen.y }, end: { x: 100 * zoom, y: screen.y } }],
+      points: [],
+      polylines: hidden ? [] : [{ polyline: { ...polyline(), elementId: "outline" }, points: bounds }],
+      // Path2D containment comes from the acknowledged Canvas paint in
+      // production. This polygon has the exact rectangular bounds above.
+      ...(fill && !hidden ? { isFilledInterior: (id: string, at: typeof screen) =>
+        id === "outline" && 0 < at.x && at.x < 100 * zoom && 0 < at.y && at.y < 20 * zoom } : {})
+    };
+    const before = { ...hits, paintRank: new Map([["outline", 0], ["moved", 1]]) };
+    const after = { ...hits, paintRank: new Map([["outline", 1], ["moved", 0]]) };
+    expect(hitTestCanvasGeometryAll(before).map(hit => hit.elementId))
+      .toEqual(reverses ? ["moved", "outline"] : ["moved"]);
+    expect(hitTestCanvasGeometryAll(after).map(hit => hit.elementId))
+      .toEqual(reverses ? ["outline", "moved"] : ["moved"]);
+    expect(proveStaticSegmentMoveSelectionAtPoint(order, moved, before, after))
+      .toEqual(reverses ? [reversal] : []);
   });
 });

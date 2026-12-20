@@ -45,7 +45,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import * as vscode from "vscode";
-import { applyLineSplices } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   outputPreviewLayoutSourceRangeFor,
   outputPreviewSourceDiagnosticIdentityFor,
@@ -6573,6 +6573,10 @@ export const activate = (
   const moveElementToGroupFeature = registerVscodeMoveElementToGroupCommandFeature({
     activeSourceEditor: activeNuiTextEditorForCommand,
     languageAnalysisSessionFor,
+    transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
+    canProveCanvasOrder: document => canvasSourceHandoffSession === null &&
+      !referencePickFeature.isActiveFor(document) &&
+      !referencePickFeature.currentDraftEscapeFor(document),
     readModuleAuthority: async document => {
       const host = activeVscodeMultiDocumentHost();
       if (!host) return null;
@@ -6591,9 +6595,24 @@ export const activate = (
           (state.owner === "multi-document" ? latest.owner === "multi-document" && latest.snapshot === state.snapshot : latest.owner === "local");
       };
       const verify = async () => isCurrent() && (state.owner === "multi-document"
-        ? await host.isSavedGraphSnapshotCurrent(document, state.snapshot)
+        ? await host.isSavedGraphSnapshotCurrent(document, state.snapshot) &&
+          (!state.snapshot.formalOutput || await host.isSavedGraphSnapshotCurrent(document, state.snapshot.formalOutput))
         : (await host.languageSemanticSnapshotFor(document))?.compiled === snapshot.compiled) && isCurrent();
-      return await verify() ? { compiled: snapshot.compiled, sourceRevision: snapshot.sourceRevision, isCurrent, verify } : null;
+      return await verify() ? {
+        compiled: snapshot.compiled, sourceRevision: snapshot.sourceRevision, isCurrent, verify,
+        formal: candidate => {
+          const formalOutput = state.owner === "multi-document" ? state.snapshot.formalOutput : undefined;
+          return {
+            before: formalOutput?.compiled ?? snapshot.compiled,
+            candidate: async () => {
+              if (!isCurrent()) return null;
+              if (!formalOutput) return isLastGoodDslDocument(candidate) ? candidate : null;
+              return state.owner === "multi-document"
+                ? host.compileFormalStaticSegmentMove(document, state.snapshot, candidate) : null;
+            }
+          };
+        }
+      } : null;
     },
     displayLanguageFor: extensionDisplayLanguage
   });
