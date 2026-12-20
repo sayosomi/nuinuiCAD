@@ -9964,9 +9964,9 @@ it("#2468 D3 registers the command against published caller roots and rechecks r
   }
 });
 
-it.each(["edit", "edit-no-import", "saved-changed", "direct-export", "unsupported-reader", "foreign-guide", "intersection"] as const)(
+it.each(["edit", "edit-no-import", "guide-later", "reader-earlier", "saved-changed", "direct-export", "unsupported-reader", "foreign-guide", "intersection"] as const)(
   "#2736 registered Module point conversion: %s", async mode => {
-    const positive = mode === "edit" || mode === "edit-no-import";
+    const positive = mode === "edit" || mode === "edit-no-import" || mode === "guide-later" || mode === "reader-earlier";
     const dependencyPath = "/workspace/point-conversion-library.nui";
     const library = [
       "nui 1", "export module Marker(base: point) {",
@@ -9976,16 +9976,20 @@ it.each(["edit", "edit-no-import", "saved-changed", "direct-export", "unsupporte
     const initializer = mode === "intersection"
       ? "intersection(line1: Guide, line2: Cross)"
       : `onLine(from: ${target}, distance: 3.3(step: 0.1))`;
+    const guide = "  line Guide = segment(start: base, end: Far)";
+    const read = "  point Read = offset(from: Mid, dx: 2, dy: 3)";
     const source = [
       "nui 1", ...(mode === "edit-no-import" ? [] : ['import "./point-conversion-library.nui" as lib']),
       "module Pattern(base: point) {",
       "  point Far = offset(from: base, dx: 20, dy: 0)",
-      "  line Guide = segment(start: base, end: Far)",
+      ...(mode === "guide-later" ? [] : [guide]),
+      ...(mode === "reader-earlier" ? [read] : []),
       ...(mode === "intersection" ? ["  line Cross = segment(start: (50, -100), end: (50, 100))"] : []),
       ...(mode === "foreign-guide" ? ["  instance Inlet = lib::Marker(base: base)"] : []),
       `  point Mid = ${initializer}`,
+      ...(mode === "guide-later" ? [guide] : []),
       ...(mode === "unsupported-reader" ? ["  line Output = segment(start: Mid, end: Far)"] :
-        ["  point Read = offset(from: Mid, dx: 2, dy: 3)", "  line Output = segment(start: Read, end: Far)"]),
+        [...(mode === "reader-earlier" ? [] : [read]), "  line Output = segment(start: Read, end: Far)"]),
       `  export { Output, ${mode === "direct-export" ? "Mid," : ""} }`, "}",
       ...(mode === "edit-no-import" ? [] : ["instance Separate = lib::Marker(base: (200, 20))"]),
       "group Box1 {", "  instance One = Pattern(base: (0, 0))", "}",

@@ -137,9 +137,9 @@ export const proveModuleOnLineConstBindings = (
         oldInputs.has(readId) || newInputs.get(readId)?.size !== 1 ||
         !equal(newInputs.get(readId)?.get("fromPoint"), { kind: "geometryValue",
           occurrence: value.occurrence, geometryType: "point" })) return null;
-    if (!guide || !readOwner || guide.sourceStatementIndex >= origin.sourceStatementIndex ||
-        origin.sourceStatementIndex >= readOwner.sourceStatementIndex ||
-        !Number.isFinite(value.sourceExecutionPosition) ||
+    // Lexical declaration order is not evaluation order. The exact runtime
+    // owners, stage edges and value execution position below prove the order.
+    if (!Number.isFinite(value.sourceExecutionPosition) ||
         newGraph.geometryValueExecutionPositionByOccurrence.get(valueKey) !== value.executionPosition) return null;
     const occurrence = (p: TypedDependencyEndpoint) => is(p, "module-occurrence", "module-occurrence:" + parent);
     const element = (p: TypedDependencyEndpoint) => is(p, "element", drawableId);
