@@ -274,6 +274,7 @@ used as `Palette.EarGreen`. See [Style consts](dsl/en/modifiers.md#share-values-
 Those same paint properties and supplied Module color arguments can read a
 fixed-color record field. For example:
 
+<!-- dsl-example: compile-success -->
 ```nui
 nui 1
 record ColorSet(ink: string)

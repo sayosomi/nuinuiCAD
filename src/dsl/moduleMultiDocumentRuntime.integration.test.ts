@@ -6,6 +6,7 @@ import type { VscodeToExtensionMessage } from "../vscode/protocol";
 import { createRustStdioParityClient, evaluateWithRustOptions } from "../../test/evaluationParitySupport";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
+import { projectCanvasFills } from "../components/canvasFillPresentation";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -4548,15 +4549,16 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
   const rootId = "file:///record-2779/main.nui";
   const paletteId = "file:///record-2779/colors.nui";
   const colors = ["#123456", "#582713"] as const;
-  const pattern = (value: string, saved: boolean) => [
+  const pattern = (value: string, saved: boolean, consumer: "both" | "direct" | "module" = "both") => [
     "nui 1", ...(saved ? ['import "./colors.nui" as saved'] : []),
     "record ColorSet(ink: string)",
     "module Sample(ink: string) {", "  style Paint {", "    fill: ink,", "    width: 0px,", "  }",
     "  line Patch[Paint] = polyline(points: [(20,0),(30,0),(30,10)], closed: true)", "}",
     "group Drawing {", ...(saved ? ["  instance Palette = saved::PaletteSource()"] : []),
-    `  const Colors: ColorSet = ColorSet(ink: ${value})`, "  style Ink {", "    color: Colors.ink,", "  }",
-    '  text Caption[Ink] = label(anchor: (0, 0), text: "${Colors.ink}", size: 4)',
-    "  instance Painted = Sample(ink: Colors.ink)", "}", "layout Sheet {",
+    `  const Colors: ColorSet = ColorSet(ink: ${value})`,
+    ...(consumer !== "module" ? ["  style Ink {", "    color: Colors.ink,", "  }"] : []),
+    `  text Caption${consumer !== "module" ? "[Ink]" : ""} = label(anchor: (0, 0), text: "\${Colors.ink}", size: 4)`,
+    ...(consumer !== "direct" ? ["  instance Painted = Sample(ink: Colors.ink)"] : []), "}", "layout Sheet {",
     "  place Drawing(at: (0, 0))", "}", "svg Vector(layout: Sheet, layers: [default], margin: 0)",
     "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
   ].join("\n");
@@ -4582,22 +4584,28 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
           buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
         expect(evaluated.errors).toEqual([]);
         const caption = [...evaluated.computedGeometry.values()].find(shape => shape.kind === "text");
-        if (caption?.kind !== "text") throw new Error("Expected the evaluated Caption");
-        const paints: unknown[][] = [];
+        const patch = [...evaluated.computedGeometry.values()].find(shape => shape.kind === "polyline" && shape.name === "Patch");
+        if (caption?.kind !== "text" || patch?.kind !== "polyline") throw new Error("Expected Caption and Patch in the evaluated geometry");
+        const textPaints: Array<[string, string]> = [];
+        const fills: Array<[string, string]> = [];
         const noop = () => undefined;
         const canvas = { save: noop, restore: noop, scale: noop, translate: noop, rotate: noop,
           clearRect: noop, fillRect: noop, setTransform: noop, setLineDash: noop, strokeText: noop,
-          fillStyle: "", fillText(text: string) { paints.push([text, this.fillStyle]); } };
+          beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, stroke: noop, globalAlpha: 1,
+          fillStyle: "", fillText(text: string) { textPaints.push([text, this.fillStyle]); },
+          fill(rule: string) { fills.push([rule, this.fillStyle]); } };
         renderCanvasGeometry({
           ctx: canvas as unknown as CanvasRenderingContext2D, size: { width: 100, height: 100 },
           viewport: { panX: 0, panY: 0, zoom: 1 }, lines: [], arcs: [], curves: [], offsetLines: [], points: [],
           texts: [{ text: caption, screen: { x: 5, y: 5 }, fontSizePx: 4 }],
+          polylines: [patch], showCanvasFills: true, canvasFills: projectCanvasFills(evaluated),
           effectiveDrawingModifierStrokes: evaluated.effectiveDrawingModifierStrokes,
-          visibleElementIds: new Set([caption.elementId]), selectedElementIdSet: new Set(), selectedElementId: null,
+          visibleElementIds: new Set(evaluated.effectiveVisibleElementIds), selectedElementIdSet: new Set(), selectedElementId: null,
           canvasGridSettings: { enabled: false, spacingMm: 10, majorEvery: 5, snapEnabled: false }, showCanvasPoints: false,
           isPointPickActive: false, isLinePickActive: false, isNumericReferencePickActive: false
         });
-        expect(paints).toEqual([[hex, hex]]);
+        expect(textPaints).toEqual([[hex, hex]]);
+        expect(fills).toEqual([["nonzero", hex]]);
 
         const index = buildMultiDocumentSemanticOccurrenceIndex({
           graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled })]
@@ -4634,12 +4642,22 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     }
   });
 
-  it.each(['"#123"', '"foreground"', '"#" + "123456"'])("refuses a non-fixed authored field (%s) in both paint consumers", async value => {
-    const { compiled } = await compileImported(rootSource(rootId, pattern(value, false)), new Map(), undefined, undefined, true);
+  it.each([
+    ["direct", '"#123"', "style-const-invalid-color"],
+    ["module", '"#123"', "style-const-invalid-color"],
+    ["direct", '"foreground"', "style-const-invalid-color"],
+    ["module", '"foreground"', "style-const-invalid-color"],
+    ["direct", '"#" + "123456"', "style-const-not-literal"],
+    ["module", '"#" + "123456"', "style-const-not-literal"]
+  ] as const)("refuses a non-fixed authored field through only the %s consumer (%s)", async (consumer, value, code) => {
+    const source = pattern(value, false, consumer);
+    const { compiled } = await compileImported(rootSource(rootId, source), new Map(), undefined, undefined, true);
     expect(isLastGoodDslDocument(compiled)).toBe(false);
-    expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
-      code: value.includes("+") ? "style-const-not-literal" : "style-const-invalid-color"
-    })]));
+    const authoredPaint = consumer === "direct" ? "    color: Colors.ink," : "  instance Painted = Sample(ink: Colors.ink)";
+    const line = source.split("\n").indexOf(authoredPaint) + 1;
+    expect(line).toBeGreaterThan(0);
+    expect(compiled.diagnostics.filter(item => item.severity === "error").map(item => [item.code, item.line]))
+      .toEqual([[code, line]]);
   });
 
   it("does not fall back to an earlier saved color when the public slot is removed", async () => {
