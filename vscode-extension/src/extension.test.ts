@@ -37273,3 +37273,165 @@ describe("#2728 registered F2 for a saved Module Group", () => {
     }
   });
 });
+
+describe("#2730 registered Source Value Step for authored offset sides", () => {
+  const lib = "nui 1\nexport module Fixture() {\n line Rail = segment(start: (0,0),end:(20,0))\n export { Out: Rail }\n}\n";
+  type StepCase = {
+    saved: boolean;
+    scope: "module" | "group" | "deep" | "file" | "example";
+    direction: -1 | 1;
+    mode: string;
+    startSide?: "@left" | "@right";
+  };
+  const cases: StepCase[] = [
+    ...[false, true].flatMap(saved => (["module", "group"] as const).flatMap(scope =>
+      ([-1, 1] as const).flatMap(direction => (["@left", "@right"] as const).map(startSide =>
+        ({ saved, scope, direction, mode: "choice", startSide }))))),
+    ...["partial", "comment", "nonliteral", "stale saved", "stale selection", "stale Source"].map(mode =>
+      ({ saved: true, scope: "group", direction: 1, mode }) as const),
+    { saved: false, scope: "deep", direction: 1, mode: "outside scope" },
+    ...(["file", "example"] as const).map(scope =>
+      ({ saved: false, scope, direction: 1, mode: "choice" }) as const),
+    ...["boolean", "numeric"].map(mode => ({ saved: true, scope: "group", direction: 1, mode }) as const),
+  ];
+  it.each(cases)("$scope $saved $direction $mode $startSide", async ({ saved, scope, direction, mode, startSide }) => {
+    const inModule = scope === "module" || scope === "group" || scope === "deep";
+    const old = startSide ?? (direction === 1 ? "@right" : "@left");
+    const value = mode === "nonliteral" ? "Side" : old;
+    const expression = `line Target = offset(sources: [${saved ? "In.Out" : "Base"}], distance: 3(step:1), side: ${value}, enabled: true) // @right`;
+    const other = ["module Other() {", "line O = segment(start:(99,0),end:(119,0))", "line Target = offset(sources:[O],distance:4,side:@right)", "}"];
+    const rows = [
+      "nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
+      ...(inModule ? ["module Panel() {"] : scope === "example" ? ["example {"] : []),
+      ...(mode === "nonliteral" ? ["const Side: choice(right, left) = @right"] : []),
+      ...(saved ? ["instance In = lib::Fixture()"] : ["line Base = segment(start:(0,0),end:(20,0))"]),
+      ...(scope === "deep" ? ["group Outer {", "group Inner {"] : scope === "group" ? ["group Inner {"] : []),
+      expression,
+      ...(scope === "deep" ? ["}", "}"] : scope === "group" ? ["}"] : []),
+      ...(inModule ? ["}", ...other, "example {", "instance PanelDemo = Panel()", "instance OtherDemo = Other()", "}"] : scope === "example" ? ["}"] : []),
+      ""
+    ];
+    const source = rows.join("\n");
+    const field = mode === "boolean" ? "enabled: true" : mode === "numeric" ? "distance: 3" : `side: ${value}`;
+    const token = mode === "boolean" ? "true" : mode === "numeric" ? "3" : value;
+    const from = source.indexOf(field) + field.length - token.length;
+    const start = mode === "comment" ? source.indexOf("// @right") + 4 : from;
+    const end = mode === "partial" ? from + 2 : mode === "choice" && direction === -1 ? from + token.length : start;
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2730-")));
+    const path = join(directory, "root.nui"), dep = join(directory, "lib.nui");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    try {
+      await writeFile(path, source);
+      if (saved) await writeFile(dep, lib);
+      const doc = documentFor(path, `file://${path}`, source);
+      doc.languageId = "nui";
+      const native = doc as unknown as vscode.TextDocument;
+      const editor = editorFor(doc);
+      const anchor = doc.positionAt(start), active = doc.positionAt(end);
+      Object.assign(editor.selection, { start: anchor, end: active, anchor, active, isEmpty: start === end });
+      editor.selections = [editor.selection];
+      const edits: Array<{ from: number; to: number; text: string }> = [];
+      let undoSource: string | undefined;
+      const publish = (text: string, reason?: number) => {
+        doc.setSourceText(text);
+        doc.version++;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason);
+      };
+      editor.edit.mockImplementation(async (callback, options) => {
+        expect(options).toEqual({undoStopBefore: true, undoStopAfter: true});
+        callback({ replace: (range: vscode.Range, text: string) => {
+          const from = doc.offsetAt(range.start), to = doc.offsetAt(range.end);
+          edits.push({ from, to, text });
+          undoSource = doc.getText();
+          publish(undoSource.slice(0, from) + text + undoSource.slice(to));
+        } });
+        return true;
+      });
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      const getCompiled = async (expected: string) => vi.waitFor(async () => {
+        const state = host.diagnosticsStateFor(native);
+        expect(state.status).toBe("current");
+        const art = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        expect(art?.spans.sourceMap.source).toBe(expected);
+        expect(art?.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+        if (!art || !isLastGoodDslDocument(art)) throw Error("missing compiled doc");
+        return art;
+      });
+      const original = await getCompiled(source);
+      if (saved) expect(original.moduleRuntimeContext?.graph.dependencyFingerprints.size).toBe(1);
+      const observe = async (art: LastGoodDslDocument) => {
+        const prepared = prepareRustEvaluation(art.document.elements, buildEvaluationOptions({
+          compiledDocument: art,
+          evaluationLimitIndex: art.document.evaluationLimitIndex,
+        }));
+        expect(prepared.rustEligible).toBe(true);
+        const evaluated = await evaluatePreparedRust(prepared, rust.evaluateInput);
+        expect(evaluated.errors).toEqual([]);
+        const lines = [...evaluated.computedGeometry.entries()].filter(([, value]) => value.name === "Target");
+        expect(lines).toHaveLength(inModule ? 2 : 1);
+        if (inModule) expect(lines.some(([, value]) => value.kind === "offsetLine" && value.start?.x === 99 && value.start.y === -4)).toBe(true);
+        const target = lines.find(([, value]) => value.kind === "offsetLine" && value.start?.x === 0);
+        if (!target) throw new Error("Missing intended offset after evaluation");
+        return target;
+      };
+      const before = mode === "choice" ? await observe(original) : undefined;
+      let intercepted = false;
+      if (mode.startsWith("stale ")) {
+        const current = host.isSavedGraphSnapshotCurrent.bind(host);
+        vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args) => {
+          intercepted = true;
+          if (mode === "stale saved") await writeFile(dep, lib.replace("20,0", "21,0"));
+          else if (mode === "stale Source") publish(source + "// different Source\n");
+          else {
+            const moved = doc.positionAt(0);
+            editor.selection = { ...editor.selection, start: moved, end: moved, anchor: moved, active: moved };
+            editor.selections = [editor.selection];
+          }
+          return current(...args);
+        });
+      }
+      const cmd = commandHandlerFor(direction === 1 ? "nuinuiCAD.stepSourceValueForward" : "nuinuiCAD.stepSourceValueBackward.keybinding");
+      if (!cmd) throw new Error("Missing registered Source Value Step");
+      await cmd();
+      expect(mocks.executeCommand.mock.calls.filter(([c]) => String(c).startsWith("editor.action.inPlaceReplace"))).toEqual([]);
+      const positive = mode === "choice" || mode === "boolean" || mode === "numeric";
+      if (!positive) {
+        if (mode.startsWith("stale ")) expect(intercepted).toBe(true);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(mode === "stale Source" && intercepted ? source + "// different Source\n" : source);
+      } else {
+        const next = mode === "boolean" ? "false" : mode === "numeric" ? "4" : old === "@right" ? "@left" : "@right";
+        expect(edits).toEqual([{ from, to: from + token.length, text: next }]);
+        const rewritten = source.slice(0, from) + next + source.slice(from + token.length);
+        expect(doc.getText()).toBe(rewritten);
+        expect([doc.offsetAt(editor.selection.start),doc.offsetAt(editor.selection.end)]).toEqual([from, from + next.length]);
+        if (before) {
+          const after = await observe(await getCompiled(rewritten));
+          expect(after[0]).toBe(before[0]);
+          const expectedY = old === "@right" ? -3 : 3;
+          expect(before[1]).toMatchObject({ kind: "offsetLine", start: { x: 0, y: expectedY }, end: { x: 20, y: expectedY } });
+          expect(after[1]).toMatchObject({ kind: "offsetLine", start: { x: 0, y: -expectedY }, end: { x: 20, y: -expectedY } });
+        }
+        mocks.executeCommand.mockImplementationOnce(async name => {
+          expect(name).toBe("undo");
+          expect(undoSource).toBe(source);
+          publish(undoSource!, 1);
+          undoSource = undefined;
+        });
+        await vscode.commands.executeCommand("undo");
+        expect(doc.getText()).toBe(source);
+        if (before) expect(await observe(await getCompiled(source))).toEqual(before);
+      }
+      expect(await readFile(path, "utf8")).toBe(source);
+    } finally {
+      host.dispose();
+      registry.dispose();
+      await rust.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

@@ -122,6 +122,13 @@ const pointAnchorParameters = ({
     : []),
 ];
 
+export const offsetLineSideParameterDefinition = {
+  key: "side",
+  label: "位置",
+  kind: "choice",
+  choiceOptions: ["right", "left"],
+} as const satisfies ParameterDefinition;
+
 const parameterDefinitionsForElement = (
   element: CadElement,
 ): ParameterDefinition[] => {
@@ -529,12 +536,7 @@ const parameterDefinitionsForElement = (
         ...commonParameters,
         { key: "baseLineIds", label: "基準線", kind: "lineReferenceList" },
         { key: "offset", label: "オフセット量", kind: "number" },
-        {
-          key: "side",
-          label: "位置",
-          kind: "choice",
-          choiceOptions: ["right", "left"],
-        },
+        offsetLineSideParameterDefinition,
         { key: "closed", label: "閉じる", kind: "boolean" },
         {
           key: "suppressTrimWarnings",

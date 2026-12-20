@@ -29,7 +29,7 @@ import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } fro
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { resolveParameterTargetAt } from "./dslParameterSpans";
-import { commonParameterDefinitionFor, findParameterDefinition } from "../parameters/parameterDefinitions";
+import { commonParameterDefinitionFor, findParameterDefinition, offsetLineSideParameterDefinition } from "../parameters/parameterDefinitions";
 import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { findNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
@@ -575,25 +575,41 @@ export const queryDslSourceValueStepIntent = (
     }
 
     // A Module's authored drawable is not an entry in the runtime-backed
-    // Source element map. Admit only the common schema's own literal gates,
-    // using the current source body and exact token, not a runtime occurrence.
+    // Source element map. Prove finite literals in the current authored body,
+    // without substituting an occurrence from a Module instance.
     if (!element && !statement.extractPart && isGeometryDeclarationCategory(statement.category) && statement.type) {
       const moduleIndex = authoredDrawableModuleIndex(compiled, statement, index);
       const spec = constructionFor(statement.category, statement.construction);
       if (moduleIndex !== null && spec?.elementType === statement.type) {
-        const options = statement.attrs.filter(attribute => {
-          if (attribute.key !== "enabled" && attribute.key !== "visible") return false;
-          // The boolean target is a bare value. Existing numeric Step still
-          // owns number tokens inside an expression assigned to a gate.
-          const token = logical.logicalText.slice(attribute.valueStart, attribute.valueEnd);
-          if (token !== "false" && token !== "true") return false;
+        const options = statement.attrs.flatMap(attribute => {
+          const span = { start: attribute.valueStart, end: attribute.valueEnd };
+          if (!inSpan(span)) return [];
           const argument = [...spec.args, ...commonArgSpecs].find(arg => arg.arg === attribute.key);
-          return argument && !argument.special &&
-            commonParameterDefinitionFor(argument.parameterKey ?? argument.arg)?.kind === "boolean" &&
-            inSpan({ start: attribute.valueStart, end: attribute.valueEnd });
+          if (!argument || argument.special) return [];
+          const key = argument.parameterKey ?? argument.arg;
+          const token = logical.logicalText.slice(span.start, span.end);
+          // Leave number tokens inside a gate expression to existing numeric Step.
+          if ((key === "enabled" || key === "visible") && (token === "false" || token === "true") &&
+              commonParameterDefinitionFor(key)?.kind === "boolean") {
+            return [{ attribute, choices: ["false", "true"] as readonly string[], prefix: "" }];
+          }
+
+          // Scope this choice admission to ordinary authored offsets in the
+          // Module body or its immediate, static Group. The construction
+          // identifies the parameter; the shared schema owns its choices.
+          const parentIndex = statement.enclosing?.statementIndex;
+          const isDirectOrGroup = parentIndex === moduleIndex ||
+            (parentIndex !== undefined && compiled.statements[parentIndex]?.enclosing?.statementIndex === moduleIndex);
+          const definition = offsetLineSideParameterDefinition;
+          const choices: readonly string[] = definition.choiceOptions;
+          return spec.elementType === "offsetLine" && statement.name && isDirectOrGroup &&
+            key === definition.key && token.startsWith("@") && choices.includes(token.slice(1))
+            ? [{ attribute, choices, prefix: "@" }]
+            : [];
         });
-        const option = options[0];
-        if (option) {
+        const target = options[0];
+        if (target) {
+          const option = target.attribute;
           const span = { start: option.valueStart, end: option.valueEnd };
           const range = physicalEditRange(compiled, statement, span);
           if (options.length !== 1 || statement.attrs.filter(attr => attr.key === option.key).length !== 1 ||
@@ -618,7 +634,7 @@ export const queryDslSourceValueStepIntent = (
                 root.statementIdByStatementIndex.get(moduleIndex) !== moduleId ||
                 owner.identity?.documentId !== root.documentId || body[0].identity?.documentId !== root.documentId) return { kind: "noop" };
           }
-          return finiteAt(span, ["false", "true"]);
+          return finiteAt(span, target.choices, target.prefix);
         }
       }
     }
