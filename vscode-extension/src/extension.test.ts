@@ -31753,12 +31753,29 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source = extractProbe(scope === "Group" ? "group" : "module", ["right"], true);
     const from = extractSlotStart(source, "right");
     await setupNative(source, from, "<?>", async rig => {
-      const { complete } = await startExtractPick(rig, "right");
+      const admitted = () => rig.panel.reveal.mock.calls.filter(call => call[1] === false).length;
+      const previousAdmission = admitted();
+      const { complete, started, from, to } = await startExtractPick(rig, "right");
+      await vi.waitFor(() => expect(admitted()).toBe(previousAdmission + 1));
+      const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+      let matchingCompletion = false;
+      let verified: boolean | undefined;
+      const verify = rig.host.verifyUnassignedReferencePickCompletion.bind(rig.host);
+      const proof = vi.spyOn(rig.host, "verifyUnassignedReferencePickCompletion").mockImplementation(async (...args) => {
+        matchingCompletion = args[1].range.from === from && args[1].range.to === to && args[1].replacement === "CutEnd";
+        try {
+          const result = await verify(...args);
+          if (matchingCompletion) verified = result;
+          return result;
+        } finally {
+          matchingCompletion = false;
+        }
+      });
       let stripped = false;
       mocks.evaluateRust = async input => {
         const result = await rig.rust.evaluateInput(input);
         const consumer = input.elements.find(element => element.name === "AfterMiddle");
-        if (consumer && !stripped) {
+        if (matchingCompletion && consumer && !stripped) {
           expect(result.errors).toEqual([]);
           const part = input.elements.find(element => element.name === "Middle");
           expect(result.computedGeometry.some(geometry => geometry.elementId === part?.id)).toBe(true);
@@ -31769,12 +31786,19 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         }
         return result;
       };
-      const errorsBefore = mocks.showErrorMessage.mock.calls.length;
-      await complete();
-      await vi.waitFor(() => expect(stripped && (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore))
-        .toBe(true));
-      expect(rig.patches).toEqual([]);
-      expect(rig.doc.getText()).toBe(source);
+      try {
+        await complete();
+        await vi.waitFor(() => expect(verified).toBe(false));
+        expect(stripped).toBe(true);
+        await vi.waitFor(() => expect(rig.replies()).toContainEqual(expect.objectContaining({
+          type: "referencePickCancelRequest", requestId: started.requestId
+        })));
+        await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(errorsBefore));
+        expect(rig.patches).toEqual([]);
+        expect(rig.doc.getText()).toBe(source);
+      } finally {
+        proof.mockRestore();
+      }
     }, undefined, undefined, extractLibrary);
   });
 
