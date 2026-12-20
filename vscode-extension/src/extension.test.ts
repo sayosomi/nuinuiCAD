@@ -14829,7 +14829,7 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 30_000);
 
-  it.each(["svg", "pdf"] as const)("#2768 exports the exact named layers of two placed Groups as real %s", async format => {
+  it.each(["svg", "pdf"] as const)("#2768 exports exact named ordinary and generated layers of two placed Groups as real %s", async format => {
     const directory = await mkdtemp(join(realpathSync(tmpdir()), "nui-2768-"));
     const rootPath = join(directory, "root.nui");
     const target = join(directory, `result.${format}`);
@@ -14855,8 +14855,12 @@ describe("VS Code production document lifecycle", () => {
       "  export { layer Color: layer color }", "}"
     ].join("\n");
     const leaf = [
-      "nui 1", "export module Leaf(Y: number) {", "  layer color", "  group Deep in color {",
-      "    line InnerInk = segment(start: (10, Y), end: (20, Y))", "  }", "}"
+      "nui 1", "export module Leaf(Y: number) {", "  layer color", "  layer other", "  group Deep in color {",
+      "    line InnerInk = segment(start: (10, Y), end: (20, Y))",
+      "    for i in range(min: 1, max: 2, step: 1) {",
+      "      line Template = segment(start: (50 + i, Y), end: (55 + i, Y))",
+      "      line GeneratedOther in other = segment(start: (60 + i, Y), end: (65 + i, Y))",
+      "    }", "  }", "}"
     ].join("\n");
     const host = createVscodeModuleMultiDocumentHost();
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
@@ -14892,12 +14896,13 @@ describe("VS Code production document lifecycle", () => {
       const result = replies.findLast(message => message.type === "outputPreviewPlanResult" && "plan" in message);
       if (!result || !("plan" in result)) throw Error("Expected a saved Graph output plan");
       const expected = (x: number) => [
-        ["RootInk", x, 13], ["OuterInk", x, 20], ["InnerInk", x, 21], ["OuterInk", x, 30], ["InnerInk", x, 31]
+        ["RootInk", x, 13], ["OuterInk", x, 20], ["InnerInk", x, 21], ["Template", x + 41, 21], ["Template", x + 42, 21],
+        ["OuterInk", x, 30], ["InnerInk", x, 31], ["Template", x + 41, 31], ["Template", x + 42, 31]
       ];
       expect(result.plan.placements.map(placement => placement.drawables.map(drawable =>
         drawable.kind === "line" ? [drawable.name, drawable.start.x, drawable.start.y] : [drawable.kind]
       ))).toEqual([expected(20), expected(80)]);
-      expect(result.plan.rustPayload.drawables).toHaveLength(10);
+      expect(result.plan.rustPayload.drawables).toHaveLength(18);
       mocks.showSaveDialog.mockResolvedValue({ scheme: "file", fsPath: target });
       mocks.rustProcesses[0]!.exportOutput.mockImplementation(async frame => {
         const response = JSON.parse(execFileSync(binary, [], {
@@ -14915,12 +14920,12 @@ describe("VS Code production document lifecycle", () => {
       if (format === "svg") {
         const svg = new DOMParser().parseFromString(artifact.toString(), "image/svg+xml");
         expect(svg.querySelector("parsererror")).toBeNull();
-        expect(svg.querySelectorAll("path")).toHaveLength(10);
+        expect(svg.querySelectorAll("path")).toHaveLength(18);
       } else {
         const { parsePdf } = await import("../../test/pdfArtifactInspector");
         const pdf = parsePdf(artifact);
         expect(pdf.pages).toHaveLength(1);
-        expect(pdf.pages[0]!.ops.filter(operation => operation.op === "S")).toHaveLength(10);
+        expect(pdf.pages[0]!.ops.filter(operation => operation.op === "S")).toHaveLength(18);
       }
       expect(await readFile(rootPath, "utf8")).toBe(source);
       expect(errors).toEqual([]);
