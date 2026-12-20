@@ -10019,7 +10019,8 @@ it.each(["edit", "edit-no-import", "saved-changed", "direct-export", "unsupporte
         raw = raw.slice(0, from) + text + raw.slice(to);
         inverse.push(() => { raw = raw.slice(0, from) + old + raw.slice(from + text.length); });
       });
-      const edit = vi.fn(async (commit: (builder: { replace: typeof replace }) => void, _options: unknown) => {
+      const edit = vi.fn(async (commit: (builder: { replace: typeof replace }) => void, options: unknown) => {
+        expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
         commit({ replace });
         return true;
       });
