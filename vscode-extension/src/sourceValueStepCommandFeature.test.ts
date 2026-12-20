@@ -555,3 +555,104 @@ describe("#2095 registered own Instance option commands", () => {
     }
   );
 });
+
+
+describe("#2776 registered root Layer visibility Step", () => {
+  const heads = ["layer all drafting", "layer default", "layer drafting"];
+  const commands = [VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID, VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID];
+  const fullSelection = (from: number, to: number): TestSelection => ({
+    start: { offset: from }, end: { offset: to }, anchor: { offset: from }, active: { offset: to }
+  });
+  const cases = heads.flatMap(head => (["true", "false"] as const).flatMap(old => commands.flatMap(command =>
+    (["start", "inside", "end", "whole", "saved", "stale saved"] as const).map(scenario => ({ head, old, command, scenario }))
+  )));
+  it.each(cases)("applies $command at $scenario to $head ($old)", async ({ head, old, command, scenario }) => {
+    const saved = scenario === "saved" || scenario === "stale saved";
+    const normalizedSource = ["nui 1", ...(saved ? ['import "./dep.nui" as lib',
+      "instance Current = lib::Shape()"] : []), `${head}(visible: ${old}) // keep comment`, "point Kept = coordinate(x: 1, y: 2)"].join("\n");
+    const source = normalizedSource.replaceAll("\n", "\r\n");
+    const token = source.indexOf(old, source.indexOf("visible:"));
+    const offset = token + (scenario === "start" ? 0 : scenario === "end" ? old.length : 1);
+    const { editor, document, source: current } = createEditor(source, offset);
+    if (scenario === "whole") {
+      const selection = fullSelection(token, token + old.length);
+      editor.selection = selection;
+      editor.selections = [selection];
+    }
+    mocks.activeTextEditor = editor;
+    const session = createLanguageAnalysisSession(source);
+    const rootId = documentIdFromHost("file:///layer-step/root.nui");
+    const graphAuthorityFor = vi.fn(async () => {
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId: rootId, normalizedSource, sourceRevision: 81 },
+        loader: {
+          async loadSavedDependency(importer, path) {
+            if (importer !== rootId || path !== "./dep.nui") return { status: "failed", reason: "missing" };
+            return { status: "loaded", snapshot: {
+              kind: "dependency-saved", documentId: documentIdFromHost("file:///layer-step/dep.nui"),
+              savedSourceFingerprint: savedSourceFingerprintFromHost("layer-step-dependency"),
+              normalizedSource: "nui 1\nexport module Shape() {\n line Mark = segment(start:(5,0),end:(10,0))\n}\n"
+            } };
+          }
+        },
+        declarationContributors: [moduleDeclarationContributor]
+      });
+      expect(graph.valid).toBe(true);
+      const node = graph.nodes.get(rootId)!;
+      const compiled = compileDslDocument(normalizedSource, {
+        preparsed: node.artifact.parsed, sourceRevision: 81,
+        assignedStatementIds: node.artifact.statementIdByStatementIndex,
+        moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+      expect(compiled.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+      return { semantic: { sourceRevision: 81, sourceText: normalizedSource, compiled },
+        isCurrent: () => scenario !== "stale saved" };
+    });
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session, graphAuthorityFor });
+    try {
+      const handler = mocks.commands.get(command);
+      expect(handler).toBeDefined();
+      await handler!();
+      if (scenario === "stale saved") {
+        expect(current()).toBe(source);
+        expect(editor.edit).not.toHaveBeenCalled();
+      } else {
+        const next = old === "true" ? "false" : "true";
+        expect(current()).toBe(source.slice(0, token) + next + source.slice(token + old.length));
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+      }
+      if (saved) expect(graphAuthorityFor).toHaveBeenCalledExactlyOnceWith(document);
+      else expect(graphAuthorityFor).not.toHaveBeenCalled();
+      expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+    } finally { feature.dispose(); }
+  });
+
+  it.each([
+    { line: "layer drafting(visible: Flag)", position: "value" },
+    { line: "layer all drafting(visible: true, visible: false)", position: "value" },
+    { line: "layer all drafting(visible: true == false)", position: "value" },
+    { line: "group Work {\nlayer drafting(visible: true)\n}", position: "value" },
+    { line: "layer default(visible: @true)", position: "value" },
+    { line: "layer default(visible: true) // false", position: "comment" },
+    { line: "layer all drafting(visible: false)", position: "partial" }
+  ])("leaves $position untouched in $line", async ({ line, position }) => {
+    const source = ["nui 1", "const Flag: boolean = false", line].join("\n");
+    const value = source.lastIndexOf("visible:") + "visible: ".length;
+    const offset = position === "comment" ? source.lastIndexOf("false") + 1 : value + 1;
+    const { editor, source: current } = createEditor(source, offset);
+    if (position === "partial") {
+      const selection = fullSelection(value, value + 2);
+      editor.selection = selection;
+      editor.selections = [selection];
+    }
+    mocks.activeTextEditor = editor;
+    const session = createLanguageAnalysisSession(source);
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session });
+    try {
+      await mocks.commands.get(VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID)!();
+      expect(current()).toBe(source);
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+    } finally { feature.dispose(); }
+  });
+});
