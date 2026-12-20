@@ -2636,6 +2636,156 @@ describe("Canvas drag frame continuity", () => {
     return drawingContext;
   };
 
+  it.each(["root", "Example Group", "Fill off", "hidden", "transparent", "stroke", "old draw", "overlap", "overlap Fill off", "selected Fill off", "selected old draw", "stroke Fill off", "redraw unchanged", "mixed Fill off", "mixed zoom", "surviving active stroke"] as const)(
+    "#2763 offers only the painted current figure for whole-reference Pick (%s)", async scenario => {
+      const drawing = useRealCanvas();
+      const { queryDslReferencePickTarget } = await import("@nuinuicad/nui-language");
+      const { referencePickTargetProofFor } = await import("./referencePickProtocol");
+      const { worldToScreen } = await import("../components/canvasViewport");
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains("canvas-viewport") ? domRect(33, 21, 500, 400) : domRect(0, 0, 0, 0);
+      });
+      class TestPath {
+        points: Array<[number, number]> = [];
+        moveTo(x: number, y: number) { this.points.push([x, y]); }
+        lineTo(x: number, y: number) { this.points.push([x, y]); }
+      }
+      const interior = vi.fn((path: TestPath, x: number, y: number, rule: string) => {
+        expect(rule).toBe("nonzero");
+        const xs = path.points.map(point => point[0]), ys = path.points.map(point => point[1]);
+        return x > Math.min(...xs) && x < Math.max(...xs) && y > Math.min(...ys) && y < Math.max(...ys);
+      });
+      Object.assign(drawing, { isPointInPath: interior, globalAlpha: 1 });
+      vi.stubGlobal("Path2D", TestPath);
+      const group = scenario === "Example Group";
+      const mixed = scenario === "mixed Fill off" || scenario === "mixed zoom" || scenario === "surviving active stroke";
+      const source = [
+        "nui 1", "style Paint {", "  fill: #123456,",
+        ...(scenario === "transparent" ? ["  fillOpacity: 0,"] : []), "}",
+        ...(group ? ["example {", "  group Sample {"] : []),
+        "line Box [Paint] = polyline(points: [(0, 0), (40, 0), (40, 40), (0, 40)], closed: true)",
+        ...(scenario === "overlap" || scenario === "overlap Fill off" ? [
+          "line Front [Paint] = polyline(points: [(5, 5), (35, 5), (35, 35), (5, 35)], closed: true)"
+        ] : []),
+        ...(mixed ? ["line Outline = segment(start: (10, 20), end: (30, 20))"] : []),
+        "line Other = segment(start: (70, 0), end: (80, 0))",
+        "path Use = from(source: Other)",
+        ...(group ? ["  }", "}"] : [])
+      ].join("\n");
+      const viewportConfig = { zoom: 2, panX: 0, panY: 0 };
+      act(() => {
+        useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false });
+        useCadUiStore.setState({ showCanvasFills: scenario !== "Fill off", canvasViewport: viewportConfig });
+      });
+      const state = useCadDocumentStore.getState();
+      const compiled = state.currentCompiled;
+      const evaluation = evaluateElements(state.doc.document.elements, buildEvaluationOptions({
+        compiledDocument: state.doc, evaluationLimitIndex: undefined
+      }));
+      const api = { postMessage: vi.fn() };
+      vi.spyOn(await import("./vscodeWebviewApiContext"), "vscodeWebviewApi").mockReturnValue(api);
+      const canvasFocusRef = createRef<HTMLDivElement>();
+      const viewWithFrame = (isStale = false) => <VSCodeDrawingCanvas
+        evaluation={evaluation} evaluationState={makeEvaluationState(evaluation, state.compiledDocumentRevision, { status: "ready", isStale })}
+        documentVersion={7} canvasFocusRef={canvasFocusRef} postCanonicalSourceText={vi.fn()}
+        currentReferencePickAuthorityFor={() => ({ documentVersion: 7, normalizedSource: source })}
+      />;
+      const view = render(viewWithFrame());
+      if (scenario === "hidden") {
+        const box = state.doc.document.elements.find(item => item.name === "Box")!;
+        const layer = mocks.hostAdapter?.canvasLayerPresentation?.layerIdByElementId.get(box.id);
+        expect(layer).toBeDefined();
+        act(() => useCadUiStore.getState().toggleCanvasLayerVisibility(layer!));
+      }
+      const offset = source.lastIndexOf("Other") + 2;
+      const semantic = { compiled, sourceText: source, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+      const target = queryDslReferencePickTarget({
+        source: { normalizedSource: source, sourceRevision: semantic.sourceRevision }, position: offset, semantic
+      })!;
+      expect(target.expectedGeometryInterface).toBe("path");
+      await act(async () => window.dispatchEvent(new MessageEvent("message", { data: {
+        type: "referencePickStartRequest", requestId: 2763, documentUri: "file:///filled-pick.nui",
+        documentVersion: 7, normalizedSourceOffset: offset, targetProof: referencePickTargetProofFor(source, target)
+      } })));
+      const confirmed = () => api.postMessage.mock.calls.map(([message]) => message).filter(
+        message => message.type === "referencePickResult" && message.status === "confirmed"
+      );
+      expect(api.postMessage.mock.calls.map(([message]) => message)).toContainEqual(expect.objectContaining({
+        type: "referencePickResult", status: "started"
+      }));
+      if (scenario === "old draw") view.rerender(viewWithFrame(true));
+      const point = worldToScreen({ x: 20, y: scenario === "stroke" || scenario === "stroke Fill off" ? 0 : 20 }, { width: 500, height: 400 }, viewportConfig);
+      fireEvent.pointerDown(canvasFocusRef.current!, {
+        button: 0, buttons: 1, clientX: point.x + 33, clientY: point.y + 21, pointerId: 23
+      });
+      expect(confirmed()).toHaveLength(0);
+      if (mixed) {
+        expect(screen.getAllByRole("option").map(row => row.querySelector("strong")?.textContent))
+          .toEqual(["Outline", "Box"]);
+        if (scenario !== "surviving active stroke") {
+          fireEvent.keyDown(window, { key: "ArrowDown" });
+          expect(screen.getAllByRole("option")[1]).toHaveAttribute("aria-selected", "true");
+        }
+        if (scenario === "mixed zoom") {
+          fireEvent.wheel(canvasFocusRef.current!, { clientX: 280, clientY: 210, deltaY: -80, deltaMode: 0 });
+          expect(useCadUiStore.getState().canvasViewport.zoom).not.toBe(viewportConfig.zoom);
+        } else act(() => useCadUiStore.setState({ showCanvasFills: false }));
+        if (scenario !== "surviving active stroke") {
+          fireEvent.keyDown(window, { key: "Enter" });
+          fireEvent.keyDown(window, { key: "Enter" });
+          expect(confirmed()).toHaveLength(0);
+          expect(screen.getByRole("option")).toHaveAttribute("aria-selected", "false");
+          fireEvent.keyDown(window, { key: "ArrowDown" });
+        }
+        fireEvent.keyDown(window, { key: "Enter" });
+        expect(confirmed()).toHaveLength(0);
+        fireEvent.keyDown(window, { key: "Enter" });
+        expect(confirmed()).toEqual([expect.objectContaining({ references: [{ base: "Outline" }] })]);
+        return;
+      }
+      if (scenario === "overlap" || scenario === "overlap Fill off") {
+        const rows = screen.getAllByRole("option");
+        expect(rows.map(row => row.querySelector("strong")?.textContent)).toEqual(["Front", "Box"]);
+        if (scenario === "overlap Fill off") {
+          act(() => useCadUiStore.setState({ showCanvasFills: false }));
+          expect(screen.queryAllByRole("option")).toHaveLength(0);
+          fireEvent.keyDown(window, { key: "Enter" });
+          fireEvent.keyDown(window, { key: "Enter" });
+          expect(confirmed()).toHaveLength(0);
+          return;
+        }
+        fireEvent.keyDown(window, { key: "Enter" });
+        expect(confirmed()).toHaveLength(0);
+      }
+      if (scenario === "selected Fill off" || scenario === "stroke Fill off") {
+        act(() => useCadUiStore.setState({ showCanvasFills: false }));
+      } else if (scenario === "selected old draw") {
+        view.rerender(viewWithFrame(true));
+      } else if (scenario === "redraw unchanged") {
+        const drawsBefore = drawing.fill.mock.calls.length;
+        act(() => useCadUiStore.setState({ showCanvasDirectionArrows: true, canvasViewport: { ...viewportConfig } }));
+        expect(drawing.fill.mock.calls.length).toBeGreaterThan(drawsBefore);
+      }
+      if (scenario === "selected Fill off" || scenario === "selected old draw") {
+        expect(interior).toHaveBeenCalledWith(expect.any(TestPath), point.x, point.y, "nonzero");
+        fireEvent.keyDown(window, { key: "Enter" });
+        expect(confirmed()).toHaveLength(0);
+        return;
+      }
+      fireEvent.keyDown(window, { key: "Enter" });
+      if (scenario === "Fill off" || scenario === "hidden" || scenario === "transparent" || scenario === "old draw") {
+        expect(confirmed()).toHaveLength(0);
+        expect(interior).not.toHaveBeenCalled();
+      } else {
+        expect(confirmed()).toEqual([expect.objectContaining({ references: [{ base: scenario === "overlap" ? "Front" : "Box" }] })]);
+        if (scenario !== "stroke" && scenario !== "stroke Fill off") {
+          expect(drawing.fill).toHaveBeenCalledWith("nonzero");
+          expect(interior).toHaveBeenCalledWith(expect.any(TestPath), point.x, point.y, "nonzero");
+        }
+      }
+    }
+  );
+
   it("records an actual production pointerdown rejection without admitting a drag", () => {
     useRealCanvas();
     const source = "nui 1";

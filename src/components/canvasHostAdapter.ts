@@ -14,6 +14,7 @@ import type {
 } from "../state/cadUiStore";
 import type {
   CadElement,
+  ComputedGeometry,
   ElementId,
   EvaluationResult,
   PointAnchor,
@@ -54,6 +55,9 @@ export type CanvasWorldPoint = { x: number; y: number };
 
 export type CanvasHostOverlayLayout = {
   canvasModeChromeHeight: number;
+  /** A current painted interior hit, with a live check for deferred selection/confirmation. */
+  paintedFillHit?: (geometry: ComputedGeometry, screen: { x: number; y: number }) =>
+    { rank: number; isCurrent: () => boolean } | undefined;
   /** Current rendered position for an already-authorized copy target. */
   referenceCopyAnchorFor?: (elementId: ElementId) => { x: number; y: number } | null;
 };
