@@ -94,12 +94,33 @@ const transformationDiagnostic = (
   };
 };
 
-/** For the registered Host's current graph result, attribute only a static
+const isDirectExampleInstance = (document: CompiledDslDocument, index: number): boolean => {
+  const map = document.statementMap;
+  const enclosing = map?.statements[index]?.enclosing?.statementIndex;
+  return document.statements[index]?.kind === "moduleInstance" && enclosing !== undefined &&
+    document.statements[enclosing]?.kind === "example" && !map?.statements[enclosing]?.enclosing;
+};
+
+/** Keep local non-Example and other-geometry diagnostics on their old route.
+ * Use the authored callee and compiled program, not the reported instance path,
+ * to select the special Example route (even a bad reported path must fail closed). */
+const isLocalExampleIntersection = (document: CompiledDslDocument, statementId: string): boolean => {
+  const semantics = document.moduleSemanticAnalysis;
+  return !!semantics && !!document.geometryValueProgram?.some(entry => entry.sourceStatementId === statementId &&
+    entry.declaredInterfaceType === "point" && entry.construction.kind === "intersection") &&
+    semantics.instances.some(instance => !!instance.callee && instance.calleeResolution === "resolved" &&
+      isDirectExampleInstance(document, instance.statementIndex) &&
+      semantics.definitionsByStatementId.get(instance.callee.definitionStatementId)?.localGeometryValues.some(
+        value => value.statementId === statementId && !value.inlinePointOffset
+      ));
+};
+
+/** For a current canonical Canvas result, attribute only a static
  * intersection in a same-document Module with one direct Example occurrence.
  * The runtime key selects a program entry, never a guessed source location. */
 const localModuleIntersectionOwner = (
   document: CompiledDslDocument,
-  rootDocumentId: string,
+  rootDocumentId: string | undefined,
   error: GeometryValueEvaluationError
 ) => {
   const { occurrence } = error;
@@ -108,16 +129,18 @@ const localModuleIntersectionOwner = (
   const runtime = document.moduleRuntimeContext;
   const map = document.statementMap;
   const { source, sourceRevision } = document.spans.sourceMap;
-  if (!runtime?.valid || runtime.rootDocumentId !== rootDocumentId ||
-      !map || map.sourceRevision !== sourceRevision) return null;
-  const root = runtime.documentFor(runtime.rootDocumentId);
-  if (root?.source.kind !== "root-current" || root.source.sourceRevision !== sourceRevision ||
-      root.source.normalizedSource !== source) return null;
+  if (!map || map.sourceRevision !== sourceRevision) return null;
+  const root = runtime?.documentFor(runtime.rootDocumentId);
+  if (rootDocumentId !== undefined) {
+    if (!runtime?.valid || runtime.rootDocumentId !== rootDocumentId ||
+        root?.source.kind !== "root-current" || root.source.sourceRevision !== sourceRevision ||
+        root.source.normalizedSource !== source) return null;
+  } else if (runtime || document.statements.some(statement => statement.kind === "import")) return null;
 
   const statementId = occurrence.sourceStatementId;
   const index = map.statementIndexByStatementId?.get(statementId);
   if (index === undefined || map.statementIdByStatementIndex?.get(index) !== statementId ||
-      root.statementIdByStatementIndex.get(index) !== statementId) return null;
+      (root && root.statementIdByStatementIndex.get(index) !== statementId)) return null;
   const statement = document.statements[index];
   const span = statement?.namePhysicalSpan;
   if (statement?.kind !== "typedDeclaration" || statement.sourceRevision !== sourceRevision ||
@@ -130,24 +153,37 @@ const localModuleIntersectionOwner = (
   if (!entry || entry.sourceStatementId !== statementId || entry.sourceStatementIndex !== index ||
       entry.declaredInterfaceType !== "point" || entry.construction.kind !== "intersection") return null;
 
-  const { instances } = root.moduleSemanticAnalysis;
-  const matches = instances.filter(instance => instance.identity?.documentId === rootDocumentId &&
+  const semantics = root?.moduleSemanticAnalysis ?? document.moduleSemanticAnalysis;
+  const matches = semantics?.instances.filter(instance => instance.identity?.documentId === rootDocumentId &&
     instance.callerModuleDefinitionStatementId === null &&
-    runtime.runtimePathForInstance([], instance)[0] === occurrence.instancePath[0]);
-  const instance = matches.length === 1 ? matches[0] : undefined;
-  const callee = instance?.calleeResolution === "resolved" ? instance.callee?.definitionIdentity : undefined;
-  if (!instance || callee?.documentId !== rootDocumentId) return null;
+    (runtime ? runtime.runtimePathForInstance([], instance)[0] : instance.statementId) === occurrence.instancePath[0]);
+  const instance = matches?.length === 1 ? matches[0] : undefined;
+  const callee = instance?.calleeResolution === "resolved" ? instance.callee : undefined;
+  if (!instance || !callee || callee.definitionIdentity?.documentId !== rootDocumentId ||
+      !isDirectExampleInstance(document, instance.statementIndex)) return null;
   const callIndex = instance.statementIndex;
-  const enclosingIndex = map.statements[callIndex]?.enclosing?.statementIndex;
-  if (document.statements[callIndex]?.kind !== "moduleInstance" ||
-      map.statementIdByStatementIndex?.get(callIndex) !== instance.statementId ||
-      enclosingIndex === undefined || document.statements[enclosingIndex]?.kind !== "example" ||
-      map.statements[enclosingIndex]?.enclosing) return null;
+  if (map.statementIdByStatementIndex?.get(callIndex) !== instance.statementId) return null;
 
-  const definition = runtime.definitionFor(callee);
+  const definition = runtime ? runtime.definitionFor(callee.definitionIdentity) :
+    semantics?.definitionsByStatementId.get(callee.definitionStatementId);
   if (!definition?.localGeometryValues.some(value => !value.inlinePointOffset &&
       value.identity?.documentId === rootDocumentId && value.statementId === statementId &&
       value.statementIndex === index)) return null;
+
+  if (!runtime) {
+    const materialization = document.moduleMaterialization;
+    const frames = materialization?.instanceBaseGeometrySnapshots.filter(frame =>
+      frame.instancePath?.length === 1 && frame.instancePath[0] === instance.statementId);
+    const frame = frames?.length === 1 ? frames[0] : undefined;
+    if (!frame || !materialization || materialization.rootDocumentId !== undefined) return null;
+    const origin = materialization.originByRuntimeElementId.get(frame.instanceId);
+    const identity = materialization.runtimeIdentityByElementId.get(frame.instanceId);
+    if (origin?.kind !== "moduleInstance" || origin.sourceDocumentId !== undefined ||
+        origin.moduleDefinitionDocumentId !== undefined || origin.sourceStatementId !== instance.statementId ||
+        origin.sourceStatementIndex !== callIndex || origin.moduleDefinitionStatementId !== definition.statementId ||
+        identity?.kind !== "moduleInstance" || identity.path.length !== 1 ||
+        identity.path[0] !== instance.statementId) return null;
+  }
   // No multi-instance presentation yet: only one occurrence of this authored
   // declaration can exist in the current materialized program.
   if (document.geometryValueProgram?.some(other => other !== entry &&
@@ -170,6 +206,8 @@ export const runtimeGeometryDiagnostics = (input: {
   compiledDocument: CompiledDslDocument;
   /** A graph diagnostic must be attributable to the current root file. */
   rootDocumentId?: string;
+  /** Only the current local canonical Canvas frame may opt into Example attribution. */
+  localModuleIntersections?: true;
 }): readonly RuntimeGeometryDiagnostic[] => {
   const { compiledDocument, rootDocumentId } = input;
   const statementMap = compiledDocument.statementMap;
@@ -294,7 +332,8 @@ export const runtimeGeometryDiagnostics = (input: {
 
   const projectedModuleOccurrences = new Set<string>();
   const geometryValueDiagnostics = (input.geometryValueErrors ?? []).flatMap((error): RuntimeGeometryValueDiagnostic[] => {
-    const moduleOccurrence = rootDocumentId && error.occurrence.instancePath.length > 0;
+    const moduleOccurrence = (rootDocumentId !== undefined && error.occurrence.instancePath.length > 0) ||
+      (input.localModuleIntersections && isLocalExampleIntersection(compiledDocument, error.occurrence.sourceStatementId));
     const instance = moduleOccurrence
       ? localModuleIntersectionOwner(compiledDocument, rootDocumentId, error) : null;
     if (moduleOccurrence && !instance) return [];

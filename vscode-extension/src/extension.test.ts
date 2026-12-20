@@ -10267,6 +10267,171 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
+  it("#2737 publishes one exact local Example Problem over the registered Host and Webview fallback", async () => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-2737-local-")));
+    const rootPath = join(directory, "root.nui");
+    const source = [
+      "nui 1",
+      "module M() {",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "  line V = segment(start: (-3, -1), end: (-3, 1))",
+      "  group G {",
+      "    const P: point = intersection(line1: L, line2: V)",
+      "    extend L#start(to: P)",
+      "  }",
+      "  export { L }",
+      "}",
+      "example {",
+      "  point Stay = coordinate(x: 50, y: 60)",
+      "  instance I = M()",
+      "}", ""
+    ].join("\n");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const previousApi = vscodeWebviewApi();
+    const canvasContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const observerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true, writable: true, value: class { observe() {} disconnect() {} }
+    });
+    const pending = new Set<Promise<unknown>>();
+    const failures: unknown[] = [];
+    let panel: TestPanel | undefined;
+    let mounted: ReturnType<typeof render> | undefined;
+    let releaseDelayed: (() => void) | undefined;
+    try {
+      vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+      await writeFile(rootPath, source);
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      let delayNext = false;
+      let delayed: EvaluationPayload | undefined;
+      const payloads: EvaluationPayload[] = [];
+      mocks.evaluateRust = async (input: EvaluateDocumentInput) => {
+        const delay = delayNext;
+        delayNext = false;
+        const payload = await rust.evaluateInput(input);
+        if (delay) {
+          delayed = payload;
+          await new Promise<void>(resolve => { releaseDelayed = resolve; });
+        }
+        payloads.push(payload);
+        return payload;
+      };
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
+        onDiagnosticsChanged: vi.fn()
+      };
+      setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      const canvas = panel = openPanelFor(editor);
+      const handle = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const messages: VscodeToExtensionMessage[] = [];
+      canvas.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => {
+        messages.push(message);
+        const data = JSON.parse(JSON.stringify(message));
+        const operation = Promise.resolve(handle(data)).then(async () => {
+          for (const listener of [...listeners]) await listener(data);
+        }).catch(error => { failures.push(error); });
+        pending.add(operation);
+        void operation.then(() => pending.delete(operation));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue2737-local-const-diagnostics"
+      );
+      mounted = render(createElement(VSCodeApp, { api }));
+      const collection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+      const errors = () => ((collection.entries.get(document.uri.toString()) ?? []) as readonly {
+        severity: number;
+      }[]).filter(diagnostic => diagnostic.severity === 0);
+      const line = source.split("\n").findIndex(text => text.includes("const P"));
+      const character = source.split("\n")[line]!.indexOf("P");
+      const expected = expect.objectContaining({
+        message: expect.stringMatching(/`I`.*intersection.*extensions/),
+        range: { start: { line, character }, end: { line, character: character + 1 } }
+      });
+      await vi.waitFor(() => expect(errors()).toEqual([expected]));
+      expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({ owner: "local" });
+      const originalReport = messages.findLast(message => message.type === "runtimeDiagnosticsPublication")!;
+      expect(originalReport).toMatchObject({ type: "runtimeDiagnosticsPublication", documentVersion: document.version });
+      expect(originalReport).not.toHaveProperty("graphIdentity");
+      expect(payloads.at(-1)?.computedGeometry.map(item => item.name)).toEqual(["Stay"]);
+      expect(payloads.at(-1)?.geometryValueErrors).toHaveLength(1);
+      const advance = async (next: string) => {
+        const before = payloads.length;
+        await act(async () => {
+          document.setSourceText(next);
+          document.version += 1;
+          emitDocumentChange(document);
+        });
+        return before;
+      };
+      const two = source.replace("  instance I = M()", "  instance I = M()\n  instance J = M()");
+      const beforeTwo = await advance(two);
+      await vi.waitFor(() => {
+        expect(payloads.length).toBeGreaterThan(beforeTwo);
+        expect(payloads.at(-1)?.geometryValueErrors).toHaveLength(2);
+        expect(messages).toContainEqual({
+          type: "runtimeDiagnosticsPublication", documentVersion: document.version, diagnostics: []
+        });
+        expect(errors()).toEqual([]);
+      });
+
+      delayNext = true;
+      await advance(source + "// delayed failing evaluation\n");
+      await vi.waitFor(() => expect(delayed?.geometryValueErrors).toHaveLength(1));
+      const recovery = source.replace("line2: V)", "line2: V, extensions: true)");
+      const beforeRecovery = await advance(recovery);
+      const recoveredVersion = document.version;
+      releaseDelayed?.();
+      await vi.waitFor(() => {
+        expect(payloads.length).toBeGreaterThan(beforeRecovery);
+        expect(payloads.at(-1)?.geometryValueErrors ?? []).toEqual([]);
+        expect(payloads.at(-1)?.computedGeometry.find(item => item.name === "L")).toMatchObject({ start: { x: -3, y: 0 } });
+        expect(messages).toContainEqual({
+          type: "runtimeDiagnosticsPublication", documentVersion: recoveredVersion, diagnostics: []
+        });
+      });
+      expect(messages.some(message => message.type === "runtimeDiagnosticsPublication" &&
+        message.graphIdentity === undefined && message.documentVersion === recoveredVersion &&
+        message.diagnostics.length > 0)).toBe(false);
+      await handle(originalReport);
+      expect(errors()).toEqual([]);
+      expect(failures).toEqual([]);
+    } finally {
+      releaseDelayed?.();
+      mounted?.unmount();
+      setVscodeWebviewApi(previousApi);
+      panel?.dispose();
+      host.dispose();
+      registry.dispose();
+      await rust.dispose();
+      await Promise.allSettled(pending);
+      vi.unstubAllEnvs();
+      canvasContext.mockRestore();
+      if (observerDescriptor) Object.defineProperty(globalThis, "ResizeObserver", observerDescriptor);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   it.each(["local", "foreign", "two local instances"] as const)(
     "#2737 attributes a current Rust const intersection failure only in the supported %s scope",
     async scope => {
