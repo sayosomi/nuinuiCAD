@@ -4568,14 +4568,31 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
       ...(exposed ? ["  export { Ink: Hue }"] : []), "}"
     ].join("\n"))]]);
 
-  it.each([false, true])("changes the Canvas label and Module fill together, including SVG/PDF (saved palette %s)", async saved => {
+  const namedDependencies = new Map([[`${rootId}|./colors.nui`, savedSource(paletteId, "record-names", [
+    "nui 1", "export module PaletteSource() {", "  export {",
+    '    const DMC300: string = "#123456"',
+    '    const SameRGB: string = "#123456"',
+    '    const DMC301: string = "#582713"',
+    "  }", "}"
+  ].join("\n"))]]);
+
+  it.each(["literal", "saved-value", "saved-source-name"] as const)("changes the Canvas label and Module fill together, including SVG/PDF (%s)", async mode => {
+    const saved = mode !== "literal";
     const rust = exactRustProcessFor2392();
     const out = mkdtempSync(join(tmpdir(), "nui-2779-"));
     const cache = new SavedDocumentArtifactCache();
     try {
-      for (const [i, hex] of colors.entries()) {
-        const root = { ...rootSource(rootId, pattern(saved ? "Palette.Ink" : `"${hex}"`, saved)), sourceRevision: i + 1 };
-        const { graph, compiled } = await compileImported(root, saved ? dependencies(hex) : new Map(), cache, undefined, true);
+      const cases = mode === "saved-source-name"
+        ? [[colors[0], "DMC300"], [colors[0], "SameRGB"], [colors[1], "DMC301"]] as const
+        : colors.map(hex => [hex, "Ink"] as const);
+      for (const [i, [hex, slot]] of cases.entries()) {
+        const text = mode === "saved-source-name" ? slot : hex;
+        const source = pattern(saved ? `Palette.${slot}` : `"${hex}"`, saved);
+        const labeled = mode === "saved-source-name"
+          ? source.replace('text: "${Colors.ink}"', 'text: sourceName(Colors.ink) ?? "Unnamed"') : source;
+        const root = { ...rootSource(rootId, labeled), sourceRevision: i + 1 };
+        const savedValues = mode === "saved-source-name" ? namedDependencies : saved ? dependencies(hex) : new Map();
+        const { graph, compiled } = await compileImported(root, savedValues, cache, undefined, true);
         expect(compiled.diagnostics).toEqual([]);
         if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled document");
         const run = async (elements: Parameters<typeof prepareRustEvaluation>[0], options: Parameters<typeof prepareRustEvaluation>[1]) =>
@@ -4583,6 +4600,12 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
         const evaluated = await run(compiled.document.elements,
           buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
         expect(evaluated.errors).toEqual([]);
+        if (mode === "saved-source-name") {
+          const ts = evaluateElements(compiled.document.elements,
+            buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+          expect(ts.errors).toEqual([]);
+          expect([...ts.computedGeometry.values()].filter(shape => shape.kind === "text").map(shape => shape.text)).toEqual([text]);
+        }
         const caption = [...evaluated.computedGeometry.values()].find(shape => shape.kind === "text");
         const patch = [...evaluated.computedGeometry.values()].find(shape => shape.kind === "polyline" && shape.name === "Patch");
         if (caption?.kind !== "text" || patch?.kind !== "polyline") throw new Error("Expected Caption and Patch in the evaluated geometry");
@@ -4604,7 +4627,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
           canvasGridSettings: { enabled: false, spacingMm: 10, majorEvery: 5, snapEnabled: false }, showCanvasPoints: false,
           isPointPickActive: false, isLinePickActive: false, isNumericReferencePickActive: false
         });
-        expect(textPaints).toEqual([[hex, hex]]);
+        expect(textPaints).toEqual([[text, hex]]);
         expect(fills).toEqual([["nonzero", hex]]);
 
         const index = buildMultiDocumentSemanticOccurrenceIndex({
@@ -4622,16 +4645,22 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
           const plannedPatches = plan.drawables.filter(item => item.name === "Patch");
           expect(plannedCaptions).toHaveLength(1);
           expect(plannedPatches).toHaveLength(1);
-          expect(plannedCaptions[0]).toMatchObject({ kind: "text", text: hex, colorHex: hex });
+          expect(plannedCaptions[0]).toMatchObject({ kind: "text", text, colorHex: hex });
           expect(plannedPatches[0]).toMatchObject({ kind: "polyline", fill: { colorHex: hex, opacity: 1 } });
           const destination = join(out, `paint-${i}.${plan.kind === "svg" ? "svg" : "pdf"}`);
           expect(await rust.exportOutput({ path: destination, payload: plan.rustPayload })).toEqual({ exported: true });
           if (plan.kind === "svg") {
             const svg = new DOMParser().parseFromString(readFileSync(destination, "utf8"), "image/svg+xml");
-            expect(svg.querySelector(`text[fill="${hex}"]`)?.textContent).toBe(hex);
+            expect(svg.querySelector(`text[fill="${hex}"]`)?.textContent).toBe(text);
             expect(svg.querySelector(`path[fill="${hex}"]`)).not.toBeNull();
           } else {
             const pdf = parsePdf(readFileSync(destination));
+            const renderedLabels = pdf.pages.flatMap(page => page.ops).flatMap(op =>
+              op.op === "TJ" && Array.isArray(op.args[0])
+                ? [op.args[0].filter((token): token is string => typeof token === "string")
+                    .map(token => String.fromCodePoint(Number.parseInt(token.slice(1, -1), 16))).join("")]
+                : []);
+            expect(renderedLabels).toContain(text);
             const rgb = [1, 3, 5].map(start => Number.parseInt(hex.slice(start, start + 2), 16) / 255);
             expect(pdf.pages.flatMap(page => page.ops).filter(op => op.op === "rg" &&
               rgb.every((value, j) => Math.abs(Number(op.args[j]) - value) < 0.001)).length).toBeGreaterThanOrEqual(2);
@@ -4642,6 +4671,67 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
       rust.dispose();
       rmSync(out, { recursive: true, force: true });
     }
+  });
+
+
+  it("keeps lexical owners and distinguishes anonymous record fields from invalid reads", async () => {
+    const root = [
+      "nui 1", "record Swatch(ink: string)", 'const Outer: string = "shared"',
+      "const Colors: Swatch = Swatch(ink: Outer)",
+      "group First {",
+      '  text FromRoot = label(text: sourceName(Colors.ink) ?? "Unnamed", anchor: (0,0), size: 3)',
+      "}",
+      "group Second {",
+      '  const Local: string = "shared"', "  const Alias: string = Local",
+      "  const Colors: Swatch = Swatch(ink: Alias)",
+      '  const Origin: string = sourceName(Colors.ink) ?? "Unnamed"',
+      "  text FromAlias = label(text: Origin, anchor: (10,0), size: 3)",
+      '  const Literal: Swatch = Swatch(ink: "shared")',
+      '  const Computed: Swatch = Swatch(ink: "sh" + "ared")',
+      '  text FromLiteral = label(text: sourceName(Literal.ink) ?? "Unnamed", anchor: (20,0), size: 3)',
+      '  text FromComputed = label(text: sourceName(Computed.ink) ?? "Unnamed", anchor: (30,0), size: 3)',
+      "}"
+    ].join("\n");
+    const { compiled } = await compileImported(rootSource(rootId, root), new Map(), undefined, undefined, true);
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled document");
+    const rust = exactRustProcessFor2392();
+    try {
+      const result = await evaluatePreparedRust(prepareRustEvaluation(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })),
+      async input => await rust.request(input) as EvaluationPayload);
+      const expected = [["FromRoot", "Outer"], ["FromAlias", "Local"], ["FromLiteral", "Unnamed"], ["FromComputed", "Unnamed"]];
+      for (const evaluation of [evaluateCompiled(compiled), result]) {
+        expect(evaluation.errors).toEqual([]);
+        expect([...evaluation.computedGeometry.values()].flatMap(shape => shape.kind === "text"
+          ? [[shape.name, shape.text]] : [])).toEqual(expected);
+      }
+    } finally {
+      rust.dispose();
+    }
+    const invalidCases = [
+      root.replace("sourceName(Literal.ink)", "sourceName(Literal.missing)"),
+      root.replace('const Outer: string = "shared"', "const Outer: string = Loop\nconst Loop: string = Outer")
+    ];
+    for (const invalidSource of invalidCases) {
+      const { compiled: invalid } = await compileImported(rootSource(rootId, invalidSource), new Map(), undefined, undefined, true);
+      expect(isLastGoodDslDocument(invalid)).toBe(false);
+      expect(invalid.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    }
+  });
+
+  it("does not report the old color name when a saved public slot disappears", async () => {
+    const cache = new SavedDocumentArtifactCache();
+    const source = pattern("Palette.DMC300", true)
+      .replace('text: "${Colors.ink}"', 'text: sourceName(Colors.ink) ?? "Unnamed"');
+    const root = rootSource(rootId, source);
+    const good = await compileImported(root, namedDependencies, cache, undefined, true);
+    expect(good.compiled.diagnostics).toEqual([]);
+    expect(isLastGoodDslDocument(good.compiled)).toBe(true);
+    const bad = await compileImported({ ...root, sourceRevision: root.sourceRevision + 1 },
+      dependencies(colors[0], "string", false), cache, undefined, true);
+    expect(isLastGoodDslDocument(bad.compiled)).toBe(false);
+    expect(bad.compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
   });
 
   it.each([

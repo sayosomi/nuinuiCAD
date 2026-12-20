@@ -97,6 +97,8 @@ export type AdditionalScalarInitializer = {
   computedSource?: DslStatement;
   /** Exact Source slice such as a value-for body or construction input, not a synthesized Record field. */
   sourceAuthoredExpression?: "valueForBody" | "valueForBound" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault" | "scalarCarry";
+  /** An explicit, direct record field, not a default or a projected leaf. */
+  directAuthoredRecordField?: true;
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
   /** Embedded scalar expressions may have a result type distinct from the
@@ -965,6 +967,8 @@ export const analyzeTypedDeclarations = ({
       ...(initializer.sourceStatementIndex === undefined ? {} : { sourceStatementIndex: initializer.sourceStatementIndex }),
       ...(initializer.computedReceiver ? { computedReceiver: initializer.computedReceiver, computedSource: initializer.computedSource } : {}),
       ...(initializer.ast ? { ast: initializer.ast } : {}),
+      ...(initializer.authoredFieldArgument && (initializer.fieldPath?.length ?? 1) === 1
+        ? { directAuthoredRecordField: true as const } : {}),
       ...(initializer.authoredFieldArgument ? { sourceAuthoredExpression: "recordFieldArgument" as const }
         : initializer.authoredFieldDefault ? { sourceAuthoredExpression: "recordFieldDefault" as const } : {}),
       ...(initializer.recordControlFlowProjection
@@ -1273,7 +1277,12 @@ export const analyzeTypedDeclarations = ({
     const additional = additionalInitializerByBindingId.get(binding.id);
     const resolved = resolvedByBindingId.get(binding.id) ?? [];
     const authored = unwrapScalarInitializer(parsed.ast);
-    const publicName = !additional && (authored.kind === "reference" || authored.kind === "referenceAccess")
+    const fieldScopes = additional?.directAuthoredRecordField ? sourceNamespace?.scopeIndex : undefined;
+    const fieldScopeId = fieldScopes?.scopeOfStatement.get(binding.statementIndex);
+    const fieldScope = fieldScopeId ? fieldScopes?.scopes.get(fieldScopeId) : undefined;
+    const recordField = binding.declaredType?.kind === "string" &&
+      (fieldScope?.kind === "root" || (fieldScope?.kind === "group" && fieldScope.parentId === fieldScopes?.rootScopeId));
+    const publicName = (!additional || recordField) && (authored.kind === "reference" || authored.kind === "referenceAccess")
       ? authoredPublicScalarSourceName?.(binding.statementIndex, authored.span) : undefined;
     const inputSlot = !additional && authored.kind === "geometryProperty" && !authored.occurrenceIndex &&
       authored.property.startsWith("input.")
@@ -1282,7 +1291,7 @@ export const analyzeTypedDeclarations = ({
       ? inputSlot.resolution.bindingId : null;
     const origin = publicName !== undefined ? { kind: "name" as const, name: publicName }
       : inputBindingId ? { kind: "alias" as const, bindingId: inputBindingId }
-      : additional?.sourceAuthoredExpression === "numericConstructionInput"
+      : recordField || additional?.sourceAuthoredExpression === "numericConstructionInput"
         ? classifyScalarInitializer(parsed.ast, null, node => node.kind === "reference" &&
             !node.localArgumentDotSpan && resolved.length === 1 && resolved[0]?.kind === "resolved"
           ? { kind: "alias", bindingId: resolved[0].binding.id } : undefined)
