@@ -97,7 +97,7 @@ export type AdditionalScalarInitializer = {
   computedSource?: DslStatement;
   /** Exact Source slice such as a value-for body or construction input, not a synthesized Record field. */
   sourceAuthoredExpression?: "valueForBody" | "valueForBound" | "numericConstructionInput" | "recordFieldArgument" | "recordFieldDefault" | "scalarCarry";
-  /** An explicit, direct record field, not a default or a projected leaf. */
+  /** A direct constructor field, not a record definition template or a projected leaf. */
   directAuthoredRecordField?: true;
   /** Prepared projected ASTs are used only for record field backing slots. */
   ast?: ScalarExpressionAst;
@@ -967,7 +967,7 @@ export const analyzeTypedDeclarations = ({
       ...(initializer.sourceStatementIndex === undefined ? {} : { sourceStatementIndex: initializer.sourceStatementIndex }),
       ...(initializer.computedReceiver ? { computedReceiver: initializer.computedReceiver, computedSource: initializer.computedSource } : {}),
       ...(initializer.ast ? { ast: initializer.ast } : {}),
-      ...(initializer.authoredFieldArgument && (initializer.fieldPath?.length ?? 1) === 1
+      ...((initializer.authoredFieldArgument || initializer.authoredFieldDefault) && (initializer.fieldPath?.length ?? 1) === 1
         ? { directAuthoredRecordField: true as const } : {}),
       ...(initializer.authoredFieldArgument ? { sourceAuthoredExpression: "recordFieldArgument" as const }
         : initializer.authoredFieldDefault ? { sourceAuthoredExpression: "recordFieldDefault" as const } : {}),
@@ -1141,7 +1141,7 @@ export const analyzeTypedDeclarations = ({
         if (reference.name === "self") diagnostics.push(compileDiagnostic(spans, statement, reference.span,
           "record-computed-bare-self", "計算フィールドでは self をフィールドへの参照としてのみ使用できます。"));
       }
-      const members = (!additional || additional.sourceAuthoredExpression && additional.sourceAuthoredExpression !== "recordFieldDefault")
+      const members = (!additional || additional.sourceAuthoredExpression)
         ? authoredScalarMembers?.(sourceStatementIndexFor(binding)) : undefined;
       const ordinary = !additional || additional.sourceAuthoredExpression === "recordFieldArgument"
         ? authoredOrdinaryMembers?.(sourceStatementIndexFor(binding)) : undefined;
@@ -1283,7 +1283,7 @@ export const analyzeTypedDeclarations = ({
     const recordField = binding.declaredType?.kind === "string" &&
       (fieldScope?.kind === "root" || (fieldScope?.kind === "group" && fieldScope.parentId === fieldScopes?.rootScopeId));
     const publicName = (!additional || recordField) && (authored.kind === "reference" || authored.kind === "referenceAccess")
-      ? authoredPublicScalarSourceName?.(binding.statementIndex, authored.span) : undefined;
+      ? authoredPublicScalarSourceName?.(sourceStatementIndexFor(binding), authored.span) : undefined;
     const inputSlot = !additional && authored.kind === "geometryProperty" && !authored.occurrenceIndex &&
       authored.property.startsWith("input.")
       ? additionalRecordPropertyResolver?.({ statementIndex: binding.statementIndex, node: authored }) : undefined;
@@ -1291,6 +1291,8 @@ export const analyzeTypedDeclarations = ({
       ? inputSlot.resolution.bindingId : null;
     const origin = publicName !== undefined ? { kind: "name" as const, name: publicName }
       : inputBindingId ? { kind: "alias" as const, bindingId: inputBindingId }
+      : recordField && additional?.sourceAuthoredExpression === "recordFieldDefault"
+        ? authored.kind === "stringLiteral" ? { kind: "anonymous" as const } : undefined
       : recordField || additional?.sourceAuthoredExpression === "numericConstructionInput"
         ? classifyScalarInitializer(parsed.ast, null, node => node.kind === "reference" &&
             !node.localArgumentDotSpan && resolved.length === 1 && resolved[0]?.kind === "resolved"

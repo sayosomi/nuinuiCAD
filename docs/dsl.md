@@ -34,7 +34,7 @@ Choice values use
 
 A direct record constructor in the file or a single static Group can read a
 public Module string const: `const Colors: ColorSet = ColorSet(ink: Palette.Tone)`.
-Here `ink` is a required `string` field without a default and `Tone` must be a
+Here `ink` is a required `string` field and `Tone` must be a
 public non-optional `string` const of the preceding instance, including a
 Module from a current saved import. Fixed-color reads have the additional
 restrictions in the Style section.
@@ -286,10 +286,14 @@ text Caption[LabelInk] = label(anchor: (0, 0), text: "${Colors.ink}")
 ```
 
 The file or a single static Group may use this direct record form. The
-required `string` field must be supplied explicitly, without a declared
-default. It may contain the fixed hex literal or an existing public palette
-const such as `Palette.Tone` from a current saved import. Expressions and
-optional or copied values are not fixed colors. Width and opacity keep their
+required `string` field can use an explicit value or a default from a record
+defined at file scope in the same file. For example, use
+`record ColorSet(ink: string = Palette.Tone)` and then `ColorSet()` after
+declaring the file-scope palette instance. The selected value must be a fixed
+hex literal or a public palette const such as `Palette.Tone` from a current
+saved import. An explicit value overrides the default; defaults resolve at
+the definition and overrides at the call. Expressions and optional or copied
+values are not fixed colors. Width and opacity keep their
 existing rules.
 
 <!-- dsl-example: compile-success -->

@@ -84,10 +84,12 @@ or public slot as a string. It does not evaluate the referenced value or
 create an evaluation dependency. A named drawable can be disabled and still
 have a name. A string containing a name is not a reference.
 
-For a required string field initialized explicitly on a file-scope or direct Group
-`const` record, `sourceName(Colors.ink) ?? ""` reads the initializer’s source
-name instead of its string value. For `ink: Palette.DMC300`, the name is
-`"DMC300"`. A literal or calculation in the field has no name.
+For a direct required string field of a file-scope or direct Group
+`const` record, `sourceName(Colors.ink) ?? ""` reads the selected initializer's
+source name instead of its string value. For `ink: Palette.DMC300`, the name
+is `"DMC300"`. An omitted field using the default `ink: string = Palette.DMC300`
+in a file-scope record in the same file also reads that name. A literal or
+calculation in the field has no name.
 
 `sourceName(ref)` returns an optional string. A named scalar initialized by a
 literal gives its own name; a simple alias follows the original binding.

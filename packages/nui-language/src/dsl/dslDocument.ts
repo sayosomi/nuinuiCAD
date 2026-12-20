@@ -93,6 +93,7 @@ import { inlineRecordCollectionMemberId, parseRecordConstructorFields } from "./
 import { buildRootGeometryValueProgram } from "./moduleGeometryValueProgram";
 import { compileModuleScalarRuntime, indexedRecordFieldPaths, lowerExpression, moduleRecordCollectionBinderFieldIdForPath, moduleRecordExportFieldBindingIdFor, moduleScalarBindingIdFor, moduleScalarExportBindingSeeds, type ModuleScalarRuntimeCompilation } from "../scalars/moduleScalarRuntime";
 import {
+  recordDefaultKeyFor,
   recordFieldContentsCollectionValueIdFor,
   recordFieldCollectionValueIdFor,
   recordScalarBindingIdFor,
@@ -4641,6 +4642,46 @@ const compileDslDocumentInternal = (
         records.push(...mapped.body.references);
         mappedScalarReferencesByStatementIndex.set(mapped.statementIndex, records);
       }
+      const provenRecordPublicStringReferences = (
+        statementIndex: number, raw: string, valueSpan: { start: number; end: number },
+        expression: ModuleScalarExpressionSemantic | null | undefined
+      ) => {
+        if (expression?.type?.kind !== "string" || expression.ast.kind !== "referenceAccess" ||
+            expression.references.length !== 1) return [];
+        const reference = expression.references[0]!;
+        const target = reference.target;
+        if (!reference.authoredMember || reference.resolution !== "resolved" ||
+            reference.span.start !== valueSpan.start || reference.span.end !== valueSpan.end ||
+            target?.kind !== "deferredModuleScalarExport" || target.declaredType.kind !== "string") return [];
+        const authored = parseDslAuthoredGeometryOperandReference(raw);
+        const member = authored?.postfix?.length === 1 ? authored.postfix[0] : undefined;
+        if (!authored || member?.kind !== "member" || member.optional || member.name !== target.exportName) return [];
+        const receiver = resolveSourcePublicModuleMemberReceiver(sourceLexicalNamespace, statementIndex,
+          authored.path, moduleSemanticCompilation, moduleRuntimeContext);
+        if (!receiver || receiver.instance.statementId !== target.instanceStatementId ||
+            receiver.instance.statementIndex !== target.instanceStatementIndex ||
+            (target.instanceIdentity && (target.instanceIdentity.documentId !== receiver.instance.documentId ||
+              target.instanceIdentity.localIdentity !== receiver.instance.statementId))) return [];
+        const proof = resolveSourcePublicStringConst(sourceLexicalNamespace, receiver, member.name);
+        return proof?.slot.targetStatementId === target.exportedStatementId &&
+          proof.slot.targetStatementIndex === target.exportedStatementIndex &&
+          (!target.exportedIdentity || (target.exportedIdentity.documentId === (proof.documentId ?? proof.definition.documentId) &&
+            target.exportedIdentity.localIdentity === proof.slot.targetStatementId)) ? [reference] : [];
+      };
+      const authoredRecordDefaultReferences = (statementIndex: number) => {
+        if (options.moduleRuntimeContext && !moduleRuntimeContext?.valid) return [];
+        const scopes = sourceLexicalNamespace.scopeIndex;
+        if (scopes.scopeOfStatement.get(statementIndex) !== scopes.rootScopeId) return [];
+        const definition = sourceLexicalNamespace.recordSemanticAnalysis?.definitionsByStatementIndex.get(statementIndex);
+        if (!definition || parsed.statements[statementIndex]?.kind !== "recordDefinition") return [];
+        return definition.fields.flatMap(field => {
+          const initializer = field.defaultInitializer;
+          if (!initializer || field.type.kind !== "string") return [];
+          const resolved = moduleSemanticCompilation.recordDefaults?.get(recordDefaultKeyFor(definition.statementId, field.fieldIndex));
+          if (resolved?.value.kind !== "scalar" || (resolved.documentId && resolved.documentId !== moduleSemanticCompilation.documentId)) return [];
+          return provenRecordPublicStringReferences(statementIndex, initializer.text, initializer.span, resolved.value.expression);
+        });
+      };
       // Constructor fields already have authored member roles. Carry the proven
       // scalar site into the same typed initializer path as ordinary consts.
       const authoredRecordArgumentReferences = (statementIndex: number, id: StatementIdentity) => {
@@ -4663,28 +4704,8 @@ const compileDslDocumentInternal = (
           const expression = field.expression;
           if (field.defaultOrigin || field.expectedType.kind !== "string" ||
               field.field.recordStatementId !== type || expected?.name !== field.fieldName ||
-              expected.type.kind !== "string" || expected.defaultInitializer ||
-              expression?.type?.kind !== "string" || expression.ast.kind !== "referenceAccess" ||
-              expression.references.length !== 1) return [];
-          const reference = expression.references[0]!;
-          const target = reference.target;
-          if (!reference.authoredMember || reference.resolution !== "resolved" ||
-              reference.span.start !== field.valueSpan.start || reference.span.end !== field.valueSpan.end ||
-              target?.kind !== "deferredModuleScalarExport" || target.declaredType.kind !== "string") return [];
-          const authored = parseDslAuthoredGeometryOperandReference(field.value);
-          const member = authored?.postfix?.length === 1 ? authored.postfix[0] : undefined;
-          if (!authored || member?.kind !== "member" || member.optional || member.name !== target.exportName) return [];
-          const receiver = resolveSourcePublicModuleMemberReceiver(sourceLexicalNamespace, statementIndex,
-            authored.path, moduleSemanticCompilation, moduleRuntimeContext);
-          if (!receiver || receiver.instance.statementId !== target.instanceStatementId ||
-              receiver.instance.statementIndex !== target.instanceStatementIndex ||
-              (target.instanceIdentity && (target.instanceIdentity.documentId !== receiver.instance.documentId ||
-                target.instanceIdentity.localIdentity !== receiver.instance.statementId))) return [];
-          const proof = resolveSourcePublicStringConst(sourceLexicalNamespace, receiver, member.name);
-          return proof?.slot.targetStatementId === target.exportedStatementId &&
-            proof.slot.targetStatementIndex === target.exportedStatementIndex &&
-            (!target.exportedIdentity || (target.exportedIdentity.documentId === (proof.documentId ?? proof.definition.documentId) &&
-              target.exportedIdentity.localIdentity === proof.slot.targetStatementId)) ? [reference] : [];
+              expected.type.kind !== "string") return [];
+          return provenRecordPublicStringReferences(statementIndex, field.value, field.valueSpan, expression);
         });
       };
       const authoredScalarReferences = (statementIndex: number) => {
@@ -4694,7 +4715,7 @@ const compileDslDocumentInternal = (
         const drawableReferences = id ? moduleSemanticCompilation.rootElementScalarExpressionsByStatementId.get(id)
           ?.flatMap(entry => entry.expression.references) : undefined;
         return [...site?.expression.references ?? [], ...drawableReferences ?? [], ...mappedScalarReferencesByStatementIndex.get(statementIndex) ?? [],
-          ...(id ? authoredRecordArgumentReferences(statementIndex, id) : [])]
+          ...(id ? [...authoredRecordArgumentReferences(statementIndex, id), ...authoredRecordDefaultReferences(statementIndex)] : [])]
           .filter(ref => ref.authoredMember && (ref.resolution === "resolved" || ref.blockedAuthoredMember));
       };
       const additionalBindingResolver: SourceNamespaceBindingResolver = (name, statementIndex, scopeId) => {
@@ -5092,8 +5113,8 @@ const compileDslDocumentInternal = (
         authoredPublicScalarSourceName: options.stagedRootScalarReferenceRoles ? (statementIndex, span) => {
           const id = stableStatementIdByIndex.get(statementIndex);
           const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
-          const references = site?.expression.references ?? (id && moduleSemanticCompilation.rootRecordValuesByStatementId.has(id)
-            ? authoredRecordArgumentReferences(statementIndex, id) : []);
+          const references = site?.expression.references ?? (id
+            ? [...authoredRecordArgumentReferences(statementIndex, id), ...authoredRecordDefaultReferences(statementIndex)] : []);
           const reference = references.find(row => row.span.start === span.start && row.span.end === span.end &&
             row.authoredMember && row.resolution === "resolved" && row.target?.kind === "deferredModuleScalarExport");
           return reference?.target?.kind === "deferredModuleScalarExport" ? reference.target.exportName : undefined;

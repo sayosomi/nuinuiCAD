@@ -32,6 +32,12 @@ record was defined, not where the constructor is called. Every default is
 statically checked, but only omitted fields select their default at runtime.
 Defaults do not make the fields visible to each other as names.
 
+For a file-scope record, a required string default can read a public string
+const of a preceding palette instance in the same file, including an instance
+of a saved imported Module. For example, define
+`record ColorSet(ink: string = Palette.Tone)`, then use `ColorSet()`.
+An explicit `ink` overrides it and resolves in the caller's scope.
+
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
