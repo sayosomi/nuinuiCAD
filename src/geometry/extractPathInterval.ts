@@ -334,12 +334,25 @@ function tangentOnJoinedSegments(
   if (!a) return tangentFailure("off-source");
   if (hasCubic && !b && a.parameter === undefined || a.at === "interior" && !allLines &&
       a.parameter === undefined && (segments[a.index]!.kind !== "arc" || allArcs || hasCubic)) return tangentFailure("unsupported-segments");
-  const first = tangentDirection(segments[a.index]!, a);
+  const firstSegment = segments[a.index]!;
+  const first = tangentDirection(firstSegment, a);
   if (typeof first === "string") return tangentFailure(first);
   if (b) {
-    const second = tangentDirection(segments[b.index]!, b);
+    const secondSegment = segments[b.index]!;
+    const second = tangentDirection(secondSegment, b);
     if (typeof second === "string") return tangentFailure(second);
-    const same = sameTangentDirection(first, second);
+    let same: boolean | undefined;
+    if (firstSegment.kind === "arc" && secondSegment.kind === "arc" &&
+        sameTangentPoint(firstSegment.center, secondSegment.center) && firstSegment.radius === secondSegment.radius) {
+      // The proven shared endpoint has one radial on this circle. The sweep
+      // sign orients it; a rounded reconstruction of an angle is not evidence.
+      const x = p.x - firstSegment.center.x, y = p.y - firstSegment.center.y;
+      if (Number.isFinite(x) && Number.isFinite(y) && (x !== 0 || y !== 0)) {
+        same = (firstSegment.sweepAngleDeg > 0) === (secondSegment.sweepAngleDeg > 0);
+      }
+    } else {
+      same = sameTangentDirection(first, second);
+    }
     if (same === undefined) return tangentFailure("unsupported-membership");
     if (!same) return tangentFailure("ambiguous-direction");
   }

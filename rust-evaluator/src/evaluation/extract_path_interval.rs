@@ -762,10 +762,36 @@ fn tangent_on_joined_segments(
     {
         return Err(error("unsupported-segments"));
     }
-    let first = tangent_direction(&segments[a.index], a)?;
+    let first_segment = &segments[a.index];
+    let first = tangent_direction(first_segment, a)?;
     if let Some(b) = b {
-        let second = tangent_direction(&segments[b.index], b)?;
-        match same_tangent_direction(&first, &second) {
+        let second_segment = &segments[b.index];
+        let second = tangent_direction(second_segment, b)?;
+        let same = if first_segment["kind"] == "arc" && second_segment["kind"] == "arc" {
+            let center = point_field(first_segment, "center").ok_or_else(invalid)?;
+            let other_center = point_field(second_segment, "center").ok_or_else(invalid)?;
+            if same_tangent_point(center, other_center)
+                && field(first_segment, "radius").ok_or_else(invalid)?
+                    == field(second_segment, "radius").ok_or_else(invalid)?
+            {
+                // The proven shared endpoint has one radial on this circle.
+                // The sweep sign orients it without comparing rounded angles.
+                let (x, y) = (p.x - center.x, p.y - center.y);
+                if x.is_finite() && y.is_finite() && (x != 0.0 || y != 0.0) {
+                    Some(
+                        (field(first_segment, "sweepAngleDeg").ok_or_else(invalid)? > 0.0)
+                            == (field(second_segment, "sweepAngleDeg").ok_or_else(invalid)? > 0.0),
+                    )
+                } else {
+                    None
+                }
+            } else {
+                same_tangent_direction(&first, &second)
+            }
+        } else {
+            same_tangent_direction(&first, &second)
+        };
+        match same {
             Some(true) => (),
             Some(false) => return Err(error("ambiguous-direction")),
             None => return Err(error("unsupported-membership")),
