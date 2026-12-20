@@ -38613,3 +38613,154 @@ it.each((["start", "end"] as const).flatMap(endpoint =>
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+const borrowedEdgeSource = (body: string, saved = false) => [
+  "nui 1",
+  ...(saved ? ['import "./library.nui" as lib'] : []),
+  "module Demo(Borrowed: path) {",
+  "  line Local = segment(start: (8,-5), end: (8,5))",
+  "  point Marker = coordinate(x: 4, y: 2)",
+  ...body.split("\n").map(line => "  " + line),
+  "}",
+  "line Caller = segment(start: (0,0), end: (10,0))",
+  "example {",
+  ...(saved ? ["  instance Saved = lib::Seed()"] : []),
+  "  instance First = Demo(Borrowed: Caller)",
+  "  instance Second = Demo(Borrowed: Caller)",
+  "}", ""
+].join("\n");
+
+it.each((["ja", "en"] as const).flatMap(locale => [false, true].map(saved => ({ locale, saved }))))(
+  "#2753 publishes exact borrowed edge target diagnostics ($locale, saved graph $saved)", async ({ locale, saved }) => {
+  mocks.displayLanguage = locale;
+  const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2753-")));
+  const path = join(directory, "borrow.nui");
+  const body = "edge [\n  Borrowed#end,\n  Local#start\n](index: 0)";
+  const original = borrowedEdgeSource(body, saved);
+  const ownership = "module-geometry-parameter-mutation";
+  const incompatible = "transformation-target-kind-incompatible";
+  const unresolved = "unresolved-transformation-target";
+  const cases = [
+    { body, marked: ["Borrowed#end"], codes: [ownership] },
+    { body: "edge [Borrowed, Local](index: 0)", marked: ["Borrowed"], codes: [ownership, incompatible] },
+    { body: "edge [Borrowed#end, Marker#start](index: 0)", marked: ["Borrowed#end"], codes: [ownership, incompatible] },
+    { body: "edge [Borrowed#end, Missing#start](index: 0)", marked: ["Borrowed#end"],
+      codes: [ownership, unresolved, incompatible], unresolvedTarget: "Missing#start" },
+    { body: "edge [Borrowed#end, Local#start[0]](index: 0)", marked: ["Borrowed#end"],
+      retained: "malformed-transformation-target" },
+    { body: "edge [Borrowed#end, Borrowed#start](index: 0)", marked: ["Borrowed#end", "Borrowed#start"],
+      codes: [ownership, ownership] },
+    { body: "line Owned = join(paths: [Borrowed])\nedge [Owned#end, Local#start](index: 0)", marked: [], codes: [] },
+    { body: "point Else = offset(from: Missing,dx:0,dy:0)", marked: [], codes: ["module-undefined-geometry-reference"] }
+  ];
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    if (saved) await writeFile(join(directory, "library.nui"), "nui 1\nexport module Seed() {\n point Origin = coordinate(x:1,y:1)\n}\n");
+    await writeFile(path, original);
+    const doc = documentFor(path, `file://${path}`, original);
+    doc.languageId = "nui";
+    const native = doc as unknown as vscode.TextDocument;
+    const editor = editorFor(doc);
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const diagnostics = mocks.diagnosticCollections.find(value => value.name === "nuinuiCAD")!;
+    for (const entry of cases) {
+      const source = borrowedEdgeSource(entry.body, saved);
+      if (doc.getText() !== source) {
+        doc.setSourceText(source);
+        doc.version += 1;
+        doc.isDirty = true;
+        emitDocumentChange(doc);
+      }
+      const published = await vi.waitFor(() => {
+        expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", documentVersion: doc.version });
+        const rows = diagnostics.entries.get(native.uri.toString()) as readonly vscode.Diagnostic[] | undefined;
+        if (!rows) throw new Error("Missing current Source diagnostics");
+        return rows;
+      });
+      if (entry.codes) {
+        const expected = entry.codes.map(code => saved && code === "module-undefined-geometry-reference"
+          ? "module-semantic-invalid" : code);
+        expect(published.map(row => row.code).sort(), entry.body).toEqual(expected.sort());
+      }
+      if (entry.retained) expect(published.some(row => row.code === entry.retained)).toBe(true);
+      // In a saved graph the parser error prevents Module ownership analysis;
+      // the original malformed operand must still be published.
+      const marked = saved && entry.retained ? [] : entry.marked;
+      const borrowed = published.filter(row => row.code === ownership);
+      const spanOf = (row: vscode.Diagnostic) => source.slice(doc.offsetAt(row.range.start), doc.offsetAt(row.range.end));
+      expect(borrowed.map(spanOf), entry.body).toEqual(marked);
+      for (const [index, row] of borrowed.entries()) {
+        const target = marked[index];
+        expect(row.message).toBe(locale === "ja" ? `geometry Module parameter「${target}」はここでは変更できません。`
+          : `Geometry Module parameter '${target}' cannot be mutated here.`);
+      }
+      const unresolvedRows = published.filter(row => row.code === unresolved);
+      expect(unresolvedRows).toHaveLength(entry.unresolvedTarget ? 1 : 0);
+      if (entry.unresolvedTarget) expect(unresolvedRows[0]!.message).toContain(entry.unresolvedTarget);
+      expect(doc.getText()).toBe(source);
+      expect(await readFile(path, "utf8")).toBe(original);
+      expect(editor.edit).not.toHaveBeenCalled();
+    }
+  } finally {
+    context?.subscriptions.forEach(item => item.dispose?.());
+    await rm(directory, {recursive:true,force:true});
+  }
+});
+
+it.each([
+  { targets: "Borrowed#end", borrowed: true, unresolved: undefined },
+  { targets: "Borrowed#end, Local#start, Local#end", borrowed: true, unresolved: undefined },
+  { targets: "Borrowed[0]#end, Local#start", borrowed: false, unresolved: "Borrowed[0]#end" },
+  { targets: "::Borrowed#end, Local#start", borrowed: false, unresolved: "::Borrowed#end" }
+])("#2753 keeps genuine edge arity or selector rejection without emitting a recipe ($targets)", ({ targets, borrowed, unresolved }) => {
+  const compiled = compileDslDocument(borrowedEdgeSource(`edge [${targets}](index: 0)`), {
+    stagedRootScalarReferenceRoles: true
+  });
+  expect(compiled.document).toBeNull();
+  expect(compiled.transformationRecipes ?? []).toEqual([]);
+  expect(compiled.runtimeTransformationRecipes ?? []).toEqual([]);
+  expect(compiled.diagnostics.map(row => row.code)).toEqual([
+    borrowed ? "module-geometry-parameter-mutation" : "unresolved-transformation-target",
+    "transformation-target-kind-incompatible"
+  ]);
+  if (borrowed) expect(compiled.diagnostics[1]?.message).toContain("target 数");
+  if (unresolved) expect(compiled.diagnostics[0]?.presentation?.parameters).toEqual({ target: unresolved });
+});
+
+it("#2753 real Rust keeps reads and owned edge writes separate from the caller", async () => {
+  const client = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+  });
+  try {
+    for (const [body, formerEnd, movedName] of [
+      ["point Read = offset(from: Borrowed#end, dx: 2, dy: 3)", -5, null],
+      ["line Owned = join(paths: [Borrowed])\nedge [Owned#end, Local#start](index: 0)", 0, "Owned"],
+      ["group Inner {\n  line Borrowed = segment(start:(0,0),end:(10,0))\n  edge [Borrowed#end, Local#start](index: 0)\n}", 0, "Borrowed"]
+    ] as const) {
+      const compiled = compileDslDocument(borrowedEdgeSource(body), { stagedRootScalarReferenceRoles: true });
+      expect(compiled.diagnostics).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Missing the executable owned Source");
+      const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+      const run = await client.evaluate(compiled.document.elements, options);
+      expect(run.errors).toEqual([]);
+      const caller = run.computedGeometry.filter(row => row.name === "Caller");
+      expect(caller).toEqual([expect.objectContaining({ start: expect.objectContaining({ x: 0, y: 0 }),
+        end: expect.objectContaining({ x: 10, y: 0 }) })]);
+      const local = run.computedGeometry.filter(row => row.name === "Local");
+      expect(local).toHaveLength(2);
+      for (const row of local) expect(row).toMatchObject({ start: { x: 8, y: formerEnd }, end: { x: 8, y: 5 } });
+      if (movedName) {
+        const moved = run.computedGeometry.filter(row => row.name === movedName);
+        expect(moved).toHaveLength(2);
+        for (const row of moved) expect(row).toMatchObject({ end: { x: 8, y: 0 } });
+      } else {
+        const read = run.computedGeometry.filter(row => row.name === "Read");
+        expect(read).toHaveLength(2);
+        for (const row of read) expect(row).toMatchObject({ kind: "point", x: 12, y: 3 });
+      }
+    }
+  } finally {
+    await client.dispose();
+  }
+});

@@ -5834,6 +5834,7 @@ const compileDslDocumentInternal = (
         diagnostic.code === "source-reference-undefined" ||
         (diagnostic.logicalSpan !== undefined && diagnostic.statementIndex !== undefined &&
           (finalIndependentDiagnostics?.has(diagnostic) === true ||
+            (diagnostic.code === "module-geometry-parameter-mutation" && diagnostic.exactSpanOnly === true) ||
             isPublicOutputLayerDiagnostic(diagnostic) ||
             diagnostic.code === "module-undefined-export" || diagnostic.code === "module-private-member" ||
             diagnostic.code === "module-geometry-type-mismatch")))

@@ -612,9 +612,15 @@ beforeAll(() => {
         expect(compiled.runtimeTransformationRecipes ?? []).toEqual([]);
         return;
       }
-      expect(codes).toContain(form === "parameter"
-        ? "module-geometry-parameter-mutation" : "unresolved-transformation-target");
-      expect(codes).toContain("transformation-target-kind-incompatible");
+      if (form === "parameter") {
+        expect(codes).toEqual(["module-geometry-parameter-mutation"]);
+        const diagnostic = compiled.diagnostics[0]!;
+        expect(diagnostic.presentation?.parameters).toEqual({ target: selector });
+        expect(diagnostic.physicalSpan?.segments.map(span => lines.slice(span.from, span.to))).toEqual([selector]);
+      } else {
+        expect(codes).toContain("unresolved-transformation-target");
+        expect(codes).toContain("transformation-target-kind-incompatible");
+      }
       expect(compiled.document).toBeNull();
       expect(compiled.runtimeTransformationRecipes?.filter(recipe => recipe.construction === "edge") ?? []).toEqual([]);
     }
