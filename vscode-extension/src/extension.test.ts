@@ -24,7 +24,7 @@ import { sourceTestPanel, sourceTestPosition } from "./sourceEditorTestFixture";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, inject, it, onTestFailed, vi, type Mock } from "vitest";
+import { afterEach, describe, expect, inject, it, onTestFailed, onTestFinished, vi, type Mock } from "vitest";
 import { AutomationDocument, compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   compileDslDocument,
@@ -506,6 +506,7 @@ vi.mock("vscode", () => {
     dispose = vi.fn();
   }
   return {
+    QuickPickItemKind: { Separator: -1, Default: 0 },
     env: {
       clipboard: { writeText: mocks.writeReferenceClipboard },
       get language() {
@@ -25924,7 +25925,7 @@ it("#2161 classifies every native and hidden command registration", async () => 
     "Canvas menu mutation": "webview.duplicateAsSnapshot",
     "Single proof": "copyCanvasReference goToSourceDefinition",
     "Selection": "clearCanvasSelection selectParentGroup selectInstance",
-    "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup convertPointToCoordinate shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber",
+    "Source": "revealInCanvas pickReferenceFromCanvas replaceGeometryReferences moveElementToGroup convertPointToCoordinate shortenReference expandReference convertGeometryToConst convertConstToDrawableGeometry stepSourceValueForward stepSourceValueBackward showEvaluationResult generateRandomNumber copySourceGeometryReference",
     "Open/find": "openCanvas findUnusedItems",
     "Output": "openOutputPreview revealInOutputPreview outputPreviewUndo outputPreviewRedo resetOutputPreviewView fitOutputPreview clearOutputPreviewFocus exportCurrentOutput",
     "Canvas history/view/create": "canvasUndo canvasRedo zoomInCanvas zoomOutCanvas resetCanvasView fitDrawing toggleCanvasPointNames toggleCanvasGeometryNames toggleCanvasDirectionArrows toggleCanvasFills toggleCanvasDraggableTargets toggleCanvasElementNames toggleCanvasPoints toggleCanvasGridSnap toggleCanvasGrid configureCanvasGrid createFreePointAtPointer",
@@ -25936,8 +25937,8 @@ it("#2161 classifies every native and hidden command registration", async () => 
   const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
     contributes: { commands: Array<{ command: string }> };
   };
-  expect(manifestIds).toHaveLength(68);
-  expect(new Set(manifestIds).size).toBe(68);
+  expect(manifestIds).toHaveLength(69);
+  expect(new Set(manifestIds).size).toBe(69);
   expect(manifest.contributes.commands.map(item => item.command).sort()).toEqual([...manifestIds].sort());
   setup(false);
   const registered = mocks.registerCommand.mock.calls.map(([id]) => id).filter(id => typeof id === "string" && id.startsWith("nuinuiCAD."));
@@ -29120,11 +29121,39 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
       };
       const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
-      await receive({ type: "webviewReady" });
-      await vi.waitFor(() => {
-        const s = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
-        expect(s.status).toBe("current");
-      });
+      // Saved-graph preparation includes asynchronous dependency reads. Wait
+      // for the host's settled publication, not Vitest's default polling window.
+      const sourceVersion = doc.version;
+      const sourceUri = doc.uri.toString();
+      let diagnosticsSubscription: vscode.Disposable | undefined;
+      let stopWaiting: (() => void) | undefined;
+      onTestFinished(() => stopWaiting?.());
+      try {
+        const ready = new Promise<void>((resolve, reject) => {
+          stopWaiting = () => {
+            diagnosticsSubscription?.dispose();
+            diagnosticsSubscription = undefined;
+            reject(new Error("Registered fixture finished before diagnostics settled"));
+          };
+          const observe = () => {
+            const state = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+            if (doc.version !== sourceVersion || doc.uri.toString() !== sourceUri) {
+              reject(new Error("Registered fixture Source changed before diagnostics settled"));
+            } else if (state.documentVersion === sourceVersion) {
+              if (state.status === "current") resolve();
+              if (state.status === "unavailable") reject(new Error("Registered fixture diagnostics are unavailable"));
+            }
+          };
+          diagnosticsSubscription = host.onDiagnosticsChanged(uri => {
+            if (uri === sourceUri) observe();
+          });
+          observe();
+        });
+        await Promise.all([ready, receive({ type: "webviewReady" })]);
+      } finally {
+        diagnosticsSubscription?.dispose();
+        stopWaiting = undefined;
+      }
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
@@ -37480,6 +37509,221 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
     await rm(folder, { recursive: true, force: true });
   }
 }, 20_000);
+
+it.each(["pick", "cancel", "stale"] as const)("#2682 registered Source reference copy uses the exact private authored site (%s)", async mode => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-"));
+  const path = join(folder, "pattern.nui");
+  const source = [
+    "nui 1", "point Anchor = coordinate(x:90,y:0)",
+    "module Cut(P: point) {", "line Edge = segment(start:(0,0),end:(10,0))", "path Track = from(source:Edge)",
+    "group One {", "group Two {", "group Three {",
+    "line Edge = segment(start:(0,4),end:(10,4))", "path Track = from(source:Edge)",
+    "path ReadEdge = from(source:module::Edge)", "path ReadTrack = from(source:module::Track)",
+    "point Anchor = coordinate(x:3,y:4)", "point Use = offset(from: Anchor,dx:2,dy:0)",
+    "point Parameter = offset(from: P,dx:2,dy:0)", "}", "}", "}", "}",
+    "example {", "point First = coordinate(x:1,y:2)", "point Second = coordinate(x:8,y:7)",
+    "instance A = Cut(P: First)", "instance B = Cut(P: Second)",
+    "group Face {", "point Anchor = coordinate(x:12,y:4)", "line L = segment(start:First,end:Second)",
+    "line M = segment(start:Second,end:Anchor)",
+    "line Solo = mirrorCopy(axis1:First,axis2:Second,baseLines: [L])",
+    "line Multi = mirrorCopy(axis1:First,axis2:Second,baseLines: [L, M])", "}", "}"
+  ].join("\n");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const select = (token: string) => {
+      const at = doc.positionAt(source.indexOf(token));
+      editor.selection = { anchor: at, active: at, start: at, end: at };
+      editor.selections = [editor.selection];
+    };
+    select("from: Anchor");
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument))
+      .toMatchObject({ status: "current", documentVersion: doc.version }));
+    mocks.writeReferenceClipboard.mockClear();
+    mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => {
+      if (mode === "stale") select("from: P");
+      return mode === "cancel" ? undefined : items.find(item => item.text === "One::Two::Three::Anchor");
+    });
+    const copy = commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!;
+    await copy();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+    if (mode === "pick") {
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("One::Two::Three::Anchor");
+      select("from: P");
+      mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => items.find(item => item.text === "P"));
+      await copy();
+      for (const [needle, text] of [
+        ["Anchor = coordinate(x:3", "One::Two::Three::Anchor"], ["Anchor = coordinate(x:12", "Face::Anchor"],
+        ["baseLines: [L])", "Face::L"], ["M])", "Face::M"]
+      ]) {
+        select(needle);
+        mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => items.find(item => item.text === text));
+        await copy();
+        expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(text);
+      }
+      for (const target of ["Edge", "Track"]) {
+        const text = `module::${target}`;
+        for (const needle of [`source:${text}`, text]) {
+          select(needle);
+          mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => {
+            expect(items.flatMap(item => item.text === undefined ? [] : [item.text])).toEqual([text]);
+            return items.find(item => item.text === text);
+          });
+          await copy();
+          expect(mocks.writeReferenceClipboard).toHaveBeenLastCalledWith(text);
+        }
+      }
+      expect(mocks.writeReferenceClipboard.mock.calls).toEqual([
+        ["One::Two::Three::Anchor"], ["P"], ["One::Two::Three::Anchor"], ["Face::Anchor"], ["Face::L"], ["Face::M"],
+        ["module::Edge"], ["module::Edge"], ["module::Track"], ["module::Track"]
+      ]);
+      const lists = mocks.showQuickPick.mock.calls.length;
+      select("baseLines: [L, M])");
+      await copy();
+      expect(mocks.showQuickPick.mock.calls).toHaveLength(lists);
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(10);
+    } else {
+      expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+    }
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it.each([false, true])("#2682 registered saved generated endpoint and whole choice (stale=%s)", async stale => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-saved-"));
+  const path = join(folder, "pattern.nui");
+  const library = join(folder, "library.nui");
+  const provider = [
+    "nui 1", "export module Producer(Origin: point) {",
+    "line Base = segment(start:(0,0),end:(20,0))",
+    "transformCopy Copy(startPoint: Origin, parts:[Edge: Base])",
+    "export { Edge: Copy.Edge }", "}"
+  ].join("\n");
+  const source = [
+    "nui 1", 'import "./library.nui" as lib', "group G {",
+    "point AOrigin = coordinate(x:0,y:0)", "point BOrigin = coordinate(x:40,y:0)",
+    "instance A = lib::Producer(Origin:AOrigin)", "instance B = lib::Producer(Origin:BOrigin)", "point Use = offset(from: A.Edge#end,dx:2,dy:0)", "}"
+  ].join("\n");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(library, provider);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const at = doc.positionAt(source.indexOf("from: A.Edge"));
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument))
+      .toMatchObject({ status: "current", owner: "multi-document", documentVersion: doc.version }));
+    mocks.writeReferenceClipboard.mockClear();
+    mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => {
+      expect(items.flatMap(x => x.text ? [x.text] : [])).toEqual([
+        "::G::A.Edge#end", "G::A.Edge#end", "A.Edge#end", "::G::A.Edge"
+      ]);
+      if (stale) await writeFile(library, provider.replace("20,0", "22,0"));
+      return items.find(item => item.text === "::G::A.Edge");
+    });
+    await commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!();
+    expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+    expect(mocks.writeReferenceClipboard.mock.calls).toEqual(stale ? [] : [["::G::A.Edge"]]);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it("#2682 R1 registered labels, geometry-array members and symbolic parameter endpoint", async () => {
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2682-r1-"));
+  const path = join(folder, "source.nui");
+  const source = [
+    "nui 1", "point A = coordinate(x:0,y:0)", "point B = coordinate(x:20,y:0)",
+    "line L = segment(start:A,end:B)", "line N = segment(start:(0,5),end:(30,5))",
+    "const Measure: number = pathDistance(path:L,point1:A,point2:B)",
+    "const Nested: number = 2 + pathDistance(path: L,point1: A,point2: B)",
+    "const Inside: number = abs(pathDistance(path:  L,point1:  A,point2:  B))",
+    "const Origin: point = onLine(from:L#end,distance:5)",
+    "line Outline = polyline(points:[A, B],closed:false)",
+    "line Mixed = polyline(points:[A, (20,0)],closed:false)",
+    "module PointList(Points: point[]) {", "point Dummy = coordinate(x:1,y:2)", "}",
+    "module M(Edge: line, Edges: line[]) {", "group G1 {", "group G2 {", "group G3 {",
+    "line L = segment(start:(5,10),end:(10,10))",
+    "point C = onLine(from:Edge#end,distance:5)", "}", "}", "}", "}",
+    "example {", "instance Single = M(Edge:L,Edges: [L])", "instance Multiple = M(Edge:N,Edges: [L, N])",
+    "instance Mixed = PointList(Points: [A,  (20,0)])", "}"
+  ].join("\n");
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const select = (token: string, delta: number) => {
+      const offset = source.indexOf(token);
+      expect(offset).toBeGreaterThanOrEqual(0);
+      const at = doc.positionAt(offset + delta);
+      editor.selection = { anchor: at, active: at, start: at, end: at };
+      editor.selections = [editor.selection];
+    };
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument))
+      .toMatchObject({ status: "current", documentVersion: doc.version }));
+    const copy = commandHandlerFor("nuinuiCAD.copySourceGeometryReference")!;
+    for (const [token, delta, text] of [
+      ["path:L", 0, "::L"], ["path:L", 5, "::L"], ["point1:A", 0, "::A"], ["point2:B", 0, "::B"],
+      ["path: L", 0, "::L"], ["path: L", 6, "::L"], ["point1: A", 0, "::A"],
+      ["path:  L", 0, "::L"], ["point1:  A", 0, "::A"],
+      ["[A, (20,0)]", 1, "::A"], ["[A,  (20,0)]", 1, "::A"],
+      ["from:L#end", 0, "::L#end"], ["from:L#end", 5, "::L#end"],
+      ["[A, B]", 1, "::A"], ["[A, B]", 4, "::B"],
+      ["Edges: [L]", 0, "::L"], ["Edges: [L]", 8, "::L"],
+      ["[L, N]", 1, "::L"], ["[L, N]", 4, "::N"],
+      ["from:Edge#end", 0, "Edge#end"], ["from:Edge#end", 5, "Edge#end"]
+    ] as const) {
+      mocks.showQuickPick.mockClear();
+      mocks.writeReferenceClipboard.mockClear();
+      select(token, delta);
+      mocks.showQuickPick.mockImplementation(async (items: readonly { text?: string }[]) => items.find(item => item.text === text));
+      await copy();
+      expect.soft(mocks.showQuickPick, `${token}:${delta}`).toHaveBeenCalledExactlyOnceWith(
+        expect.any(Array), expect.objectContaining({ ignoreFocusOut: true })
+      );
+      expect.soft(mocks.writeReferenceClipboard, `${token}:${delta}`).toHaveBeenCalledExactlyOnceWith(text);
+      if (text === "Edge#end") {
+        const items = mocks.showQuickPick.mock.calls[0]?.[0] as readonly { text?: string }[] | undefined;
+        expect.soft(items?.flatMap(item => item.text ? [item.text] : [])).toEqual(["Edge#end", "Edge"]);
+      }
+    }
+    for (const [token, delta] of [["points:[A, B]", 0], ["Edges: [L, N]", 0], ["distance:5", 0], ["points:[A, (20,0)]", 0],
+      ["[A, (20,0)]", 5], ["Points: [A,  (20,0)]", 0], ["[A,  (20,0)]", 6]] as const) {
+      mocks.showQuickPick.mockClear();
+      mocks.writeReferenceClipboard.mockClear();
+      select(token, delta);
+      await copy();
+      expect(mocks.showQuickPick).not.toHaveBeenCalled();
+      expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+    }
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
 
 describe("#2728 registered F2 for a saved Module Group", () => {
   const savedSource = [

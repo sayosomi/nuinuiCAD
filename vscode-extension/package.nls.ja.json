@@ -42,6 +42,7 @@
   "command.webview.hideCanvasGrid.title": "グリッドを非表示",
   "command.webview.canvasGridSettings.title": "グリッド設定…",
   "command.findUnusedItems.title": "未使用項目を検出",
+  "command.copySourceGeometryReference.title": "図形参照をコピー",
   "command.showEvaluationResult.title": "計算結果を表示",
   "command.generateRandomNumber.title": "ランダムな数値を生成",
   "command.canvasUndo.title": "nuinuiCAD: Canvasの遷移を元に戻す",

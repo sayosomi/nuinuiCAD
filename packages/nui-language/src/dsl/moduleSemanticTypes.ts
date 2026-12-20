@@ -636,6 +636,8 @@ export type ModuleGeometryBuiltinArgumentSemantic = {
   builtinName: string;
   argumentIndex: number;
   span: DslSpan;
+  /** Exact authored name of a checked named geometry argument. */
+  labelSpan?: DslSpan;
   expectedGeometryType: ModuleGeometryInterfaceType;
   endpointKey?: "start" | "end";
   reference: ModuleGeometryReferenceSemantic;
