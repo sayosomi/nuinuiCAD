@@ -232,6 +232,7 @@ export { compileDslLayerVisibilityValues } from "./dsl/dslLayerVisibility";
 export { compileDslLayerVisibilityCandidate, planDslLayerVisibilityEdit, planDslLayerVisibilityOperation, readDslLocalPublicLayerResetWitness, resolveDslLocalPublicLayerResetTarget } from "./dsl/dslLayerVisibilityEditQuery";
 export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLayerVisibilitySourceEdit, DslLocalPublicLayerResetWitness } from "./dsl/dslLayerVisibilityEditQuery";
 
+export { isOrdinaryExampleDistancePath } from "./dsl/moduleUnassignedReference";
 export { rootStageSlotForPick } from "./dsl/dslRootStageUnassignedReference";
 
 export { isUnassignedScalarGeometryName } from "./dsl/dslAngleUnassignedReference";

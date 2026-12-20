@@ -112,7 +112,7 @@ import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenc
 import { isSavedRootAngleMarkerOwner, projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
-import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { examplePathDistanceSlotFor, resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { modifierConstReference, modifierPublicColorReference, modifierStylePaintRead } from "./dslModifierAuthoring";
@@ -1311,8 +1311,17 @@ const compileDslDocumentInternal = (
     });
   })() : [];
   const graphDraftContext = options.moduleRuntimeContext;
-  if (options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext &&
-      (!graphDraftContext.valid || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length ||
+  const graphDraftAllowed = options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext;
+  const examplePathDistances = new Map<number, GraphUnassignedReferenceTarget>();
+  if (graphDraftAllowed && normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) {
+    for (const [index, statement] of authored.statements.entries()) {
+      if (statement.kind !== "typedDeclaration") continue;
+      const slot = examplePathDistanceSlotFor(authored, graphDraftAllowed, index);
+      if (slot) examplePathDistances.set(index, slot);
+    }
+  }
+  if (graphDraftAllowed &&
+      (!graphDraftContext.valid || examplePathDistances.size || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length ||
         normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && authored.statements.some(statement =>
           statement.kind === "element" && statement.category === "line" && statement.construction === "segment" &&
           statement.enclosing && statement.attrs.some(attribute => attribute.key === "end" &&
@@ -1328,7 +1337,8 @@ const compileDslDocumentInternal = (
           : statement.kind === "extract" ? !extractHeadOwners.has(index)
             : statement.kind === "typedDeclaration" ? !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
               : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;
-        const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
+        const distance = examplePathDistances.get(index);
+        const slots = distance ? [distance] : resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
       }
       const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
@@ -1364,12 +1374,13 @@ const compileDslDocumentInternal = (
             if (diagnostic.severity !== "error" || diagnostic.line < statement.line ||
                 diagnostic.line > statement.endLine) return false;
             const span = diagnostic.physicalSpan;
-            return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference") &&
+            return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference" ||
+              diagnostic.code === "unexpected-token" && slots.some(slot => slot.examplePathDistance)) &&
               span?.sourceRevision === authored.sourceRevision && span.segments.length > 0 &&
               span.segments.every(segment => slots.some(slot => segment.from >= slot.range.from && segment.to <= slot.range.to)));
           });
         });
-        const draft = !invalidExampleOwner && projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, options,
+        const draft = !invalidExampleOwner && projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, targets, options,
           (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
         if (draft) {
           const projectedMap = draft.compiled.statementMap;

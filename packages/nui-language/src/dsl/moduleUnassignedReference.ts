@@ -1,3 +1,4 @@
+import { scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
 import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
 import { scalarTypesEqual } from "../scalars/types";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
@@ -28,6 +29,8 @@ export type GraphUnassignedReferenceTarget = {
   ordinaryExampleCandidatesOnly?: true;
   /** This anchor releases a Text label only after validating its runtime drawable. */
   textLabelAnchor?: true;
+  /** Example pathDistance uses ordinary authored operands in one exact saved-graph owner. */
+  examplePathDistance?: { enclosingStatementId: string; fixedOperandStatementIds: Readonly<Record<number, string>> };
 };
 
 /**
@@ -331,6 +334,107 @@ const resolveDirectExampleSegmentEnd = (
       source.normalizedSource.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
   return [{ label: "end", logicalSpan: { start: attribute.valueStart, end: attribute.valueEnd },
     physicalSpan, range, geometryInterface: "point", role: "geometry" }];
+};
+
+/** Only whole paths declared as an ordinary line in the Example are eligible.
+ * Open/closed status is subsequently checked on the exact evaluated geometry. */
+export const isOrdinaryExampleDistancePath = (statement: DslStatement): boolean =>
+  statement.kind === "element" && statement.category === "line" &&
+  (statement.construction === "segment" || statement.construction === "polyline");
+
+/** Prove one unassigned named operand of a private Example pathDistance. This
+ * is an editor-only Graph admission, not a general parser marker. */
+export const examplePathDistanceSlotFor = (
+  authored: ParseDslResult, context: ModuleRuntimeContext, index: number
+): GraphUnassignedReferenceTarget | undefined => {
+  const { graph, rootDocumentId } = context;
+  const root = context.documentFor(rootDocumentId);
+  const statement = authored.statements[index];
+  if (!root || !graph.valid || context.analysis.graph !== graph || root.source !== graph.rootSource ||
+      root.source.kind !== "root-current" || root.source.sourceRevision !== authored.sourceRevision ||
+      root.source.normalizedSource !== authored.sourceMap.source || root.statements !== authored.statements ||
+      statement?.kind !== "typedDeclaration" || statement.exported || statement.valueType?.kind !== "number" ||
+      statement.enclosing?.branch !== "then" || !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return;
+  const operands = scanUnassignedScalarGeometryCall(statement.initializer);
+  if (operands?.length !== 3) return;
+  const holes = operands.filter(operand => operand.arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
+  const missing = holes[0];
+  if (holes.length !== 1 || !missing || !missing.arg.key) return;
+
+  const exampleIndex = provenRootExampleBoundary(authored)?.openerIndex;
+  if (exampleIndex === undefined) return;
+  const exampleId = root.statementIdByStatementIndex.get(exampleIndex);
+  const ownerIndex = statement.enclosing.statementIndex;
+  const ownerId = root.statementIdByStatementIndex.get(ownerIndex);
+  const scopes = root.sourceLexicalNamespace.scopeIndex;
+  const ownerScope = scopes.scopeOfStatement.get(index);
+  if (!exampleId || !ownerId || !ownerScope) return;
+
+  // Follow only authored static Groups and verify each lexical parent against
+  // the source opener. Dynamic occurrences do not share an editable owner.
+  let openerIndex = ownerIndex;
+  let scopeId = ownerScope;
+  for (let depth = 0; ; depth++) {
+    const opener = authored.statements[openerIndex];
+    const scope = scopes.scopes.get(scopeId);
+    if (scope?.openingStatementIndex !== openerIndex) return;
+    if (openerIndex === exampleIndex) {
+      if (scope.kind !== "example" || scope.id !== `example:${exampleId}` || scope.parentId !== scopes.rootScopeId) return;
+      break;
+    }
+    if (depth === 2 || opener?.kind !== "group" || opener.enclosing?.branch !== "then" ||
+        scope.kind !== "group" || !scope.parentId ||
+        scope.id !== `group:${root.statementIdByStatementIndex.get(openerIndex)}`) return;
+    openerIndex = opener.enclosing.statementIndex;
+    scopeId = scope.parentId;
+  }
+
+  const usedSavedImport = root.moduleSemanticAnalysis.instances.some(instance => {
+    const call = root.statements[instance.statementIndex];
+    const dependency = instance.callee?.definitionIdentity?.documentId;
+    const alias = instance.authoredCalleeImport;
+    return call?.kind === "moduleInstance" && !call.enclosing && instance.calleeResolution === "resolved" &&
+      instance.identity?.documentId === rootDocumentId && instance.identity.localIdentity === instance.statementId &&
+      root.statementIdByStatementIndex.get(instance.statementIndex) === instance.statementId &&
+      dependency && alias && graph.dependencyFingerprints.has(dependency) && graph.edges.some(edge =>
+        edge.status === "resolved" && edge.importerDocumentId === rootDocumentId && edge.targetDocumentId === dependency &&
+        edge.importIdentity.localIdentity === alias.statementId);
+  });
+  if (!usedSavedImport) return;
+
+  const fixedOperandStatementIds: Record<number, string> = {};
+  for (const fixed of operands) {
+    if (fixed === missing) continue;
+    const reference = parseDslSourceReference(fixed.arg.value);
+    if (reference.kind !== "valid" || reference.reference.path.absolute || reference.reference.path.moduleBody ||
+        reference.reference.path.segments.length !== 1 || reference.reference.property !== null ||
+        reference.reference.occurrenceIndex !== null || reference.reference.postfix?.length) return;
+    const resolved = resolveSourceLexicalPath(root.sourceLexicalNamespace, index, reference.reference.path);
+    if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry" ||
+        resolved.declaration.scopeId !== ownerScope) return;
+    const operand = resolved.declaration.statement;
+    if (operand.kind !== "element" ||
+        (fixed.geometryInterface === "point" ? operand.category !== "point" : !isOrdinaryExampleDistancePath(operand)) ||
+        operand.extractPart || operand.exported || operand.enclosing?.branch !== "then" ||
+        operand.enclosing.statementIndex !== ownerIndex ||
+        root.statementIdByStatementIndex.get(resolved.declaration.statementIndex) !== resolved.declaration.statementId) return;
+    fixedOperandStatementIds[fixed.ordinal] = resolved.declaration.statementId;
+  }
+
+  const initializer = statement.payloadSpans?.initializer;
+  const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if (!initializer || !logical) return;
+  const { start, end } = missing.arg.valueSpan;
+  const logicalSpan = { start: initializer.start + start, end: initializer.start + end };
+  const physicalSpan = physicalSpanForLogicalRange(authored.sourceMap, logical, logicalSpan);
+  const range = physicalSpan?.segments[0];
+  if (!physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
+      !range || root.source.normalizedSource.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return;
+  return {
+    label: missing.arg.key, logicalSpan, physicalSpan, range, geometryInterface: missing.geometryInterface, role: "geometry",
+    structuredSlot: { index: missing.ordinal }, authoredExampleStatementId: exampleId, ordinaryExampleCandidatesOnly: true,
+    examplePathDistance: { enclosingStatementId: ownerId, fixedOperandStatementIds }
+  };
 };
 
 export const resolveGraphUnassignedReferences = (
