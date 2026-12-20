@@ -218,7 +218,10 @@ describe("#1761 canonical Canvas reference copy leaves", () => {
         .toBe(declaration.statementId);
     }
     expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("lip", "Outside").id)).toBeNull();
-    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("half").id)).toBeNull();
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("half").id)).toMatchObject({
+      kind: "geometry", sourceText: "face::box::Cut.half", moduleDefinitionScope: "Face"
+    });
+    expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("half", "Outside").id)).toBeNull();
     expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeId("left_top", "Outside").id)).toBeNull();
     expect(canvasModuleDefinitionReferenceCopyLeaf(compiled, "unknown")).toBeNull();
   });

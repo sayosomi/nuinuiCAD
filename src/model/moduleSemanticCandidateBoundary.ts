@@ -79,11 +79,12 @@ const definitionForOrigin = (
 const exportForOrigin = (origin: NonNullable<ReturnType<typeof originFor>>, context: ModuleSemanticCandidateContext) =>
   definitionForOrigin(origin, context)?.exports.find(entry => entry.exportedStatementId === origin.sourceStatementId);
 
-const wholeSourcePathExportMatches = (
+const wholeSourceGeometryExportMatches = (
   entry: NonNullable<ReturnType<typeof definitionForOrigin>>["exports"][number],
-  origin: NonNullable<ReturnType<typeof originFor>>
+  origin: NonNullable<ReturnType<typeof originFor>>,
+  interfaceType: "point" | "path"
 ): boolean => {
-  if (entry.kind !== "geometry" || entry.interfaceType !== "path") return false;
+  if (entry.kind !== "geometry" || entry.interfaceType !== interfaceType) return false;
   const target = entry.backingTarget;
   return target?.kind === "sourceGeometry" && !target.pointKey &&
     (!target.stagePath || (target.stagePath.length === 1 && target.stagePath[0] === "final")) &&
@@ -92,13 +93,15 @@ const wholeSourcePathExportMatches = (
 };
 
 /** Generated decl IDs can differ from their resolved export slot IDs. */
-export const isPrivateModuleSourcePathForCopy = (elementId: ElementId, context: ModuleSemanticCandidateContext): boolean => {
+export const isPrivateModuleSourceGeometryForCopy = (
+  elementId: ElementId, context: ModuleSemanticCandidateContext, interfaceType: "point" | "path"
+): boolean => {
   const origin = originFor(elementId, context);
   if (origin?.kind !== "moduleBody" || origin.instancePath.length !== 1) return false;
   const definition = definitionForOrigin(origin, context);
   return Boolean(definition && definition.statementId === origin.moduleDefinitionStatementId &&
     !definition.exports.some(entry => entry.exportedStatementId === origin.sourceStatementId ||
-      wholeSourcePathExportMatches(entry, origin)));
+      wholeSourceGeometryExportMatches(entry, origin, interfaceType)));
 };
 
 /** Copy in the caller's Example has no insertion anchor. Only a direct
@@ -127,7 +130,7 @@ export const exampleTransformCopyReference = (
   while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
   if (owner !== `module:${definition.statementId}`) return null;
 
-  const matches = definition.exports.filter(entry => wholeSourcePathExportMatches(entry, origin));
+  const matches = definition.exports.filter(entry => wholeSourceGeometryExportMatches(entry, origin, "path"));
   return matches.length === 1
     ? sourceReferenceBaseForProvenMember({ absolute: false, segments: [instance.name] }, matches[0]!.name, true)
     : null;
