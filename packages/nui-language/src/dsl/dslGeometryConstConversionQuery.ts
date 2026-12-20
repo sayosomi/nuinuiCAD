@@ -175,6 +175,20 @@ const conversionStatementOwners = (source: SourceSnapshot, compiled: CompiledDsl
   return inside.length ? inside : owners;
 };
 
+/** A local Module-owned onLine target needs the evaluated Module graph.
+ * Other locally authored conversion targets keep the normal Source snapshot. */
+export const usesLocalModuleGraphForGeometryConstConversion = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, caret: number
+): boolean => {
+  if (!compiled.moduleRuntimeContext || compiled.spans.sourceMap.source !== source.normalizedSource ||
+      compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return false;
+  const [owner, ambiguous] = conversionStatementOwners(source, compiled, caret);
+  const statement = owner?.statement;
+  const parent = statement?.enclosing?.statementIndex;
+  return !ambiguous && statement?.kind === "element" && statement.construction === "onLine" &&
+    parent !== undefined && compiled.statements[parent]?.kind === "moduleDefinition";
+};
+
 type HeaderTarget = Omit<GeometryConstConversionHeader, "expectedText" | "newText"> & {
   replacementKind: string;
   separator: string;
