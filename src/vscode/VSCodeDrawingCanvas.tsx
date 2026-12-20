@@ -253,6 +253,7 @@ const mutationFeedbackMessage = (value: unknown): string | null =>
 export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
   receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
   isReferencePickActive: () => boolean;
+  activeEditPickRequestId: () => number | undefined;
   hasCurrentMultiCopyRefusal?: () => boolean;
   hasCurrentMultiDefinitionRefusal?: () => boolean;
   hasCurrentEmptyCopyDisplay?: (gate: number) => boolean;
@@ -328,6 +329,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       ? runtimePresentation
       : null;
     const referencePickActiveRef = useRef(false);
+    const activeEditPickRequestId = useRef<number | undefined>(undefined);
     const nextSourceCommitOperationIdRef = useRef(-1);
     const preparedGraphCommitAuthorityRef = useRef<{
       elementId: ElementId;
@@ -1350,6 +1352,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     });
     const dismissReferencePickByEscape = useCallback(() => cancelReferencePick("escape"), [cancelReferencePick]);
     referencePickActiveRef.current = referencePickSession !== null;
+    activeEditPickRequestId.current = referencePickSession?.request.mode === "browse" ? undefined : referencePickSession?.request.requestId;
     const effectivePickModeActive = Boolean(activePickModeSession || referencePickSession);
     const canvasModalMode = canvasModalModeFor({
       pickModeActive: effectivePickModeActive,
@@ -3229,6 +3232,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       hasProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.hasProvisionalOverlap?.(menuToken) ?? false,
       cancelProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.cancelProvisionalOverlap?.(menuToken) ?? false,
       isReferencePickActive: () => referencePickActiveRef.current,
+      activeEditPickRequestId: () => activeEditPickRequestId.current,
       receiveCanvasReferenceCopy: referenceCopy.receive,
       hasCurrentMissingDefinitionDisplay,
       hasCurrentEmptyCopyDisplay,

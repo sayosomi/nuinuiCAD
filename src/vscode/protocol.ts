@@ -394,6 +394,7 @@ export type VscodeToExtensionMessage =
   | {
       type: "canvasSourceDefinitionShortcutProof";
       probeId: number;
+      activePick?: { requestId: number; frame: CanvasDraftDefinitionFrameProof };
       selection: { documentVersion: number; runtimeElementId: string; selectionGeneration: number } | null;
     }
   | {

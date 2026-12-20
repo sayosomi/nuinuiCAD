@@ -3158,7 +3158,7 @@ describe("VS Code production document lifecycle", () => {
     publicExampleLocal?: true;
     exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
     draftCopyProbe?: true;
-    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "private" | "chooser-cancel" | "pick-active" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
+    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "private" | "chooser-cancel" | "pick-active" | "pick-active-segment" | "pick-active-stale" | "pick-active-focus" | "pick-active-forged" | "pick-active-old-frame" | "pick-active-before-host-start" | "pick-active-retired" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
   };
   const registeredCanvasCases: RegisteredCanvasCase[] = [
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
@@ -3179,7 +3179,7 @@ describe("VS Code production document lifecycle", () => {
       name: `#2701 draft Copy ${draftF12Probe}`, draftF12Probe, draftCopyProbe: true as const, imported: true,
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
-    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "fresh-early-escape", "pick-active", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
+    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "fresh-early-escape", "pick-active", "pick-active-segment", "pick-active-stale", "pick-active-focus", "pick-active-forged", "pick-active-old-frame", "pick-active-before-host-start", "pick-active-retired", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
       name: `#2699 actual draft Rail ${draftF12Probe}`, draftF12Probe, imported: true,
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
@@ -3261,7 +3261,7 @@ describe("VS Code production document lifecycle", () => {
         "  group Two {", "    instance Demo = Face(X:47)", "  }"] : []),
       "  group Work {", "    instance Demo = Face(X:81)", "    instance Saved = lib::M(y:48)",
       "    point A=coordinate(x:0,y:8)", "    line L=segment(start:(0,2),end:(10,2))",
-      ...(draftF12Probe === "different-hole"
+      ...(draftF12Probe === "different-hole" || draftF12Probe === "pick-active-segment"
         ? ["    line Unfinished=segment(start: <?>, end: A)", "    point Dependent = offset(from: Unfinished#start, dx: 0, dy: 0)"]
         : [
           `    transformCopy Copy(startPoint: A, endPoint: A, parts: [Top: ${draftF12Probe === "complete" ? "L" : "<?>"}])`,
@@ -3491,6 +3491,9 @@ describe("VS Code production document lifecycle", () => {
       let heldGraphReplacementMessages: ExtensionToVscodeMessage[] | undefined;
       let holdReplacementObservation = false;
       let heldReplacementObservation: Extract<VscodeToExtensionMessage, { type: "canvasObservationPublication" }> | undefined;
+      let heldPickStarted: Extract<VscodeToExtensionMessage, { type: "referencePickResult" }> | undefined;
+      let holdActivePickF12 = false;
+      let heldActivePickF12: Extract<VscodeToExtensionMessage, {type:"canvasSourceDefinitionShortcutProof"}> | undefined;
       let holdOrdinaryDefinitionResponse = false;
       let heldOrdinaryDefinitionResponse: Extract<VscodeToExtensionMessage, { type: "canvasSourceDefinitionResult" }> | undefined;
       let transportSequence = 0;
@@ -3570,6 +3573,15 @@ describe("VS Code production document lifecycle", () => {
       const api: VscodeWebviewApi = {
         postMessage: message => {
           toHost.push(message);
+          if (draftF12Probe === "pick-active-before-host-start" && message.type === "referencePickResult" &&
+              message.status === "started" && !heldPickStarted) {
+            heldPickStarted = message;
+            return;
+          }
+          if (holdActivePickF12 && message.type === "canvasSourceDefinitionShortcutProof") {
+            heldActivePickF12 = message;
+            return;
+          }
           if (holdSnapshotCommit && message.type === "canvasCommit") return;
           if (holdReplacementObservation && message.type === "canvasObservationPublication" && message.snapshot) {
             heldReplacementObservation = message;
@@ -3939,11 +3951,82 @@ describe("VS Code production document lifecycle", () => {
             } else {
               await startDraftPick();
             }
-            if (draftF12Probe === "pick-active") {
+            if (draftF12Probe.startsWith("pick-active")) {
               mocks.showTextDocument.mockClear();
               editor.revealRange.mockClear();
-              await act(async () => { focusCanvas(); await (draftCopyProbe ? commandHandlerFor("nuinuiCAD.copyCanvasReference")!() : nativeF12()); });
+              const priorFrom = toHost.length;
+              const priorTo = toView.length;
+              if (draftF12Probe === "pick-active-segment") mocks.displayLanguage = "ja";
+              const notices = mocks.showErrorMessage.mock.calls.length + mocks.showInformationMessage.mock.calls.length +
+                mocks.showWarningMessage.mock.calls.length;
+              const currentSelection = useCadUiStore.getState().selectedElementIds;
+              let owner: unknown;
+              const blocked = !draftCopyProbe && !["pick-active", "pick-active-segment"].includes(draftF12Probe);
+              holdActivePickF12 = blocked;
+              await act(async () => { focusCanvas(); owner = await (draftCopyProbe ? commandHandlerFor("nuinuiCAD.copyCanvasReference")!() : nativeF12()); });
               await settleDeliveredTransport();
+              if (blocked) {
+                await vi.waitFor(() => expect(heldActivePickF12?.activePick).toEqual(expect.objectContaining({ requestId: expect.any(Number) })));
+                const proof = heldActivePickF12!;
+                if (draftF12Probe === "pick-active-before-host-start") {
+                  if (!heldPickStarted || !panel) throw Error("The real Pick-start acknowledgment was not held");
+                  const started = heldPickStarted;
+                  const reveals = panel.reveal.mock.calls.length;
+                  // Host receives the authentic started result only after
+                  // F12 dispatch. It must not validate that earlier key.
+                  await act(async () => handle(started));
+                  await vi.waitFor(() => expect(panel?.reveal.mock.calls.length).toBeGreaterThan(reveals));
+                }
+                if (draftF12Probe === "pick-active-retired") await dismissDraftPick(true);
+                if (draftF12Probe === "pick-active-stale") document.version++;
+                if (draftF12Probe === "pick-active-focus") mocks.windowFocused = false;
+                const pick = proof.activePick!;
+                const activePick = draftF12Probe === "pick-active-forged"
+                  ? { ...pick, requestId: pick.requestId + 1 }
+                  : draftF12Probe === "pick-active-old-frame"
+                    ? { ...pick, frame: { ...pick.frame, evaluationRequestId: pick.frame.evaluationRequestId - 1 } }
+                    : pick;
+                await act(async () => handle({ ...proof, activePick }));
+                await settleDeliveredTransport();
+                expect(mocks.showInformationMessage.mock.calls.length + mocks.showErrorMessage.mock.calls.length +
+                  mocks.showWarningMessage.mock.calls.length).toBe(notices);
+                expect(toView.slice(priorTo).some(m=>m.type==="canvasSourceDefinitionRequest")).toBe(false);
+                expect(editor.revealRange).not.toHaveBeenCalled();
+                expect(editor.edit).not.toHaveBeenCalled();
+                expect(document.getText()).toBe(source);
+                if (draftF12Probe === "pick-active-stale") document.version--;
+                if (draftF12Probe === "pick-active-focus") mocks.windowFocused = true;
+                if (draftF12Probe !== "pick-active-retired") await dismissDraftPick(true);
+                return;
+              }
+              if (!draftCopyProbe) {
+                expect(owner).toBe("nuinuiCAD.goToSourceDefinitionFromCanvasShortcut");
+                const proof = toHost.slice(priorFrom).findLast(m => m.type === "canvasSourceDefinitionShortcutProof");
+                expect(proof).toMatchObject({
+                  selection: null,
+                  activePick: {
+                    requestId: expect.any(Number),
+                    frame: {
+                      rootDocumentId: semantic.snapshot.graph.rootDocumentId,
+                      graphRevision: semantic.snapshot.graphRevision,
+                      sourceRevision: semantic.snapshot.graph.rootSource.sourceRevision,
+                      evaluationRequestId: expect.any(Number)
+                    }
+                  }
+                });
+                expect(toView.some(m => m.type === "rustEvaluationResponse" && m.id === proof?.activePick?.frame.evaluationRequestId)).toBe(true);
+                if (!proof) throw Error("Missing current F12 proof");
+                await act(async () => handle(proof)); // A replay cannot repeat the notice.
+                await settleDeliveredTransport();
+                expect(toView.slice(priorTo).some(m=>m.type==="canvasSourceDefinitionRequest")).toBe(false);
+                expect(mocks.showInformationMessage.mock.calls.at(-1)).toEqual([draftF12Probe === "pick-active-segment"
+                  ? "ピック中は定義に移動できません。ピックを確定するか、Escで閉じてください。"
+                  : "Go to Definition is unavailable while Pick is active. Confirm the pick or press Esc to close it."]);
+                expect(mocks.showErrorMessage.mock.calls.length + mocks.showInformationMessage.mock.calls.length +
+                  mocks.showWarningMessage.mock.calls.length).toBe(notices+1);
+              }
+              expect(toHost.slice(priorFrom).some(m => m.type === "rustEvaluationRequest")).toBe(false);
+              expect(useCadUiStore.getState().selectedElementIds).toEqual(currentSelection);
               expect(mocks.showTextDocument).not.toHaveBeenCalled();
               expect(editor.revealRange).not.toHaveBeenCalled();
               expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();

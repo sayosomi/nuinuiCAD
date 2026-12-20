@@ -1871,10 +1871,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const nativeSelectionGenerationRef = useRef(0);
   // This snapshot is only a read-only F12 receipt. It never upgrades the draft
   // to a Source-editing or general authoritative-document snapshot.
-  const draftDefinitionFrameFor = useCallback((version: number) => {
+  const draftDefinitionFrameFor = useCallback((version: number, whilePicking = false) => {
     const publication = multiDocumentGraphPublicationRef.current;
     if (publication?.status !== "current" || !publication.canvasRuntime?.unassignedReferenceDraft ||
-        canvasPickModeActive()) return null;
+        (!whilePicking && canvasPickModeActive())) return null;
     const presented = currentCanvasReferenceCopyRuntime(version);
     if (!presented?.runtime.unassignedReferenceDraft ||
         !presented.runtime.evaluationOnly || !presented.runtime.partialEvaluation) return null;
@@ -1892,6 +1892,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   } | null>(null);
   const nativeDefinitionKeys = useRef<Array<{
     at: number; documentVersion: number | null; runtimeElementId: string | null; selectionGeneration: number;
+    activePickRequestId?: number;
+    activePickFrame: ReturnType<typeof draftDefinitionFrameFor>;
     partialGraph: ReturnType<typeof draftDefinitionFrameFor>;
   }> | null>([]);
   useEffect(() => {
@@ -1909,12 +1911,17 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       const state = useCadUiStore.getState();
       const id = state.selectedElementId;
       const version = latestHostDocumentVersionRef.current;
-      const eligible = !event.repeat && canvasFocusRef.current === document.activeElement &&
+      const canvasFocused = canvasFocusRef.current === document.activeElement;
+      const pickRequestId = !event.repeat && canvasFocused && document.hasFocus()
+        ? drawingCanvasRef.current?.activeEditPickRequestId?.() : undefined;
+      const eligible = !event.repeat && canvasFocused && pickRequestId === undefined &&
         state.selectionSubject.kind === "elements" && state.selectedElementIds.length === 1;
       keys.push({
         at: event.timeStamp >= 1e12 ? event.timeStamp : performance.timeOrigin + event.timeStamp,
         documentVersion: version, runtimeElementId: eligible ? id : null,
         selectionGeneration: nativeSelectionGenerationRef.current,
+        activePickRequestId: pickRequestId,
+        activePickFrame: pickRequestId !== undefined && version !== null ? draftDefinitionFrameFor(version, true) : null,
         partialGraph: eligible && version !== null ? draftDefinitionFrameFor(version) : null
       });
       // Listen only for correlation: the native VS Code resolver still owns F12.
@@ -3194,6 +3201,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         if (key && key.at <= message.invokedAt) keys?.shift();
         const selection = key && key.at <= message.invokedAt && key.documentVersion === version &&
           key.runtimeElementId === id && key.selectionGeneration === nativeSelectionGenerationRef.current &&
+          key.activePickRequestId === undefined && drawingCanvasRef.current?.activeEditPickRequestId?.() === undefined &&
           latestHostDocumentVersionRef.current === version && document.hasFocus() &&
           canvasFocusRef.current === document.activeElement && canvasHistoryInFlightRef.current === null &&
           !drawingCanvasRef.current?.hasProvisionalOverlap?.() && state.selectionSubject.kind === "elements" &&
@@ -3204,7 +3212,19 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           nativeDefinitionShortcutProbe.current = { probeId: message.probeId, partialGraph: key?.partialGraph ?? null };
           publishCanvasObservation(version);
         }
-        api.postMessage({ type: "canvasSourceDefinitionShortcutProof", probeId: message.probeId, selection });
+        const activePickRequestId = key?.activePickRequestId;
+        const frameAtKey = key?.activePickFrame;
+        const frameNow = activePickRequestId === undefined ? null : draftDefinitionFrameFor(version, true);
+        const activePick = key && key.at <= message.invokedAt && activePickRequestId !== undefined &&
+          frameAtKey && frameNow && frameAtKey.rootDocumentId === frameNow.rootDocumentId &&
+          frameAtKey.graphRevision === frameNow.graphRevision && frameAtKey.sourceRevision === frameNow.sourceRevision &&
+          frameAtKey.evaluationRequestId === frameNow.evaluationRequestId &&
+          key.documentVersion === version && latestHostDocumentVersionRef.current === version &&
+          document.hasFocus() && canvasFocusRef.current === document.activeElement &&
+          !isEditableFocusTarget(document.activeElement) && canvasHistoryInFlightRef.current === null &&
+          drawingCanvasRef.current?.activeEditPickRequestId?.() === activePickRequestId;
+        api.postMessage({ type: "canvasSourceDefinitionShortcutProof", probeId: message.probeId, selection,
+          ...(activePick ? { activePick: { requestId: activePickRequestId, frame: frameNow } } : {}) });
       } else if (message.type === "canvasSourceDefinitionRequest") {
         const shortcut = nativeDefinitionShortcutProbe.current;
         const shortcutProbeIsCurrent = message.shortcutProbeId === undefined ||
