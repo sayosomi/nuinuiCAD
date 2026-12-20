@@ -1,5 +1,5 @@
 import type { StatementIdentity } from "../document/statementIdentity";
-import { isPreflightStyleModuleParameter, projectModuleStylePaints, resolveStyleModuleParameter, type DependentStylePaint } from "./dslModuleStyleParameterResolution";
+import { isPreflightStyleModuleParameter, projectModuleStylePaints, recordStylePaintFailureMessage, resolveRecordStylePaint, resolveStyleModuleParameter, type DependentStylePaint } from "./dslModuleStyleParameterResolution";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
 import { isContainerElementType } from "../model/containers";
 import { elementTypesWithoutOwnDrawableGeometry } from "../model/elementActivity";
@@ -202,6 +202,19 @@ const modifierDefinitionsFromStatements = (
         }
         if (proof.kind === "invalidType" || proof.kind === "iteration") {
           report("style-const-invalid-type", `style の ${property.key} には optional ではない string 型の引数が必要です。`, true);
+          continue;
+        }
+      }
+      if (publicColor && isModifierColorProperty(property.key)) {
+        const record = resolveRecordStylePaint(property.key, property.value, sourceNamespace, ownerIndex, moduleAnalysis, runtime);
+        if (record?.kind === "fixed") {
+          properties[property.key] = record.color;
+          scalarSources[property.key] = record.source;
+          continue;
+        }
+        if (record?.kind === "refused") {
+          report(!moduleAnalysis && record.reason === "style-const-unresolved" ? "style-public-color-reference-unavailable" : record.reason,
+            recordStylePaintFailureMessage(record.reason));
           continue;
         }
       }

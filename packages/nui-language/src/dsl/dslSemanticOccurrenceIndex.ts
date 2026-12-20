@@ -1,4 +1,4 @@
-import { resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
+import { resolveRecordStylePaint, resolveStyleModuleParameter } from "./dslModuleStyleParameterResolution";
 import { readDslPublicLayerVisibilityTarget, resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
 import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
 import { preferredDslCaretHits } from "./dslCaretTarget";
@@ -2405,6 +2405,23 @@ const addPublicStyleColorOccurrences = (compiled: CompiledDslDocument, add: AddO
     const property = statement.property;
     const authored = modifierPublicColorReference(property.key, property.value);
     if (!authored) return;
+    if (isModifierColorProperty(property.key)) {
+      const record = resolveRecordStylePaint(property.key, property.value, namespace, ownerIndex, analysis, compiled.moduleRuntimeContext);
+      if (record) {
+        if (record.kind !== "fixed") return;
+        const receiver = readDslReferencePathSegments(property.value, authored.receiver.pathRange.start, authored.receiver.pathRange.end);
+        if (receiver.kind !== "valid" || receiver.segments.length !== record.segments.length) return;
+        const addRecordSpan = (span: DslSpan, identity: DslSemanticIdentity | null) => addPhysicalOccurrence(
+          add, compiled, statementIndex, { start: property.valueSpan.start + span.start, end: property.valueSpan.start + span.end },
+          identity, "reference"
+        );
+        record.segments.forEach((declaration, index) => addRecordSpan(receiver.segments[index]!,
+          declaration.statementId === record.receiver.statementId ? recordValueIdentityOccurrence(declaration.statementId)
+            : declarationIdentity(compiled, declaration)));
+        addRecordSpan(authored.member.nameRange, recordFieldIdentityOccurrence(record.field.identity));
+        return;
+      }
+    }
     const palette = resolveSourceStylePaletteReceiver(namespace, ownerIndex, authored.receiver.path, analysis, compiled.moduleRuntimeContext);
     const proof = palette && resolveSourcePublicStyleColorConst(namespace, palette, authored.member.name);
     if (!proof || proof.backing.statement.kind !== "typedDeclaration" ||

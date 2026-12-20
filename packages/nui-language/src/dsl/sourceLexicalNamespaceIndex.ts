@@ -1193,9 +1193,9 @@ export const resolveSourcePublicModuleMemberReceiver = (
 
 export const resolveSourceStylePaletteReceiver = resolveSourcePublicModuleMemberReceiver;
 
-export const resolveSourcePublicStyleColorConst = (
+export const resolveSourcePublicStringConst = (
   index: SourceLexicalNamespaceIndex,
-  scope: NonNullable<ReturnType<typeof resolveSourceStylePaletteReceiver>>,
+  scope: NonNullable<ReturnType<typeof resolveSourcePublicModuleMemberReceiver>>,
   memberName: string
 ) => {
   const { definition, owner } = scope;
@@ -1216,6 +1216,8 @@ export const resolveSourcePublicStyleColorConst = (
       backing.statement.valueType?.kind !== "string") return null;
   return { ...scope, slot, backing };
 };
+
+export const resolveSourcePublicStyleColorConst = resolveSourcePublicStringConst;
 
 export const sourcePublicLayerSelectionIdentity = (
   instancePath: readonly string[], documentId: string | undefined, layerStatementId: string
