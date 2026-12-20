@@ -53,6 +53,7 @@ import type { DslMajorVersion } from "./dslVersion";
 import { materializeModuleExecution, type ModuleMaterialization } from "./moduleMaterialization";
 import { buildModuleGeometryRuntime } from "./moduleGeometryRuntime";
 import { moduleRuntimeGeometryKindOf } from "./moduleGeometryInterfaces";
+import { resolveModuleLexicalPath } from "./moduleLexicalResolution";
 import { compileMaterializedExecution } from "./moduleExecutionCompiler";
 import type { TransformationOperation, TransformationRecipe, TransformationStageDeclaration, TransformationTargetSelector } from "./transformationRecipes";
 import { transformationElementType, transformationPrefixName, resolveTransformationStageSelection } from "./transformationRecipes";
@@ -875,7 +876,8 @@ const compileTransformationRecipes = ({
   stableStatementIdByIndex,
   includeStatement,
   diagnostics,
-  stagedAuthoredEndpoint
+  stagedAuthoredEndpoint,
+  borrowedEdgeTargets
 }: {
   statements: readonly DslStatement[];
   elements: CadElement[];
@@ -888,6 +890,7 @@ const compileTransformationRecipes = ({
   includeStatement: DslStatementInclusion;
   diagnostics: DslDiagnostic[];
   stagedAuthoredEndpoint?: true;
+  borrowedEdgeTargets?: ReadonlyMap<number, ReadonlySet<number>>;
 }): TransformationRecipe[] => {
   const recipes: TransformationRecipe[] = [];
   const stageDeclarations = collectTransformationStageDeclarations({
@@ -896,7 +899,8 @@ const compileTransformationRecipes = ({
     sourceNamespace,
     sourceElementIds,
     resolveModuleOwner,
-    includeStatement,
+    includeStatement: (candidate, statementIndex) =>
+      !borrowedEdgeTargets?.has(statementIndex) && includeStatement(candidate, statementIndex),
     stagedAuthoredEndpoint
   });
   const declaredStageSiblings = new Set<string>();
@@ -909,7 +913,17 @@ const compileTransformationRecipes = ({
   for (const [statementIndex, candidate] of statements.entries()) {
     if (!includeStatement(candidate, statementIndex) || candidate.kind !== "transformation") continue;
     const statement = candidate;
-    const targets = statement.targets.flatMap((target) => {
+    const borrowed = borrowedEdgeTargets?.get(statementIndex);
+    const targets = statement.targets.flatMap((target, ordinal) => {
+      if (borrowed?.has(ordinal)) {
+        diagnostics.push({
+          ...transformationDiagnostic(statement,
+            `module geometry parameter「${target.source}」はtransformation targetに指定できません。`,
+            "module-geometry-parameter-mutation", target.span, statementIndex, { target: target.source }),
+          exactSpanOnly: true
+        });
+        return [];
+      }
       const parsed = parseTransformationTargetSelector(
         target.source,
         target.span,
@@ -927,9 +941,12 @@ const compileTransformationRecipes = ({
       );
       return parsed ? [parsed] : [];
     });
-    if (enclosingExampleIndex(statements, statementIndex) !== undefined && targets.length !== statement.targets.length) continue;
     const expectedCount = statement.construction === "edge" ? 2 : 1;
-    if ((statement.construction === "edge" && targets.length !== expectedCount) ||
+    // Reject the entire edge, even if dropping a borrowed target leaves two
+    // resolvable selectors. Only an ownership-only count cascade is redundant.
+    if (borrowed && statement.targets.length === expectedCount && targets.length + borrowed.size === expectedCount) continue;
+    if (!borrowed && enclosingExampleIndex(statements, statementIndex) !== undefined && targets.length !== statement.targets.length) continue;
+    if (borrowed || (statement.construction === "edge" && targets.length !== expectedCount) ||
         (statement.construction === "extend" && targets.length !== expectedCount) ||
         ((statement.construction === "reverse") && targets.length !== expectedCount) ||
         ((statement.construction === "move" || statement.construction === "mirrorMove") && targets.length < expectedCount)) {
@@ -1289,6 +1306,7 @@ const compileModuleTransformationRecipes = ({
   const runtimeRecipes: TransformationRecipe[] = [];
   const sourceRecipesByDefinition = new Map<string, Map<string, TransformationRecipe>>();
   const sourceElementIdsByDefinition = new Map<string, ReadonlyMap<number, ElementId>>();
+  const borrowedEdgeTargetsByDefinition = new Map<string, ReadonlyMap<number, ReadonlySet<number>>>();
   const rootStatements = statements;
   const rootStatementIds = stableStatementIdByIndex;
   const rootNamespace = sourceNamespace;
@@ -1368,6 +1386,12 @@ const compileModuleTransformationRecipes = ({
     sourceElementIdsByDefinition.set(definitionKey(definition), scope.sourceElementIds);
     const includeDefinitionTransformation = (candidate: DslStatement, statementIndex: number) =>
       candidate.kind === "transformation" && moduleDefinitionIndexFor(statements, statementIndex) === definition.statementIndex;
+    const borrowedEdgeTargets = new Map<number, ReadonlySet<number>>();
+    const parameterOverlay = {
+      bodyScopeId: `module:${definition.statementId}`,
+      value: definition,
+      parameters: definition.parameters.map((value, index) => ({ index, name: value.name, value }))
+    };
     const geometryParameterNames = new Set(
       definition.parameters
         .filter((parameter) => moduleRuntimeGeometryKindOf(parameter.type) !== null)
@@ -1375,6 +1399,27 @@ const compileModuleTransformationRecipes = ({
     );
     for (const [statementIndex, candidate] of statements.entries()) {
       if (!includeDefinitionTransformation(candidate, statementIndex) || candidate.kind !== "transformation") continue;
+      if (stagedAuthoredEndpoint && sourceNamespace && candidate.construction === "edge") {
+        const slots = new Set<number>();
+        for (const [ordinal, target] of candidate.targets.entries()) {
+          const parsed = parseDslAuthoredTransformationTarget(target.source);
+          const fallback = parsed ? null : parseDslSourceReference(target.source);
+          const reference = parsed ?? (fallback?.kind === "valid" ? fallback.reference : null);
+          if (!reference || reference.path.absolute || reference.path.moduleBody || reference.path.segments.length !== 1 ||
+              reference.occurrenceIndex !== null) continue;
+          const postfix = reference.postfix ?? [];
+          const endpoint = postfix[0];
+          const bare = !postfix.length && reference.property === null;
+          if (!bare && (postfix.length !== 1 || endpoint?.kind !== "geometry" || endpoint.optional ||
+              (endpoint.name !== "start" && endpoint.name !== "end"))) continue;
+          const owner = resolveModuleLexicalPath({
+            sourceNamespace, stableStatementIdByIndex, parameterOverlays: [parameterOverlay]
+          }, statementIndex, reference.path);
+          if (owner.kind === "parameter" && moduleRuntimeGeometryKindOf(owner.parameter.value.type) !== null) slots.add(ordinal);
+        }
+        if (slots.size) borrowedEdgeTargets.set(statementIndex, slots);
+        continue;
+      }
       for (const target of candidate.targets) {
         const authored = stagedAuthoredEndpoint ? parseDslAuthoredTransformationTarget(target.source) : null;
         const parsedTarget = authored ? { kind: "valid" as const, reference: authored } : parseDslSourceReference(target.source);
@@ -1389,8 +1434,10 @@ const compileModuleTransformationRecipes = ({
         ));
       }
     }
+    borrowedEdgeTargetsByDefinition.set(definitionKey(definition), borrowedEdgeTargets);
     const definitionSourceRecipes = compileTransformationRecipes({
       stagedAuthoredEndpoint,
+      borrowedEdgeTargets,
       statements,
       elements: scope.elements,
       index: createNameIndex(scope.elements),
@@ -1469,6 +1516,7 @@ const compileModuleTransformationRecipes = ({
     const runtimeDiagnostics: DslDiagnostic[] = [];
     const lowered = compileTransformationRecipes({
       stagedAuthoredEndpoint,
+      borrowedEdgeTargets: borrowedEdgeTargetsByDefinition.get(definitionKey(definition)),
       statements,
       elements: runtimeElements,
       index: createNameIndex(runtimeElements),
