@@ -1,6 +1,6 @@
 import type { CadElement, ElementId, GeometryInputTarget, PointAnchor } from "../types/geometry";
 import { anchorReferenceElementId, pointAnchorForElement } from "../model/pointAnchors";
-import { getDirectParentIds } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, getDirectParentIds } from "@nuinuicad/nui-language";
 import type { EvaluateElementsOptions } from "./evaluate";
 import { isRustLinearMutationEligible } from "../scalars/linearMutationEvaluator";
 import { hasCanonicalForGroupExecutionOwners } from "../scalars/forGroupMutationControl";
@@ -464,7 +464,23 @@ const canUseRustEvaluationForElement = (
     return element.baseLineIds.every((baseLineId) => referencesRustSupportedLine(baseLineId, elementsById));
   }
   if (element.type === "joinedPath") {
-    return element.pathIds.every((pathId) => referencesRustSupportedLine(pathId, elementsById));
+    const targets = options.geometryInputTargetsByElementId?.get(element.id)?.get("pathIds");
+    if (targets === undefined) {
+      return element.pathIds.every((pathId) => referencesRustSupportedLine(pathId, elementsById));
+    }
+    // Rust consumes the canonical vector in authored order. Do not recover
+    // individual slots from raw drawable IDs when a typed vector is present.
+    return Array.isArray(targets) && targets.length > 0 && targets.length === element.pathIds.length &&
+      targets.every((target, index) => {
+        if (target.kind !== "geometryValue" && target.kind !== "drawable") return false;
+        if (target.geometryType !== "line" && target.geometryType !== "path") return false;
+        if (target.kind === "drawable") {
+          return target.elementId === element.pathIds[index] && referencesRustSupportedLine(target.elementId, elementsById);
+        }
+        const key = geometryValueOccurrenceKey(target.occurrence);
+        const entries = options.geometryValueProgram?.filter(entry => geometryValueOccurrenceKey(entry.occurrence) === key);
+        return entries?.length === 1 && entries[0]?.declaredInterfaceType === target.geometryType;
+      });
   }
   if (element.type === "splitLine") {
     return referencesRustSupportedLineTarget(element.baseLineId, element, "baseLineId", options, elementsById);

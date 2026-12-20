@@ -1,5 +1,9 @@
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor } from "@nuinuicad/nui-language/workspace";
 import { describe, expect, it } from "vitest";
-import type { CadElement } from "../types/geometry";
+import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "./productionEvaluationContext";
+import type { CadElement, GeometryInputTarget } from "../types/geometry";
 import { canUseRustEvaluationForElements } from "./rustEvaluationEligibility";
 
 const pointA: CadElement = {
@@ -357,4 +361,42 @@ describe("Rust evaluation eligibility regression coverage", () => {
     expect(canUseRustEvaluationForElements([pointA, pointB, move(["missing"])])).toBe(false);
     expect(canUseRustEvaluationForElements([pointA, pointB, symmetricMove(["missing"])])).toBe(false);
   });
+});
+
+it.each(["line", "path"] as const)("admits only the canonical ordered join vector for a const %s", async kind => {
+  const source = [
+    "nui 1", `const Seed: ${kind} = segment(start:(0,0),end:(10,0))`,
+    "line Tail = segment(start:(10,0),end:(10,20))", "line Joined = join(paths:[Seed,Tail],closed:false)"
+  ].join("\n");
+  const documentId = documentIdFromHost("file:///workspace/join.nui");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId, normalizedSource: source, sourceRevision: 1 },
+    stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({ status: "failed", reason: "missing" }) }
+  });
+  const artifact = graph.nodes.get(documentId)!.artifact;
+  const compiled = compileDslDocument(source, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 1,
+    stagedRootScalarReferenceRoles: true,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+  });
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected valid join");
+  const elements = compiled.document.elements;
+  const joined = elements.find(el => el.type === "joinedPath")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  const targets = options.geometryInputTargetsByElementId?.get(joined.id)?.get("pathIds");
+  if (!Array.isArray(targets)) throw new Error("Missing ordered vector");
+  const [seed, tail] = targets;
+  if (seed?.kind !== "geometryValue" || tail?.kind !== "drawable") throw new Error("Expected const followed by drawable");
+  const withTargets = (replacement: GeometryInputTarget | readonly GeometryInputTarget[]) => ({
+    ...options, geometryInputTargetsByElementId: new Map(options.geometryInputTargetsByElementId)
+      .set(joined.id, new Map([["pathIds", replacement]]))
+  });
+  expect(canUseRustEvaluationForElements(elements, options)).toBe(true);
+  for (const replacement of [
+    [], [seed], seed, [tail, seed], [{ ...seed, geometryType: "point" }, tail],
+    [seed, { ...tail, elementId: "missing" }]
+  ] as const) expect(canUseRustEvaluationForElements(elements, withTargets(replacement))).toBe(false);
+  expect(canUseRustEvaluationForElements(elements, { ...options, geometryValueProgram: [] })).toBe(false);
+  expect(canUseRustEvaluationForElements(elements, { ...options, geometryInputTargetsByElementId: undefined })).toBe(false);
 });
