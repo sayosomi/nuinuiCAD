@@ -1,4 +1,4 @@
-import { parseDslSourceReference, resolveSourceLexicalPath, rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
+import { isOrdinaryExampleDistancePath, parseDslSourceReference, resolveSourceLexicalPath, rootStageSlotForPick, typecheckScalarExpression } from "@nuinuicad/nui-language";
 export { rootStageSlotForPick };
 import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
@@ -26,6 +26,9 @@ export const ordinaryExamplePickOwnerForReference = (
   if (owner?.kind !== "element" || owner.extractPart ||
       (slot.geometryInterface === "point" ? owner.category !== "point" :
         owner.category !== "line" && !(target.copySource && owner.category === "point"))) return null;
+  if (slot.examplePathDistance && ((slot.geometryInterface === "path" ? !isOrdinaryExampleDistancePath(owner, slot.examplePathDistance.allowOpenPolyline) : owner.category !== "point") || owner.exported || owner.enclosing?.branch !== "then" ||
+      compiled.statementMap?.statementIdByStatementIndex?.get(owner.enclosing.statementIndex) !==
+        slot.examplePathDistance.enclosingStatementId)) return null;
   let enclosing = owner.enclosing;
   let groupDepth = 0;
   while (enclosing?.branch === "then" && compiled.statements[enclosing.statementIndex]?.kind === "group") {

@@ -127,13 +127,16 @@ const intervalSegments = (segments: ComputedOffsetLineSegment[], lo: number, hi:
 export type PathDistanceResult = { ok: true; distance: number } | { ok: false; code: "invalid-source" | "off-source" | "ambiguous-station"; boundary?: "point1" | "point2" };
 
 /** Coordinate-based stations on the exact evaluated prefix, independent of rendering. */
-export const pathDistance = (source: ComputedGeometry | ComputedGeometryValue, point1: Point, point2: Point): PathDistanceResult => {
+export const pathDistance = (
+  source: ComputedGeometry | ComputedGeometryValue, point1: Point, point2: Point, options?: { requireOpen?: true }
+): PathDistanceResult => {
   if (!isLineLikeGeometryInput(source)) return { ok: false, code: "invalid-source" };
   const segments = validatedSegments(source);
   if (!segments || !finitePoint(point1) || !finitePoint(point2)) return { ok: false, code: "invalid-source" };
   const total = segments.reduce((sum, s) => sum + s.length, 0);
   if (!Number.isFinite(total)) return { ok: false, code: "invalid-source" };
   const closed = ("closed" in source && source.closed) || distance(segments[0].start, segments.at(-1)!.end) <= EPS;
+  if (closed && options?.requireOpen) return { ok: false, code: "invalid-source" };
   const stations: number[] = [];
   for (const [boundary, p] of [["point1", point1], ["point2", point2]] as const) {
     const hits = stationsFor(segments, p, closed);

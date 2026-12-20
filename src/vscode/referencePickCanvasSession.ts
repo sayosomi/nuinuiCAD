@@ -1,3 +1,4 @@
+import { pathDistance } from "../geometry/extractPathInterval";
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
 import { hasInvalidClosedExamplePickArgument, ordinaryExamplePickOwnerForReference, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
@@ -662,6 +663,25 @@ export const startVscodeReferencePickCanvasSession = ({
   const moduleAnglePointOwners = authoringDraft && candidateTarget.sourceAnchor.statementId ===
     compiled.unassignedReferenceDraft?.missingScalarGeometryOwnerStatementId
     ? compiled.unassignedReferenceDraft?.moduleAnglePointOwners : undefined;
+  const pathSlot = exactMarkedSlot?.examplePathDistance;
+  const fixed = new Map<number, NonNullable<ReturnType<typeof candidateEvaluation.computedGeometry.get>>>();
+  if (graphDraft && pathSlot) {
+    const byStatement = new Map<string, string[]>();
+    for (const [id, ref] of graphDraft.statementMap?.byElementId ?? []) {
+      if (graphDraft.moduleMaterialization?.originByRuntimeElementId.has(id) ||
+          candidateEvaluation.computedGeometry.get(id)?.elementId !== id) continue;
+      const authoredId = graphDraft.statementMap?.statementIdByStatementIndex?.get(ref.statementIndex);
+      if (!authoredId) continue;
+      const matches = byStatement.get(authoredId) ?? [];
+      matches.push(id);
+      byStatement.set(authoredId, matches);
+    }
+    for (const [ordinal, sourceId] of Object.entries(pathSlot.fixedOperandStatementIds)) {
+      const hits = byStatement.get(sourceId);
+      const geometry = hits?.length === 1 ? candidateEvaluation.computedGeometry.get(hits[0]!) : undefined;
+      if (geometry) fixed.set(Number(ordinal), geometry);
+    }
+  }
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
@@ -682,6 +702,18 @@ export const startVscodeReferencePickCanvasSession = ({
         const index = statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
         const id = index === undefined ? undefined : statementMap?.statementIdByStatementIndex?.get(index);
         if (!id || graphDraft?.moduleMaterialization?.originByRuntimeElementId.has(candidate.elementId)) return [];
+        if (pathSlot) {
+          const picked = candidateEvaluation.computedGeometry.get(candidate.elementId);
+          if (picked?.elementId !== candidate.elementId) return [];
+          const tuple = [fixed.get(0), fixed.get(1), fixed.get(2)];
+          const missing = exactMarkedSlot.structuredSlot?.index;
+          if (missing === undefined || missing < 0 || missing > 2) return [];
+          tuple[missing] = picked;
+          const [line, first, second] = tuple;
+          const ordinaryPath = line?.kind === "line" || (line?.kind === "polyline" && pathSlot.allowOpenPolyline);
+          if (!line || !ordinaryPath || first?.kind !== "point" || second?.kind !== "point" ||
+              !pathDistance(line, first, second, { requireOpen: true }).ok) return [];
+        }
         const options = candidate.options.filter(({ reference }) =>
           !reference.authoredMember && reference.pointKey === undefined && reference.occurrenceIndex === undefined &&
           ordinaryExamplePickOwnerForReference(compiled, target, reference.base) === id);
