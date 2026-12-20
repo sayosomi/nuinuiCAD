@@ -94,6 +94,67 @@ const transformationDiagnostic = (
   };
 };
 
+/** For the registered Host's current graph result, attribute only a static
+ * intersection in a same-document Module with one direct Example occurrence.
+ * The runtime key selects a program entry, never a guessed source location. */
+const localModuleIntersectionOwner = (
+  document: CompiledDslDocument,
+  rootDocumentId: string,
+  error: GeometryValueEvaluationError
+) => {
+  const { occurrence } = error;
+  if (occurrence.instancePath.length !== 1 || occurrence.mappedMemberIndex !== undefined ||
+      occurrence.runtimeGeneration !== undefined || error.extract) return null;
+  const runtime = document.moduleRuntimeContext;
+  const map = document.statementMap;
+  const { source, sourceRevision } = document.spans.sourceMap;
+  if (!runtime?.valid || runtime.rootDocumentId !== rootDocumentId ||
+      !map || map.sourceRevision !== sourceRevision) return null;
+  const root = runtime.documentFor(runtime.rootDocumentId);
+  if (root?.source.kind !== "root-current" || root.source.sourceRevision !== sourceRevision ||
+      root.source.normalizedSource !== source) return null;
+
+  const statementId = occurrence.sourceStatementId;
+  const index = map.statementIndexByStatementId?.get(statementId);
+  if (index === undefined || map.statementIdByStatementIndex?.get(index) !== statementId ||
+      root.statementIdByStatementIndex.get(index) !== statementId) return null;
+  const statement = document.statements[index];
+  const span = statement?.namePhysicalSpan;
+  if (statement?.kind !== "typedDeclaration" || statement.sourceRevision !== sourceRevision ||
+      !span || span.sourceRevision !== sourceRevision || span.segments.length !== 1 ||
+      source.slice(span.segments[0]!.from, span.segments[0]!.to) !== statement.name) return null;
+
+  const key = geometryValueOccurrenceKey(occurrence);
+  const entries = document.geometryValueProgram?.filter(entry => geometryValueOccurrenceKey(entry.occurrence) === key);
+  const entry = entries?.length === 1 ? entries[0] : undefined;
+  if (!entry || entry.sourceStatementId !== statementId || entry.sourceStatementIndex !== index ||
+      entry.declaredInterfaceType !== "point" || entry.construction.kind !== "intersection") return null;
+
+  const { instances } = root.moduleSemanticAnalysis;
+  const matches = instances.filter(instance => instance.identity?.documentId === rootDocumentId &&
+    instance.callerModuleDefinitionStatementId === null &&
+    runtime.runtimePathForInstance([], instance)[0] === occurrence.instancePath[0]);
+  const instance = matches.length === 1 ? matches[0] : undefined;
+  const callee = instance?.calleeResolution === "resolved" ? instance.callee?.definitionIdentity : undefined;
+  if (!instance || callee?.documentId !== rootDocumentId) return null;
+  const callIndex = instance.statementIndex;
+  const enclosingIndex = map.statements[callIndex]?.enclosing?.statementIndex;
+  if (document.statements[callIndex]?.kind !== "moduleInstance" ||
+      map.statementIdByStatementIndex?.get(callIndex) !== instance.statementId ||
+      enclosingIndex === undefined || document.statements[enclosingIndex]?.kind !== "example" ||
+      map.statements[enclosingIndex]?.enclosing) return null;
+
+  const definition = runtime.definitionFor(callee);
+  if (!definition?.localGeometryValues.some(value => !value.inlinePointOffset &&
+      value.identity?.documentId === rootDocumentId && value.statementId === statementId &&
+      value.statementIndex === index)) return null;
+  // No multi-instance presentation yet: only one occurrence of this authored
+  // declaration can exist in the current materialized program.
+  if (document.geometryValueProgram?.some(other => other !== entry &&
+      other.occurrence.sourceStatementId === statementId)) return null;
+  return instance;
+};
+
 /**
  * Project current geometry-evaluation failures onto their authored source
  * statements so host adapters can present them through the same runtime
@@ -231,8 +292,12 @@ export const runtimeGeometryDiagnostics = (input: {
     }];
   });
 
+  const projectedModuleOccurrences = new Set<string>();
   const geometryValueDiagnostics = (input.geometryValueErrors ?? []).flatMap((error): RuntimeGeometryValueDiagnostic[] => {
-    if (rootDocumentId && error.occurrence.instancePath.length > 0) return [];
+    const moduleOccurrence = rootDocumentId && error.occurrence.instancePath.length > 0;
+    const instance = moduleOccurrence
+      ? localModuleIntersectionOwner(compiledDocument, rootDocumentId, error) : null;
+    if (moduleOccurrence && !instance) return [];
     const statementIndex = statementMap.statementIndexByStatementId?.get(error.occurrence.sourceStatementId);
     if (statementIndex === undefined) return [];
     if (drawableDiagnostics.some(diagnostic =>
@@ -249,12 +314,21 @@ export const runtimeGeometryDiagnostics = (input: {
         : statement.namePhysicalSpan
       : statement?.kind === "typedDeclaration" ? statement.namePhysicalSpan : undefined;
     if (!physicalSpan?.segments.length || physicalSpan.sourceRevision !== sourceRevision) return [];
+    if (instance) {
+      const key = geometryValueOccurrenceKey(error.occurrence);
+      if (projectedModuleOccurrences.has(key) || (input.errors ?? []).some(other =>
+        other.missingDependencyId === key && drawableDiagnostics.some(diagnostic =>
+          diagnostic.elementId === other.elementId
+        )
+      )) return [];
+      projectedModuleOccurrences.add(key);
+    }
     const prefix = input.compiledDocument.spans.sourceMap.source.slice(0, physicalSpan.segments[0]!.from);
     return [{
       severity: "error",
       line: prefix.split("\n").length,
       column: prefix.length - prefix.lastIndexOf("\n"),
-      message: error.message,
+      message: instance ? `\`${instance.name}\`: ${error.message}` : error.message,
       sourceRevision: statement.sourceRevision,
       physicalSpan,
       exactSpanOnly: true,
