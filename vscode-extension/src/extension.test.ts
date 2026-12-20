@@ -8489,10 +8489,13 @@ describe("VS Code production document lifecycle", () => {
   it.each([
     { kind: "ordinary", pub: false },
     { kind: "transformCopy", pub: true },
+    { kind: "transformCopy", pub: false },
+    { kind: "extract", pub: false },
     ...(["point", "line", "path"] as const).flatMap(kind =>
       ([false, true] as const).map(pub => ({ kind, pub })))
-  ])("#1761/#2562 copies from the registered Canvas Rust result ($kind, public $pub)", async ({ kind, pub }) => {
-    const transformed = kind === "transformCopy";
+  ])("#1761/#2562/#2734 copies from the registered Canvas Rust result ($kind, public $pub)", async ({ kind, pub }) => {
+    const transformed = kind === "transformCopy" || kind === "extract";
+    const definitionGenerated = transformed && !pub;
     const definitionOnly = kind !== "ordinary" && !transformed;
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1761-copy-")));
     const rootPath = join(directory, "root.nui");
@@ -8504,8 +8507,8 @@ describe("VS Code production document lifecycle", () => {
       "group G2 {", "  instance I = lib::M(y: 40)", "}",
       ...(transformed ? [
         "module Face() {", "  group box {", "    line Guide = segment(start: (1, 0), end: (12, 0))",
-        "    transformCopy moved(startPoint: (0, 0), endPoint: (0, 70), parts: [Hidden: Guide])",
-        "  }", "  export { Public: box::moved.Hidden }", "}", "example {", "  instance Preview = Face()", "}"
+        kind === "transformCopy" ? "    transformCopy moved(startPoint: (0, 0), endPoint: (0, 70), parts: [Hidden: Guide])" : "    line Shift = segment(start:(1,70), end:(12,70))\n    extract moved(source: Shift, parts: [Hidden: start..end])",
+        "  }", ...(pub ? ["  export { Public: box::moved.Hidden }"] : []), "}", "example {", "  instance Preview = Face()", "}"
       ] : definitionOnly ? [
         "module Face() {", "  group box {",
         ...(kind === "path" ? ["    line Guide = segment(start: (1, 70), end: (12, 70))"] : []),
@@ -8569,7 +8572,7 @@ describe("VS Code production document lifecycle", () => {
       const origins = state.snapshot.compiled.moduleMaterialization!.originByRuntimeElementId;
       if (definitionOnly || transformed) {
         const subjects = geometry.filter(item => item.name === "Hidden");
-        const local = subjects.find(item => (item.kind === "point" ? item.y : item.kind === "line" || item.kind === "offsetLine" ? item.start?.y : null) === 70);
+        const local = subjects.find(item => (item.kind === "point" ? item.y : item.kind === "line" || item.kind === "offsetLine" || item.kind === "joinedPath" ? item.start?.y : null) === 70);
         const foreign = subjects.find(item => item.kind === "point" && item.y === 40);
         if (!local || !foreign) throw new Error("Missing exact same-name geometry in root and dependency");
         const select = async (item: typeof local, generation: number, owner = item) => {
@@ -8596,12 +8599,12 @@ describe("VS Code production document lifecycle", () => {
         const wrongOwner = await select(local, 2, foreign);
         expect(wrongOwner).toMatchObject({ generation: 2, leaves: [] });
         const localProof = await select(local, 3);
-        if (transformed) {
+        if (transformed && pub) {
           expect(localProof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
             "Preview.Public", "Preview.Public#end", "Preview.Public#length"
           ]));
         } else expect(localProof.leaves).toEqual([expect.objectContaining({
-          sourceText: "box::Hidden", moduleDefinitionScope: "Face"
+          sourceText: definitionGenerated ? "box::moved.Hidden" : "box::Hidden", moduleDefinitionScope: "Face"
         })]);
         expect(localProof.privateModule).toBeUndefined();
         const command = commandHandlerFor("nuinuiCAD.copyCanvasReference")!;
@@ -8621,7 +8624,7 @@ describe("VS Code production document lifecycle", () => {
         expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
         await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
         await handle({ ...confirmed, type: "canvasReferenceCopyConfirmed", leafKey });
-        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(transformed ? "Preview.Public" : "box::Hidden");
+        expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(definitionGenerated ? "box::moved.Hidden" : transformed ? "Preview.Public" : "box::Hidden");
         if (transformed) {
           const staleSelection = await start();
           await handle({ ...staleSelection, type: "canvasReferenceCopyLeaf", leafKey });
@@ -9201,16 +9204,18 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 30_000);
 
-  it.each((["point", "line", "path"] as const).flatMap(kind => ([false, true] as const).map(pub => ({ kind, pub }))))("#2562 independent Webview IDs copy a definition-scoped $kind (public $pub) from the current import-free Example", async ({ kind, pub }) => {
+  it.each([...(["point", "line", "path"] as const).flatMap(kind => ([false, true] as const).map(pub => ({ kind, pub }))), { kind: "extract", pub: false }, { kind: "transformCopy", pub: false }])("#2562/#2734 independent Webview IDs copy a definition-scoped $kind (public $pub) from the current import-free Example", async ({ kind, pub }) => {
     // Load after the suite installs its compiler spies; importing this model
     // at module scope eagerly captures compiler bindings through its barrel.
     const { canvasExampleCopyOccurrenceFor, hostCanvasExampleCopyOccurrenceFor } = await import("../../src/vscode/canvasReferenceCopy");
+    const generated = kind === "extract" || kind === "transformCopy";
+    const expectedText = generated ? "box::Moved.Subject" : "box::Subject";
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2540-local-")));
     const rootPath = join(directory, "root.nui");
     const source = [
       "nui 1", "module Face() {", "  group box {", "    point Other = coordinate(x: 9, y: 7)",
-      ...(kind === "path" ? ["    line Guide = segment(start: (0, 0), end: (10, 0))"] : []),
-      `    ${kind} Subject = ${kind === "point" ? "coordinate(x: 3, y: 4)" :
+      ...(kind === "path" || generated ? ["    line Guide = segment(start: (0, 0), end: (10, 0))"] : []),
+      generated ? (kind === "extract" ? "    extract Moved(source: Guide, parts: [Subject: start..end])" : "    transformCopy Moved(startPoint:(0,0),endPoint:(10,30),parts:[Subject: Guide])") : `    ${kind} Subject = ${kind === "point" ? "coordinate(x: 3, y: 4)" :
         kind === "line" ? "segment(start: (0, 0), end: (10, 0))" : "from(source: Guide)"}`,
       "  }", ...(pub ? ["  export { Public: box::Subject }"] : []), "}", "example {", "  instance Preview = Face()", "}", ""
     ].join("\n");
@@ -9273,7 +9278,7 @@ describe("VS Code production document lifecycle", () => {
       await publish(3, identity.runtimeElementId);
       const proof = messages().reverse().find(message => message.type === "canvasReferenceCopyProofResult");
       if (proof?.type !== "canvasReferenceCopyProofResult") throw new Error("Missing import-free definition proof");
-      expect(proof.leaves).toEqual([expect.objectContaining({ sourceText: "box::Subject", moduleDefinitionScope: "Face" })]);
+      expect(proof.leaves).toEqual([expect.objectContaining({ sourceText: expectedText, moduleDefinitionScope: "Face" })]);
       mocks.writeReferenceClipboard.mockClear();
       await commandHandlerFor("nuinuiCAD.copyCanvasReference")!();
       const open = messages().reverse().find(message => message.type === "canvasReferenceCopyOpen");
@@ -9281,14 +9286,31 @@ describe("VS Code production document lifecycle", () => {
       const leafKey = proof.leaves[0]!.key;
       await handle({ ...open, type: "canvasReferenceCopyLeaf", leafKey });
       await handle({ ...open, type: "canvasReferenceCopyConfirmed", leafKey });
-      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("box::Subject");
+      expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith(expectedText);
       expect(document.getText()).toBe(source);
       const clipboardText = mocks.writeReferenceClipboard.mock.calls[0]![0];
       const use = kind === "point" ? `point Copied = offset(from: ${clipboardText}, dx: 0, dy: 0)` :
-        `${kind} Copied = from(source: ${clipboardText})`;
+        `${generated ? "path" : kind} Copied = from(source: ${clipboardText})`;
       const pasted = source.replace("}\nexample {", `  ${use}\n}\nexample {`);
       const after = compileFreshCanonicalText(pasted, true).doc;
       expect(after.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+      if (generated) {
+        const rust = createRustStdioParityClient(process.cwd(), {
+          prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+        });
+        try {
+          const { computedGeometry } = await rust.evaluate(after.document.elements, buildEvaluationOptions({
+            compiledDocument: after, evaluationLimitIndex: undefined
+          }));
+          const copied = computedGeometry.find(geometry => geometry.name === "Copied");
+          const start = kind === "extract" ? { x: 0, y: 0 } : { x: 10, y: 30 };
+          const end = { x: start.x + 10, y: start.y };
+          expect(copied).toMatchObject({ start, end });
+        } finally {
+          await rust.dispose();
+        }
+        return;
+      }
       const sourceRevision = after.spans.sourceMap.sourceRevision;
       const expectedDefinition = pasted.indexOf(`${kind} Subject =`) + kind.length + 1;
       expect(queryDslDefinition({
