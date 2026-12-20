@@ -73,7 +73,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.output-layers-list-malformed": { en: "layers must use the form [layer, ...].", ja: "layers は [layer, ...] の形式で指定してください。" },
   "diagnostic.output-layers-empty": { en: "Select at least one output layer.", ja: "出力レイヤーを1つ以上指定してください。" },
   "diagnostic.output-layers-entry-empty": { en: "Output layer lists cannot contain empty entries.", ja: "出力レイヤー一覧に空の項目は指定できません。" },
-  "diagnostic.output-layers-entry-malformed": { en: "Each layers entry must be a layer name without a property.", ja: "layers の各項目は property のないレイヤー名で指定してください。" },
+  "diagnostic.output-layers-entry-malformed": { en: "Each layers entry must be a layer reference or all followed by one unqualified layer name.", ja: "layers の各項目には、レイヤー参照または all に続く修飾なしのレイヤー名を1つ指定してください。" },
   "diagnostic.output-layer-reference-span-unavailable": { en: "The output layer reference cannot be located in source.", ja: "出力レイヤー参照の位置をソース上で特定できません。" },
   "diagnostic.output-layers-duplicate-reference": { en: "An output layer may be selected only once.", ja: "同じレイヤーを複数回選択できません。" },
   "diagnostic.output-layer-reference-unavailable": { en: "The output layer reference cannot be resolved without the source namespace.", ja: "出力レイヤー参照をソース名前空間で解決できません。" },

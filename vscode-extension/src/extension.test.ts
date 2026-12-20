@@ -14829,6 +14829,115 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 30_000);
 
+  it.each(["svg", "pdf"] as const)("#2768 exports exact named ordinary and generated layers of two placed Groups as real %s", async format => {
+    const directory = await mkdtemp(join(realpathSync(tmpdir()), "nui-2768-"));
+    const rootPath = join(directory, "root.nui");
+    const target = join(directory, `result.${format}`);
+    const source = [
+      "nui 1", 'import "./outer.nui" as Lib', "layer color", "layer Color",
+      "group Placed in color {",
+      "  line RootInk = segment(start: (10, 3), end: (20, 3))",
+      "  line CaseDecoy in Color = segment(start: (10, 4), end: (20, 4))",
+      "  instance A = Lib::Outer(Y: 10)", "  instance B = Lib::Outer(Y: 20)", "}",
+      "group Unplaced {", "  instance C = Lib::Outer(Y: 30)", "}",
+      "layout Sheet {", "  place Placed(at: (10, 10))", "  place Placed(at: (70, 10))", "}",
+      ...(format === "svg"
+        ? ["svg Probe(layout: Sheet, layers: [all color, color, Placed::A.Color], margin: 0)"]
+        : ["print Probe(layout: Sheet, layers: [all color, color, Placed::A.Color], paper: a4, overlap: 0)"]),
+      "layer all color(visible: false)"
+    ].join("\n");
+    const outer = [
+      "nui 1", 'import "./leaf.nui" as Lib', "export module Outer(Y: number) {",
+      "  layer color", "  layer other", "  group Nest in color {",
+      "    line OuterInk = segment(start: (10, Y), end: (20, Y))",
+      "    line OtherDecoy in other = segment(start: (30, Y), end: (40, Y))",
+      "    instance Inner = Lib::Leaf(Y: Y + 1)", "  }",
+      "  export { layer Color: layer color }", "}"
+    ].join("\n");
+    const leaf = [
+      "nui 1", "export module Leaf(Y: number) {", "  layer color", "  layer other", "  group Deep in color {",
+      "    line InnerInk = segment(start: (10, Y), end: (20, Y))",
+      "    for i in range(min: 1, max: 2, step: 1) {",
+      "      line Template = segment(start: (50 + i, Y), end: (55 + i, Y))",
+      "      line GeneratedOther in other = segment(start: (60 + i, Y), end: (65 + i, Y))",
+      "    }", "  }", "}"
+    ].join("\n");
+    const host = createVscodeModuleMultiDocumentHost();
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    const { execFileSync } = await import("node:child_process");
+    const pending = new Set<Promise<unknown>>();
+    const errors: unknown[] = [];
+    let mounted: ReturnType<typeof render> | undefined;
+    try {
+      await Promise.all([
+        writeFile(rootPath, source), writeFile(join(directory, "outer.nui"), outer), writeFile(join(directory, "leaf.nui"), leaf)
+      ]);
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [document], undefined, () => host.start());
+      const panel = openOutputPreviewPanelFor(editor);
+      const replies: ExtensionToVscodeMessage[] = [];
+      const api: VscodeWebviewApi = { postMessage: message => {
+        const operation = messageHandlerFor(panel)(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
+        pending.add(operation);
+        void operation.then(() => pending.delete(operation));
+      } };
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        replies.push(message);
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify(message)) })); }));
+        return Promise.resolve(true);
+      });
+      mounted = render(createElement(OutputPreviewApp, { api }));
+      const button = await screen.findByRole("button", { name: format === "svg" ? "Export SVG" : "Export PDF" });
+      await waitFor(() => expect(button).toBeEnabled());
+      const result = replies.findLast(message => message.type === "outputPreviewPlanResult" && "plan" in message);
+      if (!result || !("plan" in result)) throw Error("Expected a saved Graph output plan");
+      const expected = (x: number) => [
+        ["RootInk", x, 13], ["OuterInk", x, 20], ["InnerInk", x, 21], ["Template", x + 41, 21], ["Template", x + 42, 21],
+        ["OuterInk", x, 30], ["InnerInk", x, 31], ["Template", x + 41, 31], ["Template", x + 42, 31]
+      ];
+      expect(result.plan.placements.map(placement => placement.drawables.map(drawable =>
+        drawable.kind === "line" ? [drawable.name, drawable.start.x, drawable.start.y] : [drawable.kind]
+      ))).toEqual([expected(20), expected(80)]);
+      expect(result.plan.rustPayload.drawables).toHaveLength(18);
+      mocks.showSaveDialog.mockResolvedValue({ scheme: "file", fsPath: target });
+      mocks.rustProcesses[0]!.exportOutput.mockImplementation(async frame => {
+        const response = JSON.parse(execFileSync(binary, [], {
+          input: JSON.stringify({ id: 1, exportOutput: frame }) + "\n", encoding: "utf8", timeout: 10_000
+        })) as { error?: string; payload?: { exported: true } };
+        if (response.error || !response.payload?.exported) throw Error(response.error ?? "Rust did not export");
+        return response.payload;
+      });
+      fireEvent.click(button);
+      await waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
+        type: "outputPreviewExportResult", status: "saved"
+      })));
+      expect(mocks.rustProcesses[0]!.exportOutput).toHaveBeenCalledExactlyOnceWith({ path: target, payload: result.plan.rustPayload });
+      const artifact = await readFile(target);
+      if (format === "svg") {
+        const svg = new DOMParser().parseFromString(artifact.toString(), "image/svg+xml");
+        expect(svg.querySelector("parsererror")).toBeNull();
+        expect(svg.querySelectorAll("path")).toHaveLength(18);
+      } else {
+        const { parsePdf } = await import("../../test/pdfArtifactInspector");
+        const pdf = parsePdf(artifact);
+        expect(pdf.pages).toHaveLength(1);
+        expect(pdf.pages[0]!.ops.filter(operation => operation.op === "S")).toHaveLength(18);
+      }
+      expect(await readFile(rootPath, "utf8")).toBe(source);
+      expect(errors).toEqual([]);
+    } finally {
+      mounted?.unmount();
+      await Promise.allSettled(pending);
+      host.dispose();
+      rust.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   it.each([
     "unchanged", "dirty editor", "saved write", "saved delete", "pending plan",
     "retained publication", "before save dialog", "Source Reveal", "navigation", "placement commit", "broken example", "changed while checking export"

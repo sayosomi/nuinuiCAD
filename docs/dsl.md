@@ -61,6 +61,13 @@ With `both`, labels appear only on the ordinary side; other drawables appear on
 both sides. See the [Print and SVG reference](dsl/en/output.md) for the full
 placement and output behavior.
 
+`svg` と `print` の `layers: [all color]` は、レイアウトに配置した範囲から、
+実効レイヤーの Source 名が `color` と完全に一致する図形を選びます。
+入れ子の Group や保存済み import の Module の非公開レイヤーにも使えます。
+`layers: [color]` は従来どおり、解決された1つのレイヤーだけを選びます。
+同じ配置内で複数の指定が同じ図形を選んでも、重複して出力しません。
+Canvas のレイヤー表示は正式出力に影響しません。
+
 Label anchors identify the top-left of the logical text block in Y-up
 coordinates. Canvas, previews, and SVG draw whole lines with natural glyph shapes
 and spacing from the current font; selection bounds remain approximate. The

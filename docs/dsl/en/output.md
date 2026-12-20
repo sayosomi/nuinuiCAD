@@ -38,7 +38,7 @@ placement and preserves legal overlapping geometry.
 Print supports paper sizes `a4` and `a3`, orientations `portrait` and
 `landscape`, and a required finite,
 non-negative `overlap`. Both print and SVG require a nonempty `layers: [layer,
-...]` selector. Selectors resolve to Layer declaration identities. A bare name
+...]` selector. Ordinary selectors resolve to Layer declaration identities. A bare name
 uses the Layer namespace, `::Outline` selects a root Layer, and
 `Detail::Outline` traverses the ordinary Group `Detail` before selecting its
 Layer `Outline`. `default` is selectable explicitly. A drawable is
@@ -78,6 +78,17 @@ layout Pattern {
 }
 svg FirstPiece(layout: Pattern, layers: [Pieces::A.seam], margin: 2)
 ```
+
+Use `layers: [all color]` in either SVG or print to select all effective Layers
+named exactly `color` inside the Groups placed by that layout. The match is
+case-sensitive, includes nested ordinary Groups and Modules (also private
+Layers in saved imported Modules), and does not require a public Layer export.
+A bare `color` still selects just one resolved declaration. Use a single
+unqualified name after `all`; `all default` selects effective default
+membership. If nothing in the placed Groups matches, the result is empty.
+You can mix by-name and individual selectors: overlapping matches do not
+repeat a drawable within a placement, and distinct placements remain
+distinct. Canvas Layer visibility does not affect the output.
 
 For nonempty print output, positive coordinates of selected, placed output
 geometry determine the page count. The page-count extent excludes path stroke

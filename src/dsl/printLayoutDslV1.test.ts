@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileDslDocument, planSourceOutputSection, queryDslReferenceSpellingEdits, serializeDocumentToDsl } from "@nuinuicad/nui-language";
+import { compileDslDocument, planSourceOutputSection, queryDslDefinition, queryDslReferenceSpellingEdits, queryDslRenameTarget, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
@@ -800,8 +800,10 @@ describe("#2257 public Module Layer output selection", () => {
         if (plan.print) expect(plan.print.pages).toHaveLength(i === 0 ? 1 : 2);
       }
     }
+    const selected = selectors[0]!;
+    if (!selected.publicLayer) throw Error("expected a public Layer reference");
     const forged = { ...document.svgOutputs[0]!, layers: [{
-      ...selectors[0]!, publicLayer: { ...selectors[0]!.publicLayer!, instancePath: [b!] }
+      ...selected, publicLayer: { ...selected.publicLayer, instancePath: [b!] }
     }] };
     expect(() => buildOutputPlan({ compiledDocument: doc, output: forged, evaluation }))
       .toThrow("unresolved public ownership");
@@ -891,4 +893,76 @@ it("#2257 round-trips generated source without collapsing the receiver and publi
       slotName: "公開", instancePath: [ids.get(prefix)], layerStatementId: ids.get(layerIndex)
     } }
   ]);
+});
+
+describe("#2768 formal by-name layer selectors", () => {
+  const sourceFor = (layers: string) => [
+    "nui 1", "layer all", "layer 色", "group G {",
+    "  line DefaultInk = segment(start: (1, 5), end: (6, 5))",
+    "  line NamedAll in all = segment(start: (1, 10), end: (6, 10))",
+    "  line NamedInk in 色 = segment(start: (1, 15), end: (6, 15))", "}",
+    "layout Sheet {", "  place G(at: (0, 0))", "}",
+    `svg Vector(layout: Sheet, layers: [${layers}], margin: 0)`,
+    `print Paper(layout: Sheet, layers: [${layers}], paper: a4, overlap: 0)`
+  ].join("\n");
+
+  it.each([
+    ["all", ["NamedAll"]], ["default", ["DefaultInk"]], ["all default", ["DefaultInk"]],
+    ["all    色, 色, all default", ["DefaultInk", "NamedInk"]], ["all missing", []]
+  ] as const)("plans %s for both formal formats and round-trips the authored selector kind", (layers, names) => {
+    const source = sourceFor(layers);
+    const compiled = compileFreshCanonicalText(source);
+    expect(compiled.diagnostics).toEqual([]);
+    if (compiled.status !== "valid") throw Error("expected a valid formal document");
+    const doc = compiled.doc;
+    const evaluation = evaluateElementsReference(doc.document.elements, buildEvaluationOptions({
+      compiledDocument: doc, evaluationLimitIndex: undefined
+    }));
+    for (const output of [...doc.document.svgOutputs, ...doc.document.printOutputs]) {
+      const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation });
+      expect(plan.drawables.map(drawable => drawable.name)).toEqual(names);
+      expect(plan.empty).toBe(names.length === 0);
+      for (const selector of output.layers) {
+        if (selector.kind === "allByName") {
+          expect(source.slice(selector.sourceSpan.start, selector.sourceSpan.end)).toMatch(/^all\s+/u);
+          const forged = { ...output, layers: [{ ...selector, name: "all" }] };
+          expect(() => buildOutputPlan({ compiledDocument: doc, output: forged, evaluation })).toThrow(/by-name layer selector/);
+        }
+      }
+    }
+    const serialized = serializeDocumentToDsl(doc.document, 1);
+    const again = compileFreshCanonicalText(serialized);
+    expect(again.diagnostics).toEqual([]);
+    if (again.status !== "valid") throw Error("expected the normalized source to recompile");
+    const namesFor = (doc: typeof compiled.doc) => [doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!].map(
+      output => output.layers.map(layer => [layer.kind, layer.name])
+    );
+    expect(namesFor(again.doc)).toEqual(namesFor(doc));
+    if (layers.includes("    ")) expect(serialized).toContain("layers: [all 色, 色, all default]");
+  });
+
+  it("does not give a by-name selector the definition or rename authority of a named layer occurrence", () => {
+    const normalizedSource = sourceFor("all 色, 色");
+    const compiled = compileWithStatementIds(normalizedSource);
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const source = { normalizedSource, sourceRevision };
+    const semantic = { sourceRevision, compiled };
+    const start = normalizedSource.indexOf("all 色, 色");
+    const selector = start + "all ".length;
+    const named = start + "all 色, ".length;
+    expect(queryDslDefinition({ source, semantic, position: selector })).toBeNull();
+    expect(queryDslRenameTarget({ source, semantic }, selector)).toBeNull();
+    expect(queryDslReferenceSpellingEdits(source, compiled, selector)).toEqual({});
+    expect(queryDslDefinition({ source, semantic, position: named })).not.toBeNull();
+    expect(queryDslRenameTarget({ source, semantic }, named)).toMatchObject({ oldName: "色" });
+  });
+
+  it.each([
+    ["all G::色", "output-layers-entry-malformed"], ["all ::色", "output-layers-entry-malformed"],
+    ["all A.色", "output-layers-entry-malformed"], ["all 色#x", "output-layers-entry-malformed"],
+    ["all @色", "output-layers-entry-malformed"], ["all 色, all 色", "output-layers-duplicate-reference"],
+    ["misspelt", "output-layer-reference-undefined"]
+  ] as const)("does not broaden ordinary resolution or accept invalid by-name spelling %s", (layers, code) => {
+    expect(errors(sourceFor(layers)).map(diagnostic => diagnostic.code)).toEqual([code, code]);
+  });
 });

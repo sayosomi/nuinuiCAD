@@ -146,7 +146,7 @@ export type PrintOutput = {
   id: string;
   name: string;
   layoutId: string;
-  layers: OutputLayerReference[];
+  layers: OutputLayerSelector[];
   paper: PrintPaperSizeId;
   orientation: PrintOrientation;
   overlap: NumericValue;
@@ -157,12 +157,24 @@ export type SvgOutput = {
   id: string;
   name: string;
   layoutId: string;
-  layers: OutputLayerReference[];
+  layers: OutputLayerSelector[];
   margin: NumericValue;
+};
+
+/** A by-name selector is not a reference to any one Layer declaration. */
+export type OutputLayerSelector = OutputLayerReference | {
+  kind: "allByName";
+  name: string;
+  sourceSpan: { start: number; end: number };
+  identity?: never;
+  scopeId?: never;
+  reference?: never;
+  publicLayer?: never;
 };
 
 /** An authored Layer selector, with separate source slot and runtime receiver proof for public Layers. */
 export type OutputLayerReference = {
+  kind?: never;
   identity: string;
   name: string;
   scopeId: string;
