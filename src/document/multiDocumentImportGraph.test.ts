@@ -635,35 +635,43 @@ describe("multi-document import graph", () => {
     expect(facadeEntry?.reExportPath).toHaveLength(1);
   });
 
-  it("marks every participating cycle edge and never resolves through it", async () => {
-    const root = rootSource("A", [
-      "nui 1",
-      "import \"./b.nui\" as b"
-    ].join("\n"));
-    const b = savedSource("B", "sha256:b", [
-      "nui 1",
-      "import \"./a.nui\" as a"
-    ].join("\n"));
-    const savedA = savedSource("A", "sha256:a", root.normalizedSource);
+  it.each([
+    ["top-level pair", ["A", "B"], false, false, "A -> B -> A"],
+    ["Example to top-level", ["A", "B"], true, false, "A -> B -> A"],
+    ["Example to two top-level dependencies", ["A", "B", "C"], true, false, "A -> B -> C -> A"],
+    ["Example self-loop", ["A"], true, false, "A -> A"],
+    ["two Example-only imports", ["A", "B"], true, true, null]
+  ] as const)("#2751 displays the ordered cycle for %s", async (_, ids, rootExample, allExamples, expectedChain) => {
+    const imports = ids.map((_, i) => `import "./${ids[(i + 1) % ids.length]}.nui" as next`);
+    const sources = ids.map((_, i) => i === 0 ? rootExample : allExamples).map((example, i) =>
+      ["nui 1", ...(example ? ["example {", `  ${imports[i]}`, "}"] : [imports[i]])].join("\n"));
+    const root = rootSource(ids[0]!, sources[0]!);
+    const dependencies = ids.map((id, i) => savedSource(id, `sha256:${id}`, sources[i]!));
     const graph = await buildMultiDocumentImportGraph({
       root,
-      loader: loaderFrom(new Map([
-        [`${root.documentId}|./b.nui`, b],
-        [`${b.documentId}|./a.nui`, savedA]
-      ]))
+      loader: loaderFrom(new Map(ids.map((id, i) => {
+        const next = (i + 1) % ids.length;
+        return [`${id}|./${ids[next]}.nui`, dependencies[next]!];
+      })))
     });
 
-    expect(graph.valid).toBe(false);
-    expect(graph.edges).toHaveLength(2);
-    expect(graph.edges.every((edge) => edge.status === "cycle" && edge.failureReason === "cycle")).toBe(true);
-    expect(graph.diagnostics.filter((diagnostic) => diagnostic.code === "import-cycle")).toEqual([
-      expect.objectContaining({
-        presentation: expect.objectContaining({ key: "diagnostic.import-cycle", parameters: expect.objectContaining({ chain: expect.stringContaining("A") }) })
-      }),
-      expect.objectContaining({
-        presentation: expect.objectContaining({ key: "diagnostic.import-cycle", parameters: expect.objectContaining({ chain: expect.stringContaining("B") }) })
-      })
-    ]);
+    const cycleDiagnostics = graph.diagnostics.filter(({ code }) => code === "import-cycle");
+    expect(graph.valid).toBe(expectedChain === null);
+    if (expectedChain === null) {
+      expect(graph.edges.map(({ status }) => status)).toEqual(["resolved"]);
+      expect(cycleDiagnostics).toEqual([]);
+      return;
+    }
+    expect(graph.edges.map(({ importerDocumentId, targetDocumentId, status, failureReason }) =>
+      [importerDocumentId, targetDocumentId, status, failureReason])).toEqual(ids.map((id, i) =>
+      [id, ids[(i + 1) % ids.length], "cycle", "cycle"]));
+    expect(cycleDiagnostics).toEqual(graph.edges.map(edge => ({
+      code: "import-cycle",
+      message: `import cycleを検出しました: ${expectedChain}`,
+      presentation: { key: "diagnostic.import-cycle", parameters: { chain: expectedChain } },
+      location: edge.importLocation,
+      relatedLocations: graph.edges.filter(peer => peer !== edge).map(peer => peer.importLocation)
+    })));
   });
 
   it("reports structured load failures on the importing statement", async () => {

@@ -557,9 +557,9 @@ const buildImportGraph = async <Metadata>(
   };
 
   const markCycle = (cycleEdges: readonly MutableEdge[]) => {
-    const chain = cycleEdges
-      .map((edge) => `${edge.importerDocumentId} -> ${edge.targetDocumentId ?? "?"}`)
-      .join(" -> ");
+    const firstEdge = cycleEdges[0];
+    if (!firstEdge) return;
+    const chain = [firstEdge.importerDocumentId, ...cycleEdges.map(edge => edge.targetDocumentId ?? "?")].join(" -> ");
     for (const edge of cycleEdges) {
       edge.status = "cycle";
       edge.failureReason = "cycle";
