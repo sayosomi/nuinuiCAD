@@ -4480,7 +4480,7 @@ describe("#2780 direct record constructor public string arguments", () => {
       const { compiled } = await compileImported(rootSource(rootId, sourceFor(external, group)),
         external ? deps("required") : new Map(), undefined, undefined, true);
       expect(compiled.diagnostics).toEqual([]);
-      if (!compiled.document) throw new Error("Expected the current compiled document");
+      if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled document");
       const labels = (evaluation: ReturnType<typeof evaluateCompiled>) =>
         [...evaluation.computedGeometry.values()].flatMap(shape => shape.kind === "text" ? [shape.text] : []);
       const expected = ["#123456", "#562413"];
@@ -4577,7 +4577,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
         const root = { ...rootSource(rootId, pattern(saved ? "Palette.Ink" : `"${hex}"`, saved)), sourceRevision: i + 1 };
         const { graph, compiled } = await compileImported(root, saved ? dependencies(hex) : new Map(), cache, undefined, true);
         expect(compiled.diagnostics).toEqual([]);
-        if (!compiled.document) throw new Error("Expected the current compiled document");
+        if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled document");
         const run = async (elements: Parameters<typeof prepareRustEvaluation>[0], options: Parameters<typeof prepareRustEvaluation>[1]) =>
           evaluatePreparedRust(prepareRustEvaluation(elements, options), async input => await rust.request(input) as EvaluationPayload);
         const evaluated = await run(compiled.document.elements,
