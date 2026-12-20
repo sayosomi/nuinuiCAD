@@ -8491,6 +8491,7 @@ describe("VS Code production document lifecycle", () => {
     { kind: "transformCopy", pub: true },
     { kind: "transformCopy", pub: false },
     { kind: "extract", pub: false },
+    { kind: "extract", pub: true },
     ...(["point", "line", "path"] as const).flatMap(kind =>
       ([false, true] as const).map(pub => ({ kind, pub })))
   ])("#1761/#2562/#2734 copies from the registered Canvas Rust result ($kind, public $pub)", async ({ kind, pub }) => {
@@ -8600,6 +8601,13 @@ describe("VS Code production document lifecycle", () => {
         expect(wrongOwner).toMatchObject({ generation: 2, leaves: [] });
         const localProof = await select(local, 3);
         if (transformed && pub) {
+          expect(localProof.leaves.every(leaf => leaf.moduleDefinitionScope === undefined)).toBe(true);
+          if (kind === "extract") {
+            // The existing caller-side generated copy route only handles transformCopy.
+            expect(localProof.leaves).toEqual([]);
+            expect(mocks.writeReferenceClipboard).not.toHaveBeenCalled();
+            return;
+          }
           expect(localProof.leaves.map(leaf => leaf.sourceText)).toEqual(expect.arrayContaining([
             "Preview.Public", "Preview.Public#end", "Preview.Public#length"
           ]));

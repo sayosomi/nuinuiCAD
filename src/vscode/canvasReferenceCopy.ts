@@ -4,7 +4,7 @@ import {
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry, EvaluationResult } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
-import { sourceReferenceBaseForProvenMember, sourceReferenceForProvenGeneratedPart, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import { isPrivateModuleSourcePathForCopy, sourceReferenceBaseForProvenMember, sourceReferenceForProvenGeneratedPart, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   referencePickCandidateOptionKey, scopedExampleBodyCopyFor,
   type ReferencePickCandidateOption,
@@ -79,7 +79,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
 
 /**
  * Definition-only spelling for one exact authored body declaration in its own
- * Example. Exports govern access from other scopes, not this authoring route.
+ * Example. Generated paths are eligible here only when not exported.
  */
 export const canvasModuleDefinitionReferenceCopyLeaf = (
   compiled: CompiledDslDocument,
@@ -106,7 +106,8 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
       !moduleGeometryInterfaceTypeOfElement(declaration.statement)) return null;
 
   const part = declaration.statement.extractPart;
-  if (part && (declaration.statement.type !== "materializedPath" ||
+  if (part && (!isPrivateModuleSourcePathForCopy(runtimeElementId, compiled) ||
+      declaration.statement.type !== "materializedPath" ||
       (part.declaration !== "extract" && part.declaration !== "transformCopy"))) return null;
   const head = part ? namespace.allDeclarations
     .find(item => item.kind === "extract" && item.statementIndex === part.declarationIndex) : undefined;
