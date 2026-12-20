@@ -33044,7 +33044,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(doc.getText()).toBe(source.slice(0,from)+candidate+source.slice(proof.to));
       });
     });
-  const startTextPick = async (rig: Parameters<Parameters<typeof setupNative>[3]>[0], slot: TextSlot) => {
+  const startTextPick = async (
+    rig: Parameters<Parameters<typeof setupNative>[3]>[0], slot: TextSlot, observeTerminal = false
+  ) => {
     const source = rig.doc.getText();
     const from = textSlotStart(source, slot), to = from + "<?>".length;
     const start = rig.doc.positionAt(from), end = rig.doc.positionAt(to);
@@ -33054,6 +33056,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(
       rig.doc as unknown as vscode.TextDocument, to))?.documentVersion).toBe(rig.doc.version));
     await rig.acknowledge();
+    const registrations = rig.panel.webview.onDidReceiveMessage.mock.results;
+    const registeredBefore = registrations.length;
     await rig.run();
     const request = await vi.waitFor(() => {
       const replies = rig.replies().filter(reply => reply.type === "referencePickStartRequest");
@@ -33064,8 +33068,40 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const result = request.graphSnapshot!.result;
     const replacement = slot === "anchor" ? "P" : "L";
     expect(request.targetProof).toMatchObject({ range: { from, to }, expectedGeometryInterface: slot === "anchor" ? "point" : "path" });
+    const terminal = observeTerminal ? new Promise<{
+      requestId: number; documentUri: string; documentVersion: number;
+      finalVersion: number; edits: number; canvasVisible: boolean;
+    }>((resolve, reject) => {
+      expect(registrations.slice(registeredBefore)).toHaveLength(1);
+      const registration = registrations[registeredBefore]?.value;
+      if (!registration || typeof registration.dispose !== "function") throw Error("Missing registered Text Pick listener");
+      const { requestId, documentUri, documentVersion } = result;
+      expect({ requestId, documentUri, documentVersion }).toEqual({
+        requestId: request.requestId, documentUri: rig.doc.uri.toString(), documentVersion: rig.doc.version
+      });
+      const dispose = registration.dispose.bind(registration);
+      let ended = false;
+      const observer = vi.spyOn(registration, "dispose").mockImplementation(() => {
+        const disposed = dispose();
+        ended = true;
+        resolve({ requestId, documentUri, documentVersion,
+          finalVersion: rig.doc.version, edits: rig.patches.length, canvasVisible: rig.panel.visible });
+        return disposed;
+      });
+      onTestFinished(() => {
+        observer.mockRestore();
+        if (!ended) reject(Error("Test finished before the registered Text Pick listener terminated"));
+      });
+      onTestFailed(() => {
+        console.error("Text Pick terminal", { requestId, documentUri, documentVersion, ended,
+          finalVersion: rig.doc.version, edits: rig.patches.length, canvasVisible: rig.panel.visible });
+      });
+    }) : undefined;
+    // Teardown can reject even if an earlier assertion failed before awaiting
+    // the receipt. The original promise still rejects for its actual caller.
+    void terminal?.catch(() => {});
     await rig.emit(result);
-    return { result, from, to, replacement, complete: () => rig.emit({
+    return { result, from, to, replacement, terminal, complete: () => rig.emit({
       ...result, status: "confirmed", resultKind: "geometry", references: [{ base: replacement }]
     }) };
   };
@@ -33083,9 +33119,22 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       let undoSource = source;
       for (const [step, slot] of roles.entries()) {
         undoSource = rig.doc.getText();
-        const pick = await startTextPick(rig, slot);
+        const observeTerminal = scope === "Module" && first === "length" && step === 1;
+        const expectedVersion = rig.doc.version;
+        const pick = await startTextPick(rig, slot, observeTerminal);
         await pick.complete();
-        await vi.waitFor(() => expect(rig.patches).toHaveLength(step + 1));
+        if (observeTerminal) {
+          if (!pick.terminal) throw Error("Missing Text Pick terminal observation");
+          // A queued confirmation is not the end of this request. Disposal is
+          // also not proof of success; the exact edit is still required below.
+          expect(await pick.terminal).toEqual({
+            requestId: pick.result.requestId, documentUri: rig.doc.uri.toString(), documentVersion: expectedVersion,
+            finalVersion: expectedVersion + 1, edits: step + 1, canvasVisible: true
+          });
+          expect(rig.patches).toHaveLength(step + 1);
+        } else {
+          await vi.waitFor(() => expect(rig.patches).toHaveLength(step + 1));
+        }
         expect(rig.patches[step]).toEqual({ from: pick.from, to: pick.to, text: pick.replacement });
         expect(rig.doc.getText()).toBe(undoSource.slice(0, pick.from) + pick.replacement + undoSource.slice(pick.to));
       }
