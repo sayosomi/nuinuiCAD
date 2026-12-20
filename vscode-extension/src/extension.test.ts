@@ -4031,11 +4031,11 @@ describe("VS Code production document lifecycle", () => {
                   expect(toView.slice(priorTo).some(m => m.type === "referencePickCancelRequest" ||
                     m.type === "multiDocumentGraphPublication")).toBe(false);
                   const after = graphHost.diagnosticsStateFor(document as unknown as vscode.TextDocument);
-                  expect(graphBeforeReply).toMatchObject({ status: "current", owner: "multi-document" });
-                  expect(after).toMatchObject({ status: "current", owner: "multi-document" });
-                  if (graphBeforeReply.status === "current" && after.status === "current") {
-                    expect(after.snapshot).toBe(graphBeforeReply.snapshot);
+                  if (graphBeforeReply.status !== "current" || graphBeforeReply.owner !== "multi-document" ||
+                      after.status !== "current" || after.owner !== "multi-document") {
+                    throw Error("Expected the same current saved graph around F12 guidance");
                   }
+                  expect(after.snapshot).toBe(graphBeforeReply.snapshot);
                   expect(useCadUiStore.getState().selectedElementIds).toEqual(currentSelection);
                   expect(mocks.showTextDocument).not.toHaveBeenCalled();
                 }
