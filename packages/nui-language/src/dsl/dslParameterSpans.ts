@@ -1,3 +1,4 @@
+import { parseIntermediateParameterKey } from "../parameters/parameterAccess";
 import { preferredDslCaretHits } from "./dslCaretTarget";
 import { knotSpans, knotFields } from "./dslBezierKnots";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
@@ -56,9 +57,12 @@ const resolveIntermediateValueSpan = (
   statement: DslCallStatement,
   context: DslParameterSpanContext
 ): DslParameterValueSpan | null => {
-  const [, id, field] = parameterKey.split(":");
-  const expectedIndex = element.intermediatePoints.findIndex((item) => item.id === id);
-  const fieldIndex = intermediateFieldIndex(field);
+  const coordinate = parameterKey.match(/:point:(x|y)$/)?.[1] as "x" | "y" | undefined;
+  const parsed = parseIntermediateParameterKey(coordinate ? parameterKey.slice(0, -2) : parameterKey);
+  if (!parsed) return null;
+  const expectedIndex = element.intermediatePoints.findIndex(item => item.id === parsed.intermediatePointId);
+  if (element.intermediatePoints.filter(item => item.id === parsed.intermediatePointId).length !== 1) return null;
+  const fieldIndex = intermediateFieldIndex(parsed.field);
   const outer = statement.payloadSpans.intermediates;
   if (expectedIndex < 0 || fieldIndex === undefined || !outer) return null;
   const liveRecords = knotSpans(text, outer);
@@ -90,7 +94,6 @@ const resolveIntermediateValueSpan = (
 
   const base = knotFields(text, record)[fieldIndex];
   if (!base || !hasText(base)) return null;
-  const coordinate = parameterKey.match(/:(x|y)$/)?.[1] as "x" | "y" | undefined;
   const span = coordinate ? coordinateComponent(text, base, coordinate) : base;
   return span ? withParameter(span, "arg", "intermediates", parameterKey) : null;
 };

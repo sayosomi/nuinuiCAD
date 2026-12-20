@@ -10268,6 +10268,341 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
+  it("#2737 publishes one exact local Example Problem over the registered Host and Webview fallback", async () => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-2737-local-")));
+    const rootPath = join(directory, "root.nui");
+    const source = [
+      "nui 1",
+      "module M() {",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "  line V = segment(start: (-3, -1), end: (-3, 1))",
+      "  group G {",
+      "    const P: point = intersection(line1: L, line2: V)",
+      "    extend L#start(to: P)",
+      "  }",
+      "  export { L }",
+      "}",
+      "example {",
+      "  point Stay = coordinate(x: 50, y: 60)",
+      "  instance I = M()",
+      "}", ""
+    ].join("\n");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const previousApi = vscodeWebviewApi();
+    const canvasContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const observerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true, writable: true, value: class { observe() {} disconnect() {} }
+    });
+    const pending = new Set<Promise<unknown>>();
+    const failures: unknown[] = [];
+    let panel: TestPanel | undefined;
+    let mounted: ReturnType<typeof render> | undefined;
+    let releaseDelayed: (() => void) | undefined;
+    try {
+      vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+      await writeFile(rootPath, source);
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      let delayNext = false;
+      let delayed: EvaluationPayload | undefined;
+      const payloads: EvaluationPayload[] = [];
+      mocks.evaluateRust = async (input: EvaluateDocumentInput) => {
+        const delay = delayNext;
+        delayNext = false;
+        const payload = await rust.evaluateInput(input);
+        if (delay) {
+          delayed = payload;
+          await new Promise<void>(resolve => { releaseDelayed = resolve; });
+        }
+        payloads.push(payload);
+        return payload;
+      };
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
+        onDiagnosticsChanged: vi.fn()
+      };
+      setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      const canvas = panel = openPanelFor(editor);
+      const handle = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const messages: VscodeToExtensionMessage[] = [];
+      canvas.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => {
+        messages.push(message);
+        const data = JSON.parse(JSON.stringify(message));
+        const operation = Promise.resolve(handle(data)).then(async () => {
+          for (const listener of [...listeners]) await listener(data);
+        }).catch(error => { failures.push(error); });
+        pending.add(operation);
+        void operation.then(() => pending.delete(operation));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue2737-local-const-diagnostics"
+      );
+      mounted = render(createElement(VSCodeApp, { api }));
+      const collection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+      const errors = () => ((collection.entries.get(document.uri.toString()) ?? []) as readonly {
+        severity: number;
+      }[]).filter(diagnostic => diagnostic.severity === 0);
+      const line = source.split("\n").findIndex(text => text.includes("const P"));
+      const character = source.split("\n")[line]!.indexOf("P");
+      const expected = expect.objectContaining({
+        message: expect.stringMatching(/`I`.*intersection.*extensions/),
+        range: { start: { line, character }, end: { line, character: character + 1 } }
+      });
+      await vi.waitFor(() => expect(errors()).toEqual([expected]));
+      expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({ owner: "local" });
+      const originalReport = messages.findLast(message => message.type === "runtimeDiagnosticsPublication")!;
+      expect(originalReport).toMatchObject({ type: "runtimeDiagnosticsPublication", documentVersion: document.version });
+      expect(originalReport).not.toHaveProperty("graphIdentity");
+      expect(payloads.at(-1)?.computedGeometry.map(item => item.name)).toEqual(["Stay"]);
+      expect(payloads.at(-1)?.geometryValueErrors).toHaveLength(1);
+      const advance = async (next: string) => {
+        const before = payloads.length;
+        await act(async () => {
+          document.setSourceText(next);
+          document.version += 1;
+          emitDocumentChange(document);
+        });
+        return before;
+      };
+      const two = source.replace("  instance I = M()", "  instance I = M()\n  instance J = M()");
+      const beforeTwo = await advance(two);
+      await vi.waitFor(() => {
+        expect(payloads.length).toBeGreaterThan(beforeTwo);
+        expect(payloads.at(-1)?.geometryValueErrors).toHaveLength(2);
+        expect(messages).toContainEqual({
+          type: "runtimeDiagnosticsPublication", documentVersion: document.version, diagnostics: []
+        });
+        expect(errors()).toEqual([]);
+      });
+
+      delayNext = true;
+      await advance(source + "// delayed failing evaluation\n");
+      await vi.waitFor(() => expect(delayed?.geometryValueErrors).toHaveLength(1));
+      const recovery = source.replace("line2: V)", "line2: V, extensions: true)");
+      const beforeRecovery = await advance(recovery);
+      const recoveredVersion = document.version;
+      releaseDelayed?.();
+      await vi.waitFor(() => {
+        expect(payloads.length).toBeGreaterThan(beforeRecovery);
+        expect(payloads.at(-1)?.geometryValueErrors ?? []).toEqual([]);
+        expect(payloads.at(-1)?.computedGeometry.find(item => item.name === "L")).toMatchObject({ start: { x: -3, y: 0 } });
+        expect(messages).toContainEqual({
+          type: "runtimeDiagnosticsPublication", documentVersion: recoveredVersion, diagnostics: []
+        });
+      });
+      expect(messages.some(message => message.type === "runtimeDiagnosticsPublication" &&
+        message.graphIdentity === undefined && message.documentVersion === recoveredVersion &&
+        message.diagnostics.length > 0)).toBe(false);
+      await handle(originalReport);
+      expect(errors()).toEqual([]);
+      expect(failures).toEqual([]);
+    } finally {
+      releaseDelayed?.();
+      mounted?.unmount();
+      setVscodeWebviewApi(previousApi);
+      panel?.dispose();
+      host.dispose();
+      registry.dispose();
+      await rust.dispose();
+      await Promise.allSettled(pending);
+      vi.unstubAllEnvs();
+      canvasContext.mockRestore();
+      if (observerDescriptor) Object.defineProperty(globalThis, "ResizeObserver", observerDescriptor);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it.each(["local", "foreign", "two local instances"] as const)(
+    "#2737 attributes a current Rust const intersection failure only in the supported %s scope",
+    async scope => {
+      const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-2737-")));
+      const rootPath = join(directory, "root.nui");
+      const guidePath = join(directory, "guide.nui");
+      const brokenPath = join(directory, "broken.nui");
+      const moduleSource = [
+        "module M() {",
+        "  line L = segment(start: (0, 0), end: (10, 0))",
+        "  line V = segment(start: (-3, -1), end: (-3, 1))",
+        "  group G {",
+        "    const P: point = intersection(line1: L, line2: V)",
+        "    extend L#start(to: P)",
+        "  }",
+        "  export { L }",
+        "}"
+      ].join("\n");
+      const guideSource = (x: number) =>
+        `nui 1\nexport module Guide() {\n  point Q = coordinate(x: ${x}, y: 60)\n  export { Q }\n}\n`;
+      const source = [
+        "nui 1", 'import "./guide.nui" as Side',
+        scope === "foreign" ? 'import "./broken.nui" as Broken' : moduleSource,
+        "example {",
+        "  instance Other = Side::Guide()",
+        "  point Stay = from(source: Other.Q)",
+        scope === "foreign" ? "  instance I = Broken::M()" : "  instance I = M()",
+        ...(scope === "two local instances" ? ["  instance J = M()"] : []),
+        "}", ""
+      ].join("\n");
+      const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+      const host = createVscodeModuleMultiDocumentHost(registry, true);
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      let panel: TestPanel | undefined;
+      try {
+        await Promise.all([
+          writeFile(rootPath, source),
+          writeFile(guidePath, guideSource(50)),
+          writeFile(brokenPath, `nui 1\nexport ${moduleSource}\n`)
+        ]);
+        const document = documentFor(rootPath, `file://${rootPath}`, source);
+        document.languageId = "nui";
+        const editor = editorFor(document);
+        mocks.evaluateRust = rust.evaluateInput;
+        mocks.multiDocumentHost = {
+          diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
+          onDiagnosticsChanged: vi.fn(),
+          recordCanvasEvaluationShapes: vi.fn((candidate, revision, payload) => host.recordCanvasEvaluationShapes(candidate, revision, payload))
+        };
+        setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
+          (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+        const canvas = panel = openPanelFor(editor);
+        canvas.webview.postMessage.mockResolvedValue(true);
+        const handle = messageHandlerFor(canvas);
+        const messages = () => canvas.webview.postMessage.mock.calls.map(([m]) => m as ExtensionToVscodeMessage);
+        await handle({ type: "webviewReady" });
+        const graphFor = (newerThan = -1) => vi.waitFor(() => {
+          const found = messages().findLast(message => message.type === "multiDocumentGraphPublication" &&
+            message.status === "current" && message.documentVersion === document.version &&
+            message.graph.revision > newerThan && message.canvasRuntime);
+          if (found?.type !== "multiDocumentGraphPublication" || found.status !== "current" || !found.canvasRuntime) {
+            throw Error("Expected the current Canvas graph");
+          }
+          return found;
+        });
+        const evaluate = async (publication: Awaited<ReturnType<typeof graphFor>>, id: number) => {
+          await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+          const graphIdentity = {
+            hostDocumentUri: document.uri.toString(),
+            graphRevision: publication.graph.revision,
+            sourceRevision: publication.graph.rootSource.sourceRevision
+          };
+          await handle({
+            type: "rustEvaluationRequest", id,
+            input: publication.canvasRuntime!.preparedRustEvaluation.input,
+            canvasGraphIdentity: { ...graphIdentity, documentVersion: document.version }
+          });
+          const response = messages().findLast(message => message.type === "rustEvaluationResponse" && message.id === id);
+          if (response?.type !== "rustEvaluationResponse") throw Error("Expected the Rust stdio result");
+          const payload = response.payload as EvaluationPayload;
+          expect(payload.errors).toEqual([]);
+          return {
+            payload,
+            report: {
+              type: "runtimeDiagnosticsPublication" as const, documentVersion: document.version,
+              graphIdentity, evaluationRequestRevision: id, rustRequestId: id,
+              runtimeGeometry: { errors: payload.errors, geometryValueErrors: payload.geometryValueErrors ?? [] }
+            }
+          };
+        };
+        const collection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+        const errors = () => ((collection.entries.get(document.uri.toString()) ?? []) as readonly {
+          severity: number;
+        }[]).filter(diagnostic => diagnostic.severity === 0);
+        const first = await graphFor();
+        const { payload, report } = await evaluate(first, 1);
+        expect(payload.computedGeometry.map(item => item.name).sort()).toEqual(["Q", "Stay"]);
+        expect(report.runtimeGeometry.geometryValueErrors).toHaveLength(scope === "two local instances" ? 2 : 1);
+        const failure = report.runtimeGeometry.geometryValueErrors[0]!;
+        await handle({ ...report, rustRequestId: 999 });
+        await handle({ ...report, runtimeGeometry: { ...report.runtimeGeometry,
+          geometryValueErrors: [{ ...failure, occurrence: { ...failure.occurrence, instancePath: ["forged"] } }]
+        } });
+        expect(errors()).toEqual([]);
+        await handle(report);
+        if (scope !== "local") {
+          expect(errors()).toEqual([]);
+          expect(collection.entries.get(`file://${brokenPath}`) ?? []).toEqual([]);
+          return;
+        }
+
+        const line = source.split("\n").findIndex(text => text.includes("const P"));
+        const character = source.split("\n")[line]!.indexOf("P");
+        const expected = expect.objectContaining({
+          message: expect.stringMatching(/`I`.*intersection.*extensions/),
+          range: {
+            start: { line, character },
+            end: { line, character: character + 1 }
+          }
+        });
+        expect(errors()).toEqual([expected]);
+        await handle(report);
+        expect(errors()).toEqual([expected]);
+
+        await writeFile(guidePath, guideSource(55));
+        await (host as unknown as {
+          savedFileChanged(uri: ReturnType<typeof vscode.Uri.file>, kind: "change"): Promise<void>;
+        }).savedFileChanged(vscode.Uri.file(guidePath), "change");
+        const afterSavedChange = await graphFor(first.graph.revision);
+        expect(afterSavedChange.documentVersion).toBe(report.documentVersion);
+        for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+        expect(errors()).toEqual([]);
+        await handle(report);
+        expect(errors()).toEqual([]);
+        const stillBroken = await evaluate(afterSavedChange, 2);
+        expect(stillBroken.payload.computedGeometry.find(item => item.name === "Q")).toMatchObject({ x: 55 });
+        await handle(stillBroken.report);
+        expect(errors()).toEqual([expected]);
+
+        for (const [next, movedStart] of [
+          [source.replace("line2: V)", "line2: V, extensions: true)"), -3],
+          [source.replaceAll("(-3,", "(3,"), 3]
+        ] as const) {
+          document.setSourceText(next);
+          document.version += 1;
+          document.isDirty = true;
+          emitDocumentChange(document);
+          const current = await graphFor(afterSavedChange.graph.revision);
+          for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+          const recovered = await evaluate(current, document.version + 2);
+          expect(recovered.report.runtimeGeometry.geometryValueErrors).toEqual([]);
+          expect(recovered.payload.computedGeometry.map(item => item.name).sort()).toEqual(["L", "Q", "Stay", "V"]);
+          expect(recovered.payload.computedGeometry.find(item => item.name === "L")).toMatchObject({
+            start: { x: movedStart, y: 0 }
+          });
+          await handle(recovered.report);
+          await handle(stillBroken.report);
+          expect(errors()).toEqual([]);
+        }
+      } finally {
+        panel?.dispose();
+        host.dispose();
+        registry.dispose();
+        await rust.dispose();
+        await rm(directory, { recursive: true, force: true });
+      }
+    }, 20_000
+  );
+
   it("publishes native graph errors and rejects obsolete reports after a same-version saved dependency change", async () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1742-problems-")));
     const rootPath = join(directory, "root.nui");
@@ -37264,4 +37599,402 @@ it("#2682 R1 registered labels, geometry-array members and symbolic parameter en
     for (const subscription of context?.subscriptions ?? []) subscription.dispose();
     await rm(folder, { recursive: true, force: true });
   }
+});
+
+describe("#2728 registered F2 for a saved Module Group", () => {
+  const savedSource = [
+    "nui 1",
+    "export module Guide() {",
+    "  point Fixed = coordinate(x: 80, y: 60)",
+    "  export { Anchor: Fixed }",
+    "}", ""
+  ].join("\n");
+  const otherOwner = [
+    "module OtherOwner() {",
+    "  group draft {", "    point Own = coordinate(x: 4, y: 7)", "  }",
+    "  point UsesOwn = offset(from: draft::Own, dx: 1, dy: 2)", "}", ""
+  ].join("\n");
+  const synthetic = (mode: string) => [
+    "nui 1", 'import "./guide.nui" as lib',
+    "module Panel() {",
+    "  layer placed", "  layer draft",
+    "  instance guide in draft = lib::Guide()",
+    ...(mode === "Group collision" ? ["  group Taken {", "    point Other = coordinate(x: 2, y: 3)", "  }"] : []),
+    ...(mode === "geometry collision" ? ["  point Taken = coordinate(x: 2, y: 3)"] : []),
+    "  group draft in placed {",
+    "    point A = coordinate(x: 0, y: 0)",
+    "    point B = coordinate(x: 30, y: 0)",
+    "    point K = coordinate(x: 15, y: 7)",
+    "    point Q = coordinate(x: 30, y: 12)",
+    "    line Axis = segment(start: A, end: B)",
+    "    line Side = segment(start: B, end: Q)",
+    "    curve Outline = bezier(start: A, end: B, startAngle: 20, startLength: 5, endAngle: -20, endLength: 5,",
+    "      intermediates: [knot(point: K, angle: 0, incoming: 4, outgoing: 4)])",
+    "  }",
+    "  // Keep the literal spelling draft::Axis",
+    '  text Legend = label(text: "draft::Axis", anchor: (3, 4), size: 2)',
+    "  const Heading: number = draft::Axis#startAngleDeg",
+    "  transformCopy Shift(",
+    "    startPoint: draft::A, endPoint: (3, 4), angleDeg: Heading,",
+    "    parts: [ShiftedAxis: draft::Axis, ShiftedSide: draft::Side, ShiftedOutline: draft::Outline,",
+    "      ShiftedB: draft::B, ShiftedK: draft::K, ShiftedQ: draft::Q],",
+    "  )",
+    ...(mode === "bare Group reference" ? ["  line Mirror = mirrorCopy(axis1: draft::A, axis2: draft::B, baseLines: [draft])"] : []),
+    ...(mode === "lexical capture" ? [
+      "  group Neighborhood {", "    group Taken {",
+      "      line Axis = segment(start: (10, 10), end: (20, 10))", "    }",
+      "    line Read = from(source: draft::Axis)", "  }"
+    ] : []),
+    "}",
+    "example {", "  instance view = Panel()", "}",
+    "layer all draft(visible: true)", ""
+  ].join("\n");
+
+  it.each([
+    { name: "placed", mode: "select Layer spelling" },
+    { name: "draft_repro", mode: "select unused spelling" },
+    { name: "draft_repro", mode: "other owner" },
+    { name: "Taken", mode: "Group collision" },
+    { name: "Taken", mode: "geometry collision" },
+    { name: "Taken", mode: "lexical capture" },
+    { name: "draft_repro", mode: "bare Group reference" },
+    { name: "draft_repro", mode: "stale Source" },
+    { name: "draft_repro", mode: "stale dependency" }
+  ])("$mode", async ({ name, mode }) => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2728-"));
+    const path = join(folder, "panel.nui");
+    const dependency = join(folder, "guide.nui");
+    const panel = synthetic(mode);
+    const source = panel + (mode === "other owner" ? otherOwner : "");
+    let context: ReturnType<typeof setup> | undefined;
+    let restoreRead: (() => void) | undefined;
+    try {
+      await writeFile(path, source);
+      await writeFile(dependency, savedSource);
+      const doc = documentFor(path, `file://${path}`, source);
+      doc.languageId = "nui";
+      const getSource = doc.getText;
+      doc.getText = (range?: vscode.Range) => range
+        ? getSource().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : getSource();
+      const native = doc as unknown as vscode.TextDocument;
+      context = setup(false, editorFor(doc), [doc], undefined, undefined, activateProductionEntry);
+      mocks.displayLanguage = "ja";
+      const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+      const ready = async (expected: string) => vi.waitFor(async () => {
+        const state = host.diagnosticsStateFor(native);
+        if (state.status !== "current" || state.owner !== "multi-document" ||
+            state.snapshot.graph.rootSource.normalizedSource !== expected || state.documentVersion !== doc.version) {
+          throw Error("Expected current saved graph for the exact document");
+        }
+        expect(state.snapshot.graph.valid).toBe(true);
+        expect(state.snapshot.graph.dependencyFingerprints.size).toBe(1);
+        expect(state.snapshot.diagnostics).toEqual([]);
+        const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== expected) {
+          throw Error("Expected current executable Source");
+        }
+        return compiled;
+      });
+      const original = await ready(source);
+      const provider = mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
+      const declaration = source.indexOf("group draft in placed") + "group ".length;
+      const numericPrefix = source.indexOf("draft::Axis#startAngleDeg");
+      const caretFrom = mode === "other owner" ? numericPrefix : declaration;
+      const delta = name === "placed" ? 0 : mode === "other owner" ? 5 : 1;
+      const position = doc.positionAt(caretFrom + delta) as unknown as vscode.Position;
+      const token = undefined as never;
+      await expect(Promise.resolve(provider.prepareRename!(native, position, token))).resolves.toMatchObject({
+        placeholder: "draft", range: { start: doc.positionAt(caretFrom), end: doc.positionAt(caretFrom + "draft".length) }
+      });
+
+      const publish = (text: string, reason?: number, changes?: readonly unknown[]) => {
+        doc.setSourceText(text);
+        doc.version++;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason, changes);
+      };
+
+      if (mode.endsWith("collision")) {
+        await expect(Promise.resolve(provider.provideRenameEdits(native, position, name, token)))
+          .rejects.toThrow("すでに存在します");
+        expect(doc.getText()).toBe(source);
+        expect(mocks.applyEdit).not.toHaveBeenCalled();
+        return;
+      }
+      if (mode === "lexical capture" || mode === "bare Group reference") {
+        await expect(Promise.resolve(provider.provideRenameEdits(native, position, name, token)))
+          .rejects.toThrow(mode === "lexical capture" ? "参照解決が変わります" : "名前の変更を適用できませんでした");
+        expect(doc.getText()).toBe(source);
+        expect(mocks.applyEdit).not.toHaveBeenCalled();
+        return;
+      }
+      if (mode.startsWith("stale ")) {
+        const read = vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
+        const newer = source + "\n// Changed during Rename\n";
+        let interrupted = false;
+        const spy = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async uri => {
+          if (!interrupted && uri.fsPath === dependency) {
+            interrupted = true;
+            if (mode === "stale dependency") await writeFile(dependency, savedSource + "\n// Saved change\n");
+            else publish(newer);
+          }
+          return read(uri);
+        });
+        restoreRead = () => spy.mockRestore();
+        await expect(Promise.resolve(provider.provideRenameEdits(native, position, name, token))).rejects.toThrow();
+        expect(interrupted).toBe(true);
+        expect(doc.getText()).toBe(mode === "stale Source" ? newer : source);
+        expect(mocks.applyEdit).not.toHaveBeenCalled();
+        return;
+      }
+
+      const edit = await provider.provideRenameEdits(native, position, name, token) as unknown as {
+        replacements: Array<{ uri: vscode.Uri; range: vscode.Range; replacement: string }>;
+      };
+      expect(edit).toBeInstanceOf(vscode.WorkspaceEdit);
+      const ranges = edit.replacements.map(item => {
+        expect(item.uri.toString()).toBe(native.uri.toString());
+        return { from: doc.offsetAt(item.range.start), to: doc.offsetAt(item.range.end), text: item.replacement, range: item.range };
+      }).sort((a, b) => a.from - b.from);
+      // Enumerate the authored shapes independently of the semantic index.
+      const prefixes = ["Heading: number = ", "startPoint: ", "ShiftedAxis: ", "ShiftedSide: ",
+        "ShiftedOutline: ", "ShiftedB: ", "ShiftedK: ", "ShiftedQ: "];
+      const expectedOffsets = [declaration, ...prefixes.map(prefix => panel.indexOf(prefix + "draft::") + prefix.length)];
+      expect(ranges.map(({ from, to, text }) => [from, to, text]))
+        .toEqual(expectedOffsets.map(from => [from, from + "draft".length, name]));
+
+      const client = createRustStdioParityClient(process.cwd(), {
+        prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+      });
+      try {
+        const observe = async (compiled: LastGoodDslDocument) => {
+          const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+            compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+          }));
+          expect(prepared.rustEligible).toBe(true);
+          const result = await evaluatePreparedRust(prepared, client.evaluateInput);
+          expect(result.errors).toEqual([]);
+          const geometry = [...result.computedGeometry.entries()].sort(([a], [b]) => a.localeCompare(b));
+          const shifted = geometry.find(([, shape]) => shape.name === "ShiftedAxis")?.[1];
+          expect(shifted).toMatchObject({ kind: "offsetLine", start: { x: 3, y: 4 }, end: { x: 33, y: 4 } });
+          return {
+            geometry,
+            layerVisibility: [...compiled.document.sourceLayerVisibilityValues ?? []],
+            layerSettings: compiled.document.sourceNamedLayerVisibilitySettings
+          };
+        };
+        const before = await observe(original);
+        // Bézier knot input bookkeeping is transient across revisions.
+        // Geometry IDs, values and Layer configuration still compare exactly.
+        const normalize = (value: unknown) => JSON.parse(JSON.stringify(value, (key, data) =>
+          key === "slotId" || key === "intermediateSlotIds" ? undefined : data));
+        const undo: string[] = [];
+        mocks.applyEdit.mockImplementationOnce(async workspaceEdit => {
+          expect(workspaceEdit).toBe(edit);
+          undo.push(doc.getText());
+          const next = ranges.reduceRight((value, range) =>
+            value.slice(0, range.from) + range.text + value.slice(range.to), doc.getText());
+          publish(next, undefined, ranges.map(range => ({
+            range: range.range, rangeOffset: range.from, rangeLength: range.to - range.from, text: range.text
+          })));
+          return true;
+        });
+        await expect(vscode.workspace.applyEdit(edit as unknown as vscode.WorkspaceEdit)).resolves.toBe(true);
+        const next = expectedOffsets.reduceRight((text, offset) =>
+          text.slice(0, offset) + name + text.slice(offset + "draft".length), source);
+        expect(doc.getText()).toBe(next);
+        expect(mocks.applyEdit).toHaveBeenCalledTimes(1);
+        expect(undo).toHaveLength(1);
+        if (mode === "other owner") expect(next.endsWith(otherOwner)).toBe(true);
+        expect(normalize(await observe(await ready(next)))).toEqual(normalize(before));
+
+        mocks.executeCommand.mockImplementationOnce(async command => {
+          expect(command).toBe("undo");
+          const previous = undo.pop();
+          if (previous === undefined) throw Error("Expected one rename transaction");
+          publish(previous, 1);
+        });
+        await vscode.commands.executeCommand("undo");
+        expect(undo).toHaveLength(0);
+        expect(doc.getText()).toBe(source);
+        // Compare all IDs on Undo. Restoring the same saved-graph Source
+        // also restores the bookkeeping IDs excluded from the rename compare.
+        const restored = await observe(await ready(source));
+        expect(restored).toEqual(before);
+        if (name === "placed") {
+          expect(JSON.stringify(restored)).toMatch(/"slotId":"[^"]+"/);
+        }
+        expect(await readFile(path, "utf8")).toBe(source);
+        expect(await readFile(dependency, "utf8")).toBe(savedSource);
+      } finally {
+        await client.dispose();
+      }
+    } finally {
+      restoreRead?.();
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("#2730 registered Source Value Step for authored offset sides", () => {
+  const lib = "nui 1\nexport module Fixture() {\n line Rail = segment(start: (0,0),end:(20,0))\n export { Out: Rail }\n}\n";
+  type StepCase = {
+    saved: boolean;
+    scope: "module" | "group" | "deep" | "file" | "example";
+    direction: -1 | 1;
+    mode: string;
+    startSide?: "@left" | "@right";
+  };
+  const cases: StepCase[] = [
+    ...[false, true].flatMap(saved => (["module", "group"] as const).flatMap(scope =>
+      ([-1, 1] as const).flatMap(direction => (["@left", "@right"] as const).map(startSide =>
+        ({ saved, scope, direction, mode: "choice", startSide }))))),
+    ...["partial", "comment", "nonliteral", "stale saved", "stale selection", "stale Source"].map(mode =>
+      ({ saved: true, scope: "group", direction: 1, mode }) as const),
+    { saved: false, scope: "deep", direction: 1, mode: "outside scope" },
+    ...(["file", "example"] as const).map(scope =>
+      ({ saved: false, scope, direction: 1, mode: "choice" }) as const),
+    ...["boolean", "numeric"].map(mode => ({ saved: true, scope: "group", direction: 1, mode }) as const),
+  ];
+  it.each(cases)("$scope $saved $direction $mode $startSide", async ({ saved, scope, direction, mode, startSide }) => {
+    const inModule = scope === "module" || scope === "group" || scope === "deep";
+    const old = startSide ?? (direction === 1 ? "@right" : "@left");
+    const value = mode === "nonliteral" ? "Side" : old;
+    const expression = `line Target = offset(sources: [${saved ? "In.Out" : "Base"}], distance: 3(step:1), side: ${value}, enabled: true) // @right`;
+    const other = ["module Other() {", "line O = segment(start:(99,0),end:(119,0))", "line Target = offset(sources:[O],distance:4,side:@right)", "}"];
+    const rows = [
+      "nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
+      ...(inModule ? ["module Panel() {"] : scope === "example" ? ["example {"] : []),
+      ...(mode === "nonliteral" ? ["const Side: choice(right, left) = @right"] : []),
+      ...(saved ? ["instance In = lib::Fixture()"] : ["line Base = segment(start:(0,0),end:(20,0))"]),
+      ...(scope === "deep" ? ["group Outer {", "group Inner {"] : scope === "group" ? ["group Inner {"] : []),
+      expression,
+      ...(scope === "deep" ? ["}", "}"] : scope === "group" ? ["}"] : []),
+      ...(inModule ? ["}", ...other, "example {", "instance PanelDemo = Panel()", "instance OtherDemo = Other()", "}"] : scope === "example" ? ["}"] : []),
+      ""
+    ];
+    const source = rows.join("\n");
+    const field = mode === "boolean" ? "enabled: true" : mode === "numeric" ? "distance: 3" : `side: ${value}`;
+    const token = mode === "boolean" ? "true" : mode === "numeric" ? "3" : value;
+    const from = source.indexOf(field) + field.length - token.length;
+    const start = mode === "comment" ? source.indexOf("// @right") + 4 : from;
+    const end = mode === "partial" ? from + 2 : mode === "choice" && direction === -1 ? from + token.length : start;
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2730-")));
+    const path = join(directory, "root.nui"), dep = join(directory, "lib.nui");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    try {
+      await writeFile(path, source);
+      if (saved) await writeFile(dep, lib);
+      const doc = documentFor(path, `file://${path}`, source);
+      doc.languageId = "nui";
+      const native = doc as unknown as vscode.TextDocument;
+      const editor = editorFor(doc);
+      const anchor = doc.positionAt(start), active = doc.positionAt(end);
+      Object.assign(editor.selection, { start: anchor, end: active, anchor, active, isEmpty: start === end });
+      editor.selections = [editor.selection];
+      const edits: Array<{ from: number; to: number; text: string }> = [];
+      let undoSource: string | undefined;
+      const publish = (text: string, reason?: number) => {
+        doc.setSourceText(text);
+        doc.version++;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason);
+      };
+      editor.edit.mockImplementation(async (callback, options) => {
+        expect(options).toEqual({undoStopBefore: true, undoStopAfter: true});
+        callback({ replace: (range: vscode.Range, text: string) => {
+          const from = doc.offsetAt(range.start), to = doc.offsetAt(range.end);
+          edits.push({ from, to, text });
+          undoSource = doc.getText();
+          publish(undoSource.slice(0, from) + text + undoSource.slice(to));
+        } });
+        return true;
+      });
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      const getCompiled = async (expected: string) => vi.waitFor(async () => {
+        const state = host.diagnosticsStateFor(native);
+        expect(state.status).toBe("current");
+        const art = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        expect(art?.spans.sourceMap.source).toBe(expected);
+        expect(art?.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+        if (!art || !isLastGoodDslDocument(art)) throw Error("missing compiled doc");
+        return art;
+      });
+      const original = await getCompiled(source);
+      if (saved) expect(original.moduleRuntimeContext?.graph.dependencyFingerprints.size).toBe(1);
+      const observe = async (art: LastGoodDslDocument) => {
+        const prepared = prepareRustEvaluation(art.document.elements, buildEvaluationOptions({
+          compiledDocument: art,
+          evaluationLimitIndex: art.document.evaluationLimitIndex,
+        }));
+        expect(prepared.rustEligible).toBe(true);
+        const evaluated = await evaluatePreparedRust(prepared, rust.evaluateInput);
+        expect(evaluated.errors).toEqual([]);
+        const lines = [...evaluated.computedGeometry.entries()].filter(([, value]) => value.name === "Target");
+        expect(lines).toHaveLength(inModule ? 2 : 1);
+        if (inModule) expect(lines.some(([, value]) => value.kind === "offsetLine" && value.start?.x === 99 && value.start.y === -4)).toBe(true);
+        const target = lines.find(([, value]) => value.kind === "offsetLine" && value.start?.x === 0);
+        if (!target) throw new Error("Missing intended offset after evaluation");
+        return target;
+      };
+      const before = mode === "choice" ? await observe(original) : undefined;
+      let intercepted = false;
+      if (mode.startsWith("stale ")) {
+        const current = host.isSavedGraphSnapshotCurrent.bind(host);
+        vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args) => {
+          intercepted = true;
+          if (mode === "stale saved") await writeFile(dep, lib.replace("20,0", "21,0"));
+          else if (mode === "stale Source") publish(source + "// different Source\n");
+          else {
+            const moved = doc.positionAt(0);
+            editor.selection = { ...editor.selection, start: moved, end: moved, anchor: moved, active: moved };
+            editor.selections = [editor.selection];
+          }
+          return current(...args);
+        });
+      }
+      const cmd = commandHandlerFor(direction === 1 ? "nuinuiCAD.stepSourceValueForward" : "nuinuiCAD.stepSourceValueBackward.keybinding");
+      if (!cmd) throw new Error("Missing registered Source Value Step");
+      await cmd();
+      expect(mocks.executeCommand.mock.calls.filter(([c]) => String(c).startsWith("editor.action.inPlaceReplace"))).toEqual([]);
+      const positive = mode === "choice" || mode === "boolean" || mode === "numeric";
+      if (!positive) {
+        if (mode.startsWith("stale ")) expect(intercepted).toBe(true);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(mode === "stale Source" && intercepted ? source + "// different Source\n" : source);
+      } else {
+        const next = mode === "boolean" ? "false" : mode === "numeric" ? "4" : old === "@right" ? "@left" : "@right";
+        expect(edits).toEqual([{ from, to: from + token.length, text: next }]);
+        const rewritten = source.slice(0, from) + next + source.slice(from + token.length);
+        expect(doc.getText()).toBe(rewritten);
+        expect([doc.offsetAt(editor.selection.start),doc.offsetAt(editor.selection.end)]).toEqual([from, from + next.length]);
+        if (before) {
+          const after = await observe(await getCompiled(rewritten));
+          expect(after[0]).toBe(before[0]);
+          const expectedY = old === "@right" ? -3 : 3;
+          expect(before[1]).toMatchObject({ kind: "offsetLine", start: { x: 0, y: expectedY }, end: { x: 20, y: expectedY } });
+          expect(after[1]).toMatchObject({ kind: "offsetLine", start: { x: 0, y: -expectedY }, end: { x: 20, y: -expectedY } });
+        }
+        mocks.executeCommand.mockImplementationOnce(async name => {
+          expect(name).toBe("undo");
+          expect(undoSource).toBe(source);
+          publish(undoSource!, 1);
+          undoSource = undefined;
+        });
+        await vscode.commands.executeCommand("undo");
+        expect(doc.getText()).toBe(source);
+        if (before) expect(await observe(await getCompiled(source))).toEqual(before);
+      }
+      expect(await readFile(path, "utf8")).toBe(source);
+    } finally {
+      host.dispose();
+      registry.dispose();
+      await rust.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

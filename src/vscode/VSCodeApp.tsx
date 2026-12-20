@@ -2170,6 +2170,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       !current ||
       current.state.previewElements !== null ||
       current.state.docText !== current.state.sourceText ||
+      lastAuthoritativeHostSourceSnapshotRef.current?.documentEpoch !== canvasDocumentEpochRef.current ||
       !evaluationStateIsCurrentFor(
         evaluationStateRef.current,
         current.state.compiledDocumentRevision
@@ -2198,7 +2199,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         errors: evaluationRef.current.errors,
         geometryValueErrors: evaluationRef.current.geometryValueErrors,
         forGroupGeneratedRows: evaluationRef.current.forGroupGeneratedRows,
-        compiledDocument: current.compiled
+        compiledDocument: current.compiled,
+        localModuleIntersections: true
       })
     ];
     api.postMessage({
