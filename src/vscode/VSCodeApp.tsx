@@ -1,6 +1,6 @@
-import type { CanvasLayerDefinitionSelection } from "../model/canvasLayerPresentation";
+import type { CanvasLayerDefinitionSelection, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { currentImmutableRevealLine, immutableRevealLineBounds } from "./canvasImmutableLineReveal";
-import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
+import { isCanvasLayerViewOverrides, sameCanvasLayerViewFrame, type VscodeCanvasLocalLayerBindingWitness, type VscodeCanvasLayerViewRestore, type VscodeCanvasLayerViewUpdate } from "./canvasLayerVisibilityProtocol";
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
@@ -380,6 +380,21 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const multiDocumentRuntimePresentationRef = useRef<VscodeMultiDocumentCanvasRuntimePresentation | null>(null);
   const hostDocumentGenerationRef = useRef(0);
   const lastAuthoritativeHostSourceSnapshotRef = useRef<AuthoritativeHostSourceSnapshot | null>(null);
+  const lastDrawnLayerViewFrame = useRef<VscodeCanvasFrameIdentity | null>(null);
+  const pendingLayerView = useRef<VscodeCanvasLayerViewRestore | null>(null);
+  const acceptedLayerView = useRef<VscodeCanvasLayerViewRestore | null>(null);
+  const [layerViewFrame, setLayerViewFrame] = useState<VscodeCanvasFrameIdentity | null>(null);
+  const nextLayerViewId = useRef(0);
+  const invalidateLayerView = useCallback(() => {
+    lastDrawnLayerViewFrame.current = null;
+    pendingLayerView.current = null;
+    if (!acceptedLayerView.current) return;
+    acceptedLayerView.current = null;
+    setLayerViewFrame(null);
+    if (useCadUiStore.getState().canvasLayerViewOverrides.size > 0) {
+      useCadUiStore.setState({ canvasLayerViewOverrides: new Map(), canvasSelectionEligibleElementIds: null });
+    }
+  }, []);
   const currentCanvasOpenRustIdentityRef = useRef<CanvasOpenPhaseIdentityPatch>({});
   const staleCanvasOpenRustIdentityRef = useRef<CanvasOpenPhaseIdentityPatch>({});
   const recordCanvasOpenWebviewPhase = useCallback((
@@ -443,6 +458,46 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
   const drawingCanvasRef = useRef<VSCodeDrawingCanvasHandle>(null);
+  const canvasLayerViewReceiptMatchesAuthority = useCallback((receipt: VscodeCanvasLayerViewRestore) => {
+    const host = lastAuthoritativeHostSourceSnapshotRef.current;
+    const publication = multiDocumentGraphPublicationRef.current;
+    const { frame } = receipt;
+    if (!frame || !host || receipt.incarnationId !== surfaceFeedbackIncarnationId ||
+        receipt.hostDocumentUri !== host.hostDocumentUri || host.documentVersion !== frame.documentVersion ||
+        latestHostDocumentVersionRef.current !== frame.documentVersion ||
+        surfaceCompilerFailureRef.current?.documentVersion === frame.documentVersion ||
+        normalizedSourceFor(useCadDocumentStore.getState().sourceText) !== host.normalizedSource) return false;
+    if (!publication) return !frame.graphIdentity;
+    if (publication.status !== "current" || !publication.graph.valid ||
+        publication.documentVersion !== frame.documentVersion || publication.hostDocumentUri !== receipt.hostDocumentUri ||
+        publication.graph.rootSource.normalizedSource !== host.normalizedSource) return false;
+    return frame.graphIdentity ? frame.graphIdentity.hostDocumentUri === receipt.hostDocumentUri &&
+      frame.graphIdentity.sourceRevision === publication.graph.rootSource.sourceRevision &&
+      frame.graphIdentity.graphRevision === publication.graph.revision : !publication.canvasRuntime;
+  }, [surfaceFeedbackIncarnationId]);
+  const canvasLayerViewFrameIsCurrent = useCallback((receipt: VscodeCanvasLayerViewRestore) =>
+    canvasLayerViewReceiptMatchesAuthority(receipt) &&
+    Boolean(drawingCanvasRef.current?.hasCurrentCanvasLayerViewFrame?.(receipt.frame)),
+  [canvasLayerViewReceiptMatchesAuthority]);
+  const onCanvasLayerViewFrameEligible = useCallback((frame: VscodeCanvasFrameIdentity, drawn: boolean) => {
+    if (drawn) lastDrawnLayerViewFrame.current = frame;
+    const receipt = pendingLayerView.current;
+    if (!receipt) return;
+    const sameFrame = sameCanvasLayerViewFrame(receipt.frame, frame);
+    // A newer draw retires the in-flight receipt; canceling a drag can
+    // instead make the very same authoritative frame eligible again.
+    if (!drawn && !sameFrame) return;
+    pendingLayerView.current = null;
+    if (!sameFrame || !canvasLayerViewReceiptMatchesAuthority(receipt)) return;
+    acceptedLayerView.current = receipt;
+    setLayerViewFrame(frame);
+    const current = useCadUiStore.getState().canvasLayerViewOverrides;
+    const next = new Map(receipt.overlays.map(row => [row.rowId, row]));
+    if (current.size !== next.size || receipt.overlays.some(row =>
+      current.get(row.rowId)?.sourceVisible !== row.sourceVisible || current.get(row.rowId)?.visible !== row.visible)) {
+      useCadUiStore.setState({ canvasLayerViewOverrides: next, canvasSelectionEligibleElementIds: null });
+    }
+  }, [canvasLayerViewReceiptMatchesAuthority]);
   const canvasPickModeActive = useCallback(
     () => Boolean(useCadUiStore.getState().activePickModeSession || drawingCanvasRef.current?.isReferencePickActive()),
     []
@@ -2484,12 +2539,13 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         moduleMaterialization: runtimePresentation?.revealMaterialization ?? commandCompiled?.moduleMaterialization,
         elements: commandElements ?? initialElements,
         evaluation: capturedEvaluation,
+        viewOverrides: useCadUiStore.getState().canvasLayerViewOverrides,
         sourceVisibility: true
       });
       const canvasUi = useCadUiStore.getState();
       const selectionIsCurrent = () => {
         const currentUi = useCadUiStore.getState();
-        if (!currentSnapshotSelection()) return false;
+        if (!currentSnapshotSelection() || currentUi.canvasLayerViewOverrides !== canvasUi.canvasLayerViewOverrides) return false;
         const currentSelection = graphBacked
           ? currentUi.selectionSubject?.kind === "elements" ? currentUi.selectedElementIds : []
           : getSelectedElementIds();
@@ -2771,6 +2827,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         moduleMaterialization: runtimePresentation?.revealMaterialization ?? current.compiled.moduleMaterialization,
         elements: runtimeElements,
         evaluation: currentEvaluation,
+        viewOverrides: useCadUiStore.getState().canvasLayerViewOverrides,
         sourceVisibility: true
       });
       const drawingModifiers = current.state.modifiers ?? [];
@@ -2878,6 +2935,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         documentVersion,
         message: `Unexpected internal compiler failure: ${details}`
       };
+      invalidateLayerView();
       surfaceCompilerFailureRef.current = failure;
       setSurfaceCompilerFailure(failure);
       multiDocumentGraphPublicationRef.current = null;
@@ -2983,6 +3041,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         if ((currentSource && currentSource.hostDocumentUri !== message.documentUri) ||
             (currentVersion !== null && message.documentVersion < currentVersion) ||
             (previousFailure && previousFailure.documentVersion > message.documentVersion)) return;
+        invalidateLayerView();
         surfaceCompilerFailureRef.current = message;
         setSurfaceCompilerFailure(message);
         latestHostDocumentVersionRef.current = message.documentVersion;
@@ -3002,6 +3061,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         setMultiDocumentGraphPublication(null);
         return;
       } else if (message.type === "canvasUpdateProgress") {
+        const trackedFrame = lastDrawnLayerViewFrame.current;
+        if (trackedFrame && message.generation > trackedFrame.updateGeneration) invalidateLayerView();
         setCanvasUpdateProgress(current => {
           if (current && message.generation < current.generation) return current;
           if (current && message.generation === current.generation) return current;
@@ -3037,6 +3098,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           return { ...current, committedGraph: message, committedGraphRevision: message.graph.revision };
         });
         useCadUiStore.getState().setGeneratedCanvasSelectionEligibility(null);
+        const trackedFrame = lastDrawnLayerViewFrame.current;
+        if (trackedFrame && (message.status !== "current" || !message.graph.valid ||
+            trackedFrame.graphIdentity?.graphRevision !== message.graph.revision)) invalidateLayerView();
         multiDocumentGraphPublicationRef.current = message;
         if (nativeReleaseCaptureRef.current && message.status === "current" &&
             message.documentVersion !== null && message.hostDocumentUri === message.graph.rootDocumentId) {
@@ -3057,11 +3121,17 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "canvasFreePointAtPointer") {
         runCanvasFreePointAtPointer(message);
         return;
-      } else if (message.type === "canvasLayerVisibilityEditResult") {
-        if (message.status === "rejected" && latestHostDocumentVersionRef.current === message.documentVersion) {
-          useCadUiStore.getState().setCommandErrorMessage(document.documentElement.lang.startsWith("ja")
-            ? "Layerの表示設定をSourceに反映できませんでした。" : "The Layer visibility change could not be applied to Source.");
-        }
+      } else if (message.type === "canvasLayerViewRestore") {
+        const lastDrawn = lastDrawnLayerViewFrame.current;
+        if (!isCanvasLayerViewOverrides(message.overlays) || !canvasLayerViewReceiptMatchesAuthority(message) ||
+            !lastDrawn || !sameCanvasLayerViewFrame(lastDrawn, message.frame)) return;
+        const previous = pendingLayerView.current ?? acceptedLayerView.current;
+        if (previous && sameCanvasLayerViewFrame(previous.frame, message.frame) &&
+            (message.requestId ?? 0) <= (previous.requestId ?? 0)) return;
+        // An acknowledged receipt can arrive while a transient drag preview
+        // owns the display. Do not project it until its exact frame resumes.
+        pendingLayerView.current = message;
+        if (canvasLayerViewFrameIsCurrent(message)) onCanvasLayerViewFrameEligible(message.frame, false);
         return;
       } else if (message.type === "canvasCommitResult") {
         nativeReleaseCaptureRef.current?.observeAck(message.operationId, message.documentVersion, message.status === "accepted");
@@ -3584,6 +3654,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           moduleMaterialization: runtimeModuleMaterialization,
           elements: runtimeElements,
           evaluation: currentEvaluation,
+          viewOverrides: useCadUiStore.getState().canvasLayerViewOverrides,
           sourceVisibility: true
         });
         // Render-only mirrors may participate in Reveal for an exact authored
@@ -3839,6 +3910,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         latestCanvasNavigationRequestRef.current = null;
         deferredCanvasNavigationRequestRef.current = null;
         deferredInlineModuleSelectionRequestRef.current = null;
+        if (lastDrawnLayerViewFrame.current?.documentVersion !== message.documentVersion) invalidateLayerView();
         latestHostDocumentVersionRef.current = message.documentVersion;
         setLatestHostDocumentVersion(message.documentVersion);
         multiDocumentGraphPublicationRef.current = null;
@@ -3936,6 +4008,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
             lastAuthoritativeHostSourceSnapshotRef.current.hostDocumentUri === hostDocumentUri) {
           drawingCanvasRef.current?.cancelProvisionalOverlap?.();
         }
+        if (lastDrawnLayerViewFrame.current?.documentVersion !== message.documentVersion) invalidateLayerView();
         latestHostDocumentVersionRef.current = message.documentVersion;
         setLatestHostDocumentVersion(message.documentVersion);
         const previousAuthority = lastAuthoritativeHostSourceSnapshotRef.current;
@@ -4113,7 +4186,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
+  }, [api, applyPendingCoordinatePointConversionSelection, canvasAuthorityRejectionErrorFor, canvasLayerViewFrameIsCurrent, canvasLayerViewReceiptMatchesAuthority, onCanvasLayerViewFrameEligible, invalidateLayerView, canvasModalMode, canvasPickModeActive, completeCanvasHistoryResult, completePendingCanvasSourceCommit, draftDefinitionFrameFor, currentAuthoritativeCanvasSourceDocument, currentAuthoritativeDocument, currentGeneratedDefinitionProof, currentHostSourceAuthorityFor, deferCoordinatePointConversionSelection, invalidateCanvasHistory, moveCanvasSourceHistory, postCanvasCommit, publishCanvasObservation, publishCanonicalRuntimeDiagnostics, publishCurrentCanvasTheme, publishInlineModuleCanvasTargets, hoverPublisher, refreshCanvasTheme, requestCanvasHistory, recordCanvasOpenWebviewPhase, resetCanvasHistoryChronology, restoreCanvasFocus, rustTransport, selectActiveCanvasInstance, setMultiDocumentGraphPublication, sourceInsertionError, startCoordinatePointCreation, staleSourceAnchorError, surfaceFeedbackIncarnationId, syncCanvasHistoryChronologyToSelection, canvasPointerError, tryApplyPendingCanvasSelectionRestore, tryCompleteCanvasFocus]);
 
   // A valid import graph can settle without a Canvas runtime. When the
   // exact current Source also has no local or retained render path, finish
@@ -4195,11 +4268,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     return true;
   }, [api, benchmarkConfig]);
 
-  const postLayerVisibilityEdit = useCallback((
-    operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation,
+  const postLayerViewUpdate = useCallback((
+    overlays: ReadonlyMap<string, CanvasLayerViewOverride>,
     sourceRevision: number,
-    graphRevision?: number,
-    localPublicResetWitness?: import("@nuinuicad/nui-language").DslLocalPublicLayerResetWitness
+    graphRevision?: number
   ) => {
     const hostSource = lastAuthoritativeHostSourceSnapshotRef.current;
     const state = useCadDocumentStore.getState();
@@ -4207,9 +4279,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     if (!hostSource?.hostDocumentUri || latestHostDocumentVersionRef.current !== hostSource.documentVersion ||
         normalizedSourceFor(state.sourceText) !== hostSource.normalizedSource) return;
     if (graphRevision === undefined) {
-      if (present || state.sourceText !== state.docText) return;
+      if (present || state.sourceText !== state.docText ||
+          effectiveCompiledDocument(state)?.spans.sourceMap.sourceRevision !== sourceRevision) return;
     } else {
-      if (localPublicResetWitness) return;
       const publication = multiDocumentGraphPublicationRef.current;
       const runtime = publication?.status === "current" ? publication.canvasRuntime : null;
       const sourceEditing = present?.sourceEditing;
@@ -4228,10 +4300,17 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
           sourceEditing.compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
           sourceEditing.compiled.statementMap.sourceRevision !== sourceRevision) return;
     }
-    api.postMessage({ type: "canvasLayerVisibilityEdit", documentUri: hostSource.hostDocumentUri,
-      documentVersion: hostSource.documentVersion, sourceRevision, normalizedSource: hostSource.normalizedSource,
-      graphRevision, operation, ...(localPublicResetWitness ? { localPublicResetWitness } : {}) });
-  }, [api]);
+    const receipt = acceptedLayerView.current;
+    if (!receipt || !canvasLayerViewFrameIsCurrent(receipt)) return;
+    const current = useCadUiStore.getState().canvasLayerViewOverrides;
+    const changes: VscodeCanvasLayerViewUpdate["changes"][number][] = [];
+    for (const row of overlays.values()) if (current.get(row.rowId)?.visible !== row.visible) {
+      changes.push({ rowId: row.rowId, visible: row.visible });
+    }
+    for (const row of current.values()) if (!overlays.has(row.rowId)) changes.push({ rowId: row.rowId, visible: null });
+    if (changes.length) api.postMessage({ type: "canvasLayerViewUpdate", hostDocumentUri: receipt.hostDocumentUri,
+      frame: receipt.frame, incarnationId: receipt.incarnationId, requestId: ++nextLayerViewId.current, changes });
+  }, [api, canvasLayerViewFrameIsCurrent]);
 
   const postLayerDeclarationDefinition = useCallback((
     selection: CanvasLayerDefinitionSelection, sourceRevision: number, graphRevision?: number
@@ -4303,7 +4382,9 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       <VSCodeDrawingCanvas
         ref={drawingCanvasRef}
         immutableLineReveal={currentImmutableLineReveal}
-        postLayerVisibilityEdit={postLayerVisibilityEdit}
+        postLayerViewUpdate={postLayerViewUpdate}
+        layerViewFrame={layerViewFrame}
+        onCanvasLayerViewFrameEligible={onCanvasLayerViewFrameEligible}
         postLayerBindingDefinition={postLayerBindingDefinition}
         postLayerDeclarationDefinition={postLayerDeclarationDefinition}
         onProductionDrawCompleted={canvasOpenCaptureConfig ? notifyCanvasOpenDraw : undefined}

@@ -14,7 +14,7 @@ import { evaluatePreparedRust, prepareRustEvaluation } from "../../src/geometry/
 import { worldToScreen } from "../../src/components/canvasViewport";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { Session as InspectorSession } from "node:inspector/promises";
@@ -3149,11 +3149,13 @@ describe("VS Code production document lifecycle", () => {
     graphReplacementProbe?: boolean;
     aliasRoot?: boolean;
     emptyCopyProbe?: boolean;
+    layerViewProbe?: true | "consumers" | "pick" | "previewReceipt";
     multiCopyProbe?: boolean;
     publicMultiCopyProbe?: boolean;
     snapshotProbe?: boolean;
     snapshotMissingCaret?: typeof missingCaretCases[number];
     reuseInactiveDefinitionTab?: boolean;
+    f12LayerReceiptProbe?: "unchanged" | "hide";
     publicExampleCopy?: true;
     publicExampleLocal?: true;
     exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
@@ -3191,6 +3193,14 @@ describe("VS Code production document lifecycle", () => {
     { name: "#2053 ordinary local Module", imported: false, generated: false, identityOnly: false, localModule: true, rootOnly: false, expected: ["Root::Out"] },
     { name: "#2053 ordinary overlap", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Straight"] },
     { name: "#2053 generated overlap", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    { name: "#2766 layer receipts resume after native drag preview", layerViewProbe: "previewReceipt",
+      imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
+    { name: "#2766 saved graph Layer display", layerViewProbe: true, imported: true, generated: false,
+      identityOnly: false, localModule: false, rootOnly: false, expected: [] },
+    { name: "#2766 saved copy and overlap observe temporary Layers", layerViewProbe: "consumers", imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
+    { name: "#2766 saved Pick observes exact temporary Layers", layerViewProbe: "pick", imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
     { name: "#2086 no-selection shortcut", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, emptyCopyProbe: true, expected: ["Straight"] },
     { name: "#1761 standalone", imported: false, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Straight"] },
     { name: "#2161 multiple Canvas selections and held native Snapshot", snapshotProbe: true, multiCopyProbe: true, imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
@@ -3213,18 +3223,28 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated root-only graph", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2091 ordinary graph caller in edited root", reuseInactiveDefinitionTab: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2091 generated re-export F12", reuseInactiveDefinitionTab: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    ...(["unchanged", "hide"] as const).map(f12LayerReceiptProbe => ({
+      name: `#2766 generated re-export F12 with Layer receipt (${f12LayerReceiptProbe})`, f12LayerReceiptProbe,
+      reuseInactiveDefinitionTab: true, imported: true, generated: true, identityOnly: false, localModule: false,
+      rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"]
+    })),
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, exampleCopyProbe, publicExampleCopy, publicExampleLocal, draftF12Probe, draftCopyProbe, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicExampleLocal, draftF12Probe, draftCopyProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
     const rootPath = aliasRoot ? join(aliasDirectory, "root.nui") : canonicalRootPath;
     const libraryPath = join(folder, "library.nui");
     const facadePath = join(folder, "facade.nui");
-    const library = rootOnly ? "nui 1\nexport record SeamSettings(width: number)\n" : generated ? [
+    const library = layerViewProbe ? [
+      "nui 1", "export module M(y: number) {", "  layer Guide(visible:true)",
+      "  line Out in Guide = segment(start:(0,y), end:(10,y))",
+      "  line ExplicitlyHidden in Guide = segment(start:(0,y+6), end:(10,y+6), visible:false)",
+      "  export { Out: Out, layer Guide: layer Guide }", "}"
+    ].join("\n") : rootOnly ? "nui 1\nexport record SeamSettings(width: number)\n" : generated ? [
       "nui 1", "export module M(y: number) {",
       "  for i in range(min: 0, max: 2, step: 1) carry xpos: number = 10 {",
       "    line PrivateMark = segment(start: (xpos, y), end: (xpos, y + 10))",
@@ -3247,7 +3267,17 @@ describe("VS Code production document lifecycle", () => {
       "line OverB = segment(start: (0, -50), end: (10, -50))"
     ] : [];
     const localExampleCopy = publicExampleLocal || exampleCopyProbe?.startsWith("local-");
-    const source = draftF12Probe ? [
+    const source = layerViewProbe ? [
+      "nui 1", 'import "./library.nui" as lib', "instance A = lib::M(y:0)", "instance B = lib::M(y:20)",
+      "layer A.Guide(visible:false)", "point Base = coordinate(x:0,y:40)",
+      ...(layerViewProbe === "consumers" ? [
+        "layer LocalGuide(visible:false)", "line CopyProbe in LocalGuide = segment(start:(0,52), end:(10,52))"
+      ] : []),
+      ...(layerViewProbe === "consumers" || layerViewProbe === "pick" ? [
+        "line Overlap = segment(start:(0,20), end:(10,20))",
+        "line Other = segment(start:(70,0), end:(80,0))", "path Use = from(source: Other)"
+      ] : [])
+    ].join("\n") : draftF12Probe ? [
       "nui 1", 'import "./library.nui" as lib', "export module Face(X:number) {",
       ...(draftF12Probe === "cycle" ? [
         "  line Rail=segment(start: Crossing, end:(X+10,31))",
@@ -3525,10 +3555,30 @@ describe("VS Code production document lifecycle", () => {
         throw new Error("Canvas transport did not reach quiescence");
       };
       let pendingCopyOpenDelivery: ((message: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyOpen" }>) => void) | undefined;
+      let holdLayerGraph = false;
+      const heldLayerGraphs: Extract<ExtensionToVscodeMessage, { type: "multiDocumentGraphPublication" }>[] = [];
+      let holdLayerUpdate = false;
+      let heldLayerUpdate: Extract<VscodeToExtensionMessage, { type: "canvasLayerViewUpdate" }> | undefined;
+      let initialF12LayerReceipt: Extract<ExtensionToVscodeMessage, { type: "canvasLayerViewRestore" }> | undefined;
+      let holdLayerReply = layerViewProbe === "previewReceipt";
+      let heldLayerReply: Extract<ExtensionToVscodeMessage, { type: "canvasLayerViewRestore" }> | undefined;
       let holdBatchCollect = false;
       let heldBatchCollect: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyCollectBatch" }> | undefined;
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
+        if (f12LayerReceiptProbe === "unchanged" && message.type === "canvasLayerViewRestore" &&
+            message.requestId === undefined && !initialF12LayerReceipt) {
+          initialF12LayerReceipt = message;
+          return Promise.resolve(true);
+        }
+        if (layerViewProbe && holdLayerGraph && message.type === "multiDocumentGraphPublication") {
+          heldLayerGraphs.push(message);
+          return Promise.resolve(true);
+        }
+        if (layerViewProbe && holdLayerReply && message.type === "canvasLayerViewRestore" && (message.requestId !== undefined || layerViewProbe === "previewReceipt")) {
+          heldLayerReply = message;
+          return Promise.resolve(true);
+        }
         if (message.type === "canvasReferenceCopyOpen" && pendingCopyOpenDelivery) {
           pendingCopyOpenDelivery(message);
           return Promise.resolve(true);
@@ -3615,8 +3665,12 @@ describe("VS Code production document lifecycle", () => {
               id: message.identity?.runtimeElementId ?? "unavailable", ...authority(useCadUiStore.getState())
             });
           }
+          if (layerViewProbe && holdLayerUpdate && message.type === "canvasLayerViewUpdate") {
+            heldLayerUpdate = message;
+            return;
+          }
           const wire = JSON.parse(JSON.stringify(alterLocalProof?.(message) ?? message));
-          const delivery = emptyCopyProbe && wire.type === "canvasLayerVisibilityEdit"
+          const delivery = (emptyCopyProbe || layerViewProbe) && wire.type === "canvasLayerViewUpdate"
             ? (async () => { for (const listener of layerHandlers) await listener(wire); })()
             : handle(wire);
           trackDelivery(delivery);
@@ -3652,6 +3706,351 @@ describe("VS Code production document lifecycle", () => {
       }
       Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
       type Response = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
+      if (layerViewProbe) {
+        const shapes = await vi.waitFor(() => {
+          const response = toView.findLast((message): message is Response =>
+            message.type === "rustEvaluationResponse" &&
+            (message.payload as EvaluationPayload).computedGeometry.some(shape => shape.kind === "line" && shape.start.y === 20));
+          if (!response || !toHost.some(message => message.type === "canvasFrameDrawn" && message.documentVersion === document.version)) {
+            throw Error("Missing the registered saved graph Canvas frame");
+          }
+          return (response.payload as EvaluationPayload).computedGeometry;
+        });
+        const shapeAt = (y: number) => shapes.find(shape => shape.kind === "line" && shape.start.y === y)?.elementId;
+        const a = shapeAt(0), b = shapeAt(20);
+        expect(a && b).toBeTruthy();
+        const visible = () => {
+          const current = useCadUiStore.getState().canvasSelectionEligibleElementIds;
+          return [current?.has(a!), current?.has(b!)];
+        };
+        const control = (label: string) => viewport.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+        if (layerViewProbe === "previewReceipt") {
+          vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+          const name = () => control("Show all layers named Guide");
+          const generation = () => toView.findLast(message => message.type === "canvasUpdateProgress")?.generation;
+          const beforeVersion = document.version;
+          const beforeWrites = mocks.applyEdit.mock.calls.length;
+          await vi.waitFor(() => expect(heldLayerReply?.frame.graphIdentity).toBeDefined());
+          expect(heldLayerReply?.requestId).toBeUndefined();
+          const firstRestore = heldLayerReply!;
+          await act(async () => {
+            await commandHandlerFor("nuinuiCAD.toggleCanvasDraggableTargets")!();
+            await Promise.all([...pending]);
+          });
+          let pointerId = 276600;
+          const deliverDuringPreview = async (before: [boolean, boolean], after: [boolean, boolean], first: boolean) => {
+            const reply = heldLayerReply!;
+            const currentGeneration = generation();
+            expect(currentGeneration).toBe(reply.frame.updateGeneration);
+            expect(visible()).toEqual(before);
+            const p = worldToScreen({ x: 0, y: 40 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+            const id = ++pointerId;
+            await act(async () => {
+              fireEvent.pointerDown(viewport, { clientX: p.x, clientY: p.y, pointerId: id, button: 0, buttons: 1 });
+              fireEvent.pointerMove(viewport, { clientX: p.x + 15, clientY: p.y + 15, pointerId: id, buttons: 1 });
+              await Promise.all([...pending]);
+            });
+            await vi.waitFor(() => expect(useCadDocumentStore.getState().previewElements).not.toBeNull());
+            await act(async () => {
+              postToView(reply);
+              // Do not replace a queued current ACK with a newer ID from a retired frame.
+              postToView({ ...reply, requestId: (reply.requestId ?? 0) + 10,
+                frame: { ...reply.frame, updateGeneration: reply.frame.updateGeneration - 1 }, overlays: [] });
+              await Promise.all([...pending]);
+            });
+            expect(name()?.disabled).toBe(true);
+            // Preview intentionally retires hit-test eligibility; it must not apply the held Layer override.
+            expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
+            await act(async () => {
+              fireEvent.pointerCancel(viewport, { pointerId: id });
+              await Promise.all([...pending]);
+            });
+            await vi.waitFor(() => {
+              expect(useCadDocumentStore.getState().previewElements).toBeNull();
+              expect(name()?.disabled).toBe(false);
+              expect(visible()).toEqual(after);
+            });
+            expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(first ? 0 : 1);
+            expect(generation()).toBe(currentGeneration);
+          };
+          await deliverDuringPreview([false, true], [false, true], true);
+          await act(async () => { fireEvent.click(name()!); await Promise.all([...pending]); });
+          await vi.waitFor(() => expect(heldLayerReply?.requestId).toBeDefined());
+          await deliverDuringPreview([false, true], [true, true], false);
+          await act(async () => { postToView(firstRestore); await Promise.all([...pending]); });
+          expect(visible()).toEqual([true, true]);
+          expect(mocks.applyEdit.mock.calls).toHaveLength(beforeWrites);
+          expect(document.version).toBe(beforeVersion);
+          expect(document.getText()).toBe(source);
+          expect(readFileSync(rootPath, "utf8")).toBe(source);
+          return;
+        }
+        const name = await vi.waitFor(() => {
+          const controlElement = control("Show all layers named Guide");
+          expect(controlElement?.disabled).toBe(false);
+          return controlElement!;
+        });
+        await vi.waitFor(() => expect(visible()).toEqual([false, true]));
+        const beforeRust = evaluate.mock.calls.length;
+        const beforeVersion = document.version;
+        const beforeWrites = mocks.applyEdit.mock.calls.length;
+        const click = async (element: HTMLElement | null | undefined) => {
+          expect(element).toBeTruthy();
+          await act(async () => { fireEvent.click(element!); await Promise.all([...pending]); });
+        };
+        if (layerViewProbe === "consumers" || layerViewProbe === "pick") {
+          vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+          const pointer = async (y: number, pointerId: number) => {
+            const p = worldToScreen({ x: 5, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+            await act(async () => {
+              viewport.focus();
+              fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: p.x, clientY: p.y, pointerId });
+              fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: p.x, clientY: p.y, pointerId });
+              await Promise.all([...pending]);
+            });
+          };
+          const clear = async () => {
+            await act(async () => { await commandHandlerFor("nuinuiCAD.clearCanvasSelection")!(); });
+            await settleDeliveredTransport();
+          };
+          await click(viewport.querySelector('button[aria-label="Individual layers for Guide"]'));
+          const aToggle = control("Show layer A.Guide") ?? control("Show layer ::A.Guide");
+          const bToggle = control("Show layer ::B.Guide");
+          expect(aToggle?.checked).toBe(false);
+          expect(bToggle?.checked).toBe(true);
+          if (layerViewProbe === "consumers") {
+            await pointer(52, 27661);
+            expect(useCadUiStore.getState().selectedElementId).toBeNull();
+            expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).not.toBe(true);
+            const local = control("Show all layers named LocalGuide");
+            await click(local);
+            await vi.waitFor(() => expect(local?.checked).toBe(true));
+            await pointer(52, 27662);
+            await vi.waitFor(() => expect(useCadUiStore.getState().selectedElementId).toBe(shapeAt(52)));
+            await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).toBe(true));
+            await act(async () => { await commandHandlerFor("nuinuiCAD.copyCanvasReference")!(); });
+            const popup = await screen.findByRole("tree", { name: "Copy Reference" });
+            await act(async () => { fireEvent.click(within(popup).getByRole("treeitem", { name: /^Body/ })); });
+            await vi.waitFor(() => expect(mocks.writeReferenceClipboard).toHaveBeenCalledExactlyOnceWith("CopyProbe"));
+            await clear();
+            await click(local);
+            await vi.waitFor(() => expect(local?.checked).toBe(false));
+            await pointer(52, 27667);
+            expect(useCadUiStore.getState().selectedElementId).toBeNull();
+            expect(latestContextValueFor("nuinuiCAD.canvasCanCopyReference")).not.toBe(true);
+            expect(mocks.writeReferenceClipboard).toHaveBeenCalledTimes(1);
+
+            await pointer(20, 27663);
+            expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(
+              expect.arrayContaining([expect.stringContaining("Out"), expect.stringContaining("Overlap")]));
+            await act(async () => { fireEvent.keyDown(window, { key: "Escape" }); });
+            await click(bToggle);
+            await vi.waitFor(() => expect(bToggle?.checked).toBe(false));
+            await pointer(20, 27664);
+            expect(screen.queryAllByRole("option")).toHaveLength(0);
+            expect(shapes.find(shape => shape.elementId === useCadUiStore.getState().selectedElementId)?.name).toBe("Overlap");
+            await clear();
+            expect(evaluate).toHaveBeenCalledTimes(beforeRust);
+          } else {
+            await click(aToggle);
+            await vi.waitFor(() => expect(aToggle?.checked).toBe(true));
+            const offset = source.lastIndexOf("Other") + 1;
+            const position = document.positionAt(offset);
+            Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
+            const start = async () => {
+              const from = toHost.length;
+              const outbound = toView.length;
+              await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
+              await vi.waitFor(() => expect(toHost.slice(from)).toContainEqual(expect.objectContaining({
+                type: "referencePickResult", status: "started", candidateReferences: expect.arrayContaining([
+                  expect.objectContaining({ authoredMember: { receiver: "A", name: "Out" } })
+                ])
+              })));
+              const request = toView.slice(outbound).find(message => message.type === "referencePickStartRequest");
+              expect(request?.graphSnapshot?.source.normalizedSource).toBe(source);
+            };
+            const cancel = async () => {
+              await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^(Cancel|キャンセル)$/ })); });
+              await settleDeliveredTransport();
+            };
+            const pickedReference = () => globalThis.document.querySelector(".canvas-mode-status-current-reference")?.textContent;
+            await start();
+            expect(pickedReference()).toBe("Other");
+            await pointer(0, 27665);
+            await vi.waitFor(() => expect(pickedReference()).toBe("A.Out"));
+            await cancel();
+            await click(aToggle);
+            await vi.waitFor(() => expect(aToggle?.checked).toBe(false));
+            await start();
+            expect(pickedReference()).toBe("Other");
+            await pointer(0, 27666);
+            expect(pickedReference()).toBe("Other");
+            await cancel();
+            expect(toHost.some(message => message.type === "referencePickResult" && message.status === "confirmed")).toBe(false);
+          }
+          expect(document.getText()).toBe(source);
+          expect(document.version).toBe(beforeVersion);
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(mocks.applyEdit).toHaveBeenCalledTimes(beforeWrites);
+          expect(errors).toEqual([]);
+          return;
+        }
+        await click(name); // Mixed -> show both, including the authored Source OFF row.
+        await vi.waitFor(() => expect(visible()).toEqual([true, true]));
+        const disclosure = viewport.querySelector<HTMLButtonElement>('button[aria-label="Individual layers for Guide"]');
+        await click(disclosure);
+        const bToggle = control("Show layer ::B.Guide");
+        expect(bToggle?.disabled).toBe(false);
+        await click(bToggle);
+        await vi.waitFor(() => expect(visible()).toEqual([true, false]));
+        await act(async () => { fireEvent.contextMenu(bToggle!.closest(".canvas-layer-entry")!); });
+        await click(globalThis.document.querySelector('[role="menuitem"][aria-label="Restore Source visibility for ::B.Guide"]'));
+        await vi.waitFor(() => expect(visible()).toEqual([true, true]));
+        await act(async () => { fireEvent.contextMenu(name!.closest("label")!); });
+        await click(globalThis.document.querySelector('[role="menuitem"][aria-label="Restore Source visibility for Guide"]'));
+        await vi.waitFor(() => expect(visible()).toEqual([false, true]));
+        for (const y of [6, 26]) {
+          const hidden = shapeAt(y);
+          if (hidden) expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(hidden)).toBe(false);
+        }
+        expect(toHost.filter(message => message.type === "canvasLayerViewUpdate")).toHaveLength(4);
+        expect(evaluate).toHaveBeenCalledTimes(beforeRust);
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(mocks.applyEdit).toHaveBeenCalledTimes(beforeWrites);
+        expect(document.getText()).toBe(source);
+        expect(document.version).toBe(beforeVersion);
+        expect(document.isDirty).toBeFalsy();
+        expect(await readFile(rootPath, "utf8")).toBe(source);
+        expect(await readFile(libraryPath, "utf8")).toBe(library);
+        // Both temporary rows survive one ordinary frame, but authoring a changed
+        // effective default clears only that row. Returning to the prior Source
+        // spelling must not revive the dropped temporary value.
+        await click(name);
+        await click(bToggle);
+        await vi.waitFor(() => expect(visible()).toEqual([true, false]));
+        const changedSource = source.replace("layer A.Guide(visible:false)", "layer A.Guide(visible:true)");
+        const sourceChange = async (text: string, from: string) => {
+          await act(async () => {
+            const end = document.positionAt(from.length);
+            document.setSourceText(text);
+            document.version += 1;
+            emitDocumentChange(document, undefined, [{
+              range: new vscode.Range(new vscode.Position(0, 0), new vscode.Position(end.line, end.character)),
+              rangeOffset: 0, rangeLength: from.length, text
+            }]);
+            await Promise.all([...pending]);
+          });
+          await vi.waitFor(() => {
+            expect(toHost.some(message => message.type === "canvasFrameDrawn" &&
+              message.documentVersion === document.version)).toBe(true);
+            expect(toView.some(message => message.type === "canvasLayerViewRestore" &&
+              message.frame.documentVersion === document.version)).toBe(true);
+            expect(useCadDocumentStore.getState().sourceText).toBe(text);
+          });
+          await settleDeliveredTransport();
+        };
+        await sourceChange(changedSource, source);
+        await vi.waitFor(() => {
+          expect([...useCadUiStore.getState().canvasLayerViewOverrides.values()]).toEqual([
+            expect.objectContaining({ sourceVisible: true, visible: false })
+          ]);
+        });
+        await sourceChange(source, changedSource);
+        const currentVisible = await vi.waitFor(() => {
+          const latest = toView.findLast((message): message is Response =>
+            message.type === "rustEvaluationResponse" &&
+            (message.payload as EvaluationPayload).computedGeometry.some(shape => shape.kind === "line" && shape.start.y === 20));
+          const eligible = useCadUiStore.getState().canvasSelectionEligibleElementIds;
+          expect(eligible).not.toBeNull();
+          return (latest!.payload as EvaluationPayload).computedGeometry.filter(shape =>
+            shape.kind === "line" && eligible?.has(shape.elementId));
+        });
+        expect(currentVisible).toEqual([]);
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(mocks.applyEdit).toHaveBeenCalledTimes(beforeWrites);
+        const raw = async (message: unknown) => {
+          for (const handler of layerHandlers) await handler(message);
+        };
+        // Delaying the request itself until the native tab is hidden cannot
+        // lose a displayed user change: the renderer has not applied it.
+        holdLayerUpdate = true;
+        await click(bToggle);
+        expect(heldLayerUpdate).toBeDefined();
+        expect(bToggle?.checked).toBe(false);
+        const previousReplyCount = toView.filter(message => message.type === "canvasLayerViewRestore").length;
+        panel.visible = false;
+        emitPanelViewState(panel);
+        await act(async () => { await raw(heldLayerUpdate); });
+        expect(toView.filter(message => message.type === "canvasLayerViewRestore")).toHaveLength(previousReplyCount);
+        panel.visible = true;
+        emitPanelViewState(panel);
+        holdLayerUpdate = false;
+        await act(async () => {
+          await raw({ ...heldLayerUpdate!, frame: { ...heldLayerUpdate!.frame, evaluationRequestRevision: -1 } });
+          await raw({ ...heldLayerUpdate!, incarnationId: "retired-renderer" });
+        });
+        expect(toView.filter(message => message.type === "canvasLayerViewRestore" && message.requestId === heldLayerUpdate!.requestId)).toHaveLength(0);
+        await vi.waitFor(() => expect(name.disabled).toBe(false));
+        expect(bToggle?.checked).toBe(false);
+
+        // A request accepted while visible remains durable in this native
+        // panel even if its reply is held and the renderer is destroyed.
+        holdLayerReply = true;
+        await click(name);
+        expect(heldLayerReply?.overlays).toEqual([
+          expect.objectContaining({ sourceVisible: false, visible: true })
+        ]);
+        expect([...useCadUiStore.getState().canvasLayerViewOverrides.values()]).toEqual([
+          expect.objectContaining({ sourceVisible: true, visible: false })
+        ]);
+        holdLayerReply = false;
+        panel.visible = false;
+        emitPanelViewState(panel);
+        await act(async () => { mounted?.unmount(); });
+        mounted = undefined;
+        holdLayerGraph = true;
+        useCadDocumentStore.setState(initialCadDocumentState());
+        useCadUiStore.setState(initialCadUiState());
+        panel.visible = true;
+        emitPanelViewState(panel);
+        const beforeRecreate = toHost.length;
+        mounted = render(createElement(VSCodeApp, { api }));
+        const incarnationId = await vi.waitFor(() => {
+          const ready = toHost.slice(beforeRecreate).find(message => message.type === "webviewAuthoritativeDocumentReady");
+          expect(ready?.incarnationId).toBeTruthy();
+          expect(heldLayerGraphs.some(message => message.status === "current")).toBe(true);
+          return ready!.incarnationId;
+        });
+        expect(toView.some(message => message.type === "canvasLayerViewRestore" && message.incarnationId === incarnationId)).toBe(false);
+        expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
+        // Exact URI and source version still cannot turn an old Rust frame
+        // into the new renderer's saved dependency graph.
+        await act(async () => { postToView({ ...heldLayerReply!, incarnationId }); await Promise.all([...pending]); });
+        expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
+        await act(async () => {
+          await raw({ type: "surfaceCompilerFailure", surface: "canvas", incarnationId,
+            documentVersion: document.version, documentUri: String(canonicalVscodeDocumentId(document.uri)),
+            message: "controlled compiler failure before current Layer frame" });
+          holdLayerGraph = false;
+          for (const message of heldLayerGraphs.splice(0)) postToView(message);
+          await Promise.all([...pending]);
+        });
+        await settleDeliveredTransport();
+        expect(toView.some(message => message.type === "canvasLayerViewRestore" && message.incarnationId === incarnationId)).toBe(false);
+        expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
+        const recoveredSource = source + "\n// recover the current saved graph";
+        await sourceChange(recoveredSource, source);
+        expect(toView.findLast(message => message.type === "canvasLayerViewRestore" && message.incarnationId === incarnationId)).toMatchObject({
+          frame: { documentVersion: document.version, graphIdentity: { hostDocumentUri: String(canonicalVscodeDocumentId(document.uri)) } },
+          overlays: heldLayerReply!.overlays
+        });
+        expect([...useCadUiStore.getState().canvasLayerViewOverrides.values()]).toEqual(heldLayerReply!.overlays);
+        expect(document.getText()).toBe(recoveredSource);
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(mocks.applyEdit).toHaveBeenCalledTimes(beforeWrites);
+        expect(errors).toEqual([]);
+        return;
+      }
       if (exampleCopyProbe) {
         const targetedPoint = exampleCopyProbe.endsWith("point");
         const selectedY = exampleCopyProbe === "other-owner" ? 20 : exampleCopyProbe === "private" ? 8 : 0;
@@ -5323,6 +5722,76 @@ describe("VS Code production document lifecycle", () => {
           });
         };
         const qualified = vi.spyOn(graphHost, "canvasSourceDefinitionFor");
+        if (f12LayerReceiptProbe) {
+          const unchanged = f12LayerReceiptProbe === "unchanged";
+          const defaultLayer = () => viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]');
+          await vi.waitFor(() => expect(defaultLayer()?.disabled).toBe(unchanged));
+          if (unchanged) {
+            expect(initialF12LayerReceipt?.frame.graphIdentity).toBeDefined();
+            expect(initialF12LayerReceipt?.overlays).toEqual([]);
+          }
+          focusCanvas();
+          fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
+          const context = JSON.parse(viewport.dataset.vscodeContext!);
+          expect(context).toMatchObject({ "nuinuiCAD.canvasCanDefineGeneratedSelection": true });
+          const opens = mocks.showTextDocument.mock.calls.length;
+          const writes = mocks.applyEdit.mock.calls.length;
+          const evaluations = evaluate.mock.calls.length;
+          const version = document.version;
+          const before = useCadUiStore.getState();
+          const selectedProof = toHost.findLast(message => message.type === "canvasGeneratedSelection");
+          expect(selectedProof?.proof?.generatedElementId).toBe(target.elementId);
+          const latestCopyProof = () => toHost.findLast(message => message.type === "canvasReferenceCopyProof");
+          const copyProof = await vi.waitFor(() => {
+            const current = latestCopyProof();
+            expect(current?.identity?.runtimeElementId).toBe(target.elementId);
+            return current;
+          });
+          holdOrdinaryDefinitionResponse = true;
+          await act(async () => { await f12(context); });
+          const result = await vi.waitFor(() => {
+            expect(heldOrdinaryDefinitionResponse).toBeDefined();
+            return heldOrdinaryDefinitionResponse!;
+          });
+          expect(result.generatedGeneration).toBe(selectedProof?.generation);
+          expect(mocks.showTextDocument).toHaveBeenCalledTimes(opens);
+          if (unchanged) {
+            await act(async () => { postToView(initialF12LayerReceipt!); await Promise.all([...pending]); });
+            await vi.waitFor(() => expect(defaultLayer()?.disabled).toBe(false));
+            expect(useCadUiStore.getState().canvasLayerViewOverrides).toBe(before.canvasLayerViewOverrides);
+            expect(useCadUiStore.getState().selectionSubject).toBe(before.selectionSubject);
+            expect(toHost.findLast(message => message.type === "canvasGeneratedSelection")).toBe(selectedProof);
+            expect(latestCopyProof()).toBe(copyProof);
+          } else {
+            await act(async () => { fireEvent.click(defaultLayer()!); await Promise.all([...pending]); });
+            await vi.waitFor(() => {
+              expect(defaultLayer()?.checked).toBe(false);
+              expect(toHost.findLast(message => message.type === "canvasGeneratedSelection")?.proof).toBeNull();
+              expect(latestCopyProof()?.identity).toBeNull();
+            });
+            expect(toView.findLast(message => message.type === "canvasLayerViewRestore")?.overlays)
+              .toEqual([expect.objectContaining({ visible: false, sourceVisible: true })]);
+            expect(useCadUiStore.getState().generatedCanvasSelectionEligibility?.has(target.elementId)).not.toBe(true);
+          }
+          holdOrdinaryDefinitionResponse = false;
+          await act(async () => { await handle(result); await Promise.all([...pending]); });
+          if (unchanged) {
+            await vi.waitFor(() => expect(mocks.showTextDocument).toHaveBeenCalledTimes(opens + 1));
+            await vi.waitFor(() => expect(editor.selection.active).toMatchObject({ line: 4, character: 25 }));
+            expect(mocks.showTextDocument).toHaveBeenLastCalledWith(document, {
+              viewColumn: 3, preserveFocus: false, preview: false
+            });
+          } else {
+            expect(mocks.showTextDocument).toHaveBeenCalledTimes(opens);
+            expect(editor.revealRange).not.toHaveBeenCalled();
+          }
+          expect(evaluate.mock.calls).toHaveLength(evaluations);
+          expect(mocks.applyEdit.mock.calls).toHaveLength(writes);
+          expect(document.version).toBe(version);
+          expect(document.getText()).toBe(source);
+          expect(errors).toEqual([]);
+          return;
+        }
         await beginNavigation();
         const pos = generated ? { line: 4, character: 25 } : { line: 2, character: 21 };
         expect(document.getText().split("\n")[pos.line]?.slice(pos.character, pos.character + 2)).toBe("M(");
@@ -5663,27 +6132,27 @@ describe("VS Code production document lifecycle", () => {
         expect(useCadUiStore.getState().selectedElementId).toBe(subjects[0]!.id);
         const beforeLayer = mocks.showErrorMessage.mock.calls.length;
         const defaultCheckbox = () => viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')!;
-        const toggleSourceDefault = async (checked: boolean) => {
+        const toggleCanvasDefault = async (checked: boolean) => {
           await vi.waitFor(() => expect(defaultCheckbox().disabled).toBe(false));
           const beforeEdits = editor.edit.mock.calls.length;
+          const beforeWorkspaceEdits = mocks.applyEdit.mock.calls.length;
+          const beforeSource = document.getText();
+          const beforeVersion = document.version;
           await act(async () => { fireEvent.click(defaultCheckbox()); await Promise.all([...pending]); });
-          await vi.waitFor(() => {
-            expect(document.getText()).toContain(`layer default(visible: ${checked})`);
-            expect([...toView].reverse().find(message => message.type === "canvasLayerVisibilityEditResult")).toMatchObject({ status: "applied" });
-            expect(useCadDocumentStore.getState().sourceText).toBe(document.getText());
-            expect(defaultCheckbox().checked).toBe(checked);
-            expect(defaultCheckbox().disabled).toBe(false);
-          });
-          expect(editor.edit.mock.calls.length - beforeEdits).toBe(1);
+          await vi.waitFor(() => expect(defaultCheckbox().checked).toBe(checked));
+          expect(document.getText()).toBe(beforeSource);
+          expect(document.version).toBe(beforeVersion);
+          expect(editor.edit).toHaveBeenCalledTimes(beforeEdits);
+          expect(mocks.applyEdit).toHaveBeenCalledTimes(beforeWorkspaceEdits);
         };
-        await toggleSourceDefault(false);
+        await toggleCanvasDefault(false);
         await vi.waitFor(empty);
         await settle();
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(beforeLayer);
         mocks.displayLanguage = "ja";
         await showEmptyNotice("layer OFF", ja);
         await showEmptyDefinitionNotice("nuinuiCAD: 定義に移動する図形を選択してください。");
-        await toggleSourceDefault(true);
+        await toggleCanvasDefault(true);
         empty();
         expect(emptyGate()).toBe(true);
         // #2138: real layer activation, the shipping editable-focus bridge,
@@ -7412,7 +7881,7 @@ describe("VS Code production document lifecycle", () => {
       expect(defaultLayer).not.toBeNull();
       expect(defaultLayer?.disabled).toBe(true);
       const sourceBefore = doc.getText();
-      const editRequests = () => incoming.filter(message => message.type === "canvasLayerVisibilityEdit").length;
+      const editRequests = () => incoming.filter(message => message.type === "canvasLayerViewUpdate").length;
       const beforeLayer = editRequests();
       await act(async () => { fireEvent.click(defaultLayer!); });
       expect(editRequests()).toBe(beforeLayer);
@@ -9757,7 +10226,7 @@ describe("VS Code production document lifecycle", () => {
         await act(async () => { fireEvent.click(importedLayer); });
       }
       expect(layerControls.some(input => !input.disabled)).toBe(false);
-      expect(requests.filter(message => message.type === "canvasLayerVisibilityEdit")).toEqual([]);
+      expect(requests.filter(message => message.type === "canvasLayerViewUpdate")).toEqual([]);
       const tipProofs = () => requests.filter(message =>
         message.type === "canvasReferenceCopyProof" && message.identity?.runtimeElementId === tip).length;
       const beforeFreshClick = tipProofs();
@@ -28160,7 +28629,7 @@ it("#2310 proves the explicit default independently of a same-spelling scoped co
 
 });
 
-it("#2310 applies one native Canvas Layer edit to the current Source and rejects stale follow-ups", async () => {
+it("#2310 retains registered Layer definition navigation and ignores the retired Canvas write request", async () => {
   const normalizedSource = "nui 1\nconst Show: boolean = true\nconst Alias: boolean = Show\nlayer Guide(visible: Alias)\nlayer default(visible: false) // keep\nconst Other: boolean = true\nlayer OtherLayer(visible: Other)\npoint P = coordinate(x: 0, y: 0)\n" +
     "module Piece(Input: boolean = true) {\n  const Local: boolean = true\n  layer Ink(visible: Input)\n" +
     "  layer Detail(visible: Local)\n  line Edge in Ink = segment(start: (0, 0), end: (10, 0))\n" +
@@ -28175,14 +28644,6 @@ it("#2310 applies one native Canvas Layer edit to the current Source and rejects
     : getText();
   const editor = editorFor(document);
   const context = setup(false, editor, [document], undefined, undefined, activateProductionEntry);
-  editor.edit.mockImplementationOnce(async callback => {
-    callback(editor.editBuilder);
-    const [range, replacement] = editor.editBuilder.replace.mock.calls[0]!;
-    const current = getText();
-    document.setSourceText(current.slice(0, document.offsetAt(range.start)) + replacement + current.slice(document.offsetAt(range.end)));
-    document.version += 1;
-    return true;
-  });
   const panel = openPanelFor(editor);
   // The lightweight panel fixture retains only the last listener by default.
   // Production registers the Canvas handler and the editable-focus observer.
@@ -28271,15 +28732,10 @@ it("#2310 applies one native Canvas Layer edit to the current Source and rejects
     documentUri: String(canonicalVscodeDocumentId(document.uri as unknown as vscode.Uri)), documentVersion: document.version,
     sourceRevision: liveSession!.getSourceRevision(), operation: { targets: [{ kind: "default" as const }], visible: true } };
   await handler(request);
-  expect(panel.webview.postMessage.mock.calls.map(([row]) => (row as { type?: string }).type)).toContain("canvasLayerVisibilityEditResult");
-  expect(editor.edit).toHaveBeenCalledTimes(1);
-  expect(editor.edit.mock.calls[0]?.[1]).toEqual({ undoStopBefore: true, undoStopAfter: true });
-  expect(document.getText()).toBe(source.replace("false", "true"));
-  await handler(request);
-  expect(editor.edit).toHaveBeenCalledTimes(1);
-  expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-    type: "canvasLayerVisibilityEditResult", status: "rejected"
-  }));
+  expect(editor.edit).not.toHaveBeenCalled();
+  expect(mocks.applyEdit).not.toHaveBeenCalled();
+  expect(document.getText()).toBe(source);
+  expect(document.version).toBe(1);
   for (const subscription of context.subscriptions) subscription.dispose();
 });
 
@@ -36087,7 +36543,7 @@ it.each([
 it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit",
   "#2611 nested Module reveal", "#2611 ambiguous Module reveal",
   "#2615 root const", "#2615 Module Example const", "#2615 saved external const"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
-  // Bound only the first saved-const frame so failure unwinds the fixture
+  // Bound the traced first Const frames so failure unwinds the fixture
   // before the runner's outer 15-second safety deadline.
   const initialFrameDeadline = performance.now() + 8_000;
   const revealConst = kind.startsWith("#2615");
@@ -36236,11 +36692,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const handle = messageHandlerFor(panel);
     const toView: ExtensionToVscodeMessage[] = [];
     const toHost: VscodeToExtensionMessage[] = [];
-    let resolveInitialExternalFrame: ((payload: EvaluationPayload) => void) | undefined;
-    let rejectInitialExternalFrame: ((error: Error) => void) | undefined;
-    const initialExternalFrame = externalConst ? new Promise<EvaluationPayload>((resolve, reject) => {
-      resolveInitialExternalFrame = resolve;
-      rejectInitialExternalFrame = reject;
+    let resolveInitialConstFrame: ((payload: EvaluationPayload) => void) | undefined;
+    let rejectInitialConstFrame: ((error: Error) => void) | undefined;
+    const initialConstFrame = (externalConst || exampleConst) ? new Promise<EvaluationPayload>((resolve, reject) => {
+      resolveInitialConstFrame = resolve;
+      rejectInitialConstFrame = reject;
     }) : undefined;
     let heldVersion: number | undefined;
     let heldResponse: Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }> | undefined;
@@ -36297,9 +36753,27 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
                     : !matched ? "runtime accepted; no matching Canvas draw" : "drawn";
       return { graph, requests, accepted, frame, progress, terminal, unmatchedTerminals, matched, replies, stage };
     };
-    if (initialExternalFrame) onTestFailed(() => {
+    const layerControlsReady = () => mounted?.container.querySelector<HTMLInputElement>(
+      '[data-canvas-viewport="true"] input[aria-label="Show layer default"]'
+    )?.disabled === false;
+    const completeInitialConstFrame = () => {
+      if (!resolveInitialConstFrame) return;
       const trace = canvasFrameTrace(1);
-      console.error("Saved external const: first Canvas frame trace", JSON.stringify({ ...trace, bridgeErrors: errors.map(String) }));
+      const reply = toView.filter(item => item.type === "rustEvaluationResponse" || item.type === "rustEvaluationError")
+        .findLast(item => item.id === trace.accepted?.rustRequestId);
+      if (trace.matched && reply?.type === "rustEvaluationResponse" && (!exampleConst || layerControlsReady())) {
+        resolveInitialConstFrame(reply.payload as EvaluationPayload);
+        resolveInitialConstFrame = undefined;
+      }
+    };
+    const initialConstFrameError = () => {
+      const trace = canvasFrameTrace(1);
+      const layerReady = layerControlsReady();
+      const stage = trace.matched && exampleConst && !layerReady ? "drawn; Layer controls not ready" : trace.stage;
+      return { ...trace, stage, layerReady, bridgeErrors: errors.map(String) };
+    };
+    if (initialConstFrame) onTestFailed(() => {
+      console.error(`${kind}: first Canvas frame trace`, JSON.stringify(initialConstFrameError()));
     });
     let holdDefinitionProbe = false;
     let holdOverlapFocusLoss = false;
@@ -36325,14 +36799,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const api: VscodeWebviewApi = { postMessage: message => {
       if (bridgeClosed) return;
       toHost.push(message);
-      if (resolveInitialExternalFrame && (message.type === "canvasFrameDrawn" || message.type === "runtimeDiagnosticsPublication")) {
-        const trace = canvasFrameTrace(1);
-        const reply = toView.filter(item => item.type === "rustEvaluationResponse" || item.type === "rustEvaluationError")
-          .findLast(item => item.id === trace.accepted?.rustRequestId);
-        if (trace.matched && reply?.type === "rustEvaluationResponse") {
-          resolveInitialExternalFrame(reply.payload as EvaluationPayload);
-          resolveInitialExternalFrame = undefined;
-        }
+      if (message.type === "canvasFrameDrawn" || message.type === "runtimeDiagnosticsPublication") {
+        completeInitialConstFrame();
       }
       const request = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
       pending.add(request);
@@ -36358,14 +36826,17 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       });
       expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.disabled).toBe(false);
     };
-    const awaitInitialExternalFrame = async (frame: Promise<EvaluationPayload>) => {
+    const awaitInitialConstFrame = async (frame: Promise<EvaluationPayload>) => {
+      // The current draw and its Layer view receipt can settle independently.
+      // Observe the actual ready control inside the same existing deadline.
+      const layerReadyObserver = exampleConst ? new MutationObserver(completeInitialConstFrame) : undefined;
+      layerReadyObserver?.observe(viewport, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+      completeInitialConstFrame();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         timer = setTimeout(() => {
-          const trace = canvasFrameTrace(1);
-          rejectInitialExternalFrame?.(new Error(
-            `Saved external const: ${trace.stage}; ${JSON.stringify({ ...trace, bridgeErrors: errors.map(String) })}`
-          ));
+          const trace = initialConstFrameError();
+          rejectInitialConstFrame?.(new Error(`${kind}: ${trace.stage}; ${JSON.stringify(trace)}`));
         }, Math.max(0, initialFrameDeadline - performance.now()));
         return await frame;
       } catch (error) {
@@ -36373,18 +36844,19 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         throw error;
       } finally {
         clearTimeout(timer);
-        resolveInitialExternalFrame = undefined;
-        rejectInitialExternalFrame = undefined;
+        layerReadyObserver?.disconnect();
+        resolveInitialConstFrame = undefined;
+        rejectInitialConstFrame = undefined;
       }
     };
     if (revealConst) {
-      const payload = initialExternalFrame ? await awaitInitialExternalFrame(initialExternalFrame) : await vi.waitFor(() => {
+      const payload = initialConstFrame ? await awaitInitialConstFrame(initialConstFrame) : await vi.waitFor(() => {
         expectCurrentFrame();
         const message = toView.findLast(item => item.type === "rustEvaluationResponse");
         if (message?.type !== "rustEvaluationResponse") throw Error("No native evaluation");
         return message.payload as EvaluationPayload;
       });
-      if (initialExternalFrame) expectCurrentFrame();
+      if (initialConstFrame) expectCurrentFrame();
       const line = payload.computedGeometryValues?.find(entry => entry.value.kind === "line" && entry.value.start.y === 6);
       expect(line?.value).toMatchObject({ kind: "line", start: { x: 2, y: 6 }, end: { x: 14, y: 6 } });
       if (externalConst) expect(payload.computedGeometryValues?.some(entry => entry.value.kind === "line" &&
@@ -36597,12 +37069,13 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         expect(await labels("PointOnly", "group")).toEqual(["Group PointOnly / PinGuide"]);
         await act(async () => { useCadUiStore.setState(display); });
         const bound = await failure("Coupled", "group");
+        const label = "Group Coupled / CoupledGuide";
         expect(bound).toMatchObject({ status: "failed", hiddenLayers: [
-          expect.objectContaining({ label: "Group Coupled / CoupledGuide", visibilityDependsOnBinding: true })
+          expect.objectContaining({ label, control: { kind: "individual", label } })
         ] });
-        expect(bound.status === "failed" && bound.hiddenLayers?.[0]?.control).toBeUndefined();
+        expect(bound.status === "failed" && bound.hiddenLayers?.[0]?.visibilityDependsOnBinding).toBeUndefined();
         expect(mocks.showErrorMessage).toHaveBeenLastCalledWith(
-          "Hidden layers include “Group Coupled / CoupledGuide”. Their visibility can also change other drawing conditions, so switching them on may not reveal the target."
+          `The geometry is hidden by the following layer settings: “${label}”. Turn on “${label}” to reveal it.`
         );
         expect(await labels("Inactive")).toBeUndefined();
         expect(await labels("Unshown")).toBeUndefined();
@@ -36610,6 +37083,24 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(useCadUiStore.getState().selectedElementIds).toEqual(baseSelection);
       expect(useCadUiStore.getState().canvasViewport).toEqual(beforeFailure);
       expect(doc.getText()).toBe(source);
+      if (!moduleReverseReveal) {
+        const disclosure = viewport.querySelector<HTMLButtonElement>('button[aria-label="Individual layers for CoupledGuide"]');
+        expect(disclosure).not.toBeNull();
+        await act(async () => { fireEvent.click(disclosure!); });
+        const control = viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer Group Coupled / CoupledGuide"]');
+        expect(control).not.toBeNull();
+        expect(control?.disabled).toBe(false);
+        expect(control?.checked).toBe(false);
+        const version = doc.version;
+        const edits = mocks.applyEdit.mock.calls.length;
+        await act(async () => { fireEvent.click(control!); await Promise.all([...pending]); });
+        await vi.waitFor(() => expect(control?.checked).toBe(true));
+        expect(await failure("Coupled", "group")).toMatchObject({ status: "resolved" });
+        expect(doc.getText()).toBe(source);
+        expect(doc.version).toBe(version);
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(mocks.applyEdit).toHaveBeenCalledTimes(edits);
+      }
       const edited = source.replace(moduleReverseReveal ? "baseLines: [Right, Upper]" : "baseLines: [Right, OverlapSource]", "baseLines: [Right]")
         .replace("layer Hide(visible: false)", "layer Hide(visible: true)");
       await act(async () => {
@@ -39656,5 +40147,49 @@ it("#2753 real Rust keeps reads and owned edge writes separate from the caller",
     }
   } finally {
     await client.dispose();
+  }
+});
+
+it("#2766 rejects native Layer updates before the exact registered frame and ignores old write messages", async () => {
+  const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2766-layer-host-")));
+  const file = join(dir, "one.nui");
+  const source = "nui 1\nlayer default(visible: false)\npoint P = coordinate(x:1,y:2)\n";
+  await writeFile(file, source);
+  const doc = documentFor(file, "file://" + file, source);
+  doc.languageId = "nui";
+  const editor = editorFor(doc);
+  const context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+  try {
+    const panel = openPanelFor(editor);
+    const handlers = panel.webview.onDidReceiveMessage.mock.calls.map(([listener]) =>
+      listener as (message: unknown) => Promise<void> | void);
+    (panel as TestPanel & { messageHandler: (message: unknown) => Promise<void> }).messageHandler = async message => {
+      for (const listener of handlers) await listener(message);
+    };
+    const receive = messageHandlerFor(panel);
+    const incarnationId = "layer-current-incarnation";
+    const hostDocumentUri = String(canonicalVscodeDocumentId(doc.uri));
+    await receive({ type: "webviewReady", incarnationId });
+    await receive({ type: "webviewAuthoritativeDocumentReady", incarnationId, documentVersion: doc.version });
+    const old = { type: "canvasLayerVisibilityEdit", documentUri: hostDocumentUri, documentVersion: 1,
+      sourceRevision: 1, normalizedSource: source, operation: { targets: [{ kind: "default" }], visible: true } };
+    await receive(old);
+    mocks.visibleTextEditors = [];
+    await receive(old);
+    await receive({ type: "canvasLayerViewUpdate", hostDocumentUri, incarnationId, requestId: 1,
+      frame: { documentVersion: 1, updateGeneration: 1, sourceRevision: 1, evaluationRevision: 1, evaluationRequestRevision: 1 },
+      changes: [{ rowId: "source-layer:builtin:default", visible: true }] });
+    expect(panel.webview.postMessage.mock.calls.map(([message]) => message)).not.toContainEqual(
+      expect.objectContaining({ type: "canvasLayerViewRestore" }));
+    expect(doc.getText()).toBe(source);
+    expect(doc.version).toBe(1);
+    expect(editor.edit).not.toHaveBeenCalled();
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
+    expect(mocks.workspaceEdits).toEqual([]);
+    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "undo" || command === "redo")).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe(source);
+  } finally {
+    for (const subscription of context.subscriptions) subscription.dispose();
+    await rm(dir, { recursive: true, force: true });
   }
 });

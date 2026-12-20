@@ -651,3 +651,46 @@ it("#2403 projects a root name gate over same-name rows without replacing member
   expect(after.namedGroups?.find(group => group.name === "Draft")?.state).toBe("unavailable");
   expect(after.namedGroups?.some(group => group.name === "default")).toBe(false);
 });
+
+it("#2766 combines exact per-row temporary visibility with current authored defaults", () => {
+  const source = `nui 1
+layer default(visible: false)
+group A {
+  layer Seam(visible: true)
+  point One in Seam = coordinate(x:1,y:2)
+}
+group B {
+  layer Seam(visible: false)
+  point Two in Seam = coordinate(x:3,y:4)
+}
+point Three = coordinate(x:5,y:6)
+`;
+  const project = (text: string, viewOverrides?: Parameters<typeof projectCanvasLayerPresentation>[0]["viewOverrides"]) => {
+    const compiledDocument = compile(text, "view", true);
+    expect(compiledDocument.diagnostics).toEqual([]);
+    const elements = compiledDocument.document!.elements;
+    const projection = projectCanvasLayerPresentation({ compiledDocument, elements, evaluation: emptyEvaluation(),
+      sourceVisibility: true, viewOverrides, rootDocumentId: "file:///test.nui" });
+    return { projection, elements };
+  };
+  const initial = project(source);
+  const [base, a, b] = initial.projection.layers;
+  const visibleNames = ({ projection, elements }: ReturnType<typeof project>) =>
+    elements.filter(element => !["A", "B"].includes(element.name ?? "") &&
+      canvasLayerVisibleElementIds(new Set([element.id]), projection).has(element.id)).map(element => element.name);
+  expect(visibleNames(initial)).toEqual(["One"]);
+  const overrides = new Map([
+    [base!.id, { rowId: base!.id, sourceVisible: false, visible: true }],
+    [a!.id, { rowId: a!.id, sourceVisible: true, visible: false }],
+    [b!.id, { rowId: b!.id, sourceVisible: false, visible: true }]
+  ]);
+  expect(visibleNames(project(source, overrides))).toEqual(["Two", "Three"]);
+  expect(project(source, overrides).projection.namedGroups?.[0]?.state).toBe("mixed");
+  overrides.delete(b!.id);
+  expect(visibleNames(project(source, overrides))).toEqual(["Three"]);
+  // The changed authored value wins, while the unchanged default-row override survives.
+  const edited = project(source.replace("layer Seam(visible: true)", "layer Seam(visible: false)"), overrides);
+  expect(edited.projection.layers.find(row => row.id === a!.id)?.hasViewOverride).toBeUndefined();
+  expect(edited.projection.layers.find(row => row.id === base!.id)?.hasViewOverride).toBe(true);
+  expect(visibleNames(project(source))).toEqual(["One"]);
+});

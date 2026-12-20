@@ -73,7 +73,9 @@ const drawingCanvasProps = vi.hoisted(() => ({
   imageResources: {} as VscodeCanvasImageResources,
   postLayerDeclarationDefinition: null as ((selection: import("../model/canvasLayerPresentation").CanvasLayerDefinitionSelection, sourceRevision: number, graphRevision?: number) => void) | null,
   postLayerBindingDefinition: null as ((bindingId: string, sourceRevision: number, graphRevision?: number, witness?: import("./canvasLayerVisibilityProtocol").VscodeCanvasLocalLayerBindingWitness) => void) | null,
-  postLayerVisibilityEdit: null as ((operation: import("@nuinuicad/nui-language").DslLayerVisibilityOperation, sourceRevision: number, graphRevision?: number) => void) | null,
+  currentLayerViewFrame: null as import("./surfaceFeedbackProtocol").VscodeCanvasFrameIdentity | null,
+  onCanvasLayerViewFrameEligible: null as ((frame: import("./surfaceFeedbackProtocol").VscodeCanvasFrameIdentity, drawn: boolean) => void) | null,
+  postLayerViewUpdate: null as ((overlays: ReadonlyMap<string, import("../model/canvasLayerPresentation").CanvasLayerViewOverride>, sourceRevision: number, graphRevision?: number) => void) | null,
   postCanvasCommit: null as ((operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postCanonicalSourceText: null as ((sourceText: string, operationId?: number, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void) | null,
   postTrackedGeometryRelease: null as ((sourceText: string, operationId: number, graphAuthority?: undefined, target?: CanvasDragReleaseTarget) => boolean) | null,
@@ -196,12 +198,14 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
     finalizeCanvasInteraction: () => void;
     isReferencePickActive: () => boolean;
     fitDrawing: () => void;
+    hasCurrentCanvasLayerViewFrame: (frame: import("./surfaceFeedbackProtocol").VscodeCanvasFrameIdentity) => boolean;
   };
   type TestCanvasProps = {
     evaluation: EvaluationResult;
     imageResources?: VscodeCanvasImageResources;
     canvasFocusRef: RefObject<HTMLDivElement | null>;
-    postLayerVisibilityEdit: NonNullable<typeof drawingCanvasProps.postLayerVisibilityEdit>;
+    onCanvasLayerViewFrameEligible: NonNullable<typeof drawingCanvasProps.onCanvasLayerViewFrameEligible>;
+    postLayerViewUpdate: NonNullable<typeof drawingCanvasProps.postLayerViewUpdate>;
     postLayerDeclarationDefinition: NonNullable<typeof drawingCanvasProps.postLayerDeclarationDefinition>;
     postLayerBindingDefinition: NonNullable<typeof drawingCanvasProps.postLayerBindingDefinition>;
     postCanvasCommit: (operationId?: number, coordinatePointConversionRequestId?: number, sourceText?: string, graphAuthority?: { rootDocumentId: string; graphRevision: number }) => void;
@@ -230,7 +234,8 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
   const MockCanvas = React.forwardRef<TestCanvasHandle, TestCanvasProps>(({
     imageResources,
     canvasFocusRef,
-    postLayerVisibilityEdit,
+    postLayerViewUpdate,
+    onCanvasLayerViewFrameEligible,
     postLayerBindingDefinition,
     postLayerDeclarationDefinition,
     postCanvasCommit,
@@ -263,10 +268,12 @@ vi.mock("./VSCodeDrawingCanvas", async (importOriginal) => {
       finalizeCanvasInteraction: () => undefined,
       isReferencePickActive: () => false,
       fitDrawing: drawingCanvasProps.fitDrawingOperation,
+      hasCurrentCanvasLayerViewFrame: frame => frame === drawingCanvasProps.currentLayerViewFrame,
       receiveCanvasReferenceCopy: drawingCanvasProps.receiveCanvasReferenceCopy
     }), []);
     drawingCanvasProps.imageResources = imageResources ?? {};
-    drawingCanvasProps.postLayerVisibilityEdit = postLayerVisibilityEdit;
+    drawingCanvasProps.onCanvasLayerViewFrameEligible = onCanvasLayerViewFrameEligible;
+    drawingCanvasProps.postLayerViewUpdate = postLayerViewUpdate;
     drawingCanvasProps.postLayerBindingDefinition = postLayerBindingDefinition;
     drawingCanvasProps.postLayerDeclarationDefinition = postLayerDeclarationDefinition;
     drawingCanvasProps.postCanvasCommit = postCanvasCommit;
@@ -1253,36 +1260,54 @@ describe("VSCodeApp Canvas history coordinator", () => {
     }
   });
 
-  it("#2310 posts an edit for the exact current imported graph, not an obsolete graph or source", async () => {
+  it("#2766 applies only a current accepted Layer frame and waits for its Host acknowledgement", async () => {
     const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
     const runtime = fixture.runtimePresentation;
     const api = { postMessage: vi.fn() };
     const mounted = render(<VSCodeAppForTest api={api} />);
     const send = (data: unknown) => act(() => window.dispatchEvent(new MessageEvent("message", { data })));
-    send({ type: "replaceTextDocument", sourceText: fixture.source,
-      documentVersion: fixture.publication.documentVersion, hostDocumentUri: runtime.rootDocumentId });
-    send(fixture.publication);
-    expect(drawingCanvasProps.multiDocumentRuntimePresentation?.sourceEditing?.sourceText).toBe(fixture.source);
-    expect(useCadDocumentStore.getState().docText).not.toBe(fixture.source);
-    const post = drawingCanvasProps.postLayerVisibilityEdit!;
-    const operation = { targets: [{ kind: "default" as const }], visible: false };
-    const sourceRevision = runtime.rootSourceRevision, graphRevision = runtime.graphRevision;
-    const messages = () => api.postMessage.mock.calls.map(([message]) => message)
-      .filter(message => message.type === "canvasLayerVisibilityEdit");
-    post(operation, sourceRevision, graphRevision - 1);
-    post(operation, sourceRevision - 1, graphRevision);
-    expect(messages()).toEqual([]);
-    post(operation, sourceRevision, graphRevision);
-    expect(messages()).toEqual([{
-      type: "canvasLayerVisibilityEdit", documentUri: runtime.rootDocumentId,
-      documentVersion: fixture.publication.documentVersion, sourceRevision,
-      normalizedSource: fixture.source, graphRevision, operation
-    }]);
-    send({ type: "multiDocumentGraphPublication", status: "invalidated",
-      documentVersion: fixture.publication.documentVersion, hostDocumentUri: runtime.rootDocumentId, graph: null });
-    post(operation, sourceRevision, graphRevision);
-    expect(messages()).toHaveLength(1);
-    mounted.unmount();
+    const ready = api.postMessage.mock.calls.map(([message]) => message).find(item => item.type === "webviewReady");
+    const { documentVersion } = fixture.publication;
+    const { rootSourceRevision: sourceRevision, graphRevision, rootDocumentId: hostDocumentUri } = runtime;
+    const frame = { documentVersion, updateGeneration: 1, sourceRevision, evaluationRevision: graphRevision,
+      evaluationRequestRevision: 1, graphIdentity: { hostDocumentUri, sourceRevision, graphRevision } };
+    const receipt = { type: "canvasLayerViewRestore", hostDocumentUri, incarnationId: ready.incarnationId, frame, overlays: [] };
+    const change = { rowId: "source-layer:builtin:default", sourceVisible: true, visible: false };
+    const overlays = new Map([[change.rowId, change]]);
+    try {
+      send({ type: "replaceTextDocument", sourceText: fixture.source, documentVersion, hostDocumentUri });
+      send({ ...receipt, overlays: [change] }); // same Source is not a matching renderer/Graph proof.
+      expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
+      send(fixture.publication);
+      expect(drawingCanvasProps.multiDocumentRuntimePresentation?.sourceEditing?.sourceText).toBe(fixture.source);
+      const post = drawingCanvasProps.postLayerViewUpdate!;
+      const messages = () => api.postMessage.mock.calls.map(([message]) => message)
+        .filter(message => message.type === "canvasLayerViewUpdate");
+      post(overlays, sourceRevision, graphRevision);
+      expect(messages()).toEqual([]);
+      drawingCanvasProps.currentLayerViewFrame = frame;
+      drawingCanvasProps.onCanvasLayerViewFrameEligible!(frame, true);
+      send(receipt);
+      post(overlays, sourceRevision, graphRevision - 1);
+      post(overlays, sourceRevision - 1, graphRevision);
+      expect(messages()).toEqual([]);
+      post(overlays, sourceRevision, graphRevision);
+      expect(messages()).toEqual([{
+        type: "canvasLayerViewUpdate", hostDocumentUri, frame, incarnationId: ready.incarnationId, requestId: 1,
+        changes: [{ rowId: change.rowId, visible: false }]
+      }]);
+      expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
+      send({ ...receipt, requestId: 1, overlays: [change] });
+      expect(useCadUiStore.getState().canvasLayerViewOverrides).toEqual(overlays);
+      send({ type: "multiDocumentGraphPublication", status: "invalidated", documentVersion, hostDocumentUri, graph: null });
+      send({ ...receipt, requestId: 2, overlays: [change] });
+      expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
+      post(overlays, sourceRevision, graphRevision);
+      expect(messages()).toHaveLength(1);
+    } finally {
+      drawingCanvasProps.currentLayerViewFrame = null;
+      mounted.unmount();
+    }
   });
 
   it("takes Layer visibility from Source through edit, Undo, Redo and panel recreation", async () => {
@@ -1324,13 +1349,9 @@ describe("VSCodeApp Canvas history coordinator", () => {
       const initialProjection = projectedDraft();
       expect(initialProjection.visibleElementIds).toEqual(new Set([useCadDocumentStore.getState().elements.find((element) => element.name === "P")!.id]));
       const state = useCadDocumentStore.getState();
-      drawingCanvasProps.postLayerVisibilityEdit?.({
-        targets: [{ kind: "declaration", statementId: initialProjection.sourceIdentity! }], visible: false
-      }, state.doc.spans.sourceMap.sourceRevision);
-      expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-        type: "canvasLayerVisibilityEdit", documentUri: hostDocumentUri, documentVersion: 1,
-        operation: { targets: [{ kind: "declaration", statementId: initialProjection.sourceIdentity }], visible: false }
-      }));
+      const viewChange = { rowId: initialProjection.layerId, sourceVisible: true, visible: false };
+      drawingCanvasProps.postLayerViewUpdate?.(new Map([[viewChange.rowId, viewChange]]), state.doc.spans.sourceMap.sourceRevision);
+      expect(api.postMessage.mock.calls.some(([message]) => message.type === "canvasLayerViewUpdate")).toBe(false);
       expect(projectedDraft().visibleElementIds.size).toBe(1);
 
       await act(async () => {

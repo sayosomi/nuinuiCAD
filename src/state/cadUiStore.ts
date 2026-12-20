@@ -1,3 +1,4 @@
+import type { CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { DEFAULT_CANVAS_DISPLAY } from "./canvasDisplayDefaults";
 import { create } from "zustand";
 import type { GeneratedCanvasSelection, GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
@@ -362,6 +363,7 @@ export type CadUiState = CadElementSelection & {
   showCanvasDraggableTargets: boolean;
   /** Transient source-layer identities hidden only in the current Canvas session. */
   hiddenCanvasLayerIds: ReadonlySet<string>;
+  canvasLayerViewOverrides: ReadonlyMap<string, CanvasLayerViewOverride>;
   /** Latest authoritative normal Canvas presentation boundary. */
   canvasSelectionEligibleElementIds: CanvasSelectionEligibility | null;
   generatedCanvasSelectionEligibility: GeneratedCanvasSelectionIndex | null;
@@ -498,6 +500,7 @@ export const initialCadUiState = (): Omit<
   ...DEFAULT_CANVAS_DISPLAY,
   showCanvasDraggableTargets: false,
   hiddenCanvasLayerIds: new Set(),
+  canvasLayerViewOverrides: new Map(),
   canvasSelectionEligibleElementIds: null,
   generatedCanvasSelectionEligibility: null,
   canvasReadOnlyElementIds: null,

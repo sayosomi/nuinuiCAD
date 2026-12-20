@@ -1161,10 +1161,10 @@ describe("VSCodeDrawingCanvas adapter", () => {
       compiledDocument: state.doc, evaluationLimitIndex: undefined
     }));
     const postLayerBindingDefinition = vi.fn();
-    const postLayerVisibilityEdit = vi.fn();
+    const postLayerViewUpdate = vi.fn();
     const props = {
       evaluation, canvasFocusRef: createRef<HTMLDivElement>(), postCanonicalSourceText: vi.fn(),
-      currentReferencePickAuthorityFor: () => null, postLayerVisibilityEdit, postLayerBindingDefinition
+      currentReferencePickAuthorityFor: () => null, postLayerViewUpdate, postLayerBindingDefinition
     };
     const canvas = render(<VSCodeDrawingCanvas {...props} />);
     const overlay = () => mocks.hostAdapter?.renderHostOverlay?.({ width: 400, height: 300 }, { canvasModeChromeHeight: 0 });
@@ -1182,7 +1182,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
     fireEvent.pointerEnter(screen.getByRole("button", { name: "Impact of Show" }));
     fireEvent.click(screen.getByRole("button", { name: "Go to Definition" }));
     expect(postLayerBindingDefinition.mock.calls).toEqual([expected, expected]);
-    expect(postLayerVisibilityEdit).not.toHaveBeenCalled();
+    expect(postLayerViewUpdate).not.toHaveBeenCalled();
     canvas.rerender(<VSCodeDrawingCanvas {...props} compilerFailureMessage="stale" />);
     panel.rerender(<div className="canvas-viewport">{overlay()}</div>);
     fireEvent.keyDown(screen.getByRole("checkbox", { name: "Show layer Guide" }), { key: "F12" });
@@ -1194,11 +1194,11 @@ describe("VSCodeDrawingCanvas adapter", () => {
     act(() => useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false }));
     const state = useCadDocumentStore.getState();
     const revision = state.doc.spans.sourceMap.sourceRevision;
-    const postLayerVisibilityEdit = vi.fn(), postLayerDeclarationDefinition = vi.fn();
+    const postLayerViewUpdate = vi.fn(), postLayerDeclarationDefinition = vi.fn();
     const props = {
       evaluation: emptyEvaluationResult(state.doc.document.elements),
       canvasFocusRef: createRef<HTMLDivElement>(), postCanonicalSourceText: vi.fn(),
-      currentReferencePickAuthorityFor: () => null, postLayerVisibilityEdit, postLayerDeclarationDefinition
+      currentReferencePickAuthorityFor: () => null, postLayerViewUpdate, postLayerDeclarationDefinition
     };
     const canvas = render(<VSCodeDrawingCanvas {...props} />);
     const overlay = () => mocks.hostAdapter?.renderHostOverlay?.({ width: 400, height: 300 }, { canvasModeChromeHeight: 0 });
@@ -1218,11 +1218,11 @@ describe("VSCodeDrawingCanvas adapter", () => {
     fireEvent.contextMenu(group);
     expect(screen.queryByRole("menuitem", action)).toBeNull();
     expect(postLayerDeclarationDefinition).toHaveBeenCalledTimes(2);
-    expect(postLayerVisibilityEdit).not.toHaveBeenCalled();
+    expect(postLayerViewUpdate).not.toHaveBeenCalled();
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
   });
 
-  it("#2403 emits a single name setting from mixed, leaves Source untouched before echo, and refuses stale edits", () => {
+  it("#2766 toggles the known rows of a mixed group without writing Source and refuses stale updates", () => {
     const source = [
       "nui 1", "layer Seam(visible: true)", "point A in Seam = coordinate(x: 0, y: 0)",
       "group Front {", "  layer Seam(visible: false)", "  point B in Seam = coordinate(x: 1, y: 0)", "}"
@@ -1230,13 +1230,13 @@ describe("VSCodeDrawingCanvas adapter", () => {
     act(() => useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false }));
     const state = useCadDocumentStore.getState();
     expect(state.doc.diagnostics).toEqual([]);
-    const postLayerVisibilityEdit = vi.fn();
+    const postLayerViewUpdate = vi.fn();
     const props = {
       evaluation: evaluateElements(state.doc.document.elements, buildEvaluationOptions({
         compiledDocument: state.doc, evaluationLimitIndex: undefined
       })),
       canvasFocusRef: createRef<HTMLDivElement>(), postCanonicalSourceText: vi.fn(),
-      currentReferencePickAuthorityFor: () => null, postLayerVisibilityEdit
+      currentReferencePickAuthorityFor: () => null, postLayerViewUpdate
     };
     const canvas = render(<VSCodeDrawingCanvas {...props} />);
     const overlay = () => <div className="canvas-viewport">
@@ -1246,9 +1246,12 @@ describe("VSCodeDrawingCanvas adapter", () => {
     const control = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Show all layers named Seam" });
     expect(control().indeterminate).toBe(true);
     fireEvent.click(control());
-    expect(postLayerVisibilityEdit.mock.calls).toEqual([[
-      { targets: [{ kind: "name", name: "Seam" }], visible: true }, state.doc.spans.sourceMap.sourceRevision
+    expect(postLayerViewUpdate.mock.calls).toEqual([[
+      expect.any(Map), state.doc.spans.sourceMap.sourceRevision, undefined
     ]]);
+    expect([...postLayerViewUpdate.mock.calls[0]![0].values()]).toEqual([
+      { rowId: expect.stringMatching(/^canvas-source-layer:/), sourceVisible: false, visible: true }
+    ]);
     expect(control().indeterminate).toBe(true);
     expect(useCadDocumentStore.getState().sourceText).toBe(source);
     expect(props.postCanonicalSourceText).not.toHaveBeenCalled();
@@ -1256,7 +1259,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
     panel.rerender(overlay());
     expect(control().disabled).toBe(true);
     fireEvent.click(control());
-    expect(postLayerVisibilityEdit).toHaveBeenCalledTimes(1);
+    expect(postLayerViewUpdate).toHaveBeenCalledTimes(1);
   });
 
   it("#2310 toggles the default Layer from an exact current imported graph without local LastGood", async () => {
@@ -1267,7 +1270,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
     const evaluation = evaluateElements(runtime.elements, buildEvaluationOptions({
       compiledDocument: compiled, evaluationLimitIndex: runtime.evaluationLimitIndex
     }));
-    const postLayerVisibilityEdit = vi.fn();
+    const postLayerViewUpdate = vi.fn();
     const props = {
       evaluation,
       evaluationState: makeEvaluationState(evaluation, runtime.graphRevision, { status: "ready" }),
@@ -1276,7 +1279,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
       canvasFocusRef: createRef<HTMLDivElement>(),
       postCanonicalSourceText: vi.fn(),
       currentReferencePickAuthorityFor: () => null,
-      postLayerVisibilityEdit
+      postLayerViewUpdate
     };
     const canvas = render(<VSCodeDrawingCanvas {...props} />);
     const surface = () => <div className="canvas-viewport">
@@ -1286,7 +1289,8 @@ describe("VSCodeDrawingCanvas adapter", () => {
     const checkbox = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Show layer default" });
     expect(checkbox().disabled).toBe(false);
     fireEvent.click(checkbox());
-    expect(postLayerVisibilityEdit.mock.calls).toEqual([[{ targets: [{ kind: "default" }], visible: false },
+    const row = { rowId: "source-layer:builtin:default", sourceVisible: true, visible: false };
+    expect(postLayerViewUpdate.mock.calls).toEqual([[new Map([[row.rowId, row]]),
       runtime.rootSourceRevision, runtime.graphRevision]]);
     for (const rejected of [
       { ...props, compilerFailureMessage: "stale" },
@@ -1298,7 +1302,7 @@ describe("VSCodeDrawingCanvas adapter", () => {
       panel.rerender(surface());
       expect(checkbox().disabled).toBe(true);
       fireEvent.click(checkbox());
-      expect(postLayerVisibilityEdit).toHaveBeenCalledTimes(1);
+      expect(postLayerViewUpdate).toHaveBeenCalledTimes(1);
     }
   });
 

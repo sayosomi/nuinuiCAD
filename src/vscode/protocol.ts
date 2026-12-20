@@ -1,4 +1,4 @@
-import type { VscodeCanvasLayerDeclarationDefinition, VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerVisibilityEdit, VscodeCanvasLayerVisibilityEditResult } from "./canvasLayerVisibilityProtocol";
+import type { VscodeCanvasLayerDeclarationDefinition, VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerViewUpdate, VscodeCanvasLayerViewRestore } from "./canvasLayerVisibilityProtocol";
 import type { NativeReleaseHostEvidence } from "../performance/nativeCanvasReleaseHostTimeline";
 import type {
   CanvasGeneratedDefinitionConfirm, CanvasGeneratedDefinitionConfirmation,
@@ -349,7 +349,7 @@ export type CanvasDraftDefinitionFrameProof = {
 };
 
 export type VscodeToExtensionMessage =
-  | VscodeCanvasLayerVisibilityEdit
+  | VscodeCanvasLayerViewUpdate
   | VscodeCanvasLayerDeclarationDefinition
   | VscodeCanvasLayerBindingDefinition
   | CanvasReferenceCopyFromWebview
@@ -534,7 +534,7 @@ export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
 export type ExtensionToVscodeMessage =
   | VscodeCanvasHoverReceipt
-  | VscodeCanvasLayerVisibilityEditResult
+  | VscodeCanvasLayerViewRestore
   | { type: "nativeReleaseHostEvidence"; runId: string; evidence: NativeReleaseHostEvidence }
   | CanvasReferenceCopyToWebview
   | { type: "webviewPresentation"; presentation: VscodeWebviewPresentation }
