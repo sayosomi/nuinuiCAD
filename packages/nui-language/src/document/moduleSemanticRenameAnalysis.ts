@@ -159,6 +159,34 @@ const canonicalModuleOccurrences = (
   };
 };
 
+/** These Groups are prepared by the canonical occurrence owner, not the
+ * legacy Module token index. Admit only local, direct, ordinary declarations
+ * on the current saved graph; leave other Module rename routes unchanged. */
+const directSavedModuleGroup = (compiled: CompiledDslDocument, target: ModuleSemanticTarget) => {
+  const context = compiled.moduleRuntimeContext;
+  const namespace = compiled.sourceLexicalNamespace;
+  const map = compiled.statementMap;
+  if (target.kind !== "moduleSource" || target.documentId !== undefined || !context?.valid ||
+      !context.graph.valid || !context.graph.dependencyFingerprints.size ||
+      context.graph.rootSource.kind !== "root-current" || !namespace) return;
+  const index = map?.statementIndexByStatementId?.get(target.statementId);
+  if (index === undefined || map?.statementIdByStatementIndex?.get(index) !== target.statementId) return;
+  const declaration = namespace.allDeclarations.find(row =>
+    row.statementId === target.statementId && row.statementIndex === index && row.kind === "group");
+  const statement = compiled.statements[index];
+  if (!declaration || declaration.statement !== statement || statement?.kind !== "group") return;
+  const owner = namespace.scopeIndex.scopes.get(declaration.scopeId);
+  const ownerIndex = owner?.openingStatementIndex;
+  if (owner?.kind !== "module" || ownerIndex === null || ownerIndex === undefined ||
+      statement.enclosing?.branch !== "then" || statement.enclosing.statementIndex !== ownerIndex ||
+      compiled.statements[ownerIndex]?.kind !== "moduleDefinition") return;
+  const ownerId = map?.statementIdByStatementIndex?.get(ownerIndex);
+  const definition = ownerId ? compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(ownerId) : undefined;
+  if (!definition || definition.identity?.documentId !== context.rootDocumentId ||
+      definition.statementIndex !== ownerIndex || definition.bodyScopeId !== declaration.scopeId) return;
+  return { declaration, ownerId: definition.statementId, dependencyFingerprints: context.graph.dependencyFingerprints };
+};
+
 /** Stable-resolution snapshot used by both module rename safety && its
  * compile-after-splice boundary. Names && export labels are intentionally
  * absent; source statement/parameter identities are the comparison keys. */
@@ -528,6 +556,19 @@ export const analyzeModuleSemanticRename = (
   if (sourceText.replace(/\r\n/g, "\n") !== compiled.spans.sourceMap.source) return { verdict: "rejected", reason: "stale" };
   if (!validIdentifier(newName)) return { verdict: "rejected", reason: "invalid-name", detail: "名前をDSL識別子として安全に表現できません。" };
   const index = createModuleSemanticRangeIndex(compiled);
+  const group = directSavedModuleGroup(compiled, target);
+  const groupOccurrences = group ? canonicalModuleOccurrences(compiled, target) : null;
+  if (group) {
+    const authored = declarationNameRange(group.declaration);
+    const canonical = groupOccurrences?.declaration;
+    if (!groupOccurrences || !authored || !canonical || authored.from !== canonical.from || authored.to !== canonical.to) {
+      return { verdict: "rejected", reason: "target-not-found" };
+    }
+    // Never partly rename an authored Group with additional unsupported uses
+    // such as a bare whole-Group operand.
+    if (groupOccurrences.tokens.some(token => (token.from !== canonical.from || token.to !== canonical.to) &&
+        sourceText.slice(token.to, token.to + 2) !== "::")) return { verdict: "rejected", reason: "span-mismatch" };
+  }
   const geometryArrayOccurrences = target.kind === "moduleSource" &&
     compiled.sourceLexicalNamespace.geometryArraySemanticAnalysis?.valuesByStatementId.has(target.statementId)
     ? canonicalModuleOccurrences(compiled, target)
@@ -542,7 +583,7 @@ export const analyzeModuleSemanticRename = (
   if (!compiled.moduleSemanticAnalysis && !geometryArrayOnly) return { verdict: "rejected", reason: "stale" };
   const direct = directConstSlotFor(compiled, target);
   const directName = direct && compiled.statements[direct.declarationIndex]?.namePhysicalSpan;
-  const declaration = moduleSemanticDeclarationRange(index, target) ?? geometryArrayOccurrences?.declaration ??
+  const declaration = groupOccurrences?.declaration ?? moduleSemanticDeclarationRange(index, target) ?? geometryArrayOccurrences?.declaration ??
     (directName?.segments.length === 1 ? directName.segments[0] : undefined);
   if (!declaration) return { verdict: "rejected", reason: "target-not-found" };
   const oldName = sourceText.slice(declaration.from, declaration.to);
@@ -570,7 +611,7 @@ export const analyzeModuleSemanticRename = (
   if (isPublicLayerReceiver && !receiverOccurrences) return { verdict: "rejected", reason: "span-mismatch" };
   const selectorReceivers = isPublicLayerReceiver ? receiverOccurrences?.tokens : receiverOccurrences?.tokens.filter(token =>
     publicStyleProperty(compiled.statements[statementIndexForOffset(compiled, token.from)]));
-  const tokens = parameterOccurrences?.tokens ?? authoredGeometryOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ??
+  const tokens = groupOccurrences?.tokens ?? parameterOccurrences?.tokens ?? authoredGeometryOccurrences?.tokens ?? geometryArrayOccurrences?.tokens ??
     (selectorReceivers?.length ? [...index.tokens, ...selectorReceivers] : index.tokens);
   for (const token of tokens) {
     if (moduleSemanticTargetKey(token.target) !== targetKey) continue;
@@ -611,6 +652,21 @@ export const analyzeModuleSemanticRename = (
     (geometryArrayOnly ? !geometryArrayStillResolves : !after.moduleSemanticAnalysis || moduleSemanticStableFingerprint(after) !== moduleSemanticStableFingerprint(compiled))
   ) {
     return { verdict: "rejected", reason: "capture" };
+  }
+  if (group) {
+    const candidateGroup = directSavedModuleGroup(after, target);
+    const canonical = candidateGroup && canonicalModuleOccurrences(after, target);
+    if (!after.document || !candidateGroup || candidateGroup.ownerId !== group.ownerId ||
+        candidateGroup.declaration.name !== newName || candidateGroup.dependencyFingerprints !== group.dependencyFingerprints ||
+        !canonical || canonical.tokens.length !== replacements.length) return { verdict: "rejected", reason: "capture" };
+    const actual = new Set(canonical.tokens.map(({ from, to }) => `${from}:${to}`));
+    let shift = 0;
+    for (const entry of replacements) {
+      const range = entry.physicalSpan!.segments[0]!;
+      const from = range.from + shift;
+      shift += entry.newName.length - (range.to - range.from);
+      if (!actual.delete(`${from}:${from + entry.newName.length}`)) return { verdict: "rejected", reason: "capture" };
+    }
   }
   return { verdict: "ok", target, oldName, newName, entries };
 };
