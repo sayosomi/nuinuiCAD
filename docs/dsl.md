@@ -36,8 +36,8 @@ A direct record constructor in the file or a single static Group can read a
 public Module string const: `const Colors: ColorSet = ColorSet(ink: Palette.Tone)`.
 Here `ink` is a required `string` field without a default and `Tone` must be a
 public non-optional `string` const of the preceding instance, including a
-Module from a current saved import. This does not allow record fields as
-fixed-color Style sources.
+Module from a current saved import. Fixed-color reads have the additional
+restrictions in the Style section.
 
 A Module parameter such as `face: instance faceLib::Face` reads public
 geometry from an existing instance of that exact definition; see
@@ -270,6 +270,26 @@ Share a fixed color using a direct `string` const, or share width and opacity
 using direct `number` consts, with no suffix on the const reference.
 For `color`, `fill`, and `background`, an instance's public fixed-color const can also be
 used as `Palette.EarGreen`. See [Style consts](dsl/en/modifiers.md#share-values-with-consts).
+
+Those same paint properties and supplied Module color arguments can read a
+fixed-color record field. For example:
+
+```nui
+nui 1
+record ColorSet(ink: string)
+const Colors: ColorSet = ColorSet(ink: "#315275")
+style LabelInk {
+  color: Colors.ink,
+}
+text Caption[LabelInk] = label(anchor: (0, 0), text: "${Colors.ink}")
+```
+
+The file or a single static Group may use this direct record form. The
+required `string` field must be supplied explicitly, without a declared
+default. It may contain the fixed hex literal or an existing public palette
+const such as `Palette.Tone` from a current saved import. Expressions and
+optional or copied values are not fixed colors. Width and opacity keep their
+existing rules.
 
 <!-- dsl-example: compile-success -->
 ```nui

@@ -4543,3 +4543,111 @@ describe("#2780 direct record constructor public string arguments", () => {
     expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "scalar-type-mismatch" })]));
   });
 });
+
+describe("#2779 record fields supply one fixed color to labels and concrete Module styles", () => {
+  const rootId = "file:///record-2779/main.nui";
+  const paletteId = "file:///record-2779/colors.nui";
+  const colors = ["#123456", "#582713"] as const;
+  const pattern = (value: string, saved: boolean) => [
+    "nui 1", ...(saved ? ['import "./colors.nui" as saved'] : []),
+    "record ColorSet(ink: string)",
+    "module Sample(ink: string) {", "  style Paint {", "    fill: ink,", "    width: 0px,", "  }",
+    "  line Patch[Paint] = polyline(points: [(20,0),(30,0),(30,10)], closed: true)", "}",
+    "group Drawing {", ...(saved ? ["  instance Palette = saved::PaletteSource()"] : []),
+    `  const Colors: ColorSet = ColorSet(ink: ${value})`, "  style Ink {", "    color: Colors.ink,", "  }",
+    '  text Caption[Ink] = label(anchor: (0, 0), text: "${Colors.ink}", size: 4)',
+    "  instance Painted = Sample(ink: Colors.ink)", "}", "layout Sheet {",
+    "  place Drawing(at: (0, 0))", "}", "svg Vector(layout: Sheet, layers: [default], margin: 0)",
+    "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
+  ].join("\n");
+  const dependencies = (hex: string, type = "string", exposed = true) =>
+    new Map([[`${rootId}|./colors.nui`, savedSource(paletteId, `${hex}-${type}-${exposed}`, [
+      "nui 1", "export module PaletteSource() {", `  const Hue: ${type} = "${hex}"`,
+      ...(exposed ? ["  export { Ink: Hue }"] : []), "}"
+    ].join("\n"))]]);
+
+  it.each([false, true])("changes the Canvas label and Module fill together, including SVG/PDF (saved palette %s)", async saved => {
+    const rust = exactRustProcessFor2392();
+    const out = mkdtempSync(join(tmpdir(), "nui-2779-"));
+    const cache = new SavedDocumentArtifactCache();
+    try {
+      for (const [i, hex] of colors.entries()) {
+        const root = { ...rootSource(rootId, pattern(saved ? "Palette.Ink" : `"${hex}"`, saved)), sourceRevision: i + 1 };
+        const { graph, compiled } = await compileImported(root, saved ? dependencies(hex) : new Map(), cache, undefined, true);
+        expect(compiled.diagnostics).toEqual([]);
+        if (!compiled.document) throw new Error("Expected the current compiled document");
+        const run = async (elements: Parameters<typeof prepareRustEvaluation>[0], options: Parameters<typeof prepareRustEvaluation>[1]) =>
+          evaluatePreparedRust(prepareRustEvaluation(elements, options), async input => await rust.request(input) as EvaluationPayload);
+        const evaluated = await run(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+        expect(evaluated.errors).toEqual([]);
+        const caption = [...evaluated.computedGeometry.values()].find(shape => shape.kind === "text");
+        if (caption?.kind !== "text") throw new Error("Expected the evaluated Caption");
+        const paints: unknown[][] = [];
+        const noop = () => undefined;
+        const canvas = { save: noop, restore: noop, scale: noop, translate: noop, rotate: noop,
+          clearRect: noop, fillRect: noop, setTransform: noop, setLineDash: noop, strokeText: noop,
+          fillStyle: "", fillText(text: string) { paints.push([text, this.fillStyle]); } };
+        renderCanvasGeometry({
+          ctx: canvas as unknown as CanvasRenderingContext2D, size: { width: 100, height: 100 },
+          viewport: { panX: 0, panY: 0, zoom: 1 }, lines: [], arcs: [], curves: [], offsetLines: [], points: [],
+          texts: [{ text: caption, screen: { x: 5, y: 5 }, fontSizePx: 4 }],
+          effectiveDrawingModifierStrokes: evaluated.effectiveDrawingModifierStrokes,
+          visibleElementIds: new Set([caption.elementId]), selectedElementIdSet: new Set(), selectedElementId: null,
+          canvasGridSettings: { enabled: false, spacingMm: 10, majorEvery: 5, snapEnabled: false }, showCanvasPoints: false,
+          isPointPickActive: false, isLinePickActive: false, isNumericReferencePickActive: false
+        });
+        expect(paints).toEqual([[hex, hex]]);
+
+        const index = buildMultiDocumentSemanticOccurrenceIndex({
+          graph, documentViews: [projectMultiDocumentModuleSemanticDocumentView({ source: root, compiled })]
+        });
+        const use = root.normalizedSource.indexOf("color: Colors.ink") + "color: Colors.".length;
+        const field = root.normalizedSource.indexOf("record ColorSet(ink") + "record ColorSet(".length;
+        expect(queryMultiDocumentDefinition({ index, documentId: root.documentId, position: use + 1 })).toMatchObject({
+          reference: { range: { from: use, to: use + 3 } },
+          target: { source: { documentId: root.documentId }, range: { from: field, to: field + 3 } }
+        });
+        for (const output of [compiled.document.svgOutputs[0]!, compiled.document.printOutputs[0]!]) {
+          const plan = await evaluateOutputPlan({ compiledDocument: compiled, output, evaluate: run });
+          expect(plan.drawables).toEqual(expect.arrayContaining([
+            expect.objectContaining({ name: "Caption", text: hex, colorHex: hex }),
+            expect.objectContaining({ name: "Patch", fill: { colorHex: hex } })
+          ]));
+          const destination = join(out, `paint-${i}.${plan.kind === "svg" ? "svg" : "pdf"}`);
+          expect(await rust.exportOutput({ path: destination, payload: plan.rustPayload })).toEqual({ exported: true });
+          if (plan.kind === "svg") {
+            const svg = new DOMParser().parseFromString(readFileSync(destination, "utf8"), "image/svg+xml");
+            expect(svg.querySelector(`text[fill="${hex}"]`)?.textContent).toBe(hex);
+            expect(svg.querySelector(`path[fill="${hex}"]`)).not.toBeNull();
+          } else {
+            const pdf = parsePdf(readFileSync(destination));
+            const rgb = [1, 3, 5].map(start => Number.parseInt(hex.slice(start, start + 2), 16) / 255);
+            expect(pdf.pages.flatMap(page => page.ops).filter(op => op.op === "rg" &&
+              rgb.every((value, j) => Math.abs(Number(op.args[j]) - value) < 0.001)).length).toBeGreaterThanOrEqual(2);
+          }
+        }
+      }
+    } finally {
+      rust.dispose();
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['"#123"', '"foreground"', '"#" + "123456"'])("refuses a non-fixed authored field (%s) in both paint consumers", async value => {
+    const { compiled } = await compileImported(rootSource(rootId, pattern(value, false)), new Map(), undefined, undefined, true);
+    expect(isLastGoodDslDocument(compiled)).toBe(false);
+    expect(compiled.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({
+      code: value.includes("+") ? "style-const-not-literal" : "style-const-invalid-color"
+    })]));
+  });
+
+  it("does not fall back to an earlier saved color when the public slot is removed", async () => {
+    const cache = new SavedDocumentArtifactCache();
+    const root = rootSource(rootId, pattern("Palette.Ink", true));
+    const before = await compileImported(root, dependencies(colors[0]), cache, undefined, true);
+    expect(isLastGoodDslDocument(before.compiled)).toBe(true);
+    const after = await compileImported({ ...root, sourceRevision: 2 }, dependencies(colors[1], "string", false), cache, undefined, true);
+    expect(isLastGoodDslDocument(after.compiled)).toBe(false);
+  });
+});

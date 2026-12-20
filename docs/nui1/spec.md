@@ -1093,8 +1093,8 @@ instance's public non-optional `string` const, for example
 `const Colors: ColorSet = ColorSet(ink: Palette.Tone)`. Resolve the receiver
 in the constructor's lexical scope and the public backing declaration in its
 own Module, including a current saved import. A private, unknown, wrong-type,
-or optional backing declaration is not a string argument. This does not make
-record fields fixed-color Style sources.
+or optional backing declaration is not a string argument. Fixed-color Style
+reads through these fields have the additional restrictions below.
 
 
 Module parameters may use a record type, and Module locals and exports may use
@@ -1782,13 +1782,24 @@ types, optional/indexed/nested member access, and computed or invalid color
 values are errors rather than fallback to a default color. Width and
 opacity do not accept public const references.
 
+The same three paint properties may read `Colors.ink` from a directly
+constructed `const` record in the file or a single static Group. The field must
+be an explicitly supplied, required `string` without a default, containing a
+direct fixed `"#RRGGBB"` literal or a public fixed-color const as defined above.
+The Style and constructor use their own ordinary lexical scopes. Optional,
+computed, copied, defaulted, indexed, or dynamically scoped values are not
+fixed-color sources. Invalid or unavailable values are errors, not fallback
+colors. Width and opacity do not accept record fields.
+
+
 Inside a Module body, a bare `color`, `fill`, or `background` value can also
 resolve to a non-optional `string` parameter of that Module. The nearest lexical
 binding owns the name; a closer declaration does not fall through to an
 outer parameter. Each concrete call must prove a fixed six-digit hex
 literal, a direct fixed-color const, or a valid public palette const via
 its existing argument, omitted-argument default, or permitted parameter
-forwarding. Defaults use definition scope and only apply to omitted
+forwarding. A concrete supplied argument from the file or a single static
+Group may also read the same fixed-color record field described above. Defaults use definition scope and only apply to omitted
 arguments. Supplied arguments use caller scope. A computed or optional
 string, a theme-role string, or a refused public value is not a color and
 must not silently fall back to the default. Ordinary string parameters

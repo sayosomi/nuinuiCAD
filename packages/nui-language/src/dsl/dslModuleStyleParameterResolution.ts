@@ -8,10 +8,11 @@ import { modifierConstScalarSource, modifierPublicColorReference, modifierPublic
 import type { MaterializedExecutionStatement } from "./moduleMaterialization";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { DslDiagnostic, DslModifierProperty, DslStatement } from "./dslTypes";
-import { resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, resolveSourcePublicStringConst,
+  resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver } from "./sourceLexicalNamespaceIndex";
 import { isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
-import type { ModuleDefinitionSemantic, ModuleSemanticAnalysis, ResolvedModuleParameter } from "./moduleSemanticTypes";
+import type { ModuleDefinitionSemantic, ModuleRecordFieldSourceTarget, ModuleSemanticAnalysis, ResolvedModuleParameter } from "./moduleSemanticTypes";
 import type { SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 
 export type StyleModuleParameter = {
@@ -84,6 +85,104 @@ export const stylePaintIdentity = (authoredStyleId: string, path: readonly strin
   `module-style-paint:${encodeIdentityTuple([authoredStyleId, ...path])}`;
 
 type ColorProperty = import("./dslModifierAuthoring").ModifierColorProperty;
+type RecordPaintFailure = "style-const-invalid-color" | "style-const-not-literal" | "style-const-unresolved";
+const ordinaryRecordPaintScope = (namespace: SourceLexicalNamespaceIndex, index: number) => {
+  const { scopeOfStatement, scopes, rootScopeId } = namespace.scopeIndex;
+  const scopeId = scopeOfStatement.get(index);
+  const scope = scopeId && scopes.get(scopeId);
+  return Boolean(scope && (scope.kind === "root" || (scope.kind === "group" && scope.parentId === rootScopeId)));
+};
+
+/** Resolve the actual authored value, not the result of runtime string evaluation.
+ * Direct Style and concrete Module paint arguments share this proof. */
+export const resolveRecordStylePaint = (
+  key: ColorProperty, source: string, namespace: SourceLexicalNamespaceIndex, useIndex: number,
+  analysis: ModuleSemanticAnalysis | undefined, runtime: ModuleRuntimeContext | undefined,
+  expected?: ModuleRecordFieldSourceTarget
+) => {
+  const reference = modifierPublicColorReference(key, source);
+  if (!reference) return null;
+  const lookup = resolveSourceLexicalPathSegments(namespace, useIndex, reference.receiver.path, { authoredRolePath: true });
+  const receiver = lookup.lookup.kind === "resolved" ? lookup.lookup.declaration : undefined;
+  if (receiver?.kind !== "recordValue") return null;
+  const fail = (reason: RecordPaintFailure) => ({ kind: "refused" as const, reason });
+  if (!ordinaryRecordPaintScope(namespace, useIndex) || !ordinaryRecordPaintScope(namespace, receiver.statementIndex) ||
+      lookup.segments.length !== reference.receiver.path.segments.length ||
+      lookup.segments.slice(0, -1).some(segment => segment.kind !== "group") ||
+      receiver.statement.kind !== "typedDeclaration" || receiver.statement.bindingKind !== "const" ||
+      receiver.statement.valueType?.kind !== "record") return fail("style-const-unresolved");
+  const records = namespace.recordSemanticAnalysis;
+  const value = records?.valuesByStatementIndex.get(receiver.statementIndex);
+  const type = value?.typeIdentity;
+  const definition = type && records?.definitionsByStatementId.get(type);
+  const field = definition && definition.fields.find(item => item.name === reference.member.name);
+  if (!value || value.statementId !== receiver.statementId || !type || !definition ||
+      !value.constructor || value.constructor.targetTypeIdentity !== type ||
+      (value.valueExpression && value.valueExpression.kind !== "constructor") || value.inlineCollectionMember ||
+      !field || field.type.kind !== "string" || field.defaultInitializer) return fail("style-const-unresolved");
+  if (expected && (expected.record.kind !== "recordValue" ||
+      expected.record.statementId !== receiver.statementId || expected.record.statementIndex !== receiver.statementIndex ||
+      expected.record.typeIdentity !== type || expected.fieldName !== field.name ||
+      expected.field.recordStatementId !== type || expected.field.fieldIndex !== field.fieldIndex ||
+      expected.valueType.kind !== "string" || expected.type?.kind !== "string" || expected.collectionIndex !== undefined ||
+      expected.collectionFieldPath || expected.property || (expected.fieldPath?.length ?? 1) !== 1 ||
+      (expected.record.identity && (expected.record.identity.documentId !== analysis?.documentId ||
+        expected.record.identity.localIdentity !== receiver.statementId)))) return fail("style-const-unresolved");
+  const authored = value.constructor.fields.filter(argument =>
+    !argument.defaultOrigin && argument.field.recordStatementId === type && argument.field.fieldIndex === field.fieldIndex);
+  if (authored.length !== 1) return fail("style-const-unresolved");
+  const argument = authored[0]!;
+  const semantic = analysis?.rootRecordValuesByStatementId.get(receiver.statementId);
+  const typedField = semantic?.valueExpression?.kind === "constructor" && semantic.valueExpression.constructor.targetTypeIdentity === type
+    ? semantic.fields.find(item => item.field.recordStatementId === type && item.field.fieldIndex === field.fieldIndex &&
+      sameSpan(item.valueSpan, argument.valueSpan)) : undefined;
+
+  const publicReference = modifierPublicColorReference(key, argument.value);
+  let fixedSource = argument.value;
+  if (publicReference) {
+    if (!analysis || !runtime?.valid && runtime !== undefined) return fail("style-const-unresolved");
+    const expression = typedField?.expression;
+    const ref = expression?.references.length === 1 ? expression.references[0] : undefined;
+    const target = ref?.target;
+    if (expression?.ast.kind !== "referenceAccess" || expression.type?.kind !== "string" ||
+        !ref?.authoredMember || ref.resolution !== "resolved" || !sameSpan(ref.span, argument.valueSpan) ||
+        target?.kind !== "deferredModuleScalarExport" || target.exportName !== publicReference.member.name)
+      return fail("style-const-unresolved");
+    const palette = resolveSourcePublicModuleMemberReceiver(namespace, receiver.statementIndex,
+      publicReference.receiver.path, analysis, runtime);
+    if (!palette || palette.instance.statementId !== target.instanceStatementId ||
+        palette.instance.statementIndex !== target.instanceStatementIndex ||
+        (target.instanceIdentity && (target.instanceIdentity.documentId !== palette.instance.documentId ||
+          target.instanceIdentity.localIdentity !== palette.instance.statementId))) return fail("style-const-unresolved");
+    const proof = resolveSourcePublicStringConst(namespace, palette, publicReference.member.name);
+    if (!proof || proof.slot.targetStatementId !== target.exportedStatementId ||
+        proof.slot.targetStatementIndex !== target.exportedStatementIndex ||
+        (target.exportedIdentity && (target.exportedIdentity.documentId !== (proof.documentId ?? proof.definition.documentId) ||
+          target.exportedIdentity.localIdentity !== proof.slot.targetStatementId)) ||
+        proof.backing.statement.kind !== "typedDeclaration") return fail("style-const-unresolved");
+    fixedSource = proof.backing.statement.initializer;
+  } else if (analysis && (typedField?.expression?.ast.kind !== "stringLiteral" ||
+    typedField.expression.references.length !== 0)) {
+    return fail("style-const-not-literal");
+  }
+  const fixed = parseModifierConstLiteral(key, fixedSource);
+  if (fixed.kind !== "fixed") return fail(fixed.kind === "error" && fixed.code === "style-const-invalid-color"
+    ? "style-const-invalid-color" : "style-const-not-literal");
+  return {
+    kind: "fixed" as const, color: fixed.color, receiver, field, segments: lookup.segments,
+    source: {
+      identity: encodeIdentityTuple(["style-source-record-field", analysis?.documentId ?? "", receiver.statementId,
+        field.identity.recordStatementId, String(field.fieldIndex)]),
+      name: source.trim()
+    }
+  };
+};
+
+export const recordStylePaintFailureMessage = (reason: RecordPaintFailure) =>
+  reason === "style-const-invalid-color" ? "レコードのフィールドは #RRGGBB の固定色で指定してください。"
+    : reason === "style-const-not-literal" ? "レコードのフィールドには固定色のリテラルまたは公開された固定色定数を指定してください。"
+      : "レコードのフィールドを固定色として解決できません。";
+
 type DependentColor = { key: ColorProperty; property: DslModifierProperty; slot: StyleModuleParameter };
 export type DependentStylePaint = {
   base: DrawingModifierDefinition;
@@ -132,7 +231,7 @@ export const projectModuleStylePaints = (
         caller.statements[instance.statementIndex] !== entry.statement) return null;
     return { instance, caller, definition };
   };
-  type RefusalReason = "style-const-invalid-color" | "style-const-not-literal" | "style-const-unresolved";
+  type RefusalReason = RecordPaintFailure;
   const fixedColor = (key: ColorProperty, text: string, refuse: (reason: RefusalReason) => void, source?: DrawingModifierScalarSource) => {
     const parsed = parseModifierConstLiteral(key, text);
     if (parsed.kind === "fixed") return { color: parsed.color, source };
@@ -207,6 +306,13 @@ export const projectModuleStylePaints = (
             isDslOptionalValueType(declaration.valueType) || scalarTypeOfDslValueType(declaration.valueType)?.kind !== "string") return null;
         return fixedColor(key, declaration.initializer, recordReason,
           modifierConstScalarSource(owner.analysis.documentId, target.statementId, declaration.name));
+      }
+      if (target.kind === "recordField") {
+        const proof = !defaults && expr.ast.kind === "referenceAccess" &&
+          resolveRecordStylePaint(key, authored, owner.namespace, current.instance.statementIndex, owner.analysis, runtime, target);
+        if (!proof) return null;
+        if (proof.kind === "refused") { recordReason(proof.reason); return null; }
+        return { color: proof.color, source: proof.source };
       }
       if (target.kind !== "deferredModuleScalarExport" || target.declaredType.kind !== "string") return null;
       const authoredPublic = modifierPublicColorReference(key, authored, true);
