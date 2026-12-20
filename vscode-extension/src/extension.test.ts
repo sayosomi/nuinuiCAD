@@ -29092,7 +29092,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     run: NonNullable<ReturnType<typeof commandHandlerFor>>;
     replies: () => ExtensionToVscodeMessage[];
     proof: { from: number; to: number };
-    doc: TestDocument; editor: TestEditor;
+    doc: TestDocument; editor: TestEditor; panel: TestPanel;
     emit: (data: unknown) => Promise<void>;
     patches: {from: number; to: number; text: string}[];
     host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
@@ -29210,7 +29210,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
-      return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),
+      return await action({ run, replies, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
@@ -30813,6 +30813,168 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(doc.getText()).toBe(source);
       }
     }, undefined, undefined, libraryText);
+  });
+
+  it.each([
+    "before-start-proof", "during-apply", "canceled", "canceled-during-apply", "source-changed",
+    "dependency-changed", "replaced", "foreign-envelope", "forged"
+  ] as const)("#2749 orders the matching registered Pick request (%s)", async mode => {
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', "module Face() {",
+      "  point Pub = coordinate(x:55,y:11)",
+      "  point Hidden = coordinate(x:55,y:199)",
+      "  export { Point: Pub }", "}", "example {",
+      "  instance Demo = Face()", "  instance Saved = lib::Saved()",
+      "  point A = coordinate(x:0,y:0)",
+      "  line Trial = segment(start: <?>, end: A) // untouched",
+      "  point Dependent = offset(from: Trial#start, dx: 0, dy: 0)", "}", ""
+    ].join("\n");
+    const dependency = "nui 1\nexport module Saved() {\n point P = coordinate(x:91,y:12)\n export { Point: P }\n}\n";
+    const block = () => {
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      return { pending, release };
+    };
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({
+      run, replies, proof, host, doc, editor, panel, rust, emit, patches, savedPath, undo
+    }) => {
+      const document = doc as unknown as vscode.TextDocument;
+      const startedAfter = (previous?: number) => vi.waitFor(() => {
+        const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+        if (result?.status !== "started" || result.requestId === previous) throw new Error("Missing matching registered Start");
+        return result;
+      });
+      const candidateIn = (result: Awaited<ReturnType<typeof startedAfter>>) => {
+        const choice = result.candidateReferences?.find(value => value.authoredMember?.receiver === "Demo" &&
+          value.authoredMember.name === "Point");
+        if (!choice) throw new Error("Missing exact exported point");
+        return choice;
+      };
+      const confirmation = (result: Awaited<ReturnType<typeof startedAfter>>) => ({
+        ...result, status: "confirmed", resultKind: "geometry", references: [candidateIn(result)]
+      });
+      const canceled = (id: number) => replies().some(message =>
+        message.type === "referencePickCancelRequest" && message.requestId === id);
+      const admitted = () => panel.reveal.mock.calls.some(args => args[0] === vscode.ViewColumn.Beside && args[1] === false);
+      await run();
+      const started = await startedAfter();
+      const exactConfirm = confirmation(started);
+      const startProof = block(), focusProof = block();
+      let startEntered = false, focusEntered = false;
+      const lookup = host.languageSemanticSnapshotFor.bind(host);
+      const holdLookup = vi.spyOn(host, "languageSemanticSnapshotFor").mockImplementationOnce(async current => {
+        startEntered = true;
+        await startProof.pending;
+        return lookup(current);
+      });
+      try {
+        await emit(started);
+        await vi.waitFor(() => expect(startEntered).toBe(true));
+        expect(admitted()).toBe(false);
+        if (mode === "forged") {
+          await emit({ ...exactConfirm, references: [{ base: "Demo::Hidden", authoredMember: { receiver: "Demo", name: "Hidden" } }] });
+          startProof.release();
+          await vi.waitFor(() => expect(canceled(started.requestId)).toBe(true));
+          expect(patches).toEqual([]);
+          expect(doc.getText()).toBe(source);
+          return;
+        }
+        if (mode === "during-apply" || mode === "source-changed" || mode === "canceled-during-apply") {
+          startProof.release();
+          await vi.waitFor(() => expect(admitted()).toBe(true));
+          mocks.showTextDocument.mockImplementationOnce(async () => {
+            focusEntered = true;
+            await focusProof.pending;
+            return editor;
+          });
+          await emit(exactConfirm);
+          await vi.waitFor(() => expect(focusEntered).toBe(true));
+          if (mode === "canceled-during-apply") {
+            const before = mocks.showTextDocument.mock.calls.length;
+            await emit({ ...started, status: "canceled" });
+            await vi.waitFor(() => expect(mocks.showTextDocument.mock.calls.length).toBeGreaterThan(before));
+            focusProof.release();
+            expect(patches).toEqual([]);
+            expect(doc.getText()).toBe(source);
+            return;
+          }
+          if (mode === "source-changed") {
+            const changed = source + "// intervening edit\n";
+            doc.setSourceText(changed); doc.version++; doc.isDirty = true;
+            emitDocumentChange(doc);
+            focusProof.release();
+            await vi.waitFor(() => expect(canceled(started.requestId)).toBe(true));
+            expect(patches).toEqual([]);
+            expect(doc.getText()).toBe(changed);
+            return;
+          }
+          await emit(exactConfirm);
+          expect(patches).toEqual([]);
+          focusProof.release();
+        } else {
+          if (mode === "foreign-envelope") {
+            await emit({ ...exactConfirm, requestId: started.requestId + 1000 });
+            await emit({ ...exactConfirm, documentUri: "file:///different.nui" });
+          }
+          await emit(exactConfirm);
+          expect(patches).toEqual([]);
+          if (mode === "before-start-proof") await emit(exactConfirm);
+          if (mode === "canceled") {
+            const before = mocks.showTextDocument.mock.calls.length;
+            await emit({ ...started, status: "canceled" });
+            await vi.waitFor(() => expect(mocks.showTextDocument.mock.calls.length).toBeGreaterThan(before));
+            startProof.release();
+            await emit(exactConfirm);
+            expect(patches).toEqual([]);
+            expect(doc.getText()).toBe(source);
+            return;
+          }
+          if (mode === "dependency-changed") {
+            await writeFile(savedPath, dependency.replace("x:91", "x:92"));
+            startProof.release();
+            await vi.waitFor(() => expect(canceled(started.requestId)).toBe(true));
+            expect(patches).toEqual([]);
+            expect(doc.getText()).toBe(source);
+            return;
+          }
+          if (mode === "replaced") {
+            await run();
+            const replacement = await startedAfter(started.requestId);
+            expect(canceled(started.requestId)).toBe(true);
+            await emit(exactConfirm);
+            startProof.release();
+            await emit(replacement);
+            await emit(confirmation(replacement));
+          } else startProof.release();
+        }
+        const expectedPatch = [{ ...proof, text: "Demo.Point" }];
+        await vi.waitFor(() => expect(patches).toEqual(expectedPatch));
+        const next = source.slice(0, proof.from) + "Demo.Point" + source.slice(proof.to);
+        expect(doc.getText()).toBe(next);
+        const compiled = await vi.waitFor(async () => {
+          const result = (await host.languageSemanticSnapshotFor(document))?.compiled;
+          if (!result || !isLastGoodDslDocument(result) || result.spans.sourceMap.source !== next) {
+            throw new Error("Missing exact confirmed Source");
+          }
+          return result;
+        });
+        const evaluated = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+        expect(evaluated.errors).toEqual([]);
+        const trial = compiled.document.elements.find(element => element.name === "Trial");
+        expect(trial && evaluated.computedGeometry.get(trial.id)).toMatchObject({
+          kind: "line", start: { x: 55, y: 11 }, end: { x: 0, y: 0 }
+        });
+        await undo();
+        expect(doc.getText()).toBe(source);
+        await emit(exactConfirm);
+        expect(patches).toEqual(expectedPatch);
+      } finally {
+        startProof.release();
+        focusProof.release();
+        holdLookup.mockRestore();
+      }
+    }, undefined, undefined, dependency);
   });
 
   it.each([["root-hole","segment"],["root-hole","offset"],["example-blank","segment"],["example-blank","offset"],["example-filled","segment"],["example-filled","offset"],["root-hole","parts"],["example-blank","parts"],["example-filled","parts"],["example-direct","parts"],["example-direct","segment"],["example-direct","offset"],["example-no-import","parts"],["example-fixed-public-direct","segment"],["example-fixed-public-group","segment"],["example-fixed-public-group","parts"],["example-fixed-public-group","offset"],["example-fixed-public-endpoint","segment"]] as const)("#2655 registered Example typed slot $0 / $1",async (mode,kind)=>{

@@ -113,7 +113,8 @@ type ActiveReferencePick = {
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
   requiresPublishedPointGraph?: true;
   startedDraftEscapeFence?: () => boolean;
-  draftStartHandling?: Promise<void>;
+  startHandling?: Promise<void>;
+  confirmClaimed?: true;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
   initialNumericPropertyDraft?: VscodeReferencePickNumericPropertyDraft;
   expectedTargetProof?: VscodeReferencePickTargetProof;
@@ -1445,18 +1446,24 @@ export const registerVscodeReferencePickFeature = ({
       }
       if (typed.type === "referencePickResult") {
         const result = message as VscodeReferencePickResult;
-        const scopedDraft = result.requestId === current.requestId && picksNamedDraftTransformPart(current);
-        // The overlay may send Escape while the preceding, already-delivered
-        // started result is still being validated against saved dependencies.
-        // Do not let that cancel retire the bridge before start is accepted.
-        const waitingForStart = scopedDraft && result.status === "canceled" && result.dismissedByEscape === true
-          ? current.draftStartHandling : undefined;
+        if (result.requestId !== current.requestId || result.documentVersion !== current.documentVersion ||
+          result.documentUri !== current.editor.document.uri.toString()) return;
+        if (result.status === "confirmed") {
+          // Claim synchronously, before waiting or validating. A repeat must
+          // not retire the first confirmation while its native edit is pending.
+          if (current.confirmClaimed) return;
+          current.confirmClaimed = true;
+        }
+        // The overlay can confirm before the earlier start's async graph proof
+        // completes. Keep the named-part Escape receipt's existing ordering;
+        // ordinary cancellation and staleness can still invalidate this wait.
+        const waitingForStart = result.status === "confirmed" ||
+          (result.status === "canceled" && result.dismissedByEscape === true && picksNamedDraftTransformPart(current))
+          ? current.startHandling : undefined;
         const handling = waitingForStart
           ? waitingForStart.then(async () => { if (active === current) await handleReferencePickResult(result); })
           : handleReferencePickResult(result);
-        if (scopedDraft && result.status === "started" && !current.draftStartHandling) {
-          current.draftStartHandling = handling;
-        }
+        if (result.status === "started" && !current.startHandling) current.startHandling = handling;
         void handling.catch(() => {
           if (active !== current) return;
           cancelActive();
