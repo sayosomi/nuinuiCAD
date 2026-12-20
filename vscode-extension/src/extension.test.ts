@@ -33074,7 +33074,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       const editor = editorFor(doc);
       const operation=raw.split("\n").find(line=>/^(?:move|mirrorMove|edge)\s/.test(line))!;
       const operationFrom=raw.indexOf(operation);
-      const from=key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
+      const from=key==="occupied-line2"?raw.indexOf("line2: "+value)+"line2: ".length:key==="concrete-edge"?raw.indexOf(value):operationFrom+(key==="header-first"?operation.indexOf(value):key==="header-last"?operation.slice(0,operation.indexOf("(")).lastIndexOf(value):operation.indexOf(key+": "+value)+key.length+2);
       const to = from + value.length;
       const anchor = doc.positionAt(from), active = doc.positionAt(to);
       Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
@@ -33139,6 +33139,54 @@ describe("#2570 S2b2 registered mutation contract", () => {
   };
 
 
+
+  it.each([["module::Rail", 0, false], ["Rail", 8, false], ["module::Rail", 0, true]] as const)(
+    "#2733 registered extension checks actual saved graph for %s (stale=%s,%s)", async (base, y, stale) => {
+      const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2733-")));
+      const root = join(dir, "root.nui"), library = join(dir, "library.nui");
+      const raw = "nui 1\nimport \"./library.nui\" as lib\nmodule M() {\n  line Rail = segment(start: (0,0), end: (10,0))\n  line Cross = segment(start: (5,-3), end: (5,12))\n  line Alt = segment(start: (0,3), end: (10,3))\n  point NotAPath = coordinate(x: 6, y: 1)\n  group Work {\n    line Rail = segment(start: (0,8), end: (10,8))\n    point Meet = intersection(line1: Cross, line2: Alt)\n    line Dependent = segment(start: Meet, end: (8,9))\n  }\n  export { Meet: Work::Meet }\n}\nexample {\n  instance Demo = M()\n  instance Guide = lib::Guide()\n}\n";
+      const saved = "nui 1\nexport module Guide() {\n  line Mark = segment(start: (1,20), end: (2,20))\n  export { Mark }\n}\n";
+      try {
+        await writeFile(root, raw);
+        await writeFile(library, saved);
+        await setupNative(raw, "occupied-line2", "Alt", async ({run, replies, patches, proof, doc, host, rust, emit, undo}) => {
+          const nativeDoc = doc as unknown as vscode.TextDocument;
+          const verify = vi.spyOn(host, "verifySavedPickGraph");
+          await run();
+          const started = await vi.waitFor(() => {
+            const message = replies().findLast(item => item.type === "referencePickStartRequest");
+            if (!message?.graphSnapshot) throw Error("Expected exact occupied Pick");
+            expect(message.targetProof).toMatchObject({range: proof, oldText: "Alt"});
+            return message.graphSnapshot.result;
+          });
+          expect(started.candidateReferences).toEqual(expect.arrayContaining([{base:"module::Rail"},{base:"Rail"}]));
+          expect(started.candidateReferences).not.toContainEqual({base:"Dependent"});
+          await emit(started);
+          const count = verify.mock.calls.length;
+          if (stale) await writeFile(library, saved + "\n// changed after receipt\n");
+          await emit({...started, status:"confirmed", resultKind:"geometry", references:[{base}]});
+          await vi.waitFor(() => expect(verify.mock.calls.length).toBeGreaterThan(count));
+          if (stale) {
+            expect(await verify.mock.results.at(-1)?.value).toBeNull();
+            expect(patches).toEqual([]);
+            expect(doc.getText()).toBe(raw);
+            return;
+          }
+          const expected = raw.slice(0,proof.from) + base + raw.slice(proof.to);
+          await vi.waitFor(() => expect(patches).toEqual([{...proof,text:base}]));
+          const compiled = await vi.waitFor(async () => {
+            const current = (await host.languageSemanticSnapshotFor(nativeDoc))?.compiled;
+            if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== expected) throw Error("Await edited source");
+            return current;
+          });
+          const evaluation = await rust.evaluate(compiled.document.elements, buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+          expect(evaluation.errors).toEqual([]);
+          expect(evaluation.computedGeometry.find(row=>row.name==="Meet")).toMatchObject({kind:"point", x:5, y});
+          await undo();
+          expect(doc.getText()).toBe(raw);
+        }, root);
+      } finally { await rm(dir,{recursive:true,force:true}); }
+    }, 20000);
 
   it.each([
     ["move A(from: Zero, to: <?>)", "Shift", 5, 15, "to"],
