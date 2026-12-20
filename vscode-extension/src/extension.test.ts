@@ -35643,8 +35643,9 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       resolveInitialExternalFrame = resolve;
       rejectInitialExternalFrame = reject;
     }) : undefined;
-    const initialExternalTrace = () => {
-      const version = 1;
+    let heldVersion: number | undefined;
+    let heldResponse: Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }> | undefined;
+    const canvasFrameTrace = (version: number) => {
       const publication = toView.filter(message => message.type === "multiDocumentGraphPublication")
         .findLast(message => message.status === "current" && message.graph.valid && message.documentVersion === version);
       const graph = publication?.status === "current" && publication.canvasRuntime ? {
@@ -35663,7 +35664,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         value?.graphRevision === graph.graphRevision && value?.sourceRevision === graph.sourceRevision;
       const replies = toView.filter(message => message.type === "rustEvaluationResponse" || message.type === "rustEvaluationError");
       const frame = toHost.findLast(message => message.type === "canvasFrameDrawn");
-      const ready = toHost.findLast(message => message.type === "webviewReady");
+      const ready = toHost.filter(message => message.type === "webviewReady")
+        .findLast(message => "incarnationId" in message);
       const progress = toView.filter(message => message.type === "canvasUpdateProgress")
         .findLast(message => message.documentVersion === version);
       const terminal = toHost.filter(message => message.type === "surfaceDiagnosticsPublication")
@@ -35677,29 +35679,41 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         (!terminal || toHost.indexOf(frame) > toHost.indexOf(terminal)));
       return { graph, requests, accepted, frame, progress, terminal, matched,
         replies: replies.filter(message => requests.some(request => request.id === message.id))
-          .map(message => ({ id: message.id, type: message.type, error: message.type === "rustEvaluationError" ? message.error : undefined })) };
+          .map(message => ({
+            id: message.id, type: message.type, held: message === heldResponse,
+            error: message.type === "rustEvaluationError" ? message.error : undefined
+          })) };
     };
     if (initialExternalFrame) onTestFailed(() => {
-      const trace = initialExternalTrace();
+      const trace = canvasFrameTrace(1);
       console.error("Saved external const: first Canvas frame trace", JSON.stringify({ ...trace, bridgeErrors: errors.map(String) }));
     });
     let holdDefinitionProbe = false;
     let holdOverlapFocusLoss = false;
-    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
-      toView.push(message);
-      if ((holdDefinitionProbe && message.type === "canvasSourceDefinitionShortcutProbe") ||
-          (holdOverlapFocusLoss && message.type === "canvasOverlapFocusLost")) return Promise.resolve(true);
+    const deliverToView = (message: ExtensionToVscodeMessage) => {
       const data = JSON.parse(JSON.stringify(message));
       queueMicrotask(() => {
         if (!bridgeClosed) act(() => { window.dispatchEvent(new MessageEvent("message", { data })); });
       });
+    };
+    panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+      toView.push(message);
+      if ((holdDefinitionProbe && message.type === "canvasSourceDefinitionShortcutProbe") ||
+          (holdOverlapFocusLoss && message.type === "canvasOverlapFocusLost")) return Promise.resolve(true);
+      if (heldVersion !== undefined && message.type === "rustEvaluationResponse" &&
+          toHost.some(request => request.type === "rustEvaluationRequest" && request.id === message.id &&
+            request.canvasGraphIdentity?.documentVersion === heldVersion)) {
+        heldResponse = message;
+        return Promise.resolve(true);
+      }
+      deliverToView(message);
       return Promise.resolve(true);
     });
     const api: VscodeWebviewApi = { postMessage: message => {
       if (bridgeClosed) return;
       toHost.push(message);
       if (resolveInitialExternalFrame && (message.type === "canvasFrameDrawn" || message.type === "runtimeDiagnosticsPublication")) {
-        const trace = initialExternalTrace();
+        const trace = canvasFrameTrace(1);
         const reply = toView.filter(item => item.type === "rustEvaluationResponse" || item.type === "rustEvaluationError")
           .findLast(item => item.id === trace.accepted?.rustRequestId);
         if (trace.matched && reply?.type === "rustEvaluationResponse") {
@@ -35735,7 +35749,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         timer = setTimeout(() => {
-          const trace = initialExternalTrace();
+          const trace = canvasFrameTrace(1);
           const phase = !trace.graph ? "no current graph" : !trace.requests.length ? "no Rust request"
             : trace.replies.some(reply => reply.type === "rustEvaluationError") && !trace.accepted ? "Rust error without acceptance"
             : !trace.replies.length ? "no Rust response" : !trace.accepted ? "no matching runtime acceptance"
@@ -36320,16 +36334,73 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           emitDocumentChange(doc);
           await Promise.all([...pending]);
         });
-        await vi.waitFor(expectCurrentFrame);
       };
+      const priorFrame = toHost.findLast(message => message.type === "canvasFrameDrawn");
+      if (!priorFrame) throw Error("Missing preceding visible frame");
+      const hiddenVersion = doc.version + 1;
+      onTestFailed(() => {
+        console.error("Hidden external Canvas frame traces", JSON.stringify({
+          previous: canvasFrameTrace(hiddenVersion - 1),
+          hidden: canvasFrameTrace(hiddenVersion),
+          restored: canvasFrameTrace(hiddenVersion + 1),
+          bridgeErrors: errors.map(String)
+        }));
+      });
+      const check = (condition: unknown, stage: string, trace: ReturnType<typeof canvasFrameTrace>) => {
+        if (!condition) throw Error(`Canvas v${doc.version}: ${stage}\n${JSON.stringify({ ...trace, bridgeErrors: errors.map(String) })}`);
+      };
+      const exactDraw = () => {
+        const trace = canvasFrameTrace(doc.version);
+        const { graph, accepted, frame } = trace;
+        check(graph, "missing current graph", trace);
+        check(trace.requests.length > 0, "no Rust request", trace);
+        const reply = trace.replies.find(message => message.id === accepted?.rustRequestId) ?? trace.replies.at(-1);
+        check(reply?.type === "rustEvaluationResponse" && !reply.held, "Rust response missing, held or failed", trace);
+        check(!trace.terminal || (frame?.documentVersion === doc.version &&
+          toHost.indexOf(frame) > toHost.indexOf(trace.terminal)), "Canvas reported terminal instead of drawing", trace);
+        check(accepted, "response sent; no matching accepted runtime", trace);
+        check(trace.matched && frame?.incarnationId === priorFrame.incarnationId,
+          "runtime accepted; no matching Canvas draw in the original incarnation", trace);
+        expect(accepted, JSON.stringify(trace)).toMatchObject({
+          graphIdentity: graph, runtimeGeometry: { errors: [], geometryValueErrors: [] }
+        });
+        expectCurrentFrame();
+      };
+      const noOldHit = async () => {
+        const before = requests().length;
+        await click(-80, 65);
+        expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
+        editor.revealRange.mockClear();
+        await f12();
+        expect(requests()).toHaveLength(before);
+        expect(editor.revealRange).not.toHaveBeenCalled();
+      };
+      heldVersion = hiddenVersion;
       await setSource(edited.replace("example {", "layer default(visible: false)\nexample {"));
+      await vi.waitFor(() => {
+        const trace = canvasFrameTrace(doc.version);
+        const reply = trace.replies.find(item => item.held);
+        check(reply && trace.graph && !trace.accepted, "missing matching held Rust response", trace);
+        expect(trace.requests.find(request => request.id === reply?.id)?.graph, JSON.stringify(trace))
+          .toEqual({ ...trace.graph, documentVersion: doc.version });
+        expect(trace.frame, JSON.stringify(trace)).toEqual(priorFrame);
+      });
+      await noOldHit();
+      const response = heldResponse;
+      heldResponse = undefined;
+      heldVersion = undefined;
+      if (!response) throw Error("Missing held Rust response");
+      await act(async () => { deliverToView(response); });
+      await vi.waitFor(() => {
+        exactDraw();
+        const trace = canvasFrameTrace(hiddenVersion);
+        check(trace.accepted?.rustRequestId === response.id, "Canvas drew a different response than the held request", trace);
+      });
       expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.checked).toBe(false);
-      await click(-80, 65);
-      expect(useCadUiStore.getState().selectedElementIds).toEqual([]);
-      editor.revealRange.mockClear();
-      await f12();
-      expect(editor.revealRange).not.toHaveBeenCalled();
+      expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.size).toBe(0);
+      await noOldHit();
       await setSource(edited);
+      await vi.waitFor(exactDraw);
       await click(30);
       await expectReveal("Right");
       await click(-30);
