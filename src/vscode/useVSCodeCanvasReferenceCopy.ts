@@ -24,14 +24,15 @@ export type CanvasReferenceCopyPreparation = {
 };
 
 // Object churn during a render is not a new verified generated occurrence.
-// Keep this proof comparison narrow: only ordinary current graph-generated
-// single-copy preparations, never batch, local, stale, or unverified proofs.
+// Keep this comparison narrow: only current graph-generated single selections,
+// including a private template's exact refusal proof. Never retain batch,
+// local, stale, or unverified proofs.
 export const sameLiveGeneratedCopyAuthority = (
   left: CanvasReferenceCopyPreparation, right: CanvasReferenceCopyPreparation
 ): boolean => {
   const { graph: leftGraph, generated: leftGenerated, ...leftIdentity } = left.identity;
   const { graph: rightGraph, generated: rightGenerated, ...rightIdentity } = right.identity;
-  if (!leftGraph || !rightGraph || !leftGenerated || !rightGenerated ||
+  if (!leftGraph || !rightGraph ||
     left.batch || right.batch || left.identity.staleGraph || right.identity.staleGraph ||
     left.identity.localGraph || right.identity.localGraph || left.localLeaves || right.localLeaves ||
     !left.generatedVisibilityToken || left.generatedVisibilityToken !== right.generatedVisibilityToken ||
@@ -40,10 +41,14 @@ export const sameLiveGeneratedCopyAuthority = (
     left.layerView !== right.layerView || !shallow(left.hiddenLayerIds, right.hiddenLayerIds) || !shallow(leftIdentity, rightIdentity)) return false;
   const { instancePath: leftInstancePath, ...leftGraphKey } = leftGraph;
   const { instancePath: rightInstancePath, ...rightGraphKey } = rightGraph;
+  if (!shallow(leftGraphKey, rightGraphKey) || !shallow(leftInstancePath, rightInstancePath)) return false;
+  if (!leftGenerated || !rightGenerated) {
+    return !leftGenerated && !rightGenerated && Boolean(left.graphPrivateTemplateId) &&
+      left.presentationElementId === right.presentationElementId;
+  }
   const { occurrencePath: leftOccurrencePath, ...leftGeneratedKey } = leftGenerated;
   const { occurrencePath: rightOccurrencePath, ...rightGeneratedKey } = rightGenerated;
-  return shallow(leftGraphKey, rightGraphKey) && shallow(leftInstancePath, rightInstancePath) &&
-    shallow(leftGeneratedKey, rightGeneratedKey) && leftOccurrencePath.length === rightOccurrencePath.length &&
+  return shallow(leftGeneratedKey, rightGeneratedKey) && leftOccurrencePath.length === rightOccurrencePath.length &&
     leftOccurrencePath.every((step, i) => shallow(step, rightOccurrencePath[i]));
 };
 

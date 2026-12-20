@@ -1582,11 +1582,16 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     }, [prepareOrdinaryCopy, ordinaryCopySelectionId, ordinaryCopySelectionEpoch]);
     const selectedGeneratedOccurrence = generatedSelectionSubject.kind === "generated" && generatedHighlight !== null
       ? generatedSelectionSubject : null;
+    // Layer controls can become ready without changing the generated-selection
+    // authority. The evaluation result's request, not its React state wrapper,
+    // is the identity sent to the Host for navigation and reference copy.
+    const generatedEvaluationRequestRevision = evaluationState?.evaluation === evaluation
+      ? evaluationState.evaluationRequestRevision : undefined;
     const nativeGeneratedSelectionDraft = useMemo<CanvasGeneratedSelectionDraft | null>(() => {
       const selected = selectedGeneratedOccurrence;
       if (!selected?.visibilityToken || !publishGeneratedSelection || !generatedFrameIsCurrent || !referenceCopyReady ||
           canvasModalMode || awaitingHostGraph ||
-          documentVersion === null || !hostRootDocumentId || !surfaceFeedbackIncarnationId || !evaluationState) return null;
+          documentVersion === null || !hostRootDocumentId || !surfaceFeedbackIncarnationId || generatedEvaluationRequestRevision === undefined) return null;
       const normalizedSource = normalizedSourceFor(sourceText);
       const runtime = multiDocumentRuntimePresentation;
       const template = selected.templateElementId;
@@ -1618,13 +1623,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         generatedElementId: selected.generatedElementId, templateElementId: template, elementType: selected.elementType,
         ordinal: selected.ordinal, occurrencePath: selected.occurrencePath,
         documentVersion, documentEpoch: hostDocumentEpoch, hostDocumentUri: hostRootDocumentId, incarnationId: surfaceFeedbackIncarnationId,
-        normalizedSource, sourceRevision: currentSourceRevision, evaluationRequestRevision: evaluationState.evaluationRequestRevision,
+        normalizedSource, sourceRevision: currentSourceRevision, evaluationRequestRevision: generatedEvaluationRequestRevision,
         canDefine, ...(graph ? { graph } : {}),
         ...(localGraph ? { localGraph, templateStatementIndex: localTemplateIndex } : {})
       };
     }, [
       awaitingHostGraph, canvasModalMode, canvasReferenceCopyEvaluationRequestId, compiledDocument,
-      currentSourceRevision, documentVersion, evaluationState, feedbackGraphRevision, feedbackGraphSourceRevision,
+      currentSourceRevision, documentVersion, generatedEvaluationRequestRevision, feedbackGraphRevision, feedbackGraphSourceRevision,
       generatedFrameIsCurrent, generatedLocalGraphIdentityOnly, hasFeedbackGraphIdentity, hostDocumentEpoch, hostRootDocumentId, multiDocumentRuntimePresentation,
       publishGeneratedSelection, referenceCopyReady, selectedGeneratedOccurrence, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation

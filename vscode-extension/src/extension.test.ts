@@ -3155,6 +3155,7 @@ describe("VS Code production document lifecycle", () => {
     snapshotProbe?: boolean;
     snapshotMissingCaret?: typeof missingCaretCases[number];
     reuseInactiveDefinitionTab?: boolean;
+    f12LayerReceiptProbe?: "unchanged" | "hide";
     publicExampleCopy?: true;
     publicExampleLocal?: true;
     exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
@@ -3222,11 +3223,16 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1797 generated root-only graph", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2091 ordinary graph caller in edited root", reuseInactiveDefinitionTab: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
     { name: "#2091 generated re-export F12", reuseInactiveDefinitionTab: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
+    ...(["unchanged", "hide"] as const).map(f12LayerReceiptProbe => ({
+      name: `#2766 generated re-export F12 with Layer receipt (${f12LayerReceiptProbe})`, f12LayerReceiptProbe,
+      reuseInactiveDefinitionTab: true, imported: true, generated: true, identityOnly: false, localModule: false,
+      rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"]
+    })),
     { name: "#1797 generated with saved dependency", imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, exampleCopyProbe, publicExampleCopy, publicExampleLocal, draftF12Probe, draftCopyProbe, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicExampleLocal, draftF12Probe, draftCopyProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3553,12 +3559,18 @@ describe("VS Code production document lifecycle", () => {
       const heldLayerGraphs: Extract<ExtensionToVscodeMessage, { type: "multiDocumentGraphPublication" }>[] = [];
       let holdLayerUpdate = false;
       let heldLayerUpdate: Extract<VscodeToExtensionMessage, { type: "canvasLayerViewUpdate" }> | undefined;
+      let initialF12LayerReceipt: Extract<ExtensionToVscodeMessage, { type: "canvasLayerViewRestore" }> | undefined;
       let holdLayerReply = layerViewProbe === "previewReceipt";
       let heldLayerReply: Extract<ExtensionToVscodeMessage, { type: "canvasLayerViewRestore" }> | undefined;
       let holdBatchCollect = false;
       let heldBatchCollect: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyCollectBatch" }> | undefined;
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
+        if (f12LayerReceiptProbe === "unchanged" && message.type === "canvasLayerViewRestore" &&
+            message.requestId === undefined && !initialF12LayerReceipt) {
+          initialF12LayerReceipt = message;
+          return Promise.resolve(true);
+        }
         if (layerViewProbe && holdLayerGraph && message.type === "multiDocumentGraphPublication") {
           heldLayerGraphs.push(message);
           return Promise.resolve(true);
@@ -3730,6 +3742,7 @@ describe("VS Code production document lifecycle", () => {
             const reply = heldLayerReply!;
             const currentGeneration = generation();
             expect(currentGeneration).toBe(reply.frame.updateGeneration);
+            expect(visible()).toEqual(before);
             const p = worldToScreen({ x: 0, y: 40 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
             const id = ++pointerId;
             await act(async () => {
@@ -3746,8 +3759,8 @@ describe("VS Code production document lifecycle", () => {
               await Promise.all([...pending]);
             });
             expect(name()?.disabled).toBe(true);
+            // Preview intentionally retires hit-test eligibility; it must not apply the held Layer override.
             expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
-            expect(visible()).toEqual(before);
             await act(async () => {
               fireEvent.pointerCancel(viewport, { pointerId: id });
               await Promise.all([...pending]);
@@ -5709,6 +5722,76 @@ describe("VS Code production document lifecycle", () => {
           });
         };
         const qualified = vi.spyOn(graphHost, "canvasSourceDefinitionFor");
+        if (f12LayerReceiptProbe) {
+          const unchanged = f12LayerReceiptProbe === "unchanged";
+          const defaultLayer = () => viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]');
+          await vi.waitFor(() => expect(defaultLayer()?.disabled).toBe(unchanged));
+          if (unchanged) {
+            expect(initialF12LayerReceipt?.frame.graphIdentity).toBeDefined();
+            expect(initialF12LayerReceipt?.overlays).toEqual([]);
+          }
+          focusCanvas();
+          fireEvent.contextMenu(viewport, { button: 2, clientX: 480, clientY: 380 });
+          const context = JSON.parse(viewport.dataset.vscodeContext!);
+          expect(context).toMatchObject({ "nuinuiCAD.canvasCanDefineGeneratedSelection": true });
+          const opens = mocks.showTextDocument.mock.calls.length;
+          const writes = mocks.applyEdit.mock.calls.length;
+          const evaluations = evaluate.mock.calls.length;
+          const version = document.version;
+          const before = useCadUiStore.getState();
+          const selectedProof = toHost.findLast(message => message.type === "canvasGeneratedSelection");
+          expect(selectedProof?.proof?.generatedElementId).toBe(target.elementId);
+          const latestCopyProof = () => toHost.findLast(message => message.type === "canvasReferenceCopyProof");
+          const copyProof = await vi.waitFor(() => {
+            const current = latestCopyProof();
+            expect(current?.identity?.runtimeElementId).toBe(target.elementId);
+            return current;
+          });
+          holdOrdinaryDefinitionResponse = true;
+          await act(async () => { await f12(context); });
+          const result = await vi.waitFor(() => {
+            expect(heldOrdinaryDefinitionResponse).toBeDefined();
+            return heldOrdinaryDefinitionResponse!;
+          });
+          expect(result.generatedGeneration).toBe(selectedProof?.generation);
+          expect(mocks.showTextDocument).toHaveBeenCalledTimes(opens);
+          if (unchanged) {
+            await act(async () => { postToView(initialF12LayerReceipt!); await Promise.all([...pending]); });
+            await vi.waitFor(() => expect(defaultLayer()?.disabled).toBe(false));
+            expect(useCadUiStore.getState().canvasLayerViewOverrides).toBe(before.canvasLayerViewOverrides);
+            expect(useCadUiStore.getState().selectionSubject).toBe(before.selectionSubject);
+            expect(toHost.findLast(message => message.type === "canvasGeneratedSelection")).toBe(selectedProof);
+            expect(latestCopyProof()).toBe(copyProof);
+          } else {
+            await act(async () => { fireEvent.click(defaultLayer()!); await Promise.all([...pending]); });
+            await vi.waitFor(() => {
+              expect(defaultLayer()?.checked).toBe(false);
+              expect(toHost.findLast(message => message.type === "canvasGeneratedSelection")?.proof).toBeNull();
+              expect(latestCopyProof()?.identity).toBeNull();
+            });
+            expect(toView.findLast(message => message.type === "canvasLayerViewRestore")?.overlays)
+              .toEqual([expect.objectContaining({ visible: false, sourceVisible: true })]);
+            expect(useCadUiStore.getState().generatedCanvasSelectionEligibility?.has(target.elementId)).not.toBe(true);
+          }
+          holdOrdinaryDefinitionResponse = false;
+          await act(async () => { await handle(result); await Promise.all([...pending]); });
+          if (unchanged) {
+            await vi.waitFor(() => expect(mocks.showTextDocument).toHaveBeenCalledTimes(opens + 1));
+            await vi.waitFor(() => expect(editor.selection.active).toMatchObject({ line: 4, character: 25 }));
+            expect(mocks.showTextDocument).toHaveBeenLastCalledWith(document, {
+              viewColumn: 3, preserveFocus: false, preview: false
+            });
+          } else {
+            expect(mocks.showTextDocument).toHaveBeenCalledTimes(opens);
+            expect(editor.revealRange).not.toHaveBeenCalled();
+          }
+          expect(evaluate.mock.calls).toHaveLength(evaluations);
+          expect(mocks.applyEdit.mock.calls).toHaveLength(writes);
+          expect(document.version).toBe(version);
+          expect(document.getText()).toBe(source);
+          expect(errors).toEqual([]);
+          return;
+        }
         await beginNavigation();
         const pos = generated ? { line: 4, character: 25 } : { line: 2, character: 21 };
         expect(document.getText().split("\n")[pos.line]?.slice(pos.character, pos.character + 2)).toBe("M(");
