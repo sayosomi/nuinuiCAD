@@ -17,7 +17,7 @@ import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logi
 import { modulePointArgumentMoveSites, modulePointExportMoveSites, type ModulePointMove } from "./dslMoveModulePointSites";
 import type { DslDiagnostic } from "./dslTypes";
 import type { OutputLayerSelector } from "../model/cadDocumentTypes";
-import { proveStaticSiblingSegmentMovePreconditions } from "./moduleSegmentMoveProof";
+import { proveStaticSiblingSegmentMovePreconditions, type StaticSegmentMoveRefusal } from "./moduleSegmentMoveProof";
 
 type OrdinaryGroup = { id: string; name: string; statementIndex: number };
 type PhysicalReplacement = { from: number; to: number; text: string };
@@ -919,6 +919,7 @@ const preservesDiagnostics = (
 export type MoveElementRefusal = "stale" | "collision" | "source-boundary" | "reference" | "drawing-gate" | "module-execution" | "dependent-operation" | "diagnostic";
 
 export type MoveElementRefusalDetail =
+  | { kind: "segment-order-proof"; reason: StaticSegmentMoveRefusal; from: number; label: string }
   | { kind: "compound-point-argument" | "point-argument"; from: number; label: string }
   | { kind: "public-point-reference"; from: number };
 
@@ -1063,7 +1064,13 @@ const prepareMoveElement = (
         statementId: target.statementId, destinationId, moduleId: target.module.id, movedRuntimeIds: target.runtimeElementIds
       }) : undefined;
   const runtimeProofRequired = segmentCandidate?.kind === "requires-runtime-proof" ? segmentCandidate : undefined;
-  if (runtimeRefusal && !runtimeProofRequired) return reject(runtimeRefusal);
+  if (runtimeRefusal && !runtimeProofRequired) {
+    const authored = compiled.statements[target.statementIndex];
+    return reject(runtimeRefusal, segmentCandidate?.kind === "rejected" && authored?.name ? {
+      kind: "segment-order-proof", reason: segmentCandidate.reason,
+      from: authored.documentRange.from, label: authored.name
+    } : undefined);
+  }
   if (target.subtreeStatementIndices) {
     const layer = (document: CompiledDslDocument, index: number, useCandidate: boolean) => {
       const memberships = document.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
@@ -1129,6 +1136,9 @@ export const prepareStaticSegmentOrderChange = (
   source: SourceSnapshot, compiled: CompiledDslDocument, target: MoveElementSource, destinationId: string,
   onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ) => {
+  const declaration = compiled.statements[target.statementIndex];
+  if (!target.module || declaration?.kind !== "element" || declaration.type !== "line" ||
+      declaration.construction !== "segment" || declaration.extractPart || declaration.opensBlock) return null;
   const candidate = prepareMoveElement(source, compiled, target, destinationId, true, onRefusal);
   return candidate?.runtimeProofRequired
     ? { ...candidate.projected, preconditions: candidate.runtimeProofRequired } : null;

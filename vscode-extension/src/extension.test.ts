@@ -29933,7 +29933,7 @@ describe("#2565 registered Move to Another Group", () => {
           if (sameOrder) expect(mocks.showWarningMessage).not.toHaveBeenCalled();
           else {
             expect(mocks.showWarningMessage).toHaveBeenCalledWith(
-              "Geometry is unchanged, but overlap order changes.",
+              "If these figures overlap, their front-to-back order changes.",
               expect.objectContaining({ modal: true, detail: expect.stringMatching(/One.+Rail.+Travel[\s\S]+Two.+Rail.+Travel/) }),
               "Move with these order changes"
             );
@@ -29962,6 +29962,68 @@ describe("#2565 registered Move to Another Group", () => {
       }, text, true, { focus: moving.trimStart(), name: "Travel", type: "line", library: savedLibrary });
     }
   );
+
+  it("#2761 refuses crossing a geometry reader even when native coordinates stay equal", async () => {
+    const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
+    const mark = "    point Mark = coordinate(x: X, y: 4)";
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', "module Pattern(X: number) {",
+      "  group Origin {", moving, "  }",
+      "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)",
+      "  group Destination {", mark, "  }", "}",
+      "example {", "  instance One = Pattern(X: 1)", "  instance Two = Pattern(X: 3)",
+      "  instance Control = lib::Other()", "}", ""
+    ].join("\n");
+    await inRegisteredHost(async ({doc, editor, command, host}) => {
+      mocks.showQuickPick.mockImplementation(async (items: readonly { label: string }[]) =>
+        items.find(item => item.label === "Destination"));
+      await command();
+      expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/Cannot move “Travel”.+A dependency or the order it reads and writes geometry/)
+      );
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(source);
+
+      // An independent edit builds the forbidden candidate without calling
+      // the registered command. Equal final coordinates do not satisfy the
+      // compiler's order constraints for a stage/geometry consumer.
+      const hypothetical = source.replace(moving + "\n", "").replace(mark, mark + "\n" + moving)
+        .replace("Origin::Travel", "Destination::Travel");
+      const native = doc as unknown as vscode.TextDocument;
+      const rust = createRustStdioParityClient(process.cwd(), {
+        prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+      });
+      try {
+        const read = (text: string) => vi.waitFor(async () => {
+          const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== text)
+            throw Error("Missing current Module evaluation");
+          return compiled;
+        });
+        const evaluate = async (compiled: Awaited<ReturnType<typeof read>>) => {
+          const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements, buildEvaluationOptions({
+            compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+          })));
+          expect(result.errors).toEqual([]);
+          expect(result.geometryValueErrors).toEqual([]);
+          return [...result.computedGeometry.values()].flatMap(geometry =>
+            geometry.kind === "point" && geometry.name === "Read" ? [[geometry.x, geometry.y]]
+              : geometry.kind === "line" && geometry.name === "Travel"
+                ? [[geometry.start.x, geometry.start.y, geometry.end.x, geometry.end.y]] : []
+          ).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        };
+        const before = await evaluate(await read(source));
+        expect(before).toHaveLength(4);
+        doc.setSourceText(hypothetical);
+        doc.version++;
+        doc.isDirty = true;
+        emitDocumentChange(doc);
+        expect(await evaluate(await read(hypothetical))).toEqual(before);
+      } finally {
+        await rust.dispose();
+      }
+    }, source, true, { focus: moving.trimStart(), name: "Travel", type: "line", library: savedLibrary });
+  });
 
   it.each(["safe", "nonadjacent", "foreign destination", "saved dependency changed"] as const)(
     "#2638 registered authored from point: %s", async scenario => {

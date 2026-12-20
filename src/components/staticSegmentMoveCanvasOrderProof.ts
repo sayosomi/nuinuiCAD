@@ -27,8 +27,9 @@ type CanvasOrderEvidence = {
 /**
  * Called only with the output of the exact runtime equivalence check. The
  * production Canvas owner supplies painter order and fill availability.
- * Pair reversal alone may not authorize the command: physical overlap and
- * CSS-pixel hit proximity still require separate certified evidence.
+ * A reversal certifies order only if both strokes are visible and overlap.
+ * It also certifies normal selection priority if both are eligible in the
+ * same hit category. It does not assert either condition at a viewport.
  */
 export const proveStaticSegmentMoveCanvasRank = (
   before: CanvasSnapshot,
@@ -38,6 +39,14 @@ export const proveStaticSegmentMoveCanvasRank = (
   if (!moved.size) return null;
   const old = canvasAuthoredPaintOrder(before.elements, before.evaluation);
   const next = canvasAuthoredPaintOrder(after.elements, after.evaluation);
+  // The normal hit kernel does not assign an auxiliary rank to an ordinary
+  // drawable that lacks authored provenance. Reject such input instead of
+  // silently treating omitted geometry as having unchanged order.
+  const allRanked = (snapshot: CanvasSnapshot, order: typeof old) =>
+    [...snapshot.evaluation.computedGeometry.values()].every(item =>
+      item.kind === "point" || item.kind === "image" || order.rankById.has(item.elementId)) &&
+    [...snapshot.evaluation.mirrorCopyPreviews?.keys() ?? []].every(id => order.rankById.has(id));
+  if (!allRanked(before, old) || !allRanked(after, next)) return null;
   const rankChanges = isolatedOrderReversals(old.ids, next.ids, moved);
   if (!rankChanges || [...moved].some(id => !old.rankById.has(id) || !next.rankById.has(id))) return null;
   const a = projectCanvasFills(before.evaluation), b = projectCanvasFills(after.evaluation);

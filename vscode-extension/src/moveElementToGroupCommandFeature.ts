@@ -67,25 +67,28 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       return;
     }
     running = true;
-    const initialGroup = vscode.window.tabGroups.activeTabGroup;
-    const initialTab = initialGroup.activeTab;
+    // Only the new native order-proof path needs this extra observation.
+    // Keep the existing Source move path independent of Canvas/tab authority.
+    const tabs = transport && canProveCanvasOrder && readModuleAuthority ? vscode.window.tabGroups : undefined;
+    const initialGroup = tabs?.activeTabGroup;
+    const initialTab = initialGroup?.activeTab;
     let departed = false;
     let selectionChanged = false;
     const selectionAtInvocation = editor.selection;
     const observe = () => {
-      if (activeSourceEditor() !== editor || vscode.window.tabGroups.activeTabGroup !== initialGroup ||
-          initialGroup.activeTab !== initialTab) departed = true;
+      if (activeSourceEditor() !== editor || tabs?.activeTabGroup !== initialGroup ||
+          initialGroup?.activeTab !== initialTab) departed = true;
     };
-    const focusObservers = [
+    const focusObservers = tabs && initialGroup ? [
       vscode.window.onDidChangeActiveTextEditor(observe),
       vscode.window.onDidChangeTextEditorSelection(event => {
         if (event.textEditor === editor && (event.selections.length !== 1 || !event.selections[0]?.isEmpty ||
             event.selections[0].active.line !== selectionAtInvocation.active.line ||
             event.selections[0].active.character !== selectionAtInvocation.active.character)) selectionChanged = true;
       }),
-      vscode.window.tabGroups.onDidChangeTabs(observe),
-      vscode.window.tabGroups.onDidChangeTabGroups(observe)
-    ];
+      tabs.onDidChangeTabs(observe),
+      tabs.onDidChangeTabGroups(observe)
+    ] : [];
     try {
       const document = editor.document;
       const version = document.version;
@@ -121,7 +124,19 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           const position = document.positionAt(rawOffsetFromNormalized(raw, detail.from));
           const line = position.line + 1;
           const column = position.character + 1;
-          if (detail.kind === "compound-point-argument") {
+          if (detail.kind === "segment-order-proof") {
+            const reasons = {
+              scope: ["This declaration or destination is not a supported static sibling Group move.", "この宣言または移動先は静的な兄弟グループ間の対応範囲外です。"],
+              graph: ["The saved dependencies could not be matched.", "保存済みの依存を照合できません。"],
+              occurrence: ["The same instantiated figures could not be located.", "同じ実体の図形を特定できません。"],
+              "execution-order": ["The instance execution order would change beyond the moved segment.", "線分以外の実体の実行順を維持できません。"],
+              "stage-producer": ["A transformation stage or its producing operation could not be preserved.", "加工段階またはその段階を作る操作を維持できません。"],
+              dependency: ["A dependency or the order it reads and writes geometry could not be preserved.", "依存関係、または図形の読み書き順を維持できません。"]
+            } as const;
+            const [en, jp] = reasons[detail.reason];
+            warn(`Cannot move “${detail.label}” (line ${line}, column ${column}). ${en} Nothing was changed.`,
+              `「${detail.label}」（${line}行${column}列）を移動できません。${jp}変更はありません。`);
+          } else if (detail.kind === "compound-point-argument") {
             warn(
               `The argument “${detail.label}” (line ${line}, column ${column}) uses the moved point in an expression. Only a standalone point reference can be rewritten. Nothing was changed.`,
               `引数「${detail.label}」（${line}行${column}列）は移動する点を含む式です。点の参照を単独で指定した場合にのみ書き換えられます。 変更はありません。`
@@ -185,9 +200,12 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         refusal = reason;
         detail = site;
       });
-      const orderChange = !ordinary && refusal === "module-execution" && picked.destination.id !== null &&
+      const orderChange = tabs && initialGroup && !ordinary && refusal === "module-execution" && picked.destination.id !== null &&
         moduleAuthority?.formal && transport && canProveCanvasOrder?.(document)
-        ? prepareStaticSegmentOrderChange(source, compiled, target, picked.destination.id) : null;
+        ? prepareStaticSegmentOrderChange(source, compiled, target, picked.destination.id, (reason, site) => {
+          refusal = reason;
+          detail = site;
+        }) : null;
       const plan = ordinary ?? orderChange;
       if (!plan) return warnRefusal(refusal, detail);
       const orderCurrent = () => {
@@ -224,8 +242,11 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
           if (proof.canvas.length) lines.push(ja
             ? "通常の選択では、同じ種類の当たり方で両方が候補に入る場合に順序が変わります。候補に入るかは縮尺とクリック位置で変わります。"
             : "For normal selection, priority can change when both are candidates in the same hit category. Candidacy depends on zoom and pointer position.");
+          lines.push(ja
+            ? "確認範囲：このソースの実体とその保存済み依存に基づく Canvas・正式出力。他のファイルからこの Module を読み込む実体は未確認です。"
+            : "Checked scope: instances, saved dependencies, Canvas and formal outputs of this Source. Unchecked: other files that import this Module.");
           const answer = await vscode.window.showWarningMessage(
-            ja ? "図形の形は変わりませんが、重なり順が変わります。" : "Geometry is unchanged, but overlap order changes.",
+            ja ? "図形が重なった場合の前後が変わります。" : "If these figures overlap, their front-to-back order changes.",
             { modal: true, detail: lines.join("\n") }, proceed
           );
           if (answer !== proceed) return;

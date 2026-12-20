@@ -12,10 +12,10 @@ import {
 type TransformProofInput = Pick<CompiledDslDocument, "document" | "moduleMaterialization" |
   "moduleRuntimeContext" | "runtimeTransformationRecipes" | "transformationRecipes" | "typedDependencyGraph">;
 
-type Refusal = "scope" | "graph" | "occurrence" | "execution-order" | "stage-producer" | "dependency";
+export type StaticSegmentMoveRefusal = "scope" | "graph" | "occurrence" | "execution-order" | "stage-producer" | "dependency";
 
 type SegmentMovePrecondition =
-  | { kind: "rejected"; reason: Refusal }
+  | { kind: "rejected"; reason: StaticSegmentMoveRefusal }
   | {
       kind: "requires-runtime-proof";
       moved: readonly ElementId[];
@@ -246,8 +246,8 @@ export const proveStaticSiblingSegmentMovePreconditions = (
   input: StaticSegmentMoveInput,
   allowUnmaterialized = false
 ): SegmentMovePrecondition => {
-  const reject = (reason: Refusal): SegmentMovePrecondition => ({ kind: "rejected", reason });
-  let failed: Refusal = "scope";
+  const reject = (reason: StaticSegmentMoveRefusal): SegmentMovePrecondition => ({ kind: "rejected", reason });
+  let failed: StaticSegmentMoveRefusal = "scope";
   try {
     const priorIndex = statementIndex(before, input.statementId);
     const nextIndex = statementIndex(after, input.statementId);
