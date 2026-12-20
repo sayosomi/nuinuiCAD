@@ -45,7 +45,7 @@ export const VSCodeCanvasReferenceCopyPopup = ({
   const moduleScope = leaves.length === 1 ? leaves[0]?.moduleDefinitionScope : undefined;
   const scopeDetail = moduleScope
     ? ja ? `${moduleScope} の定義内で使う参照（Module直下基準）` : `Use inside the definition of ${moduleScope} (Module body scope)`
-    : leaves.length === 1 && leaves[0]?.exampleTailScope
+    : leaves.length > 0 && leaves.every(leaf => leaf.exampleTailScope)
       ? ja ? "この Example 本体の末尾で使う参照" : "Use inside this Example (at the end of the Example body)"
       : "";
   const standaloneCopy = useMemo(() => batchPreview && ({

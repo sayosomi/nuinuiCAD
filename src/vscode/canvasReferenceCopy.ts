@@ -28,7 +28,7 @@ export type CanvasReferenceCopyLeaf = {
   moduleDefinitionScope?: string;
   /** Copying this Example coordinate must recheck saved imports at native commit. */
   ownExampleCoordinate?: true;
-  /** Whole drawable whose spelling is valid only at the owning Example tail. */
+  /** Authored spelling valid only at the owning Example tail. */
   exampleTailScope?: true;
 } & (
   | { kind: "geometry" | "point" }
@@ -167,7 +167,7 @@ export const canvasExampleCopyOccurrenceFor = (
     exampleTail: true, runtimeElementId, declarationIndex: tail.declarationIndex,
     groupIndex: tail.groupIndex, exampleIndex: tail.exampleIndex
   };
-  const publicLine = resolveCanvasExampleTailPublicLine(compiled, runtimeElementId);
+  const publicLine = resolveCanvasExampleTailPublicMember(compiled, runtimeElementId);
   if (publicLine) return publicLine.occurrence;
   const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(runtimeElementId);
   const ids = compiled.statementMap?.statementIndexByStatementId;
@@ -259,8 +259,8 @@ type ExampleTailReceiver = Parameters<typeof resolveSourceLexicalPath>[2];
 
 /** Resolve the author-side occurrence for both Host-graph and local-frame
  * presentation. This does not prove a frame or authorize clipboard writes. */
-const resolveCanvasExampleTailPublicLine = (
-  compiled: CompiledDslDocument, runtimeElementId: string
+const resolveCanvasExampleTailPublicMember = (
+  compiled: CompiledDslDocument, runtimeElementId: string, member: "segment" | "transformCopyPath" = "segment"
 ): { occurrence: Extract<CanvasExampleCopyOccurrence, { exampleTailPublic: true }>; leaf: CanvasReferenceCopyLeaf; receiver: ExampleTailReceiver; slot: { name: string; blockId: string; entryIndex: number; sourceSpans: string } } | null => {
   const namespace = compiled.sourceLexicalNamespace;
   const runtime = compiled.moduleRuntimeContext;
@@ -282,8 +282,36 @@ const resolveCanvasExampleTailPublicLine = (
       instance.callee?.definitionIdentity?.documentId !== root ||
       instance.callee.definitionIdentity.localIdentity !== definition?.statementId ||
       runtime.runtimePathForInstance([], instance)[0] !== origin.runtimeInstancePath[0] ||
-      !definition || body?.kind !== "element" || body.extractPart || body.type !== "line" ||
-      body.construction !== "segment" || body.enclosing?.statementIndex !== definition.statementIndex) return null;
+      !definition || body?.kind !== "element") return null;
+
+  let operand = body.name;
+  if (member === "segment") {
+    if (body.extractPart || body.type !== "line" || body.construction !== "segment" ||
+        body.enclosing?.statementIndex !== definition.statementIndex) return null;
+  } else {
+    const part = body.extractPart;
+    const head = part && compiled.statements[part.declarationIndex];
+    const slot = head?.kind === "extract" && part ? head.parts[part.partIndex] : undefined;
+    const value = compiled.moduleSemanticAnalysis?.geometryValuesByStatementIndex.get(origin.sourceStatementIndex);
+    const source = value?.construction?.kind === "transformCopy" ? value.construction.source : undefined;
+    const target = source?.target;
+    const sourceBody = target?.kind === "sourceGeometry" ? compiled.statements[target.statementIndex] : undefined;
+    if (!runtime.graph.dependencyFingerprints.size || body.type !== "materializedPath" || !body.name ||
+        part?.declaration !== "transformCopy" || head?.kind !== "extract" || head.declaration !== "transformCopy" ||
+        !head.name || head.enclosing?.statementIndex !== definition.statementIndex ||
+        body.enclosing?.statementIndex !== part.declarationIndex || slot?.kind !== "source" || slot.name !== body.name ||
+        value?.statementId !== origin.sourceStatementId || value.declaredInterfaceType !== "path" ||
+        value.ownerModuleDefinitionStatementId !== definition.statementId ||
+        source?.resolution !== "resolved" || source.span.start !== slot.sourceSpan.start || source.span.end !== slot.sourceSpan.end ||
+        target?.kind !== "sourceGeometry" || target.geometryKind !== "line" ||
+        target.identity?.documentId !== root || target.pointKey !== undefined ||
+        (target.stagePath !== undefined && (target.stagePath.length !== 1 || target.stagePath[0] !== "final")) ||
+        compiled.statementMap?.statementIdByStatementIndex?.get(target.statementIndex) !== target.statementId ||
+        sourceBody?.kind !== "element" || sourceBody.extractPart ||
+        sourceBody.enclosing?.statementIndex !== definition.statementIndex ||
+        !((sourceBody.type === "line" && sourceBody.construction === "segment") || sourceBody.type === "bezierCurve" && sourceBody.construction === "bezier")) return null;
+    operand = `${head.name}.${body.name}`;
+  }
 
   const { scopes, scopeOfStatement, rootScopeId } = namespace.scopeIndex;
   const groupId = scopeOfStatement.get(instance.statementIndex);
@@ -312,18 +340,26 @@ const resolveCanvasExampleTailPublicLine = (
   };
   const matches = definition.exports.filter(entry => {
     const slot = entry.sourceSlot;
-    if (entry.kind !== "geometry" || entry.interfaceType !== "line" || entry.backingTarget ||
-        entry.ownerModuleDefinitionStatementId !== definition.statementId ||
-        entry.exportedIdentity?.documentId !== root || entry.exportedIdentity.localIdentity !== origin.sourceStatementId ||
-        entry.exportedStatementIndex !== origin.sourceStatementIndex || !slot || slot.shorthand || slot.moduleBodyPath ||
-        slot.geometryOperand || slot.referenceOperand || slot.directConstSpan || slot.layerKeywordSpan ||
-        slot.targetSegments.length !== 1 || slot.targetStatementId !== origin.sourceStatementId ||
-        slot.targetStatementIndex !== origin.sourceStatementIndex || slot.name !== entry.name) return false;
+    if (entry.kind !== "geometry" || entry.ownerModuleDefinitionStatementId !== definition.statementId ||
+        entry.exportedIdentity?.documentId !== root || !slot || slot.name !== entry.name || slot.shorthand ||
+        slot.moduleBodyPath || slot.directConstSpan || slot.layerKeywordSpan ||
+        slot.targetStatementId !== origin.sourceStatementId || slot.targetStatementIndex !== origin.sourceStatementIndex) return false;
+    if (member === "segment") {
+      if (entry.interfaceType !== "line" || entry.backingTarget || slot.geometryOperand || slot.referenceOperand ||
+          entry.exportedIdentity.localIdentity !== origin.sourceStatementId ||
+          entry.exportedStatementIndex !== origin.sourceStatementIndex || slot.targetSegments.length !== 1) return false;
+    } else {
+      const target = entry.backingTarget;
+      if (entry.interfaceType !== "path" || target?.kind !== "sourceGeometry" || target.geometryKind !== "line" ||
+          target.statementId !== origin.sourceStatementId || target.statementIndex !== origin.sourceStatementIndex ||
+          target.pointKey !== undefined || target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
+          slot.geometryOperand?.target !== target || slot.referenceOperand !== operand) return false;
+    }
     const block = compiled.statements[slot.blockStatementIndex];
     return block?.kind === "moduleExportBlock" && block.enclosing?.statementIndex === definition.statementIndex &&
       compiled.statementMap?.statementIdByStatementIndex?.get(slot.blockStatementIndex) === slot.blockStatementId &&
       block.entries[slot.entryIndex]?.name === slot.name &&
-      sameSourceToken(slot.namePhysicalSpan, slot.name) && sameSourceToken(slot.targetPhysicalSpan, body.name);
+      sameSourceToken(slot.namePhysicalSpan, slot.name) && sameSourceToken(slot.targetPhysicalSpan, operand);
   });
   if (matches.length !== 1) return null;
   const authoredRoles = compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles;
@@ -354,13 +390,48 @@ const resolveCanvasExampleTailPublicLine = (
  * its published Host occurrence; clipboard authority is still rechecked. */
 export const canvasLocalExampleTailPublicLineCopyLeaf = (
   compiled: CompiledDslDocument, runtimeElementId: string
-): CanvasReferenceCopyLeaf | null => resolveCanvasExampleTailPublicLine(compiled, runtimeElementId)?.leaf ?? null;
+): CanvasReferenceCopyLeaf | null => resolveCanvasExampleTailPublicMember(compiled, runtimeElementId)?.leaf ?? null;
 
-/** The full graph route additionally has the exact delivered Rust result. */
-export const canvasExampleTailPublicLineCopyLeaf = (
+/** Completed saved Graph only for the public transformCopy member and for
+ * segment selectors. Local and partial copies keep whole-segment behavior. */
+export const canvasExampleTailPublicCopyLeaves = (
   compiled: CompiledDslDocument, geometry: ComputedGeometry | undefined, runtimeElementId: string
-): CanvasReferenceCopyLeaf | null => geometry?.kind === "line" && geometry.elementId === runtimeElementId
-  ? canvasLocalExampleTailPublicLineCopyLeaf(compiled, runtimeElementId) : null;
+): readonly CanvasReferenceCopyLeaf[] => {
+  if (geometry?.elementId !== runtimeElementId || (geometry.kind !== "line" && geometry.kind !== "offsetLine")) return [];
+  const whole = resolveCanvasExampleTailPublicMember(compiled, runtimeElementId,
+    geometry.kind === "line" ? "segment" : "transformCopyPath")?.leaf;
+  if (!whole) return [];
+  if (geometry.kind === "offsetLine") return [whole];
+  const { start, end } = geometry;
+  if (!compiled.moduleRuntimeContext?.graph.dependencyFingerprints.size ||
+      ![start.x, start.y, end.x, end.y].every(Number.isFinite) ||
+      (start.x === end.x && start.y === end.y) ||
+      !compiled.moduleSemanticAnalysis?.stagedRootScalarReferenceRoles) return [whole];
+
+  // Keep the existing proved public receiver/member, and append only the
+  // two standard endpoint selectors of this exact selected segment.
+  const endpoints = (["start", "end"] as const).flatMap(pointKey => {
+    const reference = { ...whole.reference, pointKey };
+    if (!isCanonicalReferencePickReference(reference)) return [];
+    const presentation: ReferencePickCandidateOption = {
+      kind: "point",
+      label: pointKey,
+      anchor: { mode: "derived", elementId: runtimeElementId, pointKey },
+      point: geometry[pointKey],
+      reference
+    };
+    return [{
+      ...whole,
+      key: JSON.stringify([referencePickReferenceKey(reference), null]),
+      optionKey: referencePickCandidateOptionKey(presentation),
+      kind: "point" as const,
+      presentation,
+      reference,
+      sourceText: referencePickAuthoredText(reference, undefined, true)
+    }];
+  });
+  return endpoints.length === 2 ? [whole, ...endpoints] : [whole];
+};
 
 /** Prove the exact public slot against both lexical snapshots at their own
  * Example tails. Projected indexes may differ; stable authored IDs do not. */
@@ -385,7 +456,7 @@ export const canvasPartialExampleTailPublicLineCopyLeaf = (
       !evaluation.evaluatedElementIds?.has(runtimeElementId)) return null;
   const geometry = evaluation.computedGeometry.get(runtimeElementId);
   if (geometry?.kind !== "line" || geometry.elementId !== runtimeElementId) return null;
-  const result = resolveCanvasExampleTailPublicLine(draft, runtimeElementId);
+  const result = resolveCanvasExampleTailPublicMember(draft, runtimeElementId);
   const draftIds = draft.statementMap.statementIdByStatementIndex;
   const markers = authored.graphUnassignedReferenceTargets;
   const entry = markers?.size === 1 ? markers.entries().next().value : undefined;
