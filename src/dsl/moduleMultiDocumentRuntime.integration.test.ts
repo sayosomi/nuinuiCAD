@@ -4655,6 +4655,12 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
             expect(svg.querySelector(`path[fill="${hex}"]`)).not.toBeNull();
           } else {
             const pdf = parsePdf(readFileSync(destination));
+            const renderedLabels = pdf.pages.flatMap(page => page.ops).flatMap(op =>
+              op.op === "TJ" && Array.isArray(op.args[0])
+                ? [op.args[0].filter((token): token is string => typeof token === "string")
+                    .map(token => String.fromCodePoint(Number.parseInt(token.slice(1, -1), 16))).join("")]
+                : []);
+            expect(renderedLabels).toContain(text);
             const rgb = [1, 3, 5].map(start => Number.parseInt(hex.slice(start, start + 2), 16) / 255);
             expect(pdf.pages.flatMap(page => page.ops).filter(op => op.op === "rg" &&
               rgb.every((value, j) => Math.abs(Number(op.args[j]) - value) < 0.001)).length).toBeGreaterThanOrEqual(2);
@@ -4665,6 +4671,67 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
       rust.dispose();
       rmSync(out, { recursive: true, force: true });
     }
+  });
+
+
+  it("keeps lexical owners and distinguishes anonymous record fields from invalid reads", async () => {
+    const root = [
+      "nui 1", "record Swatch(ink: string)", 'const Outer: string = "shared"',
+      "const Colors: Swatch = Swatch(ink: Outer)",
+      "group First {",
+      '  text FromRoot = label(text: sourceName(Colors.ink) ?? "Unnamed", anchor: (0,0), size: 3)',
+      "}",
+      "group Second {",
+      '  const Local: string = "shared"', "  const Alias: string = Local",
+      "  const Colors: Swatch = Swatch(ink: Alias)",
+      '  const Origin: string = sourceName(Colors.ink) ?? "Unnamed"',
+      "  text FromAlias = label(text: Origin, anchor: (10,0), size: 3)",
+      '  const Literal: Swatch = Swatch(ink: "shared")',
+      '  const Computed: Swatch = Swatch(ink: "sh" + "ared")',
+      '  text FromLiteral = label(text: sourceName(Literal.ink) ?? "Unnamed", anchor: (20,0), size: 3)',
+      '  text FromComputed = label(text: sourceName(Computed.ink) ?? "Unnamed", anchor: (30,0), size: 3)',
+      "}"
+    ].join("\n");
+    const { compiled } = await compileImported(rootSource(rootId, root), new Map(), undefined, undefined, true);
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled document");
+    const rust = exactRustProcessFor2392();
+    try {
+      const result = await evaluatePreparedRust(prepareRustEvaluation(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })),
+      async input => await rust.request(input) as EvaluationPayload);
+      const expected = [["FromRoot", "Outer"], ["FromAlias", "Local"], ["FromLiteral", "Unnamed"], ["FromComputed", "Unnamed"]];
+      for (const evaluation of [evaluateCompiled(compiled), result]) {
+        expect(evaluation.errors).toEqual([]);
+        expect([...evaluation.computedGeometry.values()].flatMap(shape => shape.kind === "text"
+          ? [[shape.name, shape.text]] : [])).toEqual(expected);
+      }
+    } finally {
+      rust.dispose();
+    }
+    const invalidCases = [
+      root.replace("sourceName(Literal.ink)", "sourceName(Literal.missing)"),
+      root.replace('const Outer: string = "shared"', "const Outer: string = Loop\nconst Loop: string = Outer")
+    ];
+    for (const invalidSource of invalidCases) {
+      const { compiled: invalid } = await compileImported(rootSource(rootId, invalidSource), new Map(), undefined, undefined, true);
+      expect(isLastGoodDslDocument(invalid)).toBe(false);
+      expect(invalid.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    }
+  });
+
+  it("does not report the old color name when a saved public slot disappears", async () => {
+    const cache = new SavedDocumentArtifactCache();
+    const source = pattern("Palette.DMC300", true)
+      .replace('text: "${Colors.ink}"', 'text: sourceName(Colors.ink) ?? "Unnamed"');
+    const root = rootSource(rootId, source);
+    const good = await compileImported(root, namedDependencies, cache, undefined, true);
+    expect(good.compiled.diagnostics).toEqual([]);
+    expect(isLastGoodDslDocument(good.compiled)).toBe(true);
+    const bad = await compileImported({ ...root, sourceRevision: root.sourceRevision + 1 },
+      dependencies(colors[0], "string", false), cache, undefined, true);
+    expect(isLastGoodDslDocument(bad.compiled)).toBe(false);
+    expect(bad.compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
   });
 
   it.each([
