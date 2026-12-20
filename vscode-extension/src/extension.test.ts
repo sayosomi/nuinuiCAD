@@ -37848,3 +37848,72 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
     }
   });
 });
+
+it.each([false, true])("#2735 publishes only current extend point diagnostics (saved import: %s)", async saved => {
+  const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2735-")));
+  let context: ReturnType<typeof setup> | undefined;
+  const path = join(dir, "pattern.nui");
+  const source = [
+    "nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
+    "module M() {", "line L = segment(start:(0,0),end:(10,0))",
+    "line V = segment(start:(-3,-1),end:(-3,1))", "group G {",
+    "point P = intersection(line1:L,line2:V)", "extend L#start(to: P)", "}",
+    "export { L }", "}", "example {", "instance I = M()", "instance J = M()", "}", ""
+  ].join("\n");
+  try {
+    if (saved) await writeFile(join(dir, "lib.nui"), "nui 1\n");
+    await writeFile(path, source);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const native = doc as unknown as vscode.TextDocument;
+    context = setup(false, editorFor(doc), [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+    const settled = async (codes: readonly string[]) => vi.waitFor(() => {
+      expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", documentVersion: doc.version });
+      const published = diagnostics.entries.get(doc.uri.toString()) as readonly vscode.Diagnostic[] | undefined;
+      expect(published?.map(item => item.code).sort()).toEqual([...codes, ...(saved && codes.length === 0 ? ["unused-import"] : [])].sort());
+    });
+    await settled([]);
+    const art = (await host.languageSemanticSnapshotFor(native))?.compiled;
+    if (!art || !isLastGoodDslDocument(art)) throw Error("Missing exact compiled source");
+    expect(art.moduleRuntimeContext?.graph.dependencyFingerprints.size ?? 0).toBe(saved ? 1 : 0);
+    const prepared = prepareRustEvaluation(art.document.elements, buildEvaluationOptions({
+      compiledDocument: art, evaluationLimitIndex: art.document.evaluationLimitIndex
+    }));
+    expect(prepared.rustEligible).toBe(true);
+    const client = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    try {
+      const evaluated = await evaluatePreparedRust(prepared, client.evaluateInput);
+      expect(evaluated.errors).toEqual([]);
+      const lines = [...evaluated.computedGeometry.entries()].filter(([, item]) => item.name === "L");
+      expect(lines).toHaveLength(2);
+      expect(new Set(lines.map(([id]) => id)).size).toBe(2);
+      for (const [, line] of lines) expect(line).toMatchObject({ start: { x: -3, y: 0 }, end: { x: 10, y: 0 } });
+    } finally {
+      await client.dispose();
+    }
+    doc.setSourceText(source.replace("to: P", "to: Missing"));
+    doc.version++;
+    doc.isDirty = true;
+    emitDocumentChange(doc);
+    await settled([saved ? "module-semantic-invalid" : "module-undefined-geometry-reference"]);
+    doc.setSourceText(source);
+    doc.version++;
+    emitDocumentChange(doc);
+    await settled([]);
+    if (saved) {
+      const state = host.diagnosticsStateFor(native);
+      if (state.status !== "current" || state.owner !== "multi-document") throw Error("Missing saved graph");
+      await writeFile(join(dir, "lib.nui"), "nui 1\n// New dependency bytes\n");
+      expect(await host.isSavedGraphSnapshotCurrent(native, state.snapshot)).toBe(false);
+      await settled([]);
+    }
+    expect(await readFile(path, "utf8")).toBe(source);
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
