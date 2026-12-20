@@ -38727,7 +38727,7 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
       (["mirrorX","enabled","visible","extract.enabled","extract.visible"] as const).flatMap(variant =>
         ([1,-1] as const).map(direction => ({scope,saved,variant,direction,mode:"positive"}))))),
     ...[false,true].flatMap(saved => ([1,-1] as const).map(direction =>
-      ({scope:"group",saved,variant:"mirrorX",direction,mode:"opposite"} as const))),
+      ({scope:"group",saved,variant:"mirrorX",direction,mode:"opposite-interior"} as const))),
     ...[
       "reference", "expression", "partial", "comment", "duplicate", "invalid sibling",
       "stale saved", "stale selection", "stale Source", "illegal extract mirrorX", "deeper", "numeric"
@@ -38738,7 +38738,7 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
     const inModule = scope === "module" || scope === "group";
     const isExtract = variant.startsWith("extract.") || mode === "illegal extract mirrorX";
     const field = mode === "numeric" ? "angleDeg" : variant.split(".").at(-1)!;
-    const old = (direction === 1) !== (mode === "opposite") ? "true" : "false";
+    const old = (direction === 1) !== (mode === "opposite-interior") ? "true" : "false";
     const value = mode === "reference" ? "Flag" : mode === "expression" ? "(true)" : mode === "numeric" ? "0" : old;
     const fromGeom = saved ? "In.Out" : "Base";
     const options = isExtract ? `source: ${fromGeom}, parts: [Out: start..end]` :
@@ -38766,14 +38766,23 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
     expect(source).toContain(markedValue);
     const from = source.indexOf(markedValue) + markedValue.length - value.length - 1;
     const start = mode === "comment" ? source.indexOf(`// ${old}`) + 3 :
-      mode === "expression" ? from + 1 : direction === -1 ? from + value.length : from;
+      mode === "expression" || mode === "opposite-interior" ? from + 1 : direction === -1 ? from + value.length : from;
     const end = mode === "partial" ? from + 1 : start;
-    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2759-")));
-    const path = join(directory, "root.nui"), dep = join(directory, "lib.nui");
-    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
-    const host = createVscodeModuleMultiDocumentHost(registry, true);
-    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    const binary: unknown = inject("rustStdioParityBinaryPath" as never);
+    if (typeof binary !== "string" || !binary.trim()) {
+      throw new Error("Source Value Step requires the provisioned Rust stdio parity executable");
+    }
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    let directory: string | undefined;
+    let ownedRegistry: ReturnType<typeof createOpenDocumentAnalysisRegistry> | undefined;
+    let ownedHost: ReturnType<typeof createVscodeModuleMultiDocumentHost> | undefined;
     try {
+      directory = await mkdtemp(join(tmpdir(), "nui-2759-"));
+      const canonicalDirectory = realpathSync(directory);
+      const path = join(canonicalDirectory, "root.nui");
+      const dep = join(canonicalDirectory, "lib.nui");
+      const registry = ownedRegistry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+      const host = ownedHost = createVscodeModuleMultiDocumentHost(registry, true);
       await writeFile(path, source);
       if (saved) await writeFile(dep, lib);
       const doc = documentFor(path, `file://${path}`, source);
@@ -38825,7 +38834,7 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
         expect(evaluated.geometryValueErrors).toEqual([]);
         return { element: art.document.elements, geometry: [...evaluated.computedGeometry.entries()] };
       };
-      const positive = mode === "positive" || mode === "opposite";
+      const positive = mode === "positive" || mode === "opposite-interior";
       const before = positive && first ? await observe(first) : undefined;
       let intercepted = false;
       if (mode.startsWith("stale ")) {
@@ -38882,7 +38891,19 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
       }
       expect(await readFile(path,"utf8")).toBe(source);
     } finally {
-      host.dispose(); registry.dispose(); await rust.dispose(); await rm(directory,{recursive:true,force:true});
+      try {
+        await rust.dispose();
+      } finally {
+        try {
+          ownedHost?.dispose();
+        } finally {
+          try {
+            ownedRegistry?.dispose();
+          } finally {
+            if (directory) await rm(directory, { recursive: true, force: true });
+          }
+        }
+      }
     }
   });
 });
