@@ -4,7 +4,7 @@ import {
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry, EvaluationResult } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
-import { sourceReferenceBaseForProvenMember, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import { isPrivateModuleSourcePathForCopy, sourceReferenceBaseForProvenMember, sourceReferenceForProvenGeneratedPart, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   referencePickCandidateOptionKey, scopedExampleBodyCopyFor,
   type ReferencePickCandidateOption,
@@ -79,7 +79,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
 
 /**
  * Definition-only spelling for one exact authored body declaration in its own
- * Example. Exports govern access from other scopes, not this authoring route.
+ * Example. Generated paths are eligible here only when not exported.
  */
 export const canvasModuleDefinitionReferenceCopyLeaf = (
   compiled: CompiledDslDocument,
@@ -103,11 +103,20 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
   if (instance?.kind !== "moduleInstance" || namespace.scopeIndex.scopes.get(instance.scopeId)?.kind !== "example" ||
       definition?.kind !== "moduleDefinition" || definition.scopeId !== namespace.scopeIndex.rootScopeId ||
       declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
-      declaration.statement.extractPart || !moduleGeometryInterfaceTypeOfElement(declaration.statement)) return null;
+      !moduleGeometryInterfaceTypeOfElement(declaration.statement)) return null;
 
-  const segments = [declaration.name];
-  let anchor = declaration;
+  const part = declaration.statement.extractPart;
+  if (part && (!isPrivateModuleSourcePathForCopy(runtimeElementId, compiled) ||
+      declaration.statement.type !== "materializedPath" ||
+      (part.declaration !== "extract" && part.declaration !== "transformCopy"))) return null;
+  const head = part ? namespace.allDeclarations
+    .find(item => item.kind === "extract" && item.statementIndex === part.declarationIndex) : undefined;
   const moduleScope = `module:${definition.statementId}`;
+  // This authoring route is only proven for directly nested static Groups.
+  if (part && (!head || namespace.scopeIndex.scopes.get(head.scopeId)?.kind !== "group" ||
+      namespace.scopeIndex.scopes.get(head.scopeId)?.parentId !== moduleScope)) return null;
+  const segments = head ? [head.name, declaration.name] : [declaration.name];
+  let anchor = head ?? declaration;
   while (anchor.scopeId !== moduleScope) {
     const scope = namespace.scopeIndex.scopes.get(anchor.scopeId);
     if (scope?.kind !== "group" || !scope.parentId) return null;
@@ -118,10 +127,11 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
     anchor = owner;
   }
   const path = { absolute: false, segments };
-  if (resolveAuthoredSourceGeometryDeclaration(namespace, anchor.statementIndex, path)?.statementId !== declaration.statementId) return null;
-
-  const base = formatDslReferencePath(path);
-  const reference = { base };
+  const reference = part ? sourceReferenceForProvenGeneratedPart(namespace, anchor.statementIndex, path, declaration)
+    : resolveAuthoredSourceGeometryDeclaration(namespace, anchor.statementIndex, path)?.statementId === declaration.statementId
+      ? { base: formatDslReferencePath(path) } : null;
+  if (!reference) return null;
+  const base = referencePickAuthoredText(reference, undefined, true);
   if (!isCanonicalReferencePickReference(reference)) return null;
   const presentation: ReferencePickCandidateOption = { kind: "geometry", label: declaration.name, reference };
   return {
@@ -194,8 +204,10 @@ export const canvasExampleCopyOccurrenceFor = (
     }
   }
   if (instanceScope.kind !== "example") return null;
-  if (declaration?.kind !== "element" || declaration.extractPart ||
+  if (declaration?.kind !== "element" ||
       !moduleGeometryInterfaceTypeOfElement(declaration)) return null;
+  if (declaration.extractPart) return canvasModuleDefinitionReferenceCopyLeaf(compiled, runtimeElementId, expectedGraphRoot)
+    ? { declarationIndex: origin.sourceStatementIndex, instanceIndex, definitionIndex, runtimeElementId } : null;
   let owner = scopes.scopeOfStatement.get(origin.sourceStatementIndex);
   while (owner && scopes.scopes.get(owner)?.kind === "group") owner = scopes.scopes.get(owner)?.parentId ?? undefined;
   if (owner !== `module:${origin.moduleDefinitionStatementId}`) return null;
