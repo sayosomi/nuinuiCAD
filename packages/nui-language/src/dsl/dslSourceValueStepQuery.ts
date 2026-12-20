@@ -398,6 +398,32 @@ export const queryDslSourceValueStepIntent = (
     return custom(next === null || prefix + next === token ? null : planFor(source, range, prefix + next));
   };
 
+  // Layer visibility is Source-owned here. Canvas view switches do not
+  // enter this command, nor do scoped declarations or public configuration.
+  if (statement.kind === "layerDeclaration") {
+    const span = statement.payloadSpans.visible;
+    if (!span || !inSpan(span)) return { kind: "none" };
+    const form = statement.configuration?.kind;
+    if (statement.enclosing || !statement.name ||
+        (form !== undefined && form !== "default" && form !== "name") ||
+        statement.attrs.length !== 1 || statement.attrs[0]?.key !== "visible" ||
+        statement.attrs[0]?.valueStart !== span.start || statement.attrs[0]?.valueEnd !== span.end) return { kind: "noop" };
+    const value = logical.logicalText.slice(span.start, span.end);
+    if ((value !== "true" && value !== "false") || hasStatementError()) return { kind: "noop" };
+    const context = compiled.moduleRuntimeContext;
+    if (!context && compiled.statements.some(item => item.kind === "import")) return { kind: "none", needsGraph: true };
+    const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+    if (!statementId) return { kind: "noop" };
+    if (context) {
+      const root = context.documentFor(context.rootDocumentId);
+      if (!context.valid || !context.graph.valid || context.analysis.graph !== context.graph ||
+          !root || root.source !== context.graph.rootSource || root.source.kind !== "root-current" ||
+          root.source.normalizedSource !== source.normalizedSource || root.source.sourceRevision !== source.sourceRevision ||
+          root.statements[index] !== statement || root.statementIdByStatementIndex.get(index) !== statementId) return { kind: "noop" };
+    }
+    return finiteAt(span, ["false", "true"]);
+  }
+
   if (statement.kind === "extract") {
     const schema = extractDeclarationArgumentsFor(statement.declaration);
     const hits = statement.attrs.filter(attribute => schema.some(argument =>
