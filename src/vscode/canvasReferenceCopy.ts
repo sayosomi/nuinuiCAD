@@ -4,7 +4,7 @@ import {
 } from "@nuinuicad/nui-language";
 import type { ComputedGeometry, EvaluationResult } from "../types/geometry";
 import type { NumericComputedGeometryProperty } from "../geometry/numericExpressions";
-import { isPrivateModuleSourcePathForCopy, sourceReferenceBaseForProvenMember, sourceReferenceForProvenGeneratedPart, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
+import { isPrivateModuleSourceGeometryForCopy, sourceReferenceBaseForProvenMember, sourceReferenceForProvenGeneratedPart, type CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
 import {
   referencePickCandidateOptionKey, scopedExampleBodyCopyFor,
   type ReferencePickCandidateOption,
@@ -79,7 +79,7 @@ export const canvasReferenceCopyLeavesForCandidate = (
 
 /**
  * Definition-only spelling for one exact authored body declaration in its own
- * Example. Generated paths are eligible here only when not exported.
+ * Example. Named static generated parts are eligible here only when not exported.
  */
 export const canvasModuleDefinitionReferenceCopyLeaf = (
   compiled: CompiledDslDocument,
@@ -106,15 +106,17 @@ export const canvasModuleDefinitionReferenceCopyLeaf = (
       !moduleGeometryInterfaceTypeOfElement(declaration.statement)) return null;
 
   const part = declaration.statement.extractPart;
-  if (part && (!isPrivateModuleSourcePathForCopy(runtimeElementId, compiled) ||
-      declaration.statement.type !== "materializedPath" ||
-      (part.declaration !== "extract" && part.declaration !== "transformCopy"))) return null;
+  const generatedType = declaration.statement.type === "materializedPath" &&
+      (part?.declaration === "extract" || part?.declaration === "transformCopy") ? "path"
+    : declaration.statement.type === "materializedPoint" && part?.declaration === "transformCopy" ? "point" : null;
+  if (part && (!generatedType || !isPrivateModuleSourceGeometryForCopy(runtimeElementId, compiled, generatedType))) return null;
   const head = part ? namespace.allDeclarations
     .find(item => item.kind === "extract" && item.statementIndex === part.declarationIndex) : undefined;
+  if (part && !head) return null;
+
+  // The same authored Group chain applies to ordinary declarations and
+  // generated heads. Non-static scopes cannot resolve through this route.
   const moduleScope = `module:${definition.statementId}`;
-  // This authoring route is only proven for directly nested static Groups.
-  if (part && (!head || namespace.scopeIndex.scopes.get(head.scopeId)?.kind !== "group" ||
-      namespace.scopeIndex.scopes.get(head.scopeId)?.parentId !== moduleScope)) return null;
   const segments = head ? [head.name, declaration.name] : [declaration.name];
   let anchor = head ?? declaration;
   while (anchor.scopeId !== moduleScope) {
