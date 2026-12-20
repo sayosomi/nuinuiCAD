@@ -36543,7 +36543,7 @@ it.each([
 it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit",
   "#2611 nested Module reveal", "#2611 ambiguous Module reveal",
   "#2615 root const", "#2615 Module Example const", "#2615 saved external const"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
-  // Bound only the first saved-const frame so failure unwinds the fixture
+  // Bound the traced first Const frames so failure unwinds the fixture
   // before the runner's outer 15-second safety deadline.
   const initialFrameDeadline = performance.now() + 8_000;
   const revealConst = kind.startsWith("#2615");
@@ -36692,11 +36692,11 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const handle = messageHandlerFor(panel);
     const toView: ExtensionToVscodeMessage[] = [];
     const toHost: VscodeToExtensionMessage[] = [];
-    let resolveInitialExternalFrame: ((payload: EvaluationPayload) => void) | undefined;
-    let rejectInitialExternalFrame: ((error: Error) => void) | undefined;
-    const initialExternalFrame = externalConst ? new Promise<EvaluationPayload>((resolve, reject) => {
-      resolveInitialExternalFrame = resolve;
-      rejectInitialExternalFrame = reject;
+    let resolveInitialConstFrame: ((payload: EvaluationPayload) => void) | undefined;
+    let rejectInitialConstFrame: ((error: Error) => void) | undefined;
+    const initialConstFrame = (externalConst || exampleConst) ? new Promise<EvaluationPayload>((resolve, reject) => {
+      resolveInitialConstFrame = resolve;
+      rejectInitialConstFrame = reject;
     }) : undefined;
     let heldVersion: number | undefined;
     let heldResponse: Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }> | undefined;
@@ -36753,9 +36753,27 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
                     : !matched ? "runtime accepted; no matching Canvas draw" : "drawn";
       return { graph, requests, accepted, frame, progress, terminal, unmatchedTerminals, matched, replies, stage };
     };
-    if (initialExternalFrame) onTestFailed(() => {
+    const layerControlsReady = () => mounted?.container.querySelector<HTMLInputElement>(
+      '[data-canvas-viewport="true"] input[aria-label="Show layer default"]'
+    )?.disabled === false;
+    const completeInitialConstFrame = () => {
+      if (!resolveInitialConstFrame) return;
       const trace = canvasFrameTrace(1);
-      console.error("Saved external const: first Canvas frame trace", JSON.stringify({ ...trace, bridgeErrors: errors.map(String) }));
+      const reply = toView.filter(item => item.type === "rustEvaluationResponse" || item.type === "rustEvaluationError")
+        .findLast(item => item.id === trace.accepted?.rustRequestId);
+      if (trace.matched && reply?.type === "rustEvaluationResponse" && (!exampleConst || layerControlsReady())) {
+        resolveInitialConstFrame(reply.payload as EvaluationPayload);
+        resolveInitialConstFrame = undefined;
+      }
+    };
+    const initialConstFrameError = () => {
+      const trace = canvasFrameTrace(1);
+      const layerReady = layerControlsReady();
+      const stage = trace.matched && exampleConst && !layerReady ? "drawn; Layer controls not ready" : trace.stage;
+      return { ...trace, stage, layerReady, bridgeErrors: errors.map(String) };
+    };
+    if (initialConstFrame) onTestFailed(() => {
+      console.error(`${kind}: first Canvas frame trace`, JSON.stringify(initialConstFrameError()));
     });
     let holdDefinitionProbe = false;
     let holdOverlapFocusLoss = false;
@@ -36781,14 +36799,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const api: VscodeWebviewApi = { postMessage: message => {
       if (bridgeClosed) return;
       toHost.push(message);
-      if (resolveInitialExternalFrame && (message.type === "canvasFrameDrawn" || message.type === "runtimeDiagnosticsPublication")) {
-        const trace = canvasFrameTrace(1);
-        const reply = toView.filter(item => item.type === "rustEvaluationResponse" || item.type === "rustEvaluationError")
-          .findLast(item => item.id === trace.accepted?.rustRequestId);
-        if (trace.matched && reply?.type === "rustEvaluationResponse") {
-          resolveInitialExternalFrame(reply.payload as EvaluationPayload);
-          resolveInitialExternalFrame = undefined;
-        }
+      if (message.type === "canvasFrameDrawn" || message.type === "runtimeDiagnosticsPublication") {
+        completeInitialConstFrame();
       }
       const request = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
       pending.add(request);
@@ -36814,14 +36826,17 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       });
       expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.disabled).toBe(false);
     };
-    const awaitInitialExternalFrame = async (frame: Promise<EvaluationPayload>) => {
+    const awaitInitialConstFrame = async (frame: Promise<EvaluationPayload>) => {
+      // The current draw and its Layer view receipt can settle independently.
+      // Observe the actual ready control inside the same existing deadline.
+      const layerReadyObserver = exampleConst ? new MutationObserver(completeInitialConstFrame) : undefined;
+      layerReadyObserver?.observe(viewport, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+      completeInitialConstFrame();
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         timer = setTimeout(() => {
-          const trace = canvasFrameTrace(1);
-          rejectInitialExternalFrame?.(new Error(
-            `Saved external const: ${trace.stage}; ${JSON.stringify({ ...trace, bridgeErrors: errors.map(String) })}`
-          ));
+          const trace = initialConstFrameError();
+          rejectInitialConstFrame?.(new Error(`${kind}: ${trace.stage}; ${JSON.stringify(trace)}`));
         }, Math.max(0, initialFrameDeadline - performance.now()));
         return await frame;
       } catch (error) {
@@ -36829,18 +36844,19 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         throw error;
       } finally {
         clearTimeout(timer);
-        resolveInitialExternalFrame = undefined;
-        rejectInitialExternalFrame = undefined;
+        layerReadyObserver?.disconnect();
+        resolveInitialConstFrame = undefined;
+        rejectInitialConstFrame = undefined;
       }
     };
     if (revealConst) {
-      const payload = initialExternalFrame ? await awaitInitialExternalFrame(initialExternalFrame) : await vi.waitFor(() => {
+      const payload = initialConstFrame ? await awaitInitialConstFrame(initialConstFrame) : await vi.waitFor(() => {
         expectCurrentFrame();
         const message = toView.findLast(item => item.type === "rustEvaluationResponse");
         if (message?.type !== "rustEvaluationResponse") throw Error("No native evaluation");
         return message.payload as EvaluationPayload;
       });
-      if (initialExternalFrame) expectCurrentFrame();
+      if (initialConstFrame) expectCurrentFrame();
       const line = payload.computedGeometryValues?.find(entry => entry.value.kind === "line" && entry.value.start.y === 6);
       expect(line?.value).toMatchObject({ kind: "line", start: { x: 2, y: 6 }, end: { x: 14, y: 6 } });
       if (externalConst) expect(payload.computedGeometryValues?.some(entry => entry.value.kind === "line" &&
