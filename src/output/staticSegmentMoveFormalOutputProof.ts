@@ -1,0 +1,74 @@
+import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { equalFinite, isolatedOrderReversals, type OrderReversal } from "../geometry/staticSegmentMoveEvidence";
+import type { ElementId, EvaluationResult } from "../types/geometry";
+import { buildOutputPlan, type OutputDrawable, type OutputPlan } from "./outputCore";
+
+type FormalOutputSnapshot = {
+  compiledDocument: LastGoodDslDocument;
+  evaluation: EvaluationResult;
+};
+
+type PlacementPaintReversal = OrderReversal<ElementId> & { placementIndex: number; groupId: ElementId };
+type FormalOutputOrderEvidence = {
+  outputName: string;
+  outputKind: OutputPlan["kind"];
+  reversals: readonly PlacementPaintReversal[];
+};
+
+const plans = ({ compiledDocument, evaluation }: FormalOutputSnapshot) =>
+  [...compiledDocument.document.svgOutputs, ...compiledDocument.document.printOutputs].map(output =>
+    buildOutputPlan({ compiledDocument, evaluation, output }));
+
+/** Compare the whole output descriptor outside its ordered paint list.
+ * Do not sort files, page guides, placements, or the native payload. */
+const metadata = (plan: OutputPlan) => {
+  const { drawables: _drawables, placements, rustPayload, ...rest } = plan;
+  const { drawables: _nativeDrawables, ...native } = rustPayload;
+  return { ...rest, native, placements: placements.map(({ drawables: _paint, ...placement }) => placement) };
+};
+
+const descriptorById = (drawables: readonly OutputDrawable[]) =>
+  new Map(drawables.map(drawable => [drawable.elementId, drawable]));
+
+/** The inputs must come from the real formal-purpose graph and its own
+ * production Rust evaluation. A Canvas result isn't valid for formal
+ * export. No new compilation, file writes or proof of physical overlap
+ * belongs here: this only proves native output commands changed order. */
+export const proveStaticSegmentMoveFormalOutputOrder = (
+  before: FormalOutputSnapshot,
+  after: FormalOutputSnapshot,
+  moved: ReadonlySet<ElementId>
+): FormalOutputOrderEvidence[] | null => {
+  if ([before, after].some(({ evaluation }) =>
+    evaluation.errors.length || evaluation.warnings.length || evaluation.geometryValueErrors?.length
+  )) return null;
+  try {
+    const left = plans(before), right = plans(after);
+    if (left.length !== right.length) return null;
+    const result: FormalOutputOrderEvidence[] = [];
+    for (const [index, output] of left.entries()) {
+      const next = right[index]!;
+      if (!equalFinite(metadata(output), metadata(next)) ||
+          !equalFinite(output.drawables, output.rustPayload.drawables) ||
+          !equalFinite(next.drawables, next.rustPayload.drawables)) return null;
+      const reversals: PlacementPaintReversal[] = [];
+      for (const [i, place] of output.placements.entries()) {
+        const nextPlace = next.placements[i]!;
+        // A repeated drawable in an exactly unchanged list is safe. If
+        // repeated IDs do change order, these descriptors have no explicit
+        // side/paint occurrence authority (e.g. mirror:"both"); refuse.
+        if (equalFinite(place.drawables, nextPlace.drawables)) continue;
+        const a = descriptorById(place.drawables), b = descriptorById(nextPlace.drawables);
+        if (a.size !== place.drawables.length || b.size !== nextPlace.drawables.length || !equalFinite(a, b))
+          return null;
+        const crossed = isolatedOrderReversals([...a.keys()], [...b.keys()], moved);
+        if (!crossed?.length) return null;
+        reversals.push(...crossed.map(pair => ({ ...pair, placementIndex: i, groupId: place.groupId })));
+      }
+      result.push({ outputName: output.outputName, outputKind: output.kind, reversals });
+    }
+    return result;
+  } catch {
+    return null;
+  }
+};

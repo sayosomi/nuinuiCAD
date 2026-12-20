@@ -29856,6 +29856,76 @@ describe("#2565 registered Move to Another Group", () => {
     }, text);
   });
 
+  it.each(["confirm", "cancel", "dependency drift", "tab departed", "formal outputs"] as const)(
+    "#2761 registered sibling segment with an overlap-order change: %s", async action => {
+      const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
+      const formal = action === "formal outputs";
+      const text = [
+        "nui 1", 'import "./lib.nui" as lib',
+        "module Pattern(X: number) {",
+        "  group Destination {", "    point Mark = coordinate(x: X, y: 4)", "  }",
+        "  group Between {", "    line Rail = segment(start: (0, 0), end: (12, 0))",
+        "    extract Pieces(source: Rail, parts: [Whole: start..end])", "  }",
+        "  group Origin {", moving, "  }",
+        "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)", "}",
+        ...(formal ? ["group G1 {", "  instance One = Pattern(X: 1)", "}", "group G2 {",
+          "  instance Two = Pattern(X: 3)", "}"] : []),
+        "example {", ...(formal ? [] : ["  instance One = Pattern(X: 1)", "  instance Two = Pattern(X: 3)"]),
+        "  instance Control = lib::Other()", "}",
+        ...(formal ? ["layout Sheet {", "  place G1(at: (20,20))", "  place G2(at: (40,20))", "}",
+          "svg SOut(layout:Sheet,layers:[default],margin:1)",
+          "print POut(layout:Sheet,layers:[default],paper:a4,orientation:portrait,overlap:0)"] : []), ""
+      ].join("\n");
+      await inRegisteredHost(async ({doc, editor, libPath, command}) => {
+        const rust = createRustStdioParityClient(process.cwd(), {
+          prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+        });
+        const previous = mocks.evaluateRust;
+        mocks.evaluateRust = rust.evaluateInput;
+        try {
+          mocks.showQuickPick.mockImplementation(async (items: readonly { label: string }[]) =>
+            items.find(item => item.label === "Destination"));
+          mocks.showWarningMessage.mockImplementation(async (...args: unknown[]) => {
+            if (action === "dependency drift") await writeFile(libPath, savedLibrary + "// changed\n");
+            if (action === "tab departed") {
+              mocks.activeTabColumn = 2;
+              for (const listener of mocks.tabGroupListeners) listener();
+              mocks.activeTabColumn = 1;
+              for (const listener of mocks.tabGroupListeners) listener();
+            }
+            return action === "cancel" ? undefined : args[2];
+          });
+          await command();
+          expect(mocks.showWarningMessage).toHaveBeenCalledWith(
+            "Geometry is unchanged, but overlap order changes.",
+            expect.objectContaining({ modal: true, detail: expect.stringMatching(/One.+Rail.+Travel[\s\S]+Two.+Rail.+Travel/) }),
+            "Move with these order changes"
+          );
+          const detail = (mocks.showWarningMessage.mock.calls[0]?.[1] as { detail?: string } | undefined)?.detail;
+          expect(detail).toMatch(/One.*Pieces\.Whole.*Travel/);
+          if (formal) {
+            expect(detail).toMatch(/SVG SOut \/ G1.*Rail.*Travel/);
+            expect(detail).toMatch(/Print POut \/ G2.*Rail.*Travel/);
+          }
+          if (action !== "confirm" && !formal) {
+            expect(editor.edit).not.toHaveBeenCalled();
+            expect(doc.getText()).toBe(text);
+            return;
+          }
+          expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+          const edits = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
+            [doc.offsetAt(range.start), doc.offsetAt(range.end), replacement] as const).sort((a,b) => b[0] - a[0]);
+          const actual = edits.reduce((source, [from, to, value]) => source.slice(0, from) + value + source.slice(to), text);
+          expect(actual.indexOf(moving)).toBeLessThan(actual.indexOf("  group Between {"));
+          expect(actual).toContain("from: Destination::Travel#end");
+        } finally {
+          mocks.evaluateRust = previous;
+          await rust.dispose();
+        }
+      }, text, true, { focus: moving.trimStart(), name: "Travel", type: "line", library: savedLibrary });
+    }
+  );
+
   it.each(["safe", "nonadjacent", "foreign destination", "saved dependency changed"] as const)(
     "#2638 registered authored from point: %s", async scenario => {
       const nonadjacent = scenario === "nonadjacent";

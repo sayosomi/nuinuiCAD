@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import {
   planMoveElementReferenceProof,
+  prepareStaticSegmentOrderChange,
   queryMoveElementDestinations,
   queryMoveElementSource,
   type MoveElementRefusal,
@@ -16,6 +17,8 @@ import {
 import { nativeShowQuickPick } from "./nativeQuickInput";
 import { isWritableNuiSourceEditor } from "./sourceEditorAvailability";
 import { normalizedOffsetFromRaw, normalizedSourceFor, rawOffsetFromNormalized } from "./sourceOffsetAdapter";
+import { verifyStaticSegmentMove, type StaticSegmentFormalAuthority } from "./staticSegmentMoveCommandProof";
+import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { applySourceLineSplices } from "./textDocumentLineSplices";
 
 export const VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID = "nuinuiCAD.moveElementToGroup";
@@ -27,8 +30,11 @@ type MoveElementToGroupHost = {
   languageAnalysisSessionFor: (document: vscode.TextDocument) => NuiLanguageAnalysisSession;
   displayLanguageFor: () => string;
   apply?: typeof applySourceLineSplices;
+  transport?: RustEvaluationTransport;
+  canProveCanvasOrder?: (document: vscode.TextDocument) => boolean;
   readModuleAuthority?: (document: vscode.TextDocument) => Promise<{
     compiled: CompiledDslDocument; sourceRevision: number; isCurrent: () => boolean; verify: () => Promise<boolean>;
+    formal?: (candidate: CompiledDslDocument) => StaticSegmentFormalAuthority;
   } | null>;
 };
 
@@ -45,7 +51,9 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
   languageAnalysisSessionFor,
   displayLanguageFor,
   apply = applySourceLineSplices,
-  readModuleAuthority
+  readModuleAuthority,
+  transport,
+  canProveCanvasOrder
 }: MoveElementToGroupHost): vscode.Disposable => {
   let running = false;
   return vscode.commands.registerCommand(VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID, async () => {
@@ -59,6 +67,18 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       return;
     }
     running = true;
+    const initialGroup = vscode.window.tabGroups.activeTabGroup;
+    const initialTab = initialGroup.activeTab;
+    let departed = false;
+    const observe = () => {
+      if (activeSourceEditor() !== editor || vscode.window.tabGroups.activeTabGroup !== initialGroup ||
+          initialGroup.activeTab !== initialTab) departed = true;
+    };
+    const focusObservers = [
+      vscode.window.onDidChangeActiveTextEditor(observe),
+      vscode.window.tabGroups.onDidChangeTabs(observe),
+      vscode.window.tabGroups.onDidChangeTabGroups(observe)
+    ];
     try {
       const document = editor.document;
       const version = document.version;
@@ -154,11 +174,57 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       if (!choices.includes(picked) || !current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();
       let refusal: MoveElementRefusal | undefined;
       let detail: MoveElementRefusalDetail | undefined;
-      const plan = planMoveElementReferenceProof(source, compiled, target, picked.destination.id, (reason, site) => {
+      const ordinary = planMoveElementReferenceProof(source, compiled, target, picked.destination.id, (reason, site) => {
         refusal = reason;
         detail = site;
       });
+      const orderChange = !ordinary && refusal === "module-execution" && picked.destination.id !== null &&
+        moduleAuthority?.formal && transport && canProveCanvasOrder?.(document)
+        ? prepareStaticSegmentOrderChange(source, compiled, target, picked.destination.id) : null;
+      const plan = ordinary ?? orderChange;
       if (!plan) return warnRefusal(refusal, detail);
+      const orderCurrent = () => {
+        observe();
+        return !departed && current() && editor.selections.length === 1 && editor.selection.isEmpty &&
+          normalizedOffsetFromRaw(raw, document.offsetAt(editor.selection.active)) === caret &&
+          canProveCanvasOrder?.(document) === true;
+      };
+      if (orderChange) {
+        const proof = await verifyStaticSegmentMove(orderChange, transport!, orderCurrent, moduleAuthority!.formal!(orderChange.candidate));
+        if (proof.kind === "rejected") {
+          if (proof.stage === "stale") return stale();
+          const reasons = {
+            runtime: ["a calculation, transformation stage, or presentation could not be preserved", "計算結果・加工段階・表示設定のいずれかを維持できません"],
+            canvas: ["the affected Canvas figures or their order could not be verified", "Canvasで影響を受ける図形やその順序を確認できません"],
+            output: ["the SVG or print result could not be verified", "SVG・印刷の結果を維持できることを確認できません"]
+          } as const;
+          const [en, jp] = reasons[proof.stage];
+          const name = compiled.statements[target.statementIndex]?.name ?? "";
+          warn(`Cannot move “${name}”: ${en}. Nothing was changed.`, `「${name}」を移動できません。${jp}。変更はありません。`);
+          return;
+        }
+        if (!orderCurrent() || !await moduleAuthority!.verify() || !orderCurrent()) return stale();
+        if (proof.canvas.length || proof.formal.length) {
+          const proceed = ja ? "順序の変更を確認して移動" : "Move with these order changes";
+          const lines = [
+            ...proof.canvas.map(({ front, back, layers, fillCanAffectOverlap }) => ja
+              ? `Canvas：${front} が ${back} より手前（両方が表示され、重なった場合。レイヤー：${layers.join("、")}${fillCanAffectOverlap ? "。塗り表示にも依存" : ""}）`
+              : `Canvas: ${front} in front of ${back} if both are visible and overlap. Layers: ${layers.join(", ")}${fillCanAffectOverlap ? "; also depends on fill display" : ""}.`),
+            ...proof.formal.map(({ front, back, kind, outputName, placement }) => ja
+              ? `${kind === "svg" ? "SVG" : "印刷"} ${outputName} / ${placement}：${front} が ${back} より手前（重なった場合）`
+              : `${kind === "svg" ? "SVG" : "Print"} ${outputName} / ${placement}: ${front} in front of ${back} if they overlap.`)
+          ];
+          if (proof.canvas.length) lines.push(ja
+            ? "通常の選択では、同じ種類の当たり方で両方が候補に入る場合に順序が変わります。候補に入るかは縮尺とクリック位置で変わります。"
+            : "For normal selection, priority can change when both are candidates in the same hit category. Candidacy depends on zoom and pointer position.");
+          const answer = await vscode.window.showWarningMessage(
+            ja ? "図形の形は変わりませんが、重なり順が変わります。" : "Geometry is unchanged, but overlap order changes.",
+            { modal: true, detail: lines.join("\n") }, proceed
+          );
+          if (answer !== proceed) return;
+        }
+        if (!orderCurrent() || !await moduleAuthority!.verify() || !orderCurrent()) return stale();
+      }
       const runtimeIds = target.runtimeElementIds ?? [target.elementId];
       const layersBefore = runtimeIds.map(id => layerFor(compiled!, id));
       const layersAfter = runtimeIds.map(id => layerFor(plan.candidate, id));
@@ -172,6 +238,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         warn("The effective Layer could not be verified. Nothing was changed.", "適用されるレイヤーを確認できませんでした。変更はありません。");
         return;
       }
+      if (first && orderChange) return warnRefusal("drawing-gate");
       if (first) {
         const { before: layerBefore, after: layerAfter } = first;
         const proceed = ja ? "移動する" : "Move";
@@ -183,10 +250,12 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         if (answer !== proceed) return;
       }
       if (!current() || (moduleAuthority && !await moduleAuthority.verify()) || !current()) return stale();
+      if (orderChange && !orderCurrent()) return stale();
       const expected = applyLineSplices(raw, plan.splices);
       if (normalizedSourceFor(expected) !== plan.candidateSource.normalizedSource) return stale();
       if (!(await apply(editor, version, raw, plan.splices, expected))) return stale();
     } finally {
+      for (const observer of focusObservers) observer?.dispose();
       running = false;
     }
   });

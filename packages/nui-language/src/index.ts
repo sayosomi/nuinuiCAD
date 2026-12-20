@@ -209,6 +209,7 @@ export {
   queryMoveElementSource,
   queryMoveElementDestinations,
   planMoveElementReferenceProof,
+  prepareStaticSegmentOrderChange,
   type MoveElementSource,
   type MoveElementDestination,
   type MoveElementRefusal,

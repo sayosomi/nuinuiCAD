@@ -1,0 +1,380 @@
+import type { TypedDependencyEndpoint, TypedTransformationDependency } from "../scalars/typedDependencyGraph";
+import type { ElementId } from "../types/geometry";
+import type { CompiledDslDocument } from "./dslDocument";
+import type { DslStatement } from "./dslTypes";
+import {
+  collidingChildRootStage,
+  transformationPrefixName,
+  transformationStageKey,
+  type TransformationRecipe
+} from "./transformationRecipes";
+
+type TransformProofInput = Pick<CompiledDslDocument, "document" | "moduleMaterialization" |
+  "moduleRuntimeContext" | "runtimeTransformationRecipes" | "transformationRecipes" | "typedDependencyGraph">;
+
+type Refusal = "scope" | "graph" | "occurrence" | "execution-order" | "stage-producer" | "dependency";
+
+type SegmentMovePrecondition =
+  | { kind: "rejected"; reason: Refusal }
+  | {
+      kind: "requires-runtime-proof";
+      moved: readonly ElementId[];
+      snapshots: { before: CompiledDslDocument; after: CompiledDslDocument };
+      /** Native snapshot stage keys are positional. Only this compiler
+       * correspondence may rename them when comparing Rust results. */
+      stageIdentity: {
+        before: ReadonlyMap<string, string>;
+        after: ReadonlyMap<string, string>;
+      };
+      orderCrossings: ReadonlyArray<{
+        moved: ElementId;
+        other: ElementId;
+        movedWasBefore: boolean;
+      }>;
+    };
+
+/** Compare only compiler-owned JSON data. Unexpected runtime values are
+ * not a premise for admitting a Source edit. */
+const key = (input: unknown): string => {
+  const encode = (value: unknown): unknown => {
+    if (value === null) return ["null"];
+    if (value === undefined) return ["undefined"];
+    if (typeof value === "boolean" || typeof value === "string") return [typeof value, value];
+    if (typeof value === "number" && Number.isFinite(value)) return ["number", Object.is(value, -0) ? "-0" : value];
+    if (Array.isArray(value)) return ["array", value.map(encode)];
+    if (typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) throw Error("non-canonical value");
+    const entries = Object.entries(value).filter(([, item]) => item !== undefined);
+    return ["record", entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, item]) => [name, encode(item)])];
+  };
+  return JSON.stringify(encode(input));
+};
+
+const unique = <T, K>(items: readonly T[], keyFor: (item: T) => K): Map<K, T> => {
+  const map = new Map<K, T>();
+  for (const item of items) {
+    const id = keyFor(item);
+    if (map.has(id)) throw Error("non-unique occurrence");
+    map.set(id, item);
+  }
+  return map;
+};
+
+const requireEvidence = (condition: unknown): void => {
+  if (!condition) throw Error("missing compiler evidence");
+};
+
+type StageKey = ReadonlyArray<string | { readonly producer: string; readonly alias: boolean }>;
+const rawStageKey = (owner: ElementId, occurrence: string | undefined, path: readonly string[]) =>
+  key([owner, occurrence, path]);
+
+/**
+ * Stage numbers are physical positions, not an equality oracle for an
+ * anonymous checkpoint. Only a uniquely published concrete checkpoint may
+ * correspond across two compiler snapshots. Named stages and both base/final
+ * remain literal and their incoming/outgoing edges must still match.
+ */
+const canonicalTransformationEvidence = (compiled: TransformProofInput) => {
+  const graph = compiled.typedDependencyGraph;
+  const materialization = compiled.moduleMaterialization;
+  const context = compiled.moduleRuntimeContext;
+  const elements = compiled.document?.elements;
+  if (!graph || graph.cycles.length || !materialization || !context?.valid || !elements) return null;
+  const recipes = compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? [];
+  const plans = graph.transformationPlans;
+  requireEvidence(plans.length === recipes.length);
+
+  const runtimeElements = unique(elements, item => item.id);
+  const instanceForPath = unique(
+    materialization.executionStatements.filter(entry => entry.type === "moduleInstance"),
+    entry => key(entry.runtimeInstancePath)
+  );
+  const planAt = unique(plans, plan => plan.recipeIndex);
+  const recipeId = (recipe: TransformationRecipe) => {
+    const path = recipe.runtimeInstancePath ?? [];
+    const instance = path.length > 0 ? instanceForPath.get(key(path)) : undefined;
+    const definition = instance?.origin?.moduleDefinitionIdentity;
+    if (path.length > 0 && !definition) throw Error("unknown recipe instance");
+    const sourceDocument = context.documentFor(definition?.documentId ?? context.rootDocumentId);
+    const author = sourceDocument?.statements[recipe.sourceStatementIndex];
+    requireEvidence(recipe.sourceStatementId && author?.kind === "transformation" &&
+      sourceDocument?.statementIdByStatementIndex.get(recipe.sourceStatementIndex) === recipe.sourceStatementId);
+    requireEvidence(recipe.targets.length &&
+      recipe.targets.every(target => runtimeElements.has(target.ownerId)));
+    return key([definition, path, sourceDocument?.documentId, recipe.sourceStatementId, recipe.construction,
+      recipe.targets.map(target => [target.ownerId, target.occurrenceIndex, target.endpointKey])]);
+  };
+  const identities = recipes.map(recipeId);
+  requireEvidence(new Set(identities).size === recipes.length);
+  const idByRuntimeRecipe = unique(recipes.map((recipe, index) => ({ recipe, identity: identities[index]! })), pair => pair.recipe.id);
+  const producers = new Map<string, Set<string>>();
+  const addPublished = (dependency: TypedTransformationDependency, identity: string) => {
+    const k = rawStageKey(dependency.ownerId, dependency.occurrenceIndex, dependency.stagePath);
+    const existing = producers.get(k) ?? new Set<string>();
+    existing.add(identity);
+    producers.set(k, existing);
+  };
+  for (const [index, recipe] of recipes.entries()) {
+    const plan = planAt.get(index);
+    if (!plan || plan.recipeId !== recipe.id || plan.statementIndex !== recipe.sourceStatementIndex)
+      throw Error("inconsistent recipe plan");
+    requireEvidence(plan.outputStages.every(output => plan.ownerIds.includes(output.ownerId)));
+    for (const output of plan.outputStages) {
+      const last = output.stagePath.at(-1);
+      if ((last === recipe.stageName && last === transformationPrefixName(recipe.sourceStatementIndex)) ||
+          (last !== undefined && last === collidingChildRootStage(recipe, output.ownerId, recipes))) {
+        addPublished(output, identities[index]!);
+      }
+    }
+  }
+
+  const canonicalStage = (owner: ElementId, occurrence: string | undefined, path: readonly string[]): StageKey => {
+    requireEvidence(runtimeElements.has(owner));
+    return path.map((part, index) => {
+      if (!part.startsWith("$prefix:") && !part.startsWith("$recipe-prefix:")) return part;
+      const matches = producers.get(rawStageKey(owner, occurrence, path.slice(0, index + 1)));
+      if (matches?.size !== 1) throw Error("unproved stage producer");
+      return { producer: [...matches][0]!, alias: part.startsWith("$recipe-prefix:") };
+    });
+  };
+  const dependency = (item: TypedTransformationDependency) =>
+    [item.ownerId, item.occurrenceIndex, canonicalStage(item.ownerId, item.occurrenceIndex, item.stagePath)];
+  const branches = (recipe: TransformationRecipe) =>
+    recipe.targets.map(target => `${target.ownerId}\u0000${target.stagePath.join(".")}`);
+  const canonicalEndpoint = (endpoint: TypedDependencyEndpoint) => {
+    if (endpoint.kind === "geometry-stage") {
+      requireEvidence(endpoint.id === `${endpoint.ownerId}\u0000${endpoint.occurrenceIndex ?? "*"}\u0000${endpoint.stagePath.join(".")}`);
+      return [endpoint.kind, dependency(endpoint)];
+    }
+    if (endpoint.kind === "transformation-recipe") {
+      if (!endpoint.id.startsWith("recipe:")) throw Error("non-canonical recipe endpoint");
+      const pair = idByRuntimeRecipe.get(endpoint.id.slice("recipe:".length));
+      if (!pair || pair.recipe.targets[0]?.ownerId !== endpoint.ownerId ||
+          endpoint.branchKey !== branches(pair.recipe).join("|")) throw Error("unproved recipe endpoint");
+      return [endpoint.kind, pair.identity, endpoint.ownerId];
+    }
+    if (endpoint.kind === "missing") throw Error("unresolved dependency");
+    const { statementIndex: _position, ...same } = endpoint;
+    return same;
+  };
+  const canonicalPlans = plans.map(plan => {
+    const recipe = recipes[plan.recipeIndex]!;
+    const expectedBranches = branches(recipe);
+    requireEvidence(plan.branchKey === expectedBranches.join("|") &&
+      (plan.branchKeys === undefined || key(plan.branchKeys) === key(expectedBranches)));
+    return key([
+      identities[plan.recipeIndex], plan.ownerIds,
+      plan.prerequisites.map(dependency), plan.argumentDependencies.map(dependency),
+      plan.scalarPrerequisites, plan.geometryValuePrerequisites,
+      plan.predecessorRecipeIndices.map(index => {
+        requireEvidence(index < plan.recipeIndex && identities[index] !== undefined);
+        return identities[index];
+      }),
+      plan.outputStages.map(dependency), recipe.enabled,
+      // Do not strip or guess a stage encoded in a value AST. The typed
+      // dependencies above own the permitted positional normalization;
+      // further equivalences in this payload must have their own proof.
+      recipe.operation,
+      recipe.targets.map(target => [dependency(target), target.endpointKey])
+    ]);
+  });
+  const canonicalEdges = graph.edges.map(edge => {
+    requireEvidence(!edge.reason);
+    return key([edge.kind, canonicalEndpoint(edge.from), canonicalEndpoint(edge.to),
+      edge.requiredness, edge.activation]);
+  }).sort();
+  const stageIdentity = new Map<string, string>();
+  const publishIdentity = (stage: TypedTransformationDependency) => {
+    const raw = transformationStageKey(stage.ownerId, stage.occurrenceIndex, stage.stagePath);
+    const identity = key(dependency(stage));
+    const prior = stageIdentity.get(raw);
+    requireEvidence(prior === undefined || prior === identity);
+    stageIdentity.set(raw, identity);
+  };
+  for (const plan of plans) plan.outputStages.forEach(publishIdentity);
+  for (const edge of graph.edges) {
+    if (edge.from.kind === "geometry-stage") publishIdentity(edge.from);
+    if (edge.to.kind === "geometry-stage") publishIdentity(edge.to);
+  }
+  return { identities, plans: canonicalPlans, edges: canonicalEdges, stageIdentity };
+};
+
+const statementIndex = (document: CompiledDslDocument, id: string) =>
+  document.statementMap?.statementIndexByStatementId?.get(id);
+
+const staticGroupParents = (document: CompiledDslDocument, groupIndex: number): string[] | null => {
+  const trail: string[] = [];
+  let index: number | undefined = groupIndex;
+  while (index !== undefined) {
+    const statement: DslStatement | undefined = document.statements[index];
+    const id = document.statementMap?.statementIdByStatementIndex?.get(index);
+    if (!id || !statement?.name) return null;
+    trail.push(id);
+    if (statement.kind === "moduleDefinition") return statement.enclosing === null ? trail : null;
+    if (statement.kind !== "group" || statement.enclosing?.branch !== "then" ||
+        statement.enclosing.statementIndex >= index) return null;
+    index = statement.enclosing.statementIndex;
+  }
+  return null;
+};
+
+const ordinarySegment = (
+  statement: DslStatement | undefined
+): statement is Extract<DslStatement, { kind: "element" }> =>
+  statement?.kind === "element" && statement.category === "line" && statement.type === "line" &&
+  statement.construction === "segment" && Boolean(statement.name) &&
+  !statement.exported && !statement.opensBlock && !statement.extractPart;
+
+type StaticSegmentMoveInput = {
+  // These IDs are the result of the ordinary planner's target/destination
+  // lookup and source-preserving position and reference rewrites. This
+  // comparison does not generate any candidate text or resolve names.
+  statementId: string;
+  destinationId: string;
+  moduleId: string;
+  movedRuntimeIds: readonly ElementId[];
+};
+
+/**
+ * Invoked only on the stock planner's provisional whole Source candidate.
+ * Never substitutes for its lexical occurrence, diagnostics or output-owner
+ * checks. A passing result is NOT authority to write: native evaluation,
+ * activity, presentation, formal outputs and freshness are separate gates.
+ * This private component is deliberately not wired into the command yet.
+ */
+export const proveStaticSiblingSegmentMovePreconditions = (
+  before: CompiledDslDocument,
+  after: CompiledDslDocument,
+  input: StaticSegmentMoveInput
+): SegmentMovePrecondition => {
+  const reject = (reason: Refusal): SegmentMovePrecondition => ({ kind: "rejected", reason });
+  let failed: Refusal = "scope";
+  try {
+    const priorIndex = statementIndex(before, input.statementId);
+    const nextIndex = statementIndex(after, input.statementId);
+    const destination = statementIndex(before, input.destinationId);
+    const nextDestination = statementIndex(after, input.destinationId);
+    if (priorIndex === undefined || nextIndex === undefined || destination === undefined || nextDestination === undefined)
+      return reject("scope");
+    const priorStatement = before.statements[priorIndex];
+    const nextStatement = after.statements[nextIndex];
+    if (!ordinarySegment(priorStatement) || !ordinarySegment(nextStatement) || priorStatement.name !== nextStatement.name ||
+        priorStatement.enclosing?.branch !== "then" || nextStatement.enclosing?.branch !== "then" ||
+        nextStatement.enclosing.statementIndex !== nextDestination) return reject("scope");
+    const origin = staticGroupParents(before, priorStatement.enclosing.statementIndex);
+    const dest = staticGroupParents(before, destination);
+    const nextTrail = staticGroupParents(after, nextDestination);
+    if (!origin || !dest || !nextTrail || origin.length < 2 || dest.length < 2 ||
+        origin[0] === dest[0] || origin.at(-1) !== input.moduleId ||
+        key(origin.slice(1)) !== key(dest.slice(1)) || key(dest) !== key(nextTrail)) return reject("scope");
+    if (after.statements.some((statement, index) => index > nextIndex && statement.kind !== "blockEnd" &&
+        statement.enclosing?.statementIndex === nextDestination)) return reject("scope");
+
+    failed = "graph";
+    const oldContext = before.moduleRuntimeContext;
+    const newContext = after.moduleRuntimeContext;
+    if (!oldContext?.valid || !newContext?.valid || oldContext.rootDocumentId !== newContext.rootDocumentId ||
+        !oldContext.graph.valid || !newContext.graph.valid ||
+        oldContext.graph.rootSource.normalizedSource !== before.spans.sourceMap.source ||
+        newContext.graph.rootSource.normalizedSource !== after.spans.sourceMap.source ||
+        oldContext.graph.rootSource.sourceRevision !== before.spans.sourceMap.sourceRevision ||
+        newContext.graph.rootSource.sourceRevision !== after.spans.sourceMap.sourceRevision ||
+        key([...oldContext.graph.dependencyFingerprints].sort()) !==
+          key([...newContext.graph.dependencyFingerprints].sort())) return reject("graph");
+
+    failed = "occurrence";
+    const oldPlan = before.moduleMaterialization;
+    const newPlan = after.moduleMaterialization;
+    const oldElements = before.document?.elements;
+    const newElements = after.document?.elements;
+    if (!oldPlan || !newPlan || !oldElements || !newElements ||
+        oldPlan.rootDocumentId !== oldContext.rootDocumentId || newPlan.rootDocumentId !== newContext.rootDocumentId)
+      return reject("occurrence");
+    const oldRows = unique(oldPlan.executionStatements, row => row.runtimeElementId);
+    const newRows = unique(newPlan.executionStatements, row => row.runtimeElementId);
+    const oldById = unique(oldElements, element => element.id);
+    const newById = unique(newElements, element => element.id);
+    if (oldRows.size !== newRows.size || oldById.size !== newById.size ||
+        [...oldById].some(([id, element]) => newById.get(id)?.type !== element.type)) return reject("occurrence");
+    const moved = new Set(input.movedRuntimeIds);
+    if (!moved.size || moved.size !== input.movedRuntimeIds.length) return reject("occurrence");
+    const isSourceOccurrence = (row: typeof oldPlan.executionStatements[number]) =>
+      row.origin?.kind === "moduleBody" && row.origin.sourceDocumentId === oldContext.rootDocumentId &&
+      row.origin.moduleDefinitionStatementId === input.moduleId && row.origin.sourceStatementId === input.statementId;
+    const occurrences = (table: typeof oldPlan) =>
+      table.executionStatements.filter(isSourceOccurrence).map(row => row.runtimeElementId).sort();
+    if (key(occurrences(oldPlan)) !== key([...moved].sort()) || key(occurrences(newPlan)) !== key([...moved].sort()))
+      return reject("occurrence");
+    const parentMatches = (
+      table: typeof oldPlan, row: typeof oldPlan.executionStatements[number], groupId: string
+    ) => {
+      const owner = row.parentGroupId ? table.originByRuntimeElementId.get(row.parentGroupId) : undefined;
+      return owner?.kind === "moduleBody" && owner.sourceStatementId === groupId &&
+        owner.sourceDocumentId === oldContext.rootDocumentId && owner.moduleDefinitionStatementId === input.moduleId &&
+        row.sourceBlockChild && row.runtimeInstancePath?.length &&
+        key(row.runtimeInstancePath) === key(owner.runtimeInstancePath);
+    };
+    const paths = new Set<string>();
+    for (const id of moved) {
+      const old = oldRows.get(id);
+      const next = newRows.get(id);
+      if (!old || !next || old.type !== "line" || !parentMatches(oldPlan, old, origin[0]!) ||
+          !parentMatches(newPlan, next, input.destinationId)) return reject("occurrence");
+      paths.add(key(old.runtimeInstancePath));
+    }
+    if (paths.size !== moved.size) return reject("occurrence");
+
+    failed = "execution-order";
+    const signature = (plan: typeof oldPlan, row: typeof oldPlan.executionStatements[number]) => [
+      row.runtimeElementId, row.sourceStatementId, row.type, row.instancePath, row.runtimeInstancePath, row.runtimeIdentity,
+      row.conditionalBranch, moved.has(row.runtimeElementId) ? null : [row.parentGroupId, row.sourceBlockChild],
+      plan.sourceExecutionPositionByRuntimeElementId.get(row.runtimeElementId),
+      row.origin?.sourceIdentity, row.origin?.moduleDefinitionIdentity, row.origin?.callerModuleDefinitionIdentity
+    ];
+    for (const [id, previous] of oldRows) {
+      const next = newRows.get(id);
+      if (!next || key(signature(oldPlan, previous)) !== key(signature(newPlan, next))) return reject("execution-order");
+    }
+    const clock = (plan: typeof oldPlan) => key([...plan.sourceExecutionPositionByRuntimeElementId].sort());
+    if (clock(oldPlan) !== clock(newPlan)) return reject("execution-order");
+    const snapshot = (plan: typeof oldPlan) =>
+      plan.instanceBaseGeometrySnapshots.map(row =>
+        [row.instanceId, row.endRuntimeIndex, row.instancePath,
+          row.descendantIds.filter(id => !moved.has(id)),
+          row.descendantIds.filter(id => moved.has(id)).sort()]);
+    if (key(snapshot(oldPlan)) !== key(snapshot(newPlan))) return reject("execution-order");
+    const withoutMoved = (list: readonly { id: ElementId }[]) => list.map(item => item.id).filter(id => !moved.has(id));
+    if (key(withoutMoved(oldElements)) !== key(withoutMoved(newElements))) return reject("execution-order");
+
+    failed = "stage-producer";
+    const oldGraph = canonicalTransformationEvidence(before);
+    const newGraph = canonicalTransformationEvidence(after);
+    if (!oldGraph || !newGraph || key(oldGraph.identities) !== key(newGraph.identities) ||
+        key(oldGraph.plans) !== key(newGraph.plans)) return reject("stage-producer");
+    if (key(oldGraph.edges) !== key(newGraph.edges)) return reject("dependency");
+
+    const oldRank = new Map(oldElements.map((element, rank) => [element.id, rank]));
+    const newRank = new Map(newElements.map((element, rank) => [element.id, rank]));
+    const reverses = (a: ElementId, b: ElementId) =>
+      oldRank.has(a) && oldRank.has(b) &&
+      ((oldRank.get(a)! < oldRank.get(b)!) !== (newRank.get(a)! < newRank.get(b)!));
+    // A different typed runtime reader/writer order is not paint-only.
+    // Stage endpoint IDs are graph node IDs, not runtime owner IDs.
+    const owner = (endpoint: TypedDependencyEndpoint) =>
+      "ownerId" in endpoint ? endpoint.ownerId : endpoint.kind === "element" ? endpoint.id : undefined;
+    if (before.typedDependencyGraph?.edges.some(edge => {
+      const a = owner(edge.from), b = owner(edge.to);
+      return a !== undefined && b !== undefined && (moved.has(a) || moved.has(b)) && reverses(a, b);
+    })) return reject("dependency");
+    const orderCrossings = [...moved].flatMap(id => oldElements.flatMap(other =>
+      !moved.has(other.id) && reverses(id, other.id)
+        ? [{ moved: id, other: other.id, movedWasBefore: oldRank.get(id)! < oldRank.get(other.id)! }]
+        : []
+    ));
+    return {
+      kind: "requires-runtime-proof", moved: [...moved], orderCrossings, snapshots: { before, after },
+      stageIdentity: { before: oldGraph.stageIdentity, after: newGraph.stageIdentity }
+    };
+  } catch {
+    return reject(failed);
+  }
+};

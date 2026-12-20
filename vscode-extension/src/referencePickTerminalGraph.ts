@@ -50,7 +50,8 @@ export const buildTerminalReferencePickGraph = async ({
 export const savedReferencePickGraphRebuilder = (
   originalGraph: MultiDocumentImportGraph<unknown>,
   declarationContributors?: readonly MultiDocumentDeclarationContributor<unknown>[],
-  stagedRootScalarReferenceRoles?: true
+  stagedRootScalarReferenceRoles?: true,
+  rootPurpose?: "formal-output"
 ) => {
   const source = originalGraph.rootSource;
   const edgeKey = (edge: MultiDocumentImportGraph<unknown>["edges"][number]) =>
@@ -64,7 +65,7 @@ export const savedReferencePickGraphRebuilder = (
   return async (normalizedSource: string, statementIds: ReadonlyMap<number, string>) => {
     const root = { ...source, normalizedSource, sourceRevision: source.sourceRevision + 1 };
     const candidateGraph = await buildMultiDocumentImportGraph({
-      root, declarationContributors, stagedAuthoredEndpoint: stagedRootScalarReferenceRoles,
+      root, rootPurpose, declarationContributors, stagedAuthoredEndpoint: stagedRootScalarReferenceRoles,
       rootStatementIdByStatementIndex: statementIds,
       savedDependencyStatementIdsForDocument: saved => originalGraph.nodes.get(saved.documentId)?.artifact.statementIdByStatementIndex,
       loader: {

@@ -17,6 +17,7 @@ import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logi
 import { modulePointArgumentMoveSites, modulePointExportMoveSites, type ModulePointMove } from "./dslMoveModulePointSites";
 import type { DslDiagnostic } from "./dslTypes";
 import type { OutputLayerSelector } from "../model/cadDocumentTypes";
+import { proveStaticSiblingSegmentMovePreconditions } from "./moduleSegmentMoveProof";
 
 type OrdinaryGroup = { id: string; name: string; statementIndex: number };
 type PhysicalReplacement = { from: number; to: number; text: string };
@@ -921,11 +922,12 @@ export type MoveElementRefusalDetail =
   | { kind: "compound-point-argument" | "point-argument"; from: number; label: string }
   | { kind: "public-point-reference"; from: number };
 
-export const planMoveElementReferenceProof = (
+const prepareMoveElement = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   target: MoveElementSource,
   destinationId: string | null,
+  permitSegmentCandidate: boolean,
   onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ) => {
   const reject = (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail): null => {
@@ -1055,7 +1057,13 @@ export const planMoveElementReferenceProof = (
   const runtimeRefusal = target.module
     ? moduleMoveRuntimeRefusal(compiled, projected.candidate, target, destinationId)
     : inheritedPresentationMatches(compiled, projected.candidate, target, moved) ? null : "drawing-gate";
-  if (runtimeRefusal) return reject(runtimeRefusal);
+  const segmentCandidate = permitSegmentCandidate && runtimeRefusal === "module-execution" &&
+      target.module && destinationId !== null && target.runtimeElementIds && !target.subtreeStatementIndices
+    ? proveStaticSiblingSegmentMovePreconditions(compiled, projected.candidate, {
+        statementId: target.statementId, destinationId, moduleId: target.module.id, movedRuntimeIds: target.runtimeElementIds
+      }) : undefined;
+  const runtimeProofRequired = segmentCandidate?.kind === "requires-runtime-proof" ? segmentCandidate : undefined;
+  if (runtimeRefusal && !runtimeProofRequired) return reject(runtimeRefusal);
   if (target.subtreeStatementIndices) {
     const layer = (document: CompiledDslDocument, index: number, useCandidate: boolean) => {
       const memberships = document.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
@@ -1088,7 +1096,11 @@ export const planMoveElementReferenceProof = (
   }
   const oldGraph = graphProof(compiled, Boolean(target.module));
   const newGraph = graphProof(projected.candidate, Boolean(target.module));
-  if (!oldGraph || !newGraph || oldGraph.length !== newGraph.length || oldGraph.some((edge, index) => edge !== newGraph[index])) return reject("dependent-operation");
+  // The narrow segment evidence matches every dependency and its concrete
+  // transformation producer by stable identity. The ordinary order-sensitive
+  // graph must still match for every other move.
+  if (!runtimeProofRequired && (!oldGraph || !newGraph || oldGraph.length !== newGraph.length ||
+      oldGraph.some((edge, index) => edge !== newGraph[index]))) return reject("dependent-operation");
   if (!preservesOutputOwners(compiled, projected)) return reject("dependent-operation");
   if (!preservesDiagnostics(compiled, projected, affectedStatements)) return reject("diagnostic");
   if (pointMove) {
@@ -1099,5 +1111,25 @@ export const planMoveElementReferenceProof = (
     }
   }
   const after = provedMoveOccurrences(projected.candidate);
-  return occurrencesMatch(before, after, rewritten, projected, pointMove) ? projected : reject("reference");
+  return occurrencesMatch(before, after, rewritten, projected, pointMove)
+    ? { projected, runtimeProofRequired } : reject("reference");
+};
+
+export const planMoveElementReferenceProof = (
+  source: SourceSnapshot,
+  compiled: CompiledDslDocument,
+  target: MoveElementSource,
+  destinationId: string | null,
+  onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
+) => prepareMoveElement(source, compiled, target, destinationId, false, onRefusal)?.projected ?? null;
+
+/** A candidate that still needs native runtime, presentation, output, and
+ * freshness evidence. It is not a plan that permits applying the edit. */
+export const prepareStaticSegmentOrderChange = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, target: MoveElementSource, destinationId: string,
+  onRefusal?: (reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
+) => {
+  const candidate = prepareMoveElement(source, compiled, target, destinationId, true, onRefusal);
+  return candidate?.runtimeProofRequired
+    ? { ...candidate.projected, preconditions: candidate.runtimeProofRequired } : null;
 };
