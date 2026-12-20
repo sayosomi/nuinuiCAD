@@ -34,12 +34,25 @@ export const proveModuleOnLineConstBindings = (
     origin.moduleDefinitionStatementId === owner && origin.instancePath.length === 1;
   const oldDraws = [...oldOrigins].filter(([, row]) => row.sourceStatementId === edit.statementId);
   const values = after.geometryValueProgram?.filter(row => row.sourceStatementId === edit.statementId) ?? [];
-  if (oldDraws.length !== 2 || values.length !== oldDraws.length ||
+  if (oldDraws.length === 0 || values.length !== oldDraws.length ||
       before.geometryValueProgram?.some(row => row.sourceStatementId === edit.statementId) ||
       [...newOrigins.values()].some(row => row.sourceStatementId === edit.statementId)) return null;
   const sourceReferences = (doc: LastGoodDslDocument, map: boolean) => {
     const out: string[] = [];
-    let reads = 0;
+    const readerBySpan = new Map<string, number | null>();
+    for (const [index, statement] of doc.statements.entries()) {
+      if (statement.kind !== "element" || statement.construction !== "offset" ||
+          statement.type !== "offsetPoint" || statement.extractPart ||
+          statement.enclosing?.statementIndex !== ownerIndex) continue;
+      const args = statement.attrs.filter(arg => arg.key === "from");
+      const span = args[0]?.physicalSpan;
+      const segment = span?.segments[0];
+      if (args.length !== 1 || args[0]?.value !== source.name ||
+          span?.sourceRevision !== doc.spans.sourceMap.sourceRevision || span?.segments.length !== 1 || !segment) continue;
+      const key = `${segment.from}:${segment.to}`;
+      readerBySpan.set(key, readerBySpan.has(key) ? null : index);
+    }
+    const reads = new Set<number>();
     const delta = edit.newText.length - edit.expectedText.length;
     for (const occurrence of createDslSemanticOccurrenceIndex(doc, doc.bindingAnalysis).occurrences) {
       const identity = occurrence.identity;
@@ -49,14 +62,16 @@ export const proveModuleOnLineConstBindings = (
       if (target) {
         if (occurrence.kind !== "reference" ||
             doc.spans.sourceMap.source.slice(occurrence.from, occurrence.to) !== source.name) return null;
-        reads++;
+        const reader = readerBySpan.get(`${occurrence.from}:${occurrence.to}`);
+        if (reader === null || reader === undefined || reads.has(reader)) return null;
+        reads.add(reader);
       }
       if (map && occurrence.from < edit.to && occurrence.to > edit.from) return null;
       const shift = map && occurrence.from >= edit.to ? delta : 0;
       out.push(JSON.stringify([occurrence.from + shift, occurrence.to + shift, occurrence.kind,
         dslSemanticIdentityKey(identity)]));
     }
-    return reads === 1 ? out.sort() : null;
+    return { occurrences: out.sort(), readers: [...reads] };
   };
   const refs = sourceReferences(before, true);
   if (!refs || !equal(refs, sourceReferences(after, false))) return null;
@@ -126,34 +141,38 @@ export const proveModuleOnLineConstBindings = (
         !sameOrigin(guide, newOrigins.get(endpoint.elementId))) return null;
     const consumers = [...oldElements.values()].filter(e => e.type === "offsetPoint" &&
       e.fromPoint?.mode === "reference" && e.fromPoint.pointId === drawableId);
-    if (consumers.length !== 1) return null;
-    const read = consumers[0]!, readId = read.id;
-    const readOwner = oldOrigins.get(readId);
-    const readSource = readOwner && before.statements[readOwner.sourceStatementIndex];
-    const newRead = newElements.get(readId);
-    if (!sameOwner(readOwner) || !equal(readOwner?.instancePath, origin.instancePath) ||
-        readSource?.enclosing?.statementIndex !== ownerIndex ||
-        newRead?.type !== "offsetPoint" || !sameOrigin(readOwner, newOrigins.get(readId)) ||
-        oldInputs.has(readId) || newInputs.get(readId)?.size !== 1 ||
-        !equal(newInputs.get(readId)?.get("fromPoint"), { kind: "geometryValue",
-          occurrence: value.occurrence, geometryType: "point" })) return null;
+    if (consumers.length !== refs.readers.length) return null;
     // Lexical declaration order is not evaluation order. The exact runtime
     // owners, stage edges and value execution position below prove the order.
     if (!Number.isFinite(value.sourceExecutionPosition) ||
         newGraph.geometryValueExecutionPositionByOccurrence.get(valueKey) !== value.executionPosition) return null;
     const occurrence = (p: TypedDependencyEndpoint) => is(p, "module-occurrence", "module-occurrence:" + parent);
     const element = (p: TypedDependencyEndpoint) => is(p, "element", drawableId);
-    const consumer = (p: TypedDependencyEndpoint) => is(p, "element", readId);
     const immutable = (p: TypedDependencyEndpoint) => is(p, "geometry-value", valueKey);
     const guideFinal = (p: TypedDependencyEndpoint) => stage(p, endpoint.elementId, "final");
     const base = (p: TypedDependencyEndpoint) => stage(p, drawableId, "base");
     const final = (p: TypedDependencyEndpoint) => stage(p, drawableId, "final");
     if (!take(oldEdges, occurrence, element) || !take(oldEdges, element, guideFinal) ||
-        !take(oldEdges, consumer, final) || !take(oldEdges, base, element) || !take(oldEdges, final, base) ||
-        !take(newEdges, occurrence, immutable) || !take(newEdges, immutable, guideFinal) ||
-        !take(newEdges, consumer, immutable)) return null;
+        !take(oldEdges, base, element) || !take(oldEdges, final, base) ||
+        !take(newEdges, occurrence, immutable) || !take(newEdges, immutable, guideFinal)) return null;
+
+    const unread = new Set(refs.readers);
+    for (const { id: readId } of consumers) {
+      const readOwner = oldOrigins.get(readId);
+      const newRead = newElements.get(readId);
+      if (!readOwner || !sameOwner(readOwner) || !equal(readOwner.instancePath, origin.instancePath) ||
+          !unread.delete(readOwner.sourceStatementIndex) ||
+          readOwner.sourceStatementId !== before.statementMap.statementIdByStatementIndex?.get(readOwner.sourceStatementIndex) ||
+          newRead?.type !== "offsetPoint" || !sameOrigin(readOwner, newOrigins.get(readId)) ||
+          oldInputs.has(readId) || newInputs.get(readId)?.size !== 1 ||
+          !equal(newInputs.get(readId)?.get("fromPoint"), { kind: "geometryValue",
+            occurrence: value.occurrence, geometryType: "point" })) return null;
+      const consumer = (p: TypedDependencyEndpoint) => is(p, "element", readId);
+      if (!take(oldEdges, consumer, final) || !take(newEdges, consumer, immutable)) return null;
+      newInputs.delete(readId);
+    }
+    if (unread.size !== 0) return null;
     oldInputs.delete(drawableId);
-    newInputs.delete(readId);
     pairs.push({ drawableId, valueKey });
   }
   // Source locations shift with the header, but the other runtime owners
@@ -167,9 +186,10 @@ export const proveModuleOnLineConstBindings = (
     [...doc.document.sourceLayerMembershipsByElementId ?? []]
       .filter(([id]) => !pairs.some(pair => pair.drawableId === id))
       .map(entry => JSON.stringify(entry)).sort();
+  const orderedEdges = (edges: typeof oldEdges) => [...edges].map(e => JSON.stringify(e));
   return equal(memberships(before), memberships(after)) &&
     equal(inputKeys(oldInputs), inputKeys(newInputs)) &&
-    equal([...oldEdges].map(e => JSON.stringify(e)).sort(), [...newEdges].map(e => JSON.stringify(e)).sort()) &&
+    equal(orderedEdges(oldEdges), orderedEdges(newEdges)) &&
     equal(oldGraph.cycles, newGraph.cycles) && equal(oldGraph.transformationPlans, newGraph.transformationPlans)
     ? pairs : null;
 };

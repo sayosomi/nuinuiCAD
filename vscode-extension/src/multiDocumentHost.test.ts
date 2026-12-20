@@ -9964,9 +9964,28 @@ it("#2468 D3 registers the command against published caller roots and rechecks r
   }
 });
 
-it.each(["edit", "edit-no-import", "guide-later", "reader-earlier", "saved-changed", "direct-export", "unsupported-reader", "foreign-guide", "intersection"] as const)(
+it.each([
+  "edit", "edit-no-import", "guide-later", "reader-earlier", "two-readers",
+  "zero-readers", "many-readers", "many-readers-no-import", "many-readers-stale",
+  "extra-non-offset-reader", "extra-nested-reader", "qualified-reader", "conditional-instance",
+  "no-instance", "saved-changed", "direct-export", "unsupported-reader", "foreign-guide", "intersection"
+] as const)(
   "#2736 registered Module point conversion: %s", async mode => {
-    const positive = mode === "edit" || mode === "edit-no-import" || mode === "guide-later" || mode === "reader-earlier";
+    const positive = ["edit", "edit-no-import", "guide-later", "reader-earlier", "two-readers",
+      "zero-readers", "many-readers", "many-readers-no-import"].some(value => value === mode);
+    const many = mode.startsWith("many-readers") || [
+      "extra-non-offset-reader", "extra-nested-reader", "qualified-reader", "conditional-instance"
+    ].some(value => value === mode);
+    const saved = mode !== "edit-no-import" && mode !== "many-readers-no-import" && mode !== "zero-readers";
+    const stale = mode === "saved-changed" || mode === "many-readers-stale";
+    const instances = Array.from({ length: mode === "no-instance" ? 0 : mode === "zero-readers" ? 1 : many ? 3 : 2 },
+      (_, index) => ({ box: `Box${index + 1}`, name: `Occurrence${index + 1}`, x: 100 * index, y: 10 * index }));
+    const readers = Array.from({ length: mode === "zero-readers" ? 0 : many ? 7 : mode === "two-readers" ? 2 : 1 },
+      (_, index) => ({ name: index === 0 ? "Read" : `Read${index + 1}`, dx: index === 0 ? 2 : -index, dy: index === 0 ? 3 : -2 * index }));
+    const readerLine = ({ name, dx, dy }: typeof readers[number]) =>
+      `  point ${name} = offset(from: Mid, dx: ${dx}, dy: ${dy})`;
+    const outputs = readers.length ? readers.map(({ name }, index) => ({ reader: name, name: `Output${index + 1}` })) :
+      [{ reader: "base", name: "Output1" }];
     const dependencyPath = "/workspace/point-conversion-library.nui";
     const library = [
       "nui 1", "export module Marker(base: point) {",
@@ -9977,24 +9996,32 @@ it.each(["edit", "edit-no-import", "guide-later", "reader-earlier", "saved-chang
       ? "intersection(line1: Guide, line2: Cross)"
       : `onLine(from: ${target}, distance: 3.3(step: 0.1))`;
     const guide = "  line Guide = segment(start: base, end: Far)";
-    const read = "  point Read = offset(from: Mid, dx: 2, dy: 3)";
     const source = [
-      "nui 1", ...(mode === "edit-no-import" ? [] : ['import "./point-conversion-library.nui" as lib']),
+      "nui 1", ...(!saved ? [] : ['import "./point-conversion-library.nui" as lib']),
       "module Pattern(base: point) {",
       "  point Far = offset(from: base, dx: 20, dy: 0)",
       ...(mode === "guide-later" ? [] : [guide]),
-      ...(mode === "reader-earlier" ? [read] : []),
+      ...(mode === "reader-earlier" ? readers.map(readerLine) : []),
       ...(mode === "intersection" ? ["  line Cross = segment(start: (50, -100), end: (50, 100))"] : []),
       ...(mode === "foreign-guide" ? ["  instance Inlet = lib::Marker(base: base)"] : []),
       `  point Mid = ${initializer}`,
       ...(mode === "guide-later" ? [guide] : []),
-      ...(mode === "unsupported-reader" ? ["  line Output = segment(start: Mid, end: Far)"] :
-        [...(mode === "reader-earlier" ? [] : [read]), "  line Output = segment(start: Read, end: Far)"]),
-      `  export { Output, ${mode === "direct-export" ? "Mid," : ""} }`, "}",
-      ...(mode === "edit-no-import" ? [] : ["instance Separate = lib::Marker(base: (200, 20))"]),
-      "group Box1 {", "  instance One = Pattern(base: (0, 0))", "}",
-      "group Box2 {", "  instance Two = Pattern(base: (100, 10))", "}",
-      "layout Sheet {", "  place Box1(at: (0, 0))", "  place Box2(at: (0, 20))", "}",
+      ...(mode === "reader-earlier" || mode === "unsupported-reader" ? [] : readers.map(readerLine)),
+      ...outputs.map(({ reader, name }) =>
+        `  line ${name} = segment(start: ${mode === "unsupported-reader" ? "Mid" : reader}, end: Far)`),
+      ...(mode === "extra-non-offset-reader" ? ["  line Unhandled = segment(start: Mid, end: Far)"] : []),
+      ...(mode === "qualified-reader" ? ["  point Qualified = offset(from: module::Mid, dx: 1, dy: 1)"] : []),
+      ...(mode === "extra-nested-reader" ? ["  group Other {", "    point Nested = offset(from: Mid, dx: 1, dy: 1)", "  }"] : []),
+      `  export { ${outputs.map(row => row.name).join(", ")}, ${mode === "direct-export" ? "Mid," : ""} }`, "}",
+      ...(!saved ? [] : ["instance Separate = lib::Marker(base: (200, 20))"]),
+      ...instances.flatMap(({ box, name, x, y }, index) => {
+        const declaration = `  instance ${name} = Pattern(base: (${x}, ${y}))`;
+        return [`group ${box} {`, ...(mode === "conditional-instance" && index === 2 ?
+          ["  if (true) {", `  ${declaration}`, "  }"] : [declaration]), "}"];
+      }),
+      ...(instances.length ? [
+        "layout Sheet {", ...instances.map(({ box }, index) => `  place ${box}(at: (0, ${20 * index}))`), "}"
+      ] : ["group Empty {", "  point Origin = coordinate(x: 0, y: 0)", "}", "layout Sheet {", "  place Empty(at: (0, 0))", "}"]),
       "svg Vector(layout: Sheet, layers: [default])",
       "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 2)"
     ].join("\n");
@@ -10008,12 +10035,13 @@ it.each(["edit", "edit-no-import", "guide-later", "reader-earlier", "saved-chang
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     host.start();
     try {
-      const owner = mode === "edit-no-import" ? "local" : "multi-document";
+      const owner = saved ? "multi-document" : "local";
       await vi.waitFor(() => expect(host.diagnosticsStateFor(doc)).toMatchObject({ status: "current", owner }));
       const publication = host.captureReferenceSpellingPublication(doc, source);
       const compiled = publication?.owner === "multi-document" ? publication.compiled : publication?.moduleCompiled;
       const state = host.diagnosticsStateFor(doc);
-      if (!compiled || state.status !== "current") throw new Error("missing Graph");
+      if (!compiled || !isLastGoodDslDocument(compiled) || state.status !== "current") throw new Error("missing valid Graph");
+      expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
       const snapshot = state.owner === "multi-document" ? state.snapshot : null;
       const position = doc.positionAt(source.indexOf("Mid ="));
       const selection = { active: position, anchor: position };
@@ -10046,7 +10074,7 @@ it.each(["edit", "edit-no-import", "guide-later", "reader-earlier", "saved-chang
         transport: async input => {
           const payload = await rust.evaluateInput(input);
           requests.push(payload);
-          if (mode === "saved-changed" && requests.length === 2) {
+          if (stale && requests.length === 2) {
             mocks.files.set(dependencyPath, encoder.encode(library.replace("220", "221")));
           }
           return payload;
@@ -10060,12 +10088,13 @@ it.each(["edit", "edit-no-import", "guide-later", "reader-earlier", "saved-chang
           expect(edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
           expect(replace).toHaveBeenCalledTimes(1);
           expect(raw).toBe(source.replace("point Mid =", "const Mid: point ="));
-          expect(requests.map(payload => payload.computedGeometry.filter(row => row.name === "Mid").length)).toEqual([2, 0]);
+          expect(requests.map(payload => payload.computedGeometry.filter(row => row.name === "Mid").length)).toEqual([instances.length, 0]);
           for (const payload of requests) {
             expect(payload.errors).toEqual([]);
-            expect(payload.computedGeometry.filter(row => row.name === "Read")).toEqual([
-              expect.objectContaining({ x: 5.3, y: 3 }), expect.objectContaining({ x: 105.3, y: 13 })
-            ]);
+            for (const { name, dx, dy } of readers) {
+              expect(payload.computedGeometry.filter(row => row.name === name)).toEqual(instances.map(({ x, y }) =>
+                expect.objectContaining({ x: x + 3.3 + dx, y: y + dy })));
+            }
           }
           const semantic = verifyGeometryConstConversionSemantics(
             { normalizedSource: source, sourceRevision: compiled.spans.sourceMap.sourceRevision },
@@ -10077,7 +10106,7 @@ it.each(["edit", "edit-no-import", "guide-later", "reader-earlier", "saved-chang
             document.document.elements, buildEvaluationOptions({ compiledDocument: document, evaluationLimitIndex: undefined })
           ));
           const removed = new Set(change.pairs.map(pair => pair.drawableId));
-          expect(removed.size).toBe(2);
+          expect(removed.size).toBe(instances.length);
           expect([...tsResults[0]!.computedGeometry].filter(([id]) => !removed.has(id)))
             .toEqual([...tsResults[1]!.computedGeometry]);
           const formalPlans = ([change.before, change.candidate] as const).map((compiledDocument, index) =>
@@ -10085,11 +10114,15 @@ it.each(["edit", "edit-no-import", "guide-later", "reader-earlier", "saved-chang
               buildOutputPlan({ compiledDocument, output, evaluation: tsResults[index]! })));
           expect(formalPlans[0]).toHaveLength(2);
           expect(formalPlans[1]).toEqual(formalPlans[0]);
+          const rustPlans = ([change.before, change.candidate] as const).map((compiledDocument, index) =>
+            [...compiledDocument.document.svgOutputs, ...compiledDocument.document.printOutputs].map(output =>
+              buildOutputPlan({ compiledDocument, output, evaluation: evaluationPayloadToResult(requests[index]!) })));
+          expect(rustPlans).toEqual(formalPlans);
           expect(inverse).toHaveLength(1);
           inverse.pop()!();
         } else {
           expect(edit).not.toHaveBeenCalled();
-          expect(requests).toHaveLength(mode === "saved-changed" ? 2 : 0);
+          expect(requests).toHaveLength(stale ? 2 : 0);
         }
         expect(raw).toBe(source);
       } finally { feature.dispose(); }
