@@ -9923,11 +9923,12 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
-  it.each(["confirm", "stale Source", "Fill off after click", "stroke then Fill off"] as const)("#2763 selects the painted public occurrence: %s", async outcome => {
+  it.each(["confirm", "stale Source", "Fill off after click", "stroke then Fill off", "mixed overlap"] as const)("#2763 selects the painted public occurrence: %s", async outcome => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2763-")));
     const rootPath = join(directory, "root.nui"), libraryPath = join(directory, "lib.nui");
     const source = [
       "nui 1", 'import "./lib.nui" as Lib', "instance D = Lib::Seed()",
+      ...(outcome === "mixed overlap" ? ["line Outline = segment(start: (10, 20), end: (30, 20))"] : []),
       "line Other = segment(start: (70, 0), end: (80, 0))", "path Use = from(source: Other)"
     ].join("\n");
     const library = [
@@ -9955,9 +9956,11 @@ describe("VS Code production document lifecycle", () => {
     const restore = [
       vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
       vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
-      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-        x: 13, y: 9, width: 500, height: 400, top: 9, right: 513, bottom: 409, left: 13, toJSON: () => ({})
-      } as DOMRect),
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        return (this.classList.contains("canvas-viewport")
+          ? { x: 13, y: 9, width: 500, height: 400, top: 9, right: 513, bottom: 409, left: 13 }
+          : { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 }) as DOMRect;
+      }),
       vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
         get: (_target, name) => name === "isPointInPath" ? inside : name === "fill" ? fill :
           name === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
@@ -10046,6 +10049,27 @@ describe("VS Code production document lifecycle", () => {
         act(() => useCadUiStore.setState({ showCanvasFills: false }));
       } else expect(inside).toHaveBeenCalledWith(expect.any(TestPath), p.x, p.y, "nonzero");
       expect(edits).toEqual([]);
+      if (outcome === "mixed overlap") {
+        const options = screen.getAllByRole("option");
+        expect(options[0]).toHaveTextContent("Outline");
+        fireEvent.keyDown(window, { key: "ArrowDown" });
+        expect(options[1]).toHaveAttribute("aria-selected", "true");
+        act(() => useCadUiStore.setState({ showCanvasFills: false }));
+        await act(async () => {
+          fireEvent.keyDown(window, { key: "Enter" });
+          fireEvent.keyDown(window, { key: "Enter" });
+        });
+        expect(requests.filter(message => message.type === "referencePickResult" && message.status === "confirmed")).toEqual([]);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(source);
+        fireEvent.keyDown(window, { key: "ArrowDown" });
+        await act(async () => {
+          fireEvent.keyDown(window, { key: "Enter" });
+          fireEvent.keyDown(window, { key: "Enter" });
+        });
+        await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: "Outline" }]));
+        return;
+      }
       if (outcome === "Fill off after click") {
         act(() => useCadUiStore.setState({ showCanvasFills: false }));
         await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^(Confirm|確定)$/ })); });

@@ -114,7 +114,10 @@ type ReferencePickCandidateMenu = {
   hits: readonly PointerCandidateHit[];
   detailHits: readonly PointerCandidateHit[];
   detailsExpanded: boolean;
-  activeIndex: number;
+  /** Preserve the established keyboard navigation of non-painted Pick lists. */
+  activeIndex?: number;
+  activeHit?: PointerCandidateHit | null;
+  paintedNavigation?: true;
   requestId: number;
   browse?: {
     request: VscodeReferencePickCanvasSessionLike["request"];
@@ -259,8 +262,12 @@ export const VSCodeReferencePickOverlay = ({
       candidateWheelRemainderRef.current = 0;
       setMenuRowPreview(null);
     }
-    candidateMenuRef.current = next;
-    setCandidateMenuState(next);
+    const initialized = next && !next.browse && next.activeHit === undefined && !next.paintedNavigation &&
+      [...next.hits, ...next.detailHits].some(hit => hit.paintedFillIsCurrent)
+      ? { ...next, paintedNavigation: true as const, activeHit: next.hits[0] ?? null }
+      : next;
+    candidateMenuRef.current = initialized;
+    setCandidateMenuState(initialized);
   }, []);
   const toggleCandidateDetails = useCallback(() => {
     const menu = candidateMenuRef.current;
@@ -269,7 +276,9 @@ export const VSCodeReferencePickOverlay = ({
     setCandidateMenu({
       ...menu,
       detailsExpanded,
-      activeIndex: detailsExpanded || menu.activeIndex < menu.hits.length ? menu.activeIndex : 0
+      ...(menu.paintedNavigation
+        ? { activeHit: detailsExpanded || menu.activeHit && menu.hits.includes(menu.activeHit) ? menu.activeHit : null }
+        : { activeIndex: detailsExpanded || (menu.activeIndex ?? 0) < menu.hits.length ? menu.activeIndex : 0 })
     });
     canvasFocusRef.current?.focus({ preventScroll: true });
   }, [canvasFocusRef, session.request.requestId, setCandidateMenu]);
@@ -435,14 +444,13 @@ export const VSCodeReferencePickOverlay = ({
     canvasFocusRef.current?.focus({ preventScroll: true });
   }, [activateNumericProperty, canvasFocusRef, canvasVisibleCandidates, onSelect, setCandidateMenu, setNumericPropertyMenu]);
 
-  const activateCandidate = useCallback((index: number, expected?: PointerCandidateHit) => {
+  const activateCandidate = useCallback((expected: PointerCandidateHit | null | undefined) => {
     const menu = candidateMenuRef.current;
-    if (!menu || menu.requestId !== session.request.requestId) return;
-    const hits = visibleReferencePickCandidateHits(menu, canvasVisibleCandidates);
-    const hit = expected ? hits.find(candidate => candidate === expected) : hits[index % hits.length];
-    if (hit) selectCandidateHit(menu, hit);
-    else setCandidateMenu(null);
-  }, [canvasVisibleCandidates, selectCandidateHit, session.request.requestId, setCandidateMenu]);
+    if (!menu || menu.requestId !== session.request.requestId || !expected) return;
+    if (visibleReferencePickCandidateHits(menu, canvasVisibleCandidates).includes(expected)) {
+      selectCandidateHit(menu, expected);
+    }
+  }, [canvasVisibleCandidates, selectCandidateHit, session.request.requestId]);
 
   const browseHits = candidateMenu?.browse ? candidateMenu.hits : null;
   const browseTree = useMemo(() => browseHits
@@ -478,9 +486,12 @@ export const VSCodeReferencePickOverlay = ({
       setCandidateMenu(null);
       return;
     }
-    const next = ((menu.activeIndex + offset) % visibleHits.length + visibleHits.length) % visibleHits.length;
+    const current = menu.paintedNavigation ? menu.activeHit ? visibleHits.indexOf(menu.activeHit) : -1 : menu.activeIndex ?? 0;
+    const index = current < 0
+      ? offset < 0 ? visibleHits.length - 1 : 0
+      : ((current + offset) % visibleHits.length + visibleHits.length) % visibleHits.length;
     setMenuRowPreview(null);
-    setCandidateMenu({ ...menu, activeIndex: next });
+    setCandidateMenu({ ...menu, ...(menu.paintedNavigation ? { activeHit: visibleHits[index] } : { activeIndex: index }) });
   }, [canvasVisibleCandidates, navigateBrowseCandidate, session.request.requestId, setCandidateMenu]);
 
   const cycleNumericProperty = useCallback((offset: number) => {
@@ -603,7 +614,7 @@ export const VSCodeReferencePickOverlay = ({
           seen.add(key);
           return true;
         });
-        const menu = { anchor: screen, hits, detailHits: [], detailsExpanded: false, activeIndex: 0, requestId: session.request.requestId };
+        const menu = { anchor: screen, hits, detailHits: [], detailsExpanded: false, requestId: session.request.requestId };
         setNumericPropertyMenu(null);
         if (hits.length > 1) {
           setCandidateMenu({ ...menu, browse: { request: session.request, expanded: new Set() } });
@@ -620,7 +631,7 @@ export const VSCodeReferencePickOverlay = ({
         if (hits.length > 1) {
           setCandidateMenu({
             anchor: screen, hits: session.target.syntax === "transformationTarget" ? hits : rankPointHits?.(hits) ?? hits, detailHits: [], detailsExpanded: false,
-            activeIndex: 0, requestId: session.request.requestId
+            requestId: session.request.requestId
           });
         } else {
           const hit = hits[0];
@@ -647,7 +658,6 @@ export const VSCodeReferencePickOverlay = ({
                 hits,
                 detailHits,
                 detailsExpanded: false,
-                activeIndex: 0,
                 requestId: session.request.requestId
               });
             } else {
@@ -674,7 +684,7 @@ export const VSCodeReferencePickOverlay = ({
           if (hits.length > 1) {
             setCandidateMenu({
               anchor: screen, hits, detailHits: [], detailsExpanded: false,
-              activeIndex: 0, requestId: session.request.requestId
+              requestId: session.request.requestId
             });
           } else {
             const hit = hits[0];
@@ -693,7 +703,6 @@ export const VSCodeReferencePickOverlay = ({
             hits: semanticHits,
             detailHits: [],
             detailsExpanded: false,
-            activeIndex: 0,
             requestId: session.request.requestId
           });
           viewport.focus();
@@ -783,7 +792,9 @@ export const VSCodeReferencePickOverlay = ({
           if (focusedOptionOwnsEnter) return;
           event.preventDefault();
           event.stopImmediatePropagation();
-          activateCandidate(pointMenu.activeIndex);
+          const liveHits = visibleReferencePickCandidateHits(pointMenu, canvasVisibleCandidates);
+          activateCandidate(pointMenu.paintedNavigation ? pointMenu.activeHit
+            : liveHits[(pointMenu.activeIndex ?? 0) % liveHits.length]);
           return;
         }
         if (event.key === "Escape") {
@@ -988,9 +999,14 @@ export const VSCodeReferencePickOverlay = ({
       } else if (hits.length !== pointMenu.hits.length || hits.some((hit, index) => hit !== pointMenu.hits[index])) {
         setCandidateMenu({ ...pointMenu, hits });
       }
-    } else if (pointMenu && pointMenu.requestId === session.request.requestId &&
-        visibleReferencePickCandidateHits(pointMenu, canvasVisibleCandidates).length === 0) {
-      setCandidateMenu(null);
+    } else if (pointMenu && pointMenu.requestId === session.request.requestId) {
+      const hits = visibleReferencePickCandidateHits(pointMenu, canvasVisibleCandidates);
+      if (!hits.length) setCandidateMenu(null);
+      else if (pointMenu.activeHit && !hits.includes(pointMenu.activeHit)) {
+        // Removing a row must not move keyboard authority onto a different
+        // candidate. Arrow/wheel navigation or an exact row click rearms it.
+        setCandidateMenu({ ...pointMenu, activeHit: null });
+      }
     }
     const propertyMenu = numericPropertyMenuRef.current;
     if (propertyMenu && propertyMenu.requestId === session.request.requestId) {
@@ -1000,7 +1016,26 @@ export const VSCodeReferencePickOverlay = ({
         setNumericPropertyMenu({ ...propertyMenu, properties, activeIndex: propertyMenu.activeIndex % properties.length });
       }
     }
-  }, [browseMenuIsCurrent, canvasVisibleCandidates, includePaintedFill, session.draft.status, session.request.requestId, setCandidateMenu, setNumericPropertyMenu]);
+  }, [browseMenuIsCurrent, canvasVisibleCandidates, includePaintedFill, paintedFillHit, session.draft.status, session.request.requestId, setCandidateMenu, setNumericPropertyMenu]);
+
+  // DrawingCanvas commits its new paint scope in the parent layout phase.
+  // Drop expired fill rows once that scope is installed, not while rendering
+  // against the previous complete paint receipt.
+  useEffect(() => {
+    const menu = candidateMenuRef.current;
+    if (!menu || menu.browse || menu.requestId !== session.request.requestId) return;
+    const current = (hit: PointerCandidateHit) => hit.paintedFillIsCurrent?.() ?? true;
+    const hits = menu.hits.filter(current), detailHits = menu.detailHits.filter(current);
+    if (hits.length === menu.hits.length && detailHits.length === menu.detailHits.length) return;
+    if (!hits.length && !detailHits.length) {
+      setCandidateMenu(null);
+      return;
+    }
+    setCandidateMenu({
+      ...menu, hits, detailHits,
+      activeHit: menu.activeHit && current(menu.activeHit) ? menu.activeHit : null
+    });
+  }, [paintedFillHit, session.request.requestId, setCandidateMenu]);
 
   const currentBrowseMenu = candidateMenu?.browse && browseMenuIsCurrent(candidateMenu) ? candidateMenu : null;
   const browseRows = currentBrowseMenu?.browse
@@ -1025,10 +1060,9 @@ export const VSCodeReferencePickOverlay = ({
     ? candidateMenuHits.length > 0 ? candidateMenu : null
     : null;
   const visibleCandidateMenuHits = currentCandidateMenu ? candidateMenuHits : [];
-  // Match activateCandidate's wrap when the live list shrinks.
-  const activeCandidateIndex = currentCandidateMenu
-    ? currentCandidateMenu.activeIndex % visibleCandidateMenuHits.length
-    : 0;
+  const activeCandidateIndex = !currentCandidateMenu ? -1 : currentCandidateMenu.paintedNavigation
+    ? currentCandidateMenu.activeHit ? visibleCandidateMenuHits.indexOf(currentCandidateMenu.activeHit) : -1
+    : (currentCandidateMenu.activeIndex ?? 0) % visibleCandidateMenuHits.length;
   const livePreviewHit = menuRowPreview ? visibleCandidateMenuHits.find(hit =>
     hit.candidateElementId === menuRowPreview.elementId &&
     referencePickCandidateOptionKey(hit.option) === menuRowPreview.optionKey
@@ -1224,7 +1258,7 @@ export const VSCodeReferencePickOverlay = ({
             activateFocusedOptionOnEnter={currentCandidateMenu.detailHits.length > 0}
             onFocusViewport={() => canvasFocusRef.current?.focus()}
             onOptionPreview={onOptionPreview}
-            onActivate={index => activateCandidate(index, visibleCandidateMenuHits[index])}
+            onActivate={index => activateCandidate(visibleCandidateMenuHits[index])}
           />
         </div>
       ) : null}

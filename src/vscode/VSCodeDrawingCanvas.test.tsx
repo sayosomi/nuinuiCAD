@@ -2636,7 +2636,7 @@ describe("Canvas drag frame continuity", () => {
     return drawingContext;
   };
 
-  it.each(["root", "Example Group", "Fill off", "hidden", "transparent", "stroke", "old draw", "overlap", "overlap Fill off", "selected Fill off", "selected old draw", "stroke Fill off", "redraw unchanged"] as const)(
+  it.each(["root", "Example Group", "Fill off", "hidden", "transparent", "stroke", "old draw", "overlap", "overlap Fill off", "selected Fill off", "selected old draw", "stroke Fill off", "redraw unchanged", "mixed Fill off", "mixed zoom", "surviving active stroke"] as const)(
     "#2763 offers only the painted current figure for whole-reference Pick (%s)", async scenario => {
       const drawing = useRealCanvas();
       const { queryDslReferencePickTarget } = await import("@nuinuicad/nui-language");
@@ -2658,6 +2658,7 @@ describe("Canvas drag frame continuity", () => {
       Object.assign(drawing, { isPointInPath: interior, globalAlpha: 1 });
       vi.stubGlobal("Path2D", TestPath);
       const group = scenario === "Example Group";
+      const mixed = scenario === "mixed Fill off" || scenario === "mixed zoom" || scenario === "surviving active stroke";
       const source = [
         "nui 1", "style Paint {", "  fill: #123456,",
         ...(scenario === "transparent" ? ["  fillOpacity: 0,"] : []), "}",
@@ -2666,6 +2667,7 @@ describe("Canvas drag frame continuity", () => {
         ...(scenario === "overlap" || scenario === "overlap Fill off" ? [
           "line Front [Paint] = polyline(points: [(5, 5), (35, 5), (35, 35), (5, 35)], closed: true)"
         ] : []),
+        ...(mixed ? ["line Outline = segment(start: (10, 20), end: (30, 20))"] : []),
         "line Other = segment(start: (70, 0), end: (80, 0))",
         "path Use = from(source: Other)",
         ...(group ? ["  }", "}"] : [])
@@ -2717,6 +2719,30 @@ describe("Canvas drag frame continuity", () => {
         button: 0, buttons: 1, clientX: point.x + 33, clientY: point.y + 21, pointerId: 23
       });
       expect(confirmed()).toHaveLength(0);
+      if (mixed) {
+        expect(screen.getAllByRole("option").map(row => row.querySelector("strong")?.textContent))
+          .toEqual(["Outline", "Box"]);
+        if (scenario !== "surviving active stroke") {
+          fireEvent.keyDown(window, { key: "ArrowDown" });
+          expect(screen.getAllByRole("option")[1]).toHaveAttribute("aria-selected", "true");
+        }
+        if (scenario === "mixed zoom") {
+          fireEvent.wheel(canvasFocusRef.current!, { clientX: 280, clientY: 210, deltaY: -80, deltaMode: 0 });
+          expect(useCadUiStore.getState().canvasViewport.zoom).not.toBe(viewportConfig.zoom);
+        } else act(() => useCadUiStore.setState({ showCanvasFills: false }));
+        if (scenario !== "surviving active stroke") {
+          fireEvent.keyDown(window, { key: "Enter" });
+          fireEvent.keyDown(window, { key: "Enter" });
+          expect(confirmed()).toHaveLength(0);
+          expect(screen.getByRole("option")).toHaveAttribute("aria-selected", "false");
+          fireEvent.keyDown(window, { key: "ArrowDown" });
+        }
+        fireEvent.keyDown(window, { key: "Enter" });
+        expect(confirmed()).toHaveLength(0);
+        fireEvent.keyDown(window, { key: "Enter" });
+        expect(confirmed()).toEqual([expect.objectContaining({ references: [{ base: "Outline" }] })]);
+        return;
+      }
       if (scenario === "overlap" || scenario === "overlap Fill off") {
         const rows = screen.getAllByRole("option");
         expect(rows.map(row => row.querySelector("strong")?.textContent)).toEqual(["Front", "Box"]);
