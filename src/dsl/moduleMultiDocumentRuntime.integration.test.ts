@@ -4583,6 +4583,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     const rust = exactRustProcessFor2392();
     const out = mkdtempSync(join(tmpdir(), "nui-2779-"));
     const cache = new SavedDocumentArtifactCache();
+    let lastRoot: ReturnType<typeof rootSource> | undefined;
     try {
       const cases = mode === "saved-source-name"
         ? [[colors[0], "DMC300"], [colors[0], "SameRGB"], [colors[1], "DMC301"]] as const
@@ -4614,6 +4615,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
               `    const DMC300: string = "${hex}"`, "  }", "}"
             ].join("\n"))]])
           : provenance ? namedDependencies : saved ? dependencies(hex) : new Map();
+        lastRoot = root;
         const { graph, compiled } = await compileImported(root, savedValues, cache, undefined, true);
         expect(compiled.diagnostics).toEqual([]);
         if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled document");
@@ -4688,6 +4690,14 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
               rgb.every((value, j) => Math.abs(Number(op.args[j]) - value) < 0.001)).length).toBeGreaterThanOrEqual(2);
           }
         }
+      }
+      if (mode === "saved-default-refresh") {
+        if (!lastRoot) throw new Error("Expected the refreshed root");
+        const removed = await compileImported({ ...lastRoot, sourceRevision: lastRoot.sourceRevision + 1 },
+          dependencies(colors[1], "string", false), cache, undefined, true);
+        expect(isLastGoodDslDocument(removed.compiled)).toBe(false);
+        const defaultLine = lastRoot.normalizedSource.split("\n").findIndex(row => row.includes("ink: string = Palette.DMC300")) + 1;
+        expect(removed.compiled.diagnostics.some(row => row.severity === "error" && row.line === defaultLine)).toBe(true);
       }
     } finally {
       rust.dispose();
