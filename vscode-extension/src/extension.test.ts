@@ -21716,6 +21716,53 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     expect(collection.set).toHaveBeenLastCalledWith(dependency.uri, []);
   });
 
+  it.each(["en", "ja"] as const)("#2751 publishes the localized import cycle and exact related range (%s)", async locale => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2751-"));
+    const rootPath = join(folder, "a.nui");
+    const dependencyPath = join(folder, "b.nui");
+    const rootImport = 'import "./b.nui" as b';
+    const dependencyImport = 'import "./a.nui" as a';
+    const source = ["nui 1", "example {", `  ${rootImport}`, "}", ""].join("\n");
+    const root = documentFor(rootPath, vscode.Uri.file(rootPath).toString(), source);
+    root.languageId = "nui";
+    const native = root as unknown as vscode.TextDocument;
+    const rootUri = root.uri.toString();
+    const dependencyUri = vscode.Uri.file(dependencyPath).toString();
+    const host = createVscodeModuleMultiDocumentHost();
+    let context: ReturnType<typeof contextFor> | undefined;
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(dependencyPath, `nui 1\n${dependencyImport}\n`);
+      mocks.displayLanguage = locale;
+      mocks.useRealCanonicalUris = true;
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn((document: TestDocument) => host.diagnosticsStateFor(document as unknown as vscode.TextDocument)),
+        onDiagnosticsChanged: vi.fn()
+      };
+      context = setup(false, editorFor(root), [root], undefined, () => host.start());
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", owner: "multi-document" }));
+      for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(rootUri);
+      const rows = ((collectionFor().entries.get(rootUri) ?? []) as vscode.Diagnostic[]).filter(row => row.code === "import-cycle");
+      const chain = `${rootUri} -> ${dependencyUri} -> ${rootUri}`;
+      expect(rows).toEqual([expect.objectContaining({
+        severity: vscode.DiagnosticSeverity.Error,
+        message: locale === "ja" ? `import cycleを検出しました: ${chain}。` : `An import cycle was detected: ${chain}.`,
+        range: new vscode.Range(new vscode.Position(2, 0), new vscode.Position(2, 2 + rootImport.length)),
+        relatedInformation: [expect.objectContaining({
+          location: expect.objectContaining({
+            uri: expect.objectContaining({ toString: expect.any(Function) }),
+            range: new vscode.Range(new vscode.Position(1, 0), new vscode.Position(1, dependencyImport.length))
+          })
+        })]
+      })]);
+      expect(rows[0]?.relatedInformation?.[0]?.location.uri.toString()).toBe(dependencyUri);
+    } finally {
+      for (const entry of context?.subscriptions ?? []) entry.dispose();
+      host.dispose();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
   it.each(["alias", "canonical"] as const)("#1843 projects the B05 native diagnostic and Quick Fix onto the exact %s editor", async mode => {
     const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1843-b05-"));
     const canonicalDirectory = join(folder, "real");
