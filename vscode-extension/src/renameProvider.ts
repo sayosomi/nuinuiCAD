@@ -97,96 +97,131 @@ const currentTargetRangeFor = (
 export const createNuiRenameProvider = (
   sessionFor: NuiRenameSessionFor,
   displayLanguageFor: () => string = vscodeDisplayLanguage
-): vscode.RenameProvider => ({
-  prepareRename: (document, position) => {
-    if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return undefined;
+): vscode.RenameProvider => {
+  const latest = new WeakMap<vscode.TextDocument, object>();
+  return {
+    prepareRename: (document, position) => {
+      if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return undefined;
+      latest.delete(document);
 
-    const prepareSingleDocument = () => {
-      const snapshot = captureRenameCall(document, sessionFor);
-      const translator = renameTranslatorFor(displayLanguageFor());
-      if (snapshot.hasCurrentErrors) throw new Error(translator("rename.currentSourceInvalid"));
+      const prepareSingleDocument = () => {
+        const snapshot = captureRenameCall(document, sessionFor);
+        const translator = renameTranslatorFor(displayLanguageFor());
+        if (snapshot.hasCurrentErrors) throw new Error(translator("rename.currentSourceInvalid"));
 
-      let target: DslRenameTarget | null;
-      try {
-        target = snapshot.session.prepareRename(normalizedOffsetFromRaw(
-          snapshot.rawSource,
-          document.offsetAt(position)
-        ));
-      } catch {
-        throw new Error(renameTranslatorFor(displayLanguageFor())("rename.prepareUnavailable"));
-      }
-      if (!target || !isCurrentDocument(document, snapshot)) {
-        throw new Error(renameTranslatorFor(displayLanguageFor())("rename.prepareUnavailable"));
-      }
+        let target: DslRenameTarget | null;
+        try {
+          target = snapshot.session.prepareRename(normalizedOffsetFromRaw(
+            snapshot.rawSource,
+            document.offsetAt(position)
+          ));
+        } catch {
+          throw new Error(renameTranslatorFor(displayLanguageFor())("rename.prepareUnavailable"));
+        }
+        if (!target || !isCurrentDocument(document, snapshot)) {
+          throw new Error(renameTranslatorFor(displayLanguageFor())("rename.prepareUnavailable"));
+        }
 
-      return {
-        range: currentTargetRangeFor(document, snapshot, target),
-        placeholder: target.oldName
+        return {
+          range: currentTargetRangeFor(document, snapshot, target),
+          placeholder: target.oldName
+        };
       };
-    };
 
-    const multiDocument = activeVscodeMultiDocumentHost();
-    return multiDocument
-      ? multiDocument.prepareRename(document, position).then((handled) => {
-          if (!handled.handled) return prepareSingleDocument();
-          if (!handled.value) throw new Error(renameTranslatorFor(displayLanguageFor())("rename.prepareUnavailable"));
-          return handled.value;
-        })
-      : prepareSingleDocument();
-  },
+      const multiDocument = activeVscodeMultiDocumentHost();
+      return multiDocument
+        ? multiDocument.prepareRename(document, position).then((handled) => {
+            if (!handled.handled) return prepareSingleDocument();
+            if (!handled.value) throw new Error(renameTranslatorFor(displayLanguageFor())("rename.prepareUnavailable"));
+            return handled.value;
+          })
+        : prepareSingleDocument();
+    },
 
-  provideRenameEdits: (document, position, newName) => {
-    if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return undefined;
+    provideRenameEdits: (document, position, newName, token) => {
+      if (document.uri.scheme !== "file" || !document.fileName.endsWith(".nui")) return undefined;
 
-    const provideSingleDocument = (): vscode.WorkspaceEdit => {
-      const snapshot = captureRenameCall(document, sessionFor);
-      const translator = renameTranslatorFor(displayLanguageFor());
-      if (snapshot.hasCurrentErrors) throw new Error(translator("rename.currentSourceInvalid"));
+      const request = {};
+      latest.set(document, request);
+      const version = document.version;
+      const refusal = (rejection: DslRenameRejection, authority?: () => boolean | PromiseLike<boolean>): never => {
+        const language = displayLanguageFor();
+        const message = renameRejectionMessage(rejection, language);
+        if (rejection.reason !== "same-scope-collision" || !rejection.conflictingGroup || !authority) throw new Error(message);
+        const proof = rejection.conflictingGroup;
 
-      let result: DslRenameEditPlanResult;
-      try {
-        result = snapshot.session.rename(
-          normalizedOffsetFromRaw(snapshot.rawSource, document.offsetAt(position)),
-          newName
-        );
-      } catch {
-        throw new Error(renameTranslatorFor(displayLanguageFor())("rename.applyUnavailable"));
-      }
+        const rawSource = document.getText();
+        const editors = vscode.window.visibleTextEditors.filter(editor => editor.document === document);
+        const active = vscode.window.activeTextEditor;
+        const editor = active?.document === document ? active : editors.length === 1 ? editors[0] : undefined;
+        const current = () => latest.get(document) === request && !token?.isCancellationRequested &&
+          document.version === version && document.getText() === rawSource &&
+          vscode.workspace.textDocuments.includes(document) && !!editor && vscode.window.visibleTextEditors.includes(editor);
+        if (editor && current() &&
+            normalizedSourceFor(rawSource).slice(proof.range.from, proof.range.to) === rejection.conflictingName) {
+          const action = renameTranslatorFor(language)("rename.revealConflictingDeclaration");
+          void (async () => {
+            if (!await authority() || !current()) return;
+            const chosen = await vscode.window.showErrorMessage(`nuinuiCAD: ${message}`, action);
+            if (chosen !== action || !current() || !await authority() || !current()) return;
+            const range = vscodeRangeFor(document, rawSource, proof.range);
+            editor.selection = new vscode.Selection(range.start, range.end);
+            editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+          })().catch(() => { /* The native refusal is still authoritative. */ });
+        }
+        throw new Error(message);
+      };
 
-      if (result.status === "rejected") {
-        throw new Error(renameRejectionMessage(result.rejection, displayLanguageFor()));
-      }
+      const provideSingleDocument = (): vscode.WorkspaceEdit => {
+        const snapshot = captureRenameCall(document, sessionFor);
+        const translator = renameTranslatorFor(displayLanguageFor());
+        if (snapshot.hasCurrentErrors) throw new Error(translator("rename.currentSourceInvalid"));
 
-      const plan: DslRenameEditPlan = result.plan;
-      try {
-        if (!exactPlanForSource(plan, snapshot.source) || !isCurrentDocument(document, snapshot)) {
+        let result: DslRenameEditPlanResult;
+        try {
+          result = snapshot.session.rename(
+            normalizedOffsetFromRaw(snapshot.rawSource, document.offsetAt(position)),
+            newName
+          );
+        } catch {
           throw new Error(renameTranslatorFor(displayLanguageFor())("rename.applyUnavailable"));
         }
 
-        const workspaceEdit = new vscode.WorkspaceEdit();
-        for (const edit of plan.edits) {
-          workspaceEdit.replace(
-            document.uri,
-            vscodeRangeFor(document, snapshot.rawSource, edit),
-            edit.newText
-          );
+        if (result.status === "rejected") {
+          throw new Error(renameRejectionMessage(result.rejection, displayLanguageFor()));
         }
-        return workspaceEdit;
-      } catch {
-        throw new Error(renameTranslatorFor(displayLanguageFor())("rename.applyUnavailable"));
-      }
-    };
 
-    const multiDocument = activeVscodeMultiDocumentHost();
-    return multiDocument
-      ? multiDocument.provideRenameEdits(document, position, newName).then((handled) => {
-          if (!handled.handled) return provideSingleDocument();
-          if (handled.rejection) {
-            throw new Error(renameRejectionMessage(handled.rejection, displayLanguageFor()));
+        const plan: DslRenameEditPlan = result.plan;
+        try {
+          if (!exactPlanForSource(plan, snapshot.source) || !isCurrentDocument(document, snapshot)) {
+            throw new Error(renameTranslatorFor(displayLanguageFor())("rename.applyUnavailable"));
           }
-          if (!handled.value) throw new Error(renameTranslatorFor(displayLanguageFor())("rename.applyUnavailable"));
-          return handled.value;
-        })
-      : provideSingleDocument();
-  }
-});
+
+          const workspaceEdit = new vscode.WorkspaceEdit();
+          for (const edit of plan.edits) {
+            workspaceEdit.replace(
+              document.uri,
+              vscodeRangeFor(document, snapshot.rawSource, edit),
+              edit.newText
+            );
+          }
+          return workspaceEdit;
+        } catch {
+          throw new Error(renameTranslatorFor(displayLanguageFor())("rename.applyUnavailable"));
+        }
+      };
+
+      const multiDocument = activeVscodeMultiDocumentHost();
+      return multiDocument
+        ? multiDocument.provideRenameEdits(document, position, newName).then((handled) => {
+            if (!handled.handled) return provideSingleDocument();
+            if (handled.rejection) {
+              return refusal(handled.rejection, handled.groupConflictIsCurrent);
+            }
+            if (!handled.value) throw new Error(renameTranslatorFor(displayLanguageFor())("rename.applyUnavailable"));
+            return handled.value;
+          })
+        : provideSingleDocument();
+    }
+  };
+};
