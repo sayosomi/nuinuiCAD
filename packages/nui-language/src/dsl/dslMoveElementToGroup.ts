@@ -16,7 +16,7 @@ import { DSL_INDENT } from "./dslTokens";
 import type { DslPhysicalSegment, DslPhysicalSpan, SourceSnapshot } from "./logicalStatementSourceMap";
 import { modulePointArgumentMoveSites, modulePointExportMoveSites, type ModulePointMove } from "./dslMoveModulePointSites";
 import type { DslDiagnostic } from "./dslTypes";
-import type { OutputLayerReference } from "../model/cadDocumentTypes";
+import type { OutputLayerSelector } from "../model/cadDocumentTypes";
 
 type OrdinaryGroup = { id: string; name: string; statementIndex: number };
 type PhysicalReplacement = { from: number; to: number; text: string };
@@ -827,10 +827,10 @@ const preservesOutputOwners = (before: CompiledDslDocument, projected: MoveProje
   const oldData = before.document;
   const newData = projected.candidate.document;
   if (!oldData || !newData) return false;
-  const remap = <Output extends { layers: OutputLayerReference[] }>(outputs: readonly Output[]): Output[] | null => {
+  const remap = <Output extends { layers: OutputLayerSelector[] }>(outputs: readonly Output[]): Output[] | null => {
     const mapped: Output[] = [];
     for (const output of outputs) {
-      const layers: OutputLayerReference[] = [];
+      const layers: OutputLayerSelector[] = [];
       for (const layer of output.layers) {
         const range = rebaseUntouchedSpan(before.spans.sourceMap.source, projected.candidateSource.normalizedSource,
           projected.mapOffset, { from: layer.sourceSpan.start, to: layer.sourceSpan.end });

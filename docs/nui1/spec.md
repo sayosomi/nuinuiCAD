@@ -2548,7 +2548,18 @@ scale, `place.angle = 0`, `place.mirror = false`, portrait orientation, and
 ...]` selector. A bare selector resolves in the Layer namespace; `::Outline`
 selects a root Layer. In `Detail::Outline`, the prefix traverses an ordinary
 container and the terminal name resolves in that scope's Layer namespace.
-Selectors identify Layer declarations, not spelling alone. `default` is selectable explicitly.
+Ordinary selectors identify Layer declarations, not spelling alone. `default`
+is selectable explicitly. In either `svg` or `print`, `all color` instead
+matches the exact, case-sensitive source Layer name `color` against each
+drawable's effective Layer within each placed Group. It includes nested Group
+and Module Layers, including private Layers in saved imports, without changing
+the layout scope or publishing those Layers. Write one unqualified Layer name
+after `all`; `all default` matches effective default membership. A bare `all`
+is still an ordinary Layer name. A by-name selector is not a reference to a
+single declaration. Multiple selectors can match the same drawable, but a
+drawable is emitted only once per placement and ordinary/mirrored side.
+Separate placements remain independent. Canvas Layer visibility does not
+affect this selection.
 A public Module Layer selector consists of a concrete instance, optionally
 qualified through ordinary Groups, followed by one dot and the public Layer
 name (for example `::Pieces::A.seam`). It selects the combination of that

@@ -654,7 +654,9 @@ describe("SAY-64 output core", () => {
       effectiveVisibleElementIds: new Set([...evaluation.effectiveVisibleElementIds ?? []].filter((id) => id !== baseId))
     };
     const before = buildOutputPlan({ compiledDocument: doc, output, evaluation: visibleSourceEvaluation });
-    const layerId = output.layers[0]!.identity;
+    const layer = output.layers[0]!;
+    if (layer.kind === "allByName") throw Error("expected a named Layer fixture");
+    const layerId = layer.identity;
     const previous = useCadUiStore.getState().hiddenCanvasLayerIds;
     try {
       useCadUiStore.setState({ hiddenCanvasLayerIds: new Set([...previous, layerId]) });
@@ -994,7 +996,9 @@ describe("SAY-64 output core", () => {
     const doc = simpleSource();
     const evaluation = evaluationFor(doc);
     const selected = output(doc, "S");
-    const layerIdentity = selected.layers[0]!.identity;
+    const layer = selected.layers[0]!;
+    if (layer.kind === "allByName") throw Error("expected a named Layer fixture");
+    const layerIdentity = layer.identity;
     const before = buildOutputPlan({ compiledDocument: doc, output: selected, evaluation });
     const previous = useCadUiStore.getState().hiddenCanvasLayerIds;
     try {

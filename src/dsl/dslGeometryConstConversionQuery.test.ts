@@ -318,6 +318,7 @@ describe("geometry conversion preserves output layer references through source o
         expect(updated).toEqual({
           ...output,
           layers: output.layers.map(layer => {
+            if (layer.kind === "allByName") throw Error("expected a named Layer reference");
             const token = layer.reference;
             const declaration = kind === "printOutputs" ? "print Paper(" : "svg Vector(";
             const originalAt = original.indexOf(token, original.indexOf("layers:", original.indexOf(declaration)));
@@ -340,6 +341,7 @@ describe("geometry conversion preserves output layer references through source o
     const doc = compiled.document!;
     const output = doc.printOutputs[0]!;
     const layer = output.layers[0]!;
+    if (layer.kind === "allByName") throw Error("expected a named Layer reference");
     const { start, end } = layer.sourceSpan;
     switch (kind) {
       case "identity": case "name": case "scopeId": case "reference": layer[kind] = "unrelated"; break;

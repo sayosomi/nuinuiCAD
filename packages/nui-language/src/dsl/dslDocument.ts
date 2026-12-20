@@ -547,6 +547,7 @@ const serializeSourceOutputLines = (data: DslDocumentData, stagedAuthoredGeometr
     lines.push("}");
   }
   const layersText = (layers: PrintOutput["layers"]) => `[${layers.map(layer => {
+    if (layer.kind === "allByName") return `all ${formatDslName(layer.name)}`;
     if (!layer.publicLayer) return sourceReference(layer.reference);
     const parsed = parseDslAuthoredGeometryOperandReference(layer.reference);
     const member = parsed?.postfix?.length === 1 ? parsed.postfix[0] : undefined;

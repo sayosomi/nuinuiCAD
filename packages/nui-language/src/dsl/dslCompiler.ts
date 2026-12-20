@@ -25,7 +25,7 @@ import type {
   NumericValue,
   PointAnchor,
   PrintOutput,
-  OutputLayerReference,
+  OutputLayerSelector,
   SvgOutput
 } from "../types/geometry";
 import { applyArgs, createDefaultIntermediateId, type DslGeometryResolverOverrides } from "./dslApplyArgs";
@@ -48,7 +48,7 @@ import type {
 } from "./dslTypes";
 import { isModifierColorProperty, modifierConstExpectedType, modifierConstReference, modifierConstScalarSource, modifierPublicColorReference, modifierPublicScalarSource, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
-import { unquoteDslString } from "./dslTokens";
+import { isAuthoredDslName, unquoteDslString } from "./dslTokens";
 import type { DslMajorVersion } from "./dslVersion";
 import { materializeModuleExecution, type ModuleMaterialization } from "./moduleMaterialization";
 import { buildModuleGeometryRuntime } from "./moduleGeometryRuntime";
@@ -1729,7 +1729,7 @@ const outputLayerReferences = (
   diagnostics: DslDiagnostic[],
   moduleSemanticAnalysis?: CompileDslContext["moduleSemanticAnalysis"],
   moduleRuntimeContext?: CompileDslContext["moduleRuntimeContext"]
-): OutputLayerReference[] => {
+): OutputLayerSelector[] => {
   const attribute = statement.attrs.find((item) => item.key === "layers");
   if (!attribute) {
     diagnostics.push(diagnostic(
@@ -1800,7 +1800,8 @@ const outputLayerReferences = (
     rangeStart = comma + 1;
   }
   if (rangeStart < innerEnd || ranges.length === 0) ranges.push({ start: rangeStart, end: innerEnd });
-  const references: OutputLayerReference[] = [];
+  const references: OutputLayerSelector[] = [];
+  const allLayerNames = new Set<string>();
   const identities = new Set<string>();
   for (const [itemIndex, range] of ranges.entries()) {
     let start = range.start;
@@ -1815,6 +1816,25 @@ const outputLayerReferences = (
     }
     const token = trimmed.slice(start, end);
     const tokenSpan = { start, end };
+    if (/^all\s/u.test(token)) {
+      const name = token.slice(3).trim();
+      if (!isAuthoredDslName(name) || name.includes(".")) {
+        report("output-layers-entry-malformed", "all の後には修飾していないレイヤー名を1つ指定してください。", tokenSpan);
+        continue;
+      }
+      const sourceSpan = physicalSpanForValueRange(tokenSpan);
+      if (!sourceSpan) {
+        report("output-layer-reference-span-unavailable", "layers の参照位置をソース上で特定できません。", tokenSpan);
+        continue;
+      }
+      if (allLayerNames.has(name)) {
+        report("output-layers-duplicate-reference", "同じレイヤー指定を複数回選択できません。", tokenSpan);
+        continue;
+      }
+      allLayerNames.add(name);
+      references.push({ kind: "allByName", name, sourceSpan });
+      continue;
+    }
     const authored = parseDslAuthoredGeometryOperandReference(token);
     const member = authored?.postfix?.length === 1 && authored.postfix[0]?.kind === "member" &&
       !authored.postfix[0].optional ? authored.postfix[0] : null;

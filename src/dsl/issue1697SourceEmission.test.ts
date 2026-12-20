@@ -55,8 +55,9 @@ it.each(["A B", "@A", '"A"'])("rejects model name %s before source emission", (n
 
 const sourceOutputSemantics = (document: NonNullable<ReturnType<typeof compileDslDocument>["document"]>) => {
   const layoutNameById = new Map(document.layouts.map((layout) => [layout.id, layout.name]));
-  const semanticLayers = (layers: readonly { reference: string; name: string; scopeId: string }[]) =>
-    layers.map(({ reference, name, scopeId }) => ({ reference, name, scopeId }));
+  const semanticLayers = (layers: NonNullable<ReturnType<typeof compileDslDocument>["document"]>["svgOutputs"][number]["layers"]) =>
+    layers.map(layer => layer.kind === "allByName" ? { kind: layer.kind, name: layer.name }
+      : { reference: layer.reference, name: layer.name, scopeId: layer.scopeId });
   return {
     layouts: document.layouts.map(({ name, scale, placements }) => ({
       name,

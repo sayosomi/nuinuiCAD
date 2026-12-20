@@ -771,8 +771,20 @@ const selectedOutputLayerIdentities = (compiledDocument: LastGoodDslDocument, ou
     .map((layer) => [layer.statementId, layer] as const));
   const identities = new Set<string>();
   const ordinary = new Set<string>();
+  const allByName = new Set<string>();
+  const expectedOutput = ("paper" in output ? compiledDocument.document.printOutputs : compiledDocument.document.svgOutputs)
+    .find(entry => entry.id === output.id);
   const publicByLayer = new Map<string, { instancePath: readonly string[]; documentId?: string }[]>();
   for (const layer of output.layers) {
+    if (layer?.kind === "allByName") {
+      const authored = expectedOutput?.layers.some(entry => entry.kind === "allByName" && entry.name === layer.name &&
+        entry.sourceSpan.start === layer.sourceSpan?.start && entry.sourceSpan.end === layer.sourceSpan?.end);
+      if (!authored || allByName.has(layer.name)) {
+        throw new OutputPlanError("Output contains a malformed or duplicate by-name layer selector.");
+      }
+      allByName.add(layer.name);
+      continue;
+    }
     if (
       !layer ||
       typeof layer.identity !== "string" || !layer.identity ||
@@ -790,8 +802,6 @@ const selectedOutputLayerIdentities = (compiledDocument: LastGoodDslDocument, ou
       const analysis = compiledDocument.moduleSemanticAnalysis;
       const parsed = parseDslAuthoredGeometryOperandReference(layer.reference);
       const member = parsed?.postfix?.length === 1 ? parsed.postfix[0] : undefined;
-      const expectedOutput = ("paper" in output ? compiledDocument.document.printOutputs : compiledDocument.document.svgOutputs)
-        .find(entry => entry.id === output.id);
       const authored = expectedOutput?.layers.some(entry => entry.publicLayer && entry.reference === layer.reference &&
         entry.sourceSpan.start === layer.sourceSpan.start && entry.sourceSpan.end === layer.sourceSpan.end);
       const proof = authored && authority && analysis && parsed && member?.kind === "member" && !member.optional
@@ -827,7 +837,7 @@ const selectedOutputLayerIdentities = (compiledDocument: LastGoodDslDocument, ou
     identities.add(layer.identity);
     ordinary.add(layer.identity);
   }
-  return { ordinary, publicByLayer };
+  return { ordinary, publicByLayer, allByName };
 };
 
 const hasKnownSourceLayerIdentity = (compiledDocument: LastGoodDslDocument, identity: string) => {
@@ -1618,7 +1628,7 @@ export const buildOutputPlan = ({
     ? undefined
     : effectiveLayerByElementId.get(elementId);
   const selectsLayer = (elementId: ElementId, membership: EffectiveDrawableLayer) => {
-    if (selectedLayers.ordinary.has(membership.layerIdentity)) return true;
+    if (selectedLayers.ordinary.has(membership.layerIdentity) || selectedLayers.allByName.has(membership.layerName)) return true;
     const requested = selectedLayers.publicByLayer.get(membership.layerIdentity);
     if (!requested) return false;
     const sourceId = generatedTemplateById.get(elementId) ?? elementId;

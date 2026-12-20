@@ -731,7 +731,7 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
         !orderedProductFor(doc.layouts, reverse, index, output.layoutId)) return null;
     return prove(layout.raw, layout.range, output.layoutId, "layout");
   }
-  if (!selected || selected.layer.scopeId === "builtin" ||
+  if (!selected || selected.layer.kind === "allByName" || selected.layer.scopeId === "builtin" ||
       selected.span.from < use.documentRange.from || selected.span.to > use.documentRange.to ||
       source.normalizedSource.slice(selected.span.from, selected.span.to) !== selected.layer.reference) return null;
   if (selected.layer.publicLayer) return publicOutputLayerSpellingSiteAt(

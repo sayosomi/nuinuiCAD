@@ -3,7 +3,7 @@ import { classifyDslAuthoredStatementCaret } from "./dslCaretTarget";
 import { DEFAULT_SOURCE_LAYER_ID, resolveSourceStyleDeclaration } from "./sourceLexicalNamespaceIndex";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
-import type { OutputLayerReference } from "../model/cadDocumentTypes";
+import type { OutputLayerSelector } from "../model/cadDocumentTypes";
 import type { TypedDependencyEdge, TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
 import { compileDslDocument } from "./dslDocument";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
@@ -441,10 +441,10 @@ const preservesOutputOwners = (
 ): boolean => {
   const source = before.spans.sourceMap.source;
   const candidateSource = after.spans.sourceMap.source;
-  const remap = <Output extends { layers: OutputLayerReference[] }>(outputs: readonly Output[]): Output[] | null => {
+  const remap = <Output extends { layers: OutputLayerSelector[] }>(outputs: readonly Output[]): Output[] | null => {
     const mapped: Output[] = [];
     for (const output of outputs) {
-      const layers: OutputLayerReference[] = [];
+      const layers: OutputLayerSelector[] = [];
       for (const layer of output.layers) {
         const span = layer.sourceSpan;
         if (!span || !Number.isSafeInteger(span.start) || !Number.isSafeInteger(span.end) ||
