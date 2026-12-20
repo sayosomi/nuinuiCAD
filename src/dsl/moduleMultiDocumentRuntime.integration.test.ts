@@ -4618,10 +4618,12 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
         });
         for (const output of [compiled.document.svgOutputs[0]!, compiled.document.printOutputs[0]!]) {
           const plan = await evaluateOutputPlan({ compiledDocument: compiled, output, evaluate: run });
-          expect(plan.drawables).toEqual(expect.arrayContaining([
-            expect.objectContaining({ name: "Caption", text: hex, colorHex: hex }),
-            expect.objectContaining({ name: "Patch", fill: { colorHex: hex } })
-          ]));
+          const plannedCaptions = plan.drawables.filter(item => item.name === "Caption");
+          const plannedPatches = plan.drawables.filter(item => item.name === "Patch");
+          expect(plannedCaptions).toHaveLength(1);
+          expect(plannedPatches).toHaveLength(1);
+          expect(plannedCaptions[0]).toMatchObject({ kind: "text", text: hex, colorHex: hex });
+          expect(plannedPatches[0]).toMatchObject({ kind: "polyline", fill: { colorHex: hex, opacity: 1 } });
           const destination = join(out, `paint-${i}.${plan.kind === "svg" ? "svg" : "pdf"}`);
           expect(await rust.exportOutput({ path: destination, payload: plan.rustPayload })).toEqual({ exported: true });
           if (plan.kind === "svg") {
