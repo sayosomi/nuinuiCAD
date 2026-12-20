@@ -1403,7 +1403,9 @@ const compileModuleTransformationRecipes = ({
         if (!stagedAuthoredEndpoint || statements !== rootStatements || !/^[\p{L}_][\p{L}\p{N}_]*$/u.test(token)) return undefined;
         const statement = statements[statementIndex];
         if (statement?.kind !== "transformation" || statement.construction !== "extend" ||
-            statement.enclosing?.statementIndex === undefined) return undefined;
+            statement.targets.length !== 1 || statement.enclosing?.statementIndex === undefined) return undefined;
+        const selector = parseDslAuthoredTransformationTarget(statement.targets[0]!.source);
+        if (selector?.property !== "start" || selector.occurrenceRange) return undefined;
         const groupIndex = statement.enclosing.statementIndex;
         const group = statements[groupIndex];
         if (group?.kind !== "group" || group.enclosing?.statementIndex !== definition.statementIndex) return undefined;

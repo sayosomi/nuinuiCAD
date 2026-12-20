@@ -37905,11 +37905,55 @@ it.each([false, true])("#2735 publishes only current extend point diagnostics (s
     emitDocumentChange(doc);
     await settled([]);
     if (saved) {
-      const state = host.diagnosticsStateFor(native);
-      if (state.status !== "current" || state.owner !== "multi-document") throw Error("Missing saved graph");
-      await writeFile(join(dir, "lib.nui"), "nui 1\n// New dependency bytes\n");
-      expect(await host.isSavedGraphSnapshotCurrent(native, state.snapshot)).toBe(false);
-      await settled([]);
+      await commandHandlerFor("nuinuiCAD.openCanvas")?.();
+      const canvas = mocks.panels.at(-1);
+      if (!canvas) throw Error("Missing registered Canvas");
+      await messageHandlerFor(canvas)({ type: "webviewReady" });
+      const obsoleteVersion = doc.version + 1;
+      const freshVersion = obsoleteVersion + 1;
+      const messageStart = canvas.webview.postMessage.mock.calls.length;
+      let prepared: VscodeMultiDocumentGraphPhaseEvent | undefined;
+      let writesAfterObsoletePrepared = -1;
+      const phases = observeVscodeMultiDocumentGraphPhases(event => {
+        if (event.name !== "currentGraphPrepared" || event.documentUri !== doc.uri.toString() ||
+            event.documentVersion !== obsoleteVersion || prepared) return;
+        prepared = event;
+        writesAfterObsoletePrepared = diagnostics.set.mock.calls.length;
+        doc.setSourceText(source);
+        doc.version = freshVersion;
+        emitDocumentChange(doc);
+      });
+      try {
+        doc.setSourceText(source.replace("to: P", "to: Missing"));
+        doc.version = obsoleteVersion;
+        emitDocumentChange(doc);
+        await vi.waitFor(() => {
+          expect(prepared).toBeDefined();
+          expect(doc.version).toBe(freshVersion);
+        });
+        await settled([]);
+        const publications = canvas.webview.postMessage.mock.calls.slice(messageStart).map(([message]) => message);
+        expect(publications).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: "multiDocumentGraphPublication", status: "building", documentVersion: obsoleteVersion }),
+          expect.objectContaining({ type: "multiDocumentGraphPublication", status: "current", documentVersion: freshVersion })
+        ]));
+        expect(publications).not.toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: "multiDocumentGraphPublication", status: "current", documentVersion: obsoleteVersion })
+        ]));
+        const newDiagnostics = diagnostics.set.mock.calls.slice(writesAfterObsoletePrepared)
+          .filter(([uri]) => uri.toString() === doc.uri.toString())
+          .flatMap(([, values]) => values.map(item => item.code));
+        expect(newDiagnostics).toContain("unused-import");
+        expect(newDiagnostics).not.toContain("module-semantic-invalid");
+      } finally {
+        phases.dispose();
+        canvas.dispose();
+      }
+    } else {
+      doc.setSourceText(source.replaceAll("-3", "13").replace("extend L#start", "extend L#end"));
+      doc.version++;
+      emitDocumentChange(doc);
+      await settled(["undefined-geometry-reference"]);
     }
     expect(await readFile(path, "utf8")).toBe(source);
   } finally {
