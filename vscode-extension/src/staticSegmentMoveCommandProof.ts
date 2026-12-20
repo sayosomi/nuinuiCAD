@@ -1,8 +1,7 @@
-import { sourceOwnerForRuntimeElementId, type CompiledDslDocument, type prepareStaticSegmentOrderChange } from "@nuinuicad/nui-language";
+import { proveFormalStaticSegmentMoveCorrespondence, sourceOwnerForRuntimeElementId, type CompiledDslDocument, type prepareStaticSegmentOrderChange } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { proveStaticSegmentMoveCanvasRank } from "../../src/components/staticSegmentMoveCanvasOrderProof";
-import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
-import { prepareRustEvaluation, evaluatePreparedRust, type RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
+import type { RustEvaluationTransport } from "../../src/geometry/rustEvaluationRunner";
 import { proveStaticSegmentMoveRuntime } from "../../src/geometry/staticSegmentMoveRuntimeProof";
 import { proveStaticSegmentMoveFormalOutputOrder } from "../../src/output/staticSegmentMoveFormalOutputProof";
 import type { ElementId, EvaluationResult } from "../../src/types/geometry";
@@ -102,30 +101,19 @@ export const verifyStaticSegmentMove = async (
   const count = (document: LastGoodDslDocument) => document.document.svgOutputs.length + document.document.printOutputs.length;
   if (count(original) !== count(projected)) return { kind: "rejected", stage: "output" };
   if (count(original)) {
-    const evaluate = (document: LastGoodDslDocument) => {
-      const prepared = prepareRustEvaluation(document.document.elements, buildEvaluationOptions({
-        compiledDocument: document, evaluationLimitIndex: document.document.evaluationLimitIndex
-      }));
-      return prepared.rustEligible ? evaluatePreparedRust(prepared, transport) : null;
-    };
     try {
-      const a = await evaluate(original);
-      if (!current()) return { kind: "rejected", stage: "stale" };
-      const b = await evaluate(projected);
-      if (!current()) return { kind: "rejected", stage: "stale" };
-      if (!a || !b) return { kind: "rejected", stage: "output" };
-      // The source declaration's identity is retained, but formal instance
-      // routes need not include the authoring projection's Example routes.
-      const origin = before.moduleMaterialization?.originByRuntimeElementId.get(plan.preconditions.moved[0]!);
-      if (!origin?.sourceDocumentId) return { kind: "rejected", stage: "output" };
-      const ids = (compiled: LastGoodDslDocument) => new Set(
-        [...compiled.moduleMaterialization?.originByRuntimeElementId ?? []]
-          .filter(([, row]) => row.sourceDocumentId === origin.sourceDocumentId && row.sourceStatementId === origin.sourceStatementId)
-          .map(([id]) => id));
-      const af = ids(original), bf = ids(projected);
-      if (af.size !== bf.size || [...af].some(id => !bf.has(id))) return { kind: "rejected", stage: "output" };
+      const correspondence = original === before && projected === after ? plan.preconditions
+        : proveFormalStaticSegmentMoveCorrespondence(plan.preconditions, original, projected);
+      if (correspondence.kind !== "requires-runtime-proof")
+        return { kind: "rejected", stage: "output", detail: correspondence.reason };
+      const proof = original === before && projected === after ? evidence
+        : await proveStaticSegmentMoveRuntime({ before: original, after: projected }, correspondence, transport, current);
+      if (proof.kind === "rejected")
+        return { kind: "rejected", stage: proof.reason === "stale" ? "stale" : "output", detail: proof.reason };
+      const { before: a, after: b } = proof.runtime;
       const orders = proveStaticSegmentMoveFormalOutputOrder(
-        { compiledDocument: original, evaluation: a }, { compiledDocument: projected, evaluation: b }, af
+        { compiledDocument: original, evaluation: a }, { compiledDocument: projected, evaluation: b },
+        new Set(correspondence.moved)
       );
       if (!orders) return { kind: "rejected", stage: "output" };
       const formalName = qualifiedLabels(original, a);

@@ -21,11 +21,14 @@ const plans = ({ compiledDocument, evaluation }: FormalOutputSnapshot) =>
 
 /** Compare the whole output descriptor outside its ordered paint list.
  * Do not sort files, page guides, placements, or the native payload. */
-const metadata = (plan: OutputPlan) => {
-  const { drawables: _drawables, placements, rustPayload, ...rest } = plan;
-  const { drawables: _nativeDrawables, ...native } = rustPayload;
-  return { ...rest, native, placements: placements.map(({ drawables: _paint, ...placement }) => placement) };
-};
+const withoutFields = (object: object, ...fields: string[]) =>
+  Object.fromEntries(Object.entries(object).filter(([field]) => !fields.includes(field)));
+
+const metadata = (plan: OutputPlan) => ({
+  ...withoutFields(plan, "drawables", "placements", "rustPayload"),
+  native: withoutFields(plan.rustPayload, "drawables"),
+  placements: plan.placements.map(placement => withoutFields(placement, "drawables"))
+});
 
 const descriptorById = (drawables: readonly OutputDrawable[]) =>
   new Map(drawables.map(drawable => [drawable.elementId, drawable]));

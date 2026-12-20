@@ -124,14 +124,17 @@ export const proveStaticSegmentMoveRuntime = async (
     return reject("runtime-diagnostics");
 
   const moved = new Set(core.moved);
-  if (!moved.size || moved.size !== core.moved.length || [...moved].some(id =>
+  if (moved.size !== core.moved.length || [...moved].some(id =>
     before.computedGeometry.get(id)?.kind !== "line" || after.computedGeometry.get(id)?.kind !== "line"))
     return reject("runtime-result");
-  const comparable = (value: EvaluationResultWithDrawingModifierInspection) => {
-    const { transformationStageGeometry: _stages, instanceBaseGeometry: _base,
-      effectiveDrawingModifierStrokes: _strokes, effectiveDrawingModifierResolutions: _resolutions, ...rest } = value;
-    return rest;
-  };
+  // Each of these is checked separately with the appropriate ordered stage,
+  // instance, or presentation identity; compare every other runtime field.
+  const separatelyProven = new Set([
+    "transformationStageGeometry", "instanceBaseGeometry",
+    "effectiveDrawingModifierStrokes", "effectiveDrawingModifierResolutions"
+  ]);
+  const comparable = (value: EvaluationResultWithDrawingModifierInspection) => Object.fromEntries(
+    Object.entries(value).filter(([field]) => !separatelyProven.has(field)));
   if (!equalFinite(comparable(before), comparable(after)) || !baseGeometryMatches(runtime, moved))
     return reject("runtime-result");
 

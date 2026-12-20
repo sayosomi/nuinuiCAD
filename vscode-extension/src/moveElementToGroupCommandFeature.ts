@@ -70,12 +70,19 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
     const initialGroup = vscode.window.tabGroups.activeTabGroup;
     const initialTab = initialGroup.activeTab;
     let departed = false;
+    let selectionChanged = false;
+    const selectionAtInvocation = editor.selection;
     const observe = () => {
       if (activeSourceEditor() !== editor || vscode.window.tabGroups.activeTabGroup !== initialGroup ||
           initialGroup.activeTab !== initialTab) departed = true;
     };
     const focusObservers = [
       vscode.window.onDidChangeActiveTextEditor(observe),
+      vscode.window.onDidChangeTextEditorSelection(event => {
+        if (event.textEditor === editor && (event.selections.length !== 1 || !event.selections[0]?.isEmpty ||
+            event.selections[0].active.line !== selectionAtInvocation.active.line ||
+            event.selections[0].active.character !== selectionAtInvocation.active.character)) selectionChanged = true;
+      }),
       vscode.window.tabGroups.onDidChangeTabs(observe),
       vscode.window.tabGroups.onDidChangeTabGroups(observe)
     ];
@@ -185,7 +192,7 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
       if (!plan) return warnRefusal(refusal, detail);
       const orderCurrent = () => {
         observe();
-        return !departed && current() && editor.selections.length === 1 && editor.selection.isEmpty &&
+        return !departed && !selectionChanged && current() && editor.selections.length === 1 && editor.selection.isEmpty &&
           normalizedOffsetFromRaw(raw, document.offsetAt(editor.selection.active)) === caret &&
           canProveCanvasOrder?.(document) === true;
       };

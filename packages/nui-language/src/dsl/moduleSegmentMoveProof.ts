@@ -19,6 +19,7 @@ type SegmentMovePrecondition =
   | {
       kind: "requires-runtime-proof";
       moved: readonly ElementId[];
+      scope: Omit<StaticSegmentMoveInput, "movedRuntimeIds">;
       snapshots: { before: CompiledDslDocument; after: CompiledDslDocument };
       /** Native snapshot stage keys are positional. Only this compiler
        * correspondence may rename them when comparing Rust results. */
@@ -153,8 +154,7 @@ const canonicalTransformationEvidence = (compiled: TransformProofInput) => {
       return [endpoint.kind, pair.identity, endpoint.ownerId];
     }
     if (endpoint.kind === "missing") throw Error("unresolved dependency");
-    const { statementIndex: _position, ...same } = endpoint;
-    return same;
+    return Object.fromEntries(Object.entries(endpoint).filter(([field]) => field !== "statementIndex"));
   };
   const canonicalPlans = plans.map(plan => {
     const recipe = recipes[plan.recipeIndex]!;
@@ -239,12 +239,12 @@ type StaticSegmentMoveInput = {
  * Never substitutes for its lexical occurrence, diagnostics or output-owner
  * checks. A passing result is NOT authority to write: native evaluation,
  * activity, presentation, formal outputs and freshness are separate gates.
- * This private component is deliberately not wired into the command yet.
  */
 export const proveStaticSiblingSegmentMovePreconditions = (
   before: CompiledDslDocument,
   after: CompiledDslDocument,
-  input: StaticSegmentMoveInput
+  input: StaticSegmentMoveInput,
+  allowUnmaterialized = false
 ): SegmentMovePrecondition => {
   const reject = (reason: Refusal): SegmentMovePrecondition => ({ kind: "rejected", reason });
   let failed: Refusal = "scope";
@@ -296,7 +296,7 @@ export const proveStaticSiblingSegmentMovePreconditions = (
     if (oldRows.size !== newRows.size || oldById.size !== newById.size ||
         [...oldById].some(([id, element]) => newById.get(id)?.type !== element.type)) return reject("occurrence");
     const moved = new Set(input.movedRuntimeIds);
-    if (!moved.size || moved.size !== input.movedRuntimeIds.length) return reject("occurrence");
+    if ((!allowUnmaterialized && !moved.size) || moved.size !== input.movedRuntimeIds.length) return reject("occurrence");
     const isSourceOccurrence = (row: typeof oldPlan.executionStatements[number]) =>
       row.origin?.kind === "moduleBody" && row.origin.sourceDocumentId === oldContext.rootDocumentId &&
       row.origin.moduleDefinitionStatementId === input.moduleId && row.origin.sourceStatementId === input.statementId;
@@ -372,9 +372,33 @@ export const proveStaticSiblingSegmentMovePreconditions = (
     ));
     return {
       kind: "requires-runtime-proof", moved: [...moved], orderCrossings, snapshots: { before, after },
+      scope: { statementId: input.statementId, destinationId: input.destinationId, moduleId: input.moduleId },
       stageIdentity: { before: oldGraph.stageIdentity, after: newGraph.stageIdentity }
     };
   } catch {
     return reject(failed);
   }
+};
+
+
+/** The formal projection omits Example instances. Prove its own concrete
+ * scope, runtime identities, dependency edges and authored stage producers
+ * instead of borrowing the authoring comparison for a different graph. */
+export const proveFormalStaticSegmentMoveCorrespondence = (
+  authoring: Extract<SegmentMovePrecondition, { kind: "requires-runtime-proof" }>,
+  before: CompiledDslDocument, after: CompiledDslDocument
+): SegmentMovePrecondition => {
+  const authoringRoot = authoring.snapshots.before.moduleRuntimeContext?.rootDocumentId;
+  if (!authoringRoot || before.moduleRuntimeContext?.rootDocumentId !== authoringRoot ||
+      after.moduleRuntimeContext?.rootDocumentId !== authoringRoot ||
+      before.spans.sourceMap.source !== authoring.snapshots.before.spans.sourceMap.source ||
+      after.spans.sourceMap.source !== authoring.snapshots.after.spans.sourceMap.source) {
+    return { kind: "rejected", reason: "graph" };
+  }
+  const movedRuntimeIds = [...before.moduleMaterialization?.originByRuntimeElementId ?? []]
+    .filter(([, origin]) => origin.kind === "moduleBody" && origin.sourceDocumentId === authoringRoot &&
+      origin.sourceStatementId === authoring.scope.statementId &&
+      origin.moduleDefinitionStatementId === authoring.scope.moduleId)
+    .map(([id]) => id);
+  return proveStaticSiblingSegmentMovePreconditions(before, after, { ...authoring.scope, movedRuntimeIds }, true);
 };

@@ -29856,16 +29856,18 @@ describe("#2565 registered Move to Another Group", () => {
     }, text);
   });
 
-  it.each(["confirm", "cancel", "dependency drift", "tab departed", "formal outputs"] as const)(
+  it.each(["confirm", "cancel", "dependency drift", "tab departed", "caret departed", "formal outputs", "formal-only point changed", "same Canvas order"] as const)(
     "#2761 registered sibling segment with an overlap-order change: %s", async action => {
       const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
-      const formal = action === "formal outputs";
+      const formal = action === "formal outputs" || action === "formal-only point changed";
+      const sameOrder = action === "same Canvas order";
       const text = [
         "nui 1", 'import "./lib.nui" as lib',
         "module Pattern(X: number) {",
         "  group Destination {", "    point Mark = coordinate(x: X, y: 4)", "  }",
-        "  group Between {", "    line Rail = segment(start: (0, 0), end: (12, 0))",
-        "    extract Pieces(source: Rail, parts: [Whole: start..end])", "  }",
+        "  group Between {", ...(sameOrder ? ["    point Guide = coordinate(x: X, y: 4)"] :
+          ["    line Rail = segment(start: (0, 0), end: (12, 0))",
+            "    extract Pieces(source: Rail, parts: [Whole: start..end])"]), "  }",
         "  group Origin {", moving, "  }",
         "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)", "}",
         ...(formal ? ["group G1 {", "  instance One = Pattern(X: 1)", "}", "group G2 {",
@@ -29881,7 +29883,25 @@ describe("#2565 registered Move to Another Group", () => {
           prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
         });
         const previous = mocks.evaluateRust;
-        mocks.evaluateRust = rust.evaluateInput;
+        let forcedFormalChange = false;
+        mocks.evaluateRust = async input => {
+          const result = await rust.evaluateInput(input);
+          // The formal projection excludes Example's Control. The moved
+          // occurrence is in Destination only in the prospective evaluation.
+          const destination = input.elements.find(element => element.type === "group" && element.name === "Destination");
+          if (action === "formal-only point changed" && destination &&
+              !input.elements.some(element => element.name === "Control") &&
+              input.elements.some(element => element.name === "Travel" && element.parentGroupId === destination.id)) {
+            const mark = result.computedGeometry.find(element => element.kind === "point" && element.name === "Mark");
+            if (!mark || mark.kind !== "point") throw Error("Formal projection omitted unpainted Mark");
+            forcedFormalChange = true;
+            return {
+              ...result,
+              computedGeometry: result.computedGeometry.map(value => value === mark ? { ...mark, x: mark.x + 1 } : value)
+            };
+          }
+          return result;
+        };
         try {
           mocks.showQuickPick.mockImplementation(async (items: readonly { label: string }[]) =>
             items.find(item => item.label === "Destination"));
@@ -29893,24 +29913,41 @@ describe("#2565 registered Move to Another Group", () => {
               mocks.activeTabColumn = 1;
               for (const listener of mocks.tabGroupListeners) listener();
             }
+            if (action === "caret departed") {
+              const original = editor.selection;
+              const active = doc.positionAt(doc.offsetAt(original.active) + 1);
+              const changed = { start: active, end: active, anchor: active, active, isEmpty: true } as TestEditor["selection"];
+              for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, selections: [changed] });
+              for (const listener of mocks.selectionChangeListeners) listener({ textEditor: editor, selections: [original] });
+            }
             return action === "cancel" ? undefined : args[2];
           });
           await command();
-          expect(mocks.showWarningMessage).toHaveBeenCalledWith(
-            "Geometry is unchanged, but overlap order changes.",
-            expect.objectContaining({ modal: true, detail: expect.stringMatching(/One.+Rail.+Travel[\s\S]+Two.+Rail.+Travel/) }),
-            "Move with these order changes"
-          );
-          const detail = (mocks.showWarningMessage.mock.calls[0]?.[1] as { detail?: string } | undefined)?.detail;
-          expect(detail).toMatch(/One.*Pieces\.Whole.*Travel/);
-          if (formal) {
-            expect(detail).toMatch(/SVG SOut \/ G1.*Rail.*Travel/);
-            expect(detail).toMatch(/Print POut \/ G2.*Rail.*Travel/);
-          }
-          if (action !== "confirm" && !formal) {
+          if (action === "formal-only point changed") {
+            expect(forcedFormalChange).toBe(true);
+            expect(mocks.showWarningMessage).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/SVG or print result could not be verified/));
             expect(editor.edit).not.toHaveBeenCalled();
             expect(doc.getText()).toBe(text);
             return;
+          }
+          if (sameOrder) expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+          else {
+            expect(mocks.showWarningMessage).toHaveBeenCalledWith(
+              "Geometry is unchanged, but overlap order changes.",
+              expect.objectContaining({ modal: true, detail: expect.stringMatching(/One.+Rail.+Travel[\s\S]+Two.+Rail.+Travel/) }),
+              "Move with these order changes"
+            );
+            const detail = (mocks.showWarningMessage.mock.calls[0]?.[1] as { detail?: string } | undefined)?.detail;
+            expect(detail).toMatch(/One.*Pieces\.Whole.*Travel/);
+            if (formal) {
+              expect(detail).toMatch(/SVG SOut \/ G1.*Rail.*Travel/);
+              expect(detail).toMatch(/Print POut \/ G2.*Rail.*Travel/);
+            }
+            if (action !== "confirm" && !formal) {
+              expect(editor.edit).not.toHaveBeenCalled();
+              expect(doc.getText()).toBe(text);
+              return;
+            }
           }
           expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
           const edits = editor.editBuilder.replace.mock.calls.map(([range, replacement]) =>
