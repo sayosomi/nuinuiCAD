@@ -177,6 +177,8 @@ export type EvaluateElementsOptions = {
   moduleMaterialization?: ModuleMaterialization;
   moduleParameterOccurrenceRequests?: readonly import("@nuinuicad/nui-language").ModuleParameterOccurrenceRequest[];
   /** Compiler-resolved read-only line/path consumer targets. */
+  /** Ordered authored join slots captured from the currently compiled document. */
+  compiledJoinPathSlotsByElementId?: ReadonlyMap<ElementId, readonly string[]>;
   geometryInputTargetsByElementId?: ReadonlyMap<ElementId, ReadonlyMap<string, GeometryInputTarget | readonly GeometryInputTarget[]>>;
   geometryCollectionNodesByValueId?: ReadonlyMap<string, import("../types/geometry").GeometryInputCollectionNode>;
   optionalGeometryIterationSources?: ReadonlyMap<string, import("@nuinuicad/nui-language").OptionalGeometryIterationSource>;

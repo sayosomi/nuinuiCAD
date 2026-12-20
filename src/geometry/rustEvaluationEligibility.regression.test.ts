@@ -1,5 +1,9 @@
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor } from "@nuinuicad/nui-language/workspace";
 import { describe, expect, it } from "vitest";
-import type { CadElement } from "../types/geometry";
+import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildEvaluationOptions } from "./productionEvaluationContext";
+import type { CadElement, GeometryInputTarget } from "../types/geometry";
 import { canUseRustEvaluationForElements } from "./rustEvaluationEligibility";
 
 const pointA: CadElement = {
@@ -357,4 +361,59 @@ describe("Rust evaluation eligibility regression coverage", () => {
     expect(canUseRustEvaluationForElements([pointA, pointB, move(["missing"])])).toBe(false);
     expect(canUseRustEvaluationForElements([pointA, pointB, symmetricMove(["missing"])])).toBe(false);
   });
+});
+
+it.each(["line", "path"] as const)("admits only the canonical ordered join vector for a const %s", async kind => {
+  const source = [
+    "nui 1", `const Seed: ${kind} = segment(start:(0,0),end:(10,0))`,
+    `const Next: ${kind} = segment(start:(10,0),end:(20,0))`,
+    `const Spare: ${kind} = segment(start:(10,0),end:(30,0))`,
+    "line Tail = segment(start:(20,0),end:(20,20))",
+    "line Joined = join(paths:[Seed,Next,Tail],closed:false)",
+    "line Reverse = join(paths:[Tail,Next,Seed],closed:false)"
+  ].join("\n");
+  const documentId = documentIdFromHost("file:///workspace/join.nui");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId, normalizedSource: source, sourceRevision: 1 },
+    stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({ status: "failed", reason: "missing" }) }
+  });
+  const artifact = graph.nodes.get(documentId)!.artifact;
+  const compiled = compileDslDocument(source, {
+    preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 1,
+    stagedRootScalarReferenceRoles: true,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+  });
+  if (!isLastGoodDslDocument(compiled)) throw new Error("Expected valid join");
+  const elements = compiled.document.elements;
+  const joined = elements.find(el => el.type === "joinedPath")!;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  const targets = options.geometryInputTargetsByElementId?.get(joined.id)?.get("pathIds");
+  if (!Array.isArray(targets)) throw new Error("Missing ordered vector");
+  const [seed, next, tail] = targets;
+  const reverse = elements.find(el => el.name === "Reverse")!;
+  const reverseTargets = options.geometryInputTargetsByElementId?.get(reverse.id)?.get("pathIds");
+  if (seed?.kind !== "geometryValue" || next?.kind !== "geometryValue" || tail?.kind !== "drawable") {
+    throw new Error("Expected two const values followed by a drawable");
+  }
+  expect(seed.occurrence).not.toEqual(next.occurrence);
+  expect(reverseTargets).toEqual([tail, next, seed]);
+  const spare = options.geometryValueProgram?.find(entry => entry.sourceStatementId !== seed.occurrence.sourceStatementId &&
+    entry.sourceStatementId !== next.occurrence.sourceStatementId);
+  if (!spare) throw new Error("Expected another available const value");
+  const withTargets = (replacement: GeometryInputTarget | readonly GeometryInputTarget[]) => ({
+    ...options, geometryInputTargetsByElementId: new Map(options.geometryInputTargetsByElementId)
+      .set(joined.id, new Map([["pathIds", replacement]]))
+  });
+  expect(canUseRustEvaluationForElements(elements, options)).toBe(true);
+  for (const replacement of [
+    [], [seed], seed, [tail, next, seed],
+    [next, seed, tail], [seed, seed, tail], [seed, next, seed],
+    [seed, { ...next, occurrence: spare.occurrence }, tail],
+    [{ ...seed, geometryType: "point" }, next, tail],
+    [{ ...seed, pointKey: "end" }, next, tail], [seed, next, { ...tail, pointKey: "start" }],
+    [seed, next, { ...tail, elementId: "missing" }]
+  ] as const) expect(canUseRustEvaluationForElements(elements, withTargets(replacement))).toBe(false);
+  expect(canUseRustEvaluationForElements(elements, { ...options, geometryValueProgram: [] })).toBe(false);
+  expect(canUseRustEvaluationForElements(elements, { ...options, geometryInputTargetsByElementId: undefined })).toBe(false);
 });

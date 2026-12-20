@@ -16599,6 +16599,124 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
+  it.each(["line", "path"] as const)("#2738 draws the current saved-graph join with a const %s", async kind => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2738-draw-"));
+    const rootPath = join(folder, "root.nui");
+    const libraryPath = join(folder, "piece.nui");
+    const source = [
+      "nui 1", 'import "./piece.nui" as lib', "instance Side = lib::Stamp()",
+      ...(kind === "path" ? ["module Draft() {", "group Work {"] : []),
+      "line Seed = segment(start:(0,0),end:(100,0))",
+      "line Tail = segment(start:(100,0),end:(100,120))",
+      "line Joined = join(paths:[Seed,Tail],closed:false)",
+      ...(kind === "path" ? ["}", "}", "example {", "instance Use = Draft()", "}"] : [])
+    ].join("\n");
+    const changed = source.replace("line Seed = segment(", `const Seed: ${kind} = segment(`);
+    const library = "nui 1\nexport module Stamp() {\n point Kept = coordinate(x:50,y:80)\n}\n";
+    const doc = documentFor(rootPath, `file://${rootPath}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const host = createVscodeModuleMultiDocumentHost();
+    const previousApi = vscodeWebviewApi();
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, width: 500, height: 400, top: 0, left: 0, right: 500, bottom: 400, toJSON: () => ({})
+    } as DOMRect);
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+      get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+      set: () => true
+    }) as CanvasRenderingContext2D);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const incoming: VscodeToExtensionMessage[] = [];
+    const outgoing: ExtensionToVscodeMessage[] = [];
+    const pending = new Set<Promise<unknown>>();
+    const errors: unknown[] = [];
+    let panel: TestPanel | undefined;
+    let mounted: ReturnType<typeof render> | undefined;
+    let stop: (() => void) | undefined;
+    const display = {showCanvasGeometryNames: true, showCanvasPoints: false, showCanvasPointNames: false};
+    const nativeState = { version: 1, hiddenCanvasLayerIds: [], canvasViewport: { panX: 201, panY: 205, zoom: 1 }, ...display };
+    const setState = vi.fn();
+    try {
+      await Promise.all([writeFile(rootPath, source), writeFile(libraryPath, library)]);
+      mocks.evaluateRust = rust.evaluateInput;
+      setup(false, editor, [doc], undefined, () => host.start());
+      panel = openPanelFor(editor);
+      const inbound = messageHandlerFor(panel);
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        outgoing.push(message);
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { getState: () => nativeState, setState, postMessage: message => {
+        incoming.push(message);
+        const task = Promise.resolve().then(() => inbound(JSON.parse(JSON.stringify(message))))
+          .catch(error => { errors.push(error); });
+        pending.add(task);
+        void task.then(() => pending.delete(task));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue2738-join-const"
+      );
+      const { bindCanvasPanelUiState } = await import("../../src/vscode/canvasPanelUiState");
+      const mount = () => {
+        stop = bindCanvasPanelUiState(api);
+        mounted = render(createElement(VSCodeApp, { api }));
+      };
+      mount();
+      act(() => { useCadUiStore.setState(display); });
+      for (const [index, bytes] of [source, changed, source].entries()) {
+        const version = index + 1;
+        const firstReply = outgoing.length;
+        if (index) {
+          await act(async () => {
+            doc.setSourceText(bytes);
+            doc.version = version;
+            emitDocumentChange(doc, index === 2 ? 1 : undefined);
+            await Promise.all([...pending]);
+          });
+        }
+        await vi.waitFor(() => {
+          const publication = outgoing.findLast(message => message.type === "multiDocumentGraphPublication" &&
+            message.status === "current" && message.documentVersion === version);
+          expect(publication).toMatchObject({ graph: { valid: true }, canvasRuntime: expect.any(Object) });
+          expect(incoming).toContainEqual(expect.objectContaining({
+            type: "canvasFrameDrawn", documentVersion: version, graphIdentity: expect.any(Object)
+          }));
+          const names = [...mounted!.container.querySelectorAll("[data-element-identity]")]
+            .map(label => label.textContent?.split("::").at(-1));
+          expect(names).toEqual(expect.arrayContaining(["Joined", "Tail"]));
+          expect(names.includes("Seed")).toBe(index !== 1);
+        });
+        const response = outgoing.slice(firstReply).findLast(message => message.type === "rustEvaluationResponse" &&
+          (message.payload as EvaluationPayload).computedGeometry.some(shape => shape.name === "Joined"));
+        if (response?.type !== "rustEvaluationResponse") throw Error("No actual Rust join");
+        const joined = (response.payload as EvaluationPayload).computedGeometry.find(shape => shape.name === "Joined");
+        if (joined?.kind !== "joinedPath") throw Error("Unexpected join output");
+        expect(joined.length).toBe(220);
+        expect(joined.segments.map(({ start, end }) => [start.x, start.y, end.x, end.y]))
+          .toEqual([[0, 0, 100, 0], [100, 0, 100, 120]]);
+      }
+      expect(errors).toEqual([]);
+    } finally {
+      mounted?.unmount(); stop?.();
+      await Promise.allSettled([...pending]);
+      setVscodeWebviewApi(previousApi);
+      width.mockRestore(); height.mockRestore(); rect.mockRestore(); context.mockRestore();
+      vi.unstubAllGlobals();
+      await rust.dispose();
+      await rm(folder, {recursive: true, force: true});
+    }
+  });
+
   it("#2096 restores real Canvas rendering and keeps graph evaluation and output independent", async () => {
     const { canvasLayerVisibilityKeyForName } = await import("../../src/model/canvasLayerPresentation");
     const { buildOutputPlan } = await import("../../src/output/outputCore");
