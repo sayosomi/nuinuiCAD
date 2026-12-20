@@ -1,3 +1,4 @@
+import { shadowedModuleLinePickScope } from "../model/sourceAnchoredModuleSemanticCandidate";
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
 import { rootStageSlotForPick } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
@@ -350,11 +351,13 @@ export const planVscodeReferencePickSourceEdit = ({
     compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>
       slot.range.from === target.range.from && slot.range.to === target.range.to &&
       slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface);
+  const literalShadowedModuleLine = shadowedModuleLinePickScope(compiled, target) &&
+    allowedCandidateReferences.some(reference => reference.base.startsWith("module::"));
   return {
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(isMultilineList || terminalHole || stageSlot || literalDraftMarker || concreteEdgeOperand ? { preserveWhitespace: true } : {})
+    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || concreteEdgeOperand ? { preserveWhitespace: true } : {})
   };
 };
 

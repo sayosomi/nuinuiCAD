@@ -54,7 +54,7 @@ import type {
   ModuleSemanticCandidateContext
 } from "./moduleSemanticCandidateBoundary";
 import { directPublishedGeometryResolverForPick, exampleTransformCopyReference, isAuthoredDirectPointKey, sourceReferenceForProvenGeneratedPart, sourceReferenceForRootTemplate, sourceReferenceForRuntimeElement, sourceReferenceText } from "./moduleSemanticCandidateBoundary";
-import { sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
+import { shadowedModuleLinePickScope, sourceReferenceForRuntimeElementAtSourceAnchor } from "./sourceAnchoredModuleSemanticCandidate";
 import { pickCandidateGeometries, elementsByIdForPickCandidateGeometries, type PickCandidateGeometry } from "./pickCandidateGeometry";
 
 import type { GeneratedCanvasSelection, GeneratedCanvasSelectionIndex } from "./generatedCanvasSelection";
@@ -404,6 +404,7 @@ const canonicalReferenceForEntry = (
     ? context.target ? sourceReferenceForRuntimeElementAtSourceAnchor({
         runtimeElementId: entry.runtimeElementId,
         target: context.target!.sourceAnchor,
+        shadowedLineScope: shadowedModuleLinePickScope(context.compiled, context.target),
         context: context.moduleSemanticContext
       }) : sourceReferenceForRuntimeElement({ runtimeElementId: entry.runtimeElementId, context: context.moduleSemanticContext })
     : null

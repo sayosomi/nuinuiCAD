@@ -1,3 +1,4 @@
+import { shadowedModuleLinePickScope } from "../../src/model/sourceAnchoredModuleSemanticCandidate";
 import { rootStageSlotForPick, referencePickDraftExecutionFor } from "../../src/vscode/referencePickDraftExecution";
 import { isReferencePickGraphRuntimeReusable } from "./referencePickGraphEvaluationReuse";
 import { canvasRevealSemanticResolutionCause } from "../../src/dsl/dslCanvasRevealRuntime";
@@ -1321,7 +1322,9 @@ export const registerVscodeReferencePickFeature = ({
           if (active !== current || !latest || latest.compiled !== graphSemantic.compiled ||
               latest.sourceDocumentUri !== graphSemantic.sourceDocumentUri || latest.rootDocumentId !== graphSemantic.rootDocumentId ||
               latest.graphRevision !== graphSemantic.graphRevision || latest.documentVersion !== current.documentVersion) return false;
-          if (!partialRepair && !graphDraftPick && !hasSavedForwardedPointCandidate) return true;
+          const verifyShadowedModuleLine = freshTarget && shadowedModuleLinePickScope(graphSemantic.compiled, freshTarget) &&
+            current.graphPickResult?.candidateReferences.some(candidate => candidate.base.startsWith("module::"));
+          if (!partialRepair && !graphDraftPick && !hasSavedForwardedPointCandidate && !verifyShadowedModuleLine) return true;
           const verified = await current.endpoint.verifyPreparedGraph?.(graphSemantic);
           return active === current && current.editor.document.version === current.documentVersion &&
             current.editor.document.getText() === capturedSource && Boolean(verified?.());

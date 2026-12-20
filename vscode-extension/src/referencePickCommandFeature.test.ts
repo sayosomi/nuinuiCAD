@@ -6,7 +6,7 @@ import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referenc
 import type { VscodeReferencePickStartRequest } from "../../src/vscode/referencePickProtocol";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildTerminalReferencePickGraph } from "./referencePickTerminalGraph";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
 import type { VscodeReferencePickAppliedHandoff } from "./referencePickSourceBridge";
 import { sourceEditorTestFixture, sourceTestPanel, sourceTestPosition, sourceTestSelection } from "./sourceEditorTestFixture";
@@ -2480,3 +2480,82 @@ it("#1631 reports an explicit rejected start without diagnosing a Source edit", 
   feature.dispose();
   mocks.commands.clear();
 });
+
+it.each([["module::Rail", "none"], ["Rail", "none"], ["module::Rail", "after-start"], ["Rail", "after-start"], ["module::Rail", "after-focus"]] as const)(
+  "issue-2733-audit confirms %s with changed saved bytes=%s",
+  async (base, changeSaved) => {
+    const fs = await import("node:fs/promises");
+    const {join}=await import("node:path");
+    const {tmpdir}=await import("node:os");
+    const source='nui 1\nimport "./library.nui" as lib\nmodule M() {\n  line Rail = segment(start: (0,0), end: (10,0))\n  line Cross = segment(start: (5,-3), end: (5,12))\n  line Alt = segment(start: (0,3), end: (10,3))\n  point NotAPath = coordinate(x: 6, y: 1)\n  group Work {\n    line Rail = segment(start: (0,8), end: (10,8))\n    point Meet = intersection(line1: Cross, line2: Alt)\n    line Dependent = segment(start: Meet, end: (8,9))\n  }\n  export { Meet: Work::Meet }\n}\nexample {\n  instance Demo = M()\n  instance Guide = lib::Guide()\n}\n';
+    const library='nui 1\nexport module Guide() {\n  line Mark = segment(start: (1,20), end: (2,20))\n  export { Mark }\n}\n';
+    const offset=source.indexOf("line2: Alt")+"line2: ".length;
+    let raw=source; const document=pickDocumentFor(()=>raw);
+    document.positionAt=(position)=>selectionAt(raw,position).start;
+    document.getText=(range)=>range===undefined?raw:raw.slice(document.offsetAt(range.start),document.offsetAt(range.end));
+    const editor=editorForDocument(document,offset);
+    const session=createLanguageAnalysisSession(source);
+    const semantic=await graphSemanticSnapshotFor(editor,session,9,undefined,library,true,true);
+    expect(semantic.graph.dependencyFingerprints.size).toBe(1);
+    mocks.activeTextEditor=editor;
+    mocks.showTextDocument.mockResolvedValue(editor);
+    mocks.multiDocumentHost={languageSemanticSnapshotFor:vi.fn(async()=>semantic)};
+    const {panel,webviewListeners}=createPanel();
+    const actual=await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
+    mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
+    const transport=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    const scratch=await fs.mkdtemp(join(tmpdir(),"nui-2733-"));
+    const saved=join(scratch,"verify-lib.nui");
+    await fs.writeFile(saved,library);
+    const verifyPreparedGraph=vi.fn(async()=>await fs.readFile(saved,"utf8")===library ? ()=>true : null);
+    const edits = vi.fn(async (callback, options) => {
+      expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
+      callback({ replace: (range: vscode.Range, replacement: string) => {
+        raw = raw.slice(0, document.offsetAt(range.start)) + replacement + raw.slice(document.offsetAt(range.end));
+      } });
+      document.version++;
+      return true;
+    });
+    Object.assign(editor, { edit: edits });
+    const feature=registerVscodeReferencePickFeature({
+      languageAnalysisSessionFor:()=>session,
+      ensureCanvas:()=>({document,panel,isAuthoritativeReady:()=>true,verifyPreparedGraph}),
+      rustTransport:transport.evaluateInput
+    });
+    try {
+      await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
+      const message=await vi.waitFor(()=>{
+        const frame=vi.mocked(panel.webview.postMessage).mock.calls.map(x=>x[0]).find(x=>x?.graphSnapshot);
+        if(!frame) throw Error("No exact Host frame");
+        return frame;
+      },{timeout:3000});
+      const result=message.graphSnapshot.result;
+      expect(result.targetProof.oldText).toBe("Alt");
+      expect(result.candidateReferences).toEqual(expect.arrayContaining([{base:"Rail"},{base:"module::Rail"}]));
+      expect(result.candidateReferences).not.toContainEqual({base:"Dependent"});
+      expect(result.candidateReferences).not.toContainEqual({base:"NotAPath"});
+      expect(result.candidateReferences.some((candidate:{base:string})=>candidate.base.includes("Guide"))).toBe(false);
+      for(const l of webviewListeners)l(result);
+      await vi.waitFor(()=>expect(panel.reveal).toHaveBeenCalled());
+      const beforeReads=verifyPreparedGraph.mock.calls.length;
+      if(changeSaved==="after-start") await fs.appendFile(saved,"\n// changed after graph publication\n");
+      if(changeSaved==="after-focus") mocks.showTextDocument.mockImplementationOnce(async()=>{
+        await fs.appendFile(saved,"\n// changed after first revalidation while returning to editor\n");
+        return editor;
+      });
+      for(const l of webviewListeners)l({...result,status:"confirmed",resultKind:"geometry",references:[{base}]});
+      await vi.waitFor(()=>expect(feature.isActiveFor(document)).toBe(false));
+      expect(verifyPreparedGraph.mock.calls.length).toBeGreaterThan(beforeReads);
+      if(changeSaved!=="none"){
+        expect(raw).toBe(source);
+        expect(edits).not.toHaveBeenCalled();
+      }else{
+        expect(raw).toBe(source.slice(0,offset)+base+source.slice(offset+3));
+        expect(edits).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      feature.dispose();
+      await transport.dispose();
+      await fs.rm(scratch,{recursive:true,force:true});
+    }
+  });
