@@ -923,6 +923,7 @@ export const activate = (
     selection?: { runtimeElementId: string; selectionGeneration: number };
     activePickAtInvocation?: { requestId: number; graphRequest: CanvasGraphDiagnosticRequest };
     verifyingActivePick?: true;
+    activePickFocusConfirmation?: { id: number; isCurrent: () => boolean };
   } | null = null;
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
@@ -5187,6 +5188,22 @@ export const activate = (
         });
         return;
       }
+      if (message.type === "canvasActivePickDefinitionFocusProof") {
+        const pending = pendingDefinitionShortcut;
+        const confirmation = pending?.activePickFocusConfirmation;
+        if (!pending || pending.session !== session || pending.probeId !== message.probeId ||
+            !confirmation || confirmation.id !== message.confirmationId) return;
+        try {
+          if (message.current === true && confirmation.isCurrent()) {
+            void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.sourceDefinitionClosePick", extensionDisplayLanguage()));
+          }
+        } catch {
+          // A recheck that cannot prove current authority produces no notice.
+        } finally {
+          if (pendingDefinitionShortcut === pending) pendingDefinitionShortcut = null;
+        }
+        return;
+      }
       if (message.type === "canvasSourceDefinitionShortcutProof") {
         const pending = pendingDefinitionShortcut;
         if (!pending || pending.session !== session || pending.probeId !== message.probeId || pending.verifyingActivePick) return;
@@ -5217,14 +5234,23 @@ export const activate = (
             const atReply = authority();
             if (!host || !atReply) return;
             const saved = await host.verifySavedUnassignedPickGraph(session.document, atReply.snapshot, { observeOnly: true });
-            const now = authority();
-            if (saved?.() && now?.snapshot === atReply.snapshot && now.result === atReply.result) {
-              void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.sourceDefinitionClosePick", extensionDisplayLanguage()));
-            }
+            const isCurrent = () => {
+              const now = authority();
+              return Boolean(saved?.() && now?.snapshot === atReply.snapshot && now.result === atReply.result);
+            };
+            if (!isCurrent()) return;
+            const confirmationId = ++definitionShortcutProbeSequence;
+            pending.activePickFocusConfirmation = { id: confirmationId, isCurrent };
+            // Window and panel focus do not prove that the Canvas viewport
+            // still has DOM focus after the asynchronous saved-file read.
+            if (!await session.panel.webview.postMessage({
+              type: "canvasActivePickDefinitionFocusProbe", probeId: pending.probeId, confirmationId
+            } satisfies ExtensionToVscodeMessage)) pending.activePickFocusConfirmation = undefined;
           } catch {
-            // A failed saved-byte proof cannot authorize guidance.
+            // A failed saved-byte or renderer proof cannot authorize guidance.
+            pending.activePickFocusConfirmation = undefined;
           } finally {
-            if (pendingDefinitionShortcut === pending) pendingDefinitionShortcut = null;
+            if (pendingDefinitionShortcut === pending && !pending.activePickFocusConfirmation) pendingDefinitionShortcut = null;
           }
           return;
         }
