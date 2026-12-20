@@ -91,6 +91,7 @@ export const useEvaluationEngine = (
   const moduleParameterOccurrenceRequests = options.moduleParameterOccurrenceRequests;
   const geometryValueProgram = options.geometryValueProgram;
   const geometryInputTargetsByElementId = options.geometryInputTargetsByElementId;
+  const compiledJoinPathSlotsByElementId = options.compiledJoinPathSlotsByElementId;
   const geometryCollectionNodesByValueId = options.geometryCollectionNodesByValueId;
   const optionalGeometryIterationSources = options.optionalGeometryIterationSources;
   const propertyBindingEntries = options.propertyBindingEntries;
@@ -119,6 +120,7 @@ export const useEvaluationEngine = (
       ...(sourceExecutionPositionByElementId ? { sourceExecutionPositionByElementId } : {}),
       ...(scalarExecutionPositionByElementId ? { scalarExecutionPositionByElementId } : {}),
       ...(geometryValueProgram?.length ? { geometryValueProgram } : {}),
+      ...(compiledJoinPathSlotsByElementId?.size ? { compiledJoinPathSlotsByElementId } : {}),
       ...(geometryInputTargetsByElementId?.size ? { geometryInputTargetsByElementId } : {}),
       ...(geometryCollectionNodesByValueId?.size ? { geometryCollectionNodesByValueId } : {}),
       ...(optionalGeometryIterationSources?.size ? { optionalGeometryIterationSources } : {}),
@@ -150,6 +152,7 @@ export const useEvaluationEngine = (
       moduleParameterOccurrenceRequests,
       geometryValueProgram,
       geometryInputTargetsByElementId,
+      compiledJoinPathSlotsByElementId,
       geometryCollectionNodesByValueId,
       optionalGeometryIterationSources,
       propertyBindingEntries,
@@ -182,6 +185,7 @@ export const useEvaluationEngine = (
         : undefined,
       moduleParameterOccurrenceRequests,
       geometryValueProgram,
+      compiledJoinPathSlotsByElementId: compiledJoinPathSlotsByElementId ? [...compiledJoinPathSlotsByElementId] : undefined,
       geometryInputTargetsByElementId: geometryInputTargetsByElementId
         ? Array.from(geometryInputTargetsByElementId)
         : undefined,
@@ -223,6 +227,7 @@ export const useEvaluationEngine = (
       scalarExecutionPositionByElementId,
       geometryValueProgram,
       geometryInputTargetsByElementId,
+      compiledJoinPathSlotsByElementId,
       geometryCollectionNodesByValueId,
       optionalGeometryIterationSources,
       moduleParameterOccurrenceRequests,

@@ -6,6 +6,15 @@ import { isRustLinearMutationEligible } from "../scalars/linearMutationEvaluator
 import { hasCanonicalForGroupExecutionOwners } from "../scalars/forGroupMutationControl";
 import { referencesIn } from "@nuinuicad/nui-language";
 
+/** Value slots can carry raw source names rather than drawable IDs. Bind the
+ * ordered typed vector to the current compiled join before passing it to Rust. */
+export const compiledJoinPathSlotKey = (rawPathId: string, target: GeometryInputTarget): string | undefined => {
+  if (target.kind !== "drawable" && target.kind !== "geometryValue") return undefined;
+  return JSON.stringify([rawPathId, target.kind,
+    target.kind === "drawable" ? target.elementId : geometryValueOccurrenceKey(target.occurrence),
+    target.geometryType, target.pointKey ?? null, target.stagePath ?? null]);
+};
+
 export type ProvenMissingSegmentEndpoints = ReadonlyMap<ElementId, "startPoint" | "endPoint">;
 
 const rustSupportedElementTypes = new Set<CadElement["type"]>([
@@ -465,22 +474,26 @@ const canUseRustEvaluationForElement = (
   }
   if (element.type === "joinedPath") {
     const targets = options.geometryInputTargetsByElementId?.get(element.id)?.get("pathIds");
+    const compiledSlots = options.compiledJoinPathSlotsByElementId?.get(element.id);
     if (targets === undefined) {
-      return element.pathIds.every((pathId) => referencesRustSupportedLine(pathId, elementsById));
+      return !compiledSlots && element.pathIds.every((pathId) => referencesRustSupportedLine(pathId, elementsById));
     }
     // Rust consumes the canonical vector in authored order. Do not recover
     // individual slots from raw drawable IDs when a typed vector is present.
-    return Array.isArray(targets) && targets.length > 0 && targets.length === element.pathIds.length &&
-      targets.every((target, index) => {
-        if (target.kind !== "geometryValue" && target.kind !== "drawable") return false;
-        if (target.pointKey !== undefined || (target.geometryType !== "line" && target.geometryType !== "path")) return false;
-        if (target.kind === "drawable") {
-          return target.elementId === element.pathIds[index] && referencesRustSupportedLine(target.elementId, elementsById);
-        }
-        const key = geometryValueOccurrenceKey(target.occurrence);
-        const entries = options.geometryValueProgram?.filter(entry => geometryValueOccurrenceKey(entry.occurrence) === key);
-        return entries?.length === 1 && entries[0]?.declaredInterfaceType === target.geometryType;
-      });
+    if (!Array.isArray(targets) || targets.length === 0 || targets.length !== element.pathIds.length) return false;
+    if ((compiledSlots || targets.some(target => target.kind === "geometryValue")) &&
+        (!compiledSlots || compiledSlots.length !== targets.length ||
+         !targets.every((target, index) => compiledJoinPathSlotKey(element.pathIds[index]!, target) === compiledSlots[index]))) return false;
+    return targets.every((target, index) => {
+      if (target.kind !== "geometryValue" && target.kind !== "drawable") return false;
+      if (target.pointKey !== undefined || (target.geometryType !== "line" && target.geometryType !== "path")) return false;
+      if (target.kind === "drawable") {
+        return target.elementId === element.pathIds[index] && referencesRustSupportedLine(target.elementId, elementsById);
+      }
+      const key = geometryValueOccurrenceKey(target.occurrence);
+      const entries = options.geometryValueProgram?.filter(entry => geometryValueOccurrenceKey(entry.occurrence) === key);
+      return entries?.length === 1 && entries[0]?.declaredInterfaceType === target.geometryType;
+    });
   }
   if (element.type === "splitLine") {
     return referencesRustSupportedLineTarget(element.baseLineId, element, "baseLineId", options, elementsById);

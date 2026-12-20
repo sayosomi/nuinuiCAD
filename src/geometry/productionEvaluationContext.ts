@@ -9,6 +9,7 @@ import { buildTextPropertyBindingRuntimeEntries, buildTextTemplateEntriesByEleme
 import { buildConditionalMutationOwners, conditionalOwnerIdByElementId } from "../scalars/conditionalMutationControl";
 import { buildForGroupExecutionOwners, forGroupMutationOwnerByElementId as mapForGroupExecutionOwnersByElementId } from "../scalars/forGroupMutationControl";
 import type { EvaluateElementsOptions } from "./evaluate";
+import { compiledJoinPathSlotKey } from "./rustEvaluationEligibility";
 import { extractFailureIsolationFor } from "./extractFailureIsolation";
 
 export type BuildEvaluationOptionsInput = {
@@ -149,6 +150,16 @@ export const buildEvaluationOptions = ({
       })()
     : undefined;
 
+  const compiledJoinPathSlotsByElementId = new Map<string, readonly string[]>();
+  for (const element of compiledDocument.document.elements) {
+    if (element.type !== "joinedPath") continue;
+    const slots = geometryInputTargetsByElementId?.get(element.id)?.get("pathIds");
+    if (!Array.isArray(slots) || slots.length !== element.pathIds.length ||
+        !slots.some(slot => slot.kind === "geometryValue")) continue;
+    const keys = slots.map((slot, index) => compiledJoinPathSlotKey(element.pathIds[index]!, slot));
+    if (keys.every((key): key is string => key !== undefined)) compiledJoinPathSlotsByElementId.set(element.id, keys);
+  }
+
   return {
     extractFailureIsolation: extractFailureIsolationFor(compiledDocument),
     evaluationLimitIndex,
@@ -181,6 +192,7 @@ export const buildEvaluationOptions = ({
     ...(compiledDocument.moduleMaterialization ? { moduleMaterialization: compiledDocument.moduleMaterialization } : {}),
     ...(sourceExecutionPositionByElementId ? { sourceExecutionPositionByElementId } : {}),
     ...(scalarExecutionPositionByElementId ? { scalarExecutionPositionByElementId } : {}),
+    ...(compiledJoinPathSlotsByElementId.size ? { compiledJoinPathSlotsByElementId } : {}),
     ...(geometryInputTargetsByElementId ? { geometryInputTargetsByElementId } : {}),
     ...(compiledDocument.moduleGeometryRuntime?.parameterOccurrenceRequests?.length
       ? { moduleParameterOccurrenceRequests: compiledDocument.moduleGeometryRuntime.parameterOccurrenceRequests }

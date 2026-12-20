@@ -2471,6 +2471,28 @@ point Control = coordinate(x: ${x}, y: ControlHeight)
     }
   }, 30000);
 
+  it.each(["line", "path"] as const)("#2738 sends two distinct const %s values to Rust in the compiled join order", async kind => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      `const First: ${kind} = segment(start:(0,0),end:(10,0))`,
+      `const Second: ${kind} = segment(start:(10,0),end:(10,20))`,
+      "line Tail = segment(start:(10,20),end:(40,20))",
+      "line Forward = join(paths:[First,Second,Tail],closed:false)",
+      "line Backward = join(paths:[Tail,Second,First],closed:false)"
+    ].join("\n"), true);
+    expect(fixture.compiled?.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const payload = await rustStdio!.evaluateInput(buildRustEvaluationInput(fixture.elements, optionsFor(fixture)));
+    const result = evaluationPayloadToResult(payload);
+    expect(result.errors).toEqual([]);
+    for (const [name, lengths] of [["Forward", [10, 20, 30]], ["Backward", [30, 20, 10]]] as const) {
+      const joined = [...result.computedGeometry.values()].find(geometry => geometry.name === name);
+      if (joined?.kind !== "joinedPath") throw new Error(`Missing join ${name}`);
+      expect(joined.segments.map(segment => Math.hypot(segment.end.x - segment.start.x, segment.end.y - segment.start.y)))
+        .toEqual(lengths);
+    }
+  });
+
   it("consumes authored-order selected drawable join snapshots in root and Module evaluation", async () => {
     const rootFixture = fixtureFromSource([
       "nui 1",
