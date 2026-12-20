@@ -10267,6 +10267,341 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
+  it("#2737 publishes one exact local Example Problem over the registered Host and Webview fallback", async () => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-2737-local-")));
+    const rootPath = join(directory, "root.nui");
+    const source = [
+      "nui 1",
+      "module M() {",
+      "  line L = segment(start: (0, 0), end: (10, 0))",
+      "  line V = segment(start: (-3, -1), end: (-3, 1))",
+      "  group G {",
+      "    const P: point = intersection(line1: L, line2: V)",
+      "    extend L#start(to: P)",
+      "  }",
+      "  export { L }",
+      "}",
+      "example {",
+      "  point Stay = coordinate(x: 50, y: 60)",
+      "  instance I = M()",
+      "}", ""
+    ].join("\n");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    const previousApi = vscodeWebviewApi();
+    const canvasContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const observerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      configurable: true, writable: true, value: class { observe() {} disconnect() {} }
+    });
+    const pending = new Set<Promise<unknown>>();
+    const failures: unknown[] = [];
+    let panel: TestPanel | undefined;
+    let mounted: ReturnType<typeof render> | undefined;
+    let releaseDelayed: (() => void) | undefined;
+    try {
+      vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+      await writeFile(rootPath, source);
+      const document = documentFor(rootPath, `file://${rootPath}`, source);
+      document.languageId = "nui";
+      const editor = editorFor(document);
+      let delayNext = false;
+      let delayed: EvaluationPayload | undefined;
+      const payloads: EvaluationPayload[] = [];
+      mocks.evaluateRust = async (input: EvaluateDocumentInput) => {
+        const delay = delayNext;
+        delayNext = false;
+        const payload = await rust.evaluateInput(input);
+        if (delay) {
+          delayed = payload;
+          await new Promise<void>(resolve => { releaseDelayed = resolve; });
+        }
+        payloads.push(payload);
+        return payload;
+      };
+      mocks.multiDocumentHost = {
+        diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
+        onDiagnosticsChanged: vi.fn()
+      };
+      setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      const canvas = panel = openPanelFor(editor);
+      const handle = messageHandlerFor(canvas);
+      const listeners = new Set<(message: unknown) => unknown>();
+      canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const messages: VscodeToExtensionMessage[] = [];
+      canvas.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => {
+        messages.push(message);
+        const data = JSON.parse(JSON.stringify(message));
+        const operation = Promise.resolve(handle(data)).then(async () => {
+          for (const listener of [...listeners]) await listener(data);
+        }).catch(error => { failures.push(error); });
+        pending.add(operation);
+        void operation.then(() => pending.delete(operation));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?issue2737-local-const-diagnostics"
+      );
+      mounted = render(createElement(VSCodeApp, { api }));
+      const collection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+      const errors = () => ((collection.entries.get(document.uri.toString()) ?? []) as readonly {
+        severity: number;
+      }[]).filter(diagnostic => diagnostic.severity === 0);
+      const line = source.split("\n").findIndex(text => text.includes("const P"));
+      const character = source.split("\n")[line]!.indexOf("P");
+      const expected = expect.objectContaining({
+        message: expect.stringMatching(/`I`.*intersection.*extensions/),
+        range: { start: { line, character }, end: { line, character: character + 1 } }
+      });
+      await vi.waitFor(() => expect(errors()).toEqual([expected]));
+      expect(host.diagnosticsStateFor(document as unknown as vscode.TextDocument)).toMatchObject({ owner: "local" });
+      const originalReport = messages.findLast(message => message.type === "runtimeDiagnosticsPublication")!;
+      expect(originalReport).toMatchObject({ type: "runtimeDiagnosticsPublication", documentVersion: document.version });
+      expect(originalReport).not.toHaveProperty("graphIdentity");
+      expect(payloads.at(-1)?.computedGeometry.map(item => item.name)).toEqual(["Stay"]);
+      expect(payloads.at(-1)?.geometryValueErrors).toHaveLength(1);
+      const advance = async (next: string) => {
+        const before = payloads.length;
+        await act(async () => {
+          document.setSourceText(next);
+          document.version += 1;
+          emitDocumentChange(document);
+        });
+        return before;
+      };
+      const two = source.replace("  instance I = M()", "  instance I = M()\n  instance J = M()");
+      const beforeTwo = await advance(two);
+      await vi.waitFor(() => {
+        expect(payloads.length).toBeGreaterThan(beforeTwo);
+        expect(payloads.at(-1)?.geometryValueErrors).toHaveLength(2);
+        expect(messages).toContainEqual({
+          type: "runtimeDiagnosticsPublication", documentVersion: document.version, diagnostics: []
+        });
+        expect(errors()).toEqual([]);
+      });
+
+      delayNext = true;
+      await advance(source + "// delayed failing evaluation\n");
+      await vi.waitFor(() => expect(delayed?.geometryValueErrors).toHaveLength(1));
+      const recovery = source.replace("line2: V)", "line2: V, extensions: true)");
+      const beforeRecovery = await advance(recovery);
+      const recoveredVersion = document.version;
+      releaseDelayed?.();
+      await vi.waitFor(() => {
+        expect(payloads.length).toBeGreaterThan(beforeRecovery);
+        expect(payloads.at(-1)?.geometryValueErrors ?? []).toEqual([]);
+        expect(payloads.at(-1)?.computedGeometry.find(item => item.name === "L")).toMatchObject({ start: { x: -3, y: 0 } });
+        expect(messages).toContainEqual({
+          type: "runtimeDiagnosticsPublication", documentVersion: recoveredVersion, diagnostics: []
+        });
+      });
+      expect(messages.some(message => message.type === "runtimeDiagnosticsPublication" &&
+        message.graphIdentity === undefined && message.documentVersion === recoveredVersion &&
+        message.diagnostics.length > 0)).toBe(false);
+      await handle(originalReport);
+      expect(errors()).toEqual([]);
+      expect(failures).toEqual([]);
+    } finally {
+      releaseDelayed?.();
+      mounted?.unmount();
+      setVscodeWebviewApi(previousApi);
+      panel?.dispose();
+      host.dispose();
+      registry.dispose();
+      await rust.dispose();
+      await Promise.allSettled(pending);
+      vi.unstubAllEnvs();
+      canvasContext.mockRestore();
+      if (observerDescriptor) Object.defineProperty(globalThis, "ResizeObserver", observerDescriptor);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it.each(["local", "foreign", "two local instances"] as const)(
+    "#2737 attributes a current Rust const intersection failure only in the supported %s scope",
+    async scope => {
+      const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-2737-")));
+      const rootPath = join(directory, "root.nui");
+      const guidePath = join(directory, "guide.nui");
+      const brokenPath = join(directory, "broken.nui");
+      const moduleSource = [
+        "module M() {",
+        "  line L = segment(start: (0, 0), end: (10, 0))",
+        "  line V = segment(start: (-3, -1), end: (-3, 1))",
+        "  group G {",
+        "    const P: point = intersection(line1: L, line2: V)",
+        "    extend L#start(to: P)",
+        "  }",
+        "  export { L }",
+        "}"
+      ].join("\n");
+      const guideSource = (x: number) =>
+        `nui 1\nexport module Guide() {\n  point Q = coordinate(x: ${x}, y: 60)\n  export { Q }\n}\n`;
+      const source = [
+        "nui 1", 'import "./guide.nui" as Side',
+        scope === "foreign" ? 'import "./broken.nui" as Broken' : moduleSource,
+        "example {",
+        "  instance Other = Side::Guide()",
+        "  point Stay = from(source: Other.Q)",
+        scope === "foreign" ? "  instance I = Broken::M()" : "  instance I = M()",
+        ...(scope === "two local instances" ? ["  instance J = M()"] : []),
+        "}", ""
+      ].join("\n");
+      const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+      const host = createVscodeModuleMultiDocumentHost(registry, true);
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      let panel: TestPanel | undefined;
+      try {
+        await Promise.all([
+          writeFile(rootPath, source),
+          writeFile(guidePath, guideSource(50)),
+          writeFile(brokenPath, `nui 1\nexport ${moduleSource}\n`)
+        ]);
+        const document = documentFor(rootPath, `file://${rootPath}`, source);
+        document.languageId = "nui";
+        const editor = editorFor(document);
+        mocks.evaluateRust = rust.evaluateInput;
+        mocks.multiDocumentHost = {
+          diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
+          onDiagnosticsChanged: vi.fn(),
+          recordCanvasEvaluationShapes: vi.fn((candidate, revision, payload) => host.recordCanvasEvaluationShapes(candidate, revision, payload))
+        };
+        setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
+          (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+        const canvas = panel = openPanelFor(editor);
+        canvas.webview.postMessage.mockResolvedValue(true);
+        const handle = messageHandlerFor(canvas);
+        const messages = () => canvas.webview.postMessage.mock.calls.map(([m]) => m as ExtensionToVscodeMessage);
+        await handle({ type: "webviewReady" });
+        const graphFor = (newerThan = -1) => vi.waitFor(() => {
+          const found = messages().findLast(message => message.type === "multiDocumentGraphPublication" &&
+            message.status === "current" && message.documentVersion === document.version &&
+            message.graph.revision > newerThan && message.canvasRuntime);
+          if (found?.type !== "multiDocumentGraphPublication" || found.status !== "current" || !found.canvasRuntime) {
+            throw Error("Expected the current Canvas graph");
+          }
+          return found;
+        });
+        const evaluate = async (publication: Awaited<ReturnType<typeof graphFor>>, id: number) => {
+          await handle({ type: "webviewAuthoritativeDocumentReady", documentVersion: document.version });
+          const graphIdentity = {
+            hostDocumentUri: document.uri.toString(),
+            graphRevision: publication.graph.revision,
+            sourceRevision: publication.graph.rootSource.sourceRevision
+          };
+          await handle({
+            type: "rustEvaluationRequest", id,
+            input: publication.canvasRuntime!.preparedRustEvaluation.input,
+            canvasGraphIdentity: { ...graphIdentity, documentVersion: document.version }
+          });
+          const response = messages().findLast(message => message.type === "rustEvaluationResponse" && message.id === id);
+          if (response?.type !== "rustEvaluationResponse") throw Error("Expected the Rust stdio result");
+          const payload = response.payload as EvaluationPayload;
+          expect(payload.errors).toEqual([]);
+          return {
+            payload,
+            report: {
+              type: "runtimeDiagnosticsPublication" as const, documentVersion: document.version,
+              graphIdentity, evaluationRequestRevision: id, rustRequestId: id,
+              runtimeGeometry: { errors: payload.errors, geometryValueErrors: payload.geometryValueErrors ?? [] }
+            }
+          };
+        };
+        const collection = mocks.diagnosticCollections.find(({ name }) => name === "nuinuiCAD")!;
+        const errors = () => ((collection.entries.get(document.uri.toString()) ?? []) as readonly {
+          severity: number;
+        }[]).filter(diagnostic => diagnostic.severity === 0);
+        const first = await graphFor();
+        const { payload, report } = await evaluate(first, 1);
+        expect(payload.computedGeometry.map(item => item.name).sort()).toEqual(["Q", "Stay"]);
+        expect(report.runtimeGeometry.geometryValueErrors).toHaveLength(scope === "two local instances" ? 2 : 1);
+        const failure = report.runtimeGeometry.geometryValueErrors[0]!;
+        await handle({ ...report, rustRequestId: 999 });
+        await handle({ ...report, runtimeGeometry: { ...report.runtimeGeometry,
+          geometryValueErrors: [{ ...failure, occurrence: { ...failure.occurrence, instancePath: ["forged"] } }]
+        } });
+        expect(errors()).toEqual([]);
+        await handle(report);
+        if (scope !== "local") {
+          expect(errors()).toEqual([]);
+          expect(collection.entries.get(`file://${brokenPath}`) ?? []).toEqual([]);
+          return;
+        }
+
+        const line = source.split("\n").findIndex(text => text.includes("const P"));
+        const character = source.split("\n")[line]!.indexOf("P");
+        const expected = expect.objectContaining({
+          message: expect.stringMatching(/`I`.*intersection.*extensions/),
+          range: {
+            start: { line, character },
+            end: { line, character: character + 1 }
+          }
+        });
+        expect(errors()).toEqual([expected]);
+        await handle(report);
+        expect(errors()).toEqual([expected]);
+
+        await writeFile(guidePath, guideSource(55));
+        await (host as unknown as {
+          savedFileChanged(uri: ReturnType<typeof vscode.Uri.file>, kind: "change"): Promise<void>;
+        }).savedFileChanged(vscode.Uri.file(guidePath), "change");
+        const afterSavedChange = await graphFor(first.graph.revision);
+        expect(afterSavedChange.documentVersion).toBe(report.documentVersion);
+        for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+        expect(errors()).toEqual([]);
+        await handle(report);
+        expect(errors()).toEqual([]);
+        const stillBroken = await evaluate(afterSavedChange, 2);
+        expect(stillBroken.payload.computedGeometry.find(item => item.name === "Q")).toMatchObject({ x: 55 });
+        await handle(stillBroken.report);
+        expect(errors()).toEqual([expected]);
+
+        for (const [next, movedStart] of [
+          [source.replace("line2: V)", "line2: V, extensions: true)"), -3],
+          [source.replaceAll("(-3,", "(3,"), 3]
+        ] as const) {
+          document.setSourceText(next);
+          document.version += 1;
+          document.isDirty = true;
+          emitDocumentChange(document);
+          const current = await graphFor(afterSavedChange.graph.revision);
+          for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+          const recovered = await evaluate(current, document.version + 2);
+          expect(recovered.report.runtimeGeometry.geometryValueErrors).toEqual([]);
+          expect(recovered.payload.computedGeometry.map(item => item.name).sort()).toEqual(["L", "Q", "Stay", "V"]);
+          expect(recovered.payload.computedGeometry.find(item => item.name === "L")).toMatchObject({
+            start: { x: movedStart, y: 0 }
+          });
+          await handle(recovered.report);
+          await handle(stillBroken.report);
+          expect(errors()).toEqual([]);
+        }
+      } finally {
+        panel?.dispose();
+        host.dispose();
+        registry.dispose();
+        await rust.dispose();
+        await rm(directory, { recursive: true, force: true });
+      }
+    }, 20_000
+  );
+
   it("publishes native graph errors and rejects obsolete reports after a same-version saved dependency change", async () => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-1742-problems-")));
     const rootPath = join(directory, "root.nui");

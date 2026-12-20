@@ -233,6 +233,36 @@ describe("runtimeGeometryDiagnostics", () => {
     }]);
   });
 
+  it("#2737 scopes the authored Example intersection to the exact local occurrence and deduplicates it", () => {
+    const compiledDocument = typedCompiledFixture([
+      "nui 1",
+      "module M() {",
+      "  line A = segment(start: (0, 0), end: (10, 0))",
+      "  line B = segment(start: (-3, -1), end: (-3, 1))",
+      "  const P: point = intersection(line1: A, line2: B)",
+      "  extend A#start(to: P)",
+      "  export { A }",
+      "}",
+      "example {",
+      "  instance I = M()",
+      "}"
+    ]);
+    const [error] = evaluateElementsReference(compiledDocument.document.elements,
+      buildEvaluationOptions({ compiledDocument, evaluationLimitIndex: undefined })).geometryValueErrors ?? [];
+    if (!error) throw new Error("expected the actual failed intersection");
+    const project = (geometryValueErrors: NonNullable<ReturnType<typeof evaluateElementsReference>["geometryValueErrors"]>) =>
+      runtimeGeometryDiagnostics({ compiledDocument, localModuleIntersections: true, geometryValueErrors });
+    expect(project([error, error])).toEqual([expect.objectContaining({
+      line: 5, column: 9, message: `\`I\`: ${error.message}`
+    })]);
+    for (const occurrence of [
+      { ...error.occurrence, instancePath: [] },
+      { ...error.occurrence, instancePath: ["forged"] },
+      { ...error.occurrence, sourceStatementId: "forged" },
+      { ...error.occurrence, runtimeGeneration: 1 }
+    ]) expect(project([{ ...error, occurrence }])).toEqual([]);
+  });
+
   it("projects Module-local and exported geometry value occurrences to their defining declarations", () => {
     const compiledDocument = typedCompiledFixture([
       "nui 1",
