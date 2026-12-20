@@ -112,6 +112,31 @@ describe("VS Code fixed-color provider", () => {
     expect(provider.provideColorPresentations(picked, context, token)).toEqual([]);
   });
 
+  it("#2789 excludes nonliteral defaults, constructor arguments, and illegal nested records", () => {
+    const source = [
+      "nui 1",
+      "module Palette() {",
+      '  const Tone: string = "#ff00ff"',
+      "  export { Tone }",
+      "}",
+      "instance P = Palette()",
+      'export record Colors(face: string = "#000000", rim: string = P.Tone)',
+      'const Override: Colors = Colors(face: "#123456")'
+    ].join("\n");
+    const doc = documentFor(source);
+    const session = createLanguageAnalysisSession(source);
+    const provider = createNuiColorProvider(() => session);
+    const read = () => (provider.provideDocumentColors(doc, token) as vscode.ColorInformation[]).map(({ range }) =>
+      doc.getText().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)));
+    expect(read()).toEqual(["#ff00ff", "#000000"]);
+    doc.setSourceText(source + '\n' + [
+      "group Part {",
+      '  record Illegal(face: string = "#abcdef")',
+      "}"
+    ].join("\n"));
+    expect(read()).toEqual(["#ff00ff", "#000000"]);
+  });
+
   it("#2254 edits the shared string swatch in CRLF/BOM Source without changing its Style references", () => {
     const source = "\uFEFF" + [
       "nui 1",

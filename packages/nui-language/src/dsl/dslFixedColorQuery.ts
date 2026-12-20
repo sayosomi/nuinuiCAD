@@ -155,7 +155,7 @@ export const queryDslSourceColorSwatches = ({ source, semantic }: DslFixedColorQ
       compiled.spans.sourceMap.source !== source.normalizedSource) return [];
   const swatches = directStyleColors(source, createModifierAuthoringIndex(compiled).properties);
   for (const statement of compiled.statements) {
-    const tokens = statement.kind === "recordDefinition"
+    const tokens = statement.kind === "recordDefinition" && !statement.enclosing
       ? statement.fields.flatMap(field => field.type?.kind === "string" && field.defaultInitializer ? [field.defaultInitializer] : [])
       : statement.kind === "typedDeclaration" && statement.bindingKind === "const" && statement.valueType?.kind === "string" &&
         statement.payloadSpans?.initializer ? [{ text: statement.initializer, span: statement.payloadSpans.initializer }] : [];
