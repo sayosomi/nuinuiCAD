@@ -32212,6 +32212,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     { mode: "no-local-polyline-candidate", ordinal: 0, depth: 1, local: "none", outcome: "no-write" },
     { mode: "polyline-no-local-fixed", ordinal: 1, depth: 1, local: "none", outcome: "no-start" },
     { mode: "polyline-indirect-consumer", ordinal: 0, depth: 1, local: "instance", outcome: "complete" },
+    { mode: "polyline-line-downstream", ordinal: 1, depth: 2, local: "definition", outcome: "complete" },
+    { mode: "polyline-arithmetic-downstream", ordinal: 2, depth: 0, local: "instance", outcome: "complete" },
+    { mode: "polyline-scalar-downstream", ordinal: 0, depth: 2, local: "definition", outcome: "complete" },
+    { mode: "polyline-invalid-reader", ordinal: 0, depth: 2, local: "definition", outcome: "no-write" },
     { mode: "polyline-near-seam", ordinal: 0, depth: 2, local: "definition", outcome: "no-write" },
     { mode: "example-import-path", ordinal: 0, depth: 0, local: "none", outcome: "complete" },
     { mode: "example-import-first", ordinal: 1, depth: 1, local: "none", outcome: "complete" },
@@ -32241,6 +32245,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const point2 = ordinal === 2 ? "<?>" : ordinal === 1 ? fixedName : "B";
     const args = `point2: ${point2}, path: ${path}, point1: ${point1}`;
     const dynamic = mode === "dynamic";
+    const derived = mode === "polyline-scalar-downstream" || mode === "polyline-arithmetic-downstream";
+    const tailLine = mode === "polyline-line-downstream" || mode === "polyline-scalar-downstream";
     const chosen = mode === "no-local-polyline-candidate" ? "Bent" : mode === "polyline-near-seam" ? "NearSeam" : mode === "off-path" ? "InvalidRail" : mode.endsWith("off-line") ? "Off" : mode.endsWith("-near") ? "Near" : mode.endsWith("interior") ? polyline ? "InBend" : "Interior" : ordinal === 0 ? rail : ordinal === 1 ? "A" : "B";
     const measured = polyline ? chosen === "InBend" ? ordinal === 1 ? 5 : 15 : 20 : chosen === "Interior" || chosen === "Near" ? ordinal === 1 ? 9 : 3 : 12;
     const raw = [
@@ -32262,9 +32268,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "line Looped = polyline(points:[A,B,A], closed:false)", "point Near = coordinate(x:3,y:0.00099)",
       "point JustOutside = coordinate(x:3,y:0.00101)",
       `const L: number = pathDistance(${args})${mode === "expression" ? " + 1" : ""}`,
+      ...(mode === "polyline-scalar-downstream" ? ["const Shift: number = L + 1"] : []),
       ...(mode === "no-reader" || mode === "outside-consumer" ? [] :
-        [`point Read = coordinate(x:${mode === "complex-consumer" ? "L+1" : "L"},y:42)`]),
+        [`point Read = coordinate(x:${mode === "polyline-scalar-downstream" ? "Shift" : mode === "polyline-invalid-reader" ? "1/(L-20)" : mode === "complex-consumer" || derived ? "L+1" : "L"},y:42)`]),
       ...(mode.endsWith("indirect-consumer") ? ["point Tail = offset(from:Read,dx:1,dy:2)"] : []),
+      ...(tailLine ? ["line Tail = segment(start: Read, end:(50,44))"] : []),
       "point Independent = coordinate(x:77,y:21)",
       ...(mode === "mixed" ? ["line Other = segment(start: <?>,end:B)"] : []),
       ...(mode === "duplicate" ? ["line Rail = segment(start:(0,0),end:(12,0))"] : []),
@@ -32343,9 +32351,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         });
         return [...frame.computedGeometry.values()];
       });
-      if (mode !== "no-reader") expect(after.find(g=>g.name==="Read")).toMatchObject({kind:"point",x:measured,y:42});
+      if (mode !== "no-reader") expect(after.find(g=>g.name==="Read")).toMatchObject({kind:"point",x:measured+Number(derived),y:42});
       if (mode==="polyline-indirect-consumer") expect(after.find(g=>g.name==="Tail")).toMatchObject({kind:"point",x:measured+1,y:44});
-      expect(after.filter(g=>g.name!=="Read"&&(mode!=="polyline-indirect-consumer"||g.name!=="Tail"))).toEqual(before);
+      if (tailLine) expect(after.find(g=>g.name==="Tail")).toMatchObject({kind:"line",start:{x:measured+Number(derived),y:42},end:{x:50,y:44}});
+      expect(after.filter(g=>g.name!=="Read"&&(!(tailLine||mode==="polyline-indirect-consumer")||g.name!=="Tail"))).toEqual(before);
       const completedDiagnostics = host.diagnosticsStateFor(native);
       if (completedDiagnostics.status !== "current" || completedDiagnostics.owner !== "multi-document") {
         throw Error("no completed saved Graph");

@@ -412,16 +412,37 @@ export const projectGraphUnassignedReferenceDraft = (
     distanceBindingId = selectedBindingId;
     distanceClosure.add(ownerId);
 
-    // Only a direct whole coordinate axis in the same authored scope is
-    // admitted. Anything else stays outside the editable projection.
+    // The unfinished call can remove normal binding-analysis edges. Restore
+    // only exact authored edges to this binding; the closure guard below
+    // proves that every reached statement is in the same editable scope.
     const dependsOnDistance = (expression: ModuleScalarExpressionSemantic) =>
       expression.references.some(ref => ref.resolution === "resolved" && ref.target?.kind === "documentBinding" &&
         ref.target.bindingId === selectedBindingId && ref.target.statementIndex === index &&
         ref.target.statementId === ownerId && ref.target.identity?.documentId === root.documentId &&
         ref.target.identity.localIdentity === ownerId);
     const analysis = root.moduleSemanticAnalysis;
-    for (const site of analysis.rootScalarExpressionsByStatementId.values()) {
-      if (dependsOnDistance(site.expression)) return;
+    if (scope.allowOpenPolyline) {
+      const restoreBindingReads = (consumer: string, expression: ModuleScalarExpressionSemantic) => {
+        for (const ref of expression.references) {
+          const target = ref.resolution === "resolved" && ref.target?.kind === "documentBinding" ? ref.target : null;
+          if (target?.identity?.documentId === root.documentId && target.identity.localIdentity === target.statementId &&
+              oldIds.get(target.statementIndex) === target.statementId &&
+              target.bindingId === bindingIdForStableStatementId(target.statementId)) link(target.statementId, consumer);
+        }
+      };
+      for (const [consumer, site] of analysis.rootScalarExpressionsByStatementId) restoreBindingReads(consumer, site.expression);
+      for (const [consumer, sites] of analysis.rootElementScalarExpressionsByStatementId) {
+        for (const site of sites) restoreBindingReads(consumer, site.expression);
+      }
+      for (const [consumer, sites] of analysis.rootOptionalTextHolesByStatementId ?? []) {
+        for (const site of sites) restoreBindingReads(consumer, site.expression);
+      }
+    }
+    for (const [consumer, site] of analysis.rootScalarExpressionsByStatementId) {
+      if (!dependsOnDistance(site.expression)) continue;
+      if (!scope.allowOpenPolyline) return;
+      distanceClosure.add(consumer);
+      link(ownerId, consumer);
     }
     for (const sites of analysis.rootOptionalTextHolesByStatementId?.values() ?? []) {
       if (sites.some(site => dependsOnDistance(site.expression))) return;
@@ -431,11 +452,12 @@ export const projectGraphUnassignedReferenceDraft = (
         if (!dependsOnDistance(expression)) continue;
         const at = root.statementMap.statementIndexByStatementId?.get(consumer);
         const drawable = at === undefined ? undefined : authored.statements[at];
+        const directAxis = drawable?.kind === "element" && drawable.category === "point" &&
+          drawable.construction === "coordinate" && (parameterKey === "x" || parameterKey === "y") &&
+          expression.ast.kind === "reference" && expression.ast.name === statement.name && expression.references.length === 1;
         if (drawable?.kind !== "element" || drawable.exported || drawable.extractPart ||
-            drawable.category !== "point" || drawable.construction !== "coordinate" ||
             drawable.enclosing?.branch !== "then" || drawable.enclosing.statementIndex !== enclosingIndex ||
-            (parameterKey !== "x" && parameterKey !== "y") || expression.ast.kind !== "reference" ||
-            expression.ast.name !== statement.name || expression.references.length !== 1) return;
+            (!scope.allowOpenPolyline && !directAxis)) return;
         distanceClosure.add(consumer);
         link(ownerId, consumer);
       }
@@ -459,13 +481,21 @@ export const projectGraphUnassignedReferenceDraft = (
     if (Object.values(examplePathDistance.scope.fixedOperandStatementIds).some(id => excluded.has(id)) ||
         [...distanceClosure].some(id => !excluded.has(id))) return;
     for (const id of excluded) {
-      if (distanceClosure.has(id)) continue;
+      if (id === distanceOwnerId) continue;
       const at = indexById.get(id);
       const dependent = at === undefined ? undefined : authored.statements[at];
-      if (!examplePathDistance.scope.allowOpenPolyline || dependent?.kind !== "element" || dependent.exported ||
-          dependent.extractPart || dependent.category !== "point" || dependent.construction !== "offset" ||
-          dependent.enclosing?.branch !== "then" ||
+      if (dependent?.enclosing?.branch !== "then" ||
           oldIds.get(dependent.enclosing.statementIndex) !== examplePathDistance.scope.enclosingStatementId) return;
+      if (!examplePathDistance.scope.allowOpenPolyline) {
+        if (!distanceClosure.has(id)) return;
+        continue;
+      }
+      const ordinaryDrawable = dependent.kind === "element" && !dependent.exported && !dependent.extractPart &&
+        (dependent.category === "point" || dependent.category === "line" || dependent.category === "curve" ||
+          dependent.category === "path");
+      const ordinaryScalar = dependent.kind === "typedDeclaration" && !dependent.exported &&
+        dependent.valueType?.kind === "number";
+      if (dependent.opensBlock || (!ordinaryDrawable && !ordinaryScalar)) return;
     }
   }
   for (const id of excluded) {
