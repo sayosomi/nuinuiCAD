@@ -1240,11 +1240,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   async verifySavedUnassignedPickGraph(
     document: vscode.TextDocument,
-    snapshot: VscodeMultiDocumentDiagnosticSnapshot
+    snapshot: VscodeMultiDocumentDiagnosticSnapshot,
+    options?: { observeOnly?: true }
   ): Promise<(() => boolean) | null> {
     if (!this.unassignedPickGraphIsProved(snapshot)) return null;
     const isCurrent = this.savedPickGraphCurrentFence(document, snapshot);
-    return isCurrent() && await this.savedGraphSourcesCurrent(snapshot.graph, isCurrent) && isCurrent() ? isCurrent : null;
+    return isCurrent() && await this.savedGraphSourcesCurrent(snapshot.graph, isCurrent, options) && isCurrent() ? isCurrent : null;
   }
 
   /** Check saved bytes at an action boundary and retire a graph superseded on disk. */
@@ -1406,10 +1407,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   private async savedGraphSourcesCurrent(
     graph: MultiDocumentImportGraph<unknown>,
-    graphIsCurrent: () => boolean
+    graphIsCurrent: () => boolean,
+    options?: { observeOnly?: true }
   ): Promise<boolean> {
     if (!graphIsCurrent()) return false;
-    let check = this.savedGraphChecks.get(graph);
+    const observeOnly = options?.observeOnly === true;
+    // Read-only UI guidance must not join a check that can rebuild the graph
+    // and retire Pick, or provide a non-refreshing result to a mutating route.
+    let check = observeOnly ? undefined : this.savedGraphChecks.get(graph);
     if (!check) {
       const dependencies: DependencySavedSourceSnapshot[] = [];
       for (const [id, node] of graph.nodes) {
@@ -1475,6 +1480,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const stale = new Set(staleResults.map(result => result.dependency.documentId));
         for (const documentId of forcedRootsByDocumentId.keys()) stale.add(documentId);
         if (stale.size === 0) return true;
+        if (observeOnly) return false;
         await this.refreshSavedDependencies(
           [...stale],
           false,
@@ -1483,8 +1489,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           rootAuthorityAtCheck
         );
         return false;
-      }).finally(() => { this.savedGraphChecks.delete(graph); });
-      this.savedGraphChecks.set(graph, check);
+      }).finally(() => { if (!observeOnly) this.savedGraphChecks.delete(graph); });
+      if (!observeOnly) this.savedGraphChecks.set(graph, check);
     }
     return await check && graphIsCurrent();
   }

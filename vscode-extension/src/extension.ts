@@ -922,6 +922,7 @@ export const activate = (
     documentVersion: number;
     selection?: { runtimeElementId: string; selectionGeneration: number };
     activePickAtInvocation?: { requestId: number; graphRequest: CanvasGraphDiagnosticRequest };
+    verifyingActivePick?: true;
   } | null = null;
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
@@ -5188,22 +5189,42 @@ export const activate = (
       }
       if (message.type === "canvasSourceDefinitionShortcutProof") {
         const pending = pendingDefinitionShortcut;
-        if (!pending || pending.session !== session || pending.probeId !== message.probeId) return;
+        if (!pending || pending.session !== session || pending.probeId !== message.probeId || pending.verifyingActivePick) return;
         const activePick = message.activePick;
         if (activePick !== undefined) {
-          pendingDefinitionShortcut = null;
-          if (activePick && Number.isSafeInteger(activePick.requestId) && activePick.frame &&
-              pending.activePickAtInvocation?.requestId === activePick.requestId &&
-              pending.activePickAtInvocation.graphRequest === session.graphDiagnosticRequest &&
-              currentCanvasReferenceCopyGraph(session, { graph: activePick.frame }) &&
-              sessions.get(session.documentUri, "canvas") === session && isOpenDocument(session.document) &&
-              pending.documentVersion === session.document.version &&
-              session.authoritativeDocumentVersion === pending.documentVersion &&
-              session.panel.active && session.panel.visible && canvasSessionForCommand() === session &&
-              vscode.window.state.focused && !canvasRefusalEditableSessions.has(session) &&
-              !session.inFlightCanvasHistory && !canvasSourceHandoffSession &&
-              referencePickFeature.currentDraftDefinitionPickRequestFor(session.document, session.panel) === activePick.requestId) {
-            void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.sourceDefinitionClosePick", extensionDisplayLanguage()));
+          // Claim this reply before reading saved bytes. A duplicate cannot start
+          // a second check, and a new key or retired ticket supersedes this one.
+          pending.verifyingActivePick = true;
+          const host = activeVscodeMultiDocumentHost();
+          const authority = () => {
+            if (!host || activeVscodeMultiDocumentHost() !== host || pendingDefinitionShortcut !== pending ||
+                !activePick || !Number.isSafeInteger(activePick.requestId) || !activePick.frame ||
+                pending.activePickAtInvocation?.requestId !== activePick.requestId ||
+                pending.activePickAtInvocation.graphRequest !== session.graphDiagnosticRequest ||
+                sessions.get(session.documentUri, "canvas") !== session || !isOpenDocument(session.document) ||
+                pending.documentVersion !== session.document.version || session.authoritativeDocumentVersion !== pending.documentVersion ||
+                !session.panel.active || !session.panel.visible || canvasSessionForCommand() !== session ||
+                !vscode.window.state.focused || canvasRefusalEditableSessions.has(session) ||
+                session.inFlightCanvasHistory || canvasSourceHandoffSession ||
+                referencePickFeature.currentDraftDefinitionPickRequestFor(session.document, session.panel) !== activePick.requestId) return null;
+            const state = host.diagnosticsStateFor(session.document);
+            const accepted = currentCanvasReferenceCopyGraph(session, { graph: activePick.frame });
+            return state.status === "current" && state.owner === "multi-document" &&
+              accepted && state.snapshot.compiled === accepted.compiled
+              ? { snapshot: state.snapshot, result: accepted.result } : null;
+          };
+          try {
+            const atReply = authority();
+            if (!host || !atReply) return;
+            const saved = await host.verifySavedUnassignedPickGraph(session.document, atReply.snapshot, { observeOnly: true });
+            const now = authority();
+            if (saved?.() && now?.snapshot === atReply.snapshot && now.result === atReply.result) {
+              void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.sourceDefinitionClosePick", extensionDisplayLanguage()));
+            }
+          } catch {
+            // A failed saved-byte proof cannot authorize guidance.
+          } finally {
+            if (pendingDefinitionShortcut === pending) pendingDefinitionShortcut = null;
           }
           return;
         }

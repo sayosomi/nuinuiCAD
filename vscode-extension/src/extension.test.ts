@@ -3158,7 +3158,7 @@ describe("VS Code production document lifecycle", () => {
     publicExampleLocal?: true;
     exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
     draftCopyProbe?: true;
-    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "private" | "chooser-cancel" | "pick-active" | "pick-active-segment" | "pick-active-stale" | "pick-active-focus" | "pick-active-forged" | "pick-active-old-frame" | "pick-active-before-host-start" | "pick-active-retired" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
+    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "private" | "chooser-cancel" | "pick-active" | "pick-active-segment" | "pick-active-stale" | "pick-active-saved" | "pick-active-read-focus" | "pick-active-focus" | "pick-active-forged" | "pick-active-old-frame" | "pick-active-before-host-start" | "pick-active-retired" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
   };
   const registeredCanvasCases: RegisteredCanvasCase[] = [
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
@@ -3179,7 +3179,7 @@ describe("VS Code production document lifecycle", () => {
       name: `#2701 draft Copy ${draftF12Probe}`, draftF12Probe, draftCopyProbe: true as const, imported: true,
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
-    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "fresh-early-escape", "pick-active", "pick-active-segment", "pick-active-stale", "pick-active-focus", "pick-active-forged", "pick-active-old-frame", "pick-active-before-host-start", "pick-active-retired", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
+    ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "fresh-early-escape", "pick-active", "pick-active-segment", "pick-active-stale", "pick-active-saved", "pick-active-read-focus", "pick-active-focus", "pick-active-forged", "pick-active-old-frame", "pick-active-before-host-start", "pick-active-retired", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
       name: `#2699 actual draft Rail ${draftF12Probe}`, draftF12Probe, imported: true,
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
@@ -3977,8 +3977,14 @@ describe("VS Code production document lifecycle", () => {
                   await act(async () => handle(started));
                   await vi.waitFor(() => expect(panel?.reveal.mock.calls.length).toBeGreaterThan(reveals));
                 }
+                const graphBeforeReply = graphHost.diagnosticsStateFor(document as unknown as vscode.TextDocument);
                 if (draftF12Probe === "pick-active-retired") await dismissDraftPick(true);
                 if (draftF12Probe === "pick-active-stale") document.version++;
+                if (draftF12Probe === "pick-active-saved") {
+                  const saved = library.replace("end: (10, y)", "end: (12, y)");
+                  expect(saved).not.toBe(library);
+                  await writeFile(libraryPath, saved); // No saved-file watcher notification.
+                }
                 if (draftF12Probe === "pick-active-focus") mocks.windowFocused = false;
                 const pick = proof.activePick!;
                 const activePick = draftF12Probe === "pick-active-forged"
@@ -3986,17 +3992,63 @@ describe("VS Code production document lifecycle", () => {
                   : draftF12Probe === "pick-active-old-frame"
                     ? { ...pick, frame: { ...pick.frame, evaluationRequestId: pick.frame.evaluationRequestId - 1 } }
                     : pick;
-                await act(async () => handle({ ...proof, activePick }));
+                if (draftF12Probe === "pick-active-read-focus") {
+                  let entered = () => {};
+                  let release = () => {};
+                  const began = new Promise<void>(resolve => { entered = resolve; });
+                  const gate = new Promise<void>(resolve => { release = resolve; });
+                  const readFile = vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
+                  const heldRead = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async uri => {
+                    if (uri.fsPath === libraryPath) {
+                      entered();
+                      await gate;
+                    }
+                    return readFile(uri);
+                  });
+                  let delivery: Promise<void> | undefined;
+                  try {
+                    await act(async () => { delivery = handle({ ...proof, activePick }); await began; });
+                    await act(async () => handle({ ...proof, activePick })); // Replay while the read is in flight.
+                    expect(heldRead.mock.calls.filter(([uri]) => uri.fsPath === libraryPath)).toHaveLength(1);
+                    mocks.windowFocused = false;
+                    release();
+                    await act(async () => { await delivery; });
+                  } finally {
+                    release();
+                    heldRead.mockRestore();
+                    mocks.windowFocused = true;
+                  }
+                } else {
+                  await act(async () => handle({ ...proof, activePick }));
+                }
                 await settleDeliveredTransport();
                 expect(mocks.showInformationMessage.mock.calls.length + mocks.showErrorMessage.mock.calls.length +
                   mocks.showWarningMessage.mock.calls.length).toBe(notices);
                 expect(toView.slice(priorTo).some(m=>m.type==="canvasSourceDefinitionRequest")).toBe(false);
+                if (draftF12Probe === "pick-active-saved" || draftF12Probe === "pick-active-read-focus") {
+                  expect(toHost.slice(priorFrom).some(m => m.type === "rustEvaluationRequest" ||
+                    (m.type === "referencePickResult" && (m.status === "confirmed" || m.status === "canceled")))).toBe(false);
+                  expect(toView.slice(priorTo).some(m => m.type === "referencePickCancelRequest" ||
+                    m.type === "multiDocumentGraphPublication")).toBe(false);
+                  const after = graphHost.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+                  expect(graphBeforeReply).toMatchObject({ status: "current", owner: "multi-document" });
+                  expect(after).toMatchObject({ status: "current", owner: "multi-document" });
+                  if (graphBeforeReply.status === "current" && after.status === "current") {
+                    expect(after.snapshot).toBe(graphBeforeReply.snapshot);
+                  }
+                  expect(useCadUiStore.getState().selectedElementIds).toEqual(currentSelection);
+                  expect(mocks.showTextDocument).not.toHaveBeenCalled();
+                }
                 expect(editor.revealRange).not.toHaveBeenCalled();
                 expect(editor.edit).not.toHaveBeenCalled();
                 expect(document.getText()).toBe(source);
                 if (draftF12Probe === "pick-active-stale") document.version--;
                 if (draftF12Probe === "pick-active-focus") mocks.windowFocused = true;
                 if (draftF12Probe !== "pick-active-retired") await dismissDraftPick(true);
+                if (draftF12Probe === "pick-active-saved" || draftF12Probe === "pick-active-read-focus") {
+                  expect(toHost.slice(priorFrom).filter(m => m.type === "referencePickResult" && m.status === "canceled"))
+                    .toEqual([expect.objectContaining({ requestId: pick.requestId, dismissedByEscape: true })]);
+                }
                 return;
               }
               if (!draftCopyProbe) {
