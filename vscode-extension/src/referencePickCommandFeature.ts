@@ -87,7 +87,7 @@ export type VscodeReferencePickCanvasEndpoint = {
   document: vscode.TextDocument;
   panel: vscode.WebviewPanel;
   isAuthoritativeReady: () => boolean;
-  captureDraftEscapeFence?: (semantic: VscodeMultiDocumentLanguageSemanticSnapshot) => (() => boolean) | null;
+  captureDraftCanvasFence?: (semantic: VscodeMultiDocumentLanguageSemanticSnapshot) => (() => boolean) | null;
   verifyPreparedGraph?: (semantic: VscodeMultiDocumentLanguageSemanticSnapshot) => Promise<(() => boolean) | null>;
   evaluatePreparedGraph?: (
     semantic: VscodeMultiDocumentLanguageSemanticSnapshot,
@@ -112,7 +112,7 @@ type ActiveReferencePick = {
   terminalGraph?: NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["terminalReferencePickGraphFor"]>>>;
   graphPickResult?: import("../../src/vscode/referencePickProtocol").VscodeReferencePickStartedResult;
   requiresPublishedPointGraph?: true;
-  startedDraftEscapeFence?: () => boolean;
+  startedDraftCanvasFence?: () => boolean;
   startHandling?: Promise<void>;
   confirmClaimed?: true;
   initialDraftReferences?: readonly CanonicalGeometrySourceReference[];
@@ -1045,6 +1045,7 @@ export const registerVscodeReferencePickFeature = ({
   rustTransport?: RustEvaluationTransport;
 }): vscode.Disposable & {
   isActiveFor: (document: vscode.TextDocument) => boolean;
+  currentDraftDefinitionPickRequestFor: (document: vscode.TextDocument, panel: vscode.WebviewPanel) => number | undefined;
   currentDraftEscapeFor: (document: vscode.TextDocument) => (() => boolean) | null;
 } => {
   // Temporary, read-only authority: the same genuinely started Pick, scope,
@@ -1523,8 +1524,8 @@ export const registerVscodeReferencePickFeature = ({
     if (active !== current) return;
     if (outcome === "started") {
       const semantic = current.graphSemantic;
-      if (semantic && picksNamedDraftTransformPart(current)) {
-        current.startedDraftEscapeFence = current.endpoint.captureDraftEscapeFence?.(semantic) ?? undefined;
+      if (semantic && current.graphPickResult && !current.browse) {
+        current.startedDraftCanvasFence = current.endpoint.captureDraftCanvasFence?.(semantic) ?? undefined;
       }
       current.endpoint.panel.reveal(vscode.ViewColumn.Beside, false);
       return;
@@ -1538,8 +1539,8 @@ export const registerVscodeReferencePickFeature = ({
       return;
     }
     if (outcome === "canceled") {
-      const fence = current.startedDraftEscapeFence;
-      if (result.status === "canceled" && result.dismissedByEscape === true && fence?.()) {
+      const fence = current.startedDraftCanvasFence;
+      if (result.status === "canceled" && result.dismissedByEscape === true && picksNamedDraftTransformPart(current) && fence?.()) {
         const document = current.editor.document;
         const receipt = () => draftEscapeByDocument.get(document) === receipt && fence();
         draftEscapeByDocument.set(document, receipt);
@@ -1728,6 +1729,9 @@ export const registerVscodeReferencePickFeature = ({
   return {
     dispose: () => subscriptions.dispose(),
     isActiveFor: document => active !== null && sameDocument(active.editor.document, document),
+    currentDraftDefinitionPickRequestFor: (document, panel) => active?.editor.document === document &&
+      active.endpoint.panel === panel && active.documentVersion === document.version &&
+      !active.confirmClaimed && active.startedDraftCanvasFence?.() === true ? active.requestId : undefined,
     currentDraftEscapeFor: document => {
       const receipt = draftEscapeByDocument.get(document);
       return receipt?.() ? receipt : null;

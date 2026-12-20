@@ -921,6 +921,9 @@ export const activate = (
     probeId: number;
     documentVersion: number;
     selection?: { runtimeElementId: string; selectionGeneration: number };
+    activePickAtInvocation?: { requestId: number; graphRequest: CanvasGraphDiagnosticRequest };
+    verifyingActivePick?: true;
+    activePickFocusConfirmation?: { id: number; isCurrent: () => boolean };
   } | null = null;
   const coordinatePointCreationModeRuns = new Map<DocumentSession, number>();
   const surfaceDiagnosticsByUri = new Map<string, vscode.Diagnostic[]>();
@@ -5185,9 +5188,72 @@ export const activate = (
         });
         return;
       }
+      if (message.type === "canvasActivePickDefinitionFocusProof") {
+        const pending = pendingDefinitionShortcut;
+        const confirmation = pending?.activePickFocusConfirmation;
+        if (!pending || pending.session !== session || pending.probeId !== message.probeId ||
+            !confirmation || confirmation.id !== message.confirmationId) return;
+        try {
+          if (message.current === true && confirmation.isCurrent()) {
+            void vscode.window.showInformationMessage(canvasPresentationTextFor("canvas.sourceDefinitionClosePick", extensionDisplayLanguage()));
+          }
+        } catch {
+          // A recheck that cannot prove current authority produces no notice.
+        } finally {
+          if (pendingDefinitionShortcut === pending) pendingDefinitionShortcut = null;
+        }
+        return;
+      }
       if (message.type === "canvasSourceDefinitionShortcutProof") {
         const pending = pendingDefinitionShortcut;
-        if (!pending || pending.session !== session || pending.probeId !== message.probeId) return;
+        if (!pending || pending.session !== session || pending.probeId !== message.probeId || pending.verifyingActivePick) return;
+        const activePick = message.activePick;
+        if (activePick !== undefined) {
+          // Claim this reply before reading saved bytes. A duplicate cannot start
+          // a second check, and a new key or retired ticket supersedes this one.
+          pending.verifyingActivePick = true;
+          const host = activeVscodeMultiDocumentHost();
+          const authority = () => {
+            if (!host || activeVscodeMultiDocumentHost() !== host || pendingDefinitionShortcut !== pending ||
+                !activePick || !Number.isSafeInteger(activePick.requestId) || !activePick.frame ||
+                pending.activePickAtInvocation?.requestId !== activePick.requestId ||
+                pending.activePickAtInvocation.graphRequest !== session.graphDiagnosticRequest ||
+                sessions.get(session.documentUri, "canvas") !== session || !isOpenDocument(session.document) ||
+                pending.documentVersion !== session.document.version || session.authoritativeDocumentVersion !== pending.documentVersion ||
+                !session.panel.active || !session.panel.visible || canvasSessionForCommand() !== session ||
+                !vscode.window.state.focused || canvasRefusalEditableSessions.has(session) ||
+                session.inFlightCanvasHistory || canvasSourceHandoffSession ||
+                referencePickFeature.currentDraftDefinitionPickRequestFor(session.document, session.panel) !== activePick.requestId) return null;
+            const state = host.diagnosticsStateFor(session.document);
+            const accepted = currentCanvasReferenceCopyGraph(session, { graph: activePick.frame });
+            return state.status === "current" && state.owner === "multi-document" &&
+              accepted && state.snapshot.compiled === accepted.compiled
+              ? { snapshot: state.snapshot, result: accepted.result } : null;
+          };
+          try {
+            const atReply = authority();
+            if (!host || !atReply) return;
+            const saved = await host.verifySavedUnassignedPickGraph(session.document, atReply.snapshot, { observeOnly: true });
+            const isCurrent = () => {
+              const now = authority();
+              return Boolean(saved?.() && now?.snapshot === atReply.snapshot && now.result === atReply.result);
+            };
+            if (!isCurrent()) return;
+            const confirmationId = ++definitionShortcutProbeSequence;
+            pending.activePickFocusConfirmation = { id: confirmationId, isCurrent };
+            // Window and panel focus do not prove that the Canvas viewport
+            // still has DOM focus after the asynchronous saved-file read.
+            if (!await session.panel.webview.postMessage({
+              type: "canvasActivePickDefinitionFocusProbe", probeId: pending.probeId, confirmationId
+            } satisfies ExtensionToVscodeMessage)) pending.activePickFocusConfirmation = undefined;
+          } catch {
+            // A failed saved-byte or renderer proof cannot authorize guidance.
+            pending.activePickFocusConfirmation = undefined;
+          } finally {
+            if (pendingDefinitionShortcut === pending && !pending.activePickFocusConfirmation) pendingDefinitionShortcut = null;
+          }
+          return;
+        }
         const proof = message.selection;
         if (!proof || proof.documentVersion !== pending.documentVersion ||
             !Number.isSafeInteger(proof.selectionGeneration) || !proof.runtimeElementId) {
@@ -6320,7 +6386,7 @@ export const activate = (
       return {
         document: matchingSession.document,
         panel: matchingSession.panel,
-        captureDraftEscapeFence: semantic => {
+        captureDraftCanvasFence: semantic => {
           const doc = matchingSession.document;
           const publication = currentCanvasGraphRuntimePublicationFor(doc);
           const incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(matchingSession.surfaceFeedbackSession);
@@ -6914,7 +6980,9 @@ export const activate = (
     const invokedAt = performance.timeOrigin + performance.now();
     pendingDefinitionShortcut = null;
     const session = canvasDefinitionShortcutSession();
-    if (session?.panel.active && (session.generatedSelection || canvasRefusalGateFor(session, "overlap") !== undefined ||
+    const activePickRequestId = session && referencePickFeature.currentDraftDefinitionPickRequestFor(session.document, session.panel);
+    if (activePickRequestId === undefined && session?.panel.active &&
+        (session.generatedSelection || canvasRefusalGateFor(session, "overlap") !== undefined ||
         canvasMissingDefinitionFor(session) || (ordinaryDefinitionObservation(session)?.nativeSelection?.count ?? 0) > 1)) {
       retireCanvasDefinitionShortcut(session, invokedAt);
       goToSourceDefinition();
@@ -6927,7 +6995,13 @@ export const activate = (
     }
     const probeId = ++definitionShortcutProbeSequence;
     const documentVersion = session.document.version;
-    pendingDefinitionShortcut = { session, probeId, documentVersion };
+    const graphRequest = session.graphDiagnosticRequest;
+    pendingDefinitionShortcut = {
+      session, probeId, documentVersion,
+      ...(activePickRequestId !== undefined && graphRequest?.copyResult &&
+          graphRequest.publication.canvasRuntime?.unassignedReferenceDraft
+        ? { activePickAtInvocation: { requestId: activePickRequestId, graphRequest } } : {})
+    };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionShortcutProbe", probeId, documentVersion, invokedAt
     } satisfies ExtensionToVscodeMessage);
@@ -7134,8 +7208,14 @@ export const activate = (
   );
   const explainEmptyCanvasDefinitionShortcutCommand = vscode.commands.registerCommand(
     "nuinuiCAD.explainEmptyCanvasDefinitionShortcut", (context?: unknown) => {
-      if (isCanvasDefinitionShortcut(context)) retireCanvasDefinitionShortcut();
-      else if (context !== undefined) return;
+      if (isCanvasDefinitionShortcut(context)) {
+        const session = canvasDefinitionShortcutSession();
+        if (session && referencePickFeature.currentDraftDefinitionPickRequestFor(session.document, session.panel) !== undefined) {
+          goToSourceDefinitionFromCanvasShortcut();
+          return;
+        }
+        retireCanvasDefinitionShortcut(session);
+      } else if (context !== undefined) return;
       const session = canvasSessionForCommand();
       if (!session || canvasRefusalGateFor(session, "overlap") !== undefined ||
           canvasMissingDefinitionFor(session) || currentNativeGeneratedSelection(session)?.canDefine) return;
@@ -7148,8 +7228,11 @@ export const activate = (
         const session = canvasDefinitionShortcutSession();
         // Both native F12 bindings must correlate a draft request with the
         // renderer key receipt. Do not change the completed/generated route.
-        if (session && !session.generatedSelection &&
-            currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft) {
+        if (session && (
+          referencePickFeature.currentDraftDefinitionPickRequestFor(session.document, session.panel) !== undefined ||
+          (!session.generatedSelection &&
+            currentCanvasGraphRuntimePublicationFor(session.document)?.canvasRuntime?.unassignedReferenceDraft)
+        )) {
           goToSourceDefinitionFromCanvasShortcut();
           return;
         }

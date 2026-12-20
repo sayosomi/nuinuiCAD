@@ -391,9 +391,11 @@ export type VscodeToExtensionMessage =
   | VscodeInlineModuleSelectionResult
   | VscodeCanvasThemeToExtensionMessage
   | VscodeReferencePickToExtensionMessage
+  | { type: "canvasActivePickDefinitionFocusProof"; probeId: number; confirmationId: number; current: boolean }
   | {
       type: "canvasSourceDefinitionShortcutProof";
       probeId: number;
+      activePick?: { requestId: number; frame: CanvasDraftDefinitionFrameProof };
       selection: { documentVersion: number; runtimeElementId: string; selectionGeneration: number } | null;
     }
   | {
@@ -550,6 +552,7 @@ export type ExtensionToVscodeMessage =
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
   | { type: "canvasSourceDefinitionShortcutProbe"; probeId: number; documentVersion: number; invokedAt: number }
+  | { type: "canvasActivePickDefinitionFocusProbe"; probeId: number; confirmationId: number }
   | { type: "canvasSourceDefinitionShortcutRetire"; invokedAt: number }
   | { type: "canvasSourceDefinitionRequest"; requestId: number; generatedGeneration?: number; selectionGeneration?: number; selectedRuntimeElementId?: string; shortcutProbeId?: number }
   | CanvasGeneratedDefinitionConfirm
