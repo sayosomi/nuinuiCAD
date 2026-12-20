@@ -12,7 +12,8 @@ use super::split_line_evaluator::split_offset_segment;
 
 use super::tangent_exact_predicates::{
     certify_cubic_tangent_interior, cubic_has_second_endpoint_hit, directed_collinearity,
-    exact_radial_distance, inside_signed_sweep, same_analytic_angle, CubicInteriorProof,
+    exact_radial_distance, first_exact_cubic_derivative, inside_signed_sweep, same_analytic_angle,
+    CubicInteriorProof,
 };
 
 const EPS: f64 = 1e-9;
@@ -516,6 +517,20 @@ fn same_tangent_direction(a: &TangentDirection, b: &TangentDirection) -> Option<
     }
 }
 
+fn cubic_parameter_proposals(stations: &[f64]) -> Vec<f64> {
+    let mut candidates = stations.to_vec();
+    for &t in stations {
+        for bits in 1..=16 {
+            let denominator = (1_u32 << bits) as f64;
+            let dyadic = (t * denominator).round() / denominator;
+            if (t - dyadic).abs() <= EPS && !candidates.contains(&dyadic) {
+                candidates.push(dyadic);
+            }
+        }
+    }
+    candidates
+}
+
 fn tangent_on_joined_segments(
     source: &Value,
     segments: &[Value],
@@ -633,20 +648,10 @@ fn tangent_on_joined_segments(
         }
         let stations = segment_stations(s, p).ok_or_else(invalid)?;
         if kind == "bezier" && line_cubic {
-            let mut candidates = stations.clone();
-            for &t in &stations {
-                for bits in 1..=16 {
-                    let denominator = (1_u32 << bits) as f64;
-                    let dyadic = (t * denominator).round() / denominator;
-                    if (t - dyadic).abs() <= EPS && !candidates.contains(&dyadic) {
-                        candidates.push(dyadic);
-                    }
-                }
-            }
             let c1 = point_field(s, "control1").ok_or_else(invalid)?;
             let c2 = point_field(s, "control2").ok_or_else(invalid)?;
             let mut parameter = None;
-            for t in candidates {
+            for t in cubic_parameter_proposals(&stations) {
                 match certify_cubic_tangent_interior(start, c1, c2, end, p, t) {
                     Some(CubicInteriorProof::Repeat) => return Err(error("ambiguous-station")),
                     Some(CubicInteriorProof::Unique) => {
@@ -729,6 +734,55 @@ fn tangent_on_joined_segments(
     })
 }
 
+/// Do not change ordinary nonzero derivative behavior. This fallback is
+/// used only after the original route has rejected a stationary derivative.
+fn stationary_cubic_tangent(s: &Value, p: Point, stations: &[f64]) -> Result<f64, ExtractError> {
+    let invalid = || error("invalid-source");
+    let start = point_field(s, "start").ok_or_else(invalid)?;
+    let end = point_field(s, "end").ok_or_else(invalid)?;
+    let c1 = point_field(s, "control1").ok_or_else(invalid)?;
+    let c2 = point_field(s, "control2").ok_or_else(invalid)?;
+    let unsupported = || error("unsupported-stationary");
+    for t in cubic_parameter_proposals(stations) {
+        if t == 0.0 || t == 1.0 {
+            if !same_tangent_point(p, if t == 0.0 { start } else { end }) {
+                continue;
+            }
+            if cubic_has_second_endpoint_hit(t == 0.0, start, c1, c2, end)
+                .ok_or_else(unsupported)?
+            {
+                return Err(error("ambiguous-station"));
+            }
+        } else {
+            match certify_cubic_tangent_interior(start, c1, c2, end, p, t) {
+                Some(CubicInteriorProof::Repeat) => return Err(error("ambiguous-station")),
+                Some(CubicInteriorProof::Unique) => (),
+                _ => continue,
+            }
+        }
+        let (order, d) =
+            first_exact_cubic_derivative(start, c1, c2, end, t).ok_or_else(unsupported)?;
+        if order == 1 {
+            return Err(unsupported());
+        }
+        let even = order % 2 == 0;
+        if t != 0.0 && t != 1.0 && even {
+            return Err(error("ambiguous-direction"));
+        }
+        let sign = if t == 1.0 && even { -1.0 } else { 1.0 };
+        let angle = (sign * d.y)
+            .atan2(sign * d.x)
+            .to_degrees()
+            .rem_euclid(360.0);
+        return Ok(if angle >= 360.0 || angle == 0.0 {
+            0.0
+        } else {
+            angle
+        });
+    }
+    Err(unsupported())
+}
+
 /// Read the forward tangent on the exact evaluated path. Keep the original
 /// single-segment membership separate from the joined-path station proof.
 pub(crate) fn tangent_angle(source: &Value, point: Point) -> Result<f64, ExtractError> {
@@ -809,6 +863,9 @@ pub(crate) fn tangent_angle(source: &Value, point: Point) -> Result<f64, Extract
             0.0
         };
         if velocity.x.abs().max(velocity.y.abs()) <= rounding {
+            if kind == "bezier" && source["closed"].as_bool() != Some(true) {
+                return stationary_cubic_tangent(segment, point, &stations);
+            }
             return Err(error("unsupported-stationary"));
         }
         velocity.y.atan2(velocity.x).to_degrees()

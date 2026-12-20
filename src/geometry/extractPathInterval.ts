@@ -5,7 +5,7 @@ import { splitOffsetSegment } from "./splitLineEvaluator";
 import { offsetLineEndpointMeasurements } from "./lineMeasurements";
 import { reverseLineLikeGeometry } from "./reversePathGeometry";
 
-import { certifyCubicTangentInterior, cubicHasSecondEndpointHit, directedCollinearity, exactRadialDistance, insideSignedSweep, sameAnalyticAngle } from "./tangentExactPredicates";
+import { certifyCubicTangentInterior, cubicHasSecondEndpointHit, directedCollinearity, exactRadialDistance, firstExactCubicDerivative, insideSignedSweep, sameAnalyticAngle } from "./tangentExactPredicates";
 
 const EPS = 1e-9;
 const TOLERANCE_MM = 0.001;
@@ -211,6 +211,16 @@ function sameTangentDirection(a: TangentDirection, b: TangentDirection): boolean
   return arc.axis === undefined ? undefined : false;
 }
 
+const cubicParameterProposals = (stations: readonly number[]): Set<number> => {
+  const candidates = new Set(stations);
+  for (const t of stations) for (let bits = 1; bits <= 16; bits++) {
+    const denominator = 2 ** bits;
+    const dyadic = Math.round(t * denominator) / denominator;
+    if (Math.abs(t - dyadic) <= EPS) candidates.add(dyadic);
+  }
+  return candidates;
+};
+
 /** Tangent station reconciliation owns strict location/closure. Legacy path
  * stations are used only to notice possibly conflicting tolerance candidates. */
 function tangentOnJoinedSegments(
@@ -273,14 +283,8 @@ function tangentOnJoinedSegments(
     if (s.kind === "bezier" && lineCubic) {
       // Legacy roots only propose candidates. Try their simple dyadic
       // neighbours as well: a near miss never passes binary64 exact proof.
-      const candidates = new Set(stations);
-      for (const t of stations) for (let bits = 1; bits <= 16; bits++) {
-        const denominator = 2 ** bits;
-        const dyadic = Math.round(t * denominator) / denominator;
-        if (Math.abs(t - dyadic) <= EPS) candidates.add(dyadic);
-      }
       let parameter: number | undefined;
-      for (const t of candidates) {
+      for (const t of cubicParameterProposals(stations)) {
         const proof = certifyCubicTangentInterior(s.start, s.control1, s.control2, s.end, p, t);
         if (proof === "repeat") return tangentFailure("ambiguous-station");
         if (proof === "unique") { parameter = t; break; }
@@ -315,6 +319,32 @@ function tangentOnJoinedSegments(
   return normalizedTangent(first.degrees);
 }
 
+/** Only used once the original regular-derivative route declines. A tiny
+ * but exactly nonzero first derivative must not become a stationary proof. */
+function stationaryCubicTangent(
+  s: Extract<ComputedOffsetLineSegment, { kind: "bezier" }>, p: Point, candidates: readonly number[]
+): TangentAngleResult {
+  for (const t of cubicParameterProposals(candidates)) {
+    if (t === 0 || t === 1) {
+      if (!sameTangentPoint(p, t === 0 ? s.start : s.end)) continue;
+      const second = cubicHasSecondEndpointHit(t === 0, s.start, s.control1, s.control2, s.end);
+      if (second === true) return tangentFailure("ambiguous-station");
+      if (second === undefined) return tangentFailure("unsupported-stationary");
+    } else {
+      const proof = certifyCubicTangentInterior(s.start, s.control1, s.control2, s.end, p, t);
+      if (proof === "repeat") return tangentFailure("ambiguous-station");
+      if (proof !== "unique") continue;
+    }
+    const exact = firstExactCubicDerivative(s.start,s.control1,s.control2,s.end,t);
+    if (!exact || exact.order === 1) return tangentFailure("unsupported-stationary");
+    const even = exact.order % 2 === 0;
+    if (t !== 0 && t !== 1 && even) return tangentFailure("ambiguous-direction");
+    const sign = t === 1 && even ? -1 : 1;
+    return normalizedTangent(Math.atan2(sign * exact.vector.y, sign * exact.vector.x) * 180 / Math.PI);
+  }
+  return tangentFailure("unsupported-stationary");
+}
+
 /** Read the forward tangent of the exact evaluated path. Preserve the
  * original single-segment route; joined paths need its own station proof. */
 export const tangentAngle = (source: ComputedGeometry | ComputedGeometryValue, p: Point): TangentAngleResult => {
@@ -345,7 +375,10 @@ export const tangentAngle = (source: ComputedGeometry | ComputedGeometryValue, p
       Math.abs(s.control2.x-s.control1.x), Math.abs(s.control2.y-s.control1.y),
       Math.abs(s.end.x-s.control2.x), Math.abs(s.end.y-s.control2.y)
     ) : 0;
-    if (Math.max(Math.abs(velocity.x), Math.abs(velocity.y)) <= rounding) return { ok: false, code: "unsupported-stationary" };
+    if (Math.max(Math.abs(velocity.x), Math.abs(velocity.y)) <= rounding) {
+      if (s.kind === "bezier" && !("closed" in source && source.closed)) return stationaryCubicTangent(s, p, stations);
+      return { ok: false, code: "unsupported-stationary" };
+    }
     degrees = Math.atan2(velocity.y, velocity.x) * 180 / Math.PI;
   }
   if (!Number.isFinite(degrees)) return { ok: false, code: "invalid-source" };

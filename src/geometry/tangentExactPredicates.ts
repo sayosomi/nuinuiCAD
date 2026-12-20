@@ -161,3 +161,28 @@ export function certifyCubicTangentInterior(
     return other[0] === zero || rootAfterZero(other) ? "repeat" : "unique";
   });
 }
+
+/** Exact derivative numerator with a common positive scale for x and y.
+ * The caller must already have proved the station and its uniqueness. */
+export function firstExactCubicDerivative(start: Point, c1: Point, c2: Point, end: Point, t: number):
+    { order: number; vector: Point } | undefined {
+  return exactTangentPredicate(() => {
+    const [n, exponent] = dyadic(t);
+    if (!(t >= 0 && t <= 1) || exponent > 0 || exponent <= -127) throw new ExactLimit();
+    const d = one << BigInt(-exponent);
+    const { terms } = align([start.x,c1.x,c2.x,end.x,start.y,c1.y,c2.y,end.y]);
+    const axis = ([a,b,c,z]: bigint[]) => {
+      const u = sub(b,a), v = sub(c,a), w = sub(z,a);
+      return [mul(three,u), mul(three,sub(v,mul(two,u))), add(sub(mul(three,u),mul(three,v)),w)];
+    };
+    const [x,y] = [axis(terms.slice(0,4)), axis(terms.slice(4))];
+    const derivative = ([a,b,c]: bigint[], order: number) => order === 1
+      ? add(add(mul(mul(a,d),d),mul(mul(mul(two,b),n),d)),mul(mul(mul(three,c),n),n))
+      : order === 2 ? add(mul(mul(two,b),d),mul(mul(BigInt(6),c),n)) : mul(BigInt(6),c);
+    for (const order of [1,2,3]) {
+      const dx = derivative(x,order), dy = derivative(y,order);
+      if (dx !== zero || dy !== zero) return { order, vector:{ x:Number(dx), y:Number(dy) } };
+    }
+    return undefined;
+  });
+}

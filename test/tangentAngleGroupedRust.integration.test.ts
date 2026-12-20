@@ -51,6 +51,15 @@ const cases: readonly [string, string[], number, number, number | string][] = [
   ["unique cubic interior is still stationary", [curve("A","(0,100)","(10,100)",0,0,10,10),line("B","A#end","(30,110)"),join("A,B")], 5, 100, "unsupported-stationary"],
   ["cubic interior revisits another local station", [curve("A","(0,100)","(10,100)",0,0,20,20),line("B","A#end","(30,110)"),join("A,B")], 5, 100, "ambiguous-station"],
   ["clustered cubic extra passage", [cluster,line("B","(0,100)","(5,100)"),join("A,B")], 0, 100, "ambiguous-station"],
+  ["single cubic second-order start and reversed end", [curve("Route","(0,100)","(10,100)",0,0,0,0)], 0, 100, 0],
+  ["single cubic diagonal second-order end and reversed start", [curve("Route","(0,0)","(10,10)",0,0,0,0)], 10, 10, 45],
+  ["single cubic third-order start and reversed end", [curve("Route","(0,100)","(10,100)",0,0,0,10)], 0, 100, 0],
+  ["single cubic odd interior derivative", [curve("Route","(0,100)","(10,100)",0,0,10,10)], 5, 100, 0],
+  ["single cubic even interior derivative reverses sides", [curve("Route","(0,100)","(0,100)",0,180,10,10)], 7.5, 100, "ambiguous-direction"],
+  ["single cubic repeat takes precedence", [curve("Route","(0,100)","(10,100)",0,0,20,20)], 5, 100, "ambiguous-station"],
+  ["single cubic all controls equal", [curve("Route","(0,100)","(0,100)",0,0,0,0)], 0, 100, "invalid-source"],
+  ["tiny nonzero first derivative is not stationary", [curve("Route","(0,100)","(10,100)",0,0,2**-48,7)], 0, 100, "unsupported-stationary"],
+  ["unproved nonbinary stationary parameter", [curve("Route","(-8,1000)","(27,1000)",0,0,20,45)], 0, 1000, "unsupported-stationary"],
   ["stationary cubic endpoint", [upper,curve("B","A#end","(80,130)",180,90,0,4),join("A,B")], 100, 110, "unsupported-stationary"],
 ];
 

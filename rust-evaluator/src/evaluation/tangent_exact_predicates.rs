@@ -284,6 +284,58 @@ pub(super) fn certify_cubic_tangent_interior(
     })
 }
 
+/// The caller must already have proved this unique station. The numerator
+/// has the same positive scale for both coordinates.
+pub(super) fn first_exact_cubic_derivative(
+    start: Point,
+    c1: Point,
+    c2: Point,
+    end: Point,
+    t: f64,
+) -> Option<(u8, Point)> {
+    if !(0.0..=1.0).contains(&t) {
+        return None;
+    }
+    let (n, e) = dyadic(t)?;
+    if e > 0 || e <= -127 {
+        return None;
+    }
+    let d = 1_i128 << (-e as u32);
+    let [ax, bx, cx, dx, ay, by, cy, dy] =
+        align([start.x, c1.x, c2.x, end.x, start.y, c1.y, c2.y, end.y])?;
+    let axis = |a, b, c, z| -> Option<[i128; 3]> {
+        let (u, v, w) = (sub(b, a)?, sub(c, a)?, sub(z, a)?);
+        Some([
+            mul(3, u)?,
+            mul(3, sub(v, mul(2, u)?)?)?,
+            add(sub(mul(3, u)?, mul(3, v)?)?, w)?,
+        ])
+    };
+    let x = axis(ax, bx, cx, dx)?;
+    let y = axis(ay, by, cy, dy)?;
+    let derivative = |[a, b, c]: [i128; 3], order| match order {
+        1 => add(
+            add(mul(mul(a, d)?, d)?, mul(mul(mul(2, b)?, n)?, d)?)?,
+            mul(mul(mul(3, c)?, n)?, n)?,
+        ),
+        2 => add(mul(mul(2, b)?, d)?, mul(mul(6, c)?, n)?),
+        _ => mul(6, c),
+    };
+    for order in 1..=3 {
+        let (dx, dy) = (derivative(x, order)?, derivative(y, order)?);
+        if dx != 0 || dy != 0 {
+            return Some((
+                order,
+                Point {
+                    x: dx as f64,
+                    y: dy as f64,
+                },
+            ));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

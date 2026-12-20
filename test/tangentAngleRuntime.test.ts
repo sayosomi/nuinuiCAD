@@ -164,12 +164,16 @@ const S: number = tangentAngle(path:L,point:Station)
 point Values = coordinate(x:S,y:0)`);
     expect(scalar("S")).toMatchObject({status:"error",issueCode:"evaluation-tangent-angle-unsupported-stationary"});
   });
-  it.each([0, 100])("rejects a stationary cubic without a roundoff direction (translation %s)", y => {
+  it.each([0, 100])("requires an exact stationary point rather than selecting a roundoff direction (translation %s)", y => {
     const { scalar } = evaluate(`curve L = bezier(start:(-1,${y}),startAngle:0,startLength:2,end:(1,${y}),endAngle:0,endLength:2)
 point Mid = coordinate(x:0,y:${y})
 const S: number = tangentAngle(path:L,point:Mid)
 point Values = coordinate(x:S,y:0)`);
-    expect(scalar("S")).toMatchObject({status:"error",issueCode:"evaluation-tangent-angle-unsupported-stationary"});
+    // Near zero, the tiny evaluated end-control Y displacement is retained,
+    // so the query is not exactly on the curve; at 100 it rounds to 100.
+    expect(scalar("S")).toMatchObject(y === 0
+      ? { status:"error", issueCode:"evaluation-tangent-angle-unsupported-stationary" }
+      : { status:"ok", value:{kind:"number",value:0} });
   });
   it.each([
     ["line L = segment(start:(0,0),end:(10,0))", "(20,0)", "off-source"],
@@ -177,7 +181,7 @@ point Values = coordinate(x:S,y:0)`);
     ["line L = segment(start:(0,0),end:(0,0))", "(0,0)", "invalid-source"],
     ["arc L = arc(center:(0,0),radius:10,start:0,end:360,direction:@counterclockwise)", "L#start", "ambiguous-station"],
     ["line L = polyline(points:[(0,0),(5,0),(5,5)],closed:false)", "(5,0)", "ambiguous-direction"],
-    ["curve L = bezier(start:(0,0),startAngle:0,startLength:0,end:(8,5),endAngle:90,endLength:2)", "L#start", "unsupported-stationary"]
+    ["curve L = bezier(start:(0,0),startAngle:0,startLength:0.000000000000001,end:(8,5),endAngle:90,endLength:2)", "L#start", "unsupported-stationary"]
   ])("keeps errors specific for %s at %s", (path, anchor, reason) => {
     const coordinate = /^\((-?\d+),(-?\d+)\)$/.exec(anchor);
     const { scalar } = evaluate(`${path}

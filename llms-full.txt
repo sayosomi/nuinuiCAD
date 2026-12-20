@@ -3998,8 +3998,11 @@ and cubic can also return the cubic's interior tangent if that point can be
 certified on the cubic and the line does not give another candidate. The
 [language specification](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/nui1/spec.md) gives the full scope. The
 function rejects corners, folds, multiple passages and merely nearby points
-rather than choosing a direction. Stationary cubic positions are not yet
-supported.
+rather than choosing a direction. At a stationary point of a single open
+cubic, the first nonzero higher derivative can establish a direction if the
+location and derivative order are exact. Endpoints use the one available
+side; an interior fold with opposite directions is rejected. This does not
+extend to stationary points on joined paths.
 
 ```text
 line Edge = segment(start: (0, 0), end: (10, 10))

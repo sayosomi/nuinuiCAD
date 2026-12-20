@@ -890,8 +890,14 @@ compiler-resolved dependency graph.
 
 `tangentAngle(path: path, point: point)` returns a directed tangent in Y-up
 degrees in `[0, 360)`. Reversal changes it by 180° at the same point. A single
-straight segment, circular arc or cubic Bézier follows the existing unique
-on-segment, non-stationary contract.
+straight segment, circular arc or regular cubic Bézier requires a unique
+on-segment position. For an open single cubic with a certified stationary
+position, take the first provably nonzero derivative of order k. At the start
+use that derivative; at the end use its direction for odd k and the reverse
+direction for even k. At an interior point odd k has the same forward direction
+on both sides; even k has no single direction. Other passages are ambiguous
+before derivative order is considered. Numerical uncertainty does not prove
+a stationary point.
 
 For multiple segments, endpoints must be exactly connected. An open straight
 polyline supports exact vertices, endpoints and segment interiors. A single
@@ -904,7 +910,7 @@ exact shared seam. At a mixed arc seam or a two-cubic seam the common tangent
 must have a provable cardinal direction. An open line–cubic pair also supports
 a regular cubic interior when the query is certified at exactly one local
 parameter and the line cannot provide another candidate. General unproved
-cubic interiors and stationary cubic positions are not handled here.
+cubic interiors and stationary positions in multi-segment paths remain unsupported.
 
 An adjoining pair of endpoints at the same coordinate represents one passage
 position. Only an explicit closed path joins the last endpoint to the first.
