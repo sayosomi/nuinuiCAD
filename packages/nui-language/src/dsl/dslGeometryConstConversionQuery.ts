@@ -1,3 +1,4 @@
+import { proveModuleOnLineConstBindings } from "./moduleOnLineConstProof";
 import { classifyDslAuthoredStatementCaret } from "./dslCaretTarget";
 import { DEFAULT_SOURCE_LAYER_ID, resolveSourceStyleDeclaration } from "./sourceLexicalNamespaceIndex";
 import { compileSourceSemanticRenameCandidate } from "../document/sourceSemanticRenameCandidate";
@@ -174,6 +175,20 @@ const conversionStatementOwners = (source: SourceSnapshot, compiled: CompiledDsl
   return inside.length ? inside : owners;
 };
 
+/** A local Module-owned onLine target needs the evaluated Module graph.
+ * Other locally authored conversion targets keep the normal Source snapshot. */
+export const usesLocalModuleGraphForGeometryConstConversion = (
+  source: SourceSnapshot, compiled: CompiledDslDocument, caret: number
+): boolean => {
+  if (!compiled.moduleRuntimeContext || compiled.spans.sourceMap.source !== source.normalizedSource ||
+      compiled.spans.sourceMap.sourceRevision !== source.sourceRevision) return false;
+  const [owner, ambiguous] = conversionStatementOwners(source, compiled, caret);
+  const statement = owner?.statement;
+  const parent = statement?.enclosing?.statementIndex;
+  return !ambiguous && statement?.kind === "element" && statement.construction === "onLine" &&
+    parent !== undefined && compiled.statements[parent]?.kind === "moduleDefinition";
+};
+
 type HeaderTarget = Omit<GeometryConstConversionHeader, "expectedText" | "newText"> & {
   replacementKind: string;
   separator: string;
@@ -335,8 +350,9 @@ export type GeometryConstConversionSemanticCandidate = {
   proposedSource: string;
   before: LastGoodDslDocument;
   candidate: LastGoodDslDocument;
-  drawableId: string;
-  valueKey: string;
+  direction: GeometryConstConversionDirection;
+  proofScope: "file-root" | "module-static-on-line";
+  pairs: readonly { drawableId: string; valueKey: string }[];
   affectedStatementIndices: ReadonlySet<number>;
 };
 
@@ -794,6 +810,16 @@ export const verifyGeometryConstConversionSemantics = (
   if (!preservesOutputOwners(compiled, after, edit)) return reject;
   if (!preservesStyleSelectors(compiled, after, edit)) return reject;
   const index = edit.statementIndex;
+  if (direction === "to-const" && !compiled.statementMap.elementIdByStatementIndex.has(index)) {
+    const pairs = proveModuleOnLineConstBindings(compiled, after, edit);
+    if (!pairs || compiled.diagnostics.length || after.diagnostics.length) {
+      return rejected("semantic-proof-failed", detailForExport(compiled, edit));
+    }
+    return { status: "candidate", change: {
+      header: edit, proposedSource, before: compiled, candidate: after, direction, proofScope: "module-static-on-line", pairs,
+      affectedStatementIndices: new Set([index])
+    } };
+  }
   const drawable = direction === "to-const" ? compiled : after;
   const constant = direction === "to-const" ? after : compiled;
   const drawableId = drawable.statementMap.elementIdByStatementIndex.get(index);
@@ -882,6 +908,6 @@ export const verifyGeometryConstConversionSemantics = (
   const afterRefs = references(after, false);
   if (!beforeRefs || !afterRefs || JSON.stringify(beforeRefs) !== JSON.stringify(afterRefs)) return reject;
   return { status: "candidate", change: {
-    header: edit, proposedSource, before: compiled, candidate: after, drawableId, valueKey, affectedStatementIndices: affected
+    header: edit, proposedSource, before: compiled, candidate: after, direction, proofScope: "file-root", pairs: [{ drawableId, valueKey }], affectedStatementIndices: affected
   } };
 };

@@ -25763,10 +25763,20 @@ it.each([false, true])("#2620 lists only the applicable conversions in a Module 
   }
 });
 
-it("#1624 measures native Source/Canvas work separately from explicit conversion", async () => {
+it.each([false, true])("#1624 measures native Source/Canvas work separately from explicit conversion (with local Module: %s)", async withModule => {
   const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-1624-work-"));
   const path = join(folder, "pattern.nui");
-  const source = "nui 1\npoint Corner = coordinate(x: 3, y: 4)\nline Edge = segment(start: (0, 0), end: Corner)\n";
+  const rootSource = "nui 1\npoint Corner = coordinate(x: 3, y: 4)\nline Edge = segment(start: (0, 0), end: Corner)\n";
+  const source = rootSource + (withModule ? [
+    "module Pattern(base: point) {",
+    "  point Far = offset(from: base, dx: 20, dy: 0)",
+    "  line Guide = segment(start: base, end: Far)",
+    "  point Mid = onLine(from: Guide#start, distance: 3.3(step: 0.1))",
+    "  point Read = offset(from: Mid, dx: 2, dy: 3)",
+    "  line Output = segment(start: Read, end: Far)",
+    "  export { Output }", "}",
+    "instance One = Pattern(base: (0, 0))", "instance Two = Pattern(base: (100, 10))", ""
+  ].join("\n") : "");
   const document = documentFor(path, `file://${path}`, source);
   document.languageId = "nui";
   const raw = document.getText;
@@ -25872,8 +25882,28 @@ it("#1624 measures native Source/Canvas work separately from explicit conversion
         "const Corner: point"
       );
     }
+    if (withModule && process.env.NUI_1624_BASELINE !== "1") {
+      editor.edit.mockClear();
+      editor.editBuilder.replace.mockClear();
+      const site = document.positionAt(source.indexOf("Mid ="));
+      editor.selection = { anchor: site, active: site, start: site, end: site };
+      editor.selections = [editor.selection];
+      const moduleActions = listing(vscode.CodeActionTriggerKind.Invoke).filter(isConversion);
+      expect(moduleActions.map(action => action.command?.command)).toEqual(["nuinuiCAD.convertGeometryToConst"]);
+      const beforeModuleCommand = work();
+      const command = moduleActions[0]!.command!;
+      await commandHandlerFor(command.command)!(...command.arguments!);
+      since("moduleExplicitConversion", beforeModuleCommand);
+      expect(rows.moduleExplicitConversion?.rustRequests).toBe(2);
+      expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {
+        undoStopBefore: true, undoStopAfter: true
+      });
+      expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+        { start: { line: site.line, character: 2 }, end: { line: site.line, character: 11 } }, "const Mid: point"
+      );
+    }
     const evidencePath = process.env.NUI_1624_EVIDENCE_PATH;
-    if (evidencePath) await writeFile(evidencePath, JSON.stringify({
+    if (evidencePath && !withModule) await writeFile(evidencePath, JSON.stringify({
       sourceHash: createHash("sha256").update(source).digest("hex"), rows
     }));
   } finally {

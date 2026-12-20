@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { coordinateOffsetConversionTitle, polarConversionTicketFor, VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID } from "./coordinateOffsetConversionCommandFeature";
 import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import { canExtractModuleSourceTargets, canInlineModuleSourceTargets } from "@nuinuicad/nui-language/document";
-import { authoredFromPointGroupMoveOfferAt, canConvertOffsetToCoordinateAt, canConvertXyOffsetToPolarAt, geometryConstConversionDirectionAt, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { authoredFromPointGroupMoveOfferAt, canConvertOffsetToCoordinateAt, canConvertXyOffsetToPolarAt, geometryConstConversionDirectionAt, usesLocalModuleGraphForGeometryConstConversion, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { normalizedOffsetFromRaw } from "./sourceOffsetAdapter";
 import {
   referenceSpellingCommandId,
@@ -43,6 +43,7 @@ type RefactorCodeActionProviderHost = {
     compiled: CompiledDslDocument | null;
     graphCoordinateCompiled?: CompiledDslDocument;
     conversionCompiled?: CompiledDslDocument;
+    localModuleConstCompiled?: CompiledDslDocument;
     spellingAuthority?: ReferenceSpellingExecutionAuthority;
   } | null;
   displayLanguageFor?: () => string;
@@ -198,14 +199,17 @@ export const createNuiRefactorCodeActionProvider = ({
             titleFor("angle-distance", displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite,
             VSCODE_COORDINATE_POINT_CONVERSION_ANGLE_DISTANCE_COMMAND_ID, polar ? [polarConversionTicketFor(editor)] : undefined
           ));
-          if (selections.length === 1 && exact.conversionCompiled) {
+          if (selections.length === 1) {
             const anchor = normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.anchor));
             const ticket = conversionTicketFor(editor);
-            if (canConvertOffsetToCoordinateAt(exact.source, exact.conversionCompiled, position, anchor)) actions.push(actionFor(
+            if (exact.conversionCompiled && canConvertOffsetToCoordinateAt(exact.source, exact.conversionCompiled, position, anchor)) actions.push(actionFor(
               coordinateOffsetConversionTitle(displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite,
               VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID, [ticket]
             ));
-            const direction = geometryConstConversionDirectionAt(exact.source, exact.conversionCompiled, position, anchor);
+            const moduleGraph = exact.localModuleConstCompiled;
+            const constCompiled = moduleGraph && usesLocalModuleGraphForGeometryConstConversion(exact.source, moduleGraph, position)
+              ? moduleGraph : exact.conversionCompiled;
+            const direction = constCompiled && geometryConstConversionDirectionAt(exact.source, constCompiled, position, anchor);
             if (direction) actions.push(actionFor(
               geometryConstConversionTitle(direction, displayLanguageFor()), vscode.CodeActionKind.RefactorRewrite,
               geometryConstConversionCommands[direction], [ticket]

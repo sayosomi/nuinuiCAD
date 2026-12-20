@@ -9963,3 +9963,139 @@ it("#2468 D3 registers the command against published caller roots and rechecks r
     rmSync(folder,{recursive:true,force:true});
   }
 });
+
+it.each(["edit", "edit-no-import", "guide-later", "reader-earlier", "saved-changed", "direct-export", "unsupported-reader", "foreign-guide", "intersection"] as const)(
+  "#2736 registered Module point conversion: %s", async mode => {
+    const positive = mode === "edit" || mode === "edit-no-import" || mode === "guide-later" || mode === "reader-earlier";
+    const dependencyPath = "/workspace/point-conversion-library.nui";
+    const library = [
+      "nui 1", "export module Marker(base: point) {",
+      "  line Edge = segment(start: base, end: (220, 20))", "  export { Edge }", "}"
+    ].join("\n");
+    const target = mode === "foreign-guide" ? "Inlet.Edge#start" : "Guide#start";
+    const initializer = mode === "intersection"
+      ? "intersection(line1: Guide, line2: Cross)"
+      : `onLine(from: ${target}, distance: 3.3(step: 0.1))`;
+    const guide = "  line Guide = segment(start: base, end: Far)";
+    const read = "  point Read = offset(from: Mid, dx: 2, dy: 3)";
+    const source = [
+      "nui 1", ...(mode === "edit-no-import" ? [] : ['import "./point-conversion-library.nui" as lib']),
+      "module Pattern(base: point) {",
+      "  point Far = offset(from: base, dx: 20, dy: 0)",
+      ...(mode === "guide-later" ? [] : [guide]),
+      ...(mode === "reader-earlier" ? [read] : []),
+      ...(mode === "intersection" ? ["  line Cross = segment(start: (50, -100), end: (50, 100))"] : []),
+      ...(mode === "foreign-guide" ? ["  instance Inlet = lib::Marker(base: base)"] : []),
+      `  point Mid = ${initializer}`,
+      ...(mode === "guide-later" ? [guide] : []),
+      ...(mode === "unsupported-reader" ? ["  line Output = segment(start: Mid, end: Far)"] :
+        [...(mode === "reader-earlier" ? [] : [read]), "  line Output = segment(start: Read, end: Far)"]),
+      `  export { Output, ${mode === "direct-export" ? "Mid," : ""} }`, "}",
+      ...(mode === "edit-no-import" ? [] : ["instance Separate = lib::Marker(base: (200, 20))"]),
+      "group Box1 {", "  instance One = Pattern(base: (0, 0))", "}",
+      "group Box2 {", "  instance Two = Pattern(base: (100, 10))", "}",
+      "layout Sheet {", "  place Box1(at: (0, 0))", "  place Box2(at: (0, 20))", "}",
+      "svg Vector(layout: Sheet, layers: [default])",
+      "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 2)"
+    ].join("\n");
+    let raw = source;
+    const doc = documentFor("/workspace/module-point-conversion.nui", () => raw);
+    mocks.files.set(dependencyPath, encoder.encode(library));
+    mocks.textDocuments = [doc];
+    const host = createVscodeModuleMultiDocumentHost(undefined, true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !binary) throw new Error("missing Rust stdio binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    host.start();
+    try {
+      const owner = mode === "edit-no-import" ? "local" : "multi-document";
+      await vi.waitFor(() => expect(host.diagnosticsStateFor(doc)).toMatchObject({ status: "current", owner }));
+      const publication = host.captureReferenceSpellingPublication(doc, source);
+      const compiled = publication?.owner === "multi-document" ? publication.compiled : publication?.moduleCompiled;
+      const state = host.diagnosticsStateFor(doc);
+      if (!compiled || state.status !== "current") throw new Error("missing Graph");
+      const snapshot = state.owner === "multi-document" ? state.snapshot : null;
+      const position = doc.positionAt(source.indexOf("Mid ="));
+      const selection = { active: position, anchor: position };
+      const inverse: (() => void)[] = [];
+      const replace = vi.fn((range: vscode.Range, text: string) => {
+        const from = doc.offsetAt(range.start), to = doc.offsetAt(range.end), old = raw.slice(from, to);
+        raw = raw.slice(0, from) + text + raw.slice(to);
+        inverse.push(() => { raw = raw.slice(0, from) + old + raw.slice(from + text.length); });
+      });
+      const edit = vi.fn(async (commit: (builder: { replace: typeof replace }) => void, options: unknown) => {
+        expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
+        commit({ replace });
+        return true;
+      });
+      const isCurrent = () => {
+        const state = host.diagnosticsStateFor(doc);
+        return state.status === "current" &&
+          (state.owner === "multi-document" ? state.snapshot === snapshot :
+            publication?.owner === "local" && publication.moduleCompiledIsCurrent?.() === true);
+      };
+      const editor = { document: doc, selection, selections: [selection], edit } as unknown as vscode.TextEditor;
+      mocks.registerCommand.mockReturnValue({ dispose: vi.fn() });
+      const requests: Awaited<ReturnType<typeof rust.evaluateInput>>[] = [];
+      const feature = registerVscodeGeometryConstConversionFeature({
+        activeSourceEditor: () => editor,
+        readAuthority: () => ({
+          compiled, sourceRevision: compiled.spans.sourceMap.sourceRevision, isCurrent,
+          savedDependenciesAreCurrent: async () => snapshot ? host.isSavedGraphSnapshotCurrent(doc, snapshot) : true
+        }),
+        transport: async input => {
+          const payload = await rust.evaluateInput(input);
+          requests.push(payload);
+          if (mode === "saved-changed" && requests.length === 2) {
+            mocks.files.set(dependencyPath, encoder.encode(library.replace("220", "221")));
+          }
+          return payload;
+        }
+      });
+      try {
+        const invoke = mocks.registerCommand.mock.calls.find(([id]) => id === geometryConstConversionCommands["to-const"])?.[1];
+        expect(invoke).toBeTypeOf("function");
+        await invoke!();
+        if (positive) {
+          expect(edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+          expect(replace).toHaveBeenCalledTimes(1);
+          expect(raw).toBe(source.replace("point Mid =", "const Mid: point ="));
+          expect(requests.map(payload => payload.computedGeometry.filter(row => row.name === "Mid").length)).toEqual([2, 0]);
+          for (const payload of requests) {
+            expect(payload.errors).toEqual([]);
+            expect(payload.computedGeometry.filter(row => row.name === "Read")).toEqual([
+              expect.objectContaining({ x: 5.3, y: 3 }), expect.objectContaining({ x: 105.3, y: 13 })
+            ]);
+          }
+          const semantic = verifyGeometryConstConversionSemantics(
+            { normalizedSource: source, sourceRevision: compiled.spans.sourceMap.sourceRevision },
+            compiled, source.indexOf("Mid ="), "to-const"
+          );
+          if (semantic.status !== "candidate") throw new Error("missing static Module proof");
+          const { change } = semantic;
+          const tsResults = [change.before, change.candidate].map(document => evaluateElements(
+            document.document.elements, buildEvaluationOptions({ compiledDocument: document, evaluationLimitIndex: undefined })
+          ));
+          const removed = new Set(change.pairs.map(pair => pair.drawableId));
+          expect(removed.size).toBe(2);
+          expect([...tsResults[0]!.computedGeometry].filter(([id]) => !removed.has(id)))
+            .toEqual([...tsResults[1]!.computedGeometry]);
+          const formalPlans = ([change.before, change.candidate] as const).map((compiledDocument, index) =>
+            [...compiledDocument.document.svgOutputs, ...compiledDocument.document.printOutputs].map(output =>
+              buildOutputPlan({ compiledDocument, output, evaluation: tsResults[index]! })));
+          expect(formalPlans[0]).toHaveLength(2);
+          expect(formalPlans[1]).toEqual(formalPlans[0]);
+          expect(inverse).toHaveLength(1);
+          inverse.pop()!();
+        } else {
+          expect(edit).not.toHaveBeenCalled();
+          expect(requests).toHaveLength(mode === "saved-changed" ? 2 : 0);
+        }
+        expect(raw).toBe(source);
+      } finally { feature.dispose(); }
+    } finally {
+      await rust.dispose();
+      host.dispose();
+    }
+  }
+);

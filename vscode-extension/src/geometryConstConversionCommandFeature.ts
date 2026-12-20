@@ -28,7 +28,7 @@ type Authority = {
 
 type Host = {
   activeSourceEditor: () => vscode.TextEditor | undefined;
-  readAuthority: (document: vscode.TextDocument) => Authority | null;
+  readAuthority: (document: vscode.TextDocument, caret: number, direction: GeometryConstConversionDirection) => Authority | null;
   transport: RustEvaluationTransport;
   displayLanguageFor?: () => string;
 };
@@ -155,7 +155,8 @@ export const registerVscodeGeometryConstConversionFeature = ({
         showPlain(staleNotice(ja, ticket?.uri === captured.uri && ticket.version !== captured.version));
         return;
       }
-      const authority = readAuthority(document);
+      const normalizedCaret = normalizedOffsetFromRaw(raw, captured.caret);
+      const authority = readAuthority(document, normalizedCaret, direction);
       if (!authority) { showPlain(staleNotice(ja, false)); return; }
       const lifecycle = { cancelled: () => false };
       const current = () => !lifecycle.cancelled() && sameSelection() && authority.isCurrent();
@@ -172,7 +173,7 @@ export const registerVscodeGeometryConstConversionFeature = ({
         if (!await saved()) return staleNotice(ja, changed());
         const result = verifyGeometryConstConversionSemantics(
           { normalizedSource: source(), sourceRevision: authority.sourceRevision },
-          authority.compiled, normalizedOffsetFromRaw(raw, captured.caret), direction
+          authority.compiled, normalizedCaret, direction
         );
         if (result.status !== "candidate") return coreNotice(direction, ja, result);
         const proof = await proveGeometryConstConversion(result.change, transport, current);

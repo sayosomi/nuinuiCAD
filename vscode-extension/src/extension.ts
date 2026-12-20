@@ -52,8 +52,8 @@ import {
   outputPreviewSourceDiagnosticIdentityMatchesFor
 } from "../../src/vscode/outputPreviewDiagnostics";
 import { outputPreviewCandidateForKey, outputPreviewCandidatesFor } from "../../src/vscode/outputPreviewSelection";
-import { analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, type DslDiagnostic } from "@nuinuicad/nui-language";
-import type { CompiledDslDocument, NormalizedSourceRange } from "@nuinuicad/nui-language";
+import { analyzeDslLintDiagnostics, queryDslFixedColors, sourceOwnerForRuntimeElementId, usesLocalModuleGraphForGeometryConstConversion, type DslDiagnostic } from "@nuinuicad/nui-language";
+import type { CompiledDslDocument, NormalizedSourceRange, SourceSnapshot } from "@nuinuicad/nui-language";
 import { currentCompiledSemanticSnapshotFor, qualifySourceLocation, sourceIdentityOf } from "@nuinuicad/nui-language/workspace";
 import { canvasDraftSourceDefinitionTarget } from "./canvasDraftSourceDefinition";
 import { RustEvaluationProcess } from "./rustEvaluationProcess";
@@ -6192,7 +6192,10 @@ export const activate = (
   handleExtractModuleDocumentChange = extractModuleFeature.handleDocumentChange;
   handleExtractModuleDocumentClose = extractModuleFeature.handleDocumentClose;
 
-  const readSourceConversionAuthority = (document: vscode.TextDocument, includeLocalModuleGraph = false) => {
+  const readSourceConversionAuthority = (
+    document: vscode.TextDocument,
+    includeLocalModuleGraph: boolean | ((compiled: CompiledDslDocument, source: SourceSnapshot) => boolean) = false
+  ) => {
     const host = activeVscodeMultiDocumentHost();
     const session = openDocumentAnalysis.peek(document);
     const version = document.version;
@@ -6205,9 +6208,13 @@ export const activate = (
     const publication = includeLocalModuleGraph && state.owner === "local"
       ? host.captureReferenceSpellingPublication(document, raw) : null;
     const localPublication = publication?.owner === "local" ? publication : undefined;
-    const localGraph = localPublication?.moduleCompiled;
+    const source = { normalizedSource: normalizedSourceFor(raw), sourceRevision };
+    const localCandidate = localPublication?.moduleCompiled;
+    const localGraph = localCandidate &&
+      (typeof includeLocalModuleGraph !== "function" || includeLocalModuleGraph(localCandidate, source))
+      ? localCandidate : undefined;
     const compiled = graph ? graph.compiled : localGraph ?? currentCompiledSemanticSnapshotFor(session)?.compiled;
-    if (!compiled || compiled.spans.sourceMap.source !== normalizedSourceFor(raw) ||
+    if (!compiled || compiled.spans.sourceMap.source !== source.normalizedSource ||
       compiled.spans.sourceMap.sourceRevision !== sourceRevision ||
       (graph && !compiled.moduleRuntimeContext)) return null;
     const isCurrent = () => {
@@ -6442,7 +6449,8 @@ export const activate = (
     activeSourceEditor: activeNuiTextEditorForCommand,
     displayLanguageFor: extensionDisplayLanguage,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
-    readAuthority: readSourceConversionAuthority
+    readAuthority: (document, caret, direction) => readSourceConversionAuthority(document, direction === "to-const" &&
+      ((compiled, source) => usesLocalModuleGraphForGeometryConstConversion(source, compiled, caret)))
   });
   const moveElementToGroupFeature = registerVscodeMoveElementToGroupCommandFeature({
     activeSourceEditor: activeNuiTextEditorForCommand,
@@ -6499,8 +6507,9 @@ export const activate = (
         // for a missing or stale saved graph on these conversion rows.
         const conversionCompiled = publication?.owner === "multi-document" ? graphCoordinateCompiled
           : publication?.owner === "local" ? compiled ?? undefined : undefined;
+        const localModuleConstCompiled = publication?.owner === "local" ? graphCoordinateCompiled : undefined;
         return compiled || graphCoordinateCompiled
-          ? { rawSource, source, compiled, graphCoordinateCompiled, conversionCompiled, spellingAuthority } : null;
+          ? { rawSource, source, compiled, graphCoordinateCompiled, conversionCompiled, localModuleConstCompiled, spellingAuthority } : null;
       },
       referenceSpellingFor: referenceSpellingFeature.availableFor,
       displayLanguageFor: extensionDisplayLanguage

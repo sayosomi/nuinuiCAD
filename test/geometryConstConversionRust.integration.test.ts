@@ -483,7 +483,7 @@ describe("geometry/const conversion through production Rust", () => {
           payload.computedGeometryValues = values.filter(item=>item!==relevant[0]);
           perturbations++;
         } else if (mode === "unsupported-shape" && call === 1) {
-          const i = payload.computedGeometry.findIndex(item => item.elementId === change.drawableId);
+          const i = payload.computedGeometry.findIndex(item => item.elementId === change.pairs[0]?.drawableId);
           const existing = payload.computedGeometry[i]!;
           expect(existing.kind).toBe("point");
           payload.computedGeometry[i] = {
