@@ -6442,7 +6442,7 @@ export const activate = (
     activeSourceEditor: activeNuiTextEditorForCommand,
     displayLanguageFor: extensionDisplayLanguage,
     transport: input => rustProcessOwner.get().request(input) as Promise<EvaluationPayload>,
-    readAuthority: readSourceConversionAuthority
+    readAuthority: document => readSourceConversionAuthority(document, true)
   });
   const moveElementToGroupFeature = registerVscodeMoveElementToGroupCommandFeature({
     activeSourceEditor: activeNuiTextEditorForCommand,
@@ -6498,7 +6498,7 @@ export const activate = (
         // Borrow the already-settled authority. Never substitute a local parse
         // for a missing or stale saved graph on these conversion rows.
         const conversionCompiled = publication?.owner === "multi-document" ? graphCoordinateCompiled
-          : publication?.owner === "local" ? compiled ?? undefined : undefined;
+          : publication?.owner === "local" ? graphCoordinateCompiled ?? compiled ?? undefined : undefined;
         return compiled || graphCoordinateCompiled
           ? { rawSource, source, compiled, graphCoordinateCompiled, conversionCompiled, spellingAuthority } : null;
       },
