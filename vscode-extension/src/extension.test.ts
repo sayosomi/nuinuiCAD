@@ -10101,6 +10101,200 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
+  it.each(["confirm", "stale Source", "Fill off after click", "stroke then Fill off", "mixed overlap"] as const)("#2763 selects the painted public occurrence: %s", async outcome => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2763-")));
+    const rootPath = join(directory, "root.nui"), libraryPath = join(directory, "lib.nui");
+    const source = [
+      "nui 1", 'import "./lib.nui" as Lib', "instance D = Lib::Seed()",
+      ...(outcome === "mixed overlap" ? ["line Outline = segment(start: (10, 20), end: (30, 20))"] : []),
+      "line Other = segment(start: (70, 0), end: (80, 0))", "path Use = from(source: Other)"
+    ].join("\n");
+    const library = [
+      "nui 1", "export module Seed() {", "  style Paint {", "    fill: #123456,", "  }",
+      "  line Box [Paint] = polyline(points: [(0, 0), (40, 0), (40, 40), (0, 40)], closed: true)",
+      "  export { Out: Box }", "}"
+    ].join("\n");
+    const nativeReference = { base: "D::Out", authoredMember: { receiver: "D", name: "Out" } };
+    const from = source.lastIndexOf("Other"), to = from + 5;
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    class TestPath {
+      points: Array<[number, number]> = [];
+      moveTo(x: number, y: number) { this.points.push([x, y]); }
+      lineTo(x: number, y: number) { this.points.push([x, y]); }
+    }
+    const fill = vi.fn();
+    const inside = vi.fn((path: TestPath, x: number, y: number, rule: string) => {
+      const xs = path.points.map(p => p[0]), ys = path.points.map(p => p[1]);
+      return rule === "nonzero" && x > Math.min(...xs) && x < Math.max(...xs) && y > Math.min(...ys) && y < Math.max(...ys);
+    });
+    const restore = [
+      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        return (this.classList.contains("canvas-viewport")
+          ? { x: 13, y: 9, width: 500, height: 400, top: 9, right: 513, bottom: 409, left: 13 }
+          : { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 }) as DOMRect;
+      }),
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+        get: (_target, name) => name === "isPointInPath" ? inside : name === "fill" ? fill :
+          name === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+        set: () => true
+      }) as CanvasRenderingContext2D)
+    ];
+    const previousApi = vscodeWebviewApi();
+    const oldPath = globalThis.Path2D;
+    const oldResize = globalThis.ResizeObserver;
+    vi.stubGlobal("Path2D", TestPath);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const pending = new Set<Promise<unknown>>();
+    const errors: unknown[] = [];
+    let mounted: ReturnType<typeof render> | undefined;
+    let panel: TestPanel | undefined;
+    try {
+      await writeFile(rootPath, source);
+      await writeFile(libraryPath, library);
+      const doc = documentFor(rootPath, `file://${rootPath}`, source);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const position = doc.positionAt(from + 1);
+      Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
+      mocks.evaluateRust = vi.fn(rust.evaluateInput);
+      copyTestReferenceRoles.staged = true;
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      mocks.showTextDocument.mockResolvedValue(editor);
+      const edits: Array<{ from: number; to: number; text: string }> = [];
+      mocks.executeCommand.mockImplementation(async (name, args) => {
+        if (name !== "editor.action.insertSnippet") return undefined;
+        expect(args.ranges).toHaveLength(1);
+        const range = args.ranges[0];
+        const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text: args.snippet as string };
+        edits.push(edit);
+        doc.setSourceText(doc.getText().slice(0, edit.from) + edit.text + doc.getText().slice(edit.to));
+        doc.version++;
+        emitDocumentChange(doc);
+        return true;
+      });
+      panel = openPanelFor(editor);
+      const handle = messageHandlerFor(panel);
+      const listeners = new Set<(message: unknown) => unknown>();
+      panel.webview.onDidReceiveMessage.mockImplementation(listener => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      });
+      const requests: VscodeToExtensionMessage[] = [];
+      const replies: ExtensionToVscodeMessage[] = [];
+      const deliver = async (message: VscodeToExtensionMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        await handle(data);
+        for (const listener of [...listeners]) await listener(data);
+      };
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        replies.push(message);
+        queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data: JSON.parse(JSON.stringify(message)) })); }));
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => {
+        requests.push(message);
+        const operation = deliver(message).catch(error => { errors.push(error); });
+        pending.add(operation);
+        void operation.then(() => pending.delete(operation));
+      } };
+      setVscodeWebviewApi(api);
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState({ ...initialCadUiState(), showCanvasFills: true });
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>("../../src/vscode/VSCodeApp.tsx?issue2763-painted-pick");
+      mounted = render(createElement(VSCodeApp, { api }));
+      const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "canvasFrameDrawn", documentVersion: doc.version
+      })));
+      expect(fill).toHaveBeenCalledWith("nonzero");
+      await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
+      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+        type: "referencePickResult", status: "started", candidateReferences: expect.arrayContaining([nativeReference])
+      })));
+      const p = worldToScreen({ x: 20, y: outcome === "stroke then Fill off" ? 0 : 20 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+      await act(async () => {
+        fireEvent.pointerDown(viewport, { clientX: p.x + 13, clientY: p.y + 9, pointerId: 1, button: 0, buttons: 1 });
+      });
+      if (outcome === "stroke then Fill off") {
+        expect(inside).not.toHaveBeenCalled();
+        act(() => useCadUiStore.setState({ showCanvasFills: false }));
+      } else expect(inside).toHaveBeenCalledWith(expect.any(TestPath), p.x, p.y, "nonzero");
+      expect(edits).toEqual([]);
+      if (outcome === "mixed overlap") {
+        const options = screen.getAllByRole("option");
+        expect(options[0]).toHaveTextContent("Outline");
+        fireEvent.keyDown(window, { key: "ArrowDown" });
+        expect(options[1]).toHaveAttribute("aria-selected", "true");
+        act(() => useCadUiStore.setState({ showCanvasFills: false }));
+        await act(async () => {
+          fireEvent.keyDown(window, { key: "Enter" });
+          fireEvent.keyDown(window, { key: "Enter" });
+        });
+        expect(requests.filter(message => message.type === "referencePickResult" && message.status === "confirmed")).toEqual([]);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(source);
+        fireEvent.keyDown(window, { key: "ArrowDown" });
+        await act(async () => {
+          fireEvent.keyDown(window, { key: "Enter" });
+          fireEvent.keyDown(window, { key: "Enter" });
+        });
+        await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: "Outline" }]));
+        return;
+      }
+      if (outcome === "Fill off after click") {
+        act(() => useCadUiStore.setState({ showCanvasFills: false }));
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^(Confirm|確定)$/ })); });
+        expect(requests.filter(message => message.type === "referencePickResult" && message.status === "confirmed")).toEqual([]);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(source);
+        return;
+      }
+      if (outcome === "stale Source") {
+        await act(async () => {
+          doc.setSourceText(source + "\n// changed after the interior click");
+          doc.version++;
+          emitDocumentChange(doc);
+        });
+        await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+          type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version
+        })));
+        await act(async () => { fireEvent.keyDown(window, { key: "Enter" }); });
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(source + "\n// changed after the interior click");
+        return;
+      }
+      await act(async () => { fireEvent.keyDown(window, { key: "Enter" }); });
+      await vi.waitFor(() => expect(edits).toEqual([{ from, to, text: "D.Out" }]));
+      expect(doc.getText()).toBe(source.slice(0, from) + "D.Out" + source.slice(to));
+      const accepted = requests.filter(message => message.type === "referencePickResult" && message.status === "confirmed");
+      expect(accepted).toEqual([expect.objectContaining({ references: [nativeReference] })]);
+      await deliver(accepted[0]!);
+      expect(edits).toHaveLength(1);
+      expect(errors).toEqual([]);
+      expect(replies).toContainEqual(expect.objectContaining({ type: "multiDocumentGraphPublication", status: "current" }));
+    } finally {
+      copyTestReferenceRoles.staged = false;
+      mounted?.unmount();
+      await Promise.allSettled(pending);
+      panel?.dispose();
+      host.dispose();
+      registry.dispose();
+      await rust.dispose();
+      setVscodeWebviewApi(previousApi);
+      restore.forEach(spy => spy.mockRestore());
+      vi.stubGlobal("Path2D", oldPath);
+      vi.stubGlobal("ResizeObserver", oldResize);
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   it.each(["start", "end"] as const)("#1743 target-bound repairs current partial Missing#%s through the registered command", async key => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-1743-target-")));
     const rootPath = join(directory, "stage8.nui");

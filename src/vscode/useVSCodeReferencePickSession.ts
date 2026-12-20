@@ -240,7 +240,13 @@ export const useVSCodeReferencePickSession = ({
     };
   }, []);
 
+  const fillDraftProofs = useRef(new Map<string, () => boolean>());
   const replaceSession = useCallback((next: VscodeReferencePickCanvasSession | null) => {
+    if (!next || sessionRef.current?.request !== next.request) fillDraftProofs.current.clear();
+    else {
+      const keys = new Set(next.draft.draftReferences.map(referencePickDraftKey));
+      for (const key of fillDraftProofs.current.keys()) if (!keys.has(key)) fillDraftProofs.current.delete(key);
+    }
     sessionRef.current = next;
     setSession(next);
     if (!next) {
@@ -520,15 +526,22 @@ export const useVSCodeReferencePickSession = ({
     replaceSession(setVscodeReferencePickCanvasHover(safe, hover));
   }, [replaceSession]);
 
-  const select = useCallback((selection: ReferencePickHover | null) => {
+  const select = useCallback((selection: ReferencePickHover | null, paintedFillIsCurrent?: () => boolean) => {
     const current = sessionRef.current;
-    if (!current) return;
+    if (!current || paintedFillIsCurrent?.() === false) return;
     const presentation = pickLayerPresentationRef.current;
     if (selection && !visibleSessionForCanvasLayers(current, presentation).candidates.some(candidate =>
       candidate.elementId === selection.candidateElementId
     )) return;
     const safe = sessionWithLiveDraftVisibility(current, presentation);
-    replaceSession(selectVscodeReferencePickCanvasDraft(safe, selection));
+    const next = selectVscodeReferencePickCanvasDraft(safe, selection);
+    if (selection) {
+      const key = referencePickDraftKey(selection.reference);
+      if (paintedFillIsCurrent && next.draft.draftReferences.some(reference => referencePickDraftKey(reference) === key)) {
+        fillDraftProofs.current.set(key, paintedFillIsCurrent);
+      } else fillDraftProofs.current.delete(key);
+    }
+    replaceSession(next);
   }, [replaceSession]);
 
   const selectNumericProperty = useCallback((property: NumericComputedGeometryProperty) => {
@@ -563,16 +576,27 @@ export const useVSCodeReferencePickSession = ({
       draft: startReferencePickSession({ expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" }) });
   }, [replaceSession]);
 
+  const discardExpiredFillDraft = useCallback((current: VscodeReferencePickCanvasSession) => {
+    let next = current;
+    for (const reference of current.draft.draftReferences) {
+      const key = referencePickDraftKey(reference);
+      if (fillDraftProofs.current.get(key)?.() === false) next = removeVscodeReferencePickCanvasDraft(next, key);
+    }
+    if (next === current) return false;
+    replaceSession(next);
+    return true;
+  }, [replaceSession]);
+
   const explicit = useCallback((status: "copy" | "explicit-edit") => {
     const current = sessionRef.current;
-    if (!current || !api) return;
+    if (!current || !api || discardExpiredFillDraft(current)) return;
     const visible = visibleSessionForCanvasLayers(current, pickLayerPresentationRef.current);
     if (!referencePickSelectedText(visible)) return;
     const numeric = visible.draft.numericProperty?.draft;
     const reference = numeric?.reference ?? visible.draft.draftReferences[0];
     if (!reference) return;
     api.postMessage({ type: "referencePickResult", requestId: current.request.requestId, documentUri: current.request.documentUri, documentVersion: current.request.documentVersion, targetProof: current.request.targetProof, snapshot: current.snapshot, status, reference, ...(numeric ? { property: numeric.property } : {}) });
-  }, [api]);
+  }, [api, discardExpiredFillDraft]);
 
   const confirm = useCallback(() => {
     const current = sessionRef.current;
@@ -586,6 +610,7 @@ export const useVSCodeReferencePickSession = ({
       replaceSession(null);
       return;
     }
+    if (discardExpiredFillDraft(current)) return;
     const visible = visibleSessionForCanvasLayers(current, pickLayerPresentationRef.current);
     if (!current.target || !referencePickDraftIsConfirmed(visible)) { explicit("explicit-edit"); return; }
     const confirmed = confirmVscodeReferencePickCanvasSession(visible);
@@ -595,7 +620,7 @@ export const useVSCodeReferencePickSession = ({
     }
     api.postMessage(confirmed.result);
     replaceSession(null);
-  }, [api, currentContextFor, currentReferencePickAuthorityFor, explicit, postStale, replaceSession]);
+  }, [api, currentContextFor, currentReferencePickAuthorityFor, discardExpiredFillDraft, explicit, postStale, replaceSession]);
 
   const copy = useCallback(() => explicit("copy"), [explicit]);
   const insert = useCallback(() => explicit("explicit-edit"), [explicit]);

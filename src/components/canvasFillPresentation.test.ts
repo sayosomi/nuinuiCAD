@@ -3,7 +3,7 @@ import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import type { ComputedPolyline } from "../types/geometry";
-import { canvasFillInteriorHitTest, projectCanvasFills, traceCanvasSegments } from "./canvasFillPresentation";
+import { canvasFillInteriorHitTest, projectCanvasFills, sameCanvasFillPath, traceCanvasSegments } from "./canvasFillPresentation";
 import { renderCanvasGeometryFixture as renderCanvasGeometry } from "../../test/canvasRendererFixture";
 import { hitTestCanvasGeometryAll } from "./DrawingCanvasHitTest";
 
@@ -34,6 +34,18 @@ const canvasFixture = () => {
 };
 
 describe("#2404 evaluated Canvas fill projection", () => {
+  it("#2763 matches only the same painted path and runtime occurrence", () => {
+    const { asPolyline } = canvasFixture();
+    const painted = asPolyline("Painted");
+    const differentOccurrence = asPolyline("Foremost");
+    const sameOccurrence = structuredClone(painted);
+    expect(sameCanvasFillPath(painted, sameOccurrence)).toBe(true);
+    expect(sameCanvasFillPath(painted, differentOccurrence)).toBe(false);
+    expect(sameCanvasFillPath(painted, { ...sameOccurrence, closed: false })).toBe(false);
+    sameOccurrence.segments[0]!.start.x += 1;
+    expect(sameCanvasFillPath(painted, sameOccurrence)).toBe(false);
+  });
+
   it("only paints eligible closed contours and keeps width zero, ordering and alpha stable", () => {
     const { evaluation, asPolyline } = canvasFixture();
     const painted = asPolyline("Painted"), foremost = asPolyline("Foremost");
@@ -131,6 +143,15 @@ describe("#2404 evaluated Canvas fill projection", () => {
       expect(hitTestCanvasGeometryAll({ ...args, isFilledInterior: inside, screen: {x:114, y:45} }).map(x => x.elementId))
         .toEqual([open.elementId, foremost.elementId, painted.elementId]);
       expect(hitTestCanvasGeometryAll({ ...args, isFilledInterior: inside, screen: {x:145, y:36} })).toEqual([]);
+      const paintedRanks = new Map([[foremost.elementId, 0], [painted.elementId, 1]]);
+      const pick = hitTestCanvasGeometryAll({
+        ...args,
+        polylines: [...args.polylines.slice(0, 2), {
+          polyline: open, points: [{ x:104, y:36 }, { x:124, y:36 }]
+        }],
+        paintedFillHitRank: (id, screen) => inside(id, screen) ? paintedRanks.get(id) : undefined
+      });
+      expect(pick.map(x => x.elementId)).toEqual([open.elementId, painted.elementId, foremost.elementId]);
       expect(context.setTransform).toHaveBeenCalledWith(1, 0, 0, 1, 0, 0);
       expect(context.save).toHaveBeenCalledTimes(context.restore.mock.calls.length);
       expect(canvasPath.size).toBe(2);

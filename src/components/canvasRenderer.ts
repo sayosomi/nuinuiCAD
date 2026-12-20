@@ -356,6 +356,7 @@ export const renderCanvasGeometry = ({
   const mirrorGroups = Array.from(mirrorCopyPreviews ?? [], ([ownerElementId, preview]) => ({
     ownerElementId, groups: visibleMirrorCopyPreviewGroups(ownerElementId, preview, visibleElementIds)
   }));
+  const paintedFills = new Map<ElementId, number>();
   const finalOutlines: Array<() => void> = [];
   const drawGeometryPath = (elementId: ElementId, trace: () => void, mayFill = false) => {
     const isSelected = selectedElementIdSet.has(elementId);
@@ -373,7 +374,10 @@ export const renderCanvasGeometry = ({
     ctx.beginPath();
     trace();
     const fill = showCanvasFills && mayFill ? canvasFills?.get(elementId) : undefined;
-    if (fill) paintCanvasFill(ctx, fill.paint, canvasTheme);
+    if (fill) {
+      paintCanvasFill(ctx, fill.paint, canvasTheme);
+      paintedFills.set(elementId, paintedFills.size);
+    }
     const needsOverlay = isSelected || isPrimarySelected || isPointPickActive ||
       isNumericReferencePickActive || isLinePickActive;
     drawStroke(!needsOverlay);
@@ -616,4 +620,5 @@ export const renderCanvasGeometry = ({
   finalOutlines.forEach(draw => draw());
   drawPoints(true);
   drawErrorOverlay();
+  return paintedFills;
 };
