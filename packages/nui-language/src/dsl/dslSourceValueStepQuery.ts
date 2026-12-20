@@ -1,3 +1,4 @@
+import { extractDeclarationArgumentsFor } from "./dslExtractParser";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import type { CompiledDslDocument } from "./dslDocument";
 import { createModifierAuthoringIndex } from "./dslModifierAuthoringIndex";
@@ -227,6 +228,42 @@ const authoredDrawableModuleIndex = (compiled: CompiledDslDocument, statement: D
   return null;
 };
 
+const isSupportedExtractAuthoringScope = (
+  compiled: CompiledDslDocument, statement: Extract<DslStatement, { kind: "extract" }>
+): boolean => {
+  const edge = statement.enclosing;
+  if (!edge) return true;
+  if (edge.branch !== "then") return false;
+  const parent = compiled.statements[edge.statementIndex];
+  if (parent?.kind === "moduleDefinition" || parent?.kind === "example") return !parent.enclosing;
+  const ownerEdge = parent?.kind === "group" ? parent.enclosing : undefined;
+  const owner = ownerEdge?.branch === "then" ? compiled.statements[ownerEdge.statementIndex] : undefined;
+  return owner?.kind === "moduleDefinition" && !owner.enclosing;
+};
+
+type SourceValueStepStatement = { statement: DslStatement; index: number };
+const authoredSourceValueStepStatement = (matches: readonly SourceValueStepStatement[]): SourceValueStepStatement | undefined => {
+  if (matches.length === 1) return matches[0];
+  const heads = matches.filter(item => item.statement.kind === "extract");
+  if (heads.length !== 1) return undefined;
+  const head = heads[0]!;
+  const authored = head.statement;
+  if (authored.kind !== "extract") return undefined;
+  // Every generated part repeats the head's physical span. Only collapse
+  // matches whose canonical part links resolve back to this exact head.
+  const partIndexes = new Set<number>();
+  for (const candidate of matches) {
+    if (candidate === head) continue;
+    const member = candidate.statement;
+    if (member.kind !== "element" || member.extractPart?.declarationIndex !== head.index ||
+        member.extractPart.declaration !== authored.declaration || member.enclosing?.statementIndex !== head.index ||
+        member.enclosing.branch !== "then" || partIndexes.has(member.extractPart.partIndex) ||
+        authored.parts[member.extractPart.partIndex]?.name !== member.name) return undefined;
+    partIndexes.add(member.extractPart.partIndex);
+  }
+  return head;
+};
+
 /** Source command intent, distinct from the legacy custom-edit query. A
  * correctly classified no-op must never authorize the editor's native step. */
 export type DslSourceValueStepIntent =
@@ -247,8 +284,9 @@ export const queryDslSourceValueStepIntent = (
   const matches = compiled.statements.flatMap((statement, index) =>
     statementContainsSelection(statement.physicalSpan.segments, selection) ? [{ statement, index }] : []
   );
-  if (matches.length !== 1) return { kind: "none" };
-  const { index, statement } = matches[0]!;
+  const target = authoredSourceValueStepStatement(matches);
+  if (!target) return { kind: "none" };
+  const { index, statement } = target;
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   const caret = logicalSelectionFor(compiled, statement, selection);
   if (!logical || !caret) return { kind: "none" };
@@ -359,6 +397,40 @@ export const queryDslSourceValueStepIntent = (
     const next = choiceAfterStep(token.slice(prefix.length), options, direction);
     return custom(next === null || prefix + next === token ? null : planFor(source, range, prefix + next));
   };
+
+  if (statement.kind === "extract") {
+    const schema = extractDeclarationArgumentsFor(statement.declaration);
+    const hits = statement.attrs.filter(attribute => schema.some(argument =>
+      argument.name === attribute.key && "type" in argument && argument.type === "boolean") &&
+      inSpan({ start: attribute.valueStart, end: attribute.valueEnd }));
+    if (!hits.length) return { kind: "none" };
+    const option = hits[0]!;
+    if (hits.length !== 1 || statement.attrs.filter(attribute => attribute.key === option.key).length !== 1 ||
+        compiled.diagnostics.some(diagnostic => diagnostic.severity === "error" &&
+          (diagnostic.statementIndex === index || (diagnostic.physicalSpan?.segments.length === 0 &&
+            diagnostic.line >= statement.documentRange.startLine && diagnostic.line <= statement.documentRange.endLine)))) return { kind: "noop" };
+    const span = { start: option.valueStart, end: option.valueEnd };
+    const raw = logical.logicalText.slice(span.start, span.end);
+    if (raw !== "true" && raw !== "false") return { kind: "noop" };
+    // Use the authored head identity, not any of its generated members.
+    if (!isSupportedExtractAuthoringScope(compiled, statement)) return { kind: "noop" };
+    const context = compiled.moduleRuntimeContext;
+    if (!context && compiled.statements.some(item => item.kind === "import")) return { kind: "none", needsGraph: true };
+    const statementId = compiled.statementMap?.statementIdByStatementIndex?.get(index);
+    const declarations = compiled.sourceLexicalNamespace?.allDeclarations.filter(item =>
+      item.statementIndex === index && item.kind === "extract" && item.statementId === statementId);
+    if (!statementId || declarations?.length !== 1 || declarations[0]?.statement !== statement) {
+      return { kind: "noop" };
+    }
+    if (context) {
+      const root = context.documentFor(context.rootDocumentId);
+      if (!context.valid || !context.graph.valid || context.analysis.graph !== context.graph ||
+          !root || root.source !== context.graph.rootSource || root.source.kind !== "root-current" ||
+          root.source.sourceRevision !== source.sourceRevision || root.source.normalizedSource !== source.normalizedSource ||
+          root.statements[index] !== statement || root.statementIdByStatementIndex.get(index) !== statementId) return { kind: "noop" };
+    }
+    return finiteAt(span, ["false", "true"]);
+  }
 
   if (statement.kind === "print" || statement.kind === "place") {
     const kind = statement.kind;

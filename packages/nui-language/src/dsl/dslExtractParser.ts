@@ -11,6 +11,17 @@ const trim = (source: string, start: number, end: number): DslSpan => {
   return { start, end };
 };
 
+const extractDeclarationOptions = [
+  { name: "enabled", type: "boolean", optional: true, defaultValue: "true" },
+  { name: "visible", type: "boolean", optional: true, defaultValue: "true" }
+] as const;
+
+const extractDeclarationArguments = [
+  { name: "source", optional: false },
+  { name: "parts", optional: false },
+  ...extractDeclarationOptions
+] as const;
+
 export const transformCopyDeclarationArguments = [
   { name: "startPoint", type: "point", optional: false },
   { name: "endPoint", type: "point", optional: true, defaultValue: "startPoint" },
@@ -18,16 +29,19 @@ export const transformCopyDeclarationArguments = [
   { name: "angleDeg", type: "number", optional: true, defaultValue: "0" },
   { name: "mirrorX", type: "boolean", optional: true, defaultValue: "false" },
   { name: "parts", optional: false },
-  { name: "enabled", type: "boolean", optional: true, defaultValue: "true" },
-  { name: "visible", type: "boolean", optional: true, defaultValue: "true" }
+  ...extractDeclarationOptions
 ] as const;
+
+export const extractDeclarationArgumentsFor = (declaration: "extract" | "transformCopy") =>
+  declaration === "transformCopy" ? transformCopyDeclarationArguments : extractDeclarationArguments;
 
 /** The extract grammar extends the shared declaration-head and argument
  * scanners. Interval punctuation is confined to the authored parts list. */
 export const parseDslExtract = (source: string, declaration: "extract" | "transformCopy" = "extract") => {
   const copy = declaration === "transformCopy";
-  const requiredArgs = copy ? transformCopyDeclarationArguments.filter(arg => !arg.optional).map(arg => arg.name) : ["source", "parts"];
-  const allowedArgs: readonly string[] = copy ? transformCopyDeclarationArguments.map(arg => arg.name) : [...requiredArgs, "enabled", "visible"];
+  const signature = extractDeclarationArgumentsFor(declaration);
+  const requiredArgs = signature.filter(arg => !arg.optional).map(arg => arg.name);
+  const allowedArgs: readonly string[] = signature.map(arg => arg.name);
   const diagnostics: DslCallDiagnostic[] = [];
   const report = (code: string, span: DslSpan, message: string) => diagnostics.push({ code, span, message });
   const outer = scanDslNesting(source);

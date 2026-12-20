@@ -38720,6 +38720,173 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
   });
 });
 
+describe("#2759 registered Source Value Step for materialized declaration booleans", () => {
+  const lib = "nui 1\nexport module Fixture() {\n line Rail = segment(start: (2,1),end:(20,1))\n export { Out: Rail }\n}\n";
+  const cases = [
+    ...(["file","example","module","group"] as const).flatMap(scope => [false,true].flatMap(saved =>
+      (["mirrorX","enabled","visible","extract.enabled","extract.visible"] as const).flatMap(variant =>
+        ([1,-1] as const).map(direction => ({scope,saved,variant,direction,mode:"positive"}))))),
+    ...[false,true].flatMap(saved => ([1,-1] as const).map(direction =>
+      ({scope:"group",saved,variant:"mirrorX",direction,mode:"opposite"} as const))),
+    ...[
+      "reference", "expression", "partial", "comment", "duplicate", "invalid sibling",
+      "stale saved", "stale selection", "stale Source", "illegal extract mirrorX", "deeper", "numeric"
+    ].map(mode =>
+      ({scope:"group",saved:true,variant:"mirrorX",direction:1,mode} as const))
+  ];
+  it.each(cases)("$scope $saved $direction $variant $mode", async ({scope,saved,variant,direction,mode}) => {
+    const inModule = scope === "module" || scope === "group";
+    const isExtract = variant.startsWith("extract.") || mode === "illegal extract mirrorX";
+    const field = mode === "numeric" ? "angleDeg" : variant.split(".").at(-1)!;
+    const old = (direction === 1) !== (mode === "opposite") ? "true" : "false";
+    const value = mode === "reference" ? "Flag" : mode === "expression" ? "(true)" : mode === "numeric" ? "0" : old;
+    const fromGeom = saved ? "In.Out" : "Base";
+    const options = isExtract ? `source: ${fromGeom}, parts: [Out: start..end]` :
+      `startPoint: (0,0), parts: [Out: ${fromGeom}, More: ${fromGeom}]`;
+    const similarlyNamed = inModule ? ["module Other() {", "line Base = segment(start:(99,2),end:(119,2))", "transformCopy Target(startPoint:(0,0), mirrorX: false, parts:[Out:Base])", "}"] : [];
+    const rows = [
+      "nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
+      ...(inModule ? ["module Panel() {"] : scope === "example" ? ["example {"] : []),
+      ...(mode === "reference" ? ["const Flag: boolean = true"] : []),
+      ...(saved ? ["instance In = lib::Fixture()"] : ["line Base = segment(start:(2,1),end:(20,1))"]),
+      ...(scope === "group" ? ["group Inner {"] : []),
+      ...(mode === "deeper" ? ["group Deeper {"] : []),
+      `${isExtract ? "extract" : "transformCopy"} Target(`,
+      `  ${field}: ${value}, // ${old}`,
+      ...(mode === "duplicate" ? [`  ${field}: false,`] : mode === "invalid sibling" ? ["  bogus: true,"] : []),
+      `  ${options}`,
+      ")",
+      ...(mode === "deeper" ? ["}"] : []),
+      ...(scope === "group" ? ["}"] : []),
+      ...(inModule ? ["}", ...similarlyNamed, "example {", "instance PanelDemo = Panel()", "instance OtherDemo = Other()", "}"] : scope === "example" ? ["}"] : []),
+      ""
+    ];
+    const source = rows.join("\n");
+    const markedValue = `  ${field}: ${value},`;
+    expect(source).toContain(markedValue);
+    const from = source.indexOf(markedValue) + markedValue.length - value.length - 1;
+    const start = mode === "comment" ? source.indexOf(`// ${old}`) + 3 :
+      mode === "expression" ? from + 1 : direction === -1 ? from + value.length : from;
+    const end = mode === "partial" ? from + 1 : start;
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2759-")));
+    const path = join(directory, "root.nui"), dep = join(directory, "lib.nui");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+    try {
+      await writeFile(path, source);
+      if (saved) await writeFile(dep, lib);
+      const doc = documentFor(path, `file://${path}`, source);
+      doc.languageId = "nui";
+      const native = doc as unknown as vscode.TextDocument;
+      const editor = editorFor(doc);
+      const anchor = doc.positionAt(start), active = doc.positionAt(end);
+      Object.assign(editor.selection, { start: anchor, end: active, anchor, active, isEmpty: start === end });
+      editor.selections = [editor.selection];
+      const edits: Array<{ from: number; to: number; text: string }> = [];
+      let undoSource: string | undefined;
+      const publish = (text: string, reason?: number) => {
+        doc.setSourceText(text);
+        doc.version++;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason);
+      };
+      editor.edit.mockImplementation(async (callback, options) => {
+        expect(options).toEqual({undoStopBefore: true, undoStopAfter: true});
+        callback({ replace: (range: vscode.Range, text: string) => {
+          const from = doc.offsetAt(range.start), to = doc.offsetAt(range.end);
+          edits.push({ from, to, text });
+          undoSource = doc.getText();
+          publish(undoSource.slice(0, from) + text + undoSource.slice(to));
+        } });
+        return true;
+      });
+      setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
+        (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
+      const getCompiled = async (expected: string) => vi.waitFor(async () => {
+        const state = host.diagnosticsStateFor(native);
+        expect(state.status).toBe("current");
+        const art = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        expect(art?.spans.sourceMap.source).toBe(expected);
+        expect(art?.diagnostics.filter(item => item.severity === "error")).toEqual([]);
+        if (!art || !isLastGoodDslDocument(art)) throw Error("missing compiled doc");
+        return art;
+      });
+
+      const invalid = ["duplicate","invalid sibling","illegal extract mirrorX"].includes(mode);
+      const first = invalid ? undefined : await getCompiled(source);
+      const observe = async (art: LastGoodDslDocument) => {
+        const prepared = prepareRustEvaluation(art.document.elements, buildEvaluationOptions({
+          compiledDocument: art, evaluationLimitIndex: art.document.evaluationLimitIndex
+        }));
+        expect(prepared.rustEligible).toBe(true);
+        const evaluated = await evaluatePreparedRust(prepared, rust.evaluateInput);
+        expect(evaluated.errors).toEqual([]);
+        expect(evaluated.geometryValueErrors).toEqual([]);
+        return { element: art.document.elements, geometry: [...evaluated.computedGeometry.entries()] };
+      };
+      const positive = mode === "positive" || mode === "opposite";
+      const before = positive && first ? await observe(first) : undefined;
+      let intercepted = false;
+      if (mode.startsWith("stale ")) {
+        const current = host.isSavedGraphSnapshotCurrent.bind(host);
+        vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args) => {
+          intercepted = true;
+          if (mode === "stale saved") await writeFile(dep, lib.replace("20,1", "21,1"));
+          else if (mode === "stale Source") publish(source + "// different Source\n");
+          else {
+            const moved = doc.positionAt(0);
+            editor.selection = { ...editor.selection, start: moved, end: moved, anchor: moved, active: moved };
+            editor.selections = [editor.selection];
+          }
+          return current(...args);
+        });
+      }
+      const cmd = commandHandlerFor(direction === 1 ? "nuinuiCAD.stepSourceValueForward" : "nuinuiCAD.stepSourceValueBackward.keybinding");
+      if (!cmd) throw Error("Expected native registration");
+      await cmd();
+      expect(mocks.executeCommand.mock.calls.filter(([c]) => String(c).startsWith("editor.action.inPlaceReplace"))).toEqual([]);
+      if (!positive) {
+        if (mode.startsWith("stale ")) expect(intercepted).toBe(true);
+        expect(edits).toEqual([]);
+      } else {
+        const next = old === "true" ? "false" : "true";
+        expect(edits).toEqual([{from,to:from+old.length,text:next}]);
+        const rewritten = source.slice(0,from)+next+source.slice(from+old.length);
+        expect(doc.getText()).toBe(rewritten);
+        expect([doc.offsetAt(editor.selection.start),doc.offsetAt(editor.selection.end)]).toEqual([from,from+next.length]);
+        const after = await observe(await getCompiled(rewritten));
+        expect(after).not.toEqual(before);
+        if (field === "mirrorX") {
+          const sign = old === "true" ? -1 : 1;
+          const exactOut = (result: typeof after, x: number) => result.geometry.some(([,g]) =>
+            g.name === "Out" && g.kind === "offsetLine" && g.start?.x === x && g.start.y === 1);
+          expect(exactOut(before!, sign*2)).toBe(true);
+          expect(exactOut(after, -sign*2)).toBe(true);
+          if (inModule) {
+            const untouched = (result: typeof after) => result.geometry.some(([,g]) =>
+              g.name === "Out" && g.kind === "offsetLine" && g.start?.x === 99 && g.start.y === 2);
+            expect(untouched(before!)).toBe(true);
+            expect(untouched(after)).toBe(true);
+          }
+        }
+        mocks.executeCommand.mockImplementationOnce(async name => {
+          expect(name).toBe("undo");
+          expect(undoSource).toBe(source);
+          publish(undoSource!,1);
+          undoSource = undefined;
+        });
+        await vscode.commands.executeCommand("undo");
+        expect(doc.getText()).toBe(source);
+        expect(await observe(await getCompiled(source))).toEqual(before);
+      }
+      expect(await readFile(path,"utf8")).toBe(source);
+    } finally {
+      host.dispose(); registry.dispose(); await rust.dispose(); await rm(directory,{recursive:true,force:true});
+    }
+  });
+});
+
 it.each((["start", "end"] as const).flatMap(endpoint =>
   [false, true].map(saved => ({ endpoint, saved })))
 )("#2735 publishes only current extend point diagnostics (#$endpoint, saved import: $saved)", async ({ endpoint, saved }) => {
