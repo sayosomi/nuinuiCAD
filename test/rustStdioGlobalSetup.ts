@@ -45,6 +45,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/moduleBodyGeometryRootRust.integration.test.ts"),
   resolve(repositoryRoot, "test/vscodeGraphForwarding.integration.test.tsx"),
   resolve(repositoryRoot, "vscode-extension/src/extension.test.ts"),
+  resolve(repositoryRoot, "vscode-extension/src/referencePickCommandFeature.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/showEvaluationResultCommandFeature.test.ts"),
   resolve(repositoryRoot, "vscode-extension/src/multiDocumentHost.test.ts"),
   resolve(repositoryRoot, "src/vscode/OutputPreviewApp.test.tsx"),

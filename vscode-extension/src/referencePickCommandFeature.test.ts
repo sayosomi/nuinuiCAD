@@ -35,6 +35,14 @@ import { evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
 import generatedInputFixture from "../../test/fixtures/issue-1760/generated-input.nui?raw";
 
+const createProvisionedReferencePickRustClient = () => {
+  const binaryPath = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binaryPath !== "string" || binaryPath.length === 0) {
+    throw new Error("Reference Pick tests require the Vitest Rust stdio snapshot");
+  }
+  return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binaryPath });
+};
+
 const mocks = vi.hoisted(() => ({
   commands: new Map<string, (...args: unknown[]) => unknown>(),
   executeCommand: vi.fn(),
@@ -1459,7 +1467,7 @@ group Outer {
       return prepareRustEvaluation(compiled.document.elements,
         buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex }));
     };
-    const rust = createRustStdioParityClient(process.cwd());
+    const rust = createProvisionedReferencePickRustClient();
     const recover = vi.fn(async () => {
       const sourceRevision = language.getSourceRevision();
       const originalGraph = await graphFor(text, sourceRevision);
@@ -2503,7 +2511,7 @@ it.each([["module::Rail", "none"], ["Rail", "none"], ["module::Rail", "after-sta
     const {panel,webviewListeners}=createPanel();
     const actual=await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
     mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
-    const transport=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    const transport = createProvisionedReferencePickRustClient();
     const scratch=await fs.mkdtemp(join(tmpdir(),"nui-2733-"));
     const saved=join(scratch,"verify-lib.nui");
     await fs.writeFile(saved,library);

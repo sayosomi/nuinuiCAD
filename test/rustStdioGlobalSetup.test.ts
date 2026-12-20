@@ -149,9 +149,12 @@ describe("Rust stdio global prebuild selection", () => {
     }
   );
 
-  it("prebuilds and provides stdio when changed tests select only the Extension Host suite", async () => {
+  it.each([
+    targetFile("vscode-extension/src/extension.test.ts"),
+    targetFile("vscode-extension/src/referencePickCommandFeature.test.ts")
+  ])("prebuilds and provides stdio when changed tests select only %s", async (file) => {
     const dependencies = createDependencies();
-    const { project, provided } = createProject([targetFile("vscode-extension/src/extension.test.ts")]);
+    const { project, provided } = createProject([file]);
 
     const cleanup = await createRustStdioGlobalSetup(dependencies)(project);
 
