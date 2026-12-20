@@ -4568,14 +4568,31 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
       ...(exposed ? ["  export { Ink: Hue }"] : []), "}"
     ].join("\n"))]]);
 
-  it.each([false, true])("changes the Canvas label and Module fill together, including SVG/PDF (saved palette %s)", async saved => {
+  const namedDependencies = new Map([[`${rootId}|./colors.nui`, savedSource(paletteId, "record-names", [
+    "nui 1", "export module PaletteSource() {", "  export {",
+    '    const DMC300: string = "#123456"',
+    '    const SameRGB: string = "#123456"',
+    '    const DMC301: string = "#582713"',
+    "  }", "}"
+  ].join("\n"))]]);
+
+  it.each(["literal", "saved-value", "saved-source-name"] as const)("changes the Canvas label and Module fill together, including SVG/PDF (%s)", async mode => {
+    const saved = mode !== "literal";
     const rust = exactRustProcessFor2392();
     const out = mkdtempSync(join(tmpdir(), "nui-2779-"));
     const cache = new SavedDocumentArtifactCache();
     try {
-      for (const [i, hex] of colors.entries()) {
-        const root = { ...rootSource(rootId, pattern(saved ? "Palette.Ink" : `"${hex}"`, saved)), sourceRevision: i + 1 };
-        const { graph, compiled } = await compileImported(root, saved ? dependencies(hex) : new Map(), cache, undefined, true);
+      const cases = mode === "saved-source-name"
+        ? [[colors[0], "DMC300"], [colors[0], "SameRGB"], [colors[1], "DMC301"]] as const
+        : colors.map(hex => [hex, "Ink"] as const);
+      for (const [i, [hex, slot]] of cases.entries()) {
+        const text = mode === "saved-source-name" ? slot : hex;
+        const source = pattern(saved ? `Palette.${slot}` : `"${hex}"`, saved);
+        const labeled = mode === "saved-source-name"
+          ? source.replace('text: "${Colors.ink}"', 'text: sourceName(Colors.ink) ?? "Unnamed"') : source;
+        const root = { ...rootSource(rootId, labeled), sourceRevision: i + 1 };
+        const savedValues = mode === "saved-source-name" ? namedDependencies : saved ? dependencies(hex) : new Map();
+        const { graph, compiled } = await compileImported(root, savedValues, cache, undefined, true);
         expect(compiled.diagnostics).toEqual([]);
         if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled document");
         const run = async (elements: Parameters<typeof prepareRustEvaluation>[0], options: Parameters<typeof prepareRustEvaluation>[1]) =>
@@ -4583,6 +4600,12 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
         const evaluated = await run(compiled.document.elements,
           buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
         expect(evaluated.errors).toEqual([]);
+        if (mode === "saved-source-name") {
+          const ts = evaluateElements(compiled.document.elements,
+            buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+          expect(ts.errors).toEqual([]);
+          expect([...ts.computedGeometry.values()].filter(shape => shape.kind === "text").map(shape => shape.text)).toEqual([text]);
+        }
         const caption = [...evaluated.computedGeometry.values()].find(shape => shape.kind === "text");
         const patch = [...evaluated.computedGeometry.values()].find(shape => shape.kind === "polyline" && shape.name === "Patch");
         if (caption?.kind !== "text" || patch?.kind !== "polyline") throw new Error("Expected Caption and Patch in the evaluated geometry");
@@ -4604,7 +4627,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
           canvasGridSettings: { enabled: false, spacingMm: 10, majorEvery: 5, snapEnabled: false }, showCanvasPoints: false,
           isPointPickActive: false, isLinePickActive: false, isNumericReferencePickActive: false
         });
-        expect(textPaints).toEqual([[hex, hex]]);
+        expect(textPaints).toEqual([[text, hex]]);
         expect(fills).toEqual([["nonzero", hex]]);
 
         const index = buildMultiDocumentSemanticOccurrenceIndex({
@@ -4622,13 +4645,13 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
           const plannedPatches = plan.drawables.filter(item => item.name === "Patch");
           expect(plannedCaptions).toHaveLength(1);
           expect(plannedPatches).toHaveLength(1);
-          expect(plannedCaptions[0]).toMatchObject({ kind: "text", text: hex, colorHex: hex });
+          expect(plannedCaptions[0]).toMatchObject({ kind: "text", text, colorHex: hex });
           expect(plannedPatches[0]).toMatchObject({ kind: "polyline", fill: { colorHex: hex, opacity: 1 } });
           const destination = join(out, `paint-${i}.${plan.kind === "svg" ? "svg" : "pdf"}`);
           expect(await rust.exportOutput({ path: destination, payload: plan.rustPayload })).toEqual({ exported: true });
           if (plan.kind === "svg") {
             const svg = new DOMParser().parseFromString(readFileSync(destination, "utf8"), "image/svg+xml");
-            expect(svg.querySelector(`text[fill="${hex}"]`)?.textContent).toBe(hex);
+            expect(svg.querySelector(`text[fill="${hex}"]`)?.textContent).toBe(text);
             expect(svg.querySelector(`path[fill="${hex}"]`)).not.toBeNull();
           } else {
             const pdf = parsePdf(readFileSync(destination));

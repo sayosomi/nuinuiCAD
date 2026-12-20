@@ -5092,7 +5092,9 @@ const compileDslDocumentInternal = (
         authoredPublicScalarSourceName: options.stagedRootScalarReferenceRoles ? (statementIndex, span) => {
           const id = stableStatementIdByIndex.get(statementIndex);
           const site = id ? moduleSemanticCompilation.rootScalarExpressionsByStatementId.get(id) : undefined;
-          const reference = site?.expression.references.find(row => row.span.start === span.start && row.span.end === span.end &&
+          const references = site?.expression.references ?? (id && moduleSemanticCompilation.rootRecordValuesByStatementId.has(id)
+            ? authoredRecordArgumentReferences(statementIndex, id) : []);
+          const reference = references.find(row => row.span.start === span.start && row.span.end === span.end &&
             row.authoredMember && row.resolution === "resolved" && row.target?.kind === "deferredModuleScalarExport");
           return reference?.target?.kind === "deferredModuleScalarExport" ? reference.target.exportName : undefined;
         } : undefined,

@@ -517,6 +517,17 @@ the result of geometry evaluation. An anonymous literal, unselected or
 absent value, or general computed expression supplies no name. Invalid or
 failed dependencies are errors, not `none`.
 
+For a direct, explicitly initialized, required string field of a `const`
+record declared at file scope or in a direct static Group, `sourceName`
+follows that field's authored initializer. A direct public string constant
+keeps its public name, and a simple local scalar alias keeps the existing
+scalar origin. A literal or calculation in the field has no named origin.
+For example, when `Colors.eye_dark` is initialized with `Palette.DMC300`,
+`sourceName(Colors.eye_dark) ?? ""` yields `"DMC300"` while the field's own
+value remains the palette color. This does not add record field support to
+`nameOf`, or provenance for defaults, copied records, nested fields, or
+dynamic indices.
+
 
 ## Namespace and scope
 
