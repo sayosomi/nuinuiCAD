@@ -32,6 +32,7 @@ mod errors;
 #[cfg(test)]
 mod extend_trim_tests;
 mod extract_path_interval;
+mod tangent_exact_predicates;
 #[cfg(test)]
 mod extract_path_interval_tests;
 mod for_group;

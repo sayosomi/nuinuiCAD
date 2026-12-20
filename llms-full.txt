@@ -3983,13 +3983,23 @@ For a straight segment, this is the direction from its start to its end,
 including when the point is an endpoint. Reversing the path reverses the
 tangent by 180 degrees at the same location.
 
-This function currently accepts an evaluated path containing exactly one
-non-degenerate straight segment, circular arc, or cubic Bézier segment.
-The point must match a unique location on that segment. Line extensions,
-points outside an arc's sweep, and ambiguous locations are rejected, not
-projected onto the path. A cubic station whose first derivative is zero or
-indistinguishable from roundoff, and a path with more than one segment, are
-not yet supported.
+The point must match one location on the evaluated path. In addition to a
+single straight segment, circular arc, or regular cubic Bézier, the function
+supports exact vertices and segment interiors on open straight polylines,
+exact endpoints and joins on the supported line/arc and arc/arc pairs, and
+axial arc interiors on a line/arc pair. The exact closing seam is supported on
+closed straight polylines or closed pairs of arcs. At a supported outer
+endpoint the direction is still forward, not always toward the inside.
+
+A smooth, exact join involving a regular cubic can also be queried where its
+passage and tangent direction can be proved. For two cubics or an arc and a
+cubic, the matching direction must be horizontal or vertical. An open line
+and cubic can also return the cubic's interior tangent if that point can be
+certified on the cubic and the line does not give another candidate. The
+[language specification](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/nui1/spec.md) gives the full scope. The
+function rejects corners, folds, multiple passages and merely nearby points
+rather than choosing a direction. Stationary cubic positions are not yet
+supported.
 
 ```text
 line Edge = segment(start: (0, 0), end: (10, 10))

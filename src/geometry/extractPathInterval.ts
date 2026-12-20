@@ -5,6 +5,8 @@ import { splitOffsetSegment } from "./splitLineEvaluator";
 import { offsetLineEndpointMeasurements } from "./lineMeasurements";
 import { reverseLineLikeGeometry } from "./reversePathGeometry";
 
+import { certifyCubicTangentInterior, cubicHasSecondEndpointHit, directedCollinearity, exactRadialDistance, insideSignedSweep, sameAnalyticAngle } from "./tangentExactPredicates";
+
 const EPS = 1e-9;
 const TOLERANCE_MM = 0.001;
 export type ExtractBoundary = "start" | "end" | Point;
@@ -146,15 +148,180 @@ export const pathDistance = (source: ComputedGeometry | ComputedGeometryValue, p
 };
 
 export type TangentAngleResult = { ok: true; angle: number } | { ok: false;
-  code: "invalid-source" | "off-source" | "ambiguous-station" | "unsupported-segments" | "unsupported-stationary" };
+  code: "invalid-source" | "off-source" | "ambiguous-station" | "unsupported-segments" | "unsupported-stationary" | "ambiguous-direction" | "unsupported-membership" };
 
-/** Read the exact evaluated segment's forward tangent, using the same
- * coordinate station proof as pathDistance, not a closest-point heuristic. */
+type TangentFailure = Extract<TangentAngleResult, { ok: false }>["code"];
+type TangentHit = { index: number; at: "start" | "end" | "interior"; radialDegrees?: number; parameter?: number };
+const sameTangentPoint = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
+const tangentFailure = (code: TangentFailure): TangentAngleResult => ({ ok: false, code });
+const normalizedTangent = (degrees: number): TangentAngleResult => {
+  if (!Number.isFinite(degrees)) return tangentFailure("invalid-source");
+  const wrapped = degrees % 360;
+  const angle = wrapped < 0 ? wrapped + 360 : wrapped;
+  return { ok: true, angle: angle >= 360 || angle === 0 ? 0 : angle };
+};
+
+type TangentDirection =
+  | { kind: "vector"; construction: "line" | "bezier"; from: Point; to: Point; degrees: number; axis?: number }
+  | { kind: "arc"; start: number; sweep: number; offset: number; degrees: number; axis?: number };
+
+const vectorAxis = (x: number, y: number) =>
+  y === 0 && x !== 0 ? x > 0 ? 0 : 180 : x === 0 && y !== 0 ? y > 0 ? 90 : 270 : undefined;
+
+function tangentDirection(s: ComputedOffsetLineSegment, h: TangentHit): TangentDirection | TangentFailure {
+  if (s.kind === "arc") {
+    const start = h.radialDegrees ?? s.startAngleDeg;
+    const sweep = h.at === "end" ? s.sweepAngleDeg : 0;
+    const offset = s.sweepAngleDeg > 0 ? 90 : -90;
+    // Keep the analytic angle components separate so a rounded sum cannot
+    // make two different directions appear equal.
+    const axis = [0, 90, 180, 270].find(d => sameAnalyticAngle(start, sweep, offset, d, 0, 0) === true);
+    return { kind: "arc", start, sweep, offset, degrees: (start % 360 + sweep) % 360 + offset, axis };
+  }
+  const from = s.kind === "line" ? s.start : h.at === "start" ? s.start : s.control2;
+  const to = s.kind === "line" ? s.end : h.at === "start" ? s.control1 : s.end;
+  const velocity = s.kind === "bezier" && h.parameter !== undefined
+    ? cubicDerivativeAt(s, h.parameter) : { x: to.x - from.x, y: to.y - from.y };
+  const { x, y } = velocity;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return "invalid-source";
+  if (s.kind === "bezier") {
+    const rounding = 32 * Number.EPSILON * Math.max(
+      Math.abs(s.control1.x - s.start.x), Math.abs(s.control1.y - s.start.y),
+      Math.abs(s.control2.x - s.control1.x), Math.abs(s.control2.y - s.control1.y),
+      Math.abs(s.end.x - s.control2.x), Math.abs(s.end.y - s.control2.y)
+    );
+    if (Math.max(Math.abs(x), Math.abs(y)) <= rounding) return "unsupported-stationary";
+  }
+  return { kind: "vector", construction: s.kind, from, to, degrees: Math.atan2(y, x) * 180 / Math.PI, axis: vectorAxis(x, y) };
+}
+function sameTangentDirection(a: TangentDirection, b: TangentDirection): boolean | undefined {
+  if (a.kind === "arc" && b.kind === "arc") return sameAnalyticAngle(a.start, a.sweep, a.offset, b.start, b.sweep, b.offset);
+  if (a.kind === "vector" && b.kind === "vector") {
+    const same = directedCollinearity(a.from, a.to, b.from, b.to);
+    if (same !== true) return same;
+    if (a.construction === "bezier" && b.construction === "bezier" && (a.axis === undefined || b.axis === undefined)) return undefined;
+    return true;
+  }
+  const arc = a.kind === "arc" ? a : b.kind === "arc" ? b : undefined;
+  const vector = a.kind === "vector" ? a : b.kind === "vector" ? b : undefined;
+  if (!arc || !vector) return undefined;
+  if (vector.axis !== undefined) {
+    return sameAnalyticAngle(arc.start, arc.sweep, arc.offset, vector.axis, 0, 0);
+  }
+  return arc.axis === undefined ? undefined : false;
+}
+
+/** Tangent station reconciliation owns strict location/closure. Legacy path
+ * stations are used only to notice possibly conflicting tolerance candidates. */
+function tangentOnJoinedSegments(
+  source: LineLikeGeometryInput, segments: ComputedOffsetLineSegment[], p: Point
+): TangentAngleResult {
+  const closed = "closed" in source && source.closed === true;
+  const allLines = segments.every(s => s.kind === "line");
+  const allArcs = segments.every(s => s.kind === "arc");
+  const hasCubic = segments.some(s => s.kind === "bezier");
+  const lineCubic = segments.length === 2 && hasCubic && segments.some(s => s.kind === "line");
+  const endpointsEqual = sameTangentPoint(segments[0]!.start, segments.at(-1)!.end);
+  if (!(source.kind === "joinedPath" || source.kind === "polyline" && allLines) ||
+      closed !== endpointsEqual || !(allLines || segments.length === 2 && (!closed || allArcs)) ||
+      segments.some((s, i) => i > 0 && !sameTangentPoint(segments[i - 1]!.end, s.start) ||
+        s.kind === "arc" && Math.abs(s.sweepAngleDeg) >= 360)) return tangentFailure("unsupported-segments");
+  if (closed && !sameTangentPoint(p, segments[0]!.start)) return tangentFailure("unsupported-segments");
+
+  const hits: TangentHit[] = [];
+  let uncertain = false;
+  for (const [index, s] of segments.entries()) {
+    const atStart = sameTangentPoint(p, s.start), atEnd = sameTangentPoint(p, s.end);
+    if (atStart || atEnd) {
+      if (atStart && atEnd) return tangentFailure("ambiguous-station");
+      if (s.kind === "bezier") {
+        const second = cubicHasSecondEndpointHit(atStart, s.start, s.control1, s.control2, s.end);
+        if (second === true) return tangentFailure("ambiguous-station");
+        if (second === undefined) uncertain = true;
+      }
+      hits.push({ index, at: atStart ? "start" : "end" });
+      continue;
+    }
+    if (s.kind === "line") {
+      const inside = (p.x > Math.min(s.start.x, s.end.x) && p.x < Math.max(s.start.x, s.end.x)) ||
+        (p.y > Math.min(s.start.y, s.end.y) && p.y < Math.max(s.start.y, s.end.y));
+      if (inside) {
+        const exact = directedCollinearity(s.start, p, s.start, s.end);
+        if (exact === true) {
+          hits.push({ index, at: "interior" });
+          continue;
+        }
+        if (exact === undefined) uncertain = true;
+      }
+    } else if (s.kind === "arc") {
+      const radial = vectorAxis(p.x - s.center.x, p.y - s.center.y);
+      if (radial !== undefined) {
+        const xAxis = radial === 0 || radial === 180;
+        const radiusMatches = exactRadialDistance(xAxis ? p.x : p.y, xAxis ? s.center.x : s.center.y, s.radius);
+        if (radiusMatches === undefined) uncertain = true;
+        if (radiusMatches === true) {
+          const inside = insideSignedSweep(radial, s.startAngleDeg, s.sweepAngleDeg);
+          if (inside === true) {
+            hits.push({ index, at: "interior", radialDegrees: radial });
+            continue;
+          }
+          if (inside === undefined) uncertain = true;
+        }
+      }
+    }
+    const stations = segmentStations(s, p);
+    if (s.kind === "bezier" && lineCubic) {
+      // Legacy roots only propose candidates. Try their simple dyadic
+      // neighbours as well: a near miss never passes binary64 exact proof.
+      const candidates = new Set(stations);
+      for (const t of stations) for (let bits = 1; bits <= 16; bits++) {
+        const denominator = 2 ** bits;
+        const dyadic = Math.round(t * denominator) / denominator;
+        if (Math.abs(t - dyadic) <= EPS) candidates.add(dyadic);
+      }
+      let parameter: number | undefined;
+      for (const t of candidates) {
+        const proof = certifyCubicTangentInterior(s.start, s.control1, s.control2, s.end, p, t);
+        if (proof === "repeat") return tangentFailure("ambiguous-station");
+        if (proof === "unique") { parameter = t; break; }
+      }
+      if (parameter !== undefined) {
+        hits.push({ index, at: "interior", parameter });
+        continue;
+      }
+    }
+    if (stations.some(t => s.kind !== "arc" ||
+      distance(t === 0 ? s.start : t === 1 ? s.end : arcPoint(s, t), p) <= TOLERANCE_MM)) uncertain = true;
+  }
+
+  const [a, b] = hits;
+  if (hits.length > 2 || b && !(a!.at === "end" && b.at === "start" && a!.index + 1 === b.index ||
+       closed && a!.index === 0 && a!.at === "start" && b.index === segments.length - 1 && b.at === "end")) {
+    return tangentFailure("ambiguous-station");
+  }
+  if (uncertain) return tangentFailure("unsupported-membership");
+  if (!a) return tangentFailure("off-source");
+  if (hasCubic && !b && a.parameter === undefined || a.at === "interior" && !allLines &&
+      a.parameter === undefined && (segments[a.index]!.kind !== "arc" || allArcs || hasCubic)) return tangentFailure("unsupported-segments");
+  const first = tangentDirection(segments[a.index]!, a);
+  if (typeof first === "string") return tangentFailure(first);
+  if (b) {
+    const second = tangentDirection(segments[b.index]!, b);
+    if (typeof second === "string") return tangentFailure(second);
+    const same = sameTangentDirection(first, second);
+    if (same === undefined) return tangentFailure("unsupported-membership");
+    if (!same) return tangentFailure("ambiguous-direction");
+  }
+  return normalizedTangent(first.degrees);
+}
+
+/** Read the forward tangent of the exact evaluated path. Preserve the
+ * original single-segment route; joined paths need its own station proof. */
 export const tangentAngle = (source: ComputedGeometry | ComputedGeometryValue, p: Point): TangentAngleResult => {
   if (!isLineLikeGeometryInput(source) || !finitePoint(p)) return { ok: false, code: "invalid-source" };
   const segments = validatedSegments(source);
   if (!segments) return { ok: false, code: "invalid-source" };
-  if (segments.length !== 1) return { ok: false, code: "unsupported-segments" };
+  if (segments.length !== 1) return tangentOnJoinedSegments(source, segments, p);
   const s = segments[0]!;
   if (s.kind === "arc" && p.x === s.center.x && p.y === s.center.y) return { ok: false, code: "off-source" };
   // The shared arc station admits a small parameter tolerance before

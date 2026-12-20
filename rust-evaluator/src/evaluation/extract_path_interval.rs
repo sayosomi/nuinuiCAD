@@ -10,6 +10,11 @@ use super::path_reverse_geometry::reverse_line_like_geometry;
 use super::point_anchor::computed_point;
 use super::split_line_evaluator::split_offset_segment;
 
+use super::tangent_exact_predicates::{
+    certify_cubic_tangent_interior, cubic_has_second_endpoint_hit, directed_collinearity,
+    exact_radial_distance, inside_signed_sweep, same_analytic_angle, CubicInteriorProof,
+};
+
 const EPS: f64 = 1e-9;
 const TOLERANCE_MM: f64 = 0.001;
 
@@ -335,8 +340,397 @@ fn interval_segments(segments: &[Value], lo: f64, hi: f64) -> Result<Vec<Value>,
     Ok(selected)
 }
 
-/// Read the forward tangent at one uniquely matched parameter on the exact
-/// evaluated segment, sharing station validation with interval extraction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TangentAt {
+    Start,
+    End,
+    Interior,
+}
+struct TangentHit {
+    index: usize,
+    at: TangentAt,
+    radial: Option<f64>,
+    parameter: Option<f64>,
+}
+
+fn same_tangent_point(a: Point, b: Point) -> bool {
+    a.x == b.x && a.y == b.y
+}
+fn vector_axis(x: f64, y: f64) -> Option<f64> {
+    if y == 0.0 && x != 0.0 {
+        Some(if x > 0.0 { 0.0 } else { 180.0 })
+    } else if x == 0.0 && y != 0.0 {
+        Some(if y > 0.0 { 90.0 } else { 270.0 })
+    } else {
+        None
+    }
+}
+
+enum TangentDirection {
+    Vector {
+        is_cubic: bool,
+        from: Point,
+        to: Point,
+        degrees: f64,
+        axis: Option<f64>,
+    },
+    Arc {
+        start: f64,
+        sweep: f64,
+        offset: f64,
+        degrees: f64,
+        axis: Option<f64>,
+    },
+}
+impl TangentDirection {
+    fn degrees(&self) -> f64 {
+        match self {
+            Self::Vector { degrees, .. } | Self::Arc { degrees, .. } => *degrees,
+        }
+    }
+}
+fn tangent_direction(s: &Value, h: &TangentHit) -> Result<TangentDirection, ExtractError> {
+    let invalid = || error("invalid-source");
+    let kind = s["kind"].as_str().ok_or_else(invalid)?;
+    let start = point_field(s, "start").ok_or_else(invalid)?;
+    let end = point_field(s, "end").ok_or_else(invalid)?;
+    if kind == "arc" {
+        let angle = h
+            .radial
+            .unwrap_or(field(s, "startAngleDeg").ok_or_else(invalid)?);
+        let full = field(s, "sweepAngleDeg").ok_or_else(invalid)?;
+        let sweep = if h.at == TangentAt::End { full } else { 0.0 };
+        let offset = if full > 0.0 { 90.0 } else { -90.0 };
+        let axis = [0.0, 90.0, 180.0, 270.0]
+            .into_iter()
+            .find(|d| same_analytic_angle(angle, sweep, offset, *d, 0.0, 0.0) == Some(true));
+        return Ok(TangentDirection::Arc {
+            start: angle,
+            sweep,
+            offset,
+            degrees: (angle % 360.0 + sweep) % 360.0 + offset,
+            axis,
+        });
+    }
+    let is_cubic = kind == "bezier";
+    let (from, to, rounding) = if is_cubic {
+        let c1 = point_field(s, "control1").ok_or_else(invalid)?;
+        let c2 = point_field(s, "control2").ok_or_else(invalid)?;
+        let scale = [(start, c1), (c1, c2), (c2, end)]
+            .into_iter()
+            .map(|(a, b)| (b.x - a.x).abs().max((b.y - a.y).abs()))
+            .fold(0.0, f64::max);
+        let (a, b) = if h.at == TangentAt::Start {
+            (start, c1)
+        } else {
+            (c2, end)
+        };
+        (a, b, 32.0 * f64::EPSILON * scale)
+    } else {
+        (start, end, 0.0)
+    };
+    let (x, y) = if let Some(t) = h.parameter {
+        let velocity = cubic_derivative(s, t).ok_or_else(invalid)?;
+        (velocity.x, velocity.y)
+    } else {
+        (to.x - from.x, to.y - from.y)
+    };
+    if !x.is_finite() || !y.is_finite() {
+        return Err(invalid());
+    }
+    if is_cubic && x.abs().max(y.abs()) <= rounding {
+        return Err(error("unsupported-stationary"));
+    }
+    Ok(TangentDirection::Vector {
+        is_cubic,
+        from,
+        to,
+        degrees: y.atan2(x).to_degrees(),
+        axis: vector_axis(x, y),
+    })
+}
+
+fn same_tangent_direction(a: &TangentDirection, b: &TangentDirection) -> Option<bool> {
+    use TangentDirection::{Arc, Vector};
+    match (a, b) {
+        (
+            Arc {
+                start: a,
+                sweep: da,
+                offset: oa,
+                ..
+            },
+            Arc {
+                start: b,
+                sweep: db,
+                offset: ob,
+                ..
+            },
+        ) => same_analytic_angle(*a, *da, *oa, *b, *db, *ob),
+        (
+            Vector {
+                is_cubic: ac,
+                from: a0,
+                to: a1,
+                axis: ax,
+                ..
+            },
+            Vector {
+                is_cubic: bc,
+                from: b0,
+                to: b1,
+                axis: bx,
+                ..
+            },
+        ) => {
+            let same = directed_collinearity(*a0, *a1, *b0, *b1)?;
+            if same && *ac && *bc && (ax.is_none() || bx.is_none()) {
+                None
+            } else {
+                Some(same)
+            }
+        }
+        (
+            Arc {
+                start,
+                sweep,
+                offset,
+                axis,
+                ..
+            },
+            Vector { axis: vector, .. },
+        )
+        | (
+            Vector { axis: vector, .. },
+            Arc {
+                start,
+                sweep,
+                offset,
+                axis,
+                ..
+            },
+        ) => match vector {
+            Some(v) => same_analytic_angle(*start, *sweep, *offset, *v, 0.0, 0.0),
+            None => axis.map(|_| false),
+        },
+    }
+}
+
+fn tangent_on_joined_segments(
+    source: &Value,
+    segments: &[Value],
+    p: Point,
+) -> Result<f64, ExtractError> {
+    let invalid = || error("invalid-source");
+    let closed = source["closed"].as_bool() == Some(true);
+    let all_lines = segments.iter().all(|s| s["kind"] == "line");
+    let all_arcs = segments.iter().all(|s| s["kind"] == "arc");
+    let has_cubic = segments.iter().any(|s| s["kind"] == "bezier");
+    let line_cubic =
+        segments.len() == 2 && has_cubic && segments.iter().any(|s| s["kind"] == "line");
+    let first = point_field(&segments[0], "start").ok_or_else(invalid)?;
+    let last = point_field(segments.last().ok_or_else(invalid)?, "end").ok_or_else(invalid)?;
+    if !(source["kind"] == "joinedPath" || source["kind"] == "polyline" && all_lines)
+        || closed != same_tangent_point(first, last)
+        || !(all_lines || segments.len() == 2 && (!closed || all_arcs))
+        || closed && !same_tangent_point(first, p)
+    {
+        return Err(error("unsupported-segments"));
+    }
+    for (index, s) in segments.iter().enumerate() {
+        if index > 0
+            && !same_tangent_point(
+                point_field(&segments[index - 1], "end").ok_or_else(invalid)?,
+                point_field(s, "start").ok_or_else(invalid)?,
+            )
+            || s["kind"] == "arc" && field(s, "sweepAngleDeg").ok_or_else(invalid)?.abs() >= 360.0
+        {
+            return Err(error("unsupported-segments"));
+        }
+    }
+    let mut hits = Vec::<TangentHit>::new();
+    let mut uncertain = false;
+    for (index, s) in segments.iter().enumerate() {
+        let start = point_field(s, "start").ok_or_else(invalid)?;
+        let end = point_field(s, "end").ok_or_else(invalid)?;
+        let kind = s["kind"].as_str().ok_or_else(invalid)?;
+        let at_start = same_tangent_point(p, start);
+        let at_end = same_tangent_point(p, end);
+        if at_start || at_end {
+            if at_start && at_end {
+                return Err(error("ambiguous-station"));
+            }
+            if kind == "bezier" {
+                let c1 = point_field(s, "control1").ok_or_else(invalid)?;
+                let c2 = point_field(s, "control2").ok_or_else(invalid)?;
+                match cubic_has_second_endpoint_hit(at_start, start, c1, c2, end) {
+                    Some(true) => return Err(error("ambiguous-station")),
+                    Some(false) => (),
+                    None => uncertain = true,
+                }
+            }
+            hits.push(TangentHit {
+                index,
+                at: if at_start {
+                    TangentAt::Start
+                } else {
+                    TangentAt::End
+                },
+                radial: None,
+                parameter: None,
+            });
+            continue;
+        }
+        if kind == "line" {
+            let inside = p.x > start.x.min(end.x) && p.x < start.x.max(end.x)
+                || p.y > start.y.min(end.y) && p.y < start.y.max(end.y);
+            if inside {
+                match directed_collinearity(start, p, start, end) {
+                    Some(true) => {
+                        hits.push(TangentHit {
+                            index,
+                            at: TangentAt::Interior,
+                            radial: None,
+                            parameter: None,
+                        });
+                        continue;
+                    }
+                    Some(false) => (),
+                    None => uncertain = true,
+                }
+            }
+        } else if kind == "arc" {
+            let center = point_field(s, "center").ok_or_else(invalid)?;
+            if let Some(radial) = vector_axis(p.x - center.x, p.y - center.y) {
+                let x_axis = radial == 0.0 || radial == 180.0;
+                let radius = field(s, "radius").ok_or_else(invalid)?;
+                match exact_radial_distance(
+                    if x_axis { p.x } else { p.y },
+                    if x_axis { center.x } else { center.y },
+                    radius,
+                ) {
+                    Some(true) => match inside_signed_sweep(
+                        radial,
+                        field(s, "startAngleDeg").ok_or_else(invalid)?,
+                        field(s, "sweepAngleDeg").ok_or_else(invalid)?,
+                    ) {
+                        Some(true) => {
+                            hits.push(TangentHit {
+                                index,
+                                at: TangentAt::Interior,
+                                radial: Some(radial),
+                                parameter: None,
+                            });
+                            continue;
+                        }
+                        Some(false) => (),
+                        None => uncertain = true,
+                    },
+                    Some(false) => (),
+                    None => uncertain = true,
+                }
+            }
+        }
+        let stations = segment_stations(s, p).ok_or_else(invalid)?;
+        if kind == "bezier" && line_cubic {
+            let mut candidates = stations.clone();
+            for &t in &stations {
+                for bits in 1..=16 {
+                    let denominator = (1_u32 << bits) as f64;
+                    let dyadic = (t * denominator).round() / denominator;
+                    if (t - dyadic).abs() <= EPS && !candidates.contains(&dyadic) {
+                        candidates.push(dyadic);
+                    }
+                }
+            }
+            let c1 = point_field(s, "control1").ok_or_else(invalid)?;
+            let c2 = point_field(s, "control2").ok_or_else(invalid)?;
+            let mut parameter = None;
+            for t in candidates {
+                match certify_cubic_tangent_interior(start, c1, c2, end, p, t) {
+                    Some(CubicInteriorProof::Repeat) => return Err(error("ambiguous-station")),
+                    Some(CubicInteriorProof::Unique) => {
+                        parameter = Some(t);
+                        break;
+                    }
+                    _ => (),
+                }
+            }
+            if parameter.is_some() {
+                hits.push(TangentHit {
+                    index,
+                    at: TangentAt::Interior,
+                    radial: None,
+                    parameter,
+                });
+                continue;
+            }
+        }
+        if stations.iter().any(|&t| {
+            kind != "arc"
+                || (if t == 0.0 {
+                    Some(start)
+                } else if t == 1.0 {
+                    Some(end)
+                } else {
+                    point_at(s, t)
+                })
+                .is_some_and(|q| distance(q, p) <= TOLERANCE_MM)
+        }) {
+            uncertain = true;
+        }
+    }
+    if hits.len() > 2 {
+        return Err(error("ambiguous-station"));
+    }
+    let a = hits.first();
+    let b = hits.get(1);
+    if let (Some(a), Some(b)) = (a, b) {
+        if !(a.at == TangentAt::End && b.at == TangentAt::Start && a.index + 1 == b.index
+            || closed
+                && a.index == 0
+                && a.at == TangentAt::Start
+                && b.index == segments.len() - 1
+                && b.at == TangentAt::End)
+        {
+            return Err(error("ambiguous-station"));
+        }
+    }
+    if uncertain {
+        return Err(error("unsupported-membership"));
+    }
+    let a = a.ok_or_else(|| error("off-source"))?;
+    if has_cubic && b.is_none() && a.parameter.is_none()
+        || a.at == TangentAt::Interior
+            && !all_lines
+            && a.parameter.is_none()
+            && (segments[a.index]["kind"] != "arc" || all_arcs || has_cubic)
+    {
+        return Err(error("unsupported-segments"));
+    }
+    let first = tangent_direction(&segments[a.index], a)?;
+    if let Some(b) = b {
+        let second = tangent_direction(&segments[b.index], b)?;
+        match same_tangent_direction(&first, &second) {
+            Some(true) => (),
+            Some(false) => return Err(error("ambiguous-direction")),
+            None => return Err(error("unsupported-membership")),
+        }
+    }
+    let degrees = first.degrees();
+    if !degrees.is_finite() {
+        return Err(invalid());
+    }
+    let angle = degrees.rem_euclid(360.0);
+    Ok(if angle >= 360.0 || angle == 0.0 {
+        0.0
+    } else {
+        angle
+    })
+}
+
+/// Read the forward tangent on the exact evaluated path. Keep the original
+/// single-segment membership separate from the joined-path station proof.
 pub(crate) fn tangent_angle(source: &Value, point: Point) -> Result<f64, ExtractError> {
     let invalid = || error("invalid-source");
     if !point.x.is_finite() || !point.y.is_finite() {
@@ -344,7 +738,7 @@ pub(crate) fn tangent_angle(source: &Value, point: Point) -> Result<f64, Extract
     }
     let segments = validated_segments(source)?;
     let [segment] = segments.as_slice() else {
-        return Err(error("unsupported-segments"));
+        return tangent_on_joined_segments(source, &segments, point);
     };
     let kind = segment
         .get("kind")

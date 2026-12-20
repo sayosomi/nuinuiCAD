@@ -888,13 +888,30 @@ the source traversal on closed paths, `pathDistance` returns the shorter distanc
 canonical `[path, point1, point2]` geometry arguments through the existing
 compiler-resolved dependency graph.
 
-`tangentAngle(path: path, point: point)` returns the directed tangent of a
-single evaluated straight segment, circular arc, or cubic Bézier. Angles are
-Y-up degrees in `[0, 360)`. Reversing the path changes the tangent by 180° at
-the same point. The function requires a unique on-segment position and a
-first derivative distinguishable from zero at the working precision. Multiple
-segments, off-path or ambiguous points, and stationary cubic positions do not
-produce a fallback direction.
+`tangentAngle(path: path, point: point)` returns a directed tangent in Y-up
+degrees in `[0, 360)`. Reversal changes it by 180° at the same point. A single
+straight segment, circular arc or cubic Bézier follows the existing unique
+on-segment, non-stationary contract.
+
+For multiple segments, endpoints must be exactly connected. An open straight
+polyline supports exact vertices, endpoints and segment interiors. A single
+line and non-winding analytic arc support exactly shared seams, outer endpoints
+and exact axial arc interiors. Two non-winding analytic arcs support exact
+seams and outer endpoints. The closing seam is supported for an explicitly
+closed straight polyline or analytic arc pair. A cubic with a line, a cubic
+pair, or a non-winding analytic arc with a cubic supports a certified regular
+exact shared seam. At a mixed arc seam or a two-cubic seam the common tangent
+must have a provable cardinal direction. An open line–cubic pair also supports
+a regular cubic interior when the query is certified at exactly one local
+parameter and the line cannot provide another candidate. General unproved
+cubic interiors and stationary cubic positions are not handled here.
+
+An adjoining pair of endpoints at the same coordinate represents one passage
+position. Only an explicit closed path joins the last endpoint to the first.
+Another passage through the point, a corner, folding back, or an unproved
+membership or direction does not produce a fallback angle. A supported outer
+endpoint uses the one-sided tangent in the path's forward direction.
+
 
 `lineDistance` requires the strict `line` interface for its second argument. It
 returns the perpendicular distance from the point to the infinite straight
