@@ -32,7 +32,6 @@ mod errors;
 #[cfg(test)]
 mod extend_trim_tests;
 mod extract_path_interval;
-mod tangent_exact_predicates;
 #[cfg(test)]
 mod extract_path_interval_tests;
 mod for_group;
@@ -124,6 +123,7 @@ mod scalars;
 mod split_line_evaluator;
 #[cfg(test)]
 mod split_line_tests;
+mod tangent_exact_predicates;
 mod text_evaluator;
 #[cfg(test)]
 mod text_evaluator_tests;
