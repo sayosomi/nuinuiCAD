@@ -156,12 +156,10 @@ paint the const nor affect its consumers, evaluation, Canvas, or output.
 Array, optional, and non-geometry const types do not accept this list.
 Layer membership does not change geometry evaluation or Module argument binding.
 `layer NAME(visible: false)` or a resolved Boolean reference controls only its
-Canvas visibility. Canvas controls write back to Source and distinguish exact
-declarations and instances; Layers sharing the same editable terminal Boolean
-are grouped, not Layers that merely share a name. Print and SVG use resolved
-Layer identities independently of a Layer-only Canvas visibility setting. If
-a Canvas edit changes a Boolean also used by other Source expressions, those
-expressions are evaluated normally and may change geometry or output. A qualified output selector such
+Canvas visibility default. Canvas toggles affect display in the current panel
+only; they do not modify Source, shared Booleans, or Module arguments. To change
+the default, edit the declaration in Source. Print and SVG use resolved
+Layer identities independently of this display setting. A qualified output selector such
 as `Detail::Outline` traverses an ordinary Group and selects its Layer.
 
 The parser spelling is generated from the parser keyword table:

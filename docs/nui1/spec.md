@@ -1326,17 +1326,17 @@ itself remains an ordinary Layer name in `layer all` and
 `layer all(visible: false)`.
 
 Canvas visibility does not change Layer membership, geometry evaluation, or
-which items formal Output Preview, SVG, and PDF include. The Canvas edits
-the authoritative Source when toggled; it does not persist a separate list of
-hidden Layer names. The Layers panel groups by exact declaration name; the
-name toggle never edits an individual declaration, shared Boolean, or Module
-argument. Individual rows remain in each name's details. Editing an individual
-row that uses an editable shared Boolean or its alias can also change other
-Source expressions that use the same binding. Computed caller controls cannot
-be inverted. A Module argument is edited at the call site, while an internal
-Module default is overridden only at an exposed caller Layer. Returning a Layer
-to the Module default deletes that override without editing the definition or a
-sibling instance.
+which items formal Output Preview, SVG, and PDF include. Source declarations
+and overrides define the initial Canvas visibility. The Layers panel can
+temporarily show or hide a layer in the current Canvas panel without changing
+Source, a Boolean binding, or a Module argument. It can toggle the currently
+known Layers with the same exact declaration name together. Distinct Layer
+declarations and Module instances keep their individual temporary values.
+Restoring Source visibility clears only the relevant temporary value, leaving
+authored overrides intact. An explicit Source change that changes a Layer's
+effective default also clears that Layer's temporary value. The temporary
+state does not carry to a newly opened panel, and showing a Layer does not
+show geometry that its own declaration hides or disables.
 
 An optional `in LAYER` clause assigns a drawable declaration to exactly one
 resolved layer. It follows the optional `[Style]` selector and precedes `=`:

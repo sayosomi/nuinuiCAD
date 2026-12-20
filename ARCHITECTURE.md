@@ -306,6 +306,18 @@ installation when their request or host owner is superseded. A caller that
 joins a pending root only consumes the graph for its own captured request.
 Standalone graph construction has no active-root lifecycle.
 
+### Canvas Layer visibility
+
+Canvas projects authored visibility defaults and document-qualified Layer
+memberships from the current compiler/graph and evaluated scalar values. The
+native Canvas panel remembers only temporary view overrides for its own
+lifetime, separate from Source, graph evaluation, and output. The current
+Canvas view projection combines both for rendering and selection. The native
+panel reconciles persisted overrides against the authored Layer defaults of an
+accepted current draw. A recreated renderer receives and applies its view only
+after that draw is proved current. Toggle requests are view-only per-row changes
+and affect display only when acknowledged for that same frame.
+
 ### Public API and document-qualified identity
 
 `multiDocumentPublicApi.ts` owns exported declaration catalogs and public/private

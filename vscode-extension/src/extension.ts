@@ -1,5 +1,5 @@
 import { showCanvasLayerDeclarationDefinition } from "./canvasLayerDeclarationDefinition";
-import { applyCanvasLayerVisibilityEdit } from "./canvasLayerVisibilityFeature";
+import { canvasLayerViewDefaults, sameCanvasLayerViewFrame, type VscodeCanvasLayerViewRestore } from "../../src/vscode/canvasLayerVisibilityProtocol";
 import {
   canvasDisplayDefaultsDataAttribute, encodeCanvasDisplayDefaults, resolveCanvasDisplayDefaults,
   type CanvasDisplayDefaults
@@ -184,6 +184,7 @@ import {
   isVscodeWebviewReady,
   type VscodeCanvasFeedbackGraphIdentity,
   type VscodeCanvasFrameDrawn,
+  type VscodeCanvasFrameIdentity,
   type VscodeSurfaceDiagnosticsPublication,
   type VscodeSurfaceFeedbackDiagnostic
 } from "../../src/vscode/surfaceFeedbackProtocol";
@@ -295,6 +296,8 @@ type DocumentSession = VscodeWebviewSessionBase & {
   document: vscode.TextDocument;
   panel: vscode.WebviewPanel;
   surfaceFeedbackSession: SurfaceFeedbackSession;
+  canvasLayerViewOverrides?: VscodeCanvasLayerViewRestore["overlays"];
+  canvasLayerViewProof?: { incarnationId: string; frame: VscodeCanvasFrameIdentity; defaults: ReadonlyMap<string, boolean>; requestId: number };
   canvasGraphObservationKey?: string;
   canvasGraphUpdateDocumentVersion?: number;
   canvasCurrentGraphIdentityKey?: string;
@@ -3207,6 +3210,36 @@ export const activate = (
       terminateCanvasUpdate(session, documentVersion);
     }
   };
+  const publishCanvasLayerView = (session: DocumentSession, requestId?: number): void => {
+    const proof = session.canvasLayerViewProof;
+    if (!proof) return;
+    void session.panel.webview.postMessage({
+      type: "canvasLayerViewRestore", hostDocumentUri: session.hostDocumentUri,
+      incarnationId: proof.incarnationId, frame: proof.frame, overlays: session.canvasLayerViewOverrides ?? [],
+      ...(requestId === undefined ? {} : { requestId })
+    } satisfies VscodeCanvasLayerViewRestore);
+  };
+
+  const canvasLayerViewAuthorityIsCurrent = (session: DocumentSession, frame: VscodeCanvasFrameIdentity): boolean => {
+    const host = activeVscodeMultiDocumentHost();
+    const state = host?.diagnosticsStateFor(session.document);
+    if (state?.status !== "current" || state.documentVersion !== frame.documentVersion) return false;
+    if (frame.graphIdentity) {
+      const current = host?.canvasOpenMeasurementAuthorityFor?.(session.document);
+      if (!current || current.documentVersion !== frame.documentVersion ||
+          current.rootDocumentId !== session.hostDocumentUri || current.rootDocumentId !== frame.graphIdentity.hostDocumentUri ||
+          current.graphRevision !== frame.graphIdentity.graphRevision || current.sourceRevision !== frame.graphIdentity.sourceRevision) return false;
+    }
+    if (state.owner === "multi-document") {
+      const publication = currentCanvasGraphRuntimePublicationFor(session.document, state);
+      return Boolean(publication?.graph.valid && !publication.canvasRuntime?.evaluationOnly &&
+        session.hostDocumentUri === frame.graphIdentity?.hostDocumentUri &&
+        publication.graph.revision === frame.graphIdentity.graphRevision &&
+        publication.graph.rootSource.sourceRevision === frame.graphIdentity.sourceRevision);
+    }
+    return true;
+  };
+
   const acceptCanvasFrameDrawn = (session: DocumentSession, message: VscodeCanvasFrameDrawn): void => {
     if (!isVscodeCanvasFrameDrawn(message) ||
         sessions.get(session.documentUri, "canvas") !== session ||
@@ -3225,7 +3258,18 @@ export const activate = (
           current.graphRevision !== message.graphIdentity.graphRevision ||
           current.sourceRevision !== message.graphIdentity.sourceRevision) return;
     }
-    surfaceFeedbackDiagnostics.completeCanvasUpdate(session.surfaceFeedbackSession, message);
+    if (!surfaceFeedbackDiagnostics.completeCanvasUpdate(session.surfaceFeedbackSession, message)) return;
+    const defaults = canvasLayerViewDefaults(message.layerSourceDefaults);
+    if (!defaults || !canvasLayerViewAuthorityIsCurrent(session, message)) return;
+    const { incarnationId, documentVersion, updateGeneration, sourceRevision, graphIdentity,
+      evaluationRevision, evaluationRequestRevision } = message;
+    const frame = { documentVersion, updateGeneration, sourceRevision, graphIdentity, evaluationRevision, evaluationRequestRevision };
+    const previous = session.canvasLayerViewProof;
+    session.canvasLayerViewProof = { incarnationId, frame, defaults,
+      requestId: previous?.incarnationId === incarnationId ? previous.requestId : 0 };
+    session.canvasLayerViewOverrides = (session.canvasLayerViewOverrides ?? []).filter(row =>
+      !defaults.has(row.rowId) || defaults.get(row.rowId) === row.sourceVisible);
+    publishCanvasLayerView(session);
   };
 
   const graphHoverViewFor = (document: vscode.TextDocument, raw: string) =>
@@ -5066,6 +5110,11 @@ export const activate = (
         }
         coordinatePointCreationModeRuns.delete(session);
         session.authoritativeDocumentVersion = null;
+        const hadPriorLayerFrame = session.canvasLayerViewProof !== undefined;
+        session.canvasLayerViewProof = undefined;
+        if (hadPriorLayerFrame && !surfaceFeedbackDiagnostics.currentCanvasUpdate(session.surfaceFeedbackSession)) {
+          beginCanvasUpdate(session, session.document.version, true);
+        }
         observationFeature.invalidateDocumentRuntime(session.documentUri);
         updateCanvasMissingDefinitionContext();
         session.pendingCanvasFocus = null;
@@ -5542,43 +5591,38 @@ export const activate = (
         return;
       }
 
-      if (message.type === "canvasLayerVisibilityEdit") {
-        const document = session.document;
-        const version = document.version;
-        const sourceText = document.getText();
-        const rawDocumentUri = document.uri.toString();
-        const documentUri = session.hostDocumentUri;
-        const isCurrent = () => sessions.get(session.documentUri, "canvas") === session &&
-          session.document === document && session.hostDocumentUri === documentUri &&
-          isOpenDocument(document) && document.uri.toString() === rawDocumentUri &&
-          document.version === version && document.getText() === sourceText;
-        const authority = readSourceConversionAuthority(document);
-        const applied = authority && await applyCanvasLayerVisibilityEdit(message, {
-          documentUri, documentVersion: version, sourceText, authority, isCurrent,
-          apply: async (edits, expectedSource) => {
-            if (!isCurrent() || !authority.isCurrent()) return false;
-            const ranges = edits.map(edit => new vscode.Range(document.positionAt(edit.from), document.positionAt(edit.to)));
-            if (ranges.some((range, index) => document.offsetAt(range.start) !== edits[index]?.from ||
-                document.offsetAt(range.end) !== edits[index]?.to || document.getText(range) !== edits[index]?.expectedText)) return false;
-            const editor = visibleEditorFor(document);
-            if (editor) {
-              const accepted = await editor.edit(builder => {
-                edits.forEach((edit, index) => builder.replace(ranges[index]!, edit.newText));
-              }, { undoStopBefore: true, undoStopAfter: true });
-              return accepted && document.getText() === expectedSource;
-            }
-            const workspaceEdit = new vscode.WorkspaceEdit();
-            edits.forEach((edit, index) => workspaceEdit.replace(document.uri, ranges[index]!, edit.newText));
-            const accepted = await vscode.workspace.applyEdit(workspaceEdit);
-            return accepted && document.getText() === expectedSource;
-          }
-        });
-        if (sessions.get(session.documentUri, "canvas") === session) {
-          if (!applied) resync(session);
-          void session.panel.webview.postMessage({
-            type: "canvasLayerVisibilityEditResult", documentVersion: version, status: applied ? "applied" : "rejected"
-          } satisfies ExtensionToVscodeMessage);
+      if (message.type === "canvasLayerViewUpdate") {
+        const proof = session.canvasLayerViewProof;
+        const version = session.document.version;
+        if (!proof || sessions.get(session.documentUri, "canvas") !== session || !panel.visible ||
+            !isOpenDocument(session.document) || message.hostDocumentUri !== session.hostDocumentUri ||
+            proof.frame.documentVersion !== version || session.authoritativeDocumentVersion !== version ||
+            session.compilerFailureDocumentVersion === version ||
+            surfaceFeedbackDiagnostics.currentCanvasUpdate(session.surfaceFeedbackSession) ||
+            proof.incarnationId !== message.incarnationId ||
+            !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
+            !sameCanvasLayerViewFrame(proof.frame, message.frame) ||
+            !Number.isSafeInteger(message.requestId) || message.requestId <= proof.requestId ||
+            !Array.isArray(message.changes) || !canvasLayerViewAuthorityIsCurrent(session, proof.frame)) return;
+        // Process row deltas, not an optimistic whole-map replacement. Rapid
+        // independent requests cannot overwrite one another or unproven rows.
+        const next = new Map((session.canvasLayerViewOverrides ?? []).map(row => [row.rowId, row]));
+        const seen = new Set<string>();
+        for (const change of message.changes) {
+          if (!change || typeof change.rowId !== "string" || seen.has(change.rowId) ||
+              (change.visible !== null && typeof change.visible !== "boolean")) return;
+          const sourceVisible = proof.defaults.get(change.rowId);
+          if (sourceVisible === undefined) return;
+          seen.add(change.rowId);
+          if (change.visible === null || change.visible === sourceVisible) next.delete(change.rowId);
+          else next.set(change.rowId, { rowId: change.rowId, sourceVisible, visible: change.visible });
         }
+        session.canvasLayerViewOverrides = [...next.values()];
+        proof.requestId = message.requestId;
+        // The selected/visible occurrence changed, not the accepted saved
+        // graph evaluation. Keep its Rust result for the next Copy proof.
+        session.referenceCopy?.invalidate();
+        publishCanvasLayerView(session, message.requestId);
         return;
       }
 

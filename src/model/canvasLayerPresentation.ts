@@ -49,6 +49,9 @@ export type CanvasLayerRow = {
   sourceVisible?: boolean | null;
   /** Canvas gate after applying any explicit root name setting. */
   effectiveSourceVisible?: boolean | null;
+  /** Display only: never sent into the evaluator or formal output. */
+  viewVisible?: boolean | null;
+  hasViewOverride?: true;
   sourceTarget?: CanvasSourceLayerTarget;
   definition?: CanvasLayerDefinition;
   sourceControl?: CanvasLayerVisibilityValue;
@@ -56,6 +59,12 @@ export type CanvasLayerRow = {
   sourceReadOnly?: true;
   sourceGroup?: { bindingId: string; name: string; sourceOffset?: number; impact: "nonLayer" | "unknown" };
 };
+
+/** A panel-local preference tied to the last proved effective Source default. */
+export type CanvasLayerViewOverride = { rowId: string; sourceVisible: boolean; visible: boolean };
+
+export const canvasLayerSourceDefault = (row: CanvasLayerRow): boolean | null | undefined =>
+  row.isDefault ? row.sourceVisible : row.effectiveSourceVisible;
 
 export type CanvasNamedLayerGroup = {
   name: string;
@@ -96,6 +105,8 @@ export type CanvasLayerPresentation = {
   /** Name-level controls exist only for the Source-backed surface. */
   namedGroups?: readonly CanvasNamedLayerGroup[];
   hiddenLayerIds: ReadonlySet<string>;
+  viewOverrides?: ReadonlyMap<string, CanvasLayerViewOverride>;
+
   layerIdByElementId: ReadonlyMap<ElementId, string>;
   /** Module body drawables whose document-qualified source membership is unavailable. */
   unmappedModuleDrawableIds: ReadonlySet<ElementId>;
@@ -284,7 +295,8 @@ export const projectCanvasLayerPresentation = ({
   elements,
   evaluation,
   hiddenLayerIds = new Set<string>(),
-  sourceVisibility = false
+  sourceVisibility = false,
+  viewOverrides
 }: {
   rootDocumentId?: string;
   compiledDocument?: CompiledDslDocument;
@@ -294,6 +306,7 @@ export const projectCanvasLayerPresentation = ({
   evaluation: EvaluationResult;
   hiddenLayerIds?: ReadonlySet<string>;
   sourceVisibility?: boolean;
+  viewOverrides?: ReadonlyMap<string, CanvasLayerViewOverride>;
 }): CanvasLayerPresentation => {
   const rootDocumentId = String(
     explicitRootDocumentId ?? moduleMaterialization?.rootDocumentId ?? compiledDocument?.moduleRuntimeContext?.rootDocumentId ?? "root"
@@ -314,7 +327,7 @@ export const projectCanvasLayerPresentation = ({
       const docId = String(source.documentId);
       if (docId !== rootDocumentId && !documents.has(docId)) documents.set(docId, canvasSavedLayerSourceDocumentFor(source));
     }
-    return projectSourceCanvasLayers(rootDocumentId, documents, elements, evaluation, moduleMaterialization);
+    return projectSourceCanvasLayers(rootDocumentId, documents, elements, evaluation, moduleMaterialization, viewOverrides);
   }
   const layerByName = new Map<string, CanvasLayerRow>([["default", {
     id: DEFAULT_SOURCE_LAYER_ID,
@@ -387,7 +400,8 @@ const projectSourceCanvasLayers = (
   documents: ReadonlyMap<string, CanvasLayerSourceDocument>,
   elements: readonly CadElement[],
   evaluation: EvaluationResult,
-  materialization?: CanvasLayerMaterialization
+  materialization?: CanvasLayerMaterialization,
+  viewOverrides?: ReadonlyMap<string, CanvasLayerViewOverride>
 ): CanvasLayerPresentation => {
   const root = documents.get(rootDocumentId);
   const namedVisibility = new Map(root?.namedVisibility?.map(({ name, visibility }) => [name, visibility] as const));
@@ -508,7 +522,17 @@ const projectSourceCanvasLayers = (
   }
   const effective = projectEffectiveDrawableLayers({ elements, assignmentByElementId, generatedTemplateById });
   const rowsByName = new Map<string, CanvasLayerRow[]>();
+  const appliedViewOverrides = new Map<string, CanvasLayerViewOverride>();
   for (const row of rows.values()) {
+    const baseline = canvasLayerSourceDefault(row);
+    const override = viewOverrides?.get(row.id);
+    if (typeof baseline === "boolean" && override?.sourceVisible === baseline && override.visible !== baseline) {
+      row.viewVisible = override.visible;
+      row.hasViewOverride = true;
+      appliedViewOverrides.set(row.id, override);
+    } else {
+      row.viewVisible = baseline;
+    }
     if (row.isDefault) continue;
     const group = rowsByName.get(row.name);
     if (group) group.push(row);
@@ -519,15 +543,17 @@ const projectSourceCanvasLayers = (
   }
   const namedGroups: CanvasNamedLayerGroup[] = [...rowsByName].map(([name, members]) => {
     const setting = namedVisibility.get(name);
-    const values = new Set(members.map(row => row.effectiveSourceVisible));
-    const state = setting !== undefined ? (setting ? "on" : "off")
-      : values.size !== 1 ? "mixed" : values.has(true) ? "on" : values.has(false) ? "off" : "unavailable";
+    const values = new Set(members.map(row => row.viewVisible)
+      .filter(value => !viewOverrides || typeof value === "boolean"));
+    const state = members.length === 0 && setting !== undefined ? (setting ? "on" : "off")
+      : values.size > 1 ? "mixed" : values.has(true) ? "on" : values.has(false) ? "off" : "unavailable";
     return { name, rows: members, state, editableName: isDslNamedLayerVisibilityName(name), ...(setting === undefined ? {} : { setting }) };
   });
   return {
     layers: [...rows.values()],
     namedGroups,
-    hiddenLayerIds: new Set([...rows.values()].filter(row => (row.isDefault ? row.sourceVisible : row.effectiveSourceVisible) === false)
+    ...(viewOverrides ? { viewOverrides: appliedViewOverrides } : {}),
+    hiddenLayerIds: new Set([...rows.values()].filter(row => row.viewVisible === false)
       .map(row => row.id)),
     layerIdByElementId: new Map([...effective].map(([id, layer]) => [id, layer.layerIdentity])),
     unmappedModuleDrawableIds

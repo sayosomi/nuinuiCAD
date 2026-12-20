@@ -215,11 +215,12 @@ export const useVSCodeReferencePickSession = ({
       elements: candidateSnapshot.terminalRuntime?.elements ?? document.elements,
       ...(candidateSnapshot.terminalRuntime ? {
         rootDocumentId: candidateSnapshot.terminalRuntime.rootDocumentId,
-        sourceDocuments: candidateSnapshot.terminalRuntime.layerSourceDocuments,
-        sourceVisibility: true
+        sourceDocuments: candidateSnapshot.terminalRuntime.layerSourceDocuments
       } : {}),
+      sourceVisibility: canvasLayerPresentation.namedGroups !== undefined,
       evaluation: candidateSnapshot.evaluation,
-      hiddenLayerIds: canvasLayerPresentation.hiddenLayerIds
+      hiddenLayerIds: canvasLayerPresentation.hiddenLayerIds,
+      viewOverrides: canvasLayerPresentation.viewOverrides
     });
   }, [candidateSnapshot, canvasLayerPresentation]);
   const pickLayerPresentationRef = useRef(pickLayerPresentation);

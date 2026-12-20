@@ -224,7 +224,9 @@ const LayersGlyph = () => <svg aria-hidden="true" width="14" height="14" viewBox
   <path d="M8 2 14 5.5 8 9 2 5.5 8 2ZM2 8.5l6 3.5 6-3.5M2 11.5l6 3.5 6-3.5" />
 </svg>;
 
-const LayerImpactInfo = ({ name, ja, onDefinition }: { name: string; ja: boolean; onDefinition?: () => void }) => {
+const LayerImpactInfo = ({ name, ja, onDefinition, viewOnly = false }: {
+  name: string; ja: boolean; onDefinition?: () => void; viewOnly?: boolean;
+}) => {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const popover = useRef<HTMLDivElement>(null);
@@ -327,8 +329,11 @@ const LayerImpactInfo = ({ name, ja, onDefinition }: { name: string; ja: boolean
           dismiss(true);
         }
       }}>
-      <p id={`${id}-description`}>{ja ? `${name} の変更は、Layer表示以外にも影響する可能性があります。`
-        : `Changing ${name} may also affect geometry and output.`}</p>
+      <p id={`${id}-description`}>{viewOnly
+        ? (ja ? `Sourceで ${name} を編集すると図形や出力にも影響することがあります。Canvasの表示切替ではSourceを変更しません。`
+          : `Editing ${name} in Source may affect geometry and output. Canvas visibility does not change Source.`)
+        : ja ? `${name} の変更は、Layer表示以外にも影響する可能性があります。`
+          : `Changing ${name} may also affect geometry and output.`}</p>
       <button ref={definition} type="button" disabled={!onDefinition}
         onClick={() => { if (onDefinition) { dismiss(); onDefinition(); } }}>
         {ja ? "定義へ移動" : "Go to Definition"}
@@ -349,6 +354,7 @@ export const CanvasLayerPanel = ({
   onGroupDefinition,
   onLayerDefinition,
   sourceEdits = false,
+  viewOnly = false,
   sourceEditsDisabled = false,
   onMouseToggleComplete,
   topInset = 0
@@ -364,6 +370,7 @@ export const CanvasLayerPanel = ({
   onGroupDefinition?: (bindingId: string) => void;
   onLayerDefinition?: (group: CanvasNamedLayerGroup | CanvasLayerRow) => void;
   sourceEdits?: boolean;
+  viewOnly?: boolean;
   sourceEditsDisabled?: boolean;
   onMouseToggleComplete?: (control: HTMLInputElement) => void;
   topInset?: number;
@@ -389,6 +396,9 @@ export const CanvasLayerPanel = ({
   const namedSettingFor = (name: string) => namedGroups?.find(group => group.name === name)?.setting;
   const canReset = (target: LayerContextTarget) => {
     if (!sourceEdits || sourceEditsDisabled || !panelExpanded) return false;
+    if (viewOnly) return target.kind === "name"
+      ? namedMode && !!onNamedReset && namedGroups.includes(target.group) && target.group.rows.some(row => row.hasViewOverride)
+      : !!onResetToModuleDefault && layers.includes(target.layer) && !!target.layer.sourceTarget && target.layer.hasViewOverride === true;
     if (target.kind === "name") return namedMode && !!onNamedReset && target.group.setting !== undefined &&
       namedSettingFor(target.group.name) === target.group.setting;
     const { layer } = target;
@@ -759,15 +769,19 @@ export const CanvasLayerPanel = ({
     };
   };
   const resetSubject = currentMenu?.kind === "name" ? currentMenu.group.name : currentMenu?.layer.label;
-  const resetAction = currentMenu?.kind === "name"
+  const resetAction = viewOnly ? (ja ? "ソース設定に戻す" : "Restore Source visibility") : currentMenu?.kind === "name"
     ? (ja ? "個別設定に戻す" : "Restore individual settings")
     : (ja ? "Moduleの既定に戻す" : "Use Module default");
   const resetLabel = resetSubject && (ja ? `${resetSubject}を${resetAction}` : `${resetAction} for ${resetSubject}`);
   const renderRow = (layer: CanvasLayerRow, detail = false) => {
     const overridden = detail && namedSettingFor(layer.name) !== undefined;
     const originalUnknown = detail && layer.sourceVisible === null;
+    const visibilityUnknown = viewOnly ? typeof layer.viewVisible !== "boolean" : originalUnknown;
     const originalDescription = originalUnknown ? (ja ? "個別設定: 不明" : "Individual setting: unknown") : undefined;
-    const reason = !sourceEdits ? undefined : overridden
+    const reason = !sourceEdits ? undefined : viewOnly
+      ? (!layer.sourceTarget ? (ja ? "同名レイヤーの一括操作を使ってください。" : "Use the matching layer group.")
+        : typeof layer.viewVisible !== "boolean" ? (ja ? "現在のSourceでは表示を確認できません。" : "Visibility unavailable in the current Source.") : undefined)
+      : overridden
       ? (ja ? "名前の設定が優先されています。" : "The name setting takes precedence.")
       : layer.sourceVisible === null
       ? (ja ? "現在のSourceでは表示を確認できません。" : "Visibility unavailable in the current Source.")
@@ -777,9 +791,10 @@ export const CanvasLayerPanel = ({
       ? (ja ? "この文書からはこのLayerを変更できません。" : "This Layer cannot be changed from this document.")
       : undefined;
     const impact = detail || (namedMode && layer.isDefault) ? layer.sourceGroup : undefined;
-    const gate = detail ? (layer.effectiveSourceVisible === null
+    const displayed = viewOnly ? layer.viewVisible : layer.effectiveSourceVisible;
+    const gate = detail ? (displayed === null
       ? (ja ? "実効: 不明" : "Effective: unknown")
-      : layer.effectiveSourceVisible ? (ja ? "実効: 表示" : "Effective: shown") : (ja ? "実効: 非表示" : "Effective: hidden")) : undefined;
+      : displayed ? (ja ? "実効: 表示" : "Effective: shown") : (ja ? "実効: 非表示" : "Effective: hidden")) : undefined;
     const description = [originalDescription, gate, reason].filter(Boolean).join(" · ") || undefined;
     const disabled = sourceEdits && (sourceEditsDisabled || !!reason);
     const definition = impact && onGroupDefinition && !sourceEditsDisabled ? () => onGroupDefinition(impact.bindingId) : undefined;
@@ -790,10 +805,10 @@ export const CanvasLayerPanel = ({
           aria-label={disabled && description ? layer.label : undefined}
           aria-description={disabled ? description : undefined}>
           <input type="checkbox" aria-label={detail && ja ? `${layer.label}を表示（個別）` : `Show layer ${layer.label}`}
-            aria-checked={originalUnknown ? "mixed" : undefined}
+            aria-checked={visibilityUnknown ? "mixed" : undefined}
             aria-description={description}
-            ref={control => { if (control && detail) control.indeterminate = originalUnknown; }}
-            checked={detail ? layer.sourceVisible === true : !hiddenLayerIds.has(layer.id)}
+            ref={control => { if (control && (detail || viewOnly)) control.indeterminate = visibilityUnknown; }}
+            checked={viewOnly ? layer.viewVisible === true : detail ? layer.sourceVisible === true : !hiddenLayerIds.has(layer.id)}
             disabled={disabled}
             onKeyDown={event => {
               if (event.key !== "F12" || !definition) return;
@@ -805,7 +820,7 @@ export const CanvasLayerPanel = ({
           />
           <span className="canvas-layer-name" data-layer-description={description}>{layer.label}</span>
         </label>
-        {impact && <LayerImpactInfo name={impact.name} ja={ja} onDefinition={definition} />}
+        {impact && <LayerImpactInfo name={impact.name} ja={ja} onDefinition={definition} viewOnly={viewOnly} />}
       </div>
     </div>;
   };
@@ -819,7 +834,8 @@ export const CanvasLayerPanel = ({
       : group.state === "mixed" ? (ja ? "混在" : "Mixed")
       : group.state === "unavailable" ? (ja ? "表示状態が不明" : "Visibility unknown")
       : group.rows.length === 0 ? (ja ? "設定のみ" : "Setting only") : undefined;
-    const disabled = sourceEditsDisabled || !onNamedToggle || !group.editableName;
+    const disabled = sourceEditsDisabled || !onNamedToggle || !group.editableName ||
+      (viewOnly && !group.rows.some(row => typeof row.viewVisible === "boolean"));
     return <div key={group.name} className="canvas-layer-named-group">
       <div className="canvas-layer-named-header">
         <label className="canvas-layer-row" {...nameHandlers(group.name, status)}

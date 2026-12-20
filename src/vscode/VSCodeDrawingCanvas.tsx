@@ -1,9 +1,7 @@
-import type { CanvasLayerDefinitionSelection } from "../model/canvasLayerPresentation";
+import type { CanvasLayerDefinitionSelection, CanvasLayerRow, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { ImmutableLineRevealOverlay } from "./ImmutableLineRevealOverlay";
 import type { ComputedGeometryValueLine } from "../geometry/evaluationTypes";
-import type { VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
-import { readDslLocalPublicLayerResetWitness, type DslLayerVisibilityOperation,
-  type DslLocalPublicLayerResetWitness } from "@nuinuicad/nui-language";
+import { sameCanvasLayerViewFrame, type CanvasLayerSourceDefault, type VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import { measureNativeReleaseWork } from "../performance/nativeCanvasReleaseWebviewTiming";
 import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
@@ -109,7 +107,7 @@ import {
 } from "./coordinatePointConversionPick";
 import { vscodeWebviewApi } from "./vscodeWebviewApiContext";
 import type { VscodeMultiDocumentCanvasRuntimePresentation } from "./multiDocumentRuntimeTransport";
-import { projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import { canvasLayerSourceDefault, projectCanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { CanvasLayerPanel } from "../components/CanvasLayerPanel";
 import {
   canvasModalCanvasCommandAllowed,
@@ -152,6 +150,7 @@ type VSCodeDrawingCanvasProps = {
   evaluation: EvaluationResult;
   evaluationState?: EvaluationEngineState;
   onNativeProjectedReleaseDraw?: () => void;
+  onCanvasLayerViewFrameEligible?: (frame: VscodeCanvasFrameIdentity, drawn: boolean) => void;
   onNativeReleaseFormalDraw?: (identity: VscodeCanvasFrameIdentity, evaluation: EvaluationResult) => void;
   onNativeReleasePointerObservation?: (observation: NativeReleaseCanvasPointerObservation) => void;
   onProductionDrawCompleted?: (draw: {
@@ -180,8 +179,8 @@ type VSCodeDrawingCanvasProps = {
   canvasDragReleaseHostStatus?: CanvasDragReleaseHostStatus | null;
   onDiscardGeometryRelease?: (operationId: number) => void;
   postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
-  postLayerVisibilityEdit?: (operation: DslLayerVisibilityOperation, sourceRevision: number, graphRevision?: number,
-    localPublicResetWitness?: DslLocalPublicLayerResetWitness) => void;
+  layerViewFrame?: VscodeCanvasFrameIdentity | null;
+  postLayerViewUpdate?: (overlays: ReadonlyMap<string, CanvasLayerViewOverride>, sourceRevision: number, graphRevision?: number) => void;
   postLayerDeclarationDefinition?: (selection: CanvasLayerDefinitionSelection, sourceRevision: number, graphRevision?: number) => void;
   postLayerBindingDefinition?: (bindingId: string, sourceRevision: number, graphRevision?: number,
     localWitness?: VscodeCanvasLocalLayerBindingWitness) => void;
@@ -251,6 +250,7 @@ const mutationFeedbackMessage = (value: unknown): string | null =>
     : null;
 
 export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
+  hasCurrentCanvasLayerViewFrame?: (frame: VscodeCanvasFrameIdentity) => boolean;
   receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
   isReferencePickActive: () => boolean;
   activeEditPickRequestId: () => number | undefined;
@@ -268,6 +268,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     evaluation,
     evaluationState,
     onProductionDrawCompleted,
+    onCanvasLayerViewFrameEligible,
     onNativeReleaseFormalDraw,
     onNativeProjectedReleaseDraw,
     onNativeReleasePointerObservation,
@@ -283,7 +284,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     canvasDragReleaseHostStatus,
     onDiscardGeometryRelease,
     postCanvasCommit,
-    postLayerVisibilityEdit,
+    postLayerViewUpdate,
+    layerViewFrame,
     postLayerBindingDefinition,
     postLayerDeclarationDefinition,
     postCanvasPointerPosition,
@@ -767,6 +769,32 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         canRetain: sourceMatchesLastGoodDocument && elements === canonicalElements
       } } : {})
     });
+    const viewOverrides = useCadUiStore(state => state.canvasLayerViewOverrides);
+    const canvasLayerPresentation = useMemo(() => projectCanvasLayerPresentation({
+      rootDocumentId: canvasPresentation.graphRootDocumentId,
+      compiledDocument: canvasPresentation.compiledDocument,
+      sourceDocuments: canvasPresentation.canvasLayerSourceDocuments,
+      moduleMaterialization: canvasPresentation.canvasLayerMaterialization ??
+        canvasPresentation.moduleSemanticContext.moduleMaterialization,
+      elements: canvasPresentation.elements,
+      evaluation: canvasPresentation.renderEvaluation,
+      hiddenLayerIds: hiddenCanvasLayerIds,
+      sourceVisibility: Boolean(postLayerViewUpdate),
+      // A retained/preview frame preserves its display gates without becoming
+      // an authority for a new toggle or a stale Source edit.
+      viewOverrides
+    }), [
+      canvasPresentation.canvasLayerMaterialization,
+      canvasPresentation.graphRootDocumentId,
+      canvasPresentation.canvasLayerSourceDocuments,
+      canvasPresentation.compiledDocument,
+      canvasPresentation.elements,
+      canvasPresentation.moduleSemanticContext.moduleMaterialization,
+      canvasPresentation.renderEvaluation,
+      hiddenCanvasLayerIds,
+      postLayerViewUpdate,
+      viewOverrides
+    ]);
     const frameEvaluationState = canvasPresentation.renderEvaluationState;
     const frameSourceRevision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
     const hasFeedbackGraphIdentity = feedbackGraphIdentity !== null;
@@ -884,13 +912,23 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       presentationCompiledDocumentRevision,
       sourceHasCurrentErrors
     ]);
+    const layerSourceDefaults = useMemo(() => postLayerViewUpdate ? canvasLayerPresentation.layers.flatMap(row => {
+      const sourceVisible = canvasLayerSourceDefault(row);
+      return typeof sourceVisible === "boolean" ? [{ rowId: row.id, sourceVisible } satisfies CanvasLayerSourceDefault] : [];
+    }) : undefined, [canvasLayerPresentation, postLayerViewUpdate]);
+    const hasCurrentCanvasLayerViewFrame = useCallback((frame: VscodeCanvasFrameIdentity) =>
+      Boolean(frameIdentity && !compilerEditingBlocked && !rejectedGraphPresentation && !hasPreviewElements &&
+        sameCanvasLayerViewFrame(frameIdentity, frame)), [frameIdentity, compilerEditingBlocked, rejectedGraphPresentation, hasPreviewElements]);
     const onCanvasFrameDrawn = useCallback(() => {
       if (!frameIdentity) return;
       if (onNativeReleaseFormalDraw && frameEvaluationState?.source === "rust") {
         onNativeReleaseFormalDraw(frameIdentity, frameEvaluationState.evaluation);
       }
-      vscodeWebviewApi()?.postMessage({ type: "canvasFrameDrawn", incarnationId: surfaceFeedbackIncarnationId, ...frameIdentity });
-    }, [frameIdentity, frameEvaluationState, onNativeReleaseFormalDraw, surfaceFeedbackIncarnationId]);
+      const currentLayerDefaults = hasCurrentCanvasLayerViewFrame(frameIdentity) ? layerSourceDefaults : undefined;
+      if (currentLayerDefaults) onCanvasLayerViewFrameEligible?.(frameIdentity, true);
+      vscodeWebviewApi()?.postMessage({ type: "canvasFrameDrawn", incarnationId: surfaceFeedbackIncarnationId, ...frameIdentity,
+        ...(currentLayerDefaults ? { layerSourceDefaults: currentLayerDefaults } : {}) });
+    }, [frameIdentity, frameEvaluationState, hasCurrentCanvasLayerViewFrame, layerSourceDefaults, onCanvasLayerViewFrameEligible, onNativeReleaseFormalDraw, surfaceFeedbackIncarnationId]);
     useLayoutEffect(() => {
       const api = vscodeWebviewApi();
       if (!api || documentVersion === null) return;
@@ -1062,39 +1100,28 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return graphSourceEditing.sourceRevision;
     })();
     const usableLayerGraphRevision = runtimePresentation?.graphRevision;
-    const postCurrentLayerEdit = useCallback((operation: DslLayerVisibilityOperation,
-      localPublicResetWitness?: DslLocalPublicLayerResetWitness) => {
-      if (usableLayerSourceRevision === undefined) return;
-      if (usableLayerGraphRevision !== undefined) {
-        postLayerVisibilityEdit?.(operation, usableLayerSourceRevision, usableLayerGraphRevision);
-      } else if (localPublicResetWitness) {
-        postLayerVisibilityEdit?.(operation, usableLayerSourceRevision, undefined, localPublicResetWitness);
-      } else {
-        postLayerVisibilityEdit?.(operation, usableLayerSourceRevision);
-      }
-    }, [postLayerVisibilityEdit, usableLayerSourceRevision, usableLayerGraphRevision]);
+    const layerViewSourceRevision = awaitingHostGraph || rejectedGraphPresentation || hasPreviewElements ||
+      (layerViewFrame !== undefined && (!layerViewFrame || !hasCurrentCanvasLayerViewFrame(layerViewFrame))) ||
+      (evaluationState !== undefined && (!canvasPresentation.hasCoherentSnapshot ||
+        !evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, presentationCompiledDocumentRevision)))
+      ? undefined : usableLayerSourceRevision;
     const commandEvaluation = graphFramePinned ? EMPTY_CANVAS_EVALUATION : canvasPresentation.renderEvaluation;
-    const canvasLayerPresentation = useMemo(() => projectCanvasLayerPresentation({
-      rootDocumentId: canvasPresentation.graphRootDocumentId,
-      compiledDocument: canvasPresentation.compiledDocument,
-      sourceDocuments: canvasPresentation.canvasLayerSourceDocuments,
-      moduleMaterialization: canvasPresentation.canvasLayerMaterialization ??
-        canvasPresentation.moduleSemanticContext.moduleMaterialization,
-      elements: canvasPresentation.elements,
-      evaluation: canvasPresentation.renderEvaluation,
-      hiddenLayerIds: hiddenCanvasLayerIds,
-      sourceVisibility: Boolean(postLayerVisibilityEdit)
-    }), [
-      canvasPresentation.canvasLayerMaterialization,
-      canvasPresentation.graphRootDocumentId,
-      canvasPresentation.canvasLayerSourceDocuments,
-      canvasPresentation.compiledDocument,
-      canvasPresentation.elements,
-      canvasPresentation.moduleSemanticContext.moduleMaterialization,
-      canvasPresentation.renderEvaluation,
-      hiddenCanvasLayerIds,
-      postLayerVisibilityEdit
-    ]);
+    const changeLayerView = useCallback((rows: readonly CanvasLayerRow[], visible?: boolean) => {
+      if (!postLayerViewUpdate || layerViewSourceRevision === undefined) return;
+      const current = useCadUiStore.getState().canvasLayerViewOverrides;
+      const next = new Map(current);
+      let changed = false;
+      for (const row of rows) {
+        const sourceVisible = canvasLayerSourceDefault(row);
+        if (typeof sourceVisible !== "boolean") continue;
+        if (visible === undefined || visible === sourceVisible) changed = next.delete(row.id) || changed;
+        else if (current.get(row.id)?.visible !== visible || current.get(row.id)?.sourceVisible !== sourceVisible) {
+          next.set(row.id, { rowId: row.id, sourceVisible, visible });
+          changed = true;
+        }
+      }
+      if (changed) postLayerViewUpdate(next, layerViewSourceRevision, usableLayerGraphRevision);
+    }, [postLayerViewUpdate, layerViewSourceRevision, usableLayerGraphRevision]);
     const generatedSelectionSubject = useCadUiStore(state => state.selectionSubject);
     // A verified identity-only graph can arrive after the local Rust frame.
     // Its publication retires existing selection without changing the geometry
@@ -1384,12 +1411,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             canvasLayerPresentation, showCanvasPoints: true
           }).has(selectedElementId)) return null;
       return { display: missingDefinitionDisplay, documentVersion, selectedElementId, selectionSubject,
-        frame: canvasPresentation.renderEvaluationState, hiddenLayers: copyHiddenLayerIds };
+        frame: canvasPresentation.renderEvaluationState, hiddenLayers: copyHiddenLayerIds, viewOverrides };
     }, [missingDefinitionDisplay, documentVersion, graphFramePinned, canvasPresentation.hasCoherentSnapshot,
       canvasPresentation.graphRootDocumentId, hostRootDocumentId, frameSourceText, sourceText,
       suppressUnverifiedGeometry, canvasModalMode, selectionSubject, selectedElementId, selectedElementIds,
       canvasPresentation.elements, canvasPresentation.renderEvaluation, canvasPresentation.renderEvaluationState,
-      canvasLayerPresentation, copyHiddenLayerIds]);
+      canvasLayerPresentation, copyHiddenLayerIds, viewOverrides]);
     const missingDefinitionGate = useRef(0);
     const missingDefinitionOfferRef = useRef<typeof missingDefinitionOffer>(null);
     useLayoutEffect(() => {
@@ -1405,7 +1432,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       return Boolean(offer && !referencePickActiveRef.current && missingDefinitionGate.current === gate && ui.selectionSubject === offer.selectionSubject &&
         ui.selectedElementId === offer.selectedElementId && ui.selectedElementIds.length === 1 &&
         ui.selectedElementIds[0] === offer.selectedElementId &&
-        shallow(ui.hiddenCanvasLayerIds, offer.hiddenLayers) && !ui.activePickModeSession &&
+        shallow(ui.hiddenCanvasLayerIds, offer.hiddenLayers) && ui.canvasLayerViewOverrides === offer.viewOverrides && !ui.activePickModeSession &&
         useCadDocumentStore.getState().previewElements === null && !drawingCanvasRef.current?.hasProvisionalOverlap?.());
     }, []);
     const copyEligible = useCadUiStore(state => selectedElementId !== null &&
@@ -1430,6 +1457,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       frame: NonNullable<typeof staleCopyFrame>;
       elementId: string;
       hiddenLayers: typeof copyHiddenLayerIds;
+      layerView: typeof viewOverrides;
       showPoints: boolean;
     } | null>(null);
     const prepareStaleCopy = useCallback((id: string): CanvasReferenceCopyPreparation | null => {
@@ -1447,7 +1475,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (!owner?.sourceStatementId || !sourceDocumentId || (origin
           ? origin.kind !== "moduleBody" || origin.sourceDocumentId !== sourceDocumentId || origin.sourceStatementId !== owner.sourceStatementId
           : owner.kind !== "ordinary" || sourceDocumentId !== runtime.rootDocumentId)) return null;
-        return { hiddenLayerIds: copyHiddenLayerIds, identity: {
+        return { hiddenLayerIds: copyHiddenLayerIds, layerView: viewOverrides, identity: {
           runtimeElementId: id,
           normalizedSource: normalizedSourceFor(sourceText),
           incarnationId: staleCopyFrame.incarnationId,
@@ -1457,12 +1485,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         } };
       }
       return null;
-    }, [documentVersion, copyHiddenLayerIds, evaluation.computedGeometry, hostRootDocumentId, multiDocumentRuntimePresentation,
+    }, [documentVersion, copyHiddenLayerIds, viewOverrides, evaluation.computedGeometry, hostRootDocumentId, multiDocumentRuntimePresentation,
       referenceCopyReady, sourceText, staleCopyFrame, surfaceFeedbackIncarnationId]);
     const staleCopyPreparation = useMemo(() => staleCopySubject && staleCopySubject.frame === staleCopyFrame &&
-      staleCopySubject.hiddenLayers === copyHiddenLayerIds && staleCopySubject.showPoints === showCanvasPoints
+      staleCopySubject.hiddenLayers === copyHiddenLayerIds && staleCopySubject.layerView === viewOverrides && staleCopySubject.showPoints === showCanvasPoints
       ? prepareStaleCopy(staleCopySubject.elementId) : null,
-    [copyHiddenLayerIds, prepareStaleCopy, showCanvasPoints, staleCopyFrame, staleCopySubject]);
+    [copyHiddenLayerIds, prepareStaleCopy, showCanvasPoints, staleCopyFrame, staleCopySubject, viewOverrides]);
     const [staleCopyChoices, setStaleCopyChoices] = useState<{
       ids: readonly string[]; anchor: { x: number; y: number }; activeIndex: number;
     } | null>(null);
@@ -1489,7 +1517,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (origin && !origin.sourceDocumentId) return null;
         if (draftCopyFrameCurrent && (forBatch || origin?.kind !== "moduleBody" ||
             canvasPresentation.renderEvaluation.computedGeometry.get(selectedElementId)?.kind !== "line")) return null;
-        return { hiddenLayerIds: copyHiddenLayerIds, identity: { ...identity, graph: {
+        return { hiddenLayerIds: copyHiddenLayerIds, layerView: viewOverrides, identity: { ...identity, graph: {
           rootDocumentId: runtime.rootDocumentId,
           graphRevision: runtime.graphRevision,
           sourceRevision: runtime.rootSourceRevision,
@@ -1524,7 +1552,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         moduleSemanticAnalysis: local.compiled.moduleSemanticAnalysis,
         moduleRuntimeContext: local.compiled.moduleRuntimeContext
       });
-      return localLeaves.length || localPrivateModule || localExample || forBatch ? { hiddenLayerIds: copyHiddenLayerIds,
+      return localLeaves.length || localPrivateModule || localExample || forBatch ? { hiddenLayerIds: copyHiddenLayerIds, layerView: viewOverrides,
         ...(localPrivateModule ? { localPrivateModule: true } : {}),
         ...(localExample ? { presentationElementId: selectedElementId } : {}), identity: {
         ...identity,
@@ -1537,7 +1565,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     }, [
       canvasPresentation.renderEvaluation, canvasReferenceCopyEvaluationRequestId, copyFrameCurrent, copySurfaceCurrent,
       currentReferencePickContext, documentVersion, draftCopyFrameCurrent, feedbackGraphHostDocumentUri, feedbackGraphRevision,
-      feedbackGraphSourceRevision, hasFeedbackGraphIdentity, copyHiddenLayerIds, hostRootDocumentId,
+      feedbackGraphSourceRevision, hasFeedbackGraphIdentity, copyHiddenLayerIds, viewOverrides, hostRootDocumentId,
       multiDocumentRuntimePresentation, postCanvasReferenceCopy, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation
     ]);
@@ -1619,7 +1647,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       };
       nativeGeneratedSelectionRef.current = publishGeneratedSelection(draft, stillSelected);
       const unsubscribe = useCadUiStore.subscribe((next, previous) => {
-        if (next.selectionSubject !== selected || next.hiddenCanvasLayerIds !== previous.hiddenCanvasLayerIds ||
+        if (next.selectionSubject !== selected || next.hiddenCanvasLayerIds !== previous.hiddenCanvasLayerIds || next.canvasLayerViewOverrides !== previous.canvasLayerViewOverrides ||
             next.showCanvasPoints !== previous.showCanvasPoints ||
             next.generatedCanvasSelectionEligibility?.get(selected.generatedElementId)?.visibilityToken !== selected.visibilityToken) retire();
       });
@@ -1642,7 +1670,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         evaluationRequestRevision: evaluationState.evaluationRequestRevision
       });
       const presentation = {
-        hiddenLayerIds: copyHiddenLayerIds, generatedVisibilityToken: occurrence.visibilityToken
+        hiddenLayerIds: copyHiddenLayerIds, layerView: viewOverrides, generatedVisibilityToken: occurrence.visibilityToken
       };
       if (multiDocumentRuntimePresentation) {
         const runtime = multiDocumentRuntimePresentation;
@@ -1721,7 +1749,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       awaitingHostGraph, canvasModalMode, canvasReferenceCopyEvaluationRequestId,
       currentReferencePickContext, currentSourceRevision, documentVersion, evaluation, evaluationState,
       feedbackGraphHostDocumentUri, feedbackGraphRevision, feedbackGraphSourceRevision, generatedFrameIsCurrent,
-      hasFeedbackGraphIdentity, copyHiddenLayerIds, hostRootDocumentId, multiDocumentRuntimePresentation,
+      hasFeedbackGraphIdentity, copyHiddenLayerIds, viewOverrides, hostRootDocumentId, multiDocumentRuntimePresentation,
       postCanvasReferenceCopy, referenceCopyReady, sourceText, surfaceFeedbackIncarnationId,
       verifiedLocalFrameGraphAssociation
     ]);
@@ -1765,7 +1793,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       const ui = useCadUiStore.getState();
       const state = useCadDocumentStore.getState();
       const selected = prepared.presentationElementId ?? prepared.identity.runtimeElementId;
-      if (ui.activePickModeSession || !shallow(ui.hiddenCanvasLayerIds, prepared.hiddenLayerIds) || state.previewElements !== null) return false;
+      if (ui.activePickModeSession || !shallow(ui.hiddenCanvasLayerIds, prepared.hiddenLayerIds) ||
+          ui.canvasLayerViewOverrides !== prepared.layerView || state.previewElements !== null) return false;
       if (prepared.batch) {
         const ordered = orderedCanvasSelection(ui)?.canvasMembers ??
           ui.selectedElementIds.map(elementId => ({ kind: "ordinary" as const, elementId }));
@@ -1895,7 +1924,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (!currentEmptyCopyOffer.current || (next.selectedElementId === previous.selectedElementId &&
             next.selectedElementIds === previous.selectedElementIds && next.selectionSubject === previous.selectionSubject &&
             next.activePickModeSession === previous.activePickModeSession &&
-            next.hiddenCanvasLayerIds === previous.hiddenCanvasLayerIds)) return;
+            next.hiddenCanvasLayerIds === previous.hiddenCanvasLayerIds && next.canvasLayerViewOverrides === previous.canvasLayerViewOverrides)) return;
         retireEmptyCopyOffer();
         setEmptyCopyBoundaryEpoch(epoch => epoch + 1);
       });
@@ -1926,9 +1955,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       retireReferenceCopy();
       setStaleCopyChoices(null);
       setStaleCopySubject(elementId === null || !staleCopyFrame ? null : {
-        frame: staleCopyFrame, elementId, hiddenLayers: copyHiddenLayerIds, showPoints: showCanvasPoints
+        frame: staleCopyFrame, elementId, hiddenLayers: copyHiddenLayerIds, layerView: viewOverrides, showPoints: showCanvasPoints
       });
-    }, [copyHiddenLayerIds, retireReferenceCopy, showCanvasPoints, staleCopyFrame]);
+    }, [copyHiddenLayerIds, retireReferenceCopy, showCanvasPoints, staleCopyFrame, viewOverrides]);
     const examineStaleReferenceHits = useCallback((ids: readonly string[], anchor: { x: number; y: number }) => {
       selectStaleReference(ids.length === 1 ? ids[0]! : null);
       if (!staleCopyFrame || ids.length < 2) return;
@@ -2045,7 +2074,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         const selectionChanged = next.selectedElementId !== previous.selectedElementId ||
           !shallow(next.selectedElementIds, previous.selectedElementIds) || next.selectionSubject !== previous.selectionSubject;
         if (selectionChanged ||
-          !shallow(next.hiddenCanvasLayerIds, previous.hiddenCanvasLayerIds) ||
+          !shallow(next.hiddenCanvasLayerIds, previous.hiddenCanvasLayerIds) || next.canvasLayerViewOverrides !== previous.canvasLayerViewOverrides ||
           next.activePickModeSession !== previous.activePickModeSession ||
           (prepared?.identity.staleGraph && next.showCanvasPoints !== previous.showCanvasPoints) ||
           eligibilityChanged) {
@@ -3037,28 +3066,25 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           <CanvasLayerPanel
             layers={canvasLayerPresentation.layers}
             namedGroups={canvasLayerPresentation.namedGroups}
-            hiddenLayerIds={postLayerVisibilityEdit ? canvasLayerPresentation.hiddenLayerIds : hiddenCanvasLayerIds}
-            sourceEdits={Boolean(postLayerVisibilityEdit)}
-            sourceEditsDisabled={usableLayerSourceRevision === undefined}
+            hiddenLayerIds={postLayerViewUpdate ? canvasLayerPresentation.hiddenLayerIds : hiddenCanvasLayerIds}
+            sourceEdits={Boolean(postLayerViewUpdate)}
+            sourceEditsDisabled={layerViewSourceRevision === undefined}
+            viewOnly={Boolean(postLayerViewUpdate)}
             onToggle={(id) => {
-              if (!postLayerVisibilityEdit) {
+              if (!postLayerViewUpdate) {
                 useCadUiStore.getState().toggleCanvasLayerVisibility(id);
                 return;
               }
               const row = canvasLayerPresentation.layers.find(layer => layer.id === id);
-              if (canvasLayerPresentation.namedGroups?.some(group => group.name === row?.name && group.setting !== undefined)) return;
-              if (!row?.sourceTarget || typeof row.sourceVisible !== "boolean") return;
-              postCurrentLayerEdit({ targets: [row.sourceTarget], visible: !row.sourceVisible });
+              if (row?.sourceTarget && typeof row.viewVisible === "boolean") changeLayerView([row], !row.viewVisible);
             }}
             onNamedToggle={name => {
               const group = canvasLayerPresentation.namedGroups?.find(group => group.name === name);
-              if (!group?.editableName) return;
-              postCurrentLayerEdit({ targets: [{ kind: "name", name }], visible: group.state !== "on" });
+              if (group?.editableName) changeLayerView(group.rows, group.state !== "on");
             }}
             onNamedReset={name => {
               const group = canvasLayerPresentation.namedGroups?.find(group => group.name === name);
-              if (group?.setting === undefined) return;
-              postCurrentLayerEdit({ targets: [{ kind: "name", name }], visible: true, resetToDefault: true });
+              if (group) changeLayerView(group.rows);
             }}
             onLayerDefinition={postLayerDeclarationDefinition && usableLayerSourceRevision !== undefined ? (target) => {
               if ("rows" in target) {
@@ -3089,12 +3115,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
             } : undefined}
             onResetToModuleDefault={(id) => {
               const row = canvasLayerPresentation.layers.find(layer => layer.id === id);
-              if (canvasLayerPresentation.namedGroups?.some(group => group.name === row?.name && group.setting !== undefined)) return;
-              if (!row?.sourceTarget || row.sourceTarget.kind !== "public") return;
-              const compiled = canvasPresentation.compiledDocument;
-              const witness = usableLayerGraphRevision === undefined && compiled && usableLayerSourceRevision !== undefined
-                ? readDslLocalPublicLayerResetWitness(compiled, row.sourceTarget) : null;
-              postCurrentLayerEdit({ targets: [row.sourceTarget], visible: true, resetToDefault: true }, witness ?? undefined);
+              if (row) changeLayerView([row]);
             }}
             onMouseToggleComplete={(control) => {
               const viewport = canvasFocusRef.current;
@@ -3173,8 +3194,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       pointOverlapDragSourceProof,
       showCanvasFills,
       hiddenCanvasLayerIds,
-      postLayerVisibilityEdit,
-      postCurrentLayerEdit,
+      postLayerViewUpdate,
+      changeLayerView,
+      layerViewSourceRevision,
       usableLayerSourceRevision,
       usableLayerGraphRevision,
       postLayerBindingDefinition,
@@ -3245,13 +3267,19 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       isReferencePickActive: () => referencePickActiveRef.current,
       activeEditPickRequestId: () => activeEditPickRequestId.current,
       receiveCanvasReferenceCopy: referenceCopy.receive,
+      hasCurrentCanvasLayerViewFrame,
       hasCurrentMissingDefinitionDisplay,
       hasCurrentEmptyCopyDisplay,
       hasCurrentMultiCopyRefusal,
       hasCurrentMultiDefinitionRefusal,
       hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
+    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
+    useLayoutEffect(() => {
+      if (frameIdentity && hasCurrentCanvasLayerViewFrame(frameIdentity)) {
+        onCanvasLayerViewFrameEligible?.(frameIdentity, false);
+      }
+    }, [frameIdentity, hasCurrentCanvasLayerViewFrame, onCanvasLayerViewFrameEligible]);
 
     // An imported graph's ephemeral edit preview stays in the shared edit
     // boundary. The graph evaluator and canonical frame read the Host snapshot.

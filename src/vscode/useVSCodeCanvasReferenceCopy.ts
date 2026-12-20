@@ -13,6 +13,8 @@ export type CanvasReferenceCopyPreparation = {
   presentationElementId?: string;
   localLeaves?: readonly CanvasReferenceCopyLeaf[];
   hiddenLayerIds: ReadonlySet<string>;
+  /** Renderer-only identity for the displayed Layer state. */
+  layerView?: object;
   batch?: readonly CanvasReferenceCopyPreparation[];
   displayName?: string;
   localUnsupported?: true;
@@ -35,7 +37,7 @@ export const sameLiveGeneratedCopyAuthority = (
     !left.generatedVisibilityToken || left.generatedVisibilityToken !== right.generatedVisibilityToken ||
     left.localPrivateModule !== right.localPrivateModule || left.localUnsupported !== right.localUnsupported ||
     left.graphPrivateTemplateId !== right.graphPrivateTemplateId || left.displayName !== right.displayName ||
-    !shallow(left.hiddenLayerIds, right.hiddenLayerIds) || !shallow(leftIdentity, rightIdentity)) return false;
+    left.layerView !== right.layerView || !shallow(left.hiddenLayerIds, right.hiddenLayerIds) || !shallow(leftIdentity, rightIdentity)) return false;
   const { instancePath: leftInstancePath, ...leftGraphKey } = leftGraph;
   const { instancePath: rightInstancePath, ...rightGraphKey } = rightGraph;
   const { occurrencePath: leftOccurrencePath, ...leftGeneratedKey } = leftGenerated;

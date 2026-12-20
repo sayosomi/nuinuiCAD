@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { expect, inject, it } from "vitest";
 import { evaluateElementsReferencePayload } from "../src/geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../src/geometry/evaluationPayload";
+import { canvasPresentationEligibleElementIds } from "../src/geometry/canvasDrawingBounds";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { canvasLayerVisibleElementIds, projectCanvasLayerPresentation } from "../src/model/canvasLayerPresentation";
 import { buildOutputPlan } from "../src/output/outputCore";
@@ -30,7 +31,8 @@ it.each([["#2310", false], ["#2403", true]] as const)(
   const sourceFor = (show: boolean) => [
     "nui 1", `const Show: boolean = ${byName || show}`, "layer Ink", "layer Guide(visible: Show)", "group Pattern {",
     "  line Main in Ink = segment(start: (10, 10), end: (40, 10))",
-    "  line HiddenOnCanvas in Guide = segment(start: (10, 20), end: (30, 20))", "}",
+    "  line HiddenOnCanvas in Guide = segment(start: (10, 20), end: (30, 20))",
+    "  line GeometryHidden in Ink = segment(start: (10, 22), end: (30, 22), visible:false)", "}",
     "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
     "svg Outline(layout: Sheet, layers: [Guide], margin: 0)",
     "print Page(layout: Sheet, layers: [Guide], paper: a4, overlap: 10)",
@@ -63,6 +65,14 @@ it.each([["#2310", false], ["#2403", true]] as const)(
           compiledDocument: doc, elements, evaluation: evaluated, sourceVisibility: true
         });
         expect([...canvasLayerVisibleElementIds(new Set(ids), presentation)]).toEqual(show ? ids : ids.slice(0, 1));
+        const guide = presentation.layers.find(row => row.name === "Guide")!;
+        const flipped = projectCanvasLayerPresentation({
+          compiledDocument: doc, elements, evaluation: evaluated, sourceVisibility: true,
+          viewOverrides: new Map([[guide.id, { rowId: guide.id, sourceVisible: show, visible: !show }]])
+        });
+        const eligible = canvasPresentationEligibleElementIds({ elements, evaluation: evaluated, canvasLayerPresentation: flipped, showCanvasPoints: true });
+        expect(eligible).toEqual(new Set(show ? ids.slice(0, 1) : ids));
+        expect(evaluated.computedScalarBindings?.get(authoredBinding.id)?.value).toEqual({ kind: "boolean", value: byName || show });
       }
       const [ts, rust] = evaluations;
       const output = (index: number, evaluation: typeof rust) =>

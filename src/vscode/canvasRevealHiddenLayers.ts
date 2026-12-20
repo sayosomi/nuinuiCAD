@@ -1,5 +1,5 @@
 import type { DslCanvasRevealHiddenLayer } from "@nuinuicad/nui-language";
-import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
+import { canvasLayerSourceDefault, type CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 
 const maxRevealLayerWitnesses = 32;
 
@@ -49,6 +49,16 @@ export const canvasRevealHiddenLayers = (
       new Set(rows.map(row => row.label)).size !== rows.length) return undefined;
   const namedGroups = layers.namedGroups ?? [];
   return rows.map(row => {
+    if (layers.viewOverrides) {
+      // Canvas toggles no longer edit the controlling Boolean. Report the
+      // exact display control proved by the current view, not a Source edit.
+      const group = namedGroups.find(candidate => candidate.editableName && candidate.rows.includes(row));
+      const control = typeof canvasLayerSourceDefault(row) === "boolean"
+        ? row.sourceTarget ? { kind: "individual" as const, label: row.label }
+          : group ? { kind: "named" as const, label: group.name } : undefined
+        : undefined;
+      return { id: row.id, label: row.label, ...(control ? { control } : {}) };
+    }
     const named = namedGroups.find(group => group.setting === false && group.rows.some(member => member.id === row.id));
     // Removing a projected layer gate is not evidence for editing a Source
     // Boolean that could also change geometry, enablement or visibility.

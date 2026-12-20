@@ -1,3 +1,4 @@
+import type { CanvasLayerSourceDefault } from "./canvasLayerVisibilityProtocol";
 import type { VscodeOutputPreviewGraphAuthority } from "./multiDocumentGraphTransport";
 
 export type VscodeSurfaceFeedbackDiagnostic = {
@@ -45,6 +46,8 @@ export type VscodeCanvasUpdateProgressStart = {
 export type VscodeCanvasFrameDrawn = VscodeCanvasFrameIdentity & {
   type: "canvasFrameDrawn";
   incarnationId: string;
+  /** Effective authored row defaults from this exact canonical frame, independent of its view overrides. */
+  layerSourceDefaults?: readonly CanvasLayerSourceDefault[];
 };
 
 export type VscodeWebviewReady = {

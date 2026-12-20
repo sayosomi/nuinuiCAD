@@ -78,3 +78,20 @@ it("recommends an explicit named override without editing the shadowed binding",
     { id: "guide", label: "Group Example / Guide", control: { kind: "named", label: "Seam" } }
   ]);
 });
+
+it("#2766 offers the proven display control without changing a bound Source value", () => {
+  const bound: CanvasLayerRow = { ...row("A", "A.Seam"), effectiveSourceVisible: false,
+    sourceControl: { kind: "binding", bindingId: "show" }, sourceReadOnly: true };
+  const privateRow: CanvasLayerRow = {
+    ...row("B", "B.Seam"), effectiveSourceVisible: true, sourceTarget: undefined, hasViewOverride: true
+  };
+  const layers = presentation([bound, privateRow]);
+  layers.namedGroups = [{ name: "Seam", state: "off", editableName: true, rows: [bound, privateRow], setting: false }];
+  layers.viewOverrides = new Map([["B", { rowId: "B", sourceVisible: true, visible: false }]]);
+  expect(canvasRevealHiddenLayers(layers, candidate => candidate.hiddenLayerIds.size === 0)).toEqual([
+    { id: "A", label: "A.Seam", control: { kind: "individual", label: "A.Seam" } },
+    { id: "B", label: "B.Seam", control: { kind: "named", label: "Seam" } }
+  ]);
+  expect(canvasRevealHiddenLayers(layers, () => false)).toBeUndefined();
+  expect([...layers.hiddenLayerIds]).toEqual(["A", "B"]);
+});
