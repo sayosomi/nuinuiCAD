@@ -3116,6 +3116,12 @@ record was defined, not where the constructor is called. Every default is
 statically checked, but only omitted fields select their default at runtime.
 Defaults do not make the fields visible to each other as names.
 
+For a file-scope record, a required string default can read a public string
+const of a preceding palette instance in the same file, including an instance
+of a saved imported Module. For example, define
+`record ColorSet(ink: string = Palette.Tone)`, then use `ColorSet()`.
+An explicit `ink` overrides it and resolves in the caller's scope.
+
 <!-- dsl-example: compile-success -->
 ```nui
 nui 1
@@ -3842,10 +3848,12 @@ or public slot as a string. It does not evaluate the referenced value or
 create an evaluation dependency. A named drawable can be disabled and still
 have a name. A string containing a name is not a reference.
 
-For a required string field initialized explicitly on a file-scope or direct Group
-`const` record, `sourceName(Colors.ink) ?? ""` reads the initializer’s source
-name instead of its string value. For `ink: Palette.DMC300`, the name is
-`"DMC300"`. A literal or calculation in the field has no name.
+For a direct required string field of a file-scope or direct Group
+`const` record, `sourceName(Colors.ink) ?? ""` reads the selected initializer's
+source name instead of its string value. For `ink: Palette.DMC300`, the name
+is `"DMC300"`. An omitted field using the default `ink: string = Palette.DMC300`
+in a file-scope record in the same file also reads that name. A literal or
+calculation in the field has no name.
 
 `sourceName(ref)` returns an optional string. A named scalar initialized by a
 literal gives its own name; a simple alias follows the original binding.

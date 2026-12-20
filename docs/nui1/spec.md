@@ -524,9 +524,11 @@ keeps its public name, and a simple local scalar alias keeps the existing
 scalar origin. A literal or calculation in the field has no named origin.
 For example, when `Colors.eye_dark` is initialized with `Palette.DMC300`,
 `sourceName(Colors.eye_dark) ?? ""` yields `"DMC300"` while the field's own
-value remains the palette color. This does not add record field support to
-`nameOf`, or provenance for defaults, copied records, nested fields, or
-dynamic indices.
+value remains the palette color. An omitted field with a supported public string
+default uses that default's source name from the record definition's scope.
+An explicit override instead uses the constructor scope. This does not add
+record field support to `nameOf`, or provenance for copied records, nested
+fields, or dynamic indices.
 
 
 ## Namespace and scope
@@ -1099,13 +1101,20 @@ Record values do not become scalar runtime values and are not a replacement for
 geometry elements.
 
 For a direct record constructor at file scope or in a single static Group, an
-explicit required `string` field without a default may read a preceding Module
+explicit required `string` field may read a preceding Module
 instance's public non-optional `string` const, for example
 `const Colors: ColorSet = ColorSet(ink: Palette.Tone)`. Resolve the receiver
 in the constructor's lexical scope and the public backing declaration in its
 own Module, including a current saved import. A private, unknown, wrong-type,
 or optional backing declaration is not a string argument. Fixed-color Style
 reads through these fields have the additional restrictions below.
+
+A required `string` field of a file-scope record may use such a public const
+as its default when the palette instance and record definition are in the
+same file and the instance precedes the definition. Resolve the instance at
+the definition, even when the constructor is inside a Group with a
+different instance of the same name. A constructor override resolves at
+the call site. The default is still checked even if every caller overrides it.
 
 
 Module parameters may use a record type, and Module locals and exports may use
@@ -1795,11 +1804,13 @@ opacity do not accept public const references.
 
 The same three paint properties may read `Colors.ink` from a directly
 constructed `const` record in the file or a single static Group. The field must
-be an explicitly supplied, required `string` without a default, containing a
-direct fixed `"#RRGGBB"` literal or a public fixed-color const as defined above.
-The Style and constructor use their own ordinary lexical scopes. Optional,
-computed, copied, defaulted, indexed, or dynamically scoped values are not
-fixed-color sources. Invalid or unavailable values are errors, not fallback
+be a required `string` whose selected value is a direct fixed `"#RRGGBB"`
+literal or a public fixed-color const as defined above. For a default of a
+file-scope record defined in the same file, resolve the selected initializer
+at that definition. Otherwise the explicit value resolves at the
+constructor. The Style uses its own ordinary lexical scope. Optional,
+computed, copied, indexed, or dynamically scoped values are not fixed-color
+sources. Invalid or unavailable values are errors, not fallback
 colors. Width and opacity do not accept record fields.
 
 

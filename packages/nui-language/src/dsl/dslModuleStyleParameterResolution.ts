@@ -1,5 +1,6 @@
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
+import { recordDefaultKeyFor } from "../scalars/recordScalarLowering";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
@@ -119,7 +120,7 @@ export const resolveRecordStylePaint = (
   if (!value || value.statementId !== receiver.statementId || !type || !definition ||
       !value.constructor || value.constructor.targetTypeIdentity !== type ||
       (value.valueExpression && value.valueExpression.kind !== "constructor") || value.inlineCollectionMember ||
-      !field || field.type.kind !== "string" || field.defaultInitializer) return fail("style-const-unresolved");
+      !field || field.type.kind !== "string") return fail("style-const-unresolved");
   if (expected && (expected.record.kind !== "recordValue" ||
       expected.record.statementId !== receiver.statementId || expected.record.statementIndex !== receiver.statementIndex ||
       expected.record.typeIdentity !== type || expected.fieldName !== field.name ||
@@ -129,7 +130,7 @@ export const resolveRecordStylePaint = (
       (expected.record.identity && (expected.record.identity.documentId !== analysis?.documentId ||
         expected.record.identity.localIdentity !== receiver.statementId)))) return fail("style-const-unresolved");
   const authored = value.constructor.fields.filter(argument =>
-    !argument.defaultOrigin && argument.field.recordStatementId === type && argument.field.fieldIndex === field.fieldIndex);
+    argument.field.recordStatementId === type && argument.field.fieldIndex === field.fieldIndex);
   if (authored.length !== 1) return fail("style-const-unresolved");
   const argument = authored[0]!;
   const semantic = analysis?.rootRecordValuesByStatementId.get(receiver.statementId);
@@ -137,18 +138,34 @@ export const resolveRecordStylePaint = (
     ? semantic.fields.find(item => item.field.recordStatementId === type && item.field.fieldIndex === field.fieldIndex &&
       sameSpan(item.valueSpan, argument.valueSpan)) : undefined;
 
+  // Omission keeps the definition's binding and Source span. An override is
+  // still an authored constructor argument resolved in the caller.
+  const origin = argument.defaultOrigin;
+  if (origin && (origin.recordStatementId !== type || origin.fieldIndex !== field.fieldIndex ||
+      origin.statementIndex !== definition.statementIndex || !field.defaultInitializer ||
+      !sameSpan(field.defaultInitializer.span, argument.valueSpan) ||
+      records?.definitionsByStatementIndex.get(origin.statementIndex)?.statementId !== type ||
+      namespace.scopeIndex.scopeOfStatement.get(origin.statementIndex) !== namespace.scopeIndex.rootScopeId)) {
+    return fail("style-const-unresolved");
+  }
+  const defaultSemantic = origin && analysis?.recordDefaults?.get(recordDefaultKeyFor(type, field.fieldIndex));
+  if (defaultSemantic?.documentId && defaultSemantic.documentId !== analysis?.documentId) return fail("style-const-unresolved");
+  const chosenExpression = origin
+    ? defaultSemantic?.value.kind === "scalar" ? defaultSemantic.value.expression : undefined
+    : typedField?.expression;
+  const sourceOwnerIndex = origin?.statementIndex ?? receiver.statementIndex;
   const publicReference = modifierPublicColorReference(key, argument.value);
   let fixedSource = argument.value;
   if (publicReference) {
     if (!analysis || !runtime?.valid && runtime !== undefined) return fail("style-const-unresolved");
-    const expression = typedField?.expression;
+    const expression = chosenExpression;
     const ref = expression?.references.length === 1 ? expression.references[0] : undefined;
     const target = ref?.target;
     if (expression?.ast.kind !== "referenceAccess" || expression.type?.kind !== "string" ||
         !ref?.authoredMember || ref.resolution !== "resolved" || !sameSpan(ref.span, argument.valueSpan) ||
         target?.kind !== "deferredModuleScalarExport" || target.exportName !== publicReference.member.name)
       return fail("style-const-unresolved");
-    const palette = resolveSourcePublicModuleMemberReceiver(namespace, receiver.statementIndex,
+    const palette = resolveSourcePublicModuleMemberReceiver(namespace, sourceOwnerIndex,
       publicReference.receiver.path, analysis, runtime);
     if (!palette || palette.instance.statementId !== target.instanceStatementId ||
         palette.instance.statementIndex !== target.instanceStatementIndex ||
@@ -161,8 +178,8 @@ export const resolveRecordStylePaint = (
           target.exportedIdentity.localIdentity !== proof.slot.targetStatementId)) ||
         proof.backing.statement.kind !== "typedDeclaration") return fail("style-const-unresolved");
     fixedSource = proof.backing.statement.initializer;
-  } else if (analysis && (typedField?.expression?.ast.kind !== "stringLiteral" ||
-    typedField.expression.references.length !== 0)) {
+  } else if (analysis && (chosenExpression?.ast.kind !== "stringLiteral" ||
+    chosenExpression.references.length !== 0)) {
     return fail("style-const-not-literal");
   }
   const fixed = parseModifierConstLiteral(key, fixedSource);

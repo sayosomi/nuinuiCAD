@@ -4576,22 +4576,38 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     "  }", "}"
   ].join("\n"))]]);
 
-  it.each(["literal", "saved-value", "saved-source-name"] as const)("changes the Canvas label and Module fill together, including SVG/PDF (%s)", async mode => {
+  it.each(["literal", "saved-value", "saved-source-name", "saved-defaults"] as const)("changes the Canvas label and Module fill together, including SVG/PDF (%s)", async mode => {
     const saved = mode !== "literal";
+    const provenance = mode === "saved-source-name" || mode === "saved-defaults";
     const rust = exactRustProcessFor2392();
     const out = mkdtempSync(join(tmpdir(), "nui-2779-"));
     const cache = new SavedDocumentArtifactCache();
     try {
       const cases = mode === "saved-source-name"
         ? [[colors[0], "DMC300"], [colors[0], "SameRGB"], [colors[1], "DMC301"]] as const
-        : colors.map(hex => [hex, "Ink"] as const);
+        : mode === "saved-defaults"
+          ? [[colors[0], "DMC300"], ["#334455", "DMC301"], [colors[0], "Unnamed"]] as const
+          : colors.map(hex => [hex, "Ink"] as const);
       for (const [i, [hex, slot]] of cases.entries()) {
-        const text = mode === "saved-source-name" ? slot : hex;
-        const source = pattern(saved ? `Palette.${slot}` : `"${hex}"`, saved);
-        const labeled = mode === "saved-source-name"
+        const text = provenance ? slot : hex;
+        let source = pattern(saved ? `Palette.${slot}` : `"${hex}"`, saved);
+        if (mode === "saved-defaults") {
+          const defaultValue = slot === "Unnamed" ? '"#123456"' : "Palette.DMC300";
+          source = source
+            .replace("record ColorSet(ink: string)", [
+              "instance Palette = saved::PaletteSource()",
+              `record ColorSet(ink: string = ${defaultValue})`,
+              "module AlternatePalette() {", "  export {",
+              '    const DMC300: string = "#112233"', '    const DMC301: string = "#334455"',
+              "  }", "}"
+            ].join("\n"))
+            .replace("  instance Palette = saved::PaletteSource()", "  instance Palette = AlternatePalette()");
+          if (slot !== "DMC301") source = source.replace(`ColorSet(ink: Palette.${slot})`, "ColorSet()");
+        }
+        const labeled = provenance
           ? source.replace('text: "${Colors.ink}"', 'text: sourceName(Colors.ink) ?? "Unnamed"') : source;
         const root = { ...rootSource(rootId, labeled), sourceRevision: i + 1 };
-        const savedValues = mode === "saved-source-name" ? namedDependencies : saved ? dependencies(hex) : new Map();
+        const savedValues = provenance ? namedDependencies : saved ? dependencies(hex) : new Map();
         const { graph, compiled } = await compileImported(root, savedValues, cache, undefined, true);
         expect(compiled.diagnostics).toEqual([]);
         if (!isLastGoodDslDocument(compiled)) throw new Error("Expected the current compiled document");
@@ -4600,7 +4616,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
         const evaluated = await run(compiled.document.elements,
           buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
         expect(evaluated.errors).toEqual([]);
-        if (mode === "saved-source-name") {
+        if (provenance) {
           const ts = evaluateElements(compiled.document.elements,
             buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
           expect(ts.errors).toEqual([]);
@@ -4673,6 +4689,16 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     }
   });
 
+
+
+  it("validates a bad defining-scope default even when a caller supplies a valid override", async () => {
+    const source = pattern("Palette.DMC301", true).replace("record ColorSet(ink: string)",
+      "instance Palette = saved::PaletteSource()\nrecord ColorSet(ink: string = Palette.Hidden)");
+    const { compiled } = await compileImported(rootSource(rootId, source), namedDependencies, undefined, undefined, true);
+    expect(isLastGoodDslDocument(compiled)).toBe(false);
+    const line = source.split("\n").findIndex(row => row.includes("Palette.Hidden")) + 1;
+    expect(compiled.diagnostics.some(row => row.severity === "error" && row.line === line)).toBe(true);
+  });
 
   it("keeps lexical owners and distinguishes anonymous record fields from invalid reads", async () => {
     const root = [
