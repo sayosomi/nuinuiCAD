@@ -1820,8 +1820,9 @@ binding owns the name; a closer declaration does not fall through to an
 outer parameter. Each concrete call must prove a fixed six-digit hex
 literal, a direct fixed-color const, or a valid public palette const via
 its existing argument, omitted-argument default, or permitted parameter
-forwarding. A concrete supplied argument from the file or a single static
-Group may also read the same fixed-color record field described above. Defaults use definition scope and only apply to omitted
+forwarding. A concrete supplied argument at file scope or inside any number of
+nested static Groups rooted at file scope may also read the same fixed-color
+record field described above. Defaults use definition scope and only apply to omitted
 arguments. Supplied arguments use caller scope. A computed or optional
 string, a theme-role string, or a refused public value is not a color and
 must not silently fall back to the default. Ordinary string parameters

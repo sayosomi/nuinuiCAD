@@ -285,7 +285,9 @@ style LabelInk {
 text Caption[LabelInk] = label(anchor: (0, 0), text: "${Colors.ink}")
 ```
 
-The file or a single static Group may use this direct record form. The
+Declare the record value and use it directly in a Style at file scope or in
+a single static Group. A Module call can pass the same visible field to a
+Style color parameter from any depth of static Groups under the file. The
 required `string` field can use an explicit value or a default from a record
 defined at file scope in the same file. For example, use
 `record ColorSet(ink: string = Palette.Tone)` and then `ColorSet()` after

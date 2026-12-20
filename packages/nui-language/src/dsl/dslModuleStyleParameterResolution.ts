@@ -94,6 +94,17 @@ const ordinaryRecordPaintScope = (namespace: SourceLexicalNamespaceIndex, index:
   return Boolean(scope && (scope.kind === "root" || (scope.kind === "group" && scope.parentId === rootScopeId)));
 };
 
+const staticModuleCallScope = (namespace: SourceLexicalNamespaceIndex, index: number) => {
+  const { scopeOfStatement, scopes, rootScopeId } = namespace.scopeIndex;
+  let id = scopeOfStatement.get(index);
+  while (id !== rootScopeId) {
+    const scope = id && scopes.get(id);
+    if (!scope || scope.kind !== "group" || !scope.parentId) return false;
+    id = scope.parentId;
+  }
+  return true;
+};
+
 /** Resolve the actual authored value, not the result of runtime string evaluation.
  * Direct Style and concrete Module paint arguments share this proof. */
 export const resolveRecordStylePaint = (
@@ -107,7 +118,8 @@ export const resolveRecordStylePaint = (
   const receiver = lookup.lookup.kind === "resolved" ? lookup.lookup.declaration : undefined;
   if (receiver?.kind !== "recordValue") return null;
   const fail = (reason: RecordPaintFailure) => ({ kind: "refused" as const, reason });
-  if (!ordinaryRecordPaintScope(namespace, useIndex) || !ordinaryRecordPaintScope(namespace, receiver.statementIndex) ||
+  const validUse = expected ? staticModuleCallScope(namespace, useIndex) : ordinaryRecordPaintScope(namespace, useIndex);
+  if (!validUse || !ordinaryRecordPaintScope(namespace, receiver.statementIndex) ||
       lookup.segments.length !== reference.receiver.path.segments.length ||
       lookup.segments.slice(0, -1).some(segment => segment.kind !== "group") ||
       receiver.statement.kind !== "typedDeclaration" || receiver.statement.bindingKind !== "const" ||

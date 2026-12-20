@@ -4549,7 +4549,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
   const rootId = "file:///record-2779/main.nui";
   const paletteId = "file:///record-2779/colors.nui";
   const colors = ["#123456", "#582713"] as const;
-  const pattern = (value: string, saved: boolean, consumer: "both" | "direct" | "module" = "both") => [
+  const pattern = (value: string, saved: boolean, consumer: "both" | "direct" | "module" | "nested" = "both") => [
     "nui 1", ...(saved ? ['import "./colors.nui" as saved'] : []),
     "record ColorSet(ink: string)",
     "module Sample(ink: string) {", "  style Paint {", "    fill: ink,", "    width: 0px,", "  }",
@@ -4558,7 +4558,9 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     `  const Colors: ColorSet = ColorSet(ink: ${value})`,
     ...(consumer !== "module" ? ["  style Ink {", "    color: Colors.ink,", "  }"] : []),
     `  text Caption${consumer !== "module" ? "[Ink]" : ""} = label(anchor: (0, 0), text: "\${Colors.ink}", size: 4)`,
-    ...(consumer !== "direct" ? ["  instance Painted = Sample(ink: Colors.ink)"] : []), "}", "layout Sheet {",
+    ...(consumer === "nested" ? ["  group Detail {"] : []),
+    ...(consumer !== "direct" ? ["  instance Painted = Sample(ink: Colors.ink)"] : []),
+    ...(consumer === "nested" ? ["  }"] : []), "}", "layout Sheet {",
     "  place Drawing(at: (0, 0))", "}", "svg Vector(layout: Sheet, layers: [default], margin: 0)",
     "print Paper(layout: Sheet, layers: [default], paper: a4, overlap: 0)"
   ].join("\n");
@@ -4592,7 +4594,7 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
           : colors.map(hex => [hex, mode === "saved-default-refresh" ? "DMC300" : "Ink"] as const);
       for (const [i, [hex, slot]] of cases.entries()) {
         const text = provenance ? slot : hex;
-        let source = pattern(saved ? `Palette.${slot}` : `"${hex}"`, saved);
+        let source = pattern(saved ? `Palette.${slot}` : `"${hex}"`, saved, mode === "literal" ? "nested" : "both");
         if (defaults) {
           const defaultValue = slot === "Unnamed" ? '"#123456"' : "Palette.DMC300";
           source = source
