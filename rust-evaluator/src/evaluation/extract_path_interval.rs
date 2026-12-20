@@ -439,7 +439,13 @@ fn tangent_direction(s: &Value, h: &TangentHit) -> Result<TangentDirection, Extr
     if !x.is_finite() || !y.is_finite() {
         return Err(invalid());
     }
-    if is_cubic && x.abs().max(y.abs()) <= rounding {
+    if is_cubic
+        && (if h.parameter.is_some() {
+            x.abs().max(y.abs()) <= rounding
+        } else {
+            same_tangent_point(from, to)
+        })
+    {
         return Err(error("unsupported-stationary"));
     }
     Ok(TangentDirection::Vector {
@@ -565,6 +571,7 @@ fn tangent_on_joined_segments(
     }
     let mut hits = Vec::<TangentHit>::new();
     let mut uncertain = false;
+    let mut nearby_straight_station = false;
     for (index, s) in segments.iter().enumerate() {
         let start = point_field(s, "start").ok_or_else(invalid)?;
         let end = point_field(s, "end").ok_or_else(invalid)?;
@@ -596,6 +603,7 @@ fn tangent_on_joined_segments(
             });
             continue;
         }
+        let mut membership_unproved = false;
         if kind == "line" {
             let inside = p.x > start.x.min(end.x) && p.x < start.x.max(end.x)
                 || p.y > start.y.min(end.y) && p.y < start.y.max(end.y);
@@ -611,14 +619,48 @@ fn tangent_on_joined_segments(
                         continue;
                     }
                     Some(false) => (),
-                    None => uncertain = true,
+                    None => {
+                        uncertain = true;
+                        membership_unproved = true;
+                    }
                 }
             }
         } else if kind == "arc" {
             let center = point_field(s, "center").ok_or_else(invalid)?;
+            let radius = field(s, "radius").ok_or_else(invalid)?;
+            // Transport the exact endpoint angle only on the same analytic
+            // circle; this does not grant new interior positives.
+            if all_arcs {
+                let other = &segments[if index == 0 { 1 } else { 0 }];
+                let other_center = point_field(other, "center").ok_or_else(invalid)?;
+                if same_tangent_point(center, other_center)
+                    && radius == field(other, "radius").ok_or_else(invalid)?
+                {
+                    let at_other_start =
+                        same_tangent_point(p, point_field(other, "start").ok_or_else(invalid)?);
+                    let at_other_end =
+                        same_tangent_point(p, point_field(other, "end").ok_or_else(invalid)?);
+                    if at_other_start || at_other_end {
+                        let offset = if at_other_start {
+                            0.0
+                        } else {
+                            field(other, "sweepAngleDeg").ok_or_else(invalid)?
+                        };
+                        match inside_signed_sweep(
+                            field(other, "startAngleDeg").ok_or_else(invalid)?,
+                            field(s, "startAngleDeg").ok_or_else(invalid)?,
+                            field(s, "sweepAngleDeg").ok_or_else(invalid)?,
+                            offset,
+                        ) {
+                            Some(true) => return Err(error("ambiguous-station")),
+                            Some(false) => (),
+                            None => uncertain = true,
+                        }
+                    }
+                }
+            }
             if let Some(radial) = vector_axis(p.x - center.x, p.y - center.y) {
                 let x_axis = radial == 0.0 || radial == 180.0;
-                let radius = field(s, "radius").ok_or_else(invalid)?;
                 match exact_radial_distance(
                     if x_axis { p.x } else { p.y },
                     if x_axis { center.x } else { center.y },
@@ -628,6 +670,7 @@ fn tangent_on_joined_segments(
                         radial,
                         field(s, "startAngleDeg").ok_or_else(invalid)?,
                         field(s, "sweepAngleDeg").ok_or_else(invalid)?,
+                        0.0,
                     ) {
                         Some(true) => {
                             hits.push(TangentHit {
@@ -683,6 +726,9 @@ fn tangent_on_joined_segments(
                 .is_some_and(|q| distance(q, p) <= TOLERANCE_MM)
         }) {
             uncertain = true;
+            if all_lines && !membership_unproved {
+                nearby_straight_station = true;
+            }
         }
     }
     if hits.len() > 2 {
@@ -700,6 +746,9 @@ fn tangent_on_joined_segments(
         {
             return Err(error("ambiguous-station"));
         }
+    }
+    if !closed && a.is_some_and(|hit| hit.at == TangentAt::Interior) && nearby_straight_station {
+        return Err(error("ambiguous-station"));
     }
     if uncertain {
         return Err(error("unsupported-membership"));

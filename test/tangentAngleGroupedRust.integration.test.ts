@@ -7,8 +7,8 @@ import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { cubicHasSecondEndpointHit } from "../src/geometry/tangentExactPredicates";
 import { createRustStdioParityClient, fixtureFromSource, normalizeParityPayload, optionsFor } from "./evaluationParitySupport";
 
-const arc = (name: string, start: number, end: number) =>
-  `arc ${name} = arc(center:(100,100),radius:10,start:${start},end:${end},direction:@counterclockwise)`;
+const arc = (name: string, start: number, end: number, direction = "counterclockwise") =>
+  `arc ${name} = arc(center:(100,100),radius:10,start:${start},end:${end},direction:@${direction})`;
 const curve = (name: string, start: string, end: string, a: number, b: number, l = 4, r = 4) =>
   `curve ${name} = bezier(start:${start},end:${end},startAngle:${a},endAngle:${b},startLength:${l},endLength:${r})`;
 const line = (name: string, start: string, end: string) => `line ${name} = segment(start:${start},end:${end})`;
@@ -26,6 +26,9 @@ const cases: readonly [string, string[], number, number, number | string][] = [
   ["ordinary corner", [poly("(0,0),(10,0),(10,10)")], 10, 0, "ambiguous-direction"],
   ["folded vertex", [poly("(0,0),(10,0),(3,0)")], 10, 0, "ambiguous-direction"],
   ["same-direction extra passage", [poly("(0,0),(10,0),(0,0),(10,0),(10,10)")], 5, 0, "ambiguous-station"],
+  ["straight interior with distinct tolerance candidate", [poly("(0,0),(10,0),(20,10),(10,0.0005),(0,0.0005)")], 5, 0, "ambiguous-station"],
+  ["near two intervals but exact on neither", [poly("(0,0),(10,0),(20,10),(10,0.0005),(0,0.0005)")], 5, 0.00025, "unsupported-membership"],
+  ["straight interior beyond competing tolerance", [poly("(0,0),(10,0),(20,10),(10,0.002),(0,0.002)")], 5, 0, 0],
   ["near point is not exact", [poly("(0,0),(10,0),(10,10)")], 5, 0.0005, "unsupported-membership"],
   ["unambiguous off the path", [poly("(0,0),(10,0),(10,10)")], 12, 7, "off-source"],
   ["closed straight seam", [poly("(0,0),(10,0),(10,10),(-10,10),(-10,0)", true)], 0, 0, 0],
@@ -37,10 +40,14 @@ const cases: readonly [string, string[], number, number, number | string][] = [
   ["axial arc interior", [arc("A",0,180), line("B","(110,90)","A#start"), join("B,A")], 100, 110, 180],
   ["open arc pair seam", [upper, arc("B",90,180), join("A,B")], 100, 110, 180],
   ["open arc pair outer endpoint", [upper, arc("B",90,180), join("A,B")], 110, 100, 90],
+  ["same-circle non-cardinal endpoint revisited in other sweep", [arc("A",30,90),arc("B",90,20,"clockwise"),join("A,B"),"point Query = from(source:A#start)"], 0, 0, "ambiguous-station"],
+  ["same-circle non-cardinal endpoint outside competing sweep", [arc("A",30,90),arc("B",90,40,"clockwise"),join("A,B"),"point Query = from(source:A#start)"], 0, 0, 120],
   ["non-axial arc pair seam", [arc("A",0,45),arc("B",45,90),join("A,B"), "point Query = from(source:A#end)"], 0, 0, 135],
   ["arc pair revisits an outer endpoint", [upper,arc("B",90,45),join("A,B")], 110, 100, "ambiguous-station"],
   ["closed arc seam", [arc("A",0,180),arc("B",180,360),join("A,B",true)], 110, 100, 90],
   ["line to cubic", [line("A","(-10,100)","(0,100)"),curve("B","(0,100)","(12,110)",0,90),join("A,B")], 0, 100, 0],
+  ["line to cubic with exact tiny nonzero endpoint handle", [line("A","(-10,100)","(0,100)"),curve("B","(0,100)","(10,100)",0,0,2**-48,2),join("A,B")], 0, 100, 0],
+  ["cubic to cubic with exact tiny nonzero endpoint handle", [curve("A","(-10,100)","(0,100)",0,0,2,2),curve("B","(0,100)","(10,100)",0,0,2**-48,2),join("A,B")], 0, 100, 0],
   ["cubic to cubic", [curve("A","(-12,1008)","(0,1000)",270,0),curve("B","(0,1000)","(12,992)",0,270),join("A,B")], 0, 1000, 0],
   ["arc to cubic", [upper,curve("B","A#end","(80,130)",180,90,20,4),join("A,B")], 100, 110, 180],
   ["regular cubic interior midpoint with zero end handle", openLineCubic, 57.5, 50, 48.01278750418334],
@@ -105,7 +112,7 @@ it("keeps tangent station, direction and bounded uncertainty distinct with the e
 
 it("makes exponent-range overflow uncertain rather than a false proof of a second station", () => {
   expect(cubicHasSecondEndpointHit(true,
-    { x:0, y:0 }, { x:2 ** -900, y:0 }, { x:2 ** 900, y:0 }, { x:1, y:0 })).toBeUndefined();
+    { x:0, y:0 }, { x:2 ** -900, y:0 }, { x:-(2 ** 900), y:0 }, { x:1, y:0 })).toBeUndefined();
 });
 
 it("reads a staged polyline from its saved Module without selecting a different occurrence", async () => {

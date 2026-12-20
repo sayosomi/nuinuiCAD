@@ -184,7 +184,10 @@ function tangentDirection(s: ComputedOffsetLineSegment, h: TangentHit): TangentD
     ? cubicDerivativeAt(s, h.parameter) : { x: to.x - from.x, y: to.y - from.y };
   const { x, y } = velocity;
   if (!Number.isFinite(x) || !Number.isFinite(y)) return "invalid-source";
-  if (s.kind === "bezier") {
+  if (s.kind === "bezier" && h.parameter === undefined && sameTangentPoint(from, to)) {
+    return "unsupported-stationary";
+  }
+  if (s.kind === "bezier" && h.parameter !== undefined) {
     const rounding = 32 * Number.EPSILON * Math.max(
       Math.abs(s.control1.x - s.start.x), Math.abs(s.control1.y - s.start.y),
       Math.abs(s.control2.x - s.control1.x), Math.abs(s.control2.y - s.control1.y),
@@ -240,6 +243,7 @@ function tangentOnJoinedSegments(
 
   const hits: TangentHit[] = [];
   let uncertain = false;
+  let nearbyStraightStation = false;
   for (const [index, s] of segments.entries()) {
     const atStart = sameTangentPoint(p, s.start), atEnd = sameTangentPoint(p, s.end);
     if (atStart || atEnd) {
@@ -252,6 +256,7 @@ function tangentOnJoinedSegments(
       hits.push({ index, at: atStart ? "start" : "end" });
       continue;
     }
+    let membershipUnproved = false;
     if (s.kind === "line") {
       const inside = (p.x > Math.min(s.start.x, s.end.x) && p.x < Math.max(s.start.x, s.end.x)) ||
         (p.y > Math.min(s.start.y, s.end.y) && p.y < Math.max(s.start.y, s.end.y));
@@ -261,9 +266,25 @@ function tangentOnJoinedSegments(
           hits.push({ index, at: "interior" });
           continue;
         }
-        if (exact === undefined) uncertain = true;
+        if (exact === undefined) { uncertain = true; membershipUnproved = true; }
       }
     } else if (s.kind === "arc") {
+      // The other segment's exact endpoint certifies this angle on the
+      // same analytic circle even when its rounded radius is non-cardinal.
+      // This is only a repeat proof, not another supported query type.
+      if (allArcs) {
+        const other = segments[index === 0 ? 1 : 0];
+        if (other?.kind === "arc" && sameTangentPoint(s.center, other.center) && s.radius === other.radius) {
+          const atOtherStart = sameTangentPoint(p, other.start);
+          const atOtherEnd = sameTangentPoint(p, other.end);
+          if (atOtherStart || atOtherEnd) {
+            const repeats = insideSignedSweep(other.startAngleDeg, s.startAngleDeg, s.sweepAngleDeg,
+              atOtherStart ? 0 : other.sweepAngleDeg);
+            if (repeats === true) return tangentFailure("ambiguous-station");
+            if (repeats === undefined) uncertain = true;
+          }
+        }
+      }
       const radial = vectorAxis(p.x - s.center.x, p.y - s.center.y);
       if (radial !== undefined) {
         const xAxis = radial === 0 || radial === 180;
@@ -295,7 +316,10 @@ function tangentOnJoinedSegments(
       }
     }
     if (stations.some(t => s.kind !== "arc" ||
-      distance(t === 0 ? s.start : t === 1 ? s.end : arcPoint(s, t), p) <= TOLERANCE_MM)) uncertain = true;
+      distance(t === 0 ? s.start : t === 1 ? s.end : arcPoint(s, t), p) <= TOLERANCE_MM)) {
+      uncertain = true;
+      if (allLines && !membershipUnproved) nearbyStraightStation = true;
+    }
   }
 
   const [a, b] = hits;
@@ -303,6 +327,9 @@ function tangentOnJoinedSegments(
        closed && a!.index === 0 && a!.at === "start" && b.index === segments.length - 1 && b.at === "end")) {
     return tangentFailure("ambiguous-station");
   }
+  // An admitted tolerance candidate on another straight interval can
+  // conflict with an exact interior station but cannot establish one.
+  if (!closed && a?.at === "interior" && nearbyStraightStation) return tangentFailure("ambiguous-station");
   if (uncertain) return tangentFailure("unsupported-membership");
   if (!a) return tangentFailure("off-source");
   if (hasCubic && !b && a.parameter === undefined || a.at === "interior" && !allLines &&

@@ -93,9 +93,19 @@ pub(super) fn same_analytic_angle(
     let [x, y, tx, u, v, tu, period] = align([a, da, oa, b, db, ob, 360.0])?;
     Some(sub(add(add(x, y)?, tx)?, add(add(u, v)?, tu)?)? % period == 0)
 }
-pub(super) fn inside_signed_sweep(radial: f64, start: f64, sweep: f64) -> Option<bool> {
-    let [p, a, s, period] = align([radial, start, sweep, 360.0])?;
-    let d = (if s > 0 { sub(p, a)? } else { sub(a, p)? }) % period;
+pub(super) fn inside_signed_sweep(
+    radial: f64,
+    start: f64,
+    sweep: f64,
+    radial_offset: f64,
+) -> Option<bool> {
+    let [p, dp, a, s, period] = align([radial, radial_offset, start, sweep, 360.0])?;
+    let angle = add(p, dp)?;
+    let d = (if s > 0 {
+        sub(angle, a)?
+    } else {
+        sub(a, angle)?
+    }) % period;
     let progress = if d < 0 { add(d, period)? } else { d };
     Some(progress > 0 && progress < s.abs())
 }
@@ -187,6 +197,23 @@ pub(super) fn cubic_has_second_endpoint_hit(
     } else {
         [end, c2, c1, start]
     };
+    if controls
+        .iter()
+        .any(|p| !p.x.is_finite() || !p.y.is_finite())
+    {
+        return None;
+    }
+    // One-sided Bernstein controls exclude an interior repeat without
+    // expanding exact coefficients. Require a distinct opposite endpoint.
+    let one_side = |axis: fn(Point) -> f64| {
+        let query = axis(controls[0]);
+        let other = [axis(controls[1]), axis(controls[2]), axis(controls[3])];
+        other[2] != query
+            && (other.iter().all(|v| *v >= query) || other.iter().all(|v| *v <= query))
+    };
+    if one_side(|p| p.x) || one_side(|p| p.y) {
+        return Some(false);
+    }
     let axis = |f: fn(Point) -> f64| -> Option<Vec<i128>> {
         let [p, a, b, c] = align(controls.map(f))?;
         let (u, v, w) = (sub(a, p)?, sub(b, p)?, sub(c, p)?);
@@ -348,7 +375,7 @@ mod tests {
                 true,
                 p(0.0, 0.0),
                 p(2_f64.powi(-900), 0.0),
-                p(2_f64.powi(900), 0.0),
+                p(-2_f64.powi(900), 0.0),
                 p(1.0, 0.0)
             ),
             None

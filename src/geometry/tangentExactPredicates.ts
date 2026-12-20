@@ -62,10 +62,11 @@ export function sameAnalyticAngle(a: number, da: number, oa: number, b: number, 
     return sub(add(add(x, y), tx), add(add(u, v), tu)) % period === zero;
   });
 }
-export function insideSignedSweep(radial: number, start: number, sweep: number): boolean | undefined {
+export function insideSignedSweep(radial: number, start: number, sweep: number, radialOffset = 0): boolean | undefined {
   return exactTangentPredicate(() => {
-    const { terms: [p, a, s, period] } = align([radial, start, sweep, 360]);
-    const d = (s > zero ? sub(p, a) : sub(a, p)) % period;
+    const { terms: [p, dp, a, s, period] } = align([radial, radialOffset, start, sweep, 360]);
+    const angle = add(p, dp);
+    const d = (s > zero ? sub(angle, a) : sub(a, angle)) % period;
     const progress = d < zero ? add(d, period) : d;
     return progress > zero && progress < abs(s);
   });
@@ -109,6 +110,14 @@ export function cubicHasSecondEndpointHit(
 ): boolean | undefined {
   return exactTangentPredicate(() => {
     const controls = startsAtQuery ? [start,control1,control2,end] : [end,control2,control1,start];
+    if (controls.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))) throw new ExactLimit();
+    // All three non-query Bernstein weights are positive in the open
+    // interval. A one-sided control hull proves no internal re-passage.
+    // The opposite endpoint must also be distinct from the query.
+    const [query, ...other] = controls;
+    const oneSide = (key: "x" | "y") => other[2][key] !== query[key] &&
+      (other.every(pt => pt[key] >= query[key]) || other.every(pt => pt[key] <= query[key]));
+    if (oneSide("x") || oneSide("y")) return false;
     const axis = (key: "x" | "y") => {
       const { terms: [p, a, b, c] } = align(controls.map(pt => pt[key]));
       const u = sub(a,p), v = sub(b,p), w = sub(c,p);
