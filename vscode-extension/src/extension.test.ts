@@ -31841,6 +31841,146 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(doc.getText()).toBe(source);
     },undefined,undefined,library);
   });
+
+  it.each([false, true].flatMap(saved => [0, 1, 2].map(depth => ({ saved, depth }))))(
+    "#2774 warns on the exact Example XY Offset operand saved=$saved depth=$depth", async ({ saved, depth }) => {
+    if (depth === 1) mocks.displayLanguage = "ja";
+    const source = ["nui 1", ...(saved ? ['import "./lib.nui" as lib', "instance External = lib::Other()"] : []),
+      "point Outside = coordinate(x:100,y:99)", "example {",
+      ...Array.from({ length: depth }, (_, i) => `group G${i} {`),
+      "point A = coordinate(x:1,y:2)", "point Trial = offset(from: <?>, dx:1, dy:2)",
+      "point Dependent = offset(from: Trial, dx:1, dy:1)",
+      ...Array.from({ length: depth }, () => "}"), "}", ""].join("\n");
+    const library = "nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc, proof, run, replies, emit, patches, host, rust, undo}) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
+      const diagnostics = () => (collection.entries.get(native.uri.toString()) ?? []) as vscode.Diagnostic[];
+      const warning = () => {
+        const rows = diagnostics();
+        expect(rows).toEqual([expect.objectContaining({ code: "unassigned-geometry-reference", severity: vscode.DiagnosticSeverity.Warning,
+          message: depth === 1 ? "図形参照が仮置きです。Canvasから選択するか、参照を入力してください。" :
+            "The geometry reference is a placeholder. Pick in Canvas or enter a reference." })]);
+        expect([doc.offsetAt(rows[0]!.range.start), doc.offsetAt(rows[0]!.range.end)]).toEqual([proof.from, proof.to]);
+      };
+      await vi.waitFor(warning);
+      const state = host.diagnosticsStateFor(native);
+      if (state.status !== "current" || state.owner !== "multi-document") throw Error("no current authored Graph");
+      expect(state.snapshot.compiled?.diagnostics).toEqual([expect.objectContaining({
+        code: "unassigned-geometry-reference", severity: "error"
+      })]);
+      const formal = saved ? state.snapshot.formalOutput?.compiled : compileDslDocument(source, { sourcePurpose: "formal-output" });
+      if (!formal || !isLastGoodDslDocument(formal)) throw Error("no independent formal root");
+      expect(formal.unassignedReferenceDraft).toBeUndefined();
+      const evaluate = async (compiled: LastGoodDslDocument) => {
+        const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements, buildEvaluationOptions({
+          compiledDocument: compiled, evaluationLimitIndex: undefined
+        })));
+        expect(result.errors).toEqual([]);
+        return [...result.computedGeometry.values()];
+      };
+      const formalGeometry = await evaluate(formal);
+      expect(formalGeometry.find(shape => shape.name === "Outside")).toMatchObject({ x: 100, y: 99 });
+      expect(formalGeometry.some(shape => ["A", "Trial", "Dependent"].includes(shape.name))).toBe(false);
+      await run();
+      const request = await vi.waitFor(() => {
+        const message = replies().findLast(item => item.type === "referencePickStartRequest");
+        if (message?.graphSnapshot?.result.status !== "started") throw Error("no registered typed Pick");
+        expect(message.targetProof).toMatchObject({ range: proof, oldText: "<?>" });
+        return message.graphSnapshot.result;
+      });
+      expect(request.candidateReferences).toContainEqual({ base: "A" });
+      expect(request.candidateReferences.some(candidate => /Outside|External/.test(candidate.base))).toBe(false);
+      await emit(request);
+      await emit({ ...request, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
+      const filled = source.replace("<?>", "A");
+      expect(doc.getText()).toBe(filled);
+      const after = await vi.waitFor(async () => {
+        const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== filled) throw Error("no current completed Source");
+        return compiled;
+      });
+      expect((await evaluate(after)).find(shape => shape.name === "Dependent")).toMatchObject({ kind: "point", x: 3, y: 5 });
+      await vi.waitFor(() => expect(diagnostics().some(row => row.code === "unassigned-geometry-reference")).toBe(false));
+      await undo();
+      expect(doc.getText()).toBe(source);
+      await vi.waitFor(warning);
+    }, undefined, undefined, library);
+  });
+
+  it.each(["source", "saved Graph"] as const)("#2774 does not publish a stale warning after a newer %s", async change => {
+    const source = ["nui 1", 'import "./lib.nui" as lib', "instance External = lib::Other()", "example {",
+      "point A = coordinate(x:1,y:2)", "point Trial = offset(from: A, dx:1, dy:2)", "}", ""].join("\n");
+    const library = "nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
+    await setupNative(source, "from", "A", async ({doc, host, savedPath, patches}) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
+      const update = (text: string) => { doc.setSourceText(text); doc.version++; emitDocumentChange(doc); };
+      const warningSource = source.replace("from: A", "from: <?>");
+      const current = change === "source" ? source.replace("from: A", "from: <?>x") : warningSource;
+      collection.set.mockClear();
+      if (change === "saved Graph") {
+        await writeFile(savedPath, library.replace("module Other", "module Different"));
+        const watchdog = mocks.savedFileWatchers[0]?.change;
+        if (!watchdog) throw Error("missing real saved dependency watcher");
+        update(warningSource);
+        watchdog(vscode.Uri.file(savedPath));
+      } else {
+        update(warningSource);
+        update(current);
+      }
+      await vi.waitFor(() => {
+        const state = host.diagnosticsStateFor(native);
+        expect(state).toMatchObject({ status: "current", documentVersion: doc.version });
+        const rows = (collection.entries.get(native.uri.toString()) ?? []) as vscode.Diagnostic[];
+        expect(rows.some(row => row.severity === vscode.DiagnosticSeverity.Error)).toBe(true);
+      });
+      const published = collection.set.mock.calls.flatMap(([, rows]) => rows as vscode.Diagnostic[]);
+      expect(published.some(row => row.message.includes("is a placeholder"))).toBe(false);
+      expect(doc.getText()).toBe(current);
+      expect(patches).toEqual([]);
+    }, undefined, undefined, library);
+  });
+  it.each([
+    { kind: "malformed", expected: [["invalid-source-reference",0,"Invalid source reference '<?>x'.",132,133]], line: "point Trial = offset(from: <?>x, dx:1, dy:2)" },
+    { kind: "bad scalar", expected: [["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",132,135],["numeric-binding-unresolved",0,"Numeric binding reference 'MissingScalar' could not be resolved.",140,153]], line: "point Trial = offset(from: <?>, dx:MissingScalar, dy:2)" },
+    { kind: "nonfinite", expected: [["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",132,135]], line: "point Trial = offset(from: <?>, dx:1e999, dy:2)" },
+    { kind: "real same-graph error", expected: [["undefined-geometry-reference",1,"Geometry reference 'UndefinedPoint' could not be resolved.",181,195],["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",132,135]], line: "point Trial = offset(from: <?>, dx:1, dy:2)\nline FalseLine = segment(start: UndefinedPoint, end:A)" },
+    { kind: "second hole", expected: [["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",132,135],["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'start'.",176,179]], line: "point Trial = offset(from: <?>, dx:1, dy:2)\nline Also = segment(start: <?>, end:A)" },
+    { kind: "file-side formal", expected: [["unassigned-geometry-reference",0,"Choose a geometry reference for argument 'from'.",122,125]], line: "point Trial = offset(from: <?>, dx:1, dy:2)" }
+  ])("#2774 leaves $kind diagnostics unchanged", async ({kind, line, expected}) => {
+    const file = kind === "file-side formal";
+    const source = ["nui 1", 'import "./lib.nui" as lib', "instance External = lib::Other()",
+      ...(!file ? ["example {"] : []), "point A = coordinate(x:1,y:2)", line, ...(!file ? ["}"] : []), ""].join("\n");
+    const library = "nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc, host, patches}) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const rows = await vi.waitFor(() => {
+        const current = (mocks.diagnosticCollections.find(x => x.name === "nuinuiCAD")?.entries.get(native.uri.toString()) ?? []) as vscode.Diagnostic[];
+        expect(current.length).toBeGreaterThan(0);
+        return current;
+      });
+      expect(rows.map(row => [row.code, row.severity, row.message, doc.offsetAt(row.range.start), doc.offsetAt(row.range.end)]))
+        .toEqual(expected);
+      if (file) {
+        const state = host.diagnosticsStateFor(native);
+        if (state.status !== "current" || state.owner !== "multi-document") throw Error("no exact formal graph");
+        const c = state.snapshot.compiled;
+        if (!c?.moduleRuntimeContext) throw Error("no saved input authority");
+        const formal = state.snapshot.formalOutput?.compiled ?? compileDslDocument(source, {
+          sourcePurpose: "formal-output", stagedRootScalarReferenceRoles: true,
+          moduleRuntimeContext: c.moduleRuntimeContext,
+          ...(c.statementMap?.statementIdByStatementIndex ? {assignedStatementIds: c.statementMap.statementIdByStatementIndex} : {})
+        });
+        expect(formal.document).toBeNull();
+        expect(formal.unassignedReferenceDraft).toBeUndefined();
+        expect(formal.diagnostics.some(row => row.severity === "error")).toBe(true);
+      }
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    }, undefined, undefined, library);
+  });
   it.each([
     "line Trial = segment(start: <?>, end: Rail)",
     "point Trial = offset(from: <?>, dx: 1/0, dy: 0)",

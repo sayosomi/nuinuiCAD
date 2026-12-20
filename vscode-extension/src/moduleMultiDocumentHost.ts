@@ -366,6 +366,9 @@ export const projectVscodeModuleDiagnostics = (
   const ownerId = roots && compiled?.statementMap?.statementIdByStatementIndex?.get(roots[0]);
   const scopes = compiled?.sourceLexicalNamespace?.scopeIndex.scopeOfStatement;
   const ownerScope = roots && scopes?.get(roots[0]);
+  const numericLiteral = (value: string, requireFinite: boolean) =>
+    /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value.trim()) &&
+    (!requireFinite || Number.isFinite(Number(value)));
   const independentCoordinateAt = (parameterKey: "startPoint" | "endPoint", requireFinite = false) => {
     const sites = ownerId && compiled?.moduleSemanticAnalysis?.rootGeometryReferencesByStatementId.get(ownerId)
       ?.filter(site => !site.runtimeOnly && site.parameterKey === parameterKey);
@@ -380,8 +383,7 @@ export const projectVscodeModuleDiagnostics = (
       node?.kind === "element" && node.category === "point" && node.construction === "coordinate" &&
       node.attrs.filter(attr => attr.key === "x" || attr.key === "y").length === 2 &&
       node.attrs.filter(attr => attr.key === "x" || attr.key === "y").every(attr =>
-        /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(attr.value.trim()) &&
-        (!requireFinite || Number.isFinite(Number(attr.value))));
+        numericLiteral(attr.value, requireFinite));
   };
   const ordinaryOwner = !compiled?.statements.some(statement => statement.kind === "moduleDefinition") &&
     !slot?.exampleInstanceIds && depth <= 2;
@@ -392,18 +394,30 @@ export const projectVscodeModuleDiagnostics = (
   // sole exact core diagnostic. The typed graph has already proved the
   // fixed start for its direct Example-only end slot.
   const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
+  const onlyPlaceholderDiagnostic = compiled?.diagnostics.length === 1 && !compiled.bindingIssueDiagnostics?.length &&
+    graph.diagnostics.length === 0 && analysis.diagnostics.length === 0;
   const ordinaryEnd = ordinaryOwner && slot?.label === "end" && usedSavedModule &&
     (authored ? !!ordinaryExample && depth === 0 && slot.ordinaryExampleCandidatesOnly === true
       : slot.authoredExampleStatementId === undefined && independentCoordinateAt("startPoint", true)) &&
-    compiled?.diagnostics.length === 1 && !compiled.bindingIssueDiagnostics?.length &&
-    graph.diagnostics.length === 0 && analysis.diagnostics.length === 0;
+    onlyPlaceholderDiagnostic;
+  // Warn only for the existing typed XY Offset operand in the exact ordinary
+  // Example envelope. Pick and formal compilation keep their own contracts.
+  const ordinaryExampleOffset = ordinaryOwner && !!ordinaryExample && slot?.label === "from" &&
+    slot.role === "geometry" && slot.ordinaryExampleCandidatesOnly === true &&
+    owner?.kind === "element" && owner.category === "point" && owner.construction === "offset" && !!owner.name &&
+    (graph.dependencyFingerprints.size === 0 || usedSavedModule) &&
+    ["dx", "dy"].every(key => {
+      const attrs = owner.attrs.filter(attribute => attribute.key === key);
+      return attrs.length === 1 && numericLiteral(attrs[0]!.value, true);
+    }) &&
+    onlyPlaceholderDiagnostic;
   const moduleE1 = graph.dependencyFingerprints.size > 0 && slot?.exampleInstanceIds?.length === 1;
-  const marker = stagedRootScalarReferenceRoles && (slot?.label === "start" && (moduleE1 || ordinaryStart) || ordinaryEnd) &&
+  const marker = stagedRootScalarReferenceRoles && (slot?.label === "start" && (moduleE1 || ordinaryStart) || ordinaryEnd || ordinaryExampleOffset) &&
     compiled?.document === null && compiled.moduleRuntimeContext?.graph === graph &&
     compiled.spans.sourceMap.source === root.normalizedSource &&
     compiled.spans.sourceMap.sourceRevision === root.sourceRevision &&
     draftGraph?.rootSource === root && draftGraph.dependencyFingerprints === graph.dependencyFingerprints &&
-    owner?.kind === "element" && owner.category === "line" && owner.construction === "segment" &&
+    (ordinaryExampleOffset || owner?.kind === "element" && owner.category === "line" && owner.construction === "segment") &&
     slot?.geometryInterface === "point" &&
     slot.physicalSpan.sourceRevision === root.sourceRevision && slot.physicalSpan.segments.length === 1 &&
     slot.physicalSpan.segments[0]?.from === slot.range.from && slot.physicalSpan.segments[0]?.to === slot.range.to &&
@@ -411,7 +425,7 @@ export const projectVscodeModuleDiagnostics = (
   const placeholderDiagnostic = marker && compiled?.diagnostics.find(diagnostic => {
     const span = diagnostic.physicalSpan;
     return diagnostic.code === "unassigned-geometry-reference" && diagnostic.severity === "error" &&
-      (!ordinaryEnd || diagnostic.statementIndex === roots?.[0] &&
+      (!(ordinaryEnd || ordinaryExampleOffset) || diagnostic.statementIndex === roots?.[0] &&
         diagnostic.presentation?.key === "diagnostic.unassigned-geometry-reference" &&
         diagnostic.presentation.parameters?.parameter === slot?.label) &&
       span?.sourceRevision === root.sourceRevision && span.segments.length === 1 &&
