@@ -123,6 +123,7 @@ mod scalars;
 mod split_line_evaluator;
 #[cfg(test)]
 mod split_line_tests;
+mod tangent_exact_predicates;
 mod text_evaluator;
 #[cfg(test)]
 mod text_evaluator_tests;
