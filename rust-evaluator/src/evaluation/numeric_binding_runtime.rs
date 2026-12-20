@@ -7,7 +7,9 @@ use std::ops::Range;
 use serde_json::{Map, Value};
 
 use super::errors::geometry_error;
-use super::numeric_expression::{LegacyNumericObservation, LegacyNumericSelection};
+use super::numeric_expression::{
+    split_intermediate_parameter, LegacyNumericObservation, LegacyNumericSelection,
+};
 use super::scalar_expression_runtime::evaluate_document_typed_expression_with_optional_observer;
 use super::scalars::inspection::{
     DrawableNumericInspectionSelector, InspectionFrame, TransformationNumericInspectionSelector,
@@ -137,16 +139,19 @@ fn intermediate_numeric_slot<'a>(
     knots: &[Value],
     key: &'a str,
 ) -> Option<(usize, IntermediateNumericField<'a>)> {
-    let (id, field) = key.split_once(':')?;
+    let (id, field) = split_intermediate_parameter(key)?;
+    if field == "point" {
+        return None;
+    }
     let mut matches = knots
         .iter()
         .enumerate()
         .filter(|(_, knot)| knot.get("id").and_then(Value::as_str) == Some(id));
     let (index, knot) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
     if let Some(axis) = field.strip_prefix("point:") {
-        if !matches!(axis, "x" | "y") || matches.next().is_some() {
-            return None;
-        }
         let point = knot.get("point")?;
         if point.get("mode").and_then(Value::as_str) != Some("coordinate") {
             return None;
@@ -2803,6 +2808,36 @@ mod tests {
         }
         assert_eq!(numeric_literal_for_expression(-0.0).as_deref(), Some("-0"));
         assert_eq!(numeric_literal_for_expression(f64::NAN), None);
+    }
+
+    #[test]
+    fn saved_intermediate_address_keeps_opaque_id_and_exact_field() {
+        let id = format!("saved-bezier-knot:{}:point:x", "owner:".repeat(50));
+        let mut curve = json!({"intermediatePoints": [
+            {"id":id, "point":{"mode":"coordinate","x":{"kind":"expression","expression":"x + 1"}},
+             "incomingHandleLength":{"kind":"expression","expression":".startLength"}},
+            {"id":"other", "incomingHandleLength":{"kind":"expression","expression":".incoming"}}
+        ]});
+        let incoming = format!("intermediate:{id}:incomingHandleLength");
+        let x = format!("intermediate:{id}:point:x");
+        assert_eq!(numeric_expression(&curve, &incoming), Some(".startLength"));
+        assert_eq!(numeric_expression(&curve, &x), Some("x + 1"));
+        for key in [
+            format!("{incoming}:extra"),
+            format!("intermediate:{id}:point:q"),
+            "intermediate::incomingHandleLength".into(),
+        ] {
+            assert!(numeric_expression_mut(&mut curve, &key).is_none());
+        }
+        *numeric_expression_mut(&mut curve, &incoming).unwrap() = json!(3.1);
+        assert_eq!(
+            curve["intermediatePoints"][0]["incomingHandleLength"],
+            json!(3.1)
+        );
+        assert_eq!(
+            numeric_expression(&curve, "intermediate:other:incomingHandleLength"),
+            Some(".incoming")
+        );
     }
 
     #[test]

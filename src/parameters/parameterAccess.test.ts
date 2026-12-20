@@ -294,4 +294,33 @@ describe("parameterAccess", () => {
     });
   });
 
+  it("keeps an opaque saved knot ID separate from its field and coordinate axis", () => {
+    const id = "saved-bezier-knot:module:point:x";
+    const curve: Extract<CadElement, { type: "bezierCurve" }> = {
+      id: "curve", name: "Curve", type: "bezierCurve", activity: "visible",
+      startPoint: referenceAnchor("start"), startHandleAngleDeg: 0, startHandleLength: 1,
+      intermediatePoints: [
+        { id, point: { mode: "coordinate", x: 2, y: 3 }, handleAngleDeg: 0,
+          incomingHandleLength: 4, outgoingHandleLength: 5 },
+        { id: "another", point: referenceAnchor("middle"), handleAngleDeg: 0,
+          incomingHandleLength: 6, outgoingHandleLength: 7 }
+      ],
+      endPoint: referenceAnchor("end"), endHandleAngleDeg: 180, endHandleLength: 1
+    };
+    const pointX = `intermediate:${id}:point:x`;
+    const incoming = `intermediate:${id}:incomingHandleLength`;
+    const updated = setParameterValue(setParameterValue(curve, pointX, 8), incoming, 9);
+    expect(getParameterValue(updated, pointX)).toBe(8);
+    expect(getParameterValue(updated, `intermediate:${id}:point:y`)).toBe(3);
+    expect(getParameterValue(updated, incoming)).toBe(9);
+    expect(getParameterValue(updated, "intermediate:another:incomingHandleLength")).toBe(6);
+    for (const invalid of [`${incoming}:extra`, `intermediate:${id}:point:q`, "intermediate::incomingHandleLength"]) {
+      expect(getParameterValue(curve, invalid)).toBeUndefined();
+      expect(setParameterValue(curve, invalid, 100)).toBe(curve);
+    }
+    const ambiguous = { ...curve, intermediatePoints: [curve.intermediatePoints[0], ...curve.intermediatePoints] };
+    expect(getParameterValue(ambiguous, incoming)).toBeUndefined();
+    expect(setParameterValue(ambiguous, pointX, 100)).toBe(ambiguous);
+  });
+
 });

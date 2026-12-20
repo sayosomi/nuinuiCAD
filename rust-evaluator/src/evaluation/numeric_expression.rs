@@ -764,16 +764,42 @@ fn intermediate_point_value(segments: &[Value], property: &str) -> Option<f64> {
     }
 }
 
+// The terminal field is schema owned. The preceding ID is opaque, and may
+// contain colons (including sequences that look like field names).
+pub(crate) fn split_intermediate_parameter(rest: &str) -> Option<(&str, &'static str)> {
+    for (suffix, field) in [
+        (":point:x", "point:x"),
+        (":point:y", "point:y"),
+        (":point", "point"),
+        (":handleAngleDeg", "handleAngleDeg"),
+        (":incomingHandleLength", "incomingHandleLength"),
+        (":outgoingHandleLength", "outgoingHandleLength"),
+    ] {
+        if let Some(id) = rest.strip_suffix(suffix).filter(|id| !id.is_empty()) {
+            return Some((id, field));
+        }
+    }
+    None
+}
+
 pub(crate) fn parameter_value<'a>(element: &'a Value, key: &str) -> Option<&'a Value> {
     if let Some((prefix, rest)) = key.split_once(':') {
         if prefix == "intermediate" {
-            let (point_id, field) = rest.split_once(':')?;
-            return element
+            let (point_id, field) = split_intermediate_parameter(rest)?;
+            let mut matches = element
                 .get("intermediatePoints")?
                 .as_array()?
                 .iter()
-                .find(|point| point.get("id").and_then(Value::as_str) == Some(point_id))?
-                .get(field);
+                .filter(|point| point.get("id").and_then(Value::as_str) == Some(point_id));
+            let point = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            return match field {
+                "point:x" => point.get("point")?.get("x"),
+                "point:y" => point.get("point")?.get("y"),
+                _ => point.get(field),
+            };
         }
     }
 
