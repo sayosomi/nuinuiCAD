@@ -32216,6 +32216,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     { mode: "polyline-arithmetic-downstream", ordinal: 2, depth: 0, local: "instance", outcome: "complete" },
     { mode: "polyline-scalar-downstream", ordinal: 0, depth: 2, local: "definition", outcome: "complete" },
     { mode: "polyline-invalid-reader", ordinal: 0, depth: 2, local: "definition", outcome: "no-write" },
+    { mode: "polyline-invalid-scalar-only", ordinal: 0, depth: 2, local: "definition", outcome: "no-write" },
     { mode: "polyline-near-seam", ordinal: 0, depth: 2, local: "definition", outcome: "no-write" },
     { mode: "example-import-path", ordinal: 0, depth: 0, local: "none", outcome: "complete" },
     { mode: "example-import-first", ordinal: 1, depth: 1, local: "none", outcome: "complete" },
@@ -32269,7 +32270,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point JustOutside = coordinate(x:3,y:0.00101)",
       `const L: number = pathDistance(${args})${mode === "expression" ? " + 1" : ""}`,
       ...(mode === "polyline-scalar-downstream" ? ["const Shift: number = L + 1"] : []),
-      ...(mode === "no-reader" || mode === "outside-consumer" ? [] :
+      ...(mode === "polyline-invalid-scalar-only" ? ["const Broken: number = 1 / (L - 20)"] : []),
+      ...(mode === "no-reader" || mode === "outside-consumer" || mode === "polyline-invalid-scalar-only" ? [] :
         [`point Read = coordinate(x:${mode === "polyline-scalar-downstream" ? "Shift" : mode === "polyline-invalid-reader" ? "1/(L-20)" : mode === "complex-consumer" || derived ? "L+1" : "L"},y:42)`]),
       ...(mode.endsWith("indirect-consumer") ? ["point Tail = offset(from:Read,dx:1,dy:2)"] : []),
       ...(tailLine ? ["line Tail = segment(start: Read, end:(50,44))"] : []),

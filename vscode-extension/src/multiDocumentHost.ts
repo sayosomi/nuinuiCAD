@@ -2214,6 +2214,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     const releasedIds = new Set<string>();
     const releasedElements = new Set<ElementId>();
+    const releasedNumbers = new Set<string>();
     const completedPartElements: ElementId[] = [];
     const completedTextLabels: ElementId[] = [];
     const releasedDrawables = new Map<ElementId, "geometry" | "mirror-preview">();
@@ -2227,6 +2228,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const statement = execution.statements[index];
       if (!statement) return false;
       releasedIds.add(id);
+      if (openingSlot?.examplePathDistance && statement.kind === "typedDeclaration") {
+        const matches = execution.bindingAnalysis?.catalog.bindings.filter(binding =>
+          binding.kind === "typed" && binding.statementIndex === index && binding.name === statement.name &&
+          binding.declaredType?.kind === "number");
+        if (statement.valueType?.kind !== "number" || matches?.length !== 1) return false;
+        releasedNumbers.add(matches[0]!.id);
+      }
       const elementId = execution.statementMap.elementIdByStatementIndex.get(index);
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
@@ -2361,7 +2369,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       beforeDraft.missingScalarGeometryCoordinateId !== completed.unassignedReferenceDraft?.missingScalarGeometryCoordinateId
       ? beforeDraft.missingScalarGeometryCoordinateId : undefined;
     if (!completedPartElements.length && !completedTextLabels.length && !releasedDrawables.size &&
-        !stagePhase && !moduleStage && !completingScalarGeometry && !completingCoordinate) return true;
+        !stagePhase && !moduleStage && !completingScalarGeometry && !completingCoordinate && !releasedNumbers.size) return true;
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2441,6 +2449,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const scalar = evaluated.computedScalarBindings?.get(completingScalarGeometry);
         if (evaluated.errors.length || evaluated.geometryValueErrors?.length ||
             scalar?.status !== "ok" || scalar.value.kind !== "number" || !Number.isFinite(scalar.value.value)) return false;
+      }
+      for (const id of releasedNumbers) {
+        const scalar = evaluated.computedScalarBindings?.get(id);
+        if (scalar?.status !== "ok" || scalar.value.kind !== "number" || !Number.isFinite(scalar.value.value)) return false;
       }
       const enabled = evaluated.effectiveEnabledElementIds;
       const observed = evaluated.evaluatedElementIds;
