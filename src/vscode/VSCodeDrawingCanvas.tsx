@@ -1348,6 +1348,15 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         useCadUiStore.getState().activePickModeSession || referencePickActiveRef.current
       )
     });
+    const pickFillSnapshot = referencePickSession?.snapshot;
+    const pickFillDrawIsCurrent = !!referencePickSession && pickFillSnapshot?.matchesCurrentSource &&
+      !canvasPresentation.isPinned && !suppressUnverifiedGeometry && !awaitingHostGraph &&
+      !referencePickCandidateSnapshot?.browseOnly && !referencePickCandidateSnapshot?.temporaryExtract &&
+      !referencePickCandidateSnapshot?.terminalRuntime && referencePickSession.request.documentVersion === documentVersion &&
+      (multiDocumentRuntimePresentation
+        ? graphSourceEditingIsCurrent && pickFillSnapshot.graphRevision === multiDocumentRuntimePresentation.graphRevision &&
+          pickFillSnapshot.sourceRevision === multiDocumentRuntimePresentation.rootSourceRevision
+        : pickFillSnapshot.graphRevision === undefined && pickFillSnapshot.sourceRevision === currentSourceRevision);
     const dismissReferencePickByEscape = useCallback(() => cancelReferencePick("escape"), [cancelReferencePick]);
     referencePickActiveRef.current = referencePickSession !== null;
     const effectivePickModeActive = Boolean(activePickModeSession || referencePickSession);
@@ -2940,6 +2949,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           elements={referencePickCandidateSnapshot?.terminalRuntime?.elements ?? referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}
           evaluation={referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation}
           canvasLayerPresentation={referencePickLayerPresentation}
+          paintedFillHitRank={pickFillDrawIsCurrent ? layout.paintedFillHitRank : undefined}
           session={referencePickSession}
           rankPointHits={rankReferencePickPointHits}
           showCanvasGeometryNames={showCanvasGeometryNames}
@@ -3178,6 +3188,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       rankReferencePickPointHits,
       setReferencePickHover,
       referencePickCandidateSnapshot,
+      pickFillDrawIsCurrent,
       referencePickLayerPresentation,
       selectReferencePick,
       selectReferencePickNumericProperty,

@@ -143,7 +143,7 @@ export const samplePolylineScreenPoints = (
   return index === 0 ? [start, end] : [end];
 });
 
-const distanceToPolyline = (point: ScreenPoint, points: ScreenPoint[]) => {
+const distanceToPolyline = (point: ScreenPoint, points: readonly ScreenPoint[]) => {
   let distance = Number.POSITIVE_INFINITY;
   for (let index = 0; index < points.length - 1; index += 1) {
     distance = Math.min(distance, distanceToLineSegment(point, points[index], points[index + 1]));
@@ -253,6 +253,8 @@ type CanvasGeometryHitTestInput = {
   texts?: Array<{ text: { elementId: ElementId; name?: string; text: string; angleDeg?: number }; screen: ScreenPoint; fontSizePx: number }>;
   points: Array<{ point: ComputedPoint; screen: ScreenPoint }>;
   isFilledInterior?: (elementId: ElementId, screen: ScreenPoint) => boolean;
+  /** Optional fill-only hits appended after existing hit kinds, ordered by actual paint. */
+  paintedFillHitRank?: (elementId: ElementId, screen: ScreenPoint) => number | undefined;
   paintRank?: ReadonlyMap<ElementId, number>;
   mirrorPreviewLines?: readonly { elementId: ElementId; name: string; paths: ScreenPoint[][] }[];
 };
@@ -269,14 +271,24 @@ export const hitTestCanvasGeometryAll = ({
   texts = [],
   points,
   isFilledInterior,
+  paintedFillHitRank,
   paintRank,
   mirrorPreviewLines = []
 }: CanvasGeometryHitTestInput): CanvasGeometryHitCandidate[] => {
   const candidates: Array<CanvasGeometryHitCandidate & { arrayIndex: number }> = [];
+  const fillOnly: Array<CanvasGeometryHitCandidate & { rank: number }> = [];
   const ordinary = (kind: CanvasIdentityKind) => kind !== "point" && kind !== "image";
   const add = (candidate: CanvasGeometryHitCandidate, arrayIndex: number) => {
     if (paintRank && ordinary(candidate.kind) && !paintRank.has(candidate.elementId)) return;
     candidates.push({ ...candidate, arrayIndex });
+  };
+  const addSegmented = (candidate: CanvasGeometryHitCandidate, index: number, path: readonly ScreenPoint[]) => {
+    if (distanceToPolyline(screen, path) <= LINE_HIT_DISTANCE_PX || isFilledInterior?.(candidate.elementId, screen)) {
+      add(candidate, index);
+    } else {
+      const rank = paintedFillHitRank?.(candidate.elementId, screen);
+      if (rank !== undefined) fillOnly.push({ ...candidate, rank });
+    }
   };
 
   for (let index = 0; index < points.length; index += 1) {
@@ -293,21 +305,15 @@ export const hitTestCanvasGeometryAll = ({
   }
   for (let index = 0; index < offsetLines.length; index += 1) {
     const item = offsetLines[index]!;
-    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX || isFilledInterior?.(item.line.elementId, screen)) {
-      add({ elementId: item.line.elementId, kind: "offsetLine", name: item.line.name }, index);
-    }
+    addSegmented({ elementId: item.line.elementId, kind: "offsetLine", name: item.line.name }, index, item.points);
   }
   for (let index = 0; index < polylines.length; index += 1) {
     const item = polylines[index]!;
-    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX || isFilledInterior?.(item.polyline.elementId, screen)) {
-      add({ elementId: item.polyline.elementId, kind: "polyline", name: item.polyline.name }, index);
-    }
+    addSegmented({ elementId: item.polyline.elementId, kind: "polyline", name: item.polyline.name }, index, item.points);
   }
   for (let index = 0; index < joinedPaths.length; index += 1) {
     const item = joinedPaths[index]!;
-    if (distanceToPolyline(screen, item.points) <= LINE_HIT_DISTANCE_PX || isFilledInterior?.(item.line.elementId, screen)) {
-      add({ elementId: item.line.elementId, kind: "joinedPath", name: item.line.name }, index);
-    }
+    addSegmented({ elementId: item.line.elementId, kind: "joinedPath", name: item.line.name }, index, item.points);
   }
   for (let index = 0; index < curves.length; index += 1) {
     const item = curves[index]!;
@@ -342,14 +348,12 @@ export const hitTestCanvasGeometryAll = ({
     ? paintRank.get(b.elementId)! - paintRank.get(a.elementId)!
     : compareCanvasAuxiliaryHitOrder(a, b));
   const seen = new Set<ElementId>();
-  return candidates.filter((candidate) => {
+  return [...candidates, ...fillOnly.sort((a, b) => b.rank - a.rank)].filter((candidate) => {
     if (seen.has(candidate.elementId)) return false;
     seen.add(candidate.elementId);
     return true;
   }).map((candidate) => {
-    const result = { ...candidate } as CanvasGeometryHitCandidate & { arrayIndex?: number };
-    delete result.arrayIndex;
-    return result;
+    return { elementId: candidate.elementId, name: candidate.name, kind: candidate.kind };
   });
 };
 

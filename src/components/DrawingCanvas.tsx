@@ -69,7 +69,7 @@ import { renderCanvasGeometry } from "./canvasRenderer";
 import { navigableMirrorCopyPreviewGroups, visibleMirrorCopyPreviewGroups } from "../geometry/mirrorCopyPreviewPresentation";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspectionRuntime";
 import { canvasAuthoredPaintOrder } from "./canvasDrawOrder";
-import { canvasFillInteriorHitTest, projectCanvasFills } from "./canvasFillPresentation";
+import { canvasFillInteriorHitTest, projectCanvasFills, sameCanvasFillPath } from "./canvasFillPresentation";
 import { useCanvasOverlayData } from "./useCanvasOverlayData";
 import type {
   CanvasBezierHandleDragAction,
@@ -121,7 +121,7 @@ import { notifyProductionDrawCompleted } from "../performance/benchmarkFrameObse
 import { useNativePointerBoundaryFallback } from "./nativePointerBoundaryFallback";
 import { dispatchCommand } from "../commands/commands";
 import { canvasDragReleaseReceipt, type CanvasDragReleaseReceipt } from "./canvasHostAdapter";
-import type { CanvasPickKeyboardCommandId } from "./canvasHostAdapter";
+import type { CanvasHostOverlayLayout, CanvasPickKeyboardCommandId } from "./canvasHostAdapter";
 import {
   DEFAULT_CANVAS_GRID_SETTINGS,
   normalizeCanvasGridSettings,
@@ -1302,6 +1302,25 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const isFilledInterior = useMemo(() => canvasFillInteriorHitTest(
     canvasFills, viewportSize, canvasViewport, () => canvasRef.current?.getContext("2d") ?? null
   ), [canvasFills, viewportSize, canvasViewport]);
+  // Invalidate the receipt as the committed UI frame changes, before the
+  // passive canvas draw replaces the pixels.
+  const fillFrameKey = useMemo(() => ({
+    canvasViewport, viewportSize, canvasFills, canvasPaintOrder, visibleElementIds, evaluationState,
+    compiledDocumentRevision, showCanvasFills, projectedDrawing
+  }), [
+    canvasViewport, viewportSize, canvasFills, canvasPaintOrder, visibleElementIds, evaluationState,
+    compiledDocumentRevision, showCanvasFills, projectedDrawing
+  ]);
+  const paintedFillReceipt = useRef<{ key: object; ranks: ReadonlyMap<ElementId, number> } | null>(null);
+  useLayoutEffect(() => () => { paintedFillReceipt.current = null; }, [fillFrameKey]);
+  const paintedFillHitRank = useCallback<NonNullable<CanvasHostOverlayLayout["paintedFillHitRank"]>>((geometry, screen) => {
+    const receipt = paintedFillReceipt.current;
+    if (receipt?.key !== fillFrameKey) return undefined;
+    const rank = receipt.ranks.get(geometry.elementId);
+    const fill = canvasFills.get(geometry.elementId);
+    return rank !== undefined && fill && sameCanvasFillPath(fill.geometry, geometry) &&
+      isFilledInterior(geometry.elementId, screen) ? rank : undefined;
+  }, [fillFrameKey, canvasFills, isFilledInterior]);
   const hitCandidatesAt = useCallback((screen: ScreenPoint, includeGenerated = false, includeFilledInterior = false, includeNavigation = false) => hitTestCanvasGeometryAll({
     screen,
     ...(!canvasModalMode ? { paintRank: canvasPaintOrder.rankById } : {}),
@@ -1416,6 +1435,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   }, [canvasFocusRef]);
 
   useEffect(() => {
+    paintedFillReceipt.current = null;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx || viewportSize.width <= 0 || viewportSize.height <= 0) return;
@@ -1465,6 +1485,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           onImageAssetSettled: scheduleImageRender
         });
         if (isCurrent && !projectedDrawing) {
+          if (showCanvasFills) paintedFillReceipt.current = { key: fillFrameKey, ranks: result };
           notifyProductionDrawCompleted(compiledDocumentRevision, true);
         }
         if (onProductionDrawCompleted) {
@@ -1498,6 +1519,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     isPointPickActive,
     isNumericReferencePickActive,
     isLinePickActive,
+    fillFrameKey,
     arcs,
     canvasViewport,
     compiledDocumentRevision,
@@ -4232,6 +4254,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           ) : null}
           {hostAdapter.renderHostDrawingOverlay?.(viewportSize, {
             canvasModeChromeHeight,
+            ...(showCanvasFills && canvasFills.size ? { paintedFillHitRank } : {}),
             referenceCopyAnchorFor: hostAdapter.canvasReferenceCopyPopupOpen ? referenceCopyAnchorFor : undefined
           })}
           {conversionPreview && conversionPreviewId ? (

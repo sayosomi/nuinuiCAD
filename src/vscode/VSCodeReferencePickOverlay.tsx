@@ -52,6 +52,8 @@ import {
   referencePickAuthoredText
 } from "./referencePickProtocol";
 
+import type { CanvasHostOverlayLayout } from "../components/canvasHostAdapter";
+
 type VSCodeReferencePickOverlayProps = {
   canvasFocusRef: RefObject<HTMLDivElement | null>;
   viewportSize: ViewportSize;
@@ -61,6 +63,7 @@ type VSCodeReferencePickOverlayProps = {
   elements: CadElement[];
   evaluation: EvaluationResult;
   canvasLayerPresentation?: CanvasLayerPresentation;
+  paintedFillHitRank?: CanvasHostOverlayLayout["paintedFillHitRank"];
   session: VscodeReferencePickCanvasSessionLike;
   showCanvasGeometryNames?: boolean;
   rankPointHits?: (hits: ReferencePickPointHit[]) => ReferencePickPointHit[];
@@ -229,6 +232,7 @@ export const VSCodeReferencePickOverlay = ({
   elements,
   evaluation,
   canvasLayerPresentation,
+  paintedFillHitRank,
   session,
   showCanvasGeometryNames = false,
   rankPointHits,
@@ -327,9 +331,17 @@ export const VSCodeReferencePickOverlay = ({
     worldToScreen: (point) => worldToScreen(point, viewportSize, canvasViewport)
   }), [canvasViewport, canvasVisibleCandidates, viewportSize]);
 
+  const wholeGeometryIds = useMemo(() => new Set(canvasVisibleCandidates.filter(candidate =>
+    candidate.options.some(option => option.kind === "geometry")).map(candidate => candidate.elementId)), [canvasVisibleCandidates]);
+  const includePaintedFill = paintedFillHitRank && session.draft.status === "active" &&
+    session.target?.role === "geometry" && session.target.expectedGeometryInterface !== "point";
   const geometryHitsAt = useCallback((screen: ScreenPoint) => {
     return filterReferencePickGeometryHits(hitTestCanvasGeometryAll({
       screen,
+      paintedFillHitRank: includePaintedFill ? (id, point) => {
+        const geometry = wholeGeometryIds.has(id) ? candidateEvaluation.computedGeometry.get(id) : undefined;
+        return geometry ? paintedFillHitRank(geometry, point) : undefined;
+      } : undefined,
       lines: overlay.overlayLines,
       arcs: overlay.overlayArcs,
       curves: overlay.overlayCurves,
@@ -340,7 +352,7 @@ export const VSCodeReferencePickOverlay = ({
       texts: overlay.overlayTexts,
       points: overlay.overlayPoints
     }), canvasVisibleCandidates);
-  }, [overlay, canvasVisibleCandidates]);
+  }, [overlay, canvasVisibleCandidates, candidateEvaluation, includePaintedFill, paintedFillHitRank, wholeGeometryIds]);
 
   const hitAt = useCallback((screen: { x: number; y: number }): ReferencePickHover | null => {
     if (!session.target || session.target.expectedGeometryInterface === "point" && session.target.role !== "numericPropertyBase") {

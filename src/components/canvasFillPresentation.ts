@@ -7,6 +7,7 @@ import type {
   ComputedArcLine,
   ComputedBezierCurve,
   DrawingModifierStrokeColor,
+  ComputedGeometry,
   ElementId,
   EvaluationResult
 } from "../types/geometry";
@@ -81,6 +82,26 @@ export const traceCanvasSegments = (
   }
 };
 
+
+/** Candidate frames may be evaluated separately from the displayed frame.
+ * Compare the exact path traced by Canvas, not sampled points or fuzzy distances. */
+export const sameCanvasFillPath = (
+  painted: FillEligiblePathGeometry, candidate: ComputedGeometry
+): boolean => {
+  if ((candidate.kind !== "offsetLine" && candidate.kind !== "joinedPath" && candidate.kind !== "polyline") ||
+      painted.kind !== candidate.kind || painted.elementId !== candidate.elementId || !candidate.closed ||
+      painted.segments.length !== candidate.segments.length) return false;
+  const samePoint = (a: { x: number; y: number }, b: { x: number; y: number }) => a.x === b.x && a.y === b.y;
+  return painted.segments.every((segment, index) => {
+    const other = candidate.segments[index]!;
+    if (segment.kind !== other.kind || !samePoint(segment.start, other.start) || !samePoint(segment.end, other.end)) return false;
+    if ("control1" in segment) return "control1" in other &&
+      samePoint(segment.control1, other.control1) && samePoint(segment.control2, other.control2);
+    if (segment.kind === "arc") return other.kind === "arc" && samePoint(segment.center, other.center) &&
+      segment.radius === other.radius && segment.startAngleDeg === other.startAngleDeg && segment.sweepAngleDeg === other.sweepAngleDeg;
+    return true;
+  });
+};
 
 /** Interior hits use the exact Canvas curve path and fill rule, not sampled outlines.
  * The cached paths are in CSS pixels, independent of the visible context's DPR.
