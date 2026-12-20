@@ -35645,44 +35645,58 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     }) : undefined;
     let heldVersion: number | undefined;
     let heldResponse: Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }> | undefined;
-    const canvasFrameTrace = (version: number) => {
-      const publication = toView.filter(message => message.type === "multiDocumentGraphPublication")
-        .findLast(message => message.status === "current" && message.graph.valid && message.documentVersion === version);
-      const graph = publication?.status === "current" && publication.canvasRuntime ? {
+    const canvasFrameTrace = (version: number, history = toHost, outbound = toView) => {
+      const publication = outbound.filter(message => message.type === "multiDocumentGraphPublication")
+        .findLast(message => message.documentVersion === version);
+      const graph = publication?.status === "current" && publication.graph.valid && publication.canvasRuntime ? {
         hostDocumentUri: publication.canvasRuntime.rootDocumentId,
         graphRevision: publication.canvasRuntime.graphRevision,
         sourceRevision: publication.canvasRuntime.rootSourceRevision
       } : undefined;
-      const requests = toHost.filter(message => message.type === "rustEvaluationRequest")
+      const matchesGraph = (value: typeof graph) => graph !== undefined && value?.hostDocumentUri === graph.hostDocumentUri &&
+        value?.graphRevision === graph.graphRevision && value?.sourceRevision === graph.sourceRevision;
+      const requests = history.filter(message => message.type === "rustEvaluationRequest")
         .flatMap(message => message.canvasGraphIdentity?.documentVersion === version ? [{
           id: message.id, graph: message.canvasGraphIdentity
         }] : []);
-      const accepted = toHost.filter(message => message.type === "runtimeDiagnosticsPublication")
-        .filter(message => "rustRequestId" in message).findLast(message => message.documentVersion === version);
-      const request = requests.find(candidate => candidate.id === accepted?.rustRequestId);
-      const matchesGraph = (value: typeof graph) => graph !== undefined && value?.hostDocumentUri === graph.hostDocumentUri &&
-        value?.graphRevision === graph.graphRevision && value?.sourceRevision === graph.sourceRevision;
-      const replies = toView.filter(message => message.type === "rustEvaluationResponse" || message.type === "rustEvaluationError");
-      const frame = toHost.findLast(message => message.type === "canvasFrameDrawn");
-      const ready = toHost.filter(message => message.type === "webviewReady")
+      const currentRequests = requests.filter(request => matchesGraph(request.graph));
+      const accepted = history.filter(message => message.type === "runtimeDiagnosticsPublication")
+        .filter(message => "rustRequestId" in message).findLast(message => message.documentVersion === version &&
+          matchesGraph(message.graphIdentity) && currentRequests.some(request => request.id === message.rustRequestId));
+      const frame = history.findLast(message => message.type === "canvasFrameDrawn");
+      const ready = history.filter(message => message.type === "webviewReady")
         .findLast(message => "incarnationId" in message);
-      const progress = toView.filter(message => message.type === "canvasUpdateProgress")
+      const progress = outbound.filter(message => message.type === "canvasUpdateProgress")
         .findLast(message => message.documentVersion === version);
-      const terminal = toHost.filter(message => message.type === "surfaceDiagnosticsPublication")
-        .findLast(message => message.documentVersion === version && message.surface === "canvas" &&
+      const terminals = history.filter(message => message.type === "surfaceDiagnosticsPublication")
+        .filter(message => message.documentVersion === version && message.surface === "canvas" &&
           message.canvasUpdate?.outcome === "terminal");
-      const matched = !!(frame && ready && progress && accepted && request && matchesGraph(request.graph) &&
-        matchesGraph(accepted.graphIdentity) && matchesGraph(frame.graphIdentity) &&
+      const isCurrentTerminal = (message: typeof terminals[number]) => ready !== undefined && progress !== undefined &&
+        message.incarnationId === ready.incarnationId && message.canvasUpdate?.generation === progress.generation &&
+        (message.graphIdentity === undefined || matchesGraph(message.graphIdentity));
+      const terminal = terminals.findLast(isCurrentTerminal);
+      const unmatchedTerminals = terminals.filter(message => !isCurrentTerminal(message));
+      const matched = !!(frame && ready && progress && accepted && matchesGraph(frame.graphIdentity) &&
         frame.documentVersion === version && frame.incarnationId === ready.incarnationId &&
         frame.sourceRevision === graph?.sourceRevision && frame.evaluationRevision === graph?.graphRevision &&
         frame.updateGeneration === progress.generation && frame.evaluationRequestRevision === accepted.evaluationRequestRevision &&
-        (!terminal || toHost.indexOf(frame) > toHost.indexOf(terminal)));
-      return { graph, requests, accepted, frame, progress, terminal, matched,
-        replies: replies.filter(message => requests.some(request => request.id === message.id))
-          .map(message => ({
-            id: message.id, type: message.type, held: message === heldResponse,
-            error: message.type === "rustEvaluationError" ? message.error : undefined
-          })) };
+        (!terminal || history.indexOf(frame) > history.indexOf(terminal)));
+      const replies = outbound.filter(message => message.type === "rustEvaluationResponse" || message.type === "rustEvaluationError")
+        .filter(message => currentRequests.some(request => request.id === message.id))
+        .map(message => ({
+          id: message.id, type: message.type, held: message === heldResponse,
+          error: message.type === "rustEvaluationError" ? message.error : undefined
+        }));
+      const reply = accepted ? replies.find(message => message.id === accepted.rustRequestId) : replies.at(-1);
+      const stage = terminal && !matched ? "Canvas reported terminal instead of drawing"
+        : !graph ? "missing current graph"
+          : !currentRequests.length ? "no Rust request"
+            : !reply ? "no Rust response"
+              : reply.held ? "Rust response held"
+                : reply.type === "rustEvaluationError" ? "Rust response failed"
+                  : !accepted ? "response sent; no matching accepted runtime"
+                    : !matched ? "runtime accepted; no matching Canvas draw" : "drawn";
+      return { graph, requests, accepted, frame, progress, terminal, unmatchedTerminals, matched, replies, stage };
     };
     if (initialExternalFrame) onTestFailed(() => {
       const trace = canvasFrameTrace(1);
@@ -35750,12 +35764,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       try {
         timer = setTimeout(() => {
           const trace = canvasFrameTrace(1);
-          const phase = !trace.graph ? "no current graph" : !trace.requests.length ? "no Rust request"
-            : trace.replies.some(reply => reply.type === "rustEvaluationError") && !trace.accepted ? "Rust error without acceptance"
-            : !trace.replies.length ? "no Rust response" : !trace.accepted ? "no matching runtime acceptance"
-            : trace.terminal ? "runtime accepted; terminal without a matching draw" : "runtime accepted; no matching draw";
           rejectInitialExternalFrame?.(new Error(
-            `Saved external const: ${phase}; ${JSON.stringify({ ...trace, bridgeErrors: errors.map(String) })}`
+            `Saved external const: ${trace.stage}; ${JSON.stringify({ ...trace, bridgeErrors: errors.map(String) })}`
           ));
         }, Math.max(0, initialFrameDeadline - performance.now()));
         return await frame;
@@ -36352,15 +36362,8 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       const exactDraw = () => {
         const trace = canvasFrameTrace(doc.version);
         const { graph, accepted, frame } = trace;
-        check(graph, "missing current graph", trace);
-        check(trace.requests.length > 0, "no Rust request", trace);
-        const reply = trace.replies.find(message => message.id === accepted?.rustRequestId) ?? trace.replies.at(-1);
-        check(reply?.type === "rustEvaluationResponse" && !reply.held, "Rust response missing, held or failed", trace);
-        check(!trace.terminal || (frame?.documentVersion === doc.version &&
-          toHost.indexOf(frame) > toHost.indexOf(trace.terminal)), "Canvas reported terminal instead of drawing", trace);
-        check(accepted, "response sent; no matching accepted runtime", trace);
-        check(trace.matched && frame?.incarnationId === priorFrame.incarnationId,
-          "runtime accepted; no matching Canvas draw in the original incarnation", trace);
+        check(trace.stage === "drawn", trace.stage, trace);
+        check(frame?.incarnationId === priorFrame.incarnationId, "Canvas drew in a different incarnation", trace);
         expect(accepted, JSON.stringify(trace)).toMatchObject({
           graphIdentity: graph, runtimeGeometry: { errors: [], geometryValueErrors: [] }
         });
@@ -36395,6 +36398,39 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         exactDraw();
         const trace = canvasFrameTrace(hiddenVersion);
         check(trace.accepted?.rustRequestId === response.id, "Canvas drew a different response than the held request", trace);
+      });
+      // Exercise the diagnostic against the registered history without feeding
+      // synthetic feedback into the Host or altering the real hide/restore run.
+      const hidden = canvasFrameTrace(hiddenVersion);
+      if (!hidden.progress || !hidden.graph || !hidden.accepted || !hidden.frame) throw Error("Missing exact hidden trace");
+      const feedback = {
+        type: "surfaceDiagnosticsPublication", incarnationId: hidden.frame.incarnationId,
+        surface: "canvas", documentVersion: hiddenVersion, presentationId: 1,
+        graphIdentity: hidden.graph, diagnostics: []
+      } as const;
+      const currentTerminal = {
+        ...feedback, canvasUpdate: { generation: hidden.progress.generation, outcome: "terminal" }
+      } as const;
+      const staleTerminals = [
+        { ...currentTerminal, canvasUpdate: { ...currentTerminal.canvasUpdate, generation: hidden.progress.generation - 1 } },
+        { ...currentTerminal, incarnationId: `${feedback.incarnationId}-retired` },
+        { ...currentTerminal, graphIdentity: { ...hidden.graph, graphRevision: hidden.graph.graphRevision - 1 } }
+      ];
+      const beforeDraw = toHost.filter(message => message.type !== "canvasFrameDrawn" ||
+        message.documentVersion !== hiddenVersion || message.updateGeneration !== hidden.progress?.generation);
+      expect(canvasFrameTrace(hiddenVersion, [...beforeDraw, ...staleTerminals])).toMatchObject({
+        stage: "runtime accepted; no matching Canvas draw", terminal: undefined,
+        unmatchedTerminals: expect.arrayContaining(staleTerminals), matched: false
+      });
+      // Keep the real request/progress, but omit its response and acceptance.
+      // A matching terminal takes precedence over a missing Rust response.
+      const beforeAcceptance = beforeDraw.filter(message => message !== hidden.accepted);
+      const beforeResponse = toView.filter(message =>
+        (message.type !== "rustEvaluationResponse" && message.type !== "rustEvaluationError") ||
+        !hidden.requests.some(request => request.id === message.id));
+      expect(canvasFrameTrace(hiddenVersion, beforeAcceptance, beforeResponse).stage).toBe("no Rust response");
+      expect(canvasFrameTrace(hiddenVersion, [...beforeAcceptance, currentTerminal], beforeResponse)).toMatchObject({
+        stage: "Canvas reported terminal instead of drawing", terminal: currentTerminal, matched: false
       });
       expect(viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')?.checked).toBe(false);
       expect(useCadUiStore.getState().canvasSelectionEligibleElementIds?.size).toBe(0);
