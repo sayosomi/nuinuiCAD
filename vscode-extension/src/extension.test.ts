@@ -30497,6 +30497,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     acknowledge: () => Promise<unknown>;
     savedPath: string;
     pickListenerCount: () => number;
+    waitForPickRetirement: (idleListenerCount: number) => Promise<void>;
     undo: () => Promise<unknown>;
   }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library,
   prepareSavedDependencies?: (dir: string) => Promise<void>) => {
@@ -30564,10 +30565,22 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       canvas.webview.postMessage.mockResolvedValue(true);
       const receive = messageHandlerFor(canvas);
       const listeners = new Set<(message: unknown) => unknown>();
+      const retirements = new Map<(message: unknown) => unknown, () => void>();
       canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
         listeners.add(listener);
-        return { dispose: () => listeners.delete(listener) };
+        return { dispose: () => {
+          listeners.delete(listener);
+          const retired = retirements.get(listener);
+          retirements.delete(listener);
+          retired?.();
+        } };
       });
+      const waitForPickRetirement = (idleListenerCount: number) => {
+        expect(listeners.size).toBe(idleListenerCount + 1);
+        const listener = [...listeners].at(-1)!;
+        onTestFinished(() => { retirements.delete(listener); });
+        return new Promise<void>(resolve => retirements.set(listener, resolve));
+      };
       const emit = async (data: unknown) => {
         for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
       };
@@ -30609,7 +30622,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
       return await action({ run, replies, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),
-        pickListenerCount: () => listeners.size,
+        pickListenerCount: () => listeners.size, waitForPickRetirement,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
@@ -31890,7 +31903,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const at = (text: string, kind: "ordinary" | "angle") => text.indexOf(kind === "ordinary" ? "start:<?>" : "angle(<?>") + 6;
     const choices = order === "ordinary-first" ? [["ordinary", "SeamStart"], ["angle", "PinA"]] as const :
       [["angle", "PinA"], ["ordinary", "SeamStart"]] as const;
-    await setupNative(raw, at(raw, choices[0][0]), "<?>", async ({ doc, editor, host, run, replies, patches, emit, acknowledge, undo, rust, savedPath }) => {
+    await setupNative(raw, at(raw, choices[0][0]), "<?>", async ({ doc, editor, host, run, replies, patches, emit, acknowledge, undo, rust, savedPath, pickListenerCount, waitForPickRetirement }) => {
       const native = doc as unknown as vscode.TextDocument;
       let lastId: number | undefined;
       let expected = raw;
@@ -31915,6 +31928,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(before.some(e=>e.name==="Seam")).toBe(seamReleased);
         expect(before.some(e=>e.name==="SeamRead")).toBe(withLength && seamReleased);
         expect(before.some(e=>e.name==="Read")).toBe(patches.length===1 && order==="angle-first");
+        const idleListenerCount = pickListenerCount();
         await run();
         const result = await vi.waitFor(() => {
           const request = replies().findLast(r => r.type === "referencePickStartRequest");
@@ -31927,8 +31941,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         lastId = result.requestId;
         const patchCount = patches.length+1;
         await emit(result);
+        // The registered receiver starts async graph validation and returns
+        // before the native edit. Wait for this Pick's terminal outcome.
+        const retired = waitForPickRetirement(idleListenerCount);
         await emit({...result,status:"confirmed",resultKind:"geometry",references:[{base:spelling}]});
-        await vi.waitFor(()=>expect(patches).toHaveLength(patchCount));
+        await retired;
+        expect(patches).toHaveLength(patchCount);
         expect(patches.at(-1)).toEqual({from,to,text:spelling});
         expected = expected.slice(0,from)+spelling+expected.slice(to);
         expect(doc.getText()).toBe(expected);
