@@ -282,25 +282,25 @@ ${placement.join("\n")}
   }
 });
 
-it("#2833 retains boolean short-circuiting and does not evaluate an inactive Group", async () => {
-  const source = `nui 1
+it("#2833 evaluates only the reached logical RHS and selected Group", async () => {
+  const source = (active: boolean) => `nui 1
 const Absent: number? = none
 const Present: number? = 4
-point Or = coordinate(x: if (Present != none || 1 / 0 > 0) { 101 } else { 102 }, y: 0)
-point And = coordinate(x: if (none != Absent && 1 / 0 > 0) { 201 } else { 202 }, y: 0)
-if (Absent != none) {
-  group Inactive {
+point Or = coordinate(x: if (${active ? "Absent != none or" : "Present != none ||"} 1 / 0 > 0) { 101 } else { 102 }, y: 0)
+point And = coordinate(x: if (${active ? "none != Present and" : "none != Absent &&"} 1 / 0 > 0) { 201 } else { 202 }, y: 0)
+if (${active ? "Present" : "Absent"} != none) {
+  group Conditional {
     point GroupFailure = coordinate(x: 1 / 0, y: 0)
   }
 }
 `;
   for (const active of [false, true]) {
-    await withProductionEvaluation(active ? source.replace("Absent != none)", "Present != none)") : source,
-      (result, backend) => {
-        const points = [...result.computedGeometry.values()].flatMap(row =>
-          row.kind === "point" ? [[row.name, row.x]] : []);
-        expect(points, backend).toEqual([["Or", 101], ["And", 202]]);
-        expect(result.errors.map(item => item.elementName), backend).toEqual(active ? ["GroupFailure"] : []);
-      });
+    await withProductionEvaluation(source(active), (result, backend) => {
+      const points = [...result.computedGeometry.values()].flatMap(row =>
+        row.kind === "point" ? [[row.name, row.x]] : []);
+      expect(points, backend).toEqual(active ? [] : [["Or", 101], ["And", 202]]);
+      expect(result.errors.map(item => item.elementName).sort(), backend)
+        .toEqual(active ? ["And", "GroupFailure", "Or"] : []);
+    });
   }
 });

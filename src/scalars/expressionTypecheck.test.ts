@@ -937,7 +937,8 @@ describe("typecheckScalarExpression / optional values and coalescing", () => {
       ["1 != none", []],
       ["none == none", []],
       ["value < none", [reference(optionalNumber)]],
-      ["value == none", [reference({ kind: "optional", valueType: { kind: "array", elementType: { kind: "number" } } })]]
+      ["value == none", [reference({ kind: "optional", valueType: { kind: "array", elementType: { kind: "number" } } })]],
+      ["none != value", [reference({ kind: "optional", valueType: { kind: "record", name: "Inks", identity: "record:Inks" } })]]
     ] as const) {
       const checked = check(source, null, refs);
       expect(checked.type, source).toBeNull();
@@ -1215,6 +1216,22 @@ describe("typecheckScalarExpression / poisoned or unresolved references", () => 
     expect(result.type).toBeNull();
     if (result.typed.kind !== "binary") throw new Error("expected binary");
     expect(result.typed.left).toMatchObject({ kind: "reference", bindingId: null, type: null });
+  });
+
+  it("does not infer a type for none opposite an unresolved reference", () => {
+    const resolution = resolutionAt(catalogFor("const a: number = 1"), "Missing", 0);
+    expect(resolution.kind).toBe("undefined");
+    for (const source of ["Missing == none", "(none) != Missing"]) {
+      const checked = check(source, null, [resolution]);
+      const offset = source.indexOf("none");
+      expect(checked.type).toBeNull();
+      expect(checked.diagnostics).toEqual([expect.objectContaining({
+        code: "none-requires-optional-type", span: { start: offset, end: offset + "none".length }
+      })]);
+      if (checked.typed.kind !== "binary") throw new Error("Expected an equality expression");
+      expect(source.startsWith("Missing") ? checked.typed.left : checked.typed.right)
+        .toMatchObject({ kind: "reference", bindingId: null, type: null });
+    }
   });
 
   it("accepts a later reference without a new diagnostic", () => {
