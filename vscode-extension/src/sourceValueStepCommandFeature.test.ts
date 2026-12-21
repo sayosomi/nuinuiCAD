@@ -656,3 +656,98 @@ describe("#2776 registered root Layer visibility Step", () => {
     } finally { feature.dispose(); }
   });
 });
+
+describe("#2845 registered polyline closed Step", () => {
+  const geometry = (call: string) => [
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+    "point C = coordinate(x: 10, y: 10)", "line AB = segment(start: A, end: B)",
+    "line BC = segment(start: B, end: C)", "line CA = segment(start: C, end: A)",
+    "const Flag: boolean = true", `line Border = ${call} // preserve`
+  ];
+  const polyline = (value: string) => `polyline(points: [A, B, C], closed: ${value})`;
+
+  it.each([
+    { scope: "module", old: "true", saved: false, outcome: "edit" },
+    { scope: "nested", old: "false", saved: false, outcome: "edit" },
+    { scope: "nested", old: "true", saved: true, outcome: "edit" },
+    { scope: "nested", old: "false", saved: true, outcome: "edit" },
+    { scope: "nested", old: "true", saved: true, outcome: "stale graph" },
+    { scope: "nested", old: "true", saved: true, outcome: "stale Source" },
+    { scope: "nested", old: "true", saved: true, outcome: "stale selection" },
+    { scope: "nested", old: "Flag", saved: false, outcome: "refuse" },
+    { scope: "nested", old: "1", saved: false, outcome: "refuse" },
+    { scope: "nested", old: "true", saved: false, outcome: "refuse", call: polyline("false, closed: true") },
+    { scope: "if", old: "true", saved: false, outcome: "refuse" },
+    { scope: "loop", old: "true", saved: false, outcome: "refuse" },
+    { scope: "nested", old: "true", saved: false, outcome: "refuse", call: "join(paths: [AB, BC, CA], closed: true)" },
+    { scope: "nested", old: "true", saved: false, outcome: "refuse", call: "offset(sources: [AB, BC, CA], distance: 1, closed: true)" },
+    { scope: "root", old: "true", saved: false, outcome: "edit" },
+    { scope: "example", old: "false", saved: false, outcome: "edit" }
+  ])("uses the exact Source target in $scope ($old, saved=$saved, $outcome, $call)", async ({
+    scope, old, saved, outcome, call = polyline(old)
+  }) => {
+    const body = geometry(call);
+    const normalizedSource = [
+      "nui 1",
+      ...(saved ? ['import "./dep.nui" as lib', "instance Neighbor = lib::Neighbor()"] : []),
+      ...({
+        root: body,
+        example: ["example {", ...body, "}"],
+        module: ["module Ear() {", ...body, "}", "example {", "instance Own = Ear()", "}"],
+        nested: ["module Ear() {", "group Seam {", "group Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
+        if: ["module Ear() {", "if (true) {", "group Box {", ...body, "}", "}", "}", "example {", "instance Own = Ear()", "}"],
+        loop: ["module Ear() {", "for i in range(min: 0, max: 1, step: 1) {", ...body, "}", "}", "example {", "instance Own = Ear()", "}"]
+      }[scope] ?? [])
+    ].join("\n");
+    const source = normalizedSource.replaceAll("\n", "\r\n");
+    const tokenStart = source.lastIndexOf(`closed: ${old}`) + "closed: ".length;
+    const { editor, document, source: currentSource } = createEditor(source, tokenStart + 1);
+    const session = createLanguageAnalysisSession(source);
+    const root = documentIdFromHost(document.uri.toString());
+    const graph = saved ? await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: root, normalizedSource, sourceRevision: 43 },
+      declarationContributors: [moduleDeclarationContributor],
+      loader: { async loadSavedDependency() {
+        return { status: "loaded", snapshot: {
+          kind: "dependency-saved", documentId: documentIdFromHost("file:///tmp/dep.nui"),
+          savedSourceFingerprint: savedSourceFingerprintFromHost("2845-dep"),
+          normalizedSource: "nui 1\nexport module Neighbor() {\npoint Different = coordinate(x: 40, y: 50)\n}"
+        } };
+      } }
+    }) : null;
+    const artifact = graph?.nodes.get(root)?.artifact;
+    const compiled = graph && artifact ? compileDslDocument(normalizedSource, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 43,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+    }) : null;
+    if (saved) expect(compiled?.diagnostics).toEqual([]);
+    const graphAuthorityFor = vi.fn(async () => {
+      if (outcome === "stale Source") document.version++;
+      if (outcome === "stale selection") editor.selections = [cursor(0)];
+      return compiled ? {
+        semantic: { compiled, sourceRevision: 43, sourceText: normalizedSource },
+        isCurrent: () => outcome !== "stale graph"
+      } : null;
+    });
+    mocks.activeTextEditor = editor;
+    const feature = registerVscodeSourceValueStepFeature({ languageAnalysisSessionFor: () => session, graphAuthorityFor });
+    try {
+      const command = old === "true" ? VSCODE_SOURCE_VALUE_STEP_BACKWARD_KEYBINDING_COMMAND_ID :
+        VSCODE_SOURCE_VALUE_STEP_FORWARD_COMMAND_ID;
+      await mocks.commands.get(command)?.();
+      if (saved) expect(graphAuthorityFor).toHaveBeenCalledExactlyOnceWith(document);
+      if (outcome === "edit") {
+        const next = old === "true" ? "false" : "true";
+        expect(currentSource()).toBe(source.slice(0, tokenStart) + next + source.slice(tokenStart + old.length));
+        expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+        expect(editor.selection).toMatchObject({ start: { offset: tokenStart }, end: { offset: tokenStart + next.length } });
+      } else {
+        expect(currentSource()).toBe(source);
+        expect(editor.edit).not.toHaveBeenCalled();
+      }
+      expect(mocks.executeCommand.mock.calls.filter(([id]) => id !== "setContext")).toEqual([]);
+    } finally {
+      feature.dispose();
+    }
+  });
+});
