@@ -382,7 +382,7 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     expect(loops).toHaveLength(7);
     for (const result of [reference, rust]) {
       for (const [index, expected] of [
-        [0, [7, 23]], [1, [23, 7]], [2, []], [3, [7, 7]], [4, [null, null]], [5, [93, 23]], [6, [7, 23]]
+        [0, [7, 23]], [1, [23, 7]], [2, []], [3, [7, 7]], [4, [7, 23]], [5, [93, 23]], [6, [7, 23]]
       ] as const) {
         const mark = fixture.elements.find(element => element.parentGroupId === loops[index]?.id && element.type === "freePoint");
         if (!mark) throw new Error("missing exact Module loop body");
@@ -392,13 +392,8 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
             return point?.kind === "point" ? point.x : null;
           })).toEqual(expected);
       }
-      // This pre-existing Record alias has no backing field slot. The new
-      // authority preserves the failure and the atomic publication boundary.
-      expect(result.errors).toHaveLength(1);
-      expect(result.errors[0]).toMatchObject({ elementName: "[item=0] Mark", missingDependencyId: expect.stringMatching(/^record-field-binding:/) });
-      const failedMark = fixture.elements.find(element => element.parentGroupId === loops[4]?.id && element.type === "freePoint");
-      expect(result.forGroupGeneratedRows.filter(row => row.templateElementId === failedMark?.id)
-        .map(row => row.generatedElementId)).toContain(result.errors[0]?.elementId);
+      // #2533 resolves ViaAlias without relaxing the per-call validation below.
+      expect(result.errors).toEqual([]);
     }
     const wire = buildRustEvaluationInput(fixture.elements, options);
     const owners = wire.elements.filter(element => element.type === "forGroup");
@@ -420,7 +415,8 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     requiredLiteral(reversed).members.reverse();
     await expect(rustStdio.evaluateInput(reversed)).rejects.toThrow();
     const proof = wire.bindingVersions?.moduleRequiredRecordCallerAuthority;
-    expect(proof).toHaveLength(6);
+    expect(proof?.filter(caller => caller.sourceValueId.startsWith("statement:typedDeclaration:"))).toHaveLength(6);
+    expect(proof?.filter(caller => caller.sourceValueId.startsWith("record-iteration-fields:"))).toHaveLength(1);
     expect(proof?.filter(caller => caller.sourceValueId === first.targetValueId)).toHaveLength(1);
     const mutatedDuplicate = structuredClone(wire);
     const repeatedMembers = requiredLiteral(mutatedDuplicate).members;

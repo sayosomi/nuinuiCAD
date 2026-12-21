@@ -493,6 +493,48 @@ export const scalarRecordFieldPaths = (
     })) : [];
   });
 
+const localRecordAliasTarget = (
+  analysis: RecordSemanticAnalysis,
+  sourceNamespace: SourceLexicalNamespaceIndex,
+  value: RecordValueSemantic
+): RecordValueSemantic | undefined => {
+  if (!value.reference || value.reference.targetTypeIdentity !== value.typeIdentity) return undefined;
+  const path = parseDslReferenceToken(value.reference.name);
+  const lookup = path.absolute
+    ? resolveSourceLexicalPath(sourceNamespace, value.statementIndex, path)
+    : resolveSourceLexicalDeclaration(sourceNamespace, value.statementIndex, value.reference.name);
+  if (lookup.kind !== "resolved" || lookup.declaration.kind !== "recordValue") return undefined;
+  const target = analysis.valuesByStatementIndex.get(lookup.declaration.statementIndex);
+  return target?.typeIdentity === value.typeIdentity ? target : undefined;
+};
+
+/** Internal field view for the proven ordinary direct-number iteration route. */
+export const directNumericRecordIterationValueIdFor = (sourceValueId: string): string =>
+  `record-iteration-fields:${encodeIdentityTuple([sourceValueId])}`;
+
+/** A required root literal member can borrow an already-resolved constructor's
+ * direct number field slots. Only a single ordinary alias is proved here. */
+export const canonicalDirectRecordArrayMember = (
+  sourceNamespace: SourceLexicalNamespaceIndex,
+  collection: import("../dsl/geometryArraySemanticAnalysis").GenericArrayValueSemantic,
+  member: RecordValueSemantic
+): RecordValueSemantic | undefined => {
+  const analysis = sourceNamespace.recordSemanticAnalysis;
+  const scopes = sourceNamespace.scopeIndex;
+  const type = collection.declaredValueType;
+  if (!analysis || collection.ownerModuleDefinitionStatementIndex !== null ||
+      scopes.scopeOfStatement.get(collection.statementIndex) !== scopes.rootScopeId ||
+      type.kind !== "array" || type.elementType.kind !== "record" ||
+      !member.typeIdentity || type.elementType.identity !== member.typeIdentity ||
+      collection.value?.kind !== "literal" || member.declaredValueType?.kind !== "record" ||
+      !member.reference || member.constructor || member.inlineCollectionMember) return undefined;
+  const path = parseDslReferenceToken(member.reference.name);
+  if (path.absolute || path.segments.length !== 1) return undefined;
+  const target = localRecordAliasTarget(analysis, sourceNamespace, member);
+  return target?.constructor && target.declaredValueType?.kind === "record" &&
+    !target.inlineCollectionMember && !target.reference ? target : undefined;
+};
+
 export const planRecordScalarLowering = ({
   analysis,
   sourceNamespace,
@@ -810,21 +852,13 @@ export const planRecordScalarLowering = ({
       continue;
     }
 
-    if (value.reference?.targetTypeIdentity === value.typeIdentity) {
-      const path = parseDslReferenceToken(value.reference.name);
-      const lookup = path.absolute
-        ? resolveSourceLexicalPath(sourceNamespace, value.statementIndex, path)
-        : resolveSourceLexicalDeclaration(sourceNamespace, value.statementIndex, value.reference.name);
-      if (lookup.kind === "resolved" && lookup.declaration.kind === "recordValue") {
-        const target = analysis.valuesByStatementIndex.get(lookup.declaration.statementIndex);
-        const targetBindings = target ? fieldBindingIdsByValueStatementId.get(target.statementId) : undefined;
-        if (target?.typeIdentity === value.typeIdentity && targetBindings) {
-          fieldBindingIdsByValueStatementId.set(value.statementId, targetBindings);
-          const targetPathBindings = fieldBindingIdsByAccessPathByValueStatementId.get(target.statementId);
-          if (targetPathBindings) fieldBindingIdsByAccessPathByValueStatementId.set(value.statementId, targetPathBindings);
-          continue;
-        }
-      }
+    const target = localRecordAliasTarget(analysis, sourceNamespace, value);
+    const targetBindings = target && fieldBindingIdsByValueStatementId.get(target.statementId);
+    if (target && targetBindings) {
+      fieldBindingIdsByValueStatementId.set(value.statementId, targetBindings);
+      const targetPathBindings = fieldBindingIdsByAccessPathByValueStatementId.get(target.statementId);
+      if (targetPathBindings) fieldBindingIdsByAccessPathByValueStatementId.set(value.statementId, targetPathBindings);
+      continue;
     }
 
     const externalAlias = additionalRecordValueResolver?.(value) ?? null;

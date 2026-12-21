@@ -2679,6 +2679,18 @@ pub(crate) fn validate_binding_versions_payload(
                         .filter(|order| order.is_finite() && *order >= 0.0 && *order < exit_source_order as f64).ok_or_else(invalid)?;
                     let expected_fields = witness.get("numericFields").and_then(Value::as_array)
                         .filter(|fields| !fields.is_empty()).ok_or_else(invalid)?;
+                    let iteration_source = element.get("iterationSourceValueId").and_then(Value::as_str).ok_or_else(invalid)?;
+                    let direct_view = format!("record-iteration-fields:{}", encode(&[caller_id]));
+                    let uses_direct_view = iteration_source == direct_view;
+                    let has_carry = element.get("carries").and_then(Value::as_array).is_some_and(|entries| !entries.is_empty())
+                        || immutable_for_groups.get(&owner_statement_id).is_some_and(|plan|
+                            !plan.carries.is_empty() || !plan.geometry_carries.is_empty() ||
+                            !plan.collection_carries.is_empty() || !plan.geometry_collection_carries.is_empty());
+                    if iteration_source != parameter_id &&
+                        (!uses_direct_view || has_carry || projection.get("optionalMemberValueIds").is_some()) {
+                        return Err(invalid());
+                    }
+                    let selected_literal_id = if uses_direct_view { iteration_source } else { caller_id };
                     if owner_statement_id != format!("module-owner:{tuple}")
                         || iteration_binding_id != format!("module-iteration:{tuple}")
                         || scope_id != format!("module-instance-scope:{}", encode(&[path, &format!("for:{authored_loop}")]))
@@ -2686,7 +2698,6 @@ pub(crate) fn validate_binding_versions_payload(
                         || id != format!("module-runtime:{}", encode(&["moduleBody", path, authored_loop]))
                         || element.get("parentGroupId").and_then(Value::as_str) != Some(format!("module-runtime:{}", encode(&["moduleInstance", path])).as_str())
                         || parameter_id != format!("module-collection:{}", encode(&[path, &parameter_tail]))
-                        || element.get("iterationSourceValueId").and_then(Value::as_str) != Some(parameter_id)
                         || element.get("iterationSource").and_then(Value::as_str) != Some(get("source")?)
                         || element.get("iterationSourceOrder").and_then(Value::as_f64) != Some(source_order)
                         || projection.get("typeIdentity").and_then(Value::as_str) != Some(nominal)
@@ -2695,10 +2706,11 @@ pub(crate) fn validate_binding_versions_payload(
                     {
                         return Err(invalid());
                     }
-                    // Root projection checks still validate the actual literal and the same
-                    // canonical field identifiers; only the verified parameter edge is followed.
+                    // The authored parameter edge still has to prove the raw
+                    // caller; only this ordinary consumer can use its paired
+                    // direct-number view. Ordered consumers keep the raw edge.
                     let mut caller = (*element).clone();
-                    caller.as_object_mut().ok_or_else(invalid)?.insert("iterationSourceValueId".into(), Value::String(caller_id.to_owned()));
+                    caller.as_object_mut().ok_or_else(invalid)?.insert("iterationSourceValueId".into(), Value::String(selected_literal_id.to_owned()));
                     let module_members = if projection.get("optionalMemberValueIds").is_some() {
                         let (member_nominal, members) = module_optional_callers.get(caller_id).ok_or_else(invalid)?;
                         if *member_nominal != nominal { return Err(invalid()); }
@@ -2710,29 +2722,57 @@ pub(crate) fn validate_binding_versions_payload(
                         &mut optional_record_authority, module_members, &record_map_binders,
                     )?;
                     if module_members.is_none() {
-                        let (member_nominal, member_ids) = module_required_callers.get(caller_id).ok_or_else(invalid)?;
-                        let Some(ValidatedScalarProgramCollectionValue::Literal(members)) = collection_values.iter()
-                            .find(|node| node.value_id == caller_id).map(|node| &node.value) else { return Err(invalid()); };
-                        if *member_nominal != nominal || member_ids.len() != members.len() {
-                            return Err(invalid());
-                        }
-                        for (member_id, member) in member_ids.iter().zip(members) {
-                            let ValidatedScalarProgramCollectionMember::Record { fields, .. } = member else {
-                                return Err(invalid());
-                            };
-                            if decoded.fields.iter().any(|(_, field)| {
-                                let index = field.field_index.to_string();
-                                let expected = format!("record-field-binding:{}", encode(&[member_id, nominal, &index]));
-                                !fields.iter().any(|candidate| {
-                                    candidate.binding_id == expected
-                                        && record_field_path_matches(&candidate.record_statement_id, candidate.field_index,
-                                            candidate.field_path.as_deref(), field)
-                                })
-                            }) {
+                        let validate_caller = |value_id: &str| -> Result<_, ScalarPayloadIssue> {
+                            let (member_nominal, member_ids) = module_required_callers.get(value_id).ok_or_else(invalid)?;
+                            let Some(ValidatedScalarProgramCollectionValue::Literal(members)) = collection_values.iter()
+                                .find(|node| node.value_id == value_id).map(|node| &node.value) else { return Err(invalid()); };
+                            if *member_nominal != nominal || member_ids.len() != members.len() {
                                 return Err(invalid());
                             }
-                        }
+                            for (member_id, member) in member_ids.iter().zip(members) {
+                                let ValidatedScalarProgramCollectionMember::Record { fields, .. } = member else {
+                                    return Err(invalid());
+                                };
+                                if decoded.fields.iter().any(|(_, field)| {
+                                    let index = field.field_index.to_string();
+                                    let expected = format!("record-field-binding:{}", encode(&[member_id, nominal, &index]));
+                                    !fields.iter().any(|candidate| {
+                                        candidate.binding_id == expected
+                                            && record_field_path_matches(&candidate.record_statement_id, candidate.field_index,
+                                                candidate.field_path.as_deref(), field)
+                                    })
+                                }) {
+                                    return Err(invalid());
+                                }
+                            }
+                            Ok(members)
+                        };
+                        let authored_members = validate_caller(caller_id)?;
                         used_module_required_callers.insert(caller_id);
+                        if uses_direct_view {
+                            let projected_members = validate_caller(selected_literal_id)?;
+                            if authored_members.len() != projected_members.len() {
+                                return Err(invalid());
+                            }
+                            for (authored, projected) in authored_members.iter().zip(projected_members) {
+                                let (
+                                    ValidatedScalarProgramCollectionMember::Record { type_identity: authored_type, fields: authored },
+                                    ValidatedScalarProgramCollectionMember::Record { type_identity: projected_type, fields: projected },
+                                ) = (authored, projected) else { return Err(invalid()); };
+                                if authored_type != nominal || projected_type != nominal || authored.len() != projected.len()
+                                    || authored.iter().zip(projected).any(|(a, p)| {
+                                        let direct_number = a.r#type == ScalarType::Number
+                                            && a.record_statement_id == nominal
+                                            && a.field_path.as_ref().map_or(true, |path| path.len() == 1);
+                                        a.record_statement_id != p.record_statement_id || a.field_index != p.field_index
+                                            || a.r#type != p.r#type || a.field_path != p.field_path
+                                            || (!direct_number && a.binding_id != p.binding_id)
+                                    }) {
+                                    return Err(invalid());
+                                }
+                            }
+                            used_module_required_callers.insert(selected_literal_id);
+                        }
                     }
                     let seen: HashSet<_> = decoded.fields.iter().map(|(_, field)| field.field_index).collect();
                     let requested: HashSet<_> = expected_fields.iter().filter_map(Value::as_u64).map(|index| index as usize).collect();

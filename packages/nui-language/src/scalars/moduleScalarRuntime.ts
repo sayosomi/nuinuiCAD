@@ -99,6 +99,8 @@ import { collidingChildRootStage, type TransformationRecipe } from "../dsl/trans
 import { effectiveElementActivityById } from "../model/elementActivity";
 import { readableRecordFields, type RecordFieldIdentity, type RecordSemanticAnalysis, type RecordDefinitionSemantic } from "../dsl/recordSemanticAnalysis";
 import {
+  canonicalDirectRecordArrayMember,
+  directNumericRecordIterationValueIdFor,
   planRecordScalarLowering,
   recordScalarBindingIdFor,
   recordScalarBindingIdForPath,
@@ -3812,10 +3814,13 @@ export const compileModuleScalarRuntime = ({
   const moduleRecordReads = new Map<ElementId, {
     callerSourceValueId: string;
     parameterIndex: number;
+    directNumericIterationValueId?: string;
     optionalMemberValueIds?: readonly string[];
     fields: Map<number, NonNullable<NonNullable<MaterializedForGroupCollectionSource["iterationRecordProjection"]>["fields"]>[number]>;
   }>();
   const requiredModuleRecordCallers = new Map<string, ModuleRequiredRecordCallerAuthority>();
+  const authoredLiteralIds = new Set(documentScalarProgram?.collectionValues?.flatMap(node =>
+    node.kind === "literal" ? [node.valueId] : []) ?? []);
   const optionalModuleRecordCallers = new Map<string, ModuleOptionalRecordCallerAuthority>();
   const optionalModuleRecordConsumerOwners = new Map<ElementId, ElementId>();
   const moduleRecordSeeds: BindingSeed[] = [];
@@ -3883,22 +3888,36 @@ export const compileModuleScalarRuntime = ({
         const runtime = bodyRuntimeEntry(context, loopBody);
         const iteration = context.iterations.get(loopBody.statementId);
         if (!runtime || !iteration) continue;
-        if (!optional && !requiredModuleRecordCallers.has(value.targetValueId)) {
-          const memberStatementIds = source.value.members.map(member => {
+        const callerSourceValueId = value.targetValueId;
+        const numericIterationValueId = directNumericRecordIterationValueIdFor(callerSourceValueId);
+        const useNumericIterationView = !optional && !loop.forCarries?.length &&
+          authoredLiteralIds.has(numericIterationValueId);
+        if (!optional && (!requiredModuleRecordCallers.has(callerSourceValueId) ||
+            (useNumericIterationView && !requiredModuleRecordCallers.has(numericIterationValueId)))) {
+          const sourceMembers = source.value.members.map(member => {
             if (member.target.kind !== "recordValue") return null;
-            const analysis = sourceNamespace?.recordSemanticAnalysis;
-            const resolved = analysis?.valuesByStatementId.get(member.target.statementId);
-            return resolved && resolved.typeIdentity === nominal.identity ? resolved.statementId : null;
+            const resolved = sourceNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(member.target.statementId);
+            return resolved && resolved.typeIdentity === nominal.identity ? resolved : null;
           });
-          if (memberStatementIds.some(id => id === null)) continue;
-          requiredModuleRecordCallers.set(value.targetValueId, {
-            sourceValueId: value.targetValueId, typeIdentity: nominal.identity,
-            memberStatementIds: memberStatementIds.filter(id => id !== null)
+          if (sourceMembers.some(member => member === null)) continue;
+          const members = sourceMembers.filter(member => member !== null);
+          requiredModuleRecordCallers.set(callerSourceValueId, {
+            sourceValueId: callerSourceValueId, typeIdentity: nominal.identity,
+            memberStatementIds: members.map(member => member.statementId)
           });
+          if (useNumericIterationView && sourceNamespace) {
+            requiredModuleRecordCallers.set(numericIterationValueId, {
+              sourceValueId: numericIterationValueId, typeIdentity: nominal.identity,
+              memberStatementIds: members.map(member =>
+                canonicalDirectRecordArrayMember(sourceNamespace, source, member)?.statementId ?? member.statementId)
+            });
+          }
         }
         const bindingId = moduleRecordCollectionBinderFieldIdForPath([], iteration.id, [target.field]);
         const admitted = moduleRecordReads.get(runtime.elementId) ?? {
-          callerSourceValueId: value.targetValueId, parameterIndex: parameter.parameterIndex, fields: new Map(), ...(optionalMemberValueIds ? { optionalMemberValueIds } : {})
+          callerSourceValueId, parameterIndex: parameter.parameterIndex, fields: new Map(),
+          ...(useNumericIterationView ? { directNumericIterationValueId: numericIterationValueId } : {}),
+          ...(optionalMemberValueIds ? { optionalMemberValueIds } : {})
         };
         if (optional) {
           const consumerRuntime = bodyRuntimeEntry(context, body);
@@ -9752,7 +9771,10 @@ export const compileModuleScalarRuntime = ({
     }
     const fields = typeIdentity && recordRead && iteration ? [...recordRead.fields.values()] : undefined;
     if (fields && typeIdentity && recordRead && iteration) {
-      if (!recordRead.optionalMemberValueIds) usedRequiredModuleRecordCallers.add(recordRead.callerSourceValueId);
+      if (!recordRead.optionalMemberValueIds) {
+        usedRequiredModuleRecordCallers.add(recordRead.callerSourceValueId);
+        if (recordRead.directNumericIterationValueId) usedRequiredModuleRecordCallers.add(recordRead.directNumericIterationValueId);
+      }
       moduleRecordIterationAuthority.push({
         elementId: entry.runtimeElementId, ownerId: moduleOwnerIdFor(context.path, body.statementId),
         iterationBindingId: iteration.id, parameterValueId: iterationSourceValueId,
@@ -9764,7 +9786,7 @@ export const compileModuleScalarRuntime = ({
       });
     }
     materializedForGroupCollectionSourcesByElementId.set(entry.runtimeElementId, {
-      iterationSourceValueId,
+      iterationSourceValueId: recordRead?.directNumericIterationValueId ?? iterationSourceValueId,
       iterationSourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
       iterationElementValueType: wholeRecordNominal ?? valueType.elementType,
       ...(fields && typeIdentity ? { iterationRecordProjection: { typeIdentity, fields, ...(recordRead?.optionalMemberValueIds ? { optionalMemberValueIds: recordRead.optionalMemberValueIds } : {}) } } : {}),
