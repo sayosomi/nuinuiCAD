@@ -53,6 +53,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "src/vscode/VSCodeApp.test.tsx"),
   resolve(repositoryRoot, "test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),
   resolve(repositoryRoot, "test/rootTransformationMeasurementRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/moduleConditionalTransformationRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1649ConstExtend.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1410HighOrderLineAngleRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleCollectionCarryRust.integration.test.ts"),

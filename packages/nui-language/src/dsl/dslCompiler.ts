@@ -1592,6 +1592,17 @@ const compileModuleTransformationRecipes = ({
     for (const recipe of lowered) {
       const sourceRecipe = sourceRecipesByDefinition.get(definitionKey(definition))?.get(transformationRecipeIdentity(recipe));
       const position = definitionBodyIndexes.indexOf(recipe.sourceStatementIndex);
+      const guards: NonNullable<TransformationRecipe["runtimeConditionalGuards"]>[number][] = [];
+      let enclosing = statements[recipe.sourceStatementIndex]?.enclosing;
+      while (enclosing && enclosing.statementIndex !== definition.statementIndex) {
+        const controller = statements[enclosing.statementIndex];
+        if (!controller) break;
+        const controllerId = runtimeSourceElementIds.get(enclosing.statementIndex);
+        if (controllerId && statementTypeOf(controller) === "conditionalGroup") {
+          guards.unshift({ controllerId, branch: enclosing.branch });
+        }
+        enclosing = controller.enclosing;
+      }
       runtimeRecipes.push({
         ...recipe,
         id: encodeIdentityTuple(["module-transformation", ...(instanceEntry.runtimeInstancePath ?? instanceEntry.instancePath), recipe.id]),
@@ -1604,6 +1615,7 @@ const compileModuleTransformationRecipes = ({
               instanceEntry.runtimeInstancePath ?? instanceEntry.instancePath
             ) }
           : {}),
+        ...(guards.length ? { runtimeConditionalGuards: guards } : {}),
         runtimeSourceOrder: instanceEntry.executionUnitStatementIndex + (Math.max(0, position) + 1) / bodySpan
       });
     }

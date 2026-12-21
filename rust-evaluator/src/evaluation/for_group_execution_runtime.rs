@@ -373,6 +373,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     },
                     state,
                     Some(&current_child_ancestor_element_id_map),
+                    self.conditional_group_states,
                 );
                 Ok(outcome)
             },

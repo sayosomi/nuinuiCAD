@@ -4380,6 +4380,37 @@ export const evaluateElements = (
     }
   };
 
+  const transformationTargetInput = (target: RuntimeRecipeTarget): ComputedGeometry | undefined => {
+    const path = target.stagePath;
+    if (path.length === 0 || (path.length === 1 && path[0] === "final")) return computedGeometry.get(target.runtimeOwnerId);
+    if (path.length === 1 && path[0] === "base") return baseTransformationGeometry.get(target.runtimeOwnerId);
+    return transformationStageGeometry.get(transformationStageKey(target.runtimeOwnerId, undefined, path));
+  };
+
+  // An inactive recipe publishes exactly the same checkpoints as an active
+  // one, but with its input instead of reading arguments or invoking a kernel.
+  const publishTransformationTarget = (
+    recipe: TransformationRecipe, recipeIndex: number, target: RuntimeRecipeTarget, output: ComputedGeometry,
+    observe?: (key: string, geometry: ComputedGeometry) => void
+  ) => {
+    const publish = (stagePath: readonly string[], observable = true) => {
+      const key = transformationStageKey(target.runtimeOwnerId, undefined, stagePath);
+      const geometry = structuredClone(output);
+      transformationStageGeometry.set(key, geometry);
+      if (observable) observe?.(key, geometry);
+    };
+    if (recipe.stageName) {
+      const alias = `$recipe-prefix:${recipe.id}`;
+      if (target.stagePath.length === 0 && transformationPlanByRecipeIndex.get(recipeIndex)?.outputStages.some(
+        stage => stage.ownerId === target.ownerId && stage.stagePath.length === 1 && stage.stagePath[0] === alias
+      )) publish([alias]);
+      publish([...target.stagePath, recipe.stageName]);
+      publish([...target.stagePath, recipe.stageName, "final"], isLineLikeGeometry(output));
+    } else if (target.stagePath.length > 0) {
+      publish([...target.stagePath, "final"], false);
+    }
+  };
+
   const executeTransformationInvocation = (
     recipe: TransformationRecipe,
     recipeIndex: number,
@@ -4392,13 +4423,7 @@ export const evaluateElements = (
     if (targets.length === 0) return;
     const inputByRuntimeId = new Map<ElementId, ComputedGeometry>();
     for (const target of targets) {
-      const input = target.stagePath.length === 0 || (target.stagePath.length === 1 && target.stagePath[0] === "final")
-        ? computedGeometry.get(target.runtimeOwnerId)
-        : target.stagePath[0] === "base" && target.stagePath.length === 1
-          ? baseTransformationGeometry.get(target.runtimeOwnerId)
-          : transformationStageGeometry.get(
-              transformationStageKey(target.runtimeOwnerId, undefined, target.stagePath)
-            );
+      const input = transformationTargetInput(target);
       if (!input) {
         recipeError(recipe, target, `transformation target「${target.source}」の stage geometry は利用できません。`);
         return;
@@ -4553,34 +4578,10 @@ export const evaluateElements = (
     for (const target of targets) {
       const output = computedGeometry.get(target.runtimeOwnerId);
       if (!output) continue;
-      if (recipe.stageName) {
-        const alias = `$recipe-prefix:${recipe.id}`;
-        const publishesAlias = target.stagePath.length === 0 && transformationPlanByRecipeIndex.get(recipeIndex)?.outputStages.some(
-          stage => stage.ownerId === target.ownerId && stage.stagePath.length === 1 && stage.stagePath[0] === alias
-        );
-        if (publishesAlias) {
-          const key = transformationStageKey(target.runtimeOwnerId, undefined, [alias]);
-          const geometry = structuredClone(output);
-          transformationStageGeometry.set(key, geometry);
-          checkpoints?.push({ key, geometry });
-        }
-        const key = transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, recipe.stageName]);
-        const geometry = structuredClone(output);
-        transformationStageGeometry.set(key, geometry);
-        checkpoints?.push({ key, geometry });
-        const finalKey = transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, recipe.stageName, "final"]);
-        const final = structuredClone(output);
-        transformationStageGeometry.set(finalKey, final);
-        if (checkpoints && isLineLikeGeometry(output)) {
-          checkpoints.push({ key: finalKey, geometry: final });
-          terminalTargets++;
-        }
-      } else if (target.stagePath.length > 0) {
-        transformationStageGeometry.set(
-          transformationStageKey(target.runtimeOwnerId, undefined, [...target.stagePath, "final"]),
-          structuredClone(output)
-        );
-      }
+      publishTransformationTarget(recipe, recipeIndex, target, output, checkpoints
+        ? (key, geometry) => { checkpoints.push({ key, geometry }); }
+        : undefined);
+      if (recipe.stageName && checkpoints && isLineLikeGeometry(output)) terminalTargets++;
     }
     if (checkpoints && observed && selected && terminalTargets === selected.targets.length) {
       inspection?.accept(observed.frame, true);
@@ -4596,13 +4597,20 @@ export const evaluateElements = (
   };
 
   const executeTransformationRecipe = (recipe: TransformationRecipe, recipeIndex: number,
-    scope?: ReadonlyMap<ElementId, ElementId>, bindingLookup?: (bindingId: BindingId) => ScalarEvaluation) => {
+    scope?: ReadonlyMap<ElementId, ElementId>, bindingLookup?: (bindingId: BindingId) => ScalarEvaluation, skipped = false) => {
     const completed = completedTransformationTargets.get(recipeIndex) ?? new Set<ElementId>();
     const expandedTargets = recipe.targets.map((target) => runtimeTargetsFor(recipe, target, scope)
       .filter(target => !completed.has(target.runtimeOwnerId)));
     if (expandedTargets.some((targets) => targets.length === 0)) return;
     const invoke = (targets: readonly RuntimeRecipeTarget[]) => {
-      executeTransformationInvocation(recipe, recipeIndex, targets, bindingLookup);
+      if (!skipped) {
+        executeTransformationInvocation(recipe, recipeIndex, targets, bindingLookup);
+      } else {
+        for (const target of targets) {
+          const input = transformationTargetInput(target);
+          if (input) publishTransformationTarget(recipe, recipeIndex, target, input);
+        }
+      }
       for (const target of targets) completed.add(target.runtimeOwnerId);
       completedTransformationTargets.set(recipeIndex, completed);
     };
@@ -4708,7 +4716,7 @@ export const evaluateElements = (
       );
     });
   };
-  const transformationRecipeReady = (recipeIndex: number, recipe: TransformationRecipe, scope?: ReadonlyMap<ElementId, ElementId>, bindingLookup?: (bindingId: BindingId) => ScalarEvaluation): boolean => {
+  const transformationRecipeReady = (recipeIndex: number, recipe: TransformationRecipe, scope?: ReadonlyMap<ElementId, ElementId>, bindingLookup?: (bindingId: BindingId) => ScalarEvaluation, skipped = false): boolean => {
     const plan = transformationPlanByRecipeIndex.get(recipeIndex);
     if (plan) {
       if (plan.predecessorRecipeIndices.some((priorIndex) => !completedTransformationRecipeIndices.has(priorIndex) &&
@@ -4717,14 +4725,14 @@ export const evaluateElements = (
           return !runtimeId || !completedTransformationTargets.get(priorIndex)?.has(runtimeId);
         })))) return false;
       if (plan.prerequisites.some((dependency) => !transformationDependencyAvailable(dependency, scope))) return false;
-      if (plan.argumentDependencies.some(dependency => {
+      if (!skipped && plan.argumentDependencies.some(dependency => {
         if (transformationDependencyAvailable(dependency, scope)) return false;
         const id = scope?.get(dependency.ownerId) ?? dependency.ownerId;
         // A completed drawable with no base has a terminal dependency error.
         // Let Move's normal evaluator report it instead of waiting indefinitely.
         return recipe.construction !== "move" || !completedElementIds.has(id) || baseTransformationGeometry.has(id);
       })) return false;
-      for (const occurrence of plan.geometryValuePrerequisites ?? []) {
+      for (const occurrence of skipped ? [] : plan.geometryValuePrerequisites ?? []) {
         const key = geometryValueOccurrenceKey(occurrence);
         const entry = lazyFrameGeometryValues.get(key);
         if (entry && bindingLookup) {
@@ -4740,7 +4748,7 @@ export const evaluateElements = (
         }
         if (!computedGeometryValues.has(key)) return false;
       }
-      if (plan.scalarPrerequisites.some((bindingId) => {
+      if (!skipped && plan.scalarPrerequisites.some((bindingId) => {
         if (!bindingLookup && endpointIsReady(`binding:${bindingId}`)) return false;
         const value = (bindingLookup ?? scalarBindingResolver?.resolveBinding)?.(bindingId);
         return !value || (value.status === "error" && value.issueCode === "evaluation-binding-unavailable");
@@ -4781,9 +4789,42 @@ export const evaluateElements = (
         if (scope && (recipe.targets.some(target => !scope.has(target.ownerId)) ||
           recipe.targets.some(target => runtimeTargetsFor(recipe, target, scope).length === 0) ||
           recipe.targets.every(target => completedTransformationTargets.get(recipeIndex)?.has(scope.get(target.ownerId)!)))) continue;
+        let skipped = false;
+        let waiting = false;
+        for (const guard of recipe.runtimeConditionalGuards ?? []) {
+          const id = scope?.get(guard.controllerId) ?? guard.controllerId;
+          const branch = conditionalGroupStates.get(id);
+          if (branch === undefined || branch === null) {
+            waiting = true;
+            break;
+          }
+          if (branch !== guard.branch) {
+            skipped = true;
+            break;
+          }
+        }
+        if (waiting) {
+          // Controllers within loops exist only inside their generated frame.
+          // Retire the aggregate recipe only after every generated target has
+          // its receipt; the global scheduler must never replay a frame.
+          const completed = completedTransformationTargets.get(recipeIndex);
+          if (!scope && recipe.targets.every(target => {
+            if (target.occurrenceIndex !== undefined || !generatedOwnerIds.has(target.ownerId) ||
+                !generatedOwnerGroupsResolved(target.ownerId)) return false;
+            const rows = forGroupGeneratedRows.filter(row => row.templateElementId === target.ownerId);
+            const expected = forGroupExpectedOccurrenceCountByTemplateId.get(target.ownerId);
+            if (expected === undefined || rows.length !== expected) return false;
+            return rows.every(row => completed?.has(row.generatedElementId));
+          })) {
+            pendingTransformationRecipes.delete(recipeIndex);
+            completedTransformationRecipeIndices.add(recipeIndex);
+            progressed = true;
+          }
+          continue;
+        }
         const plan = transformationPlanByRecipeIndex.get(recipeIndex);
         const rank = typedDependencyEndpointRankById.get(`transformation-recipe:recipe:${recipe.id}`);
-        if (linearMutationResolver && plan?.scalarPrerequisites.length && rank !== undefined) {
+        if (!skipped && linearMutationResolver && plan?.scalarPrerequisites.length && rank !== undefined) {
           // Release the recipe's immutable scalar prerequisites by graph rank
           // without moving the authored cursor or retiring control scopes.
           linearMutationResolver.advanceTo({
@@ -4792,8 +4833,8 @@ export const evaluateElements = (
             dependencyExecutionPosition: rank
           }, dependencyReadyVersionIdsForSourceOrder(Number.NEGATIVE_INFINITY), dependencyScheduledPrerequisiteVersionIdsByVersionId);
         }
-        if (!transformationRecipeReady(recipeIndex, recipe, scope, bindingLookup)) continue;
-        executeTransformationRecipe(recipe, recipeIndex, scope, bindingLookup);
+        if (!transformationRecipeReady(recipeIndex, recipe, scope, bindingLookup, skipped)) continue;
+        executeTransformationRecipe(recipe, recipeIndex, scope, bindingLookup, skipped);
         if (!scope) {
           pendingTransformationRecipes.delete(recipeIndex);
           completedTransformationRecipeIndices.add(recipeIndex);

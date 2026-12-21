@@ -785,6 +785,7 @@ impl<'a> GenericForGroupRuntime<'a> {
             },
             state,
             Some(ancestor_element_id_map),
+            self.conditional_group_states,
         );
     }
 }
