@@ -33573,10 +33573,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const from = pick === "complete" ? source.indexOf("anchor: P")+"anchor: ".length
         : picksAnchor ? source.indexOf("anchor: <?>")+"anchor: ".length : source.indexOf("${<?>#length}")+2;
       const value = pick === "complete" ? "P" : "<?>";
-      await setupNative(source, from, value, async ({ run, replies, proof, doc, host, rust, emit, patches }) => {
+      await setupNative(source, from, value, async ({ run, replies, proof, doc, host, rust, emit, patches, panel }) => {
         const authority = pick === "complete"
           ? await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument)
           : await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
+        const registrations = panel.webview.onDidReceiveMessage.mock.results;
+        const registeredBefore = registrations.length;
+        const documentVersion = doc.version;
         await run();
         const visible = pick === "complete" ? authority?.compiled : authority?.compiled.unassignedReferenceDraft?.compiled;
         if (!visible || !isLastGoodDslDocument(visible)) throw Error("Missing current scoped Text authority");
@@ -33643,9 +33646,32 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const candidate=picksAnchor?"P":"L";
         expect(started.candidateReferences).toContainEqual({base:candidate});
         expect(started.candidateReferences).not.toContainEqual({base:picksAnchor?"L":"P"});
+        expect(started).toMatchObject({ requestId: request.requestId, documentUri: doc.uri.toString(), documentVersion });
+        const addedRegistrations = registrations.slice(registeredBefore);
+        expect(addedRegistrations).toHaveLength(1);
+        const registration = addedRegistrations[0]?.value;
+        if (!registration || typeof registration.dispose !== "function") throw Error("Missing registered Text Pick listener");
+        // The listener queues confirmation work; emitting is not its completion.
+        const terminal = new Promise<{ edits: number; finalVersion: number }>((resolve, reject) => {
+          const dispose = registration.dispose.bind(registration);
+          let ended = false;
+          const observer = vi.spyOn(registration, "dispose").mockImplementation(() => {
+            const disposed = dispose();
+            ended = true;
+            resolve({ edits: patches.length, finalVersion: doc.version });
+            return disposed;
+          });
+          onTestFinished(() => {
+            observer.mockRestore();
+            if (!ended) reject(Error("Test finished before the registered Text Pick listener terminated"));
+          });
+        });
+        void terminal.catch(() => {});
         await emit(started);
         await emit({...started,status:"confirmed",resultKind:"geometry",references:[{base:candidate}]});
-        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:candidate}]));
+        // Refusal and cancellation can also terminate the registered listener.
+        expect(await terminal).toEqual({ edits: 1, finalVersion: documentVersion + 1 });
+        expect(patches).toEqual([{...proof,text:candidate}]);
         expect(doc.getText()).toBe(source.slice(0,from)+candidate+source.slice(proof.to));
       });
     });
