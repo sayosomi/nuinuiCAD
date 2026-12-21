@@ -10134,7 +10134,7 @@ it.each([
 
 it.each([
   "clean", "unused", "style", "broken", "malformed", "missing", "style-drift", "late-drift", "broken-indirect",
-  "unreadable", "open-style", "caller", "edited-final-drift", "dependency-final-drift", "valid-isolated", "valid-isolated-drift", "open-final-drift"
+  "unreadable", "open-style", "caller", "edited-final-drift", "dependency-final-drift", "dependency-discovery-drift", "valid-isolated", "valid-isolated-drift", "open-final-drift", "root-discovery-drift"
 ])("#2822 preserves exact public alias rename authority: %s", async (variant) => {
   const library = [
     "nui 1",
@@ -10158,7 +10158,7 @@ it.each([
     texts.set("indirect.nui", use("./facade.nui"));
   }
   if (["style", "style-drift", "late-drift", "open-style", "caller", "edited-final-drift",
-    "dependency-final-drift"].includes(variant)) texts.set("bad.nui", badStyle);
+    "dependency-final-drift", "dependency-discovery-drift"].includes(variant)) texts.set("bad.nui", badStyle);
   if (variant === "valid-isolated" || variant === "valid-isolated-drift") {
     texts.set("bad.nui", "nui 1\npoint Other = coordinate(x: 3, y: 4)");
   }
@@ -10167,26 +10167,31 @@ it.each([
   if (variant === "malformed") texts.set("bad.nui", 'nui 1\nimport "./lib.nui');
   if (variant === "missing") texts.set("bad.nui", 'nui 1\nimport "./missing.nui" as missing');
   for (const [file, source] of texts) mocks.files.set(`/workspace/${file}`, encoder.encode(source));
-  const root = documentFor("/workspace/lib.nui", library);
+  let rootSource = library;
+  const root = documentFor("/workspace/lib.nui", () => rootSource);
   const caller = variant === "caller" ? documentFor("/workspace/direct.nui", use("./lib.nui")) : undefined;
   let editorSource = "nui 1\npoint Other = coordinate(x: 3, y: 4)";
   const editorProbe = variant === "open-final-drift"
     ? documentFor("/workspace/editor-probe.nui", () => editorSource) : undefined;
   mocks.textDocuments = [root, ...(caller ? [caller] : []), ...(editorProbe ? [editorProbe] : []),
     ...(variant === "open-style" ? [documentFor("/workspace/bad.nui", badStyle)] : [])];
-  mocks.findFiles.mockResolvedValue(
-    [...texts.keys(), ...(variant === "unreadable" ? ["bad.nui"] : [])]
+  const candidates = [...texts.keys(), ...(variant === "unreadable" ? ["bad.nui"] : [])]
       // Even a graph dependency not independently enumerated must stay current.
-      .filter(file => variant !== "dependency-final-drift" || file !== "facade.nui")
-      .map(file => vscode.Uri.file(`/workspace/${file}`))
-  );
+      .filter(file => !["dependency-final-drift", "dependency-discovery-drift"].includes(variant) || file !== "facade.nui")
+    .map(file => vscode.Uri.file(`/workspace/${file}`));
+  mocks.findFiles.mockImplementation(async () => {
+    if (variant === "root-discovery-drift") rootSource = library + "\n// editor changed";
+    return candidates;
+  });
   const host = createVscodeModuleMultiDocumentHost(undefined, true);
   const read = vi.mocked(vscode.workspace.fs.readFile);
   const readOriginal = read.getMockImplementation()!;
   let badReads = 0;
   let directReads = 0;
+  let facadeReads = 0;
   let readsBeforeLateDrift: number | undefined;
   let directReadsBeforeDrift: number | undefined;
+  let directReadsDuringEarlyDependencyDrift: number | undefined;
   read.mockImplementation(async (uri) => {
     if (uri.fsPath === "/workspace/bad.nui") {
       badReads += 1;
@@ -10199,6 +10204,11 @@ it.each([
 // dependency changed`));
       }
       if (variant === "style-drift" && badReads === 2) return encoder.encode(use("./lib.nui"));
+    }
+    if (uri.fsPath === "/workspace/facade.nui" && ++facadeReads === 2 && variant === "dependency-discovery-drift") {
+      // Change a known graph dependency on the early saved check, not the final seal.
+      directReadsDuringEarlyDependencyDrift = directReads;
+      mocks.files.set("/workspace/facade.nui", encoder.encode(facade + "\n// dependency changed during discovery"));
     }
     if (uri.fsPath === "/workspace/direct.nui") directReads += 1;
     if (editorProbe && uri.fsPath === "/workspace/direct.nui" && directReads === 4) {
@@ -10243,10 +10253,12 @@ it.each([
       const message = {
         caller: /名前の変更を適用できませんでした/u,
         "edited-final-drift": /direct\.nui.*変更がないこと/u,
+        "dependency-discovery-drift": /facade\.nui.*変更がないこと/u,
         "dependency-final-drift": /facade\.nui.*変更がないこと/u,
         "style-drift": /bad\.nui.*変更がないこと/u,
         "late-drift": /bad\.nui.*変更がないこと/u,
         "valid-isolated-drift": /bad\.nui.*変更がないこと/u,
+        "root-discovery-drift": /lib\.nui.*変更がないこと/u,
         "open-final-drift": /editor-probe\.nui.*変更がないこと/u,
         missing: /bad\.nui.*missing\.nui/u,
         unreadable: /bad\.nui.*参照を確認できなかった/u,
@@ -10262,6 +10274,11 @@ it.each([
         await expect(request).rejects.toThrow(message);
         if (variant === "style-drift") expect(badReads).toBe(2);
         if (variant === "edited-final-drift") expect(directReadsBeforeDrift).toBeGreaterThanOrEqual(3);
+        if (variant === "dependency-discovery-drift") expect(directReadsDuringEarlyDependencyDrift).toBe(1);
+        if (variant === "root-discovery-drift") {
+          expect(rootSource).not.toBe(library);
+          expect(directReads).toBe(0);
+        }
         if (editorProbe) expect(editorSource).toContain("A.tip");
       }
     }

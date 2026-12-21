@@ -512,6 +512,10 @@ type SemanticQuery = SemanticIndexAuthority & {
   selected: SelectedOccurrence | null;
 };
 
+type SavedSourceFreshness =
+  | { current: true }
+  | { current: false; fileUri?: vscode.Uri };
+
 type ReverseDiscoveryResult = {
   rejection?: PublicAliasDiscoveryRejection;
   discovery: MultiDocumentReverseImporterDiscovery;
@@ -519,7 +523,7 @@ type ReverseDiscoveryResult = {
   graphs: readonly MultiDocumentImportGraph<unknown>[];
   compiledByDocument: ReadonlyMap<DocumentId, CompiledDslDocument>;
   isCurrent?: () => boolean;
-  findChangedAliasSavedAuthority?: () => Promise<vscode.Uri | undefined>;
+  checkAliasSavedAuthority?: () => Promise<SavedSourceFreshness>;
   findChangedAliasDiscoveryAuthority?: () => vscode.Uri | undefined;
   releaseIdentityAuthorities?: () => void;
 };
@@ -708,7 +712,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
   private readonly latestSavedObservationByDocumentId = new Map<DocumentId, SavedFileObservation>();
   private readonly latestSavedObservationByUri = new Map<string, SavedFileObservation>();
   private readonly pendingSavedFileObservations = new Set<SavedFileObservation>();
-  private readonly savedGraphChecks = new WeakMap<MultiDocumentImportGraph<unknown>, Promise<boolean>>();
+  private readonly savedGraphChecks = new WeakMap<MultiDocumentImportGraph<unknown>, Promise<SavedSourceFreshness>>();
   private readonly diagnosticsListeners = new Set<(documentUri: string) => void>();
   private readonly savedDiagnosticObservationListeners = new Set<(event: {
     documentId: DocumentId; previousDocumentId: DocumentId; uriKey: string
@@ -1441,7 +1445,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     graphIsCurrent: () => boolean,
     options?: { observeOnly?: true }
   ): Promise<boolean> {
-    if (!graphIsCurrent()) return false;
+    return (await this.savedGraphFreshness(graph, graphIsCurrent, options)).current;
+  }
+
+  private async savedGraphFreshness(
+    graph: MultiDocumentImportGraph<unknown>,
+    graphIsCurrent: () => boolean,
+    options?: { observeOnly?: true }
+  ): Promise<SavedSourceFreshness> {
+    if (!graphIsCurrent()) return { current: false };
     const observeOnly = options?.observeOnly === true;
     // Read-only UI guidance must not join a check that can rebuild the graph
     // and retire Pick, or provide a non-refreshing result to a mutating route.
@@ -1452,10 +1464,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (id === graph.rootDocumentId) continue;
         const saved = node.artifact.source;
         if (saved.kind !== "dependency-saved" || saved.documentId !== id ||
-          graph.dependencyFingerprints.get(id) !== saved.savedSourceFingerprint) return false;
+          graph.dependencyFingerprints.get(id) !== saved.savedSourceFingerprint) return { current: false };
         dependencies.push(saved);
       }
-      if (dependencies.length !== graph.dependencyFingerprints.size) return false;
+      if (dependencies.length !== graph.dependencyFingerprints.size) return { current: false };
       const rootAuthorityAtCheck = new Map<DocumentId, SavedAffectedRootCandidate>();
       for (const [documentId, state] of this.rootByDocumentId) {
         rootAuthorityAtCheck.set(documentId, {
@@ -1482,13 +1494,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         }
         return { dependency, uri, uriKey, documentToken, uriToken, outcome };
       })).then(async results => {
-        if (!graphIsCurrent()) return false;
+        if (!graphIsCurrent()) return { current: false };
         if (results.some(result =>
           (this.savedObservationTokenByDocumentId.get(result.dependency.documentId) ?? 0) !== result.documentToken ||
           (this.savedObservationTokenByUri.get(result.uriKey) ?? 0) !== result.uriToken ||
           (result.outcome.kind === "snapshot" &&
             canonicalVscodeDocumentId(result.uri) !== result.outcome.snapshot.documentId)
-        )) return false;
+        )) return { current: false };
         const forcedRootsByDocumentId = new Map<DocumentId, Set<DocumentId>>();
         for (const edge of graph.edges) {
           if (edge.status !== "resolved" || !edge.targetDocumentId) continue;
@@ -1510,8 +1522,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         );
         const stale = new Set(staleResults.map(result => result.dependency.documentId));
         for (const documentId of forcedRootsByDocumentId.keys()) stale.add(documentId);
-        if (stale.size === 0) return true;
-        if (observeOnly) return false;
+        if (stale.size === 0) return { current: true };
+        const failure: SavedSourceFreshness = { current: false, fileUri: staleResults[0]?.uri };
+        if (observeOnly) return failure;
         await this.refreshSavedDependencies(
           [...stale],
           false,
@@ -1519,11 +1532,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           forcedRootsByDocumentId,
           rootAuthorityAtCheck
         );
-        return false;
+        return failure;
       }).finally(() => { if (!observeOnly) this.savedGraphChecks.delete(graph); });
       if (!observeOnly) this.savedGraphChecks.set(graph, check);
     }
-    return await check && graphIsCurrent();
+    const freshness = await check;
+    return freshness.current && !graphIsCurrent() ? { current: false } : freshness;
   }
 
   /** Revalidate the exact imported graph used to prepare a Canvas source edit. */
@@ -2052,9 +2066,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       }
       // Validate the complete saved authority after edit-source I/O. Nothing
       // asynchronous may follow this boundary before returning the edit.
-      if (reverse.findChangedAliasSavedAuthority) {
-        const changed = await reverse.findChangedAliasSavedAuthority();
-        if (changed) return stale(changed.fsPath);
+      if (reverse.checkAliasSavedAuthority) {
+        const freshness = await reverse.checkAliasSavedAuthority();
+        if (!freshness.current) return stale(freshness.fileUri?.fsPath);
       }
       if (!query.isCurrent() || (reverse.isCurrent && !reverse.isCurrent())) {
         return stale(reverse.findChangedAliasDiscoveryAuthority?.()?.fsPath);
@@ -3986,12 +4000,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const indexes: MultiDocumentSemanticOccurrenceIndex[] = [];
     const graphs: MultiDocumentImportGraph<unknown>[] = [];
     const compiledByDocument = new Map<DocumentId, CompiledDslDocument>();
-    const authorities: Array<{ authority: SemanticIndexAuthority; uri?: vscode.Uri }> = [{ authority: root }];
+    const authorities: SemanticIndexAuthority[] = [root];
     let released = false;
     const releaseIdentityAuthorities = () => {
       if (released) return;
       released = true;
-      for (const { authority } of authorities.slice(1)) authority.releaseIdentityAuthority?.();
+      for (const authority of authorities.slice(1)) authority.releaseIdentityAuthority?.();
     };
     const incomplete = (
       stage: PublicAliasDiscoveryRejection["stage"] = "unavailable",
@@ -4021,8 +4035,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       return changed?.uri ?? current.find(document =>
         !openDocuments.some(snapshot => snapshot.document === document))?.uri;
     };
-    const findChangedDiscoveryAuthority = () => findChangedOpenDocument() ??
-      authorities.find(({ authority, uri }) => uri && !authority.isCurrent())?.uri;
+
     if (cancelled()) return incomplete();
     let uris: vscode.Uri[];
     try {
@@ -4055,10 +4068,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           if (!state) return incomplete("unavailable", uri);
           const requestRevision = state.requestRevision;
           if (state.pending) await state.pending;
-          if (cancelled() || state.requestRevision !== requestRevision || !root.isCurrent()) return incomplete("changed", uri);
+          if (cancelled() || state.requestRevision !== requestRevision || !root.isCurrent()) {
+            return incomplete("changed", findChangedOpenDocument());
+          }
           const search = await this.acquireSemanticIndex(document, state);
-          if (search) authorities.push({ authority: search, uri });
-          if (cancelled() || !search?.isCurrent()) return incomplete("unavailable", uri);
+          if (search) authorities.push(search);
+          if (cancelled() || !search?.isCurrent()) {
+            const changed = findChangedOpenDocument();
+            return changed ? incomplete("changed", changed) : incomplete("unavailable");
+          }
           if (!search.index.valid) return incomplete("invalid", uri,
             publicAliasRename ? diagnosticFor(search.index, state.compiled) : undefined);
           // File identity discovery needs current import removals as well as hits.
@@ -4070,9 +4088,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           continue;
         }
 
-        const built = await this.discoveryIndexForUri(uri);
-        if (built) authorities.push({ authority: built, uri });
-        if (cancelled() || !built?.isCurrent()) return incomplete("unavailable", uri);
+        let unreadableSavedRoot: vscode.Uri | undefined;
+        const built = await this.discoveryIndexForUri(uri, undefined,
+          publicAliasRename ? failedUri => { unreadableSavedRoot = failedUri; } : undefined);
+        if (built) authorities.push(built);
+        if (cancelled() || !built?.isCurrent()) {
+          const changed = findChangedOpenDocument();
+          return changed ? incomplete("changed", changed) : incomplete("unavailable", unreadableSavedRoot);
+        }
         if (!built.index.valid) {
           const graph = built.index.graph;
           const artifact = graph.nodes.get(documentId)?.artifact;
@@ -4095,21 +4118,24 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           }
         }
       }
-      const isCurrent = () => !cancelled() && !findChangedOpenDocument() && authorities.every(({ authority }) => authority.isCurrent());
-      if (!isCurrent()) return incomplete("changed",
-        publicAliasRename ? findChangedDiscoveryAuthority() : undefined);
-      const current = await Promise.all(authorities.map(async ({ authority }) =>
-        await this.savedGraphSourcesCurrent(authority.index.graph, authority.isCurrent) &&
-          (!authority.savedRoot || await this.savedSourceStillCurrent(authority.savedRoot))
-      ));
-      const stale = current.indexOf(false);
-      if (stale !== -1 || !isCurrent()) return incomplete("changed",
-        publicAliasRename ? findChangedOpenDocument() ?? authorities[stale]?.uri ?? findChangedDiscoveryAuthority() : undefined);
+      const isCurrent = () => !cancelled() && !findChangedOpenDocument() && authorities.every(authority => authority.isCurrent());
+      if (!isCurrent()) return incomplete("changed", publicAliasRename ? findChangedOpenDocument() : undefined);
+      const freshness = await Promise.all(authorities.map(async (authority): Promise<SavedSourceFreshness> => {
+        const graphFreshness = await this.savedGraphFreshness(authority.index.graph, authority.isCurrent);
+        if (!graphFreshness.current) return graphFreshness;
+        const savedRoot = authority.savedRoot;
+        return !savedRoot || await this.savedSourceStillCurrent(savedRoot)
+          ? { current: true }
+          : { current: false, fileUri: vscode.Uri.parse(String(savedRoot.documentId)) };
+      }));
+      const stale = freshness.filter(result => !result.current);
+      if (stale.length !== 0 || !isCurrent()) return incomplete("changed",
+        publicAliasRename ? findChangedOpenDocument() ?? stale.find(result => result.fileUri)?.fileUri : undefined);
       return {
         discovery: { status: "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
         ...(publicAliasRename ? {
-          findChangedAliasSavedAuthority: () => this.findChangedAliasSavedAuthority(authorities),
-          findChangedAliasDiscoveryAuthority: findChangedDiscoveryAuthority
+          checkAliasSavedAuthority: () => this.checkAliasSavedAuthority(authorities),
+          findChangedAliasDiscoveryAuthority: findChangedOpenDocument
         } : {}),
         releaseIdentityAuthorities
       };
@@ -4119,9 +4145,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
   }
 
-  private async findChangedAliasSavedAuthority(
-    authorities: readonly { authority: SemanticIndexAuthority }[]
-  ): Promise<vscode.Uri | undefined> {
+  private async checkAliasSavedAuthority(
+    authorities: readonly SemanticIndexAuthority[]
+  ): Promise<SavedSourceFreshness> {
     const sources = new Map<DocumentId, DependencySavedSourceSnapshot>();
     const collect = (source: DependencySavedSourceSnapshot): boolean => {
       const prior = sources.get(source.documentId);
@@ -4130,17 +4156,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       sources.set(source.documentId, source);
       return true;
     };
-    for (const { authority } of authorities) {
+    for (const authority of authorities) {
       const { graph } = authority.index;
       if (authority.savedRoot && !collect(authority.savedRoot)) {
-        return vscode.Uri.parse(String(authority.savedRoot.documentId));
+        return { current: false, fileUri: vscode.Uri.parse(String(authority.savedRoot.documentId)) };
       }
       for (const [id, fingerprint] of graph.dependencyFingerprints) {
         const source = graph.nodes.get(id)?.artifact.source;
         if (source?.kind !== "dependency-saved" || source.documentId !== id ||
-            source.savedSourceFingerprint !== fingerprint || !collect(source)) {
-          return vscode.Uri.parse(String(id));
-        }
+            source.savedSourceFingerprint !== fingerprint) return { current: false };
+        if (!collect(source)) return { current: false, fileUri: vscode.Uri.parse(String(id)) };
       }
     }
 
@@ -4161,9 +4186,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     for (let pass = 0; pass < 2; pass += 1) {
       const current = await Promise.all(batch.map(({ source }) => this.savedSourceStillCurrent(source)));
       const changed = batch.find((entry, index) => !current[index] || !entry.stillOwned());
-      if (changed) return changed.uri;
+      if (changed) return { current: false, fileUri: changed.uri };
     }
-    return undefined;
+    return { current: true };
   }
 
   private indexMayReferenceIdentity(
@@ -4226,7 +4251,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
 
   private async discoveryIndexForUri(
     uri: vscode.Uri,
-    savedAuthorityForOpenDocument?: vscode.TextDocument
+    savedAuthorityForOpenDocument?: vscode.TextDocument,
+    onSavedRootUnreadable?: (uri: vscode.Uri) => void
   ): Promise<(SemanticIndexAuthority & {
     compiledByDocument: ReadonlyMap<DocumentId, CompiledDslDocument>;
   }) | null> {
@@ -4242,7 +4268,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         this.savedObservationTokenByUri.get(uriKey) === token &&
         this.savedObservationTokenByDocumentId.get(documentId) === documentToken;
       if (!rootIsCurrent()) return null;
-      const savedRoot = await this.readSavedSnapshot(uri);
+      let savedRoot: DependencySavedSourceSnapshot;
+      try {
+        savedRoot = await this.readSavedSnapshot(uri);
+      } catch {
+        onSavedRootUnreadable?.(uri);
+        return null;
+      }
       const normalizedSource = savedRoot.normalizedSource;
       const session = createLanguageAnalysisSession(normalizedSource, {
         stagedRootScalarReferenceRoles: this.options.stagedRootScalarReferenceRoles
