@@ -27,7 +27,7 @@ import type {
   ModuleGeometrySourceTarget,
   ModuleSemanticAnalysis
 } from "../dsl/moduleSemanticTypes";
-import { unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
+import { isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "../dsl/moduleSemanticTypes";
 import { captureGeometryCarryProgram, isLoopLocalGeometryValue } from "../dsl/geometryCarryProgramCapture";
 import {
   isModuleGeometryInterfaceAssignable,
@@ -1372,11 +1372,10 @@ const typecheckGeometryTargetFor = (
       return {
         statementId: target.record.definitionStatementId,
         statementIndex: -1,
-        geometryType: occurrence.endpointKey
-          ? "path"
-          : isDslGeometryValueType(target.valueType)
-          ? target.valueType.kind
-          : geometryType,
+        geometryType: isModuleRecordPathAliasEndpoint(occurrence.reference, target, pointKey, geometryType)
+          ? "point"
+          : occurrence.endpointKey ? "path"
+            : isDslGeometryValueType(target.valueType) ? target.valueType.kind : geometryType,
         ...(pointKey ? { pointKey } : {})
       };
     }

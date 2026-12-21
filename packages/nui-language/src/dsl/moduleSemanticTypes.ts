@@ -334,6 +334,26 @@ export const unwrapModuleGeometrySourceTarget = (target: ModuleGeometrySourceTar
   return { target: current, ...(pointKey ? { pointKey } : {}) };
 };
 
+/** The declared path remains the owner, but an already-resolved alias
+ * endpoint occupies a point slot in scalar builtins. This is not the
+ * path-plus-endpoint lane used by lineAngle. */
+export const isModuleRecordPathAliasEndpoint = (
+  reference: ModuleGeometryReferenceSemantic,
+  target: ModuleRecordFieldValueSourceTarget,
+  pointKey: string | undefined,
+  expected: ModuleGeometryInterfaceType
+): boolean =>
+  reference.resolution === "resolved" &&
+  expected === "point" &&
+  (pointKey === "start" || pointKey === "end") &&
+  reference.target?.kind === "geometryValue" &&
+  reference.target.declaredInterfaceType === "path" &&
+  reference.target.backingTarget === target &&
+  target.record.kind === "recordParameter" &&
+  target.valueType.kind === "path" &&
+  (target.fieldPath?.length ?? 1) === 1 &&
+  target.collectionIndex === undefined;
+
 export type ModuleParentSourceTarget = {
   kind: "sourceContainer";
   statementId: StatementIdentity;

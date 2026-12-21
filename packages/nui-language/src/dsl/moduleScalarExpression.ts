@@ -28,7 +28,7 @@ import type {
   ModuleScalarReference,
   ModuleSourceTarget
 } from "./moduleSemanticTypes";
-import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
+import { isModuleRecordPathAliasEndpoint, unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import { isDslGeometryValueType, scalarExpressionTypeOfDslValueType, type DslArrayValueType } from "./dslValueTypes";
 
 export type ModuleGeometryPropertyReferenceInput = {
@@ -1007,9 +1007,9 @@ const typecheckGeometryTarget = (
       return {
         statementId: target.record.definitionStatementId,
         statementIndex: -1,
-        geometryType: isDslGeometryValueType(target.valueType)
-          ? target.valueType.kind
-          : expectedGeometryType,
+        geometryType: isModuleRecordPathAliasEndpoint(reference, target, pointKey, expectedGeometryType)
+          ? "point"
+          : isDslGeometryValueType(target.valueType) ? target.valueType.kind : expectedGeometryType,
         ...(pointKey ? { pointKey } : {})
       };
     }

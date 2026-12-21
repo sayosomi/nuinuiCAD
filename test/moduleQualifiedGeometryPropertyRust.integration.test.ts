@@ -1,7 +1,7 @@
 import { buildRecordImport } from "./issue1439Support";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, moduleScalarBindingIdFor, queryDslEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
-import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { compileDslDocument, createModuleRuntimeContext, emptyDocument, moduleScalarBindingIdFor, queryDslEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
+import { compileCanonicalText, isLastGoodDslDocument, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -863,5 +863,86 @@ describe("#2484 exact saved Module range binder", () => {
     expect(analysis.diagnostics).toContainEqual(expect.objectContaining({
       presentation: expect.objectContaining({ key: "diagnostic.module-undefined-reference" })
     }));
+  });
+});
+
+describe("#2525 required Record path-alias endpoints in Module scalar builtins", () => {
+  let rust: ReturnType<typeof createRustStdioParityClient>;
+  beforeAll(() => {
+    const prebuilt = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof prebuilt !== "string" || !prebuilt) throw new Error("Missing prebuilt native evaluator");
+    rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: prebuilt });
+  });
+  afterAll(() => rust?.dispose());
+
+  const sourceFor = (expression: string) => [
+    "nui 1", "record R(rail: path)",
+    "module Measure(direct: path, pin: point, r: R) {",
+    "  const alias: path = r.rail", `  const q: number = ${expression}`,
+    "  export { v: q }", "}",
+    "line L = segment(start: (0, 0), end: (100, 0))",
+    "point Pin = onLine(from: L, distance: 20)",
+    "const Values: R = R(rail: L)", "instance I = Measure(direct: L, pin: Pin, r: Values)",
+    "point Result = coordinate(x: I.v, y: 0)"
+  ].join("\n");
+
+  it.each([
+    ["pathDistance(path: direct, point1: pin, point2: alias#end)", 80],
+    ["pathDistance(path: direct, point1: pin, point2: alias#start)", 20],
+    ["pathDistance(path: direct, point1: alias#start, point2: direct#end)", 100],
+    ["distance(pin, alias#end)", 80],
+    ["angle(pin, alias#end)", 0],
+    ["tangentAngle(path: direct, point: alias#start)", 0],
+    ["pathDistance(path: direct, point1: pin, point2: direct#end)", 80],
+    ["pathDistance(path: alias, point1: pin, point2: direct#end)", 80],
+    ["distance(pin, direct#end)", 80],
+    ["angle(pin, direct#end)", 0],
+    ["tangentAngle(path: direct, point: direct#start)", 0],
+    ["lineAngle(alias#start, direct#end)", 0],
+    ["alias#length", 100]
+  ] as const)("evaluates %s as %s in both runtimes", async (expression, x) => {
+    const fixture = fixtureFromSource(sourceFor(expression), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    const doc = fixture.compiled!.doc;
+    const scalar = doc.moduleSemanticAnalysis?.definitions[0]?.bodyStatements
+      .flatMap(statement => statement.scalarExpressions).at(0);
+    expect(scalar?.expression.type).toEqual({ kind: "number" });
+
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    const builtin = expression.match(/^(\w+)\(/)?.[1];
+    if (builtin) {
+      const initializers = (wire.bindingVersions?.versions ?? []).map(version => version.initializer)
+        .filter(initializer => initializer.kind === "call" && initializer.name === builtin);
+      expect(initializers).toHaveLength(1);
+      expect(initializers[0]?.type).toEqual({ kind: "number" });
+    }
+    const expected = { kind: "point", name: "Result", x, y: 0 };
+    expect(evaluateElementsReferencePayload(fixture.elements, options).computedGeometry.find(g => g.name === "Result"))
+      .toMatchObject(expected);
+    expect((await rust.evaluateInput(wire)).computedGeometry.find(g => g.name === "Result"))
+      .toMatchObject(expected);
+  });
+
+  it.each([
+    ["alias", "module-geometry-type-mismatch"],
+    ["alias#missing", "module-unknown-geometry-property"],
+    ["missing#end", "module-undefined-geometry-reference"]
+  ])("rejects %s as a point operand", (operand, code) => {
+    const compiled = compileCanonicalText(
+      regenerateCanonicalFromModel(emptyDocument(), 1),
+      sourceFor(`distance(pin, ${operand})`),
+      { stagedRootScalarReferenceRoles: true }
+    );
+    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code, severity: "error" }));
+  });
+
+  it("does not project a scalar path property to a point", () => {
+    const fixture = fixtureFromSource(sourceFor("distance(pin, alias#length)"), true);
+    const scalar = fixture.compiled?.doc.moduleSemanticAnalysis?.definitions[0]?.bodyStatements
+      .flatMap(statement => statement.scalarExpressions).at(0);
+    expect(scalar?.expression.type ?? null).toBeNull();
+    const result = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
+    expect(result.computedGeometry.find(g => g.name === "Result")).toBeUndefined();
   });
 });
