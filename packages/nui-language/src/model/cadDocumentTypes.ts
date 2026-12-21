@@ -545,7 +545,8 @@ export type SymmetricCopyLineElement = CadElementBase & {
 export type MoveElement = CadElementBase & {
   type: "move";
   startPoint: PointAnchor;
-  endPoint: PointAnchor;
+  /** Absent on a recipe using the evaluated start point as its destination. */
+  endPoint?: PointAnchor;
   scale: NumericValue;
   angleDeg: NumericValue;
   mirrorX: boolean;

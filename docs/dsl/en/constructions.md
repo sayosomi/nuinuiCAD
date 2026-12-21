@@ -564,7 +564,7 @@ interpreted, and where its restrictions matter.
 | Spelling | Kind and constraints | Required | Positional | Special |
 | --- | --- | --- | --- | --- |
 | `from` | point | yes | no | — |
-| `to` | point | yes | no | — |
+| `to` | point | no | no | — |
 | `scale` | number; steps: 0.01, 0.1, 1, 10 | no | no | — |
 | `angleDeg` | number; steps: 0.1, 1, 15, 60, 90 | no | no | — |
 | `mirrorX` | boolean | no | no | — |
@@ -1019,8 +1019,11 @@ target, or source type cannot support the requested extension.
 ### `move`
 
 **Description:** `move A (...)` maps `from` to `to` and applies
-optional positive `scale`, rotation `angleDeg`, and `mirrorX` settings. A list
-such as `move [A, B] (...)` applies the same operation to coupled owners.
+optional positive `scale`, rotation `angleDeg`, and `mirrorX` settings. When
+`to` is omitted, the destination is the evaluated `from` point, so those
+operations act around `from` without translation. The `from` argument is
+still required. A list such as `move [A, B] (...)` applies the same operation
+to coupled owners.
 
 ### `mirrorMove`
 

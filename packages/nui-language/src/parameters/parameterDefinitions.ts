@@ -563,7 +563,7 @@ const parameterDefinitionsForElement = (
           allowCoordinate: false,
         }),
         ...pointAnchorParameters({
-          anchor: element.endPoint,
+          anchor: element.endPoint ?? null,
           key: "endPoint",
           label: "終点",
           allowCoordinate: false,

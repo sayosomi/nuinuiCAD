@@ -202,7 +202,7 @@ const transformationOperationArgs = (
   if (operation.kind === "extend") args.push({ key: "to", text: `to: ${anchor(operation.point)}` });
   if (operation.kind === "move") {
     args.push({ key: "from", text: `from: ${anchor(operation.startPoint)}` });
-    args.push({ key: "to", text: `to: ${anchor(operation.endPoint)}` });
+    if (operation.endPoint !== undefined) args.push({ key: "to", text: `to: ${anchor(operation.endPoint)}` });
     args.push({ key: "scale", text: `scale: ${numeric(operation.scale)}` });
     args.push({ key: "angleDeg", text: `angleDeg: ${numeric(operation.angleDeg)}` });
     args.push({ key: "mirrorX", text: `mirrorX: ${operation.mirrorX}` });

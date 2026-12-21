@@ -2613,13 +2613,19 @@ fn transformation_synthetic_element(
             "endpoint": {"lineId": targets.first()?.runtime_owner_id, "endpointKey": targets.first()?.endpoint_key.as_ref()?},
             "point": operation.get("point")?
         }),
-        "move" => json!({
-            "id": base["id"], "name": base["name"], "activity": "visible", "type": "move",
-            "startPoint": operation.get("startPoint")?, "endPoint": operation.get("endPoint")?,
-            "scale": operation.get("scale")?, "angleDeg": operation.get("angleDeg")?,
-            "mirrorX": operation.get("mirrorX")?,
-            "baseLineIds": targets.iter().map(|target| target.runtime_owner_id.clone()).collect::<Vec<_>>()
-        }),
+        "move" => {
+            let mut element = json!({
+                "id": base["id"], "name": base["name"], "activity": "visible", "type": "move",
+                "startPoint": operation.get("startPoint")?,
+                "scale": operation.get("scale")?, "angleDeg": operation.get("angleDeg")?,
+                "mirrorX": operation.get("mirrorX")?,
+                "baseLineIds": targets.iter().map(|target| target.runtime_owner_id.clone()).collect::<Vec<_>>()
+            });
+            if let Some(end_point) = operation.get("endPoint") {
+                element["endPoint"] = end_point.clone();
+            }
+            element
+        }
         "mirrorMove" => json!({
             "id": base["id"], "name": base["name"], "activity": "visible", "type": "symmetricMove",
             "axisPoint1": operation.get("axisPoint1")?, "axisPoint2": operation.get("axisPoint2")?,

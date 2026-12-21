@@ -227,7 +227,7 @@ export const getDirectParentIds = (
       case "move":
         return [
           ...pointAnchorParentIds(element.startPoint).map((elementId) => ({ elementId })),
-          ...pointAnchorParentIds(element.endPoint).map((elementId) => ({ elementId })),
+          ...(element.endPoint === undefined ? [] : pointAnchorParentIds(element.endPoint).map((elementId) => ({ elementId }))),
           ...extractNumericExpressionReferences(element.scale),
           ...extractNumericExpressionReferences(element.angleDeg),
           ...element.baseLineIds.map((elementId) => ({ elementId }))

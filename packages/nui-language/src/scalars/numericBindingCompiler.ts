@@ -144,8 +144,8 @@ export const transformationNumericInputs = (operation: TransformationOperation):
   value: NumericValue;
   argumentKey: string;
 }[] => {
-  const coordinateInputs = (parameterPath: string, anchor: import("../types/geometry").PointAnchor, argumentKey: string) =>
-    anchor.mode === "coordinate"
+  const coordinateInputs = (parameterPath: string, anchor: import("../types/geometry").PointAnchor | undefined, argumentKey: string) =>
+    anchor?.mode === "coordinate"
       ? (["x", "y"] as const).map((axis) => ({
           parameterPath: `${parameterPath}.${axis}`,
           parameterKey: `${parameterPath}:${axis}`,

@@ -20,6 +20,7 @@ const compile = (normalizedSource: string) => {
 it.each([
   ["extend Edge#end(to: VALUE)", "point"],
   ["move Edge(from: VALUE,to: Q)", "startPoint"], ["move Edge(from: Q,to: VALUE)", "endPoint"],
+  ["move Edge(from: VALUE, angleDeg: 90)", "startPoint"],
   ["mirrorMove Edge(axis1: VALUE,axis2: Q)", "axisPoint1"], ["mirrorMove Edge(axis1: Q,axis2: VALUE)", "axisPoint2"]
 ] as const)("retains the same authored recipe point in %s", (operation, key) => {
   let recipeIdentity: unknown;
@@ -51,6 +52,7 @@ it("refuses to concatenate a root qualifier with a compact argument label", () =
 it.each([
   ["extend Edge#end(to: VALUE)", "point"],
   ["move Edge(from: VALUE,to: Q)", "startPoint"], ["move Edge(from: Q,to: VALUE)", "endPoint"],
+  ["move Edge(from: VALUE, angleDeg: 90)", "startPoint"],
   ["mirrorMove Edge(axis1: VALUE,axis2: Q)", "axisPoint1"], ["mirrorMove Edge(axis1: Q,axis2: VALUE)", "axisPoint2"]
 ] as const)("retains the exact point anchor %s inside an unused closed Module", (operation, key) => {
   const fixture = (path: string) => [

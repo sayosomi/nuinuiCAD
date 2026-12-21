@@ -196,7 +196,7 @@ const constructionSpecs: DslConstructionSpec[] = [
     elementType: "move",
     args: [
       required("from", "startPoint"),
-      required("to", "endPoint"),
+      arg("to", "endPoint"),
       arg("scale"),
       arg("angleDeg"),
       arg("mirrorX"),
@@ -234,7 +234,7 @@ const constructionSpecs: DslConstructionSpec[] = [
     args: [
       required("targets", "baseLineIds"),
       required("from", "startPoint"),
-      required("to", "endPoint"),
+      arg("to", "endPoint"),
       arg("scale"),
       arg("angleDeg"),
       arg("mirrorX"),

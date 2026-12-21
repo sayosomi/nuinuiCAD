@@ -3189,7 +3189,7 @@ const localModuleRecipePointSpellingSiteAt = (
   };
   const hits = [];
   for (const { attr, key, anchor } of slots) {
-    if (anchor.mode !== "reference") continue;
+    if (anchor?.mode !== "reference") continue;
     const span = attributeValueSpan(use, attr);
     if (!span) continue;
     const physical = exactPhysicalSpan(compiled.spans, use, span);

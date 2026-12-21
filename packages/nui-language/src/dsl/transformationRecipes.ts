@@ -24,7 +24,8 @@ export type TransformationOperation =
   | {
       kind: "move";
       startPoint: PointAnchor;
-      endPoint: PointAnchor;
+      /** When absent, use the evaluated start point as the destination. */
+      endPoint?: PointAnchor;
       scale: NumericValue;
       angleDeg: NumericValue;
       mirrorX: boolean;
