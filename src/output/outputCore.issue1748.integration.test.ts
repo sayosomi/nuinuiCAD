@@ -1256,3 +1256,139 @@ it("#2839 resolves sibling origins for Preview, SVG and PDF without selecting ou
   const plan = await evaluateOutputPlan({ compiledDocument: unrelated, output: unrelated.document.svgOutputs[0]!, evaluate });
   expect(plan.drawables.map(drawable => drawable.name)).toEqual(["Edge"]);
 });
+
+describe("#2853 imported paint activation preserves the scoped geometry timeline", () => {
+  it.each([
+    { name: "existing placed Module", probe: null, placed: false, showInk: true, primary: false },
+    { name: "unused mixed value in an unplaced instance", probe: "B#x - S.box", placed: false, showInk: true, primary: false },
+    { name: "geometry-only control", probe: "B#x", placed: false, showInk: true, primary: false },
+    { name: "record-only control", probe: "S.box", placed: false, showInk: true, primary: false },
+    { name: "used mixed value in a directly placed instance", probe: "B#x - S.box", placed: true, showInk: true, primary: true },
+    { name: "genuinely inactive branch", probe: "B#x - S.box", placed: false, showInk: false, primary: false },
+    { name: "paint and a forward geometry controller", probe: "B#x - S.box", placed: false, showInk: true, primary: false, forward: true },
+    { name: "genuine geometry failure", probe: "B#x - S.box", placed: false, showInk: true, primary: false, invalid: true }
+  ])("$name", async ({ probe, placed, showInk, primary, forward, invalid }) => {
+    const root = [
+      "nui 1", 'import "./parts.nui" as lib',
+      probe && "const S: lib::Sizes = lib::Sizes()",
+      primary ? 'instance Panel = lib::Ink(first: "#445566", second: "#aabbcc")' :
+        'instance Panel = lib::Ink(second: "#aabbcc")',
+      probe && "point Far = coordinate(x: 20, y: 10)",
+      probe && "instance Spare = lib::Extra(S: S, B: Far)",
+      invalid && "instance Fault = lib::Invalid()",
+      ...(forward ? [
+        "const useFuture: boolean = Far#x > 0",
+        "const span: number = if (useFuture) { Producer#length } else { 0 }",
+        "line Witness = segment(start: (0, 0), end: (span, 1))",
+        "line Producer = segment(start: (0, 0), end: (7, 0))"
+      ] : []),
+      "layout Layout {", "  place Panel(at: (10, 10))", placed && "  place Spare(at: (30, 20))",
+      invalid && "  place Fault(at: (30, 20))", "}",
+      "svg Vector(layout: Layout, layers: [default])",
+      "print Paper(layout: Layout, layers: [default], paper: a4, overlap: 0)"
+    ].filter(Boolean).join("\n");
+    const dependency = [
+      "nui 1", "export record Sizes(", "  box: number = 2,", ")",
+      "export module Ink(first: string? = none, second: string? = none, d: number = 1) {",
+      "  style Fill {", "    fill: first ?? second,", "  }",
+      `  point Gate = coordinate(x: ${showInk ? 5 : -5}, y: 2)`,
+      "  const GateOpen: boolean = Gate#x > 0", "  const dy: number = d + 2",
+      "  if (GateOpen) {", "    const Y: number = dy + 2",
+      "    line A[Fill] = segment(start: (0, Y), end: (10, Y))",
+      "    line B = segment(start: (5, 0), end: (5, 10))", "  }",
+      "  line Static = segment(start: (0, 1), end: (1, 1))", "}",
+      "export module Extra(S: Sizes, B: point) {",
+      `  const probe: number = ${probe ?? "0"}`,
+      placed ? "  point Mark = coordinate(x: probe, y: 0)" : "  point Mark = from(source: B)",
+      placed ? "  line ExtraInk = segment(start: Mark, end: (18, 2))" : "", "}",
+      ...(invalid ? [
+        "export module Invalid() {",
+        "  line Flat = segment(start: (0, 1), end: (1, 1))",
+        "  line Parallel = segment(start: (0, 2), end: (1, 2))",
+        "  point Broken = intersection(line1: Flat, line2: Parallel)",
+        "  line NeedsBroken = segment(start: Broken, end: (3, 2))", "}"
+      ] : [])
+    ].join("\n");
+    const rootId = documentIdFromHost("file:///2853/root.nui");
+    const dependencyId = documentIdFromHost("file:///2853/parts.nui");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: rootId, normalizedSource: root, sourceRevision: 7 },
+      stagedAuthoredEndpoint: true,
+      declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async () => ({
+        status: "loaded", snapshot: {
+          kind: "dependency-saved", documentId: dependencyId, normalizedSource: dependency,
+          savedSourceFingerprint: savedSourceFingerprintFromHost(dependency)
+        }
+      }) }
+    });
+    expect(graph.valid).toBe(true);
+    const artifact = graph.nodes.get(rootId)!.artifact;
+    const semantics = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true });
+    expect(semantics.diagnostics).toEqual([]);
+    const canvas = compileDslDocument(root, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 7,
+      stagedRootScalarReferenceRoles: true, moduleRuntimeContext: createModuleRuntimeContext(graph, semantics)
+    });
+    const formal = compileFormalOutputFor(canvas);
+    const panelLines = [
+      ...(showInk ? [
+        { name: "A", start: { x: 10, y: 15 }, end: { x: 20, y: 15 } },
+        { name: "B", start: { x: 15, y: 10 }, end: { x: 15, y: 20 } }
+      ] : []),
+      { name: "Static", start: { x: 10, y: 11 }, end: { x: 11, y: 11 } },
+      ...(placed ? [{ name: "ExtraInk", start: { x: 48, y: 20 }, end: { x: 48, y: 22 } }] : [])
+    ];
+    for (const [purpose, compiled] of [["Canvas", canvas], ["formal output", formal]] as const) {
+      expect(compiled.diagnostics).toEqual([]);
+      if (!isLastGoodDslDocument(compiled)) throw new Error("expected a valid #2853 document");
+      const options = buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      });
+      const prepared = prepareRustEvaluation(compiled.document.elements, options);
+      expect(prepared.rustEligible).toBe(true);
+      const native = evaluationPayloadToResult(await bounded(
+        rust!.request(prepared.input) as Promise<EvaluationPayload>, `#2853 ${purpose}`
+      ));
+      const reference = evaluateElementsReference(compiled.document.elements, options);
+      for (const evaluation of [native, reference]) {
+        if (invalid) {
+          expect(evaluation.errors).toEqual(expect.arrayContaining([
+            expect.objectContaining({ elementName: "Broken" })
+          ]));
+        } else {
+          expect(evaluation.errors).toEqual([]);
+          expect(evaluation.geometryValueErrors ?? []).toEqual([]);
+        }
+        const geometry = [...evaluation.computedGeometry.values()];
+        const a = geometry.find((item) => item.name === "A");
+        if (showInk) {
+          expect(a).toMatchObject({ kind: "line", start: { x: 0, y: 5 }, end: { x: 10, y: 5 } });
+          expect(evaluation.effectiveDrawingModifierResolutions?.get(a!.elementId)?.fill.value)
+            .toEqual({ kind: "fixed", hex: primary ? "#445566" : "#aabbcc" });
+        } else {
+          expect(a).toBeUndefined();
+          expect(geometry.find((item) => item.name === "B")).toBeUndefined();
+        }
+        if (probe) {
+          expect(geometry.find((item) => item.name === "Mark")).toMatchObject(
+            placed ? { kind: "point", x: 18, y: 0 } : { kind: "point", x: 20, y: 10 }
+          );
+        }
+        if (forward) {
+          expect(geometry.find((item) => item.name === "Witness")).toMatchObject({ kind: "line", end: { x: 7, y: 1 } });
+        }
+        if (purpose === "Canvas") continue;
+        for (const output of [compiled.document.svgOutputs[0]!, compiled.document.printOutputs[0]!]) {
+          if (invalid) {
+            expect(() => buildOutputPlan({ compiledDocument: compiled, evaluation, output }))
+              .toThrow(/Output evaluation failed: .*Broken/);
+          } else {
+            const plan = buildOutputPlan({ compiledDocument: compiled, evaluation, output });
+            expect(plan.drawables).toMatchObject(panelLines);
+          }
+        }
+      }
+    }
+  });
+});
