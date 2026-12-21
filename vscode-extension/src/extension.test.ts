@@ -41024,3 +41024,146 @@ it.each([
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it.each(["warning", "clean", "collision", "capture", "source-error"] as const)(
+  "#2826 registered private numeric Rename preserves the existing Style warning and Bézier (%s)",
+  async variant => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2826-"));
+    const path = join(folder, "pattern.nui");
+    const source = [
+      "nui 1",
+      'import "./guide.nui" as guide',
+      "module Demo() {",
+      "  const old_angle: number = 15",
+      ...(variant === "clean" ? [] : ["  style Unused {", "    width: 1px,", "  }"]),
+      ...(variant === "collision" ? ["  const new_angle: number = 70"] : []),
+      "  line Root = segment(start: (0, 0), end: (10, 0))",
+      "  group Inner {",
+      ...(variant === "capture" ? ["    const new_angle: number = 70"] : []),
+      "    curve Bend = bezier(start: Root#start, end: Root#end, startAngle: old_angle + 5, startLength: 5, endAngle: old_angle, endLength: 5)",
+      ...(variant === "source-error" ? ["    point Invalid = from(source: Missing)"] : []),
+      "  }",
+      "}",
+      "example {",
+      "  instance Helper = guide::Guide()",
+      "  instance Example = Demo()",
+      "}",
+      ""
+    ].join("\n");
+    let context: ReturnType<typeof setup> | undefined;
+    try {
+      await writeFile(path, source);
+      await writeFile(join(folder, "guide.nui"), "nui 1\nexport module Guide() {\n}\n");
+      const doc = documentFor(path, `file://${path}`, source);
+      doc.languageId = "nui";
+      const native = doc as unknown as vscode.TextDocument;
+      context = setup(false, editorFor(doc), [doc], undefined, undefined, activateProductionEntry);
+      mocks.displayLanguage = "ja";
+      const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+      const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+      const settled = (text: string) => vi.waitFor(async () => {
+        const state = host.diagnosticsStateFor(native);
+        if (state.status !== "current" || state.owner !== "multi-document" ||
+            state.documentVersion !== doc.version || state.snapshot.graph.rootSource.normalizedSource !== text) {
+          throw new Error("Expected the current registered Source graph");
+        }
+        expect(state.snapshot.graph.dependencyFingerprints.size).toBe(1);
+        const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        if (variant === "source-error") {
+          expect(state.snapshot.diagnostics).toContainEqual(expect.objectContaining({
+            code: "module-semantic-invalid", severity: "error",
+            presentation: expect.objectContaining({ key: "diagnostic.module-undefined-geometry-reference" })
+          }));
+        } else {
+          const expected = variant === "clean" ? [] : ["unused-drawing-style"];
+          expect((diagnostics.entries.get(doc.uri.toString()) as readonly vscode.Diagnostic[] | undefined)
+            ?.map(item => item.code)).toEqual(expected);
+          expect(compiled?.diagnostics.map(item => [item.code, item.severity])).toEqual(
+            expected.map(code => [code, "warning"])
+          );
+        }
+        return compiled;
+      });
+      const original = await settled(source);
+      const provider = mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
+      const nameAt = source.indexOf("const old_angle") + "const ".length;
+      const caret = doc.positionAt(nameAt + 1) as unknown as vscode.Position;
+      const token = undefined as never;
+      if (variant !== "source-error") {
+        await expect(Promise.resolve(provider.prepareRename!(native, caret, token))).resolves.toMatchObject({
+          placeholder: "old_angle",
+          range: { start: doc.positionAt(nameAt), end: doc.positionAt(nameAt + "old_angle".length) }
+        });
+      }
+      const rename = () => Promise.resolve().then(() => provider.provideRenameEdits(native, caret, "new_angle", token));
+      if (variant === "collision" || variant === "capture" || variant === "source-error") {
+        await expect(rename()).rejects.toThrow(variant === "collision" ? "すでに存在します"
+          : variant === "capture" ? "参照解決が変わります" : undefined);
+        expect(doc.getText()).toBe(source);
+        expect(mocks.applyEdit).not.toHaveBeenCalled();
+        return;
+      }
+
+      const edit = await rename() as unknown as {
+        replacements: Array<{ uri: vscode.Uri; range: vscode.Range; replacement: string }>;
+      };
+      expect(edit).toBeInstanceOf(vscode.WorkspaceEdit);
+      const ranges = edit.replacements.map(row => {
+        expect(row.uri.toString()).toBe(native.uri.toString());
+        return [doc.offsetAt(row.range.start), doc.offsetAt(row.range.end), row.replacement] as const;
+      }).sort(([a], [b]) => a - b);
+      const expectedOffsets = [nameAt, source.indexOf("startAngle: old_angle") + "startAngle: ".length,
+        source.indexOf("endAngle: old_angle") + "endAngle: ".length];
+      expect(ranges).toEqual(expectedOffsets.map(from => [from, from + "old_angle".length, "new_angle"]));
+      expect(doc.getText()).toBe(source);
+      expect(mocks.applyEdit).not.toHaveBeenCalled();
+
+      const renamed = ranges.reduceRight((text, [from, to, replacement]) =>
+        text.slice(0, from) + replacement + text.slice(to), source);
+      doc.setSourceText(renamed);
+      doc.version++;
+      doc.isDirty = true;
+      emitDocumentChange(doc);
+      const updated = await settled(renamed);
+      expect(await readFile(path, "utf8")).toBe(source);
+
+      if (variant === "warning") {
+        const client = createRustStdioParityClient(process.cwd(), {
+          prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+        });
+        try {
+          const observe = async (compiled: typeof original) => {
+            if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Expected executable Source");
+            const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+              compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+            }));
+            expect(prepared.rustEligible).toBe(true);
+            const result = await evaluatePreparedRust(prepared, client.evaluateInput);
+            expect(result.errors).toEqual([]);
+            const curves = [...result.computedGeometry.values()].filter(row => row.name === "Bend");
+            expect(curves).toHaveLength(1);
+            const curve = curves[0];
+            if (!curve || curve.kind !== "bezierCurve") throw new Error("Expected the evaluated Bend Bézier");
+            expect(curve).toMatchObject({
+              startHandleAngleDeg: 20, endHandleAngleDeg: 15, startHandleLength: 5, endHandleLength: 5
+            });
+            expect(curve.segments).toHaveLength(1);
+            const segment = curve.segments[0]!;
+            expect(segment.start).toMatchObject({ x: 0, y: 0 });
+            expect(segment.end).toMatchObject({ x: 10, y: 0 });
+            return [segment.start, segment.end, segment.control1, segment.control2].map(({ x, y }) => [x, y]);
+          };
+          const before = await observe(original);
+          expect(before[2]![0]).toBeCloseTo(5 * Math.cos(20 * Math.PI / 180), 9);
+          expect(before[2]![1]).toBeCloseTo(5 * Math.sin(20 * Math.PI / 180), 9);
+          expect(await observe(updated)).toEqual(before);
+        } finally {
+          await client.dispose();
+        }
+      }
+    } finally {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+);
