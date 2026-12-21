@@ -236,6 +236,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number; allowsScalarMarkerDiagnostic: boolean }[] = [];
+  let sharedTextAnchor = false;
   let moduleAngle: ReturnType<typeof moduleAngleMarkerFor>;
   let solePointMarker: { index: number; marker: GraphUnassignedReferenceTarget } | undefined;
   for (const [index, statement] of authored.statements.entries()) {
@@ -248,6 +249,7 @@ export const projectGraphUnassignedReferenceDraft = (
     }
     const markers = targets.get(index) ?? [];
     if (markers.length) {
+      if (markers.some(marker => marker.sharedModuleTextAnchor)) sharedTextAnchor = true;
       if (markers.length === 1 && markers[0]!.label === "start" && statement.kind === "element") {
         solePointMarker = { index, marker: markers[0]! };
       }
@@ -272,6 +274,7 @@ export const projectGraphUnassignedReferenceDraft = (
           marker.structuredSlot?.field === "coordinateReceiver" })));
     }
   }
+  if (sharedTextAnchor && markerRanges.length !== 1) return;
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
   // A complete copy can transitively read an ordinary incomplete Module
   // drawable. Index its exact head/parts before building the closure, even
@@ -711,6 +714,7 @@ export const projectGraphUnassignedReferenceDraft = (
           graph.geometryValueExecutionPositionByOccurrence.get(key) !== value.executionPosition) return;
     }
   }
+  if (sharedTextAnchor && excluded.size !== 1) return;
   if (moduleAngle) {
     const instanceId = moduleAngle.slot.exampleInstanceIds?.[0];
     const instance = instanceId && root.moduleSemanticAnalysis.instancesByStatementId.get(instanceId);

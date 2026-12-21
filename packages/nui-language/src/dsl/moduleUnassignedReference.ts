@@ -39,6 +39,8 @@ export type GraphUnassignedReferenceTarget = {
   exampleDistance?: ExampleDistanceOwner;
   /** Example pathDistance also proves the ordinary path and on-path candidates. */
   examplePathDistance?: ExampleDistanceOwner & { allowOpenPolyline: boolean };
+  /** Shared literal Text: both exact Example calls read the same authored point. */
+  sharedModuleTextAnchor?: true;
 };
 
 /**
@@ -121,6 +123,51 @@ const structuredGraphTargets = (
     ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
 });
 
+const hasLiteralTextAnchorMarker = (statement: Extract<DslStatement, { kind: "element" }>) => {
+  const texts = statement.attrs.filter(attribute => attribute.key === "text");
+  const anchors = statement.attrs.filter(attribute => attribute.key === "anchor");
+  if (texts.length !== 1 || anchors.length !== 1 || anchors[0]?.value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
+  const raw = texts[0]!.value;
+  const literal = scanLabelTextTemplate(raw, { start: 0, end: raw.length });
+  return literal && literal.kind !== "error" && !literal.concatenated &&
+    literal.segments.every(segment => segment.kind === "literal");
+};
+
+const callsOfDefinition = (context: ModuleRuntimeContext, definitionId: string) =>
+  context.analysis.instances.filter(instance => instance.callee?.definitionIdentity?.documentId === context.rootDocumentId &&
+    instance.callee.definitionIdentity.localIdentity === definitionId);
+
+/** All calls of this definition in the current graph must be the two direct
+ * authored children of the one top-level Example, not just two matches in
+ * the subset of visible Example calls. The definition-side scope is separate. */
+const sharedTextAnchorExampleIds = (
+  authored: ParseDslResult, context: ModuleRuntimeContext, root: ModuleRuntimeDocument,
+  statement: Extract<DslStatement, { kind: "element" }>, index: number, directIds: readonly string[]
+) => {
+  if (directIds.length !== 2 || new Set(directIds).size !== 2 ||
+      authored.statements[index] !== statement) return null;
+  const owner = authoredReferenceSlotOwnerFor(authored.statements, statement);
+  const groups = statement.enclosing;
+  const inner = groups?.branch === "then" ? authored.statements[groups.statementIndex] : undefined;
+  const outerIndex = inner?.enclosing?.branch === "then" ? inner.enclosing.statementIndex : undefined;
+  const outer = outerIndex === undefined ? undefined : authored.statements[outerIndex];
+  if (owner?.kind !== "module" || inner?.kind !== "group" || outer?.kind !== "group" ||
+      outer.enclosing?.branch !== "then" || outer.enclosing.statementIndex !== owner.definitionIndex) return null;
+
+  const example = provenRootExampleBoundary(authored)?.openerIndex;
+  const definitionId = root.statementIdByStatementIndex.get(owner.definitionIndex);
+  if (example === undefined || !definitionId) return null;
+  const calls = callsOfDefinition(context, definitionId);
+  if (calls.length !== 2 || calls.some(call => {
+    const instance = root.statements[call.statementIndex];
+    return call.identity?.documentId !== root.documentId || !directIds.includes(call.statementId) ||
+      instance?.kind !== "moduleInstance" || instance.enclosing?.branch !== "then" ||
+      instance.enclosing.statementIndex !== example;
+  })) return null;
+
+  return hasLiteralTextAnchorMarker(statement) ? directIds : null;
+};
+
 /** Resolve private authored drawable slots for an exact same-file Example.
  * Only ordinary geometry slots can also use a unique static Group occurrence. */
 export const resolveExampleModuleUnassignedReferences = (
@@ -136,7 +183,15 @@ export const resolveExampleModuleUnassignedReferences = (
   const text = isPrivateTextLabel(statement);
   const exampleInstanceIds = directIds.length || text || !statementId ? directIds
     : exampleInstancesForBodyStatement(authored, root, statement, statementId, undefined, "unique-grouped");
-  if (!exampleInstanceIds.length || (text && exampleInstanceIds.length !== 1)) return [];
+  const owner = text && hasLiteralTextAnchorMarker(statement) ? authoredReferenceSlotOwnerFor(authored.statements, statement) : null;
+  const definitionId = owner?.kind === "module" ? root.statementIdByStatementIndex.get(owner.definitionIndex) : undefined;
+  // Do not mistake one direct occurrence plus an unadmitted grouped/formal
+  // call for the previously supported truly single-instance literal Text.
+  const extraCalls = definitionId !== undefined && callsOfDefinition(context, definitionId).length !== 1;
+  const needsSharedProof = text && (exampleInstanceIds.length !== 1 || extraCalls);
+  const shared = needsSharedProof
+    ? sharedTextAnchorExampleIds(authored, context, root, statement, statementIndex, directIds) : null;
+  if (!exampleInstanceIds.length || (needsSharedProof && !shared)) return [];
   const grouped = !directIds.length;
   const textAttribute = text ? statement.attrs.find(attribute => attribute.key === "text") : undefined;
   const measured = text && provesTextMeasurement(authored, root, statementIndex, textAttribute);
@@ -160,6 +215,11 @@ export const resolveExampleModuleUnassignedReferences = (
       physicalSpan, geometryInterface: marker.geometryInterface, role: marker.role, range,
       exampleInstanceIds, ...(text && attribute.key === "anchor" ? { textLabelAnchor: true as const } : {}) }];
   });
+  if (shared) {
+    const target = targets.length === 1 ? targets[0] : undefined;
+    return target?.textLabelAnchor && target.geometryInterface === "point" && target.role === "geometry" && !target.structuredSlot
+      ? [{ ...target, sharedModuleTextAnchor: true }] : [];
+  }
   return grouped && (groupedHasStructuredSlot || targets.length !== 1) ? [] : targets;
 };
 

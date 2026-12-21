@@ -1,4 +1,5 @@
 import { pathDistance } from "../geometry/extractPathInterval";
+import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable } from "./referencePickSharedTextAnchor";
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
 import { hasInvalidClosedExamplePickArgument, ordinaryExamplePickOwnerForReference, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
@@ -682,10 +683,29 @@ export const startVscodeReferencePickCanvasSession = ({
       if (geometry) fixed.set(Number(ordinal), geometry);
     }
   }
+  const sharedText = exactMarkedSlot?.sharedModuleTextAnchor;
+  const sharedTextCalls = sharedText ? exactMarkedSlot.exampleInstanceIds : undefined;
+  const sharedTextOccurrences = sharedTextCalls && graphDraft ? indexSharedTextAnchorOccurrences(graphDraft, sharedTextCalls) : null;
+  const sharedTextCandidates = new Map<string, ReadonlySet<string> | null>();
   const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
     .flatMap(candidate => {
+      if (sharedText) {
+        if (!sharedTextOccurrences) return [];
+        const options = candidate.options.filter(option => {
+          const ref = option.reference;
+          if (option.kind !== "point" || ref.pointKey !== undefined || ref.occurrenceIndex !== undefined || ref.authoredMember) return false;
+          if (!sharedTextCandidates.has(ref.base)) {
+            const owner = sharedTextAnchorPointOwner(compiled, target, ref.base);
+            const ids = owner && sharedTextOccurrences(owner);
+            sharedTextCandidates.set(ref.base, ids && sharedTextAnchorPointsAreDrawable(ids, candidateEvaluation)
+              ? new Set(ids.values()) : null);
+          }
+          return sharedTextCandidates.get(ref.base)?.has(candidate.elementId) === true;
+        });
+        return options.length ? [{ ...candidate, options }] : [];
+      }
       if (phaseOwners) {
         const index = compiled.statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
         const statementId = index === undefined ? undefined : compiled.statementMap?.statementIdByStatementIndex?.get(index);
