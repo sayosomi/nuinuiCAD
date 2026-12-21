@@ -4,7 +4,7 @@ import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspection";
 import { compileDslDocument, modifierStylePaintRead, serializeDocumentToDsl } from "@nuinuicad/nui-language";
-import { parseDsl, queryDslDefinition, queryDslReferences } from "@nuinuicad/nui-language";
+import { parseDsl, queryDslDefinition, queryDslFormatting, queryDslReferences } from "@nuinuicad/nui-language";
 
 const sourceLines = (...lines: string[]) => lines.join("\n");
 const errors = (source: string) => compileDslDocument(source).diagnostics.filter((item) => item.severity === "error");
@@ -29,6 +29,80 @@ const modifierValues = (compiled: ReturnType<typeof compileDslDocument>) =>
     delete authored.sourceIdentity;
     return authored;
   });
+
+describe("optional terminal Style comma", () => {
+  it("preserves effective values at root, in a Group and in a Module", () => {
+    const source = sourceLines(
+      "nui 1",
+      "style Ink {", "  width: 2px,", "  color: #112233", "}",
+      "line Root[Ink] = segment(start: (0, 0), end: (10, 0))",
+      "group Pieces {", "  style Ink {", "    width: 3px,", "    color: #224466", "  }",
+      "  line GroupEdge[Ink] = segment(start: (0, 1), end: (10, 1))", "}",
+      "module Shape() {", "  style Ink {", "    color: #335599", "  }",
+      "  line ModuleEdge[Ink] = segment(start: (0, 2), end: (10, 2))", "}",
+      "instance Part = Shape()"
+    );
+    const strokes = (text: string) => {
+      const compiled = asLastGoodDocument(compileWithIds(text));
+      expect(compiled.diagnostics).toEqual([]);
+      const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+        compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+      }));
+      expect(evaluation.errors).toEqual([]);
+      return ["Root", "GroupEdge", "ModuleEdge"].map(name => {
+        const element = compiled.document.elements.find(candidate => candidate.name === name);
+        if (!element) throw new Error(`missing line ${name}`);
+        const stroke = evaluation.effectiveDrawingModifierStrokes?.get(element.id);
+        return [stroke?.widthPx, stroke?.color];
+      });
+    };
+    const optional = strokes(source);
+    expect(optional).toEqual([
+      [2, { kind: "fixed", hex: "#112233" }],
+      [3, { kind: "fixed", hex: "#224466" }],
+      [1, { kind: "fixed", hex: "#335599" }]
+    ]);
+    expect(strokes(source.replace(/(color: #[0-9a-f]+)$/gm, "$1,"))).toEqual(optional);
+  });
+
+  it("formats a single terminal property with trailing trivia safely", () => {
+    const source = sourceLines(
+      "nui 1", "style Ink {", "color: #112233   // inline", "", "/* after */", "}",
+      "line Edge[Ink] = segment(start: (0, 0), end: (10, 0))"
+    );
+    expect(errors(source)).toEqual([]);
+    const options = { tabSize: 2, insertSpaces: true };
+    const edits = queryDslFormatting({ normalizedSource: source, options });
+    expect(edits.length).toBeGreaterThan(0);
+    const formatted = [...edits].sort((a, b) => b.range.from - a.range.from)
+      .reduce((text, { range, newText }) => text.slice(0, range.from) + newText + text.slice(range.to), source);
+    expect(formatted).toContain("// inline");
+    expect(formatted).toContain("/* after */");
+    expect(errors(formatted)).toEqual([]);
+    expect(modifierValues(compileWithIds(formatted))).toEqual(modifierValues(compileWithIds(source)));
+    expect(queryDslFormatting({ normalizedSource: formatted, options })).toEqual([]);
+  });
+
+  it.each([
+    ["middle", ["style Ink {", "  width: 2px", "  // not terminal", "", "  color: #112233", "}"],
+      ["style-property-missing-trailing-comma"]],
+    ["unclosed", ["style Ink {", "  width: 2px"], ["style-property-missing-trailing-comma", "unclosed-block"]],
+    ["outside Style", ["width: 2px", "}"], ["style-property-missing-trailing-comma", "style-property-outside-style"]],
+    ["empty value", ["style Ink {", "  width:", "}"], ["style-property-missing-value"]],
+    ["two on one line", ["style Ink {", "  width: 2px, color: #112233", "}"], ["style-property-multiple-per-line"]],
+    ["unknown statement", ["style Ink {", "  width: 2px", "  bogus", "}"], ["style-property-missing-trailing-comma"]],
+    ["intervening opening token", ["style Ink {", "  width: 2px", "{", "}"], ["style-property-missing-trailing-comma"]],
+    ["retired override", ["style Ink {", "  for @Print {", "    width: 2px", "  }", "}"],
+      ["drawing-profile-syntax-removed", "style-property-missing-trailing-comma"]]
+  ] as const)("preserves rejection for %s", (_name, lines, expected) => {
+    const diagnostics = parseDsl(sourceLines("nui 1", ...lines)).diagnostics;
+    expect(diagnostics.map(item => item.code)).toEqual(expect.arrayContaining([...expected]));
+    if (_name === "middle") {
+      expect(diagnostics.filter(item => item.code === "style-property-missing-trailing-comma")
+        .map(item => item.line)).toEqual([3]);
+    }
+  });
+});
 
 describe("nui1 drawing style source model", () => {
   it("resolves lexical Style definitions independently", () => {
@@ -552,7 +626,7 @@ describe("nui1 drawing style source model", () => {
     const cases = [
       ["duplicate visible", ["visible: true,", "visible: false,"], "visible プロパティは1つだけ"],
       ["invalid visible", ["visible: maybe,"], "true / false"],
-      ["missing comma", ["visible: false"], "末尾の「,」"],
+      ["missing middle comma", ["visible: false", "color: #112233,"], "末尾の「,」"],
       ["invalid color literal", ["color: red(),"], "color は foreground"]
     ] as const;
     for (const [, properties, message] of cases) {

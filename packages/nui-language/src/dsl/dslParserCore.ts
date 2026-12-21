@@ -484,7 +484,6 @@ const parseModifierProperty = (
   const colon = logicalText.indexOf(":", keyEnd);
   const codeEnd = logicalText.trimEnd().length;
   const hasTrailingComma = logicalText[codeEnd - 1] === ",";
-  if (!hasTrailingComma) diagnostics.push(diagnostic(line, "style のプロパティには末尾の「,」が必要です。", "style-property-missing-trailing-comma"));
   const valueEndLimit = hasTrailingComma ? codeEnd - 1 : codeEnd;
   let valueStart = colon + 1;
   while (valueStart < valueEndLimit && /\s/.test(logicalText[valueStart]!)) valueStart += 1;
@@ -1353,6 +1352,20 @@ const applyBlockStructure = (
   return unassignedReferenceStatementIndexes;
 };
 
+const validateModifierPropertySeparators = (
+  statements: readonly DslStatement[], adjacentCloseByProperty: ReadonlyMap<number, number>, diagnostics: DslDiagnostic[]
+) => {
+  for (const [index, statement] of statements.entries()) {
+    if (statement.kind !== "modifierProperty" || statement.property.hasTrailingComma) continue;
+    const ownerIndex = statement.enclosing?.statementIndex;
+    const next = statements[index + 1];
+    if (ownerIndex !== undefined && statements[ownerIndex]?.kind === "modifierDefinition" &&
+        next?.kind === "blockEnd" && next.enclosing?.statementIndex === ownerIndex &&
+        adjacentCloseByProperty.get(statement.documentRange.from) === next.documentRange.from) continue;
+    diagnostics.push(diagnostic(statement.line, "style のプロパティには末尾の「,」が必要です。", "style-property-missing-trailing-comma"));
+  }
+};
+
 const finalizeModifierStatements = (statements: DslStatement[], diagnostics: DslDiagnostic[]) => {
   const definitions = statements.filter(
     (statement): statement is Extract<DslStatement, { kind: "modifierDefinition" }> =>
@@ -1627,6 +1640,9 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
   // documentRange.from -> the LogicalStatement physicalSpanForLogicalRange
   // requires, with no `sourceMap.statements.find(...)` per issue.
   const logicalStatementByRangeFrom = new Map<number, LogicalStatement>();
+  // Record raw statement adjacency as well as parsed block ownership. Invalid
+  // statements or bare opening tokens may not produce a parsed statement.
+  const adjacentCloseByProperty = new Map<number, number>();
   for (const line of sourceMap.invalidContinuationLines) {
     // Same UNCLOSED_CALL_CODE as dslCallParser.ts's own "closing `)` not
     // found" diagnostic - this is the multi-line-join layer's version of the
@@ -1672,6 +1688,16 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
     const parsed = parseLine(authored, logical.range.startLine, logical.range.endLine, opensOnNextLine, project, stagedAuthoredEndpoint);
     if (parsed.statement) {
       const statement = decorateStatement(parsed.statement, logical, sourceMap);
+      if (statement.kind === "modifierProperty" && !statement.property.hasTrailingComma) {
+        let nextIndex = index + 1;
+        let nextCode = sourceMap.statements[nextIndex];
+        while (nextCode && !nextCode.structural && !nextCode.logicalText.trim() && !nextCode.physicalNewlineInString) {
+          nextCode = sourceMap.statements[++nextIndex];
+        }
+        if (nextCode?.structural === "close") {
+          adjacentCloseByProperty.set(statement.documentRange.from, nextCode.range.from);
+        }
+      }
       if (opensOnNextLine) statement.openBraceLine = next!.range.startLine;
       const checkDeclarationName = (span: DslSpan | null) => checkDeclarationNameAt(logical, statement.line, parsed.diagnostics, span);
       if (statement.kind !== "next") checkDeclarationName(statement.nameSpan);
@@ -1804,6 +1830,7 @@ export const parseDslSnapshot = (snapshot: SourceSnapshot, stagedAuthoredEndpoin
   for (const statement of statements) if (statement.kind === "element" && statement.extractPart) {
     statement.enclosing = { statementIndex: statement.extractPart.declarationIndex, branch: "then" };
   }
+  validateModifierPropertySeparators(statements, adjacentCloseByProperty, diagnostics);
   classifyCopyMembers(statements);
   finalizeModifierStatements(statements, diagnostics);
   reportDuplicateNames(statements, diagnostics);

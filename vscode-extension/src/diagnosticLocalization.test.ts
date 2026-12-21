@@ -1075,7 +1075,7 @@ describe("diagnostic presentation localization", () => {
     },
     {
       family: "style property missing comma",
-      source: "nui 1\nstyle Guide {\n  width: 1px\n}\n",
+      source: "nui 1\nstyle Guide {\n  width: 1px\n  color: accent\n}\n",
       code: "style-property-missing-trailing-comma",
       english: "Style properties require a trailing comma.",
       japanese: "style のプロパティには末尾の「,」が必要です。"

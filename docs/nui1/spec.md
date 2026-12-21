@@ -1765,6 +1765,9 @@ pixel literal with the required `px` suffix; `lineType` is `solid`, `dashed`, or
 `none` explicitly clears the corresponding inherited paint. Omission contributes
 no value. The former compound `stroke:` property is invalid. A Style may
 contain only these seven properties. Duplicate properties are errors.
+Write one property per line, with a comma after each non-final property.
+The final property before the Style's own closing brace may omit its comma,
+including when blank lines or comments intervene.
 
 `background` affects text labels only. A resolved paint draws one opaque,
 borderless rectangle for the full logical text block immediately before that
