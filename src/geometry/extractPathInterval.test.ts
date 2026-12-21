@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractPathInterval, pathDistance, type ExtractBoundary } from "./extractPathInterval";
+import { extractPathInterval, pathDistance, tangentAngle, type ExtractBoundary } from "./extractPathInterval";
 import type { LineLikeGeometryInput } from "./linePaths";
 import { reverseLineLikeGeometry } from "./reversePathGeometry";
 import type { ComputedBezierCurve, ComputedBezierSegment, ComputedJoinedPath } from "./evaluationTypes";
@@ -181,6 +181,19 @@ describe("exact directed extract interval kernel", () => {
     }
   });
 
+});
+
+it("rejects nonfinite controls and query coordinates at a stationary joined endpoint", () => {
+  const straight = { kind: "line", start: p(0, 0), end: p(10, 0), length: 10 } as const;
+  const curved = { kind: "bezier", start: p(10, 0), control1: p(10, 0), control2: p(20, 0), end: p(30, 0), length: 20 } as const;
+  const joined = { kind: "joinedPath", elementId: "join", name: "Join", start: straight.start, end: curved.end,
+    length: 30, startTangentAngleDeg: 0, endTangentAngleDeg: 180, closed: false,
+    segments: [straight, curved]
+  } as ComputedJoinedPath;
+  expect(tangentAngle(joined, straight.end)).toEqual({ ok: true, angle: 0 });
+  expect(tangentAngle(joined, p(Infinity, 0))).toEqual({ ok: false, code: "invalid-source" });
+  expect(tangentAngle({ ...joined, segments: [straight, { ...curved, control2: p(Infinity, 0) }] }, straight.end))
+    .toEqual({ ok: false, code: "invalid-source" });
 });
 
 describe("#2266 closed source traversal", () => {

@@ -932,12 +932,18 @@ line and non-winding analytic arc support exactly shared seams, outer endpoints
 and exact axial arc interiors. Two non-winding analytic arcs support exact
 seams and outer endpoints. The closing seam is supported for an explicitly
 closed straight polyline or analytic arc pair. A cubic with a line, a cubic
-pair, or a non-winding analytic arc with a cubic supports a certified regular
-exact shared seam. At a mixed arc seam or a two-cubic seam the common tangent
-must have a provable cardinal direction. An open line–cubic pair also supports
-a regular cubic interior when the query is certified at exactly one local
-parameter and the line cannot provide another candidate. General unproved
-cubic interiors and stationary positions in multi-segment paths remain unsupported.
+pair, or a non-winding analytic arc with a cubic supports a certified exact
+shared seam on an open two-segment path. For a cubic with a zero first
+derivative at that seam, use the vector from the start to its first distinct
+control point or endpoint, or from the last distinct control point or start
+to the end. This gives the forward one-sided direction only after the seam
+is certified as one passage. Both segments must agree on the directed tangent
+under the existing exact comparison. At a mixed arc seam or a two-cubic seam
+the common tangent must have a provable cardinal direction. An open
+line–cubic pair also supports a regular cubic interior when the query is
+certified at exactly one local parameter and the line cannot provide another
+candidate. Other stationary positions on multi-segment paths and unproved
+cubic interiors remain unsupported.
 
 An adjoining pair of endpoints at the same coordinate represents one passage
 position. Only an explicit closed path joins the last endpoint to the first.

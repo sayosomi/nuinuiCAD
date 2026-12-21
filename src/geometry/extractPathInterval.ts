@@ -171,7 +171,7 @@ type TangentDirection =
 const vectorAxis = (x: number, y: number) =>
   y === 0 && x !== 0 ? x > 0 ? 0 : 180 : x === 0 && y !== 0 ? y > 0 ? 90 : 270 : undefined;
 
-function tangentDirection(s: ComputedOffsetLineSegment, h: TangentHit): TangentDirection | TangentFailure {
+function tangentDirection(s: ComputedOffsetLineSegment, h: TangentHit, provedOpenJoint: boolean): TangentDirection | TangentFailure {
   if (s.kind === "arc") {
     const start = h.radialDegrees ?? s.startAngleDeg;
     const sweep = h.at === "end" ? s.sweepAngleDeg : 0;
@@ -181,8 +181,14 @@ function tangentDirection(s: ComputedOffsetLineSegment, h: TangentHit): TangentD
     const axis = [0, 90, 180, 270].find(d => sameAnalyticAngle(start, sweep, offset, d, 0, 0) === true);
     return { kind: "arc", start, sweep, offset, degrees: (start % 360 + sweep) % 360 + offset, axis };
   }
-  const from = s.kind === "line" ? s.start : h.at === "start" ? s.start : s.control2;
-  const to = s.kind === "line" ? s.end : h.at === "start" ? s.control1 : s.end;
+  let from = s.kind === "line" ? s.start : h.at === "start" ? s.start : s.control2;
+  let to = s.kind === "line" ? s.end : h.at === "start" ? s.control1 : s.end;
+  if (provedOpenJoint && s.kind === "bezier" && h.parameter === undefined && sameTangentPoint(from, to)) {
+    // The first distinct control in traversal away from the endpoint
+    // determines the one-sided direction, but keep the vector forward.
+    if (h.at === "start") to = sameTangentPoint(s.control2, s.start) ? s.end : s.control2;
+    if (h.at === "end") from = sameTangentPoint(s.control1, s.end) ? s.start : s.control1;
+  }
   const velocity = s.kind === "bezier" && h.parameter !== undefined
     ? cubicDerivativeAt(s, h.parameter) : { x: to.x - from.x, y: to.y - from.y };
   const { x, y } = velocity;
@@ -337,12 +343,13 @@ function tangentOnJoinedSegments(
   if (!a) return tangentFailure("off-source");
   if (hasCubic && !b && a.parameter === undefined || a.at === "interior" && !allLines &&
       a.parameter === undefined && (segments[a.index]!.kind !== "arc" || allArcs || hasCubic)) return tangentFailure("unsupported-segments");
+  const provedOpenJoint = !closed && segments.length === 2 && b !== undefined;
   const firstSegment = segments[a.index]!;
-  const first = tangentDirection(firstSegment, a);
+  const first = tangentDirection(firstSegment, a, provedOpenJoint);
   if (typeof first === "string") return tangentFailure(first);
   if (b) {
     const secondSegment = segments[b.index]!;
-    const second = tangentDirection(secondSegment, b);
+    const second = tangentDirection(secondSegment, b, provedOpenJoint);
     if (typeof second === "string") return tangentFailure(second);
     let same: boolean | undefined;
     if (firstSegment.kind === "arc" && secondSegment.kind === "arc" &&

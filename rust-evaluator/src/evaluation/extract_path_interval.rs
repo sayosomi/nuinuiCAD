@@ -390,7 +390,11 @@ impl TangentDirection {
         }
     }
 }
-fn tangent_direction(s: &Value, h: &TangentHit) -> Result<TangentDirection, ExtractError> {
+fn tangent_direction(
+    s: &Value,
+    h: &TangentHit,
+    proved_open_joint: bool,
+) -> Result<TangentDirection, ExtractError> {
     let invalid = || error("invalid-source");
     let kind = s["kind"].as_str().ok_or_else(invalid)?;
     let start = point_field(s, "start").ok_or_else(invalid)?;
@@ -421,11 +425,25 @@ fn tangent_direction(s: &Value, h: &TangentHit) -> Result<TangentDirection, Extr
             .into_iter()
             .map(|(a, b)| (b.x - a.x).abs().max((b.y - a.y).abs()))
             .fold(0.0, f64::max);
-        let (a, b) = if h.at == TangentAt::Start {
-            (start, c1)
-        } else {
-            (c2, end)
-        };
+        let at_start = h.at == TangentAt::Start;
+        let (mut a, mut b) = if at_start { (start, c1) } else { (c2, end) };
+        if proved_open_joint && h.parameter.is_none() && same_tangent_point(a, b) {
+            // The first distinct control away from the endpoint determines
+            // the one-sided direction. Preserve the forward vector at either end.
+            if at_start {
+                b = if same_tangent_point(c2, start) {
+                    end
+                } else {
+                    c2
+                };
+            } else if h.at == TangentAt::End {
+                a = if same_tangent_point(c1, end) {
+                    start
+                } else {
+                    c1
+                };
+            }
+        }
         (a, b, 32.0 * f64::EPSILON * scale)
     } else {
         (start, end, 0.0)
@@ -762,11 +780,12 @@ fn tangent_on_joined_segments(
     {
         return Err(error("unsupported-segments"));
     }
+    let proved_open_joint = !closed && segments.len() == 2 && b.is_some();
     let first_segment = &segments[a.index];
-    let first = tangent_direction(first_segment, a)?;
+    let first = tangent_direction(first_segment, a, proved_open_joint)?;
     if let Some(b) = b {
         let second_segment = &segments[b.index];
-        let second = tangent_direction(second_segment, b)?;
+        let second = tangent_direction(second_segment, b, proved_open_joint)?;
         let same = if first_segment["kind"] == "arc" && second_segment["kind"] == "arc" {
             let center = point_field(first_segment, "center").ok_or_else(invalid)?;
             let other_center = point_field(second_segment, "center").ok_or_else(invalid)?;
