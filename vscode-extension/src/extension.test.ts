@@ -3133,7 +3133,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["name", "canvas", "new canvas", "escape", "stale editor", "stale frame", "no visible", "wrong ticket", "forged result", "forged request"] as const)(
+  it.each(["name", "canvas", "new canvas", "escape", "stale editor", "stale frame", "no visible", "wrong ticket", "forged result", "forged request", "paired before delivery"] as const)(
     "#2198 registered retarget preserves exact candidate, edit and lifecycle: %s", async (scenario) => {
       const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2198-"));
       const path = join(folder, "retarget.nui");
@@ -3225,6 +3225,10 @@ describe("VS Code production document lifecycle", () => {
         };
         canvasPanel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
           outgoing.push(message);
+          if (scenario === "paired before delivery" && message.type === "geometryReferenceRetargetCanvasCheckConfirmation") {
+            // Simulate that the Host sent the challenge but the renderer has not seen it.
+            return Promise.resolve(true);
+          }
           const data = JSON.parse(JSON.stringify(message));
           queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
           return Promise.resolve(true);
@@ -3297,12 +3301,32 @@ describe("VS Code production document lifecycle", () => {
         const oldResult = {
           type: "geometryReferenceRetargetCanvasResult",
           requestId: request.requestId - 1, documentUri: request.documentUri,
-          documentVersion: request.documentVersion, status: "confirmed", confirmationId: 1,
+          documentVersion: request.documentVersion, status: "confirmed", confirmationId: "0".repeat(32),
           candidateIndex: request.proofs.find(proof => proof.referencePath === "Other::B")!.candidateIndex
         } satisfies VscodeToExtensionMessage;
         if (scenario === "wrong ticket") {
           await act(async () => { sendToHost(oldResult); await Promise.all([...jobs]); });
           expect(editor.edit).not.toHaveBeenCalled();
+        }
+        if (scenario === "paired before delivery") {
+          // B is visible, but the user selected Other::B and never confirmed.
+          const candidateIndex = request.proofs.find(proof => proof.referencePath === "B")!.candidateIndex;
+          const current = { ...oldResult, requestId: request.requestId, candidateIndex };
+          await act(async () => {
+            sendToHost({ ...current, status: "confirmationRequested" });
+            await Promise.all([...jobs]);
+          });
+          const challenge = outgoing.find(message => message.type === "geometryReferenceRetargetCanvasCheckConfirmation");
+          expect(challenge).toMatchObject({ candidateIndex, confirmationId: expect.stringMatching(/^[0-9a-f]{32}$/) });
+          expect(challenge?.confirmationId).not.toBe(current.confirmationId);
+          await act(async () => { sendToHost(current); await Promise.all([...jobs]); });
+          await execution;
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(source);
+          expect(incoming).not.toContainEqual(expect.objectContaining({
+            type: "geometryReferenceRetargetCanvasResult", status: "confirmed"
+          }));
+          return;
         }
         if (scenario === "forged result" || scenario === "forged request") {
           // Hidden is a valid name-selection proof, but was never chosen or
@@ -3317,14 +3341,13 @@ describe("VS Code production document lifecycle", () => {
           await execution;
           expect(editor.edit).not.toHaveBeenCalled();
           expect(doc.getText()).toBe(source);
-          if (scenario === "forged request") {
-            expect(outgoing).toContainEqual(expect.objectContaining({
-              type: "geometryReferenceRetargetCanvasCheckConfirmation", candidateIndex: hidden
-            }));
-            expect(incoming).toContainEqual(expect.objectContaining({
-              type: "geometryReferenceRetargetCanvasResult", status: "stale", requestId: request.requestId
-            }));
-          }
+          const start = incoming.find(message => message.type === "geometryReferenceRetargetCanvasResult" && message.status === "started");
+          expect(start).toMatchObject({
+            visibleCandidateIndexes: expect.not.arrayContaining([hidden])
+          });
+          expect(outgoing).not.toContainEqual(expect.objectContaining({
+            type: "geometryReferenceRetargetCanvasCheckConfirmation", candidateIndex: hidden
+          }));
           return;
         }
         if (scenario === "stale frame") {

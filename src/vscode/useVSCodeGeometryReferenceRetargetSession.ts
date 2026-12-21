@@ -55,9 +55,9 @@ export const useVSCodeGeometryReferenceRetargetSession = (options: {
     setSession(next);
   }, []);
   const post = useCallback((ticket: GeometryReferenceRetargetCanvasTicket,
-    result: { status: "started" | "canceled" | "stale" } |
+    result: { status: "canceled" | "stale" } | { status: "started"; visibleCandidateIndexes: readonly number[] } |
       { status: "confirmationRequested"; candidateIndex: number } |
-      { status: "confirmed"; candidateIndex: number; confirmationId: number }) => {
+      { status: "confirmed"; candidateIndex: number; confirmationId: string }) => {
     const { requestId, documentUri, documentVersion } = ticket;
     const message: GeometryReferenceRetargetCanvasResult = {
       type: "geometryReferenceRetargetCanvasResult", requestId, documentUri, documentVersion,
@@ -146,7 +146,7 @@ export const useVSCodeGeometryReferenceRetargetSession = (options: {
       latest.current.onBeforeStart();
       replace({ request: data, frame, mode: "retarget", target: null, candidates, candidateIndexByReference,
         draft: startReferencePickSession({ expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" }) });
-      post(data, { status: "started" });
+      post(data, { status: "started", visibleCandidateIndexes: [...candidateIndexByReference.values()] });
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);

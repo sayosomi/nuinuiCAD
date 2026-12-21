@@ -6506,7 +6506,6 @@ export const activate = (
     }
   });
   let nextGeometryRetargetCanvasRequest = 0;
-  let nextGeometryRetargetConfirmation = 0;
   let retireGeometryRetargetCanvasRequest: (() => void) | null = null;
   const geometryReferenceRetargetFeature = registerVscodeGeometryReferenceRetargetFeature({
     languageAnalysisSessionFor,
@@ -6540,7 +6539,8 @@ export const activate = (
         let done = false;
         let started = false;
         let settling = false;
-        let pendingConfirmation: { confirmationId: number; candidateIndex: number } | undefined;
+        let pendingConfirmation: { confirmationId: string; candidateIndex: number } | undefined;
+        let admittedCanvasIndexes: ReadonlySet<number>;
         let confirmationTimer: ReturnType<typeof setTimeout> | undefined;
         let incarnationId: string | undefined;
         const listeners: vscode.Disposable[] = [];
@@ -6619,13 +6619,23 @@ export const activate = (
           if (message.status === "started") {
             if (!ownsFrame()) { cancel(hasSource()); return; }
             if (started) return;
+            const indexes = message.visibleCandidateIndexes;
+            if (!Array.isArray(indexes) || !indexes.length ||
+                new Set(indexes).size !== indexes.length ||
+                !indexes.every(index => proofs.some(proof => proof.candidateIndex === index))) {
+              cancel(hasSource());
+              return;
+            }
+            admittedCanvasIndexes = new Set(indexes);
             started = true;
             clearTimeout(timer);
             panel.reveal(vscode.ViewColumn.Beside, false);
           } else if (message.status === "confirmationRequested" && started && panel.active && ownsFrame() &&
-                     proofs.some(proof => proof.candidateIndex === message.candidateIndex)) {
+                     admittedCanvasIndexes.has(message.candidateIndex)) {
             if (pendingConfirmation || settling) return;
-            pendingConfirmation = { confirmationId: ++nextGeometryRetargetConfirmation, candidateIndex: message.candidateIndex };
+            // A renderer reply cannot acknowledge a check that has not been
+            // delivered by guessing a sequence number from another operation.
+            pendingConfirmation = { confirmationId: randomBytes(16).toString("hex"), candidateIndex: message.candidateIndex };
             confirmationTimer = setTimeout(() => cancel(hasSource()), 15_000);
             const { requestId, documentUri } = request;
             void send({ type: "geometryReferenceRetargetCanvasCheckConfirmation", requestId, documentUri,

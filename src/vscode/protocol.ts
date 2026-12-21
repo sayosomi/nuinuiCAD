@@ -367,16 +367,17 @@ export type GeometryReferenceRetargetCanvasCancel = GeometryReferenceRetargetCan
 
 export type GeometryReferenceRetargetCanvasCheckConfirmation = GeometryReferenceRetargetCanvasTicket & {
   type: "geometryReferenceRetargetCanvasCheckConfirmation";
-  confirmationId: number;
+  confirmationId: string;
   candidateIndex: number;
 };
 
 export type GeometryReferenceRetargetCanvasResult = GeometryReferenceRetargetCanvasTicket & {
   type: "geometryReferenceRetargetCanvasResult";
 } & (
-  | { status: "started" | "canceled" | "stale" }
+  | { status: "started"; visibleCandidateIndexes: readonly number[] }
+  | { status: "canceled" | "stale" }
   | { status: "confirmationRequested"; candidateIndex: number }
-  | { status: "confirmed"; candidateIndex: number; confirmationId: number }
+  | { status: "confirmed"; candidateIndex: number; confirmationId: string }
 );
 
 export type VscodeToExtensionMessage =
