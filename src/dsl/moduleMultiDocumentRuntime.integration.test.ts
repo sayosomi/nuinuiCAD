@@ -4819,3 +4819,92 @@ describe("#2779 record fields supply one fixed color to labels and concrete Modu
     expect(isLastGoodDslDocument(after.compiled)).toBe(false);
   });
 });
+
+describe("#2814 conditional named copy values", () => {
+  const body = (disabled: boolean, inside: boolean) => [
+    "module Copy(on: boolean = false) {",
+    "  line Outside = segment(start: (0, 0), end: (10, 0))",
+    "  if (on) {", "    group G {",
+    `      line Inside = segment(start: (0, 10), end: (10, 10)${disabled ? ", enabled: false" : ""})`,
+    `      transformCopy T(startPoint: (0, 0), endPoint: (40, 0), parts: [item: ${inside ? "Inside" : "Outside"}])`,
+    "    }", "  }", "}"
+  ].join("\n");
+  const instances = ["instance Off = Copy()", "instance On = Copy(on: true)"].join("\n");
+  const projectedLines = (evaluation: ReturnType<typeof evaluateCompiled>) => [...evaluation.computedGeometry.values()]
+    .flatMap(geometry => (geometry.kind === "line" || geometry.kind === "offsetLine")
+      ? [[geometry.name, geometry.start.x, geometry.start.y, geometry.end.x, geometry.end.y]] : []);
+
+  it.each([true, false])("only produces the active instance's copy (inside source: %s)", inside => {
+    const currentCompiled = compileDslDocument(["nui 1", body(false, inside), instances].join("\n"), { stagedRootScalarReferenceRoles: true });
+    expect(currentCompiled.diagnostics).toEqual([]);
+    for (const result of [evaluateCompiled(currentCompiled), evaluateCompiledWithRust(currentCompiled)]) {
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors).toEqual([]);
+      expect(projectedLines(result)).toEqual([
+        ["Outside", 0, 0, 10, 0], ["Outside", 0, 0, 10, 0], ["Inside", 0, 10, 10, 10],
+        ["item", 40, inside ? 10 : 0, 50, inside ? 10 : 0]
+      ]);
+    }
+  });
+
+  it("uses both the outer and inner branch for a copy in else", () => {
+    const source = [
+      "nui 1",
+      "module Copy(use_group: boolean, bypass: boolean) {",
+      "  line Outside = segment(start: (0, 0), end: (10, 0))",
+      "  if (use_group) {",
+      "    if (bypass) {", "      point Marker = coordinate(x: 20, y: 0)", "    } else {",
+      "      group G {", "        line Inside = segment(start: (0, 10), end: (10, 10))",
+      "        transformCopy T(startPoint: (0, 0), endPoint: (40, 0), parts: [item: Inside])",
+      "      }", "    }", "  }", "}",
+      "instance SkipOuter = Copy(use_group: false, bypass: false)",
+      "instance SkipElse = Copy(use_group: true, bypass: true)",
+      "instance Active = Copy(use_group: true, bypass: false)"
+    ].join("\n");
+    const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+    expect(compiled.diagnostics).toEqual([]);
+    for (const result of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+      expect(result.errors).toEqual([]);
+      expect(result.geometryValueErrors).toEqual([]);
+      expect(projectedLines(result)).toEqual([
+        ["Outside", 0, 0, 10, 0], ["Outside", 0, 0, 10, 0], ["Outside", 0, 0, 10, 0],
+        ["Inside", 0, 10, 10, 10], ["item", 40, 10, 50, 10]
+      ]);
+    }
+  });
+
+  it("does not suppress a genuinely unavailable input in the active copy", () => {
+    const currentCompiled = compileDslDocument(["nui 1", body(true, true), instances].join("\n"), { stagedRootScalarReferenceRoles: true });
+    expect(currentCompiled.diagnostics).toEqual([]);
+    for (const result of [evaluateCompiled(currentCompiled), evaluateCompiledWithRust(currentCompiled)]) {
+      expect(result.errors.map(error => error.elementName)).toEqual(["item"]);
+      expect(result.geometryValueErrors).toHaveLength(1);
+      expect(result.geometryValueErrors?.[0]?.message).toContain("transformCopy");
+      expect(projectedLines(result)).toEqual([["Outside", 0, 0, 10, 0], ["Outside", 0, 0, 10, 0]]);
+    }
+  });
+
+  it("does not release the inactive saved Module copy during formal output", async () => {
+    const uri = "file:///fixtures/2814/root.nui";
+    const savedUri = "file:///fixtures/2814/copy.nui";
+    const root = rootSource(uri, [
+      "nui 1", 'import "./copy.nui" as lib', "group Pattern {",
+      "  instance Off = lib::Copy()", "  instance On = lib::Copy(on: true)", "}",
+      "layout Sheet {", "  place Pattern(at: (0, 0))", "}",
+      "svg Vector(layout: Sheet, layers: [default], margin: 0)"
+    ].join("\n"));
+    const deps = new Map([[uri + "|./copy.nui", savedSource(savedUri, "copy-2814", "nui 1\nexport " + body(false, true))]]);
+    const { compiled } = await compileImported(root, deps, undefined, undefined, true);
+    expect(compiled.diagnostics).toEqual([]);
+    if (!compiled.document || !compiled.statementMap || compiled.majorVersion === null) throw new Error("Missing saved graph");
+    const compiledDocument = { ...compiled, document: compiled.document, statementMap: compiled.statementMap, majorVersion: compiled.majorVersion };
+    for (const evaluation of [evaluateCompiled(compiled), evaluateCompiledWithRust(compiled)]) {
+      expect(evaluation.errors).toEqual([]);
+      expect(evaluation.geometryValueErrors).toEqual([]);
+      const plan = buildOutputPlan({ compiledDocument, output: compiledDocument.document.svgOutputs[0]!, evaluation });
+      expect(plan.drawables.map(row => row.name)).toEqual(["Outside", "Outside", "Inside", "item"]);
+      expect(plan.drawables.flatMap(row => row.kind === "offsetLine" && row.name === "item"
+        ? row.segments.flatMap(segment => segment.kind === "line" ? [segment.end.x - segment.start.x] : []) : [])).toEqual([10]);
+    }
+  });
+});
