@@ -13,15 +13,20 @@ import { evaluateOutputPlan, type OutputText } from "./outputCore";
 const fixture = readFileSync("test/fixtures/issue-2416/text-background.nui", "utf8");
 const asText = (item: unknown): item is OutputText => !!item && typeof item === "object" && "kind" in item && item.kind === "text";
 
-it.each([false, true])("#2416 renders one authored text backdrop in actual SVG and PDF (mirrored=%s)", async mirrored => {
+it.each([
+  [false, false], [true, false], [false, true], [true, true]
+] as const)("renders one authored text backdrop in actual SVG and PDF (mirrored=%s, auto=%s)", async (mirrored, auto) => {
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
   if (typeof binary !== "string") throw new Error("Expected immutable Rust stdio binary");
   const rust = new RustEvaluationProcess(binary);
   const dir = mkdtempSync(join(tmpdir(), "bg2416-"));
   const placement = "at: (30, 40), scale: 1, angle: 0, mirror: false";
+  const expected = auto ? "#222222" : "#333333";
+  const backingSource = auto ? 'background: autoContrast("#FFFFFF")' : "background: #333333";
+  const authored = fixture.replace("background: #333333", backingSource);
   const source = mirrored
-    ? fixture.replace(placement, "at: (110, 40), scale: 2, angle: 90, mirror: true")
-    : fixture;
+    ? authored.replace(placement, "at: (110, 40), scale: 2, angle: 90, mirror: true")
+    : authored;
   try {
     const compiledBySource = new Map<string, ReturnType<typeof compileFreshCanonicalText>["currentCompiled"]>();
     const plan = async (text: string, kind: "svg" | "print", native: boolean) => {
@@ -50,7 +55,7 @@ it.each([false, true])("#2416 renders one authored text backdrop in actual SVG a
     const [caption] = output;
     if (!caption) throw new Error("expected Caption");
     expect(output.map(item => [item.name, item.background?.colorHex ?? null])).toEqual([
-      ["Caption", "#333333"], ["Compare", null], ["Turned", "#333333"], ["Blank", null]
+      ["Caption", expected], ["Compare", null], ["Turned", expected], ["Blank", null]
     ]);
     expect(svgPlan.drawables[0]).not.toHaveProperty("background");
     expect(caption.fontSizeMm).toBe(4 * scale);
@@ -62,7 +67,7 @@ it.each([false, true])("#2416 renders one authored text backdrop in actual SVG a
     expect(backdrop.bounds.maxX).toBe(9 * scale);
     expect(backdrop.bounds.minY).toBeCloseTo(-6.6 * scale);
     expect(backdrop.bounds.maxY).toBeCloseTo(4.2 * scale);
-    const without = await plan(source.replace("background: #333333", "background: none"), "print", true);
+    const without = await plan(source.replace(backingSource, "background: none"), "print", true);
     if (printPlan.rustPayload.kind !== "print" || without.rustPayload.kind !== "print") throw new Error("expected print plans");
     expect(printPlan.rustPayload.pages.map(page => page.origin)).toEqual(without.rustPayload.pages.map(page => page.origin));
 
@@ -73,7 +78,7 @@ it.each([false, true])("#2416 renders one authored text backdrop in actual SVG a
     expect(svg.querySelector("parsererror")).toBeNull();
     const nodes = [...svg.documentElement.children];
     expect(nodes.map(node => node.localName)).toEqual(["path", "rect", "text", "text", "rect", "text", "text"]);
-    expect(nodes[1]!.getAttribute("fill")).toBe("#333333");
+    expect(nodes[1]!.getAttribute("fill")).toBe(expected);
     expect(nodes[1]!.getAttribute("stroke")).toBeNull();
     expect(nodes[1]!.getAttribute("transform")).toBe(nodes[2]!.getAttribute("transform"));
     expect(nodes[4]!.getAttribute("transform")).toBe(nodes[5]!.getAttribute("transform"));
@@ -85,7 +90,9 @@ it.each([false, true])("#2416 renders one authored text backdrop in actual SVG a
 
     const pdf = parsePdf(readFileSync(pdfPath));
     const operations = pdf.pages[0]!.ops;
-    const colors = operations.map((op, i) => op.op === "rg" && op.args.every(value => value === 0.2) ? i : -1)
+    // The PDF writer emits sRGB components rounded to three decimal places.
+    const channel = auto ? 0.133 : 0.2;
+    const colors = operations.map((op, i) => op.op === "rg" && op.args.every(value => value === channel) ? i : -1)
       .filter(i => i >= 0);
     expect(colors).toHaveLength(2);
     const first = colors[0]!;

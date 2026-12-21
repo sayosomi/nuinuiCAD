@@ -1,3 +1,4 @@
+import { scanScalarSourceLiteral } from "../scalars/literalScanner";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { scopeChain } from "../scalars/lexicalScopeIndex";
 import { recordDefaultKeyFor } from "../scalars/recordScalarLowering";
@@ -110,7 +111,7 @@ const staticModuleCallScope = (namespace: SourceLexicalNamespaceIndex, index: nu
 export const resolveRecordStylePaint = (
   key: ColorProperty, source: string, namespace: SourceLexicalNamespaceIndex, useIndex: number,
   analysis: ModuleSemanticAnalysis | undefined, runtime: ModuleRuntimeContext | undefined,
-  expected?: ModuleRecordFieldSourceTarget
+  expected?: ModuleRecordFieldSourceTarget, autoContrast = false
 ) => {
   const reference = modifierPublicColorReference(key, source);
   if (!reference) return null;
@@ -194,17 +195,24 @@ export const resolveRecordStylePaint = (
     chosenExpression.references.length !== 0)) {
     return fail("style-const-not-literal");
   }
-  const fixed = parseModifierConstLiteral(key, fixedSource);
-  if (fixed.kind !== "fixed") return fail(fixed.kind === "error" && fixed.code === "style-const-invalid-color"
-    ? "style-const-invalid-color" : "style-const-not-literal");
-  return {
-    kind: "fixed" as const, color: fixed.color, receiver, field, segments: lookup.segments,
+  const identity = {
+    receiver, field, segments: lookup.segments,
     source: {
       identity: encodeIdentityTuple(["style-source-record-field", analysis?.documentId ?? "", receiver.statementId,
         field.identity.recordStatementId, String(field.fieldIndex)]),
       name: source.trim()
     }
   };
+  if (autoContrast) {
+    const literal = scanScalarSourceLiteral(fixedSource.trim());
+    return literal?.kind === "string"
+      ? { ...identity, kind: "autoContrast" as const, foreground: literal.cooked }
+      : fail("style-const-not-literal");
+  }
+  const fixed = parseModifierConstLiteral(key, fixedSource);
+  if (fixed.kind !== "fixed") return fail(fixed.kind === "error" && fixed.code === "style-const-invalid-color"
+    ? "style-const-invalid-color" : "style-const-not-literal");
+  return { ...identity, kind: "fixed" as const, color: fixed.color };
 };
 
 export const recordStylePaintFailureMessage = (reason: RecordPaintFailure) =>
@@ -212,7 +220,7 @@ export const recordStylePaintFailureMessage = (reason: RecordPaintFailure) =>
     : reason === "style-const-not-literal" ? "レコードのフィールドには固定色のリテラルまたは公開された固定色定数を指定してください。"
       : "レコードのフィールドを固定色として解決できません。";
 
-type DependentColor = { key: ColorProperty; property: DslModifierProperty; slot: StyleModuleParameter };
+type DependentColor = { key: ColorProperty; property: DslModifierProperty; slot: StyleModuleParameter; autoContrast?: true };
 export type DependentStylePaint = {
   base: DrawingModifierDefinition;
   documentId?: DocumentId;
@@ -261,17 +269,24 @@ export const projectModuleStylePaints = (
     return { instance, caller, definition };
   };
   type RefusalReason = RecordPaintFailure;
-  const fixedColor = (key: ColorProperty, text: string, refuse: (reason: RefusalReason) => void, source?: DrawingModifierScalarSource) => {
+  const proveLiteral = (key: ColorProperty, text: string, autoContrast: boolean,
+    refuse: (reason: RefusalReason) => void, source?: DrawingModifierScalarSource) => {
+    if (autoContrast) {
+      const literal = scanScalarSourceLiteral(text.trim());
+      if (literal?.kind === "string") return { kind: "autoContrast" as const, foreground: literal.cooked, source };
+      refuse("style-const-not-literal");
+      return null;
+    }
     const parsed = parseModifierConstLiteral(key, text);
-    if (parsed.kind === "fixed") return { color: parsed.color, source };
+    if (parsed.kind === "fixed") return { kind: "fixed" as const, color: parsed.color, source };
     refuse(parsed.kind === "error" && parsed.code === "style-const-invalid-color"
       ? "style-const-invalid-color" : "style-const-not-literal");
     return null;
   };
   type RefusalSite = { line: number; documentId?: DocumentId; physical: DslPhysicalSpan };
-  const prove = (entry: MaterializedExecutionStatement, slot: StyleModuleParameter, key: ColorProperty,
+  const prove = (entry: MaterializedExecutionStatement, slot: StyleModuleParameter, key: ColorProperty, autoContrast: boolean,
     recordSite: (site: RefusalSite) => void, recordReason: (reason: RefusalReason) => void):
-    ReturnType<typeof fixedColor> => {
+    ReturnType<typeof proveLiteral> => {
     for (;;) {
       const current = resolved(entry);
       if (!current || current.definition.statementId !== slot.definition.statementId ||
@@ -300,7 +315,7 @@ export const projectModuleStylePaints = (
       // never the caller's namespace or an object-coincidence comparison.
       const expr = defaults ? param.defaultExpression : binding.value.expression;
       if (!expr || expr.type?.kind !== "string") return null;
-      if (expr.ast.kind === "stringLiteral" && expr.references.length === 0) return fixedColor(key, authored, recordReason);
+      if (expr.ast.kind === "stringLiteral" && expr.references.length === 0) return proveLiteral(key, authored, autoContrast, recordReason);
 
       const reference = expr.references[0];
       const target = reference?.target;
@@ -333,15 +348,17 @@ export const projectModuleStylePaints = (
               target.identity.documentId !== owner.analysis.documentId)) ||
             declaration?.kind !== "typedDeclaration" || declaration.bindingKind !== "const" ||
             isDslOptionalValueType(declaration.valueType) || scalarTypeOfDslValueType(declaration.valueType)?.kind !== "string") return null;
-        return fixedColor(key, declaration.initializer, recordReason,
+        return proveLiteral(key, declaration.initializer, autoContrast, recordReason,
           modifierConstScalarSource(owner.analysis.documentId, target.statementId, declaration.name));
       }
       if (target.kind === "recordField") {
         const proof = !defaults && expr.ast.kind === "referenceAccess" &&
-          resolveRecordStylePaint(key, authored, owner.namespace, current.instance.statementIndex, owner.analysis, runtime, target);
+          resolveRecordStylePaint(key, authored, owner.namespace, current.instance.statementIndex, owner.analysis, runtime, target, autoContrast);
         if (!proof) return null;
         if (proof.kind === "refused") { recordReason(proof.reason); return null; }
-        return { color: proof.color, source: proof.source };
+        return proof.kind === "autoContrast"
+          ? { kind: proof.kind, foreground: proof.foreground, source: proof.source }
+          : { kind: proof.kind, color: proof.color, source: proof.source };
       }
       if (target.kind !== "deferredModuleScalarExport" || target.declaredType.kind !== "string") return null;
       const authoredPublic = modifierPublicColorReference(key, authored, true);
@@ -356,7 +373,7 @@ export const projectModuleStylePaints = (
         slotProof.slot.targetStatementIndex === target.exportedStatementIndex &&
         (!target.exportedIdentity || (target.exportedIdentity.documentId === scope.documentId &&
           target.exportedIdentity.localIdentity === target.exportedStatementId))
-        ? fixedColor(key, slotProof.backing.statement.initializer, recordReason,
+        ? proveLiteral(key, slotProof.backing.statement.initializer, autoContrast, recordReason,
           modifierPublicScalarSource(slotProof.documentId, slotProof.slot.blockStatementId, slotProof.slot.entryIndex, slotProof.slot.name)) : null;
     }
   };
@@ -364,6 +381,7 @@ export const projectModuleStylePaints = (
   const modifiers: DrawingModifierDefinition[] = [];
   const dependentIds = new Set(styles.flatMap(style => style.base.sourceIdentity ? [style.base.sourceIdentity] : []));
   const published = new Set<string>();
+  const warnedAutoContrast = new Set<string>();
   for (const entry of instances.values()) {
     const current = resolved(entry);
     if (!current) continue;
@@ -379,10 +397,28 @@ export const projectModuleStylePaints = (
         const declaredStyleProperty = definitionSource?.statements.find(candidate =>
           candidate.kind === "modifierProperty" && candidate.property === item.property);
         const refusal: { site?: RefusalSite; reason: RefusalReason } = { reason: "style-const-unresolved" };
-        const color = prove(entry, item.slot, item.key,
+        const color = prove(entry, item.slot, item.key, item.autoContrast === true,
           current => { refusal.site = current; }, value => { refusal.reason = value; });
         if (color) {
-          paint[item.key] = color.color;
+          if (color.kind === "autoContrast") {
+            paint.background = { kind: "autoContrast", foreground: color.foreground };
+            if (!/^#[\da-f]{6}$/i.test(color.foreground) && !warnedAutoContrast.has(authoredId)) {
+              warnedAutoContrast.add(authoredId);
+              const owner = runtime?.documentFor(style.documentId);
+              const span = declaredStyleProperty?.payloadPhysicalSpans?.autoContrastArgument;
+              const range = span?.segments.length === 1 ? span.segments[0] : undefined;
+              diagnostics.push({
+                severity: "warning", code: "style-auto-contrast-non-color", exactSpanOnly: true,
+                line: declaredStyleProperty?.line ?? entry.statement.line, column: 1,
+                message: "autoContrast の引数が #RRGGBB ではないため、描画先の背景色を使います。",
+                ...(owner?.sourceIdentity.kind === "dependency-saved" ?
+                  (range ? { location: { source: owner.sourceIdentity, range } } : {}) :
+                  (span ? { physicalSpan: span, sourceRevision: span.sourceRevision } : {}))
+              });
+            }
+          } else {
+            paint[item.key] = color.color;
+          }
           if (color.source) paint.scalarSources = { ...paint.scalarSources, [item.key]: color.source };
           continue;
         }
