@@ -624,6 +624,33 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 .iter()
                 .find(|element| element_id(element).as_deref() == Some(template_id.as_str()))
                 .expect("generated forGroup must retain its source template");
+            let nested_has_ordered_owner = resolver.has_for_group_owner(&template_id);
+            if !nested_has_ordered_owner {
+                // Only a root ordered parent -> ordinary leaf loop can use
+                // this adapter. A deeper chain would need ancestor bindings
+                // or scheduler state that the read-only frame cannot provide.
+                let is_two_level_chain = current_occurrence_path.len() == 1
+                    && self.generic_ancestor_bindings.is_none()
+                    && {
+                        let child_template_ids =
+                            for_group_owned_template_ids(self.original_elements, &template_id);
+                        !self.original_elements.iter().any(|element| {
+                            element_type(element) == Some("forGroup")
+                                && element_id(element)
+                                    .is_some_and(|id| child_template_ids.contains(&id))
+                        })
+                    };
+                if !is_two_level_chain {
+                    state.errors.push(geometry_error(
+                        &generated_element,
+                        format!(
+                            "{}: deeper nesting through an ordinary child of an ordered forGroup is not supported",
+                            element_name(&generated_element)
+                        ),
+                    ));
+                    return Ok(ForGroupExecutionRunOutcome::Completed);
+                }
+            }
             let nested_source_order = resolver
                 .source_order_for_element(&template_id)
                 .map(|source_order| source_order as f64);
@@ -638,25 +665,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             };
             let mut child_ancestor_iteration_variables = ancestor_iteration_variables.to_vec();
             child_ancestor_iteration_variables.push(current_iteration_variable.clone());
-            if !resolver.has_for_group_owner(&template_id) {
-                // A read-only frame can expand an ordinary child but cannot
-                // dispatch a deeper ordered owner or retire its versions.
-                let child_template_ids =
-                    for_group_owned_template_ids(self.original_elements, &template_id);
-                let owns_nested_loop = self.original_elements.iter().any(|element| {
-                    element_type(element) == Some("forGroup")
-                        && element_id(element).is_some_and(|id| child_template_ids.contains(&id))
-                });
-                if owns_nested_loop {
-                    state.errors.push(geometry_error(
-                        &generated_element,
-                        format!(
-                            "{}: another nested forGroup inside an ordinary child of an ordered forGroup is not supported",
-                            element_name(&generated_element)
-                        ),
-                    ));
-                    return Ok(ForGroupExecutionRunOutcome::Completed);
-                }
+            if !nested_has_ordered_owner {
                 // The canonical template is an ordinary loop. Its generated
                 // occurrence reads the current parent frame without running
                 // another ordered owner or committing the parent's environment.

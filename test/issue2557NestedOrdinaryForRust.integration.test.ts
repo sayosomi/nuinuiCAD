@@ -95,10 +95,36 @@ describe("#2557 ordinary nested for within a current ordered frame", () => {
     expect(fixture.compiled?.diagnostics).toEqual([]);
     const payload = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, optionsFor(fixture)));
     expect(payload.errors).toHaveLength(2);
-    expect(payload.errors.every(error => error.message.includes("another nested forGroup"))).toBe(true);
+    expect(payload.errors.every(error => error.message.includes("deeper nesting through an ordinary child"))).toBe(true);
     const deepId = fixture.elements.find(element => element.name === "Deep")?.id;
     expect((payload.forGroupGeneratedRows ?? []).some(row => row.templateElementId === deepId)).toBe(false);
     expect(payload.computedGeometry.find(geometry => geometry.name === "Final"))
       .toMatchObject({ kind: "point", x: 32, y: 0 });
+  });
+  it("does not dispatch an ordinary child of an already nested ordered parent", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "for pre in range(min: 10, max: 11, step: 1) {",
+      "  for outer in range(min: 3, max: 4, step: 1) carry marker: number = 30 {",
+      `    ${range} {`,
+      "      point Crossed = coordinate(x: pre + item, y: outer + marker)",
+      "    }",
+      "    next marker = marker + 1",
+      "  }",
+      "  point After = coordinate(x: marker, y: pre)",
+      "}",
+    ].join("\n"), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    const options = optionsFor(fixture);
+    const reference = evaluateElementsReferencePayload(fixture.elements, options);
+    expect(reference.errors).toEqual([]);
+    expect(reference.computedGeometry).toHaveLength(10);
+    const payload = await rust.evaluateInput(buildRustEvaluationInput(fixture.elements, options));
+    expect(payload.errors).toHaveLength(4);
+    expect(payload.errors.every(error => error.message.includes("deeper nesting through an ordinary child"))).toBe(true);
+    expect(payload.computedGeometry).toMatchObject([
+      { kind: "point", x: 32, y: 10 },
+      { kind: "point", x: 32, y: 11 },
+    ]);
   });
 });
