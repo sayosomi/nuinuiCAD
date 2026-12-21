@@ -6506,6 +6506,7 @@ export const activate = (
     }
   });
   let nextGeometryRetargetCanvasRequest = 0;
+  let nextGeometryRetargetConfirmation = 0;
   let retireGeometryRetargetCanvasRequest: (() => void) | null = null;
   const geometryReferenceRetargetFeature = registerVscodeGeometryReferenceRetargetFeature({
     languageAnalysisSessionFor,
@@ -6539,6 +6540,8 @@ export const activate = (
         let done = false;
         let started = false;
         let settling = false;
+        let pendingConfirmation: { confirmationId: number; candidateIndex: number } | undefined;
+        let confirmationTimer: ReturnType<typeof setTimeout> | undefined;
         let incarnationId: string | undefined;
         const listeners: vscode.Disposable[] = [];
         const current = () => hasSource() && sessions.get(key, "canvas") === session &&
@@ -6559,6 +6562,7 @@ export const activate = (
           if (done) return false;
           done = true;
           clearTimeout(timer);
+          if (confirmationTimer !== undefined) clearTimeout(confirmationTimer);
           listeners.forEach(listener => listener.dispose());
           if (retireGeometryRetargetCanvasRequest === cancel) retireGeometryRetargetCanvasRequest = null;
           return true;
@@ -6618,8 +6622,17 @@ export const activate = (
             started = true;
             clearTimeout(timer);
             panel.reveal(vscode.ViewColumn.Beside, false);
-          } else if (message.status === "confirmed" && started && panel.active &&
+          } else if (message.status === "confirmationRequested" && started && panel.active && ownsFrame() &&
                      proofs.some(proof => proof.candidateIndex === message.candidateIndex)) {
+            if (pendingConfirmation || settling) return;
+            pendingConfirmation = { confirmationId: ++nextGeometryRetargetConfirmation, candidateIndex: message.candidateIndex };
+            confirmationTimer = setTimeout(() => cancel(hasSource()), 15_000);
+            const { requestId, documentUri } = request;
+            void send({ type: "geometryReferenceRetargetCanvasCheckConfirmation", requestId, documentUri,
+              documentVersion, ...pendingConfirmation }).then(delivered => { if (!delivered) cancel(hasSource()); });
+          } else if (message.status === "confirmed" && pendingConfirmation &&
+                     message.confirmationId === pendingConfirmation.confirmationId &&
+                     message.candidateIndex === pendingConfirmation.candidateIndex && started && panel.active && ownsFrame()) {
             void finish(message.candidateIndex);
           } else if (message.status === "canceled" && started) {
             void finish(null);

@@ -3133,7 +3133,7 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
-  it.each(["name", "canvas", "new canvas", "escape", "stale editor", "stale frame", "no visible", "wrong ticket"] as const)(
+  it.each(["name", "canvas", "new canvas", "escape", "stale editor", "stale frame", "no visible", "wrong ticket", "forged result", "forged request"] as const)(
     "#2198 registered retarget preserves exact candidate, edit and lifecycle: %s", async (scenario) => {
       const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2198-"));
       const path = join(folder, "retarget.nui");
@@ -3297,12 +3297,35 @@ describe("VS Code production document lifecycle", () => {
         const oldResult = {
           type: "geometryReferenceRetargetCanvasResult",
           requestId: request.requestId - 1, documentUri: request.documentUri,
-          documentVersion: request.documentVersion, status: "confirmed",
+          documentVersion: request.documentVersion, status: "confirmed", confirmationId: 1,
           candidateIndex: request.proofs.find(proof => proof.referencePath === "Other::B")!.candidateIndex
         } satisfies VscodeToExtensionMessage;
         if (scenario === "wrong ticket") {
           await act(async () => { sendToHost(oldResult); await Promise.all([...jobs]); });
           expect(editor.edit).not.toHaveBeenCalled();
+        }
+        if (scenario === "forged result" || scenario === "forged request") {
+          // Hidden is a valid name-selection proof, but was never chosen or
+          // even visible on this Canvas. Another valid catalogue index isn't
+          // authority to write, even on the correct running session.
+          const hidden = request.proofs.find(proof => proof.referencePath === "Hidden")!.candidateIndex;
+          const exact = { ...oldResult, requestId: request.requestId, candidateIndex: hidden };
+          await act(async () => {
+            sendToHost(scenario === "forged result" ? exact : { ...exact, status: "confirmationRequested" });
+            await Promise.all([...jobs]);
+          });
+          await execution;
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(source);
+          if (scenario === "forged request") {
+            expect(outgoing).toContainEqual(expect.objectContaining({
+              type: "geometryReferenceRetargetCanvasCheckConfirmation", candidateIndex: hidden
+            }));
+            expect(incoming).toContainEqual(expect.objectContaining({
+              type: "geometryReferenceRetargetCanvasResult", status: "stale", requestId: request.requestId
+            }));
+          }
+          return;
         }
         if (scenario === "stale frame") {
           await act(async () => {
@@ -3338,6 +3361,12 @@ describe("VS Code production document lifecycle", () => {
           expect(editor.edit).not.toHaveBeenCalled();
         } else {
           expect(doc.getText()).toBe(expected);
+          const check = outgoing.find(message => message.type === "geometryReferenceRetargetCanvasCheckConfirmation");
+          expect(check).toMatchObject({ requestId: request.requestId, candidateIndex: oldResult.candidateIndex });
+          expect(incoming).toContainEqual(expect.objectContaining({
+            type: "geometryReferenceRetargetCanvasResult", status: "confirmed", confirmationId: check?.confirmationId,
+            candidateIndex: oldResult.candidateIndex
+          }));
           expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
           for (const [bytes, reason] of [[source, 1], [expected, 2]] as const) {
             await act(async () => {

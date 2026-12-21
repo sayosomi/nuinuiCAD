@@ -365,9 +365,19 @@ export type GeometryReferenceRetargetCanvasCancel = GeometryReferenceRetargetCan
   type: "geometryReferenceRetargetCanvasCancel";
 };
 
+export type GeometryReferenceRetargetCanvasCheckConfirmation = GeometryReferenceRetargetCanvasTicket & {
+  type: "geometryReferenceRetargetCanvasCheckConfirmation";
+  confirmationId: number;
+  candidateIndex: number;
+};
+
 export type GeometryReferenceRetargetCanvasResult = GeometryReferenceRetargetCanvasTicket & {
   type: "geometryReferenceRetargetCanvasResult";
-} & ({ status: "started" | "canceled" | "stale" } | { status: "confirmed"; candidateIndex: number });
+} & (
+  | { status: "started" | "canceled" | "stale" }
+  | { status: "confirmationRequested"; candidateIndex: number }
+  | { status: "confirmed"; candidateIndex: number; confirmationId: number }
+);
 
 export type VscodeToExtensionMessage =
   | VscodeCanvasLayerViewUpdate
@@ -575,6 +585,7 @@ export type ExtensionToVscodeMessage =
   | VscodeExtensionToReferencePickMessage
   | GeometryReferenceRetargetCanvasStart
   | GeometryReferenceRetargetCanvasCancel
+  | GeometryReferenceRetargetCanvasCheckConfirmation
   | { type: "canvasSourceDefinitionShortcutProbe"; probeId: number; documentVersion: number; invokedAt: number }
   | { type: "canvasActivePickDefinitionFocusProbe"; probeId: number; confirmationId: number }
   | { type: "canvasSourceDefinitionShortcutRetire"; invokedAt: number }

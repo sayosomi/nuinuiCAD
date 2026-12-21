@@ -43,15 +43,21 @@ export const useVSCodeGeometryReferenceRetargetSession = (options: {
   const latest = useRef(options);
   const active = useRef<Session | null>(null);
   const fillProof = useRef<(() => boolean) | undefined>(undefined);
+  const requestedConfirmation = useRef<number | null>(null);
   useLayoutEffect(() => { latest.current = options; }, [options]);
 
   const replace = useCallback((next: Session | null) => {
     active.current = next;
-    if (!next) fillProof.current = undefined;
+    if (!next) {
+      fillProof.current = undefined;
+      requestedConfirmation.current = null;
+    }
     setSession(next);
   }, []);
   const post = useCallback((ticket: GeometryReferenceRetargetCanvasTicket,
-    result: { status: "started" | "canceled" | "stale" } | { status: "confirmed"; candidateIndex: number }) => {
+    result: { status: "started" | "canceled" | "stale" } |
+      { status: "confirmationRequested"; candidateIndex: number } |
+      { status: "confirmed"; candidateIndex: number; confirmationId: number }) => {
     const { requestId, documentUri, documentVersion } = ticket;
     const message: GeometryReferenceRetargetCanvasResult = {
       type: "geometryReferenceRetargetCanvasResult", requestId, documentUri, documentVersion,
@@ -72,6 +78,18 @@ export const useVSCodeGeometryReferenceRetargetSession = (options: {
   const choicesFor = useCallback((frame: Frame, request: GeometryReferenceRetargetCanvasStart) =>
     resolveGeometryRetargetCanvasCandidates({ ...frame, proofs: request.proofs,
       canvasLayerPresentation: latest.current.canvasLayerPresentation }), []);
+  const frameStillCurrent = useCallback((current: Session) => {
+    const frame = frameFor(current.request);
+    return frame?.compiled === current.frame.compiled && frame.evaluation === current.frame.evaluation;
+  }, [frameFor]);
+  const checkedChoice = useCallback((current: Session): number | undefined => {
+    const [reference] = current.draft.draftReferences;
+    const candidateIndex = reference && current.candidateIndexByReference.get(referencePickDraftKey(reference));
+    if (candidateIndex === undefined || fillProof.current?.() === false || !frameStillCurrent(current)) return undefined;
+    return choicesFor(current.frame, current.request).some(row => row.proof.candidateIndex === candidateIndex)
+      ? candidateIndex : undefined;
+  }, [choicesFor, frameStillCurrent]);
+
   const cancel = useCallback(() => {
     if (!active.current) return;
     post(active.current.request, { status: "canceled" });
@@ -82,6 +100,17 @@ export const useVSCodeGeometryReferenceRetargetSession = (options: {
     const onMessage = ({ data }: MessageEvent<ExtensionToVscodeMessage>) => {
       if (data?.type === "geometryReferenceRetargetCanvasCancel") {
         if (active.current && sameTicket(data, active.current.request)) replace(null);
+        return;
+      }
+      if (data?.type === "geometryReferenceRetargetCanvasCheckConfirmation") {
+        const current = active.current;
+        if (!current || !sameTicket(data, current.request)) return;
+        if (requestedConfirmation.current !== data.candidateIndex || checkedChoice(current) !== data.candidateIndex) {
+          post(data, { status: "stale" });
+        } else {
+          post(data, { status: "confirmed", candidateIndex: data.candidateIndex, confirmationId: data.confirmationId });
+        }
+        replace(null);
         return;
       }
       if (data?.type !== "geometryReferenceRetargetCanvasStart") return;
@@ -121,17 +150,16 @@ export const useVSCodeGeometryReferenceRetargetSession = (options: {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [choicesFor, frameFor, post, replace]);
+  }, [checkedChoice, choicesFor, frameFor, post, replace]);
 
   const failIfCurrent = useCallback(() => {
     const current = active.current;
     if (!current) return null;
-    const frame = frameFor(current.request);
-    if (frame?.compiled === current.frame.compiled && frame.evaluation === current.frame.evaluation) return current;
+    if (frameStillCurrent(current)) return current;
     post(current.request, { status: "stale" });
     replace(null);
     return null;
-  }, [frameFor, post, replace]);
+  }, [frameStillCurrent, post, replace]);
   useLayoutEffect(() => { failIfCurrent(); });
 
   const setHover = useCallback((hover: ReferencePickHover | null) => {
@@ -140,21 +168,20 @@ export const useVSCodeGeometryReferenceRetargetSession = (options: {
   }, [failIfCurrent, replace]);
   const select = useCallback((selection: ReferencePickHover | null, paintedFillIsCurrent?: () => boolean) => {
     const current = failIfCurrent();
-    if (!current) return;
+    if (!current || requestedConfirmation.current !== null) return;
     fillProof.current = paintedFillIsCurrent;
     replace(selectVscodeReferencePickCanvasDraft(current, selection));
   }, [failIfCurrent, replace]);
   const confirm = useCallback(() => {
     const current = failIfCurrent();
-    if (!current) return;
-    const [reference] = current.draft.draftReferences;
-    const candidateIndex = reference && current.candidateIndexByReference.get(referencePickDraftKey(reference));
-    if (candidateIndex === undefined || fillProof.current?.() === false) return;
-    if (choicesFor(current.frame, current.request).some(row => row.proof.candidateIndex === candidateIndex)) {
-      post(current.request, { status: "confirmed", candidateIndex });
-      replace(null);
-    }
-  }, [choicesFor, failIfCurrent, post, replace]);
+    if (!current || requestedConfirmation.current !== null) return;
+    const candidateIndex = checkedChoice(current);
+    if (candidateIndex === undefined) return;
+    // Retain the actual user's confirmation until the Host checks it against
+    // this renderer's still-current frame. The catalogue is not a write proof.
+    requestedConfirmation.current = candidateIndex;
+    post(current.request, { status: "confirmationRequested", candidateIndex });
+  }, [checkedChoice, failIfCurrent, post]);
 
   return { session, setHover, select, confirm, cancel };
 };
