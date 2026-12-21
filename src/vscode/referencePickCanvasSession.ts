@@ -156,7 +156,7 @@ export type VscodeReferencePickCanvasSessionLike = {
   candidates: readonly ReferencePickCandidate[];
   browseCandidates?: readonly ReferencePickCandidate[];
   draft: ReferencePickSession;
-  mode?: "target-bound" | "browse";
+  mode?: "target-bound" | "browse" | "retarget";
   stagedAuthoredMembers?: true;
   snapshot?: VscodeReferencePickSnapshotProvenance;
 };

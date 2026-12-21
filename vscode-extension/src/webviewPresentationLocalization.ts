@@ -161,6 +161,11 @@ export const webviewPresentationTranslationCatalog = {
   "canvas.coordinatePointCreation.finish": { en: "Finish", ja: "作成を終了" },
   "canvas.coordinatePointCreation.finishHint": { en: "Press Enter to finish", ja: "Enter で作成を終了" },
 
+  "canvas.retarget.target": { en: "Replace Geometry References", ja: "ジオメトリ参照を一括置換" },
+  "canvas.retarget.instruction": { en: "Select replacement geometry on Canvas", ja: "Canvasから置換先を選択" },
+  "canvas.retarget.finish": { en: "Replace references", ja: "参照を置き換える" },
+  "canvas.retarget.finishHint": { en: "Press Enter to replace references", ja: "Enterで参照を置き換え" },
+
   "canvas.referencePick.target.endpoint": { en: "Endpoint", ja: "端点" },
   "canvas.referencePick.target.geometryBase": { en: "Geometry base", ja: "図形の基準" },
   "canvas.referencePick.target.point": { en: "Point", ja: "点" },

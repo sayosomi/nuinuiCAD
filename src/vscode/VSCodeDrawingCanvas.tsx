@@ -94,6 +94,7 @@ import {
   type VscodeReferencePickAuthorityFor,
   type VscodeReferencePickCurrentContext
 } from "./useVSCodeReferencePickSession";
+import { useVSCodeGeometryReferenceRetargetSession } from "./useVSCodeGeometryReferenceRetargetSession";
 import type { VscodeReferencePickStartRequest } from "./referencePickProtocol";
 import {
   useVSCodeCoordinatePointConversionSession,
@@ -1420,9 +1421,27 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           pickFillSnapshot.sourceRevision === multiDocumentRuntimePresentation.rootSourceRevision
         : pickFillSnapshot.graphRevision === undefined && pickFillSnapshot.sourceRevision === currentSourceRevision);
     const dismissReferencePickByEscape = useCallback(() => cancelReferencePick("escape"), [cancelReferencePick]);
-    referencePickActiveRef.current = referencePickSession !== null;
+    const retarget = useVSCodeGeometryReferenceRetargetSession({
+      api: vscodeWebviewApi(),
+      currentContextFor: () => suppressUnverifiedGeometry || staleCanvasPresentation || canvasPresentation.isPinned ||
+        hasPreviewElements || awaitingHostGraph || compilerFailureMessage || coordinatePointCreationActive ||
+        referencePickSession || useCadUiStore.getState().activePickModeSession
+        ? null : currentReferencePickContext(),
+      currentAuthorityFor: currentReferencePickAuthorityFor,
+      canvasLayerPresentation,
+      canStart: () => !referencePickActiveRef.current,
+      onBeforeStart: () => {
+        referencePickActiveRef.current = true;
+        const canvas = drawingCanvasRef.current;
+        canvas?.clearPendingCanvasPointerIntent();
+        canvas?.clearEditorFocusReservation();
+        canvas?.finalizeCanvasInteraction();
+      }
+    });
+    const overlayPickSession = referencePickSession ?? retarget.session;
+    referencePickActiveRef.current = overlayPickSession !== null;
     activeEditPickRequestId.current = referencePickSession?.request.mode === "browse" ? undefined : referencePickSession?.request.requestId;
-    const effectivePickModeActive = Boolean(activePickModeSession || referencePickSession);
+    const effectivePickModeActive = Boolean(activePickModeSession || overlayPickSession);
     const canvasModalMode = canvasModalModeFor({
       pickModeActive: effectivePickModeActive,
       coordinatePointCreationActive
@@ -2972,6 +2991,17 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           ),
           onFinish: onFinishCoordinatePointCreation ?? (() => undefined)
         }} />
+      ) : retarget.session ? (
+        <CanvasModeStatus model={{
+          title: "PICK MODE",
+          targetLabel: canvasPresentationAdapter.text("canvas.retarget.target", "Replace Geometry References"),
+          instruction: canvasPresentationAdapter.text("canvas.retarget.instruction", "Select replacement geometry on Canvas"),
+          currentSelection: retarget.session.draft.draftReferences[0]?.base ?? null,
+          finishLabel: canvasPresentationAdapter.text("canvas.retarget.finish", "Replace references"),
+          finishHint: canvasPresentationAdapter.text("canvas.retarget.finishHint", "Press Enter to replace references"),
+          finishDisabled: retarget.session.draft.draftReferences.length !== 1,
+          onFinish: retarget.confirm
+        }} />
       ) : referencePickSession && referencePickPresentationContext &&
         referencePickSession.draft.status === "active" ? (
         <VSCodeReferencePickModeStatus
@@ -3013,7 +3043,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           onChoose={referenceCopy.choose}
           onCancel={referenceCopy.cancel}
         />
-      ) : referencePickSession ? (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
+      ) : overlayPickSession ? (viewportSize, layout = { canvasModeChromeHeight: 0 }) => (
         <VSCodeReferencePickOverlay
           canvasFocusRef={canvasFocusRef}
           viewportSize={viewportSize}
@@ -3023,15 +3053,15 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           elements={referencePickCandidateSnapshot?.terminalRuntime?.elements ?? referencePickCandidateSnapshot?.compiled.document?.elements ?? canvasPresentation.elements}
           evaluation={referencePickCandidateSnapshot?.evaluation ?? canvasPresentation.renderEvaluation}
           canvasLayerPresentation={referencePickLayerPresentation}
-          paintedFillHit={pickFillDrawIsCurrent ? layout.paintedFillHit : undefined}
-          session={referencePickSession}
-          rankPointHits={rankReferencePickPointHits}
+          paintedFillHit={pickFillDrawIsCurrent || retarget.session ? layout.paintedFillHit : undefined}
+          session={overlayPickSession}
+          rankPointHits={referencePickSession ? rankReferencePickPointHits : undefined}
           showCanvasGeometryNames={showCanvasGeometryNames}
-          onHover={setReferencePickHover}
-          onSelect={selectReferencePick}
-          onSelectNumericProperty={selectReferencePickNumericProperty}
-          onConfirm={confirmReferencePick}
-          onCancel={dismissReferencePickByEscape}
+          onHover={retarget.session ? retarget.setHover : setReferencePickHover}
+          onSelect={retarget.session ? retarget.select : selectReferencePick}
+          onSelectNumericProperty={retarget.session ? undefined : selectReferencePickNumericProperty}
+          onConfirm={retarget.session ? retarget.confirm : confirmReferencePick}
+          onCancel={retarget.session ? retarget.cancel : dismissReferencePickByEscape}
           presentation={canvasPresentationAdapter}
         />
       ) : undefined,
@@ -3252,6 +3282,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       creationCommandContext,
       referencePickPresentationContext,
       referencePickSession,
+      overlayPickSession, retarget,
       rankReferencePickPointHits,
       setReferencePickHover,
       referencePickCandidateSnapshot,

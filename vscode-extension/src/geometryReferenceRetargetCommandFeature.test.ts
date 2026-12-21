@@ -564,3 +564,85 @@ describe("VS Code geometry-reference retarget feature", () => {
     feature.dispose();
   });
 });
+
+describe("#2198 native catalogue and Canvas handoff", () => {
+  it.each(["name", "canvas"] as const)("uses the same exact edit from %s", async entry => {
+    const source = sourceWithReplacement("\r\n");
+    const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
+    mocks.activeTextEditor = fixture.editor;
+    const chooseCanvasCandidate = vi.fn<NonNullable<Parameters<typeof registerVscodeGeometryReferenceRetargetFeature>[0]["chooseCanvasCandidate"]>>()
+      .mockImplementation(async current => {
+        expect(current.documentVersion).toBe(fixture.document.version);
+        expect(fixture.editor.edit).not.toHaveBeenCalled();
+        expect(current.proofs).toHaveLength(1);
+        expect(current.isSourceCurrent()).toBe(true);
+        return current.proofs[0]!.candidateIndex;
+      });
+    const feature = registerVscodeGeometryReferenceRetargetFeature({
+      languageAnalysisSessionFor: () => createLanguageAnalysisSession(source),
+      chooseCanvasCandidate
+    });
+    mocks.showQuickPick.mockImplementation(async items => items.find((item: {entryType: string}) => item.entryType === entry));
+    try {
+      await mocks.commands.get(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID)!();
+      expect(mocks.showQuickPick.mock.calls[0]?.[0]).toEqual([
+        expect.objectContaining({ label: "B" }), expect.objectContaining({ label: "Choose from Canvas…" })
+      ]);
+      expect(chooseCanvasCandidate).toHaveBeenCalledTimes(entry === "canvas" ? 1 : 0);
+      expect(fixture.source()).toBe(source.replaceAll("from: A", "from: B"));
+      expect(fixture.editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    } finally { feature.dispose(); }
+  });
+
+  it("does not hand off to Canvas when the Source caret moved while the catalogue was open", async () => {
+    const source = sourceWithReplacement();
+    const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
+    mocks.activeTextEditor = fixture.editor;
+    const chooseCanvasCandidate = vi.fn(async () => 0);
+    const feature = registerVscodeGeometryReferenceRetargetFeature({
+      languageAnalysisSessionFor: () => createLanguageAnalysisSession(source),
+      chooseCanvasCandidate
+    });
+    mocks.showQuickPick.mockImplementation(async items => {
+      const moved = fixture.document.positionAt(source.lastIndexOf("from: A") + "from: ".length);
+      Object.assign(fixture.editor.selection, { start: moved, end: moved, anchor: moved, active: moved });
+      return items.find((item: {entryType: string}) => item.entryType === "canvas");
+    });
+    try {
+      await mocks.commands.get(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID)!();
+      expect(chooseCanvasCandidate).not.toHaveBeenCalled();
+      expect(fixture.editor.edit).not.toHaveBeenCalled();
+      expect(fixture.source()).toBe(source);
+    } finally { feature.dispose(); }
+  });
+
+  it.each(["cancel", "not-in-catalogue", "changed-source", "foreign-editor"] as const)(
+    "leaves Source unchanged on %s without reopening native Quick Pick", async scenario => {
+      const source = sourceWithReplacement();
+      const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
+      mocks.activeTextEditor = fixture.editor;
+      const feature = registerVscodeGeometryReferenceRetargetFeature({
+        languageAnalysisSessionFor: () => createLanguageAnalysisSession(source),
+        chooseCanvasCandidate: async current => {
+          if (scenario === "cancel") return null;
+          if (scenario === "not-in-catalogue") return current.proofs.length + 1;
+          if (scenario === "changed-source") fixture.bumpSource(source + "\n");
+          if (scenario === "foreign-editor") {
+            const foreign = createEditor(source, 0).editor;
+            for (const listener of mocks.activeEditorListeners) listener(foreign);
+            for (const listener of mocks.activeEditorListeners) listener(fixture.editor);
+          }
+          expect(current.isSourceCurrent()).toBe(false);
+          return current.proofs[0]!.candidateIndex;
+        }
+      });
+      mocks.showQuickPick.mockImplementation(async items => items.find((item: {entryType: string}) => item.entryType === "canvas"));
+      try {
+        await mocks.commands.get(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID)!();
+        expect(fixture.editor.edit).not.toHaveBeenCalled();
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+        expect(mocks.activeEditorListeners).toEqual([]);
+        expect(mocks.selectionListeners).toEqual([]);
+      } finally { feature.dispose(); }
+    });
+});

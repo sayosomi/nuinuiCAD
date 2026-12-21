@@ -3133,6 +3133,289 @@ describe("VS Code production document lifecycle", () => {
     }
   });
 
+  it.each(["name", "canvas", "new canvas", "escape", "stale editor", "stale frame", "no visible", "wrong ticket", "forged result", "forged request", "paired before delivery"] as const)(
+    "#2198 registered retarget preserves exact candidate, edit and lifecycle: %s", async (scenario) => {
+      const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2198-"));
+      const path = join(folder, "retarget.nui");
+      const visible = scenario === "no visible" ? ", visible: false" : "";
+      const source = [
+        "nui 1", "line A = segment(start: (0,0), end: (10,0))",
+        `line B = segment(start: (0,10), end: (10,10)${visible})`,
+        "group Other {", `  line B = segment(start: (0,10), end: (10,10)${visible})`, "}",
+        "point C = coordinate(x: 5, y: 10)",
+        "line Hidden = segment(start: (0,10), end: (10,10), visible: false)",
+        "line Disabled = segment(start: (0,10), end: (10,10), enabled: false)",
+        "line PathUse = offset(sources: [A], distance: 1, side: @left, closed: false)",
+        "group Use {", "  point PointUse = onLine(from: A#start, distance: 1)", "}", ""
+      ].join("\r\n");
+      const doc = documentFor(path, `file://${path}`, source);
+      doc.languageId = "nui";
+      const editor = editorFor(doc);
+      const caret = doc.positionAt(source.indexOf("sources: [A") + "sources: [".length);
+      editor.selection = { active: caret, anchor: caret, start: caret, end: caret };
+      editor.edit.mockImplementation(async apply => {
+        const edits: { from: number; to: number; text: string }[] = [];
+        apply({ replace: (range: vscode.Range, text: string) =>
+          edits.push({ from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text }) });
+        expect(edits).toHaveLength(2);
+        let next = doc.getText();
+        for (const edit of edits.sort((a, b) => b.from - a.from)) {
+          next = next.slice(0, edit.from) + edit.text + next.slice(edit.to);
+        }
+        doc.setSourceText(next);
+        doc.version += 1;
+        doc.isDirty = true;
+        emitDocumentChange(doc, undefined, edits);
+        return true;
+      });
+      const host = createVscodeModuleMultiDocumentHost();
+      const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+      const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+      const previousApi = vscodeWebviewApi();
+      const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+      const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+      const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        x: 0, y: 0, top: 0, left: 0, width: 500, height: 400, right: 500, bottom: 400, toJSON: () => ({})
+      } as DOMRect);
+      const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+        get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+        set: () => true
+      }) as CanvasRenderingContext2D);
+      vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+      const incoming: VscodeToExtensionMessage[] = [];
+      const outgoing: ExtensionToVscodeMessage[] = [];
+      const jobs = new Set<Promise<unknown>>();
+      const errors: unknown[] = [];
+      let panel: TestPanel | undefined;
+      let mounted: ReturnType<typeof render> | undefined;
+      try {
+        await writeFile(path, source);
+        mocks.evaluateRust = rust.evaluateInput;
+        setup(false, editor, [doc], undefined, () => host.start());
+        const command = commandHandlerFor("nuinuiCAD.replaceGeometryReferences")!;
+        const expected = source.replace("sources: [A", "sources: [Other::B").replace("from: A#start", "from: Other::B#start");
+        mocks.showQuickPick.mockImplementation(async (items: readonly { entryType?: string; detail?: string }[]) =>
+          items.find(item => scenario === "name" ? item.detail?.includes("Other::B") : item.entryType === "canvas"));
+        if (scenario === "name") {
+          await command();
+          expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+          expect(doc.getText()).toBe(expected);
+          expect(mocks.panels).toHaveLength(0);
+          return;
+        }
+        let execution: Promise<unknown> | undefined;
+        if (scenario === "new canvas") {
+          // Source analysis has already settled; Canvas alone has not opened.
+          await vi.waitFor(() => expect(host.diagnosticsStateFor(doc as unknown as vscode.TextDocument)).toMatchObject({
+            status: "current", documentVersion: doc.version
+          }));
+          execution = Promise.resolve(command());
+          await vi.waitFor(() => expect(mocks.panels.at(-1)).toBeDefined());
+          panel = mocks.panels.at(-1);
+        } else panel = openPanelFor(editor);
+        if (!panel) throw Error("native command did not open a Canvas");
+        const canvasPanel = panel;
+        const sendToHost = (message: VscodeToExtensionMessage) => {
+          for (const [handler] of canvasPanel.webview.onDidReceiveMessage.mock.calls) {
+            const task = Promise.resolve().then(() => handler(JSON.parse(JSON.stringify(message))))
+              .catch(error => { errors.push(error); });
+            jobs.add(task);
+            void task.then(() => jobs.delete(task));
+          }
+        };
+        canvasPanel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+          outgoing.push(message);
+          if (scenario === "paired before delivery" && message.type === "geometryReferenceRetargetCanvasCheckConfirmation") {
+            // Simulate that the Host sent the challenge but the renderer has not seen it.
+            return Promise.resolve(true);
+          }
+          const data = JSON.parse(JSON.stringify(message));
+          queueMicrotask(() => act(() => window.dispatchEvent(new MessageEvent("message", { data }))));
+          return Promise.resolve(true);
+        });
+        canvasPanel.reveal.mockImplementation((_column, preserveFocus) => {
+          if (preserveFocus === false) {
+            canvasPanel.active = true;
+            mocks.activeTabInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
+            mocks.activeTextEditor = null;
+            emitActiveEditorChange(undefined);
+          }
+        });
+        mocks.showTextDocument.mockImplementation(async () => {
+          canvasPanel.active = false;
+          mocks.activeTextEditor = editor;
+          mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+          emitActiveEditorChange(editor);
+          return editor;
+        });
+        const api: VscodeWebviewApi = { postMessage: message => {
+          incoming.push(message);
+          sendToHost(message);
+        } };
+        useCadDocumentStore.setState(initialCadDocumentState());
+        useCadUiStore.setState(initialCadUiState());
+        setVscodeWebviewApi(api);
+        const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>("../../src/vscode/VSCodeApp.tsx?issue2198-retarget");
+        mounted = render(createElement(VSCodeApp, { api }));
+        const viewport = mounted.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
+        expect(viewport).toBeTruthy();
+        Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+        await vi.waitFor(() => expect(incoming).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: 1 })));
+        if (!execution) {
+          mocks.activeTabInput = new mocks.TabInputText(doc.uri);
+          execution = Promise.resolve(command());
+        }
+        if (scenario === "no visible") {
+          await execution;
+          expect(incoming).toContainEqual(expect.objectContaining({
+            type: "geometryReferenceRetargetCanvasResult", status: "stale"
+          }));
+          expect(canvasPanel.reveal).not.toHaveBeenCalledWith(vscode.ViewColumn.Beside, false);
+          expect(mocks.showInformationMessage).toHaveBeenCalledWith(expect.stringContaining("choose a replacement by name"));
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(source);
+          return;
+        }
+        await vi.waitFor(() => expect(canvasPanel.reveal).toHaveBeenCalledWith(vscode.ViewColumn.Beside, false));
+        const request = outgoing.find(message => message.type === "geometryReferenceRetargetCanvasStart")!;
+        expect(request.proofs.map(proof => proof.referencePath).sort()).toEqual(["B", "Hidden", "Other::B"]);
+        expect(mocks.showQuickPick.mock.calls[0]?.[0]).toEqual(expect.arrayContaining([
+          expect.objectContaining({ label: "Hidden" }), expect.objectContaining({ label: "Choose from Canvas…" })
+        ]));
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(mounted.container.querySelector("[data-reference-pick-visuals='true']")).toBeTruthy();
+        const screen = worldToScreen({ x: 5, y: 10 }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
+        await act(async () => {
+          fireEvent.pointerMove(viewport, { clientX: screen.x, clientY: screen.y, pointerId: 2198 });
+          fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: screen.x, clientY: screen.y, pointerId: 2198 });
+        });
+        const menu = mounted.container.querySelector("[role='listbox']");
+        expect(menu).toBeTruthy();
+        const rows = [...menu!.querySelectorAll<HTMLElement>("[role='option']")];
+        const label = (row: HTMLElement) => row.querySelector("strong")?.textContent?.trim() ?? row.textContent?.trim();
+        expect(rows.map(label).sort()).toEqual(["B", "Other::B"]);
+        const other = rows.find(row => label(row) === "Other::B")!;
+        await act(async () => { fireEvent.click(other); });
+        expect(mounted.container.querySelector("[data-reference-pick-visuals] [stroke='var(--canvas-selection)']")).toBeTruthy();
+        expect(editor.edit).not.toHaveBeenCalled();
+        const oldResult = {
+          type: "geometryReferenceRetargetCanvasResult",
+          requestId: request.requestId - 1, documentUri: request.documentUri,
+          documentVersion: request.documentVersion, status: "confirmed", confirmationId: "0".repeat(32),
+          candidateIndex: request.proofs.find(proof => proof.referencePath === "Other::B")!.candidateIndex
+        } satisfies VscodeToExtensionMessage;
+        if (scenario === "wrong ticket") {
+          await act(async () => { sendToHost(oldResult); await Promise.all([...jobs]); });
+          expect(editor.edit).not.toHaveBeenCalled();
+        }
+        if (scenario === "paired before delivery") {
+          // B is visible, but the user selected Other::B and never confirmed.
+          const candidateIndex = request.proofs.find(proof => proof.referencePath === "B")!.candidateIndex;
+          const current = { ...oldResult, requestId: request.requestId, candidateIndex };
+          await act(async () => {
+            sendToHost({ ...current, status: "confirmationRequested" });
+            await Promise.all([...jobs]);
+          });
+          const challenge = outgoing.find(message => message.type === "geometryReferenceRetargetCanvasCheckConfirmation");
+          expect(challenge).toMatchObject({ candidateIndex, confirmationId: expect.stringMatching(/^[0-9a-f]{32}$/) });
+          expect(challenge?.confirmationId).not.toBe(current.confirmationId);
+          await act(async () => { sendToHost(current); await Promise.all([...jobs]); });
+          await execution;
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(source);
+          expect(incoming).not.toContainEqual(expect.objectContaining({
+            type: "geometryReferenceRetargetCanvasResult", status: "confirmed"
+          }));
+          return;
+        }
+        if (scenario === "forged result" || scenario === "forged request") {
+          // Hidden is a valid name-selection proof, but was never chosen or
+          // even visible on this Canvas. Another valid catalogue index isn't
+          // authority to write, even on the correct running session.
+          const hidden = request.proofs.find(proof => proof.referencePath === "Hidden")!.candidateIndex;
+          const exact = { ...oldResult, requestId: request.requestId, candidateIndex: hidden };
+          await act(async () => {
+            sendToHost(scenario === "forged result" ? exact : { ...exact, status: "confirmationRequested" });
+            await Promise.all([...jobs]);
+          });
+          await execution;
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(source);
+          const start = incoming.find(message => message.type === "geometryReferenceRetargetCanvasResult" && message.status === "started");
+          expect(start).toMatchObject({
+            visibleCandidateIndexes: expect.not.arrayContaining([hidden])
+          });
+          expect(outgoing).not.toContainEqual(expect.objectContaining({
+            type: "geometryReferenceRetargetCanvasCheckConfirmation", candidateIndex: hidden
+          }));
+          return;
+        }
+        if (scenario === "stale frame") {
+          await act(async () => {
+            const state = useCadDocumentStore.getState();
+            useCadDocumentStore.setState({ previewElements: [...state.elements] });
+            await Promise.all([...jobs]);
+          });
+        } else if (scenario === "stale editor") {
+          await act(async () => {
+            const different = documentFor(join(folder, "other.nui"));
+            const differentEditor = editorFor(different);
+            mocks.activeTextEditor = differentEditor;
+            emitActiveEditorChange(differentEditor);
+            mocks.activeTextEditor = editor;
+            emitActiveEditorChange(editor);
+            sendToHost({ ...oldResult, requestId: request.requestId });
+            await Promise.all([...jobs]);
+          });
+        } else {
+          await act(async () => {
+            viewport.focus();
+            fireEvent.keyDown(viewport, { key: scenario === "escape" ? "Escape" : "Enter" });
+            await Promise.all([...jobs]);
+          });
+        }
+        await execution;
+        expect(errors).toEqual([]);
+        expect(mocks.showQuickPick).toHaveBeenCalledTimes(1);
+        expect(incoming.some(message => message.type === "canvasCommit")).toBe(false);
+        expect(mounted.container.querySelector("[data-reference-pick-visuals='true']")).toBeNull();
+        if (scenario === "stale editor" || scenario === "stale frame" || scenario === "escape") {
+          expect(doc.getText()).toBe(source);
+          expect(editor.edit).not.toHaveBeenCalled();
+        } else {
+          expect(doc.getText()).toBe(expected);
+          const check = outgoing.find(message => message.type === "geometryReferenceRetargetCanvasCheckConfirmation");
+          expect(check).toMatchObject({ requestId: request.requestId, candidateIndex: oldResult.candidateIndex });
+          expect(incoming).toContainEqual(expect.objectContaining({
+            type: "geometryReferenceRetargetCanvasResult", status: "confirmed", confirmationId: check?.confirmationId,
+            candidateIndex: oldResult.candidateIndex
+          }));
+          expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+          for (const [bytes, reason] of [[source, 1], [expected, 2]] as const) {
+            await act(async () => {
+              doc.setSourceText(bytes);
+              doc.version += 1;
+              emitDocumentChange(doc, reason);
+              await Promise.all([...jobs]);
+            });
+            await vi.waitFor(() => expect(useCadDocumentStore.getState().sourceText).toBe(bytes));
+          }
+          expect(editor.edit).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        mounted?.unmount();
+        await Promise.allSettled([...jobs]);
+        panel?.dispose();
+        host.dispose();
+        await rust.dispose();
+        if (previousApi) setVscodeWebviewApi(previousApi);
+        width.mockRestore(); height.mockRestore(); rect.mockRestore(); ctx.mockRestore();
+        vi.unstubAllGlobals();
+        await rm(folder, { recursive: true, force: true });
+      }
+    }
+  );
+
   const missingCaretCases = ["hidden", "hidden-other-canvas", "visible", "missing", "same-name", "read-only", "becomes-read-only", "rejected", "interposed", "duplicate", "ja", "ja-rejected", "stale-caret", "disposed", "provisional", "provisional-in-flight"] as const;
   type RegisteredCanvasCase = {
     name: string;
@@ -9831,9 +10114,17 @@ describe("VS Code production document lifecycle", () => {
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         replies.push(message);
         if (holdCandidates && message.type === "canvasReferenceCopyStaleCandidatesResult") heldCandidates = message;
-        else if (holdStaleReplies && message.type === "rustEvaluationResponse" && message.staleIncarnationId)
-          heldStaleReplies.push(message);
-        else deliver(message);
+        else if (holdStaleReplies && message.type === "rustEvaluationResponse" && message.staleIncarnationId) {
+          // The Rust bridge has one in-flight slot. A delayed intermediate
+          // response would block the final revision that this fixture awaits.
+          const request = requests.findLast(candidate => candidate.type === "rustEvaluationRequest" && candidate.id === message.id);
+          if (request?.type === "rustEvaluationRequest" && doc.getText() === broken &&
+              request.canvasStaleGraphIdentity?.documentVersion === doc.version) {
+            heldStaleReplies.push(message);
+          } else {
+            deliver(message);
+          }
+        } else deliver(message);
         return Promise.resolve(true);
       });
       const initialVersion = doc.version;
@@ -9903,9 +10194,18 @@ describe("VS Code production document lifecycle", () => {
         } else {
           await replace(oldOperand, "MissingX");
           if (variant === "#2582 settled") {
-            await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
-              type: "multiDocumentGraphPublication", documentVersion: doc.version, status: "current"
-            })));
+            const intermediateVersion = doc.version;
+            await vi.waitFor(() => {
+              const intermediateRequest = requests.findLast(message =>
+                message.type === "rustEvaluationRequest" &&
+                message.canvasStaleGraphIdentity?.documentVersion === intermediateVersion);
+              if (intermediateRequest?.type !== "rustEvaluationRequest") throw Error("Missing intermediate retained Canvas request");
+              const intermediateReply = replies.findLast((message): message is StaleReply =>
+                message.type === "rustEvaluationResponse" && message.id === intermediateRequest.id &&
+                message.staleIncarnationId === intermediateRequest.canvasStaleGraphIdentity?.incarnationId);
+              if (!intermediateReply) throw Error("Missing intermediate retained Canvas response");
+              expect(appliedStaleReplies.has(intermediateReply), "The settled edit must release its Rust transport slot").toBe(true);
+            });
           }
           if (variant === "#2582 outside") {
             await replace("x: 50", "x: 51");

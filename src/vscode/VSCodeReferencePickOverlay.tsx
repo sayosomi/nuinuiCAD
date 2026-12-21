@@ -345,7 +345,8 @@ export const VSCodeReferencePickOverlay = ({
   const wholeGeometryIds = useMemo(() => new Set(canvasVisibleCandidates.filter(candidate =>
     candidate.options.some(option => option.kind === "geometry")).map(candidate => candidate.elementId)), [canvasVisibleCandidates]);
   const includePaintedFill = paintedFillHit && session.draft.status === "active" &&
-    session.target?.role === "geometry" && session.target.expectedGeometryInterface !== "point";
+    (session.mode === "retarget" ||
+      session.target?.role === "geometry" && session.target.expectedGeometryInterface !== "point");
   const paintAuthorityRef = useRef(false);
   useLayoutEffect(() => {
     paintAuthorityRef.current = Boolean(includePaintedFill);
@@ -604,7 +605,7 @@ export const VSCodeReferencePickOverlay = ({
           const candidate = canvasVisibleCandidates.find(candidate => candidate.elementId === hit.elementId);
           return candidate?.options.flatMap(option =>
             option.kind === "geometry" || (option.kind === "numericProperty" && option.subgeometry.kind === "body")
-              ? [{ candidateElementId: candidate.elementId, option }] : []
+              ? [{ candidateElementId: candidate.elementId, option, paintedFillIsCurrent: hit.paintedFillIsCurrent }] : []
           ) ?? [];
         });
         const seen = new Set<string>();
@@ -617,7 +618,7 @@ export const VSCodeReferencePickOverlay = ({
         const menu = { anchor: screen, hits, detailHits: [], detailsExpanded: false, requestId: session.request.requestId };
         setNumericPropertyMenu(null);
         if (hits.length > 1) {
-          setCandidateMenu({ ...menu, browse: { request: session.request, expanded: new Set() } });
+          setCandidateMenu(session.mode === "retarget" ? menu : { ...menu, browse: { request: session.request, expanded: new Set() } });
         } else if (hits[0]) {
           selectCandidateHit(menu, hits[0]);
         } else {
@@ -852,6 +853,7 @@ export const VSCodeReferencePickOverlay = ({
     selectCandidateHit,
     canvasVisibleCandidates,
     session.draft,
+    session.mode,
     session.request,
     session.target,
     setNumericPropertyMenu,
