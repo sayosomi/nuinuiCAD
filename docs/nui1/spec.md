@@ -758,7 +758,10 @@ same scalar, geometry, nominal-record, and one-dimensional collection result
 families as choice match. Only the selected arm is evaluated at runtime; a
 present value is bound without introducing a second absence representation.
 The standalone `none` literal is available only in an expected optional value
-type.
+type. For `==` and `!=`, a known optional scalar on either side provides that
+type to a `none` literal on the other side, including a parenthesized literal.
+For example, `color != none` is valid for `color: string?`. Neither a
+non-optional operand nor another `none` literal provides the needed type.
 
 Named scalar function calls use the following syntax:
 

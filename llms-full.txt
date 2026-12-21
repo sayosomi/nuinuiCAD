@@ -689,7 +689,10 @@ flag.
 
 The reserved `none` literal is legal only in an expected optional type, such as
 `const note: string? = none`. It has no independent scalar or choice type and
-cannot be authored as a `choice(...)` option. Repeated optional suffixes such as
+cannot be authored as a `choice(...)` option. In `==` or `!=`, the other
+operand supplies that type when it is an optional scalar. For example,
+`color != none` works for `color: string?`, but `none == none` has no type
+to use. Repeated optional suffixes such as
 `T??` are invalid.
 
 A choice value is written `@option`, while the option names in a

@@ -379,13 +379,19 @@ const optionalResultType = (memberType: ScalarExpressionType | null): ScalarExpr
     : { kind: "optional", valueType: memberType };
 };
 
+const isNoneEqualityOperand = (operand: ScalarExpressionAst): boolean => {
+  while (operand.kind === "group") operand = operand.expression;
+  return operand.kind === "noneLiteral";
+};
+
+const optionalScalarHint = (type: ScalarExpressionType | null): ScalarExpressionType | null =>
+  isDslOptionalValueType(type) && scalarTypeOfDslValueType(type.valueType) ? type : null;
+
 /**
- * `==`/`!=` typecheck. When exactly one side is a bare (unresolved) choice
- * literal, the *other* side is checked first so its resolved type can hint
- * the literal - safe because a bare choice literal is always a leaf with no
- * `reference` descendants, so reordering it never perturbs the reference
- * cursor for the rest of the tree. `left`/`right` below are always assigned
- * to match the original AST positions regardless of evaluation order.
+ * In equality, a bare choice literal or a parenthesized or bare none literal
+ * can get its type from the other operand. These operands contain no
+ * references, so checking them second never changes reference cursor order.
+ * The typed operands always retain their original positions for evaluation.
  */
 const checkEqualityBinary = (
   node: ScalarBinaryExpressionNode,
@@ -403,6 +409,12 @@ const checkEqualityBinary = (
   } else if (rightIsBareChoice && !leftIsBareChoice) {
     left = checkNode(node.left, null, state);
     right = checkNode(node.right, choiceHint(left.type), state);
+  } else if (isNoneEqualityOperand(node.left) && !isNoneEqualityOperand(node.right)) {
+    right = checkNode(node.right, null, state);
+    left = checkNode(node.left, optionalScalarHint(right.type), state);
+  } else if (isNoneEqualityOperand(node.right) && !isNoneEqualityOperand(node.left)) {
+    left = checkNode(node.left, null, state);
+    right = checkNode(node.right, optionalScalarHint(left.type), state);
   } else {
     left = checkNode(node.left, null, state);
     right = checkNode(node.right, null, state);
