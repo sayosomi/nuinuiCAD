@@ -701,6 +701,23 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
     const group = targetSpan ? occurrenceAt(use.group, targetSpan) : null;
     const origin = attrAt("origin");
     if (group && origin) return null;
+    const provePublicOrigin = (expectedReceiverId?: string) => {
+      if (!origin || placement.origin.kind !== "point") return null;
+      const { pointId } = placement.origin;
+      const ref = parseDslAuthoredGeometryOperandReference(origin.raw);
+      const member = ref?.postfix?.[0];
+      if (!ref || ref.postfix?.length !== 1 || member?.kind !== "member" || member.optional) return null;
+      const receiver = resolveSourceLexicalPath(namespace, useIndex, ref.path, { authoredRolePath: true });
+      if (receiver.kind !== "resolved" || receiver.declaration.kind !== "moduleInstance" ||
+          (expectedReceiverId !== undefined && receiver.declaration.statementId !== expectedReceiverId)) return null;
+      const resolveDrawable = compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember;
+      if (!resolveDrawable || resolveDrawable(useIndex, ref.path, member.name) !== pointId) return null;
+      const range = { from: origin.range.from, to: origin.range.from + ref.pathRange.end };
+      if (classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none") return null;
+      const site = prove(ref.pathText, range, receiver.declaration.statementId, "moduleInstance");
+      return site ? { ...site, candidateProof: (path: DslReferencePath) =>
+        resolveDrawable(useIndex, path, member.name) === pointId } : null;
+    };
     const instance = compiled.moduleMaterialization?.executionStatements.find(entry =>
       entry.runtimeElementId === placement.groupId && entry.type === "moduleInstance" && entry.instancePath.length === 1);
     if (instance) {
@@ -710,13 +727,7 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
       if (group) return prove(group.raw, group.range, sourceStatementId, "moduleInstance");
       if (!origin) return null;
       if (placement.origin.kind === "localOrigin") return prove(origin.raw, origin.range, sourceStatementId, "moduleInstance");
-      const ref = parseDslAuthoredGeometryOperandReference(origin.raw);
-      const member = ref?.postfix?.[0];
-      if (!ref || ref.postfix?.length !== 1 || member?.kind !== "member" || member.optional ||
-          compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(useIndex, ref.path, member.name) !== placement.origin.pointId) return null;
-      const range = { from: origin.range.from, to: origin.range.from + ref.pathRange.end };
-      return classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none" ? null :
-        prove(ref.pathText, range, sourceStatementId, "moduleInstance");
+      return provePublicOrigin(sourceStatementId);
     }
     const groupIndex = map.byElementId.get(placement.groupId)?.statementIndex;
     const groupId = groupIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(groupIndex);
@@ -725,6 +736,8 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
     if (group) return prove(group.raw, group.range, groupId, "group");
     if (!origin) return null;
     if (placement.origin.kind === "localOrigin") return prove(origin.raw, origin.range, groupId, "group");
+    const publicOrigin = provePublicOrigin();
+    if (publicOrigin) return publicOrigin;
     const pointIndex = map.byElementId.get(placement.origin.pointId)?.statementIndex;
     const pointId = pointIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(pointIndex);
     const point = pointIndex === undefined ? undefined : compiled.sourceElementsByStatementIndex.get(pointIndex);

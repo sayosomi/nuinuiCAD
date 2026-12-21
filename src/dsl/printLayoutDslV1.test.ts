@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, planSourceOutputSection, queryDslDefinition, queryDslReferenceSpellingEdits, queryDslRenameTarget, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
-import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { compileFormalOutputFor, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { buildOutputPlan } from "../output/outputCore";
@@ -1053,5 +1053,62 @@ describe("existing instance placement", () => {
   it.each(["Part", "Missing", "Demo", "B[0]"])("rejects non-instance target %s", name => {
     expect(errors(source.replace("place B(", "place " + name + "(").replace("origin: B.base, ", "") +
       "\nexample {\n  instance Demo = Part()\n}")).not.toEqual([]);
+  });
+});
+
+describe("#2818 public point origin for a Group placement", () => {
+  const before = [
+    "nui 1", "module Part() {",
+    "  point Anchor = coordinate(x: 2, y: 4)",
+    "  point Private = coordinate(x: 3, y: 5)",
+    "  line Edge = segment(start: Anchor, end: (12, 4))",
+    "  const Value: point = coordinate(x: 2, y: 4)",
+    "  export { origin: Anchor, edge: Edge, value: Value }", "}",
+    "group Whole {", "  group Inner {", "    instance A = Part()", "  }", "}",
+    "group Other {", "  instance A = Part()", "}",
+    "layout Sheet {",
+    "  place Whole(origin: ORIGIN, at: (10, 20))", "}", "svg V(layout: Sheet, layers: [default])"
+  ].join("\n");
+  const compile = (text: string) => compileFormalOutputFor(compileDslDocument(text, {
+    stagedRootScalarReferenceRoles: true,
+    assignedStatementIds: new Map(parseDsl(text).statements.map((_, index) => [index, `test:${index}`]))
+  }));
+  it.each([
+    ["::Whole::Inner::A", "shorten", "Whole::Inner::A"],
+    ["Whole::Inner::A", "expand", "::Whole::Inner::A"]
+  ] as const)("edits only the receiver and preserves the exact selected point (%s)", (receiver, direction, newText) => {
+    const text = before.replace("ORIGIN", receiver + ".origin");
+    const compiled = compile(text);
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const source = { normalizedSource: text, sourceRevision };
+    const from = text.lastIndexOf(receiver + ".origin");
+    const edits = queryDslReferenceSpellingEdits(source, compiled, from + receiver.lastIndexOf("A"));
+    expect(edits[direction]).toEqual({ from, to: from + receiver.length, expectedText: receiver, newText });
+    const after = text.slice(0, from) + newText + text.slice(from + receiver.length);
+    const verified = compile(after);
+    expect(verified.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const point = compiled.document?.layouts[0]?.placements[0]?.origin;
+    expect(point).toMatchObject({ kind: "point" });
+    expect(verified.document?.layouts[0]?.placements[0]?.origin).toEqual(point);
+    const semantic = { sourceRevision, compiled };
+    for (const [position, token, declaration] of [
+      [from + receiver.indexOf("Whole"), "Whole", text.indexOf("group Whole") + "group ".length],
+      [from + receiver.lastIndexOf("A"), "A", text.indexOf("instance A") + "instance ".length],
+      [from + receiver.length + 2, "origin", text.indexOf("export { origin") + "export { ".length]
+    ] as const) {
+      const definition = queryDslDefinition({ source, semantic, position });
+      expect(definition?.declarationRange).toEqual({ from: declaration, to: declaration + token.length });
+    }
+    expect(queryDslReferenceSpellingEdits(source, compiled, from + receiver.length + 2)).toEqual({});
+  });
+  it.each([
+    ["Other::A.origin", "place-origin-outside-target-group"],
+    ["Whole::Inner::A.Private", "place-origin-unresolved"],
+    ["Whole::Inner::A.edge", "place-origin-unresolved"],
+    ["Whole::Inner::A.value", "place-origin-unresolved"],
+    ["Whole::Inner::A.origin.x", "invalid-source-reference"]
+  ])("rejects %s as an origin for the selected Group", (origin, code) => {
+    expect(compile(before.replace("ORIGIN", origin)).diagnostics.filter(d => d.severity === "error").map(d => d.code)).toEqual([code]);
   });
 });
