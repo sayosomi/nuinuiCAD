@@ -3649,6 +3649,12 @@ using a point published by one of its instances, write
 The instance must be inside the placed Group. The other contents of the
 Group are placed with the same transform.
 
+When you drag a placement in print Output Preview, a nearby geometry vertex
+exactly on the competing overlap guide can snap both coordinates rather than
+only the coordinate across the guide. At a page corner it must lie on both
+finite boundaries. The normal snap radius and Shift axis lock still apply.
+If no eligible vertex is on the boundary, the guide still snaps as before.
+
 `place.mirror` accepts the bare values `false`, `true`, and `both`. `false`
 emits the ordinary side only and is the default. `true` emits the mirrored side
 only. `both` emits all ordinary-side drawables in authored order, followed by
