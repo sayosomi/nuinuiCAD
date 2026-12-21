@@ -215,6 +215,8 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
       }
       if (fillRead) {
         paintReads.fill = fillRead;
+        // An invalid selected scalar paint cannot fall back to inherited paint.
+        if (fillRead.read.kind === "reference") fill = null;
         fillWinner = winner;
         delete scalarSources.fill;
       } else if (contribution.fill) {

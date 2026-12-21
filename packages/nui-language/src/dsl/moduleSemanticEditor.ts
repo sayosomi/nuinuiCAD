@@ -444,6 +444,9 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
       addGeometryPropertyReference(compiled, statementIndex, reference, add, addSourceTarget);
     }
   };
+  for (const site of analysis.stylePaintSites ?? []) {
+    if (site.expression.ast.kind === "reference") addScalarExpression(site.statementIndex, site.expression);
+  }
   const addRecordValueExpression = (statementIndex: number, expression: ModuleRecordValueExpressionSemantic): void => {
     if (expression.kind === "constructor") {
       for (const field of expression.constructor.fields) addScalarExpression(statementIndex, field.expression);

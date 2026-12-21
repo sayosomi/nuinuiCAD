@@ -190,7 +190,8 @@ type LoweredRootOptionalTextHole = {
 export type MaterializedStylePaintSite = {
   styleIdentity: string;
   key: "color" | "fill";
-  read: Extract<TypedScalarExpression, { kind: "geometryProperty" }>;
+  read: Extract<TypedScalarExpression, { kind: "geometryProperty" | "reference" }>;
+  scalarSourceName?: string;
   fallback?: NonNullable<import("../dsl/moduleSemanticTypes").ModuleStylePaintSite["fallback"]>["color"];
 };
 
@@ -10321,15 +10322,18 @@ export const compileModuleScalarRuntime = ({
   const appendStylePaintSite = (site: import("../dsl/moduleSemanticTypes").ModuleStylePaintSite, context?: InstanceContext) => {
     if (site.ownerDefinitionStatementId !== context?.definition.statementId) return;
     const read = lowerCollectionScalar(site.expression, context);
-    if (read.kind !== "geometryProperty" || !read.type ||
-        (read.property !== "style.color" && read.property !== "style.fill") ||
-        (!read.elementId && !read.forGroupOccurrenceTemplateElementId) || read.targetSourceOrder === null) {
+    const optionalFill = site.key === "fill" && !site.fallback && read.kind === "reference" && read.bindingId !== null &&
+      read.type?.kind === "optional" && read.type.valueType.kind === "string";
+    const donorPaint = read.kind === "geometryProperty" && !!read.type &&
+      (read.property === "style.color" || read.property === "style.fill") &&
+      (!!read.elementId || !!read.forGroupOccurrenceTemplateElementId) && read.targetSourceOrder !== null;
+    if (!optionalFill && !donorPaint) {
       const source = context && moduleRuntimeContext?.documentFor(context.definitionDocumentId);
       const owner = (source?.statements ?? statements)[site.statementIndex];
       const physicalSpan = owner?.payloadPhysicalSpans?.value;
       const range = physicalSpan?.segments.length === 1 ? physicalSpan.segments[0] : undefined;
       unavailableAuthoredReadDiagnostics.push({
-        severity: "error", code: "module-geometry-property-reference",
+        severity: "error", code: site.expression.ast.kind === "reference" ? "style-const-unresolved" : "module-geometry-property-reference",
         message: "実効Styleを実行可能な参照先に解決できません。",
         line: owner?.line ?? 1, column: site.expression.ast.span.start + 1,
         ...(source?.sourceIdentity.kind === "dependency-saved"
@@ -10339,10 +10343,13 @@ export const compileModuleScalarRuntime = ({
       return;
     }
     const authored = sourceStyleIdentity(site.ownerStatementId, context?.definitionDocumentId ?? rootDocumentId);
+    const scalarSourceName = read.kind === "reference" && read.bindingId !== null
+      ? runtimeScalarSourceName(read.bindingId) : undefined;
     materializedStylePaintSites.push({
       styleIdentity: context ? stylePaintIdentity(authored, context.path) : authored,
       key: site.key,
       read,
+      ...(scalarSourceName ? { scalarSourceName } : {}),
       ...(site.fallback ? { fallback: site.fallback.color } : {})
     });
   };

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileFormalOutputFor, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { projectCanvasFills, paintCanvasFill } from "../components/canvasFillPresentation";
+import type { CanvasTheme } from "../components/canvasTheme";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/evaluationPayload";
@@ -809,3 +811,185 @@ it.each([false, true])("#2257 selects nested inheritors, not overrides or siblin
   expect([...svgRoot.children]).toHaveLength(4);
   expect(parsePdf(readFileSync(printPath)).pages).toHaveLength(1);
 }, 30_000);
+
+describe("#2817 optional Style fill in concrete Module instances", () => {
+  const definition = [
+    "module Bang(color_bang: string? = none, color_rim: string? = none) {",
+    "  const absent: string? = none",
+    "  const bang_ink: string? = if (color_bang != absent) { color_bang } else { color_rim }",
+    "  style BangInk {",
+    "    fill: bang_ink,",
+    "  }",
+    "  style DirectInk {",
+    "    fill: color_bang,",
+    "  }",
+    "  group Colored {",
+    "    const rim_ink: string? = if (color_rim != absent) { color_rim } else { color_bang }",
+    "    style RimInk {",
+    "      fill: rim_ink,",
+    "    }",
+    "    line BangPart[BangInk] = polyline(points: [(0,0),(8,0),(8,8)], closed: true)",
+    "    line RimPart[RimInk] = polyline(points: [(10,0),(18,0),(18,8)], closed: true)",
+    "    line DirectPart[DirectInk] = polyline(points: [(20,0),(28,0),(28,8)], closed: true)",
+    "  }",
+    "  export { patch: Colored::BangPart, direct: Colored::DirectPart }",
+    "}"
+  ].join("\n");
+  const expected = [
+    ["#a10203", "#04b506", "#a10203"],
+    ["#a10203", "#a10203", "#a10203"],
+    ["#04b506", "#04b506", null],
+    [null, null, null],
+    [null, null, null]
+  ] as const;
+  const args = [
+    'color_bang: "#A10203", color_rim: "#04B506"', 'color_bang: "#A10203"',
+    'color_rim: "#04B506"', "", "color_bang: none, color_rim: none"
+  ];
+  const compile = async (imported: boolean, calls: readonly string[], opts?: { override?: boolean; probe?: boolean }) => {
+    const bang = imported ? "lib::Bang" : "Bang";
+    const authored = opts?.override ? definition.replace("    line BangPart[BangInk]",
+      '    style Override {\n      fill: #e0f0a0,\n    }\n    line BangPart[BangInk, Override]') : definition;
+    const root = [
+      "nui 1", imported ? 'import "./style.nui" as lib' : authored,
+      ...(opts?.probe ? ['const Named: string = "#A10203"'] : []),
+      "style Parent {", "  color: #223344,", "  width: 2px,", "  fill: #aabbcc,", "}",
+      "group Placed[Parent] {",
+      ...calls.map((call, i) => `  instance I${i} = ${bang}(${call})`), "}",
+      ...(opts?.probe ? [
+        'const ReadInk: string? = Placed::I0.patch#style#fill',
+        "style Relay {",
+        '  fill: Placed::I0.patch#style#fill ?? "#c0ffee",',
+        "}",
+        "line Relayed[Relay] = polyline(points: [(65,0),(73,0),(73,8)], closed: true)",
+        "const ComputedOrigin: string? = sourceName(Relayed#style#fill)",
+        "const DirectOrigin: string? = sourceName(Placed::I0.direct#style#fill)",
+        'text Read = label(text: ReadInk ?? "unpainted", anchor: (40,0), size: 3)',
+        'text Computed = label(text: ComputedOrigin ?? "unnamed", anchor: (40,5), size: 3)',
+        'text Direct = label(text: DirectOrigin ?? "unnamed", anchor: (40,10), size: 3)'
+      ] : []),
+      "layout L {", "  place Placed(at: (0, 0))", "}",
+      "svg Vector(layout: L, layers: [default], margin: 1)",
+      "print Paper(layout: L, layers: [default], paper: a4, overlap: 0)"
+    ].join("\n");
+    if (!imported) return compileFreshCanonicalText(root).currentCompiled;
+    const rootId = documentIdFromHost("file:///2817/root.nui");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: rootId, normalizedSource: root, sourceRevision: 7 },
+      stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async () => ({
+        status: "loaded", snapshot: {
+          kind: "dependency-saved", documentId: documentIdFromHost("file:///2817/style.nui"),
+          normalizedSource: "nui 1\nexport " + authored,
+          savedSourceFingerprint: savedSourceFingerprintFromHost("2817-" + Number(!!opts?.override))
+        }
+      }) }
+    });
+    expect(graph.valid).toBe(true);
+    const artifact = graph.nodes.get(rootId)!.artifact;
+    return compileDslDocument(root, {
+      preparsed: artifact.parsed, stagedRootScalarReferenceRoles: true, sourceRevision: 7,
+      assignedStatementIds: artifact.statementIdByStatementIndex,
+      moduleRuntimeContext: createModuleRuntimeContext(graph,
+        analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+    });
+  };
+  const evaluated = async (compiled: Awaited<ReturnType<typeof compile>>) => {
+    expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+    const doc = compileFormalOutputFor(compiled);
+    if (!isLastGoodDslDocument(doc)) throw new Error("expected accepted optional fill document");
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(doc.document.elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    const ts = evaluateElementsReference(doc.document.elements, options);
+    const native = evaluationPayloadToResult(await bounded(rust!.request(prepared.input) as Promise<EvaluationPayload>, "#2817 evaluation"));
+    return { doc, ts, native };
+  };
+
+  it.each([false, true])("applies none/paint per instance without any other scalar consumer (imported=%s)", async imported => {
+    const { doc, ts, native } = await evaluated(await compile(imported, args));
+    const colors = expected.flat();
+    for (const evaluation of [ts, native]) {
+      expect(evaluation.errors).toEqual([]);
+      const paths = [...evaluation.computedGeometry.values()].filter(g => g.kind === "polyline");
+      expect(paths.map(g => g.name)).toEqual(expected.flatMap(() => ["BangPart", "RimPart", "DirectPart"]));
+      for (const [i, path] of paths.entries()) {
+        const style = evaluation.effectiveDrawingModifierResolutions?.get(path.elementId);
+        expect(style?.fill.value).toEqual(colors[i] === null ? { kind: "none" } : { kind: "fixed", hex: colors[i] });
+        expect(style?.color.value).toEqual({ kind: "fixed", hex: "#223344" });
+        expect(style?.widthPx.value).toBe(2);
+      }
+      const calls: [string, CanvasFillRule | undefined][] = [];
+      const ctx = {
+        fillStyle: "", globalAlpha: 1, save() {}, restore() {},
+        fill(rule?: CanvasFillRule) { calls.push([this.fillStyle, rule]); }
+      };
+      for (const { paint } of projectCanvasFills(evaluation).values()) {
+        paintCanvasFill(ctx as unknown as CanvasRenderingContext2D, paint, {} as CanvasTheme);
+      }
+      expect(calls).toEqual(colors.flatMap(hex => hex ? [[hex, "nonzero"]] : []));
+    }
+    if (!imported) return; // Export once, against the independently supplied saved-source graph.
+    const svgPath = join(artifactDirectory, "optional-fill.svg");
+    const pdfPath = join(artifactDirectory, "optional-fill.pdf");
+    for (const [path, output] of [[svgPath, doc.document.svgOutputs[0]!], [pdfPath, doc.document.printOutputs[0]!]] as const) {
+      const plan = buildOutputPlan({ compiledDocument: doc, output, evaluation: native });
+      expect(await bounded(rust!.exportOutput({ path, payload: plan.rustPayload }), "#2817 artifact export")).toEqual({ exported: true });
+    }
+    const svg = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml");
+    expect([...svg.querySelectorAll("path")].map(path => [path.getAttribute("fill"), path.getAttribute("stroke")]))
+      .toEqual(colors.map(hex => [hex ?? "none", "#223344"]));
+    const pdf = parsePdf(readFileSync(pdfPath));
+    expect(pdf.pages).toHaveLength(1);
+    const ops = pdf.pages[0]!.ops;
+    expect(ops.filter(({ op }) => op === "S" || op === "B").map(({ op }) => op)).toEqual(colors.map(hex => hex ? "B" : "S"));
+    expect(ops.filter(({ op }) => op === "RG").map(({ args }) => args)).toEqual(colors.map(() => [0.133, 0.2, 0.267]));
+    expect(ops.filter(({ op }) => op === "w").map(({ args }) => args)).toEqual(colors.map(() => [1.5]));
+    for (const [i, { args: paint }] of ops.filter(({ op }) => op === "rg").entries()) {
+      const hex = colors.filter(Boolean)[i]!;
+      compare(paint as number[], [1, 3, 5].map(start => parseInt(hex.slice(start, start + 2), 16) / 255));
+    }
+  });
+
+  it.each([
+    { call: args[0]!, override: false, color: "#a10203", origin: "unnamed" },
+    { call: "color_bang: Named", override: false, color: "#a10203", origin: "Named" },
+    { call: args[0]!, override: true, color: "#e0f0a0", origin: "unnamed" },
+    { call: "", override: false, color: "unpainted", origin: "unnamed" }
+  ])("feeds #style#fill without inventing supplier names ($call, override=$override)", async ({
+    call, override, color, origin
+  }) => {
+    const { ts, native } = await evaluated(await compile(true, [call], { override, probe: true }));
+    for (const result of [ts, native]) {
+      expect(result.errors).toEqual([]);
+      const text = new Map([...result.computedGeometry.values()].flatMap(g => g.kind === "text" ? [[g.name, g.text]] : []));
+      expect(text.get("Read")).toBe(color);
+      expect(text.get("Computed")).toBe("unnamed");
+      expect(text.get("Direct")).toBe(origin);
+      const relayed = [...result.computedGeometry.values()].find(g => g.name === "Relayed")!;
+      expect(result.effectiveDrawingModifierResolutions?.get(relayed.elementId)?.fill.value).toEqual({
+        kind: "fixed", hex: color === "unpainted" ? "#c0ffee" : color
+      });
+    }
+  });
+
+  it("diagnoses invalid evaluated text only on the affected instance instead of falling back", async () => {
+    const { ts, native } = await evaluated(await compile(true, ['color_bang: "foreground"', args[0]!]));
+    for (const result of [ts, native]) {
+      const paths = [...result.computedGeometry.values()].filter(g => g.kind === "polyline");
+      expect(paths).toHaveLength(6);
+      expect(result.errors.map(error => error.elementId)).toEqual(paths.slice(0, 3).map(path => path.elementId));
+      expect(result.errors.every(error => error.message?.includes("#RRGGBB"))).toBe(true);
+      expect(paths.slice(0, 3).map(path => result.effectiveDrawingModifierResolutions?.get(path.elementId)?.fill.value))
+        .toEqual([null, null, null]);
+      expect([...projectCanvasFills(result).values()].map(fill => fill.paint.color)).toEqual(
+        expected[0].map(hex => ({ kind: "fixed", hex }))
+      );
+    }
+  });
+
+  it.each(["color_bang: 5", "color_rim: Missing"])("retains Source diagnostics for %s", async call => {
+    const compiled = await compile(true, [call]);
+    expect(compiled.diagnostics.some(d => d.severity === "error" && d.line > 7)).toBe(true);
+  });
+});

@@ -1,4 +1,4 @@
-import { modifierStylePaintRead } from "./dslModifierAuthoring";
+import { modifierConstReference, modifierStylePaintRead } from "./dslModifierAuthoring";
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
@@ -9286,12 +9286,45 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   if (input.stagedRootScalarReferenceRoles) for (const [statementIndex, statement] of statements.entries()) {
     if (statement.kind !== "modifierProperty" || (statement.property.key !== "color" && statement.property.key !== "fill")) continue;
     const paint = modifierStylePaintRead(statement.property.key, statement.property.value);
-    if (!paint) continue;
     const styleIndex = statement.enclosing?.statementIndex;
     const ownerId = styleIndex === undefined ? undefined : stableStatementIdByIndex.get(styleIndex);
     if (!ownerId || styleIndex === undefined || statements[styleIndex]?.kind !== "modifierDefinition") continue;
     const owner = moduleOwnerIndexOf(statements, statementIndex);
     const start = statement.property.valueSpan.start;
+    if (!paint) {
+      const name = owner !== null && statement.property.key === "fill"
+        ? modifierConstReference("fill", statement.property.value) : null;
+      if (!name || owner === null) continue;
+      // Both the Style site and the selected local declaration must be
+      // statically owned. No runtime frame or loop alias is inferred.
+      const inLoop = (index: number) => {
+        for (let parent = statements[index]?.enclosing?.statementIndex; parent !== undefined && parent !== owner;
+          parent = statements[parent]?.enclosing?.statementIndex) {
+          const container = statements[parent];
+          if (container?.kind === "element" && container.type === "forGroup") return true;
+        }
+        return false;
+      };
+      if (inLoop(statementIndex)) continue;
+      const lookup = resolveModuleLexicalDeclaration(statementIndex, owner, name);
+      const local = lookup.kind === "resolved" ? lookup.declaration : undefined;
+      const decl = local?.statement;
+      const valueType = lookup.kind === "parameter" ? lookup.parameter.parameter.valueType
+        : local && decl?.kind === "typedDeclaration" && decl.bindingKind === "const" &&
+          moduleOwnerIndexOf(statements, local.statementIndex) === owner && !inLoop(local.statementIndex)
+          ? decl.valueType : undefined;
+      if (!isDslOptionalValueType(valueType) || dslRequiredValueTypeOf(valueType)?.kind !== "string") continue;
+      const span = statement.property.valueSpan;
+      const expression = analyzeExpression(statementIndex, owner, statement.property.value, span,
+        { kind: "optional", valueType: { kind: "string" } }, reference => resolveBodyScalar(statementIndex, owner, reference));
+      if (expression?.ast.kind !== "reference" || expression.references.length !== 1 ||
+          expression.references[0]?.resolution !== "resolved" || !expression.type) continue;
+      stylePaintSites.push({
+        ownerStatementId: ownerId, ownerDefinitionStatementId: statementIdAt(stableStatementIdByIndex, owner),
+        statementIndex, key: "fill", expression
+      });
+      continue;
+    }
     const span = { start: start + paint.reference.fullRange.start, end: start + paint.reference.fullRange.end };
     const expected = styleReadPropertyType(`style.${paint.property}`);
     const diagnosticCount = localDiagnosticsByStatement.get(statementIndex)?.length ?? 0;

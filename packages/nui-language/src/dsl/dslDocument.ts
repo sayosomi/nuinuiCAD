@@ -5828,9 +5828,9 @@ const compileDslDocumentInternal = (
     // dependency graph and both evaluators consume the same authored plan.
     if (moduleScalarCompilation.materializedStylePaintSites.length) {
       const readsByStyle = new Map<string, NonNullable<DrawingModifierDefinition["paintReads"]>>();
-      for (const { styleIdentity, key, read, fallback } of moduleScalarCompilation.materializedStylePaintSites) {
+      for (const { styleIdentity, key, read, fallback, scalarSourceName } of moduleScalarCompilation.materializedStylePaintSites) {
         const reads = readsByStyle.get(styleIdentity) ?? {};
-        reads[key] = { read, ...(fallback ? { fallback } : {}) };
+        reads[key] = { read, ...(fallback ? { fallback } : {}), ...(scalarSourceName ? { scalarSourceName } : {}) };
         readsByStyle.set(styleIdentity, reads);
       }
       compiled = {

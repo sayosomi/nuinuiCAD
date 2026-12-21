@@ -66,7 +66,9 @@ export type DrawingModifierScalarSources = Partial<Record<
 
 /** A compiler-proven typed read, not authored text or a rendering lookup. */
 export type DrawingModifierPaintRead = {
-  read: Extract<import("../scalars/typedExpressionAst").TypedScalarExpression, { kind: "geometryProperty" }>;
+  read: Extract<import("../scalars/typedExpressionAst").TypedScalarExpression, { kind: "geometryProperty" | "reference" }>;
+  /** Proven authored origin of an optional scalar binding, not its syntax name. */
+  scalarSourceName?: string;
   fallback?: Extract<DrawingModifierStrokeColor, { kind: "fixed" }>;
 };
 

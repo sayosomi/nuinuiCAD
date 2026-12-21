@@ -281,6 +281,11 @@ Share a fixed color using a direct `string` const, or share width and opacity
 using direct `number` consts, with no suffix on the const reference.
 For `color`, `fill`, and `background`, an instance's public fixed-color const can also be
 used as `Palette.EarGreen`. See [Style consts](dsl/en/modifiers.md#share-values-with-consts).
+Inside a Module, `fill: tint` also accepts a `tint: string? = none`
+parameter or a local `const tint: string?` with a computed value. Each
+instance uses its own result: a `#RRGGBB` string paints the path and
+`none` clears inherited fill while preserving the outline. Invalid colors
+are errors. Other Style properties do not accept this optional form.
 
 Those same paint properties and supplied Module color arguments can read a
 fixed-color record field. For example:
