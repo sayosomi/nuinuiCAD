@@ -41843,3 +41843,182 @@ describe("#2852 registered label anchor Step Value", () => {
     }finally{host.dispose();registry.dispose();await rm(dir,{recursive:true,force:true});}
   });
 });
+
+describe("#2860 registered typed instance completion", () => {
+  const definitions = [
+    "export module Piece() {",
+    "  line Upper = segment(start: (0, 0), end: (6, 0))",
+    "  line Lower = segment(start: (0, 2), end: (6, 2))",
+    "  line Secret = segment(start: (0, 4), end: (6, 4))",
+    "  point Knot = coordinate(x: 1, y: 2)",
+    "  const Scale: number = 3",
+    "  export { Upper, Lower, Knot, Scale }",
+    "}",
+    "export module PointOnly() {",
+    "  point Pin = coordinate(x: 4, y: 4)",
+    "  export { Pin }",
+    "}",
+    "export module PrivateOnly() {",
+    "  line NotPublic = segment(start: (0, 11), end: (6, 11))",
+    "}"
+  ];
+  const exposedLabels = ["Upper", "Lower", "Knot", "Scale", "Secret", "Pin", "NotPublic"];
+  const library = ["nui 1", ...definitions, ""].join("\n");
+  const cases = (modes: readonly string[], saved = true, scope = "example") => modes.map(mode => ({ mode, saved, scope }));
+
+  it.each([
+    ...cases(["empty", "prefix", "suffix", "before dot", "before existing member", "after dot", "member", "member middle", "valid"]),
+    ...cases(["prefix", "after dot", "member"], false),
+    ...cases(["prefix", "member"], true, "module"),
+    ...cases(["prefix", "member"], true, "root"),
+    ...cases(["Japanese prefix", "Japanese middle", "Japanese member", "Japanese stale member", "Japanese forward member"]),
+    ...cases([
+      "forward", "scope", "duplicate", "shadow", "wrong type", "private only", "expression", "stale saved", "stale member",
+      "stale source", "scalar prefix", "scalar member", "point prefix", "point member", "forward member", "scope member",
+      "shadow member", "wrong type member", "private only member", "incompatible existing member"
+    ])
+  ])("$mode $scope saved=$saved", async ({ mode, saved, scope }) => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2860-")));
+    const sourcePath = join(directory, "root.nui");
+    const dependency = join(directory, "library.nui");
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const host = createVscodeModuleMultiDocumentHost(registry, true);
+    const insideModule = scope === "module";
+    const atRoot = scope === "root";
+    const japanese = mode.startsWith("Japanese ");
+    const instanceName = japanese ? "前・身頃" : "Front";
+    const scalar = mode.startsWith("scalar");
+    const point = mode.startsWith("point");
+    const argument = scalar ? "count" : point ? "anchor" : "outline";
+    const tokenByMode: Record<string, string> = {
+      empty: "|", suffix: "Fro|nt", "before dot": "Fro|nt.", "before existing member": "Fro|nt.Upper",
+      "after dot": "Front.|", member: "Front.U|", "member middle": "Front.Up|per", valid: "Front.Upper|",
+      "Japanese prefix": "前・|", "Japanese middle": "前|・身頃", "Japanese member": "前・身頃.U|pper",
+      "Japanese stale member": "前・身頃.U|", "Japanese forward member": "前・身頃.U|",
+      expression: "Fro| + 1", "stale member": "Front.U|", "scalar member": "Front.Sc|", "point member": "Front.K|",
+      "forward member": "Front.U|", "scope member": "Front.U|", "shadow member": "Front.U|",
+      "wrong type member": "Front.P|", "private only member": "Front.N|", "incompatible existing member": "Fro|nt.Knot"
+    };
+    const reference = tokenByMode[mode] ?? "Fro|";
+    const producer = mode.startsWith("wrong type") ? "PointOnly" : mode.startsWith("private only") ? "PrivateOnly" : "Piece";
+    const front = `  instance ${instanceName} = ${saved ? "lib::" : ""}${producer}()`;
+    const back = `  instance Back = Consumer(${argument}: ${reference}, size: 5) // preserve`;
+    const placedFront = mode.startsWith("scope") ? ["  group One {", front, "  }"] : [front];
+    const placedBack = mode.startsWith("shadow") ? ["  group Shadow {", "    point Front = coordinate(x: 5, y: 6)", back, "  }"] : [back];
+    const consumer = scalar ? ["module Consumer(count: number, size: number) {", "  point P = coordinate(x: count, y: size)"] :
+      point ? ["module Consumer(anchor: point, size: number) {", "  point P = from(source: anchor)"] :
+        ["module Consumer(outline: path, size: number) {", "  path Copy = from(source: outline)"];
+    const fixture = [
+      "nui 1", ...(saved ? ['import "./library.nui" as lib'] : definitions),
+      ...consumer, "}",
+      ...(insideModule ? ["module Wrapper() {", "  group Work {"] : atRoot ? [] : ["example {"]),
+      ...(mode.startsWith("forward") || mode === "Japanese forward member" ? [back, front] : [...placedFront, ...(mode === "duplicate" ? [front] : []), ...placedBack]),
+      ...(insideModule ? ["  }", "}", "example {", "  instance Show = Wrapper()", "}"] : atRoot ? [] : ["}"]),
+      ""
+    ].join("\n");
+    const offset = fixture.indexOf("|");
+    const source = fixture.replace("|", "");
+    try {
+      if (saved) await writeFile(dependency, library);
+      await writeFile(sourcePath, source);
+      const doc = documentFor(sourcePath, `file://${sourcePath}`, source);
+      doc.languageId = "nui";
+      const native = doc as unknown as vscode.TextDocument;
+      setup(false, null, [doc], undefined, () => {
+        registry.start();
+        host.start();
+      }, (ctx, focus) => {
+        ctx.subscriptions.push(registry);
+        activate(ctx, focus, registry);
+      });
+      const snapshot = await host.completionSemanticSnapshotFor(native);
+      expect(host.diagnosticsStateFor(native).status).toBe("current");
+      if (mode !== "duplicate") expect(snapshot).toBeTruthy();
+      const updateEditorSource = (text: string) => {
+        doc.setSourceText(text);
+        doc.version++;
+        emitDocumentChange(doc);
+      };
+      let changedAfterCapture = false;
+      if (mode === "stale source") {
+        const original = host.completionSemanticSnapshotFor.bind(host);
+        vi.spyOn(host, "completionSemanticSnapshotFor").mockImplementationOnce(async document => {
+          const captured = await original(document);
+          updateEditorSource(source + "// drift\n");
+          changedAfterCapture = true;
+          return captured;
+        });
+      }
+      if (mode === "stale saved" || mode === "stale member" || mode === "Japanese stale member") {
+        await writeFile(dependency, library.replace("export { Upper, Lower, Knot, Scale }", "export { Knot }"));
+      }
+      const provider = mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider;
+      const run = async (at: number, triggerCharacter?: string) => {
+        const { line, character } = doc.positionAt(at);
+        return Array.from(await provider.provideCompletionItems(
+          native, new vscode.Position(line, character), undefined as never,
+          { triggerKind: 0, triggerCharacter } as never
+        ) as vscode.CompletionItem[]);
+      };
+      const items = await run(offset, mode === "after dot" ? "." : undefined);
+      const nameOf = (item: vscode.CompletionItem) => typeof item.label === "string" ? item.label : item.label.label;
+      const names = items.map(nameOf);
+      const heads = items.filter(item => nameOf(item) === `${instanceName}.`);
+      const memberItems = items.filter(item => exposedLabels.includes(nameOf(item)));
+      const headModes = [
+        "empty", "prefix", "suffix", "before dot", "before existing member", "scalar prefix", "point prefix",
+        "Japanese prefix", "Japanese middle"
+      ];
+      const memberModes = ["after dot", "member", "member middle", "valid", "scalar member", "point member", "Japanese member"];
+      const edit = (item: vscode.CompletionItem, text: string) => {
+        const range = item.range as vscode.Range;
+        const from = doc.offsetAt(range.start);
+        const to = doc.offsetAt(range.end);
+        expect(typeof item.insertText).toBe("string");
+        const insertion = String(item.insertText);
+        return { from, to, insertion, updated: text.slice(0, from) + insertion + text.slice(to) };
+      };
+      if (!atRoot && headModes.includes(mode)) {
+        expect(heads).toHaveLength(1);
+        const result = edit(heads[0]!, source);
+        const hasDot = mode.startsWith("before ");
+        const expectedRange = japanese ? (mode === "Japanese middle" ? instanceName : "前・") :
+          mode === "empty" ? "" : mode === "suffix" || hasDot ? instanceName : "Fro";
+        expect(source.slice(result.from, result.to)).toBe(expectedRange);
+        expect(result.insertion).toBe(hasDot ? instanceName : `${instanceName}.`);
+        const preservedMember = mode === "before existing member" ? "Upper" : "";
+        expect(result.updated).toContain(`Consumer(${argument}: ${instanceName}.${preservedMember}, size: 5) // preserve`);
+        if (mode === "prefix" && !insideModule && saved) {
+          updateEditorSource(result.updated);
+          const followups = await run(result.from + result.insertion.length, ".");
+          const member = followups.find(item => nameOf(item) === "Upper");
+          expect(member).toBeDefined();
+          updateEditorSource(edit(member!, result.updated).updated);
+          const strict = await host.languageSemanticSnapshotFor(native);
+          expect(strict?.compiled.document).toBeTruthy();
+          expect(strict?.compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+        }
+      } else if (memberModes.includes(mode)) {
+        expect(heads).toEqual([]);
+        expect(memberItems.map(nameOf).sort()).toEqual(scalar ? ["Scale"] : point ? ["Knot"] : ["Lower", "Upper"]);
+        const chosen = scalar ? "Scale" : point ? "Knot" : "Upper";
+        const result = edit(memberItems.find(item => nameOf(item) === chosen)!, source);
+        expect(result.updated).toContain(`Consumer(${argument}: ${instanceName}.${chosen}, size: 5) // preserve`);
+        if (mode === "valid") expect(snapshot?.compiled.document).toBeTruthy();
+      } else {
+        if (mode === "stale source") expect(changedAfterCapture).toBe(true);
+        expect(heads).toEqual([]);
+        if (mode.startsWith("stale") || mode.endsWith(" member")) {
+          expect(names.filter(name => exposedLabels.includes(name))).toEqual([]);
+        }
+      }
+      expect(await readFile(sourcePath, "utf8")).toBe(source);
+      expect(mocks.createWebviewPanel).not.toHaveBeenCalled();
+      expect(mocks.rustProcesses).toHaveLength(0);
+    } finally {
+      host.dispose();
+      registry.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

@@ -7,6 +7,13 @@ export type DslReferencePath = {
   segments: string[];
 };
 
+/** A single ordinary Source path, without a namespace, index or member. */
+export const isSingleAuthoredReferenceName = (source: string): boolean => {
+  const parsed = parseDslSourceReferenceAt(source, 0, source.length, { rolePostfix: true });
+  return parsed.kind === "valid" && parsed.reference.pathRange.end === source.length &&
+    !parsed.reference.path.absolute && !parsed.reference.path.moduleBody && parsed.reference.path.segments.length === 1;
+};
+
 export type DslReferenceRange = {
   start: number;
   end: number;
