@@ -3149,7 +3149,7 @@ describe("VS Code production document lifecycle", () => {
     graphReplacementProbe?: boolean;
     aliasRoot?: boolean;
     emptyCopyProbe?: boolean;
-    layerViewProbe?: true | "consumers" | "pick" | "previewReceipt";
+    layerViewProbe?: true | "consumers" | "pick" | "previewReceipt" | "draftRetention" | "draftRetentionHidden" | "draftRetentionModule" | "draftRetentionDrift";
     multiCopyProbe?: boolean;
     publicMultiCopyProbe?: boolean;
     snapshotProbe?: boolean;
@@ -3217,6 +3217,14 @@ describe("VS Code production document lifecycle", () => {
     { name: "#2053 generated overlap", imported: false, generated: true, identityOnly: false, localModule: false, rootOnly: false, overlapProbe: true, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#2766 layer receipts resume after native drag preview", layerViewProbe: "previewReceipt",
       imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
+    { name: "#2857 draft layer retention", layerViewProbe: "draftRetention", imported: true, generated: false,
+      identityOnly: false, localModule: false, rootOnly: false, expected: [] },
+    { name: "#2857 draft layer retention hidden control", layerViewProbe: "draftRetentionHidden", imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
+    { name: "#2857 draft layer retention Module between", layerViewProbe: "draftRetentionModule", imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
+    { name: "#2857 draft layer retention retires a changed Source default", layerViewProbe: "draftRetentionDrift", imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: [] },
     { name: "#2766 saved graph Layer display", layerViewProbe: true, imported: true, generated: false,
       identityOnly: false, localModule: false, rootOnly: false, expected: [] },
     { name: "#2766 saved copy and overlap observe temporary Layers", layerViewProbe: "consumers", imported: true,
@@ -3289,9 +3297,16 @@ describe("VS Code production document lifecycle", () => {
       "line OverB = segment(start: (0, -50), end: (10, -50))"
     ] : [];
     const localExampleCopy = publicExampleLocal || exampleCopyProbe?.startsWith("local-");
+    const draftLayerProbe = typeof layerViewProbe === "string" && layerViewProbe.startsWith("draftRetention");
     const source = layerViewProbe ? [
       "nui 1", 'import "./library.nui" as lib', "instance A = lib::M(y:0)", "instance B = lib::M(y:20)",
       "layer A.Guide(visible:false)", "point Base = coordinate(x:0,y:40)",
+      ...(draftLayerProbe ? [
+        "export module Local() {", "  layer LocalDraft(visible:false)", "  point P in LocalDraft = coordinate(x:5,y:30)",
+        "  line TestLine in LocalDraft = segment(start:(30,32), end:(45,32))",
+        "  point LocalEnd=coordinate(x:10,y:60)", "}",
+        "example {", "  instance Draw = Local()", "  point End = coordinate(x:10,y:60)", "}"
+      ] : []),
       ...(layerViewProbe === "consumers" ? [
         "layer LocalGuide(visible:false)", "line CopyProbe in LocalGuide = segment(start:(0,52), end:(10,52))"
       ] : []),
@@ -3497,7 +3512,7 @@ describe("VS Code production document lifecycle", () => {
           activate(context, focus, registry);
         });
       panel = openPanelFor(editor);
-      if (emptyCopyProbe) {
+      if (emptyCopyProbe || layerViewProbe === "draftRetentionModule") {
         const rawText = document.getText;
         document.getText = (range?: vscode.Range) => range
           ? rawText().slice(document.offsetAt(range.start), document.offsetAt(range.end)) : rawText();
@@ -3520,8 +3535,25 @@ describe("VS Code production document lifecycle", () => {
           return true;
         });
       }
+      const modulePickEdits: string[] = [];
+      if (layerViewProbe === "draftRetentionModule") {
+        mocks.showTextDocument.mockResolvedValue(editor);
+        mocks.executeCommand.mockImplementation(async (name, args) => {
+          if (name !== "editor.action.insertSnippet") return undefined;
+          expect(args.ranges).toHaveLength(1);
+          const range = args.ranges[0];
+          const from = document.offsetAt(range.start), end = document.offsetAt(range.end), text = args.snippet as string;
+          modulePickEdits.push(text);
+          const prior = document.getText();
+          document.setSourceText(prior.slice(0,from)+text+prior.slice(end));
+          document.version++;
+          document.isDirty = true;
+          queueMicrotask(() => emitDocumentChange(document, undefined, [{range,rangeOffset:from,rangeLength:end-from,text}]));
+          return true;
+        });
+      }
       const primary = rawMessageHandlerFor(panel);
-      const handle = !draftF12Probe ? messageHandlerFor(panel) : async (message: unknown) => {
+      const handle = !draftF12Probe && !draftLayerProbe ? messageHandlerFor(panel) : async (message: unknown) => {
         const latest = rawMessageHandlerFor(panel!);
         if (latest === primary) return messageHandlerFor(panel!)(message);
         await primary(message);
@@ -3830,6 +3862,189 @@ describe("VS Code production document lifecycle", () => {
           expect(element).toBeTruthy();
           await act(async () => { fireEvent.click(element!); await Promise.all([...pending]); });
         };
+        if (draftLayerProbe) {
+          const moduleBody = layerViewProbe === "draftRetentionModule";
+          const shown = layerViewProbe !== "draftRetentionHidden";
+          vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+          const layerA = () => control("Show all layers named LocalDraft");
+          await click(viewport.querySelector('button[aria-label="Individual layers for Guide"]'));
+          const aLayer = () => control("Show layer A.Guide") ?? control("Show layer ::A.Guide");
+          expect(aLayer()?.checked).toBe(false);
+          expect(layerA()?.checked).toBe(false);
+          if (shown) {
+            await click(aLayer());
+            await vi.waitFor(() => expect(aLayer()?.checked).toBe(true));
+            await click(layerA());
+            await vi.waitFor(() => expect(layerA()?.checked).toBe(true));
+          }
+          const prior = toView.findLast((m): m is Extract<ExtensionToVscodeMessage, {type:"canvasLayerViewRestore"}> =>
+            m.type === "canvasLayerViewRestore" && m.frame.documentVersion === beforeVersion);
+          expect(prior).toBeTruthy();
+          const insertAt = moduleBody ? source.indexOf("\n}", source.indexOf("export module Local()")) : source.lastIndexOf("\n}");
+          const insert = moduleBody ? "\n  point Pending = between(start: <?>, end: <?>, ratio: 0.5)" :
+            "\n  line Pending = segment(start: <?>, end: End)";
+          const changedSource = source.slice(0,insertAt) + insert + source.slice(insertAt);
+          const beforeDraftMessages = toView.length;
+          await act(async () => {
+            const at = document.positionAt(insertAt);
+            const end = new vscode.Position(at.line, at.character);
+            document.setSourceText(changedSource);
+            document.version += 1;
+            document.isDirty = true;
+            emitDocumentChange(document, undefined, [{
+              range: new vscode.Range(end, end),
+              rangeOffset: insertAt, rangeLength: 0, text: insert
+            }]);
+            await Promise.all([...pending]);
+          });
+          await vi.waitFor(() => {
+            const m = toView.findLast(m => m.type === "multiDocumentGraphPublication" &&
+              m.documentVersion === document.version && m.status === "current" && m.canvasRuntime?.evaluationOnly);
+            expect(m).toBeTruthy();
+            return m;
+          });
+          const renderedLines = await vi.waitFor(() => {
+            const frame = toView.slice(beforeDraftMessages).findLast((m): m is Response => m.type === "rustEvaluationResponse" &&
+              (m.payload as EvaluationPayload).computedGeometry.some(g => g.kind === "line" && g.start.y === 32));
+            expect(frame).toBeTruthy();
+            expect(layerA()).toBeTruthy();
+            expect(layerA()?.disabled).toBe(true);
+            return (frame!.payload as EvaluationPayload).computedGeometry;
+          });
+          expect(renderedLines.some(g => g.kind === "line" && g.start.y === 0)).toBe(true);
+          await settleDeliveredTransport();
+          const duringDraft = layerA()!.checked;
+          const aDuringDraft = aLayer()?.checked;
+          const overlayCount = useCadUiStore.getState().canvasLayerViewOverrides.size;
+          if (layerViewProbe === "draftRetentionDrift") {
+            expect(duringDraft).toBe(true);
+            const override = "\nlayer all LocalDraft(visible: true)\n";
+            const observeDraft = async (to: number, text: string) => {
+              const from = changedSource.length;
+              await act(async () => {
+                const start = document.positionAt(from), end = document.positionAt(to);
+                const range = new vscode.Range(
+                  new vscode.Position(start.line, start.character), new vscode.Position(end.line, end.character)
+                );
+                const priorSource = document.getText();
+                document.setSourceText(priorSource.slice(0, from) + text + priorSource.slice(to));
+                document.version++;
+                emitDocumentChange(document, undefined, [{range, rangeOffset:from, rangeLength:to-from, text}]);
+                await Promise.all([...pending]);
+              });
+              await vi.waitFor(() => expect(toHost.some(m => m.type === "runtimeDiagnosticsPublication" &&
+                m.documentVersion === document.version && m.graphIdentity)).toBe(true), { timeout: 3000 });
+              await settleDeliveredTransport();
+              expect(layerA()?.disabled).toBe(true);
+              expect(aLayer()?.checked).toBe(true);
+            };
+            await observeDraft(changedSource.length, override);
+            expect(layerA()?.checked).toBe(true);
+            await observeDraft(changedSource.length + override.length, "");
+            expect(layerA()?.checked).toBe(false);
+            expect(useCadUiStore.getState().canvasLayerViewOverrides.size).toBe(0);
+            expect(document.getText()).toBe(changedSource);
+            expect(await readFile(rootPath, "utf8")).toBe(source);
+            return;
+          }
+          const from = changedSource.indexOf("<?>");
+          const start = document.positionAt(from), end = document.positionAt(from+3);
+          Object.assign(editor.selection, {anchor:start, active:end, start, end, isEmpty:false});
+          editor.selections = [editor.selection];
+          mocks.activeTextEditor = editor;
+          mocks.activeTabInput = new mocks.TabInputText(document.uri);
+          await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
+          const result = await vi.waitFor(() => {
+            const started = toHost.findLast(m => m.type === "referencePickResult" && m.status === "started");
+            expect(started).toBeTruthy();
+            return started!;
+          });
+          const duringPick = layerA()?.checked;
+          await act(async () => {
+            postToView({...prior!, requestId: 2624001, overlays: []});
+            postToView({...prior!, hostDocumentUri: document.uri.toString()+".other", requestId: 2624002, overlays: []});
+            postToView({...prior!, requestId: 2624003, frame: {...prior!.frame, documentVersion: document.version}, overlays: []});
+            await Promise.all([...pending]);
+          });
+          expect(layerA()?.checked).toBe(duringPick);
+          const world = worldToScreen(moduleBody ? {x:5,y:30} : {x:0,y:0}, {width:500,height:400}, useCadUiStore.getState().canvasViewport);
+          await act(async () => {
+            viewport.focus();
+            fireEvent.pointerDown(viewport, {button:0,buttons:1,clientX:world.x,clientY:world.y,pointerId:26241});
+            fireEvent.pointerUp(viewport, {button:0,buttons:0,clientX:world.x,clientY:world.y,pointerId:26241});
+            await Promise.all([...pending]);
+          });
+          await settleDeliveredTransport();
+          const picked = window.document.querySelector(".canvas-mode-status-current-reference")?.textContent;
+          expect(result).toMatchObject({sessionMode:"target-bound", targetProof:{oldText:"<?>"}});
+          expect(toView.some(m => m.type === "canvasLayerViewRestore" && m.frame.documentVersion === document.version)).toBe(false);
+          expect(overlayCount).toBe(0);
+          expect(layerA()?.disabled).toBe(true);
+          expect(document.getText()).toBe(changedSource);
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect({duringDraft, aDuringDraft, duringPick, picked}).toEqual({
+            duringDraft:shown,aDuringDraft:shown,duringPick:shown,picked:shown ? (moduleBody ? "P" : "A.Out#start") : undefined
+          });
+          if (moduleBody) {
+            const pickButton = (name: RegExp) => screen.getByRole("button", {name});
+            const confirm = async () => {
+              const v = document.version;
+              await act(async () => { fireEvent.click(pickButton(/^(Confirm|確定)$/)); });
+              await vi.waitFor(() => expect(document.version).toBe(v+1), {timeout:3000});
+              await settleDeliveredTransport();
+            };
+            const startRemaining = async () => {
+              const n = toHost.length;
+              const offset = document.getText().indexOf("<?>");
+              expect(offset).toBeGreaterThanOrEqual(0);
+              const start = document.positionAt(offset), end = document.positionAt(offset+3);
+              Object.assign(editor.selection, {anchor:start, active:end, start, end, isEmpty:false});
+              editor.selections = [editor.selection];
+              mocks.activeTextEditor = editor;
+              mocks.activeTabInput = new mocks.TabInputText(document.uri);
+              await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
+              await vi.waitFor(() => expect(toHost.slice(n).some(m =>
+                m.type === "referencePickResult" && m.status === "started" && m.documentVersion === document.version)).toBe(true));
+              await settleDeliveredTransport();
+            };
+            const pickPoint = async (x:number,y:number,id:number) => {
+              const p = worldToScreen({x,y}, {width:500,height:400}, useCadUiStore.getState().canvasViewport);
+              await act(async () => {
+                viewport.focus();
+                fireEvent.pointerDown(viewport, {button:0,buttons:1,clientX:p.x,clientY:p.y,pointerId:id});
+                fireEvent.pointerUp(viewport, {button:0,buttons:0,clientX:p.x,clientY:p.y,pointerId:id});
+                await Promise.all([...pending]);
+              });
+              await settleDeliveredTransport();
+            };
+            await confirm();
+            expect(document.getText()).toContain("between(start: P, end: <?>, ratio: 0.5)");
+            expect([...modulePickEdits,...editor.editBuilder.replace.mock.calls.map(call=>call[1])]).toEqual(["P"]);
+            await startRemaining();
+            expect(layerA()?.checked).toBe(true);
+            await pickPoint(5,30,26242);
+            expect(window.document.querySelector(".canvas-mode-status-current-reference")?.textContent).toBe("P");
+            await act(async () => { fireEvent.click(pickButton(/^(Cancel|キャンセル)$/)); });
+            await settleDeliveredTransport();
+            expect(document.getText()).toContain("between(start: P, end: <?>, ratio: 0.5)");
+            expect([...modulePickEdits,...editor.editBuilder.replace.mock.calls.map(call=>call[1])]).toEqual(["P"]);
+            expect(layerA()?.checked).toBe(true);
+            await startRemaining();
+            await pickPoint(10,60,26243);
+            expect(window.document.querySelector(".canvas-mode-status-current-reference")?.textContent).toBe("LocalEnd");
+            await confirm();
+            expect(document.getText()).toContain("between(start: P, end: LocalEnd, ratio: 0.5)");
+            expect([...modulePickEdits,...editor.editBuilder.replace.mock.calls.map(call=>call[1])]).toEqual(["P","LocalEnd"]);
+            await vi.waitFor(() => {
+              expect(toView.some(m => m.type === "canvasLayerViewRestore" &&
+                 m.frame.documentVersion === document.version)).toBe(true);
+              expect(layerA()?.checked).toBe(true);
+              expect(layerA()?.disabled).toBe(false);
+            }, {timeout:3000});
+            expect(await readFile(rootPath, "utf8")).toBe(source);
+          }
+          return;
+        }
         if (layerViewProbe === "consumers" || layerViewProbe === "pick") {
           vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
           const pointer = async (y: number, pointerId: number) => {
