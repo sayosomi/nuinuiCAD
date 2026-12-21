@@ -304,3 +304,77 @@ if (${active ? "Present" : "Absent"} != none) {
     });
   }
 });
+
+const generatedMirrorAxisSource = (axis1: string, axis2: string) => `nui 1
+module M(dx: number, apply: boolean) {
+  for i in range(min: 1, max: 2, step: 1) {
+    point A = coordinate(x: dx + 20 * i, y: 0)
+    point B = coordinate(x: dx + 20 * i, y: 10)
+    line L = segment(start: (dx + 20 * i + 5, 0), end: (dx + 20 * i + 5, 8))
+    if (apply) {
+      mirrorMove L(axis1: ${axis1}, axis2: ${axis2})
+    }
+    reverse L()
+  }
+}
+instance First = M(dx: 0, apply: true)
+instance Second = M(dx: 100, apply: true)
+instance Skipped = M(dx: 200, apply: false)
+`;
+
+it.each([
+  ["both referenced", "A", "B"],
+  ["first referenced", "A", "(dx + 20 * i, 10)"],
+  ["second referenced", "(dx + 20 * i, 0)", "B"],
+  ["coordinate control", "(dx + 20 * i, 0)", "(dx + 20 * i, 10)"]
+])("#2811 mirrors the correct generated line with the %s and preserves the skipped stage", async (_name, axis1, axis2) => {
+  await withProductionEvaluation(generatedMirrorAxisSource(axis1, axis2), (result, backend) => {
+    expect(result.errors, backend).toEqual([]);
+    expect(result.geometryValueErrors, backend).toEqual([]);
+    const geometry = [...result.computedGeometry.values()];
+    const lines = geometry.filter(g => g.kind === "line");
+    expect(lines.map(g => [g.start.x, g.start.y, g.end.x, g.end.y]), backend).toEqual(
+      [15, 35, 115, 135, 225, 245].map(x => [x, 8, x, 0])
+    );
+    expect(new Set(lines.map(g => g.elementId)).size, backend).toBe(6);
+    const points = geometry.filter(g => g.kind === "point");
+    expect(points.map(g => [g.x, g.y]), backend).toEqual(
+      [20, 40, 120, 140, 220, 240].flatMap(x => [[x, 0], [x, 10]])
+    );
+  });
+});
+
+it("#2811 keeps authored axis points outside the generated frame", async () => {
+  const localAxes = [
+    "    point A = coordinate(x: dx + 20 * i, y: 0)",
+    "    point B = coordinate(x: dx + 20 * i, y: 10)"
+  ].join("\n");
+  const source = generatedMirrorAxisSource("A", "B").replace(`\n${localAxes}`, "").replace(
+    "  for i in range",
+    "  point A = coordinate(x: dx, y: 0)\n  point B = coordinate(x: dx, y: 10)\n  for i in range"
+  );
+  await withProductionEvaluation(source, (result, backend) => {
+    expect(result.errors, backend).toEqual([]);
+    const xs = [...result.computedGeometry.values()].flatMap(g => g.kind === "line" ? [g.start.x] : []);
+    expect(xs, backend).toEqual([-25, -45, 75, 55, 225, 245]);
+  });
+});
+
+it("#2811 still rejects a missing axis declaration in the current lexical scope", () => {
+  const result = compileFreshCanonicalText(generatedMirrorAxisSource("Missing", "B"), true);
+  expect(result.diagnostics.some(d => d.severity === "error" &&
+    d.code === "module-undefined-geometry-reference" && d.message.includes("Missing"))).toBe(true);
+});
+
+it("#2811 still diagnoses a collapsed generated axis only in active branches", async () => {
+  const source = generatedMirrorAxisSource("A", "B").replace(
+    "point B = coordinate(x: dx + 20 * i, y: 10)", "point B = coordinate(x: dx + 20 * i, y: 0)"
+  );
+  await withProductionEvaluation(source, (result, backend) => {
+    expect(result.errors.filter(e => e.elementName === "mirrorMove"), backend).toHaveLength(4);
+    const lines = [...result.computedGeometry.values()].filter(g => g.kind === "line");
+    expect(lines.map(g => [g.start.x, g.start.y, g.end.y]), backend).toEqual(
+      [25, 45, 125, 145, 225, 245].map(x => [x, 8, 0])
+    );
+  });
+});

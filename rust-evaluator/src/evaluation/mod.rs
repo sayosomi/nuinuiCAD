@@ -2593,6 +2593,7 @@ fn transformation_recipe_plan_ready(
 fn transformation_synthetic_element(
     recipe: &Value,
     targets: &[RuntimeTransformationTarget],
+    scope: Option<&HashMap<ElementId, ElementId>>,
 ) -> Option<Value> {
     let operation = recipe.get("operation")?;
     let construction = recipe.get("construction")?.as_str()?;
@@ -2626,11 +2627,28 @@ fn transformation_synthetic_element(
             }
             element
         }
-        "mirrorMove" => json!({
-            "id": base["id"], "name": base["name"], "activity": "visible", "type": "symmetricMove",
-            "axisPoint1": operation.get("axisPoint1")?, "axisPoint2": operation.get("axisPoint2")?,
-            "baseLineIds": targets.iter().map(|target| target.runtime_owner_id.clone()).collect::<Vec<_>>()
-        }),
+        "mirrorMove" => {
+            // The active generated frame supplies the exact axis identities.
+            // An axis outside that frame keeps its resolved authored ID.
+            let axis_in_frame = |field: &str| {
+                let mut anchor = operation.get(field)?.clone();
+                if anchor.get("mode").and_then(Value::as_str) == Some("reference") {
+                    if let Some(generated_id) = anchor
+                        .get("pointId")
+                        .and_then(Value::as_str)
+                        .and_then(|id| scope?.get(id))
+                    {
+                        anchor["pointId"] = Value::String(generated_id.clone());
+                    }
+                }
+                Some(anchor)
+            };
+            json!({
+                "id": base["id"], "name": base["name"], "activity": "visible", "type": "symmetricMove",
+                "axisPoint1": axis_in_frame("axisPoint1")?, "axisPoint2": axis_in_frame("axisPoint2")?,
+                "baseLineIds": targets.iter().map(|target| target.runtime_owner_id.clone()).collect::<Vec<_>>()
+            })
+        }
         "reverse" => json!({
             "id": base["id"], "name": base["name"], "activity": "visible", "type": "pathReverse",
             "targetLineId": targets.first()?.runtime_owner_id
@@ -2829,7 +2847,10 @@ fn record_transformation_checkpoint(
 }
 
 enum TransformationInvocation<'a> {
-    Active(Option<&'a mut TransformationInspection>),
+    Active {
+        inspection: Option<&'a mut TransformationInspection>,
+        scope: Option<&'a HashMap<ElementId, ElementId>>,
+    },
     Skipped,
 }
 
@@ -2901,7 +2922,7 @@ fn execute_transformation_invocation(
     let mut observed = None;
     let mut selection = None;
     let mut kernel_committed = false;
-    if let TransformationInvocation::Active(inspection) = invocation {
+    if let TransformationInvocation::Active { inspection, scope } = invocation {
         let selected = inspection.filter(|request| request.selector.recipe_id == recipe_id);
         let selected = selected.and_then(|request| {
             request.attempts = request.attempts.saturating_add(1);
@@ -2909,7 +2930,7 @@ fn execute_transformation_invocation(
             (request.attempts == 1).then_some(request)
         });
 
-        let Some(raw_synthetic) = transformation_synthetic_element(recipe, targets) else {
+        let Some(raw_synthetic) = transformation_synthetic_element(recipe, targets, scope) else {
             return;
         };
         let error_count_before = state.errors.len();
@@ -3507,7 +3528,10 @@ fn execute_transformation_recipes_selected(
                             if skipped {
                                 TransformationInvocation::Skipped
                             } else {
-                                TransformationInvocation::Active(dispatch.inspection.as_deref_mut())
+                                TransformationInvocation::Active {
+                                    inspection: dispatch.inspection.as_deref_mut(),
+                                    scope,
+                                }
                             },
                         );
                     }
@@ -3524,7 +3548,10 @@ fn execute_transformation_recipes_selected(
                         if skipped {
                             TransformationInvocation::Skipped
                         } else {
-                            TransformationInvocation::Active(dispatch.inspection.as_deref_mut())
+                            TransformationInvocation::Active {
+                                inspection: dispatch.inspection.as_deref_mut(),
+                                scope,
+                            }
                         },
                     );
                 }
@@ -3539,7 +3566,10 @@ fn execute_transformation_recipes_selected(
                     if skipped {
                         TransformationInvocation::Skipped
                     } else {
-                        TransformationInvocation::Active(dispatch.inspection.as_deref_mut())
+                        TransformationInvocation::Active {
+                            inspection: dispatch.inspection.as_deref_mut(),
+                            scope,
+                        }
                     },
                 );
             }
