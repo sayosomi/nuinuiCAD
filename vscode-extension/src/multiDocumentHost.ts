@@ -2192,7 +2192,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.examplePathDistance, slot.exampleDistance,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.examplePathDistance, slot.exampleDistance, slot.coordinateReceiverProperty,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2460,7 +2460,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       ? pendingScalarGeometry : undefined;
     const coordinateReceiver = ordinaryExample?.structuredSlot?.field === "coordinateReceiver";
     const receiverCoordinate = coordinateReceiver && examplePointId
-      ? completedExampleCoordinateReceiver(execution, target.sourceAnchor.statementId, examplePointId, ordinaryExample.label)
+      ? completedExampleCoordinateReceiver(execution, target.sourceAnchor.statementId, examplePointId, ordinaryExample.label, ordinaryExample.coordinateReceiverProperty)
       : undefined;
     if (coordinateReceiver && !receiverCoordinate) return false;
     const completingCoordinate = receiverCoordinate?.receiverId ?? (beforeDraft.missingScalarGeometryCoordinateId &&
@@ -2562,9 +2562,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
               enabled.has(id) && !evaluated.computedGeometry.has(id))) return false;
         if (receiverCoordinate) {
           const selected = evaluated.computedGeometry.get(receiverCoordinate.pickedId);
-          const { axis, propertyKey, fixed } = receiverCoordinate;
+          const { axis, propertyKey, fixedAxis, fixed } = receiverCoordinate;
           if (selected?.kind !== "point" || !Number.isFinite(selected[propertyKey]) ||
-              point[axis] !== selected[propertyKey] || point[propertyKey] !== fixed) return false;
+              point[axis] !== selected[propertyKey] || point[fixedAxis] !== fixed) return false;
         }
       }
       const exact = () => current.isCurrent() && valid();

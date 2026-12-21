@@ -33592,8 +33592,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   const yCoordinateReceiver = "point Measured = coordinate(x: 11, y: <?>#x) // untouched";
 
   const receiverCases = [
-    { mode: "select A", selection: "A", expected: { x: 4, y: 3 } },
-    { mode: "select B", selection: "B", expected: { x: 9, y: 8 } },
+    { mode: "select A", selection: "A", expected: { x: 3, y: 4 } },
+    { mode: "select B", selection: "B", expected: { x: 8, y: 9 } },
     { mode: "foreign file owner", selection: "RootOnly" },
     { mode: "foreign Example Group", selection: "Other::NestedOnly" },
     { mode: "dependent point", selection: "After" },
@@ -33607,11 +33607,40 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     { mode: "wrong Rust coordinate value", selection: "A" },
     { mode: "wrong fixed-axis Rust value", selection: "A" }
   ];
-  const receiverCasesWithAxis = (["x", "y"] as const).flatMap(axis => receiverCases.map(test => ({ ...test, axis })));
-  it.each(receiverCasesWithAxis)("#2628 registers the Example-only coordinate receiver on $axis: $mode", async ({ mode, selection, expected, axis }) => {
-    const source = exampleCoordinateReceiverSource(axis === "x" ? exampleCoordinateReceiver : yCoordinateReceiver);
-    const suffix = axis === "x" ? "#y" : "#x";
-    const point = expected && { x: axis === "x" ? expected.x : 11, y: axis === "y" ? expected.y : 11 };
+  const receiverCasesWithAxis = (["x", "y"] as const).flatMap(axis => receiverCases.map(test => ({
+    ...test, axis, selector: axis === "x" ? "y" as const : "x" as const, depth: 0, localModule: false
+  })));
+  const staticCoordinateReceivers = ([0, 1, 2] as const).flatMap(depth => (["x", "y"] as const).flatMap(axis =>
+    (["x", "y"] as const).map(selector => ({
+      mode: `local Module depth ${depth}, #${selector}`,
+      selection: depth === 1 ? "B" : "A",
+      expected: depth === 1 ? { x: 8, y: 9 } : { x: 3, y: 4 },
+      axis, selector, depth, localModule: true
+    }))));
+  const instanceCoordinateReceiver = {
+    mode: "unrelated local instance does not add a candidate", selection: "B",
+    expected: { x: 8, y: 9 }, axis: "y" as const, selector: "y" as const,
+    depth: 1, localModule: true, instantiateLocal: true
+  };
+  const staticReceiverControls = ["parent scope", "sibling scope", "wrong Rust coordinate value", "stale saved import during Rust", "cancel"].map(mode => ({
+    mode: `local depth two: ${mode}`, selection: mode === "parent scope" ? "Parent" : mode === "sibling scope" ? "Other::NestedOnly" : "A",
+    expected: undefined, axis: "x" as const, selector: "x" as const, depth: 2, localModule: true, control: mode
+  }));
+  it.each([...receiverCasesWithAxis, ...staticCoordinateReceivers, instanceCoordinateReceiver, ...staticReceiverControls])(
+    "#2628 registers the Example-only coordinate receiver on $axis: $mode", async input => {
+    const { selection, expected, axis, selector, depth, localModule } = input;
+    const mode = "control" in input && typeof input.control === "string" ? input.control : input.mode;
+    const suffix = `#${selector}`;
+    const receiver = axis === "x" ? `point Measured = coordinate(x: <?>${suffix}, y: 11) // untouched`
+      : `point Measured = coordinate(x: 11, y: <?>${suffix}) // untouched`;
+    let source = exampleCoordinateReceiverSource(receiver, { localModule });
+    if (depth) source = source
+      .replace("example {\n", `example {\npoint Parent = coordinate(x:32,y:41)\n${"group Nested {\n"}${depth === 2 ? "group Deep {\n" : ""}`)
+      .replace("group Other {\npoint NestedOnly = coordinate(x: 18, y: 19)\n}\n", "")
+      .replace('instance Saved = lib::Mark()', `${"}\n".repeat(depth)}group Other {\npoint NestedOnly = coordinate(x:18,y:19)\n}\ninstance Saved = lib::Mark()`);
+    const instantiateLocal = "instantiateLocal" in input && input.instantiateLocal;
+    if (instantiateLocal) source = source.replace("instance Saved = lib::Mark()", "instance LocalExample = Unused()\ninstance Saved = lib::Mark()");
+    const point = expected && { x: axis === "x" ? expected[selector] : 11, y: axis === "y" ? expected[selector] : 11 };
     await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath }) => {
       const native = doc as unknown as vscode.TextDocument;
       const diagnostic = host.diagnosticsStateFor(native);
@@ -33638,7 +33667,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const formalRust = point && await evaluate(formalBefore);
       const before = point && await evaluate(draft.compiled);
       if (before) {
-        expect(before.map(([, geometry]) => geometry.name).sort()).toEqual(["A", "A", "B", "Fixed", "NestedOnly", "RootOnly"]);
+        expect(before.map(([, geometry]) => geometry.name).sort()).toEqual(["A", "A", "B", "Fixed", ...(instantiateLocal ? ["Local"] : []), "NestedOnly", ...(depth ? ["Parent"] : []), "RootOnly"]);
         expect(before.find(([, geometry]) => geometry.name === "Fixed")?.[1]).toMatchObject({ x: 31, y: 41 });
       }
 
@@ -33670,7 +33699,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const receiver = input.elements.find(element => element.name === "Measured");
         if (!receiver) return result;
         expect(result.computedGeometry.find(shape => shape.elementId === receiver.id))
-          .toMatchObject({ kind: "point", x: axis === "x" ? 4 : 11, y: axis === "y" ? 3 : 11 });
+          .toMatchObject({ kind: "point", x: axis === "x" ? (selector === "x" ? 3 : 4) : 11, y: axis === "y" ? (selector === "x" ? 3 : 4) : 11 });
         reachedRust = true;
         if (mode === "stale saved import during Rust") {
           await changeDependency();
@@ -33733,18 +33762,23 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["a non-finite fixed x literal", "point Measured = coordinate(x: 1e999, y: <?>#x)", {}],
     ["a compound y expression", "point Measured = coordinate(x: 11, y: <?>#x + 3)", {}],
     ["a y receiver in an Example Group", yCoordinateReceiver, { group: true }],
-    ["a y receiver with a local Module", yCoordinateReceiver, { localModule: true }],
     ["a y receiver without saved imports", yCoordinateReceiver, { saved: false }],
     ["a y receiver and a second marker", yCoordinateReceiver, { secondMarker: true }],
     ["an Example Group", exampleCoordinateReceiver, { group: true }],
-    ["a local Module definition", exampleCoordinateReceiver, { localModule: true }],
     ["no saved import", exampleCoordinateReceiver, { saved: false }],
-    ["a second marker", exampleCoordinateReceiver, { secondMarker: true }]
+    ["a second marker", exampleCoordinateReceiver, { secondMarker: true }],
+    ["a third static Group with a local Module", exampleCoordinateReceiver, { localModule: true, outside: "groups" }],
+    ["a condition with a local Module", exampleCoordinateReceiver, { localModule: true, outside: "conditional" }]
   ] as const)("#2628 does not admit an Example coordinate receiver for %s", async (_mode, statement, options) => {
     // Group fixtures need a qualified consumer; keep it valid if the receiver
     // is completed so rejection does not accidentally depend on another error.
     const original = exampleCoordinateReceiverSource(statement, options);
-    const source = "group" in options ? original.replace("from: Measured", "from: Nested::Measured") : original;
+    const source = "group" in options ? original.replace("from: Measured", "from: Nested::Measured") :
+      "outside" in options ? original.replace(exampleCoordinateReceiver,
+        options.outside === "groups" ? "group G1 {\ngroup G2 {\ngroup G3 {\n" + exampleCoordinateReceiver :
+          "if (true) {\n" + exampleCoordinateReceiver)
+        .replace("instance Saved = lib::Mark()", "}".repeat(options.outside === "groups" ? 3 : 1).split("").join("\n") +
+          "\ninstance Saved = lib::Mark()") : original;
     await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
       expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
       await run();
@@ -33753,6 +33787,78 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(doc.getText()).toBe(source);
     });
   });
+
+  it.each([
+    { axis: "x", selector: "x", coordinate: "x: <?>#x, y: 11", expected: {x: 8, y: 11} },
+    { axis: "y", selector: "y", coordinate: "x: 11, y: <?>#y", expected: {x: 11, y: 9} }
+  ])("#2628 resumes the saved static Example coordinate receiver on $axis with #$selector", async ({ coordinate, expected }) => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2628-coordinate-reopen-")));
+    const root = join(directory, "root.nui");
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', "module Unused() {", "point Local = coordinate(x:64,y:19)", "}",
+      "example {", "group Work {", "group Detail {",
+      "point A = coordinate(x:3,y:4)", "point B = coordinate(x:8,y:9)",
+      `point Measured = coordinate(${coordinate})`, "point After = offset(from:Measured,dx:2,dy:3)",
+      "}", "}", "instance Saved = lib::Mark()", "}", ""
+    ].join("\n");
+    const savedSource = source.replace("point Measured", "// saved before finishing the reference\n  point Measured");
+    const start = async (rig: { run: NonNullable<ReturnType<typeof commandHandlerFor>>; replies: () => ExtensionToVscodeMessage[] }) => {
+      await rig.run();
+      return vi.waitFor(() => {
+        const message = rig.replies().findLast(item => item.type === "referencePickStartRequest");
+        const pick = message?.graphSnapshot?.result;
+        if (message?.mode !== "target-bound" || pick?.status !== "started") throw Error("Expected an exact coordinate receiver Pick");
+        return { message, pick };
+      });
+    };
+    let original: TestDocument | undefined;
+    try {
+      await setupNative(source, source.indexOf("<?>"), "<?>", async rig => {
+        original = rig.doc;
+        const { pick } = await start(rig);
+        await rig.emit(pick);
+        await rig.emit({ ...pick, status: "canceled" });
+        expect(rig.patches).toEqual([]);
+        rig.doc.setSourceText(savedSource);
+        rig.doc.version++;
+        emitDocumentChange(rig.doc);
+        await writeFile(root, rig.doc.getText());
+      }, directory, root);
+
+      const reopened = await readFile(root, "utf8");
+      expect(reopened).toBe(savedSource);
+      expect(reopened.indexOf("<?>")).not.toBe(source.indexOf("<?>"));
+      await setupNative(reopened, reopened.indexOf("<?>"), "<?>", async rig => {
+        expect(rig.doc).not.toBe(original);
+        expect(rig.doc.uri.toString()).toBe(original?.uri.toString());
+        const { message, pick } = await start(rig);
+        expect(message.targetProof).toMatchObject({range:rig.proof,oldText:"<?>",expectedGeometryInterface:"point"});
+        expect(pick.candidateReferences.map(reference => reference.base).sort()).toEqual(["A", "B"]);
+        const chosen = pick.candidateReferences.find(reference => reference.base === "B")!;
+        await rig.emit(pick);
+        await rig.emit({ ...pick, status: "confirmed", resultKind: "geometry", references: [chosen] });
+        await vi.waitFor(() => expect(rig.patches).toEqual([{ ...rig.proof, text: "B" }]));
+        const complete = reopened.replace("<?>", "B");
+        expect(rig.doc.getText()).toBe(complete);
+        const compiled = await vi.waitFor(async () => {
+          const current = (await rig.host.languageSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument))?.compiled;
+          if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== complete)
+            throw Error("Expected fresh compiled coordinate after reopened Pick");
+          return current;
+        });
+        const outcome = evaluationPayloadToResult(await rig.rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+        expect(outcome.errors).toEqual([]);
+        const geometry = [...outcome.computedGeometry.values()];
+        expect(geometry.find(item => item.name === "Measured")).toMatchObject(expected);
+        expect(geometry.find(item => item.name === "After")).toMatchObject({ x: expected.x + 2, y: expected.y + 3 });
+        await rig.undo();
+        expect(rig.doc.getText()).toBe(reopened);
+      }, directory, root);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),

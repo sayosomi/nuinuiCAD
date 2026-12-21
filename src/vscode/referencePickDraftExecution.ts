@@ -60,10 +60,11 @@ export const ordinaryExamplePickOwnerForReference = (
 /** Look up the completed receiver through the typed coordinate, not the
  * result's name or position. The stable authoring ID must survive recompile. */
 export const completedExampleCoordinateReceiver = (
-  execution: CompiledDslDocument, statementId: string, selectedPointId: string, parameterKey: string
-): { receiverId: ElementId; pickedId: ElementId; axis: "x" | "y"; propertyKey: "x" | "y"; fixed: number } | undefined => {
-  if (parameterKey !== "x" && parameterKey !== "y") return undefined;
-  const propertyKey = parameterKey === "x" ? "y" : "x";
+  execution: CompiledDslDocument, statementId: string, selectedPointId: string, parameterKey: string,
+  propertyKey: "x" | "y" | undefined
+): { receiverId: ElementId; pickedId: ElementId; axis: "x" | "y"; propertyKey: "x" | "y"; fixedAxis: "x" | "y"; fixed: number } | undefined => {
+  if ((parameterKey !== "x" && parameterKey !== "y") || !propertyKey) return undefined;
+  const fixedAxis = parameterKey === "x" ? "y" : "x";
   const map = execution.statementMap;
   const index = map?.statementIndexByStatementId?.get(statementId);
   const analysis = execution.moduleSemanticAnalysis;
@@ -85,9 +86,9 @@ export const completedExampleCoordinateReceiver = (
   const receiverId = map?.elementIdByStatementIndex.get(index);
   const pickedId = map?.elementIdByStatementIndex.get(point.statementIndex);
   const receiver = execution.document?.elements.find(element => element.id === receiverId);
-  const fixed = receiver?.type === "freePoint" ? receiver[propertyKey] : undefined;
+  const fixed = receiver?.type === "freePoint" ? receiver[fixedAxis] : undefined;
   return receiverId && pickedId && typeof fixed === "number" && Number.isFinite(fixed)
-    ? { receiverId, pickedId, axis: parameterKey, propertyKey, fixed } : undefined;
+    ? { receiverId, pickedId, axis: parameterKey, propertyKey, fixedAxis, fixed } : undefined;
 };
 
 /** An Example draft omits its unfinished drawable, so its independent fixed
