@@ -1963,7 +1963,10 @@ would generate more than 1000 values are evaluation diagnostics. A loop does
 not create an implicit outer binding. Each drawable declaration in a
 statement-for has one deterministic, ordered zero-based occurrence collection
 across its materialized instances; nested loops retain each occurrence path.
-`Name[index]` addresses one occurrence, while bare `Name` is valid only when
+`Name[index]` addresses one occurrence. Within the same range body, a line
+used by `from` without an index (including through a typed line alias) resolves
+to its already evaluated occurrence in the current iteration, not a prior
+iteration. Outside this frame-local lookup, bare `Name` is valid only when
 exactly one occurrence is available and otherwise reports the existing
 collection-index-unavailable diagnostic rather than selecting zero.
 

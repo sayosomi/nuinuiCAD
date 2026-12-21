@@ -2405,6 +2405,96 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     }
   }, 30_000);
 
+  it.each(["root", "module"] as const)("#2810 reads the exact prior line in each %s range iteration", async scope => {
+    const body = [
+      "for i in range(min: 1, max: 2, step: 1) {",
+      "  line L = segment(start: (dx + 20 * i, 0), end: (dx + 20 * i, 8))",
+      "  const Saved: line = L",
+      "  line Direct = from(source: L)",
+      "  line Aliased = from(source: Saved)",
+      "  line Indexed = from(source: L[0])",
+      "}"
+    ];
+    const fixture = fixtureFromSource(["nui 1", ...(scope === "root"
+      ? ["const dx: number = 0", ...body]
+      : ["module Piece(dx: number) {", ...body, "}", "instance Off = Piece(dx: 0)", "instance On = Piece(dx: 100)"]
+    )].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    expect(isRustEligibleFixture(fixture)).toBe(true);
+    const options = optionsFor(fixture);
+    const ts = evaluateElementsReferencePayload(fixture.elements, options);
+    const native = await rustStdio.evaluate(fixture.elements, options);
+    for (const payload of [ts, native]) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const sourceRows = result.forGroupGeneratedRows.filter(row => row.elementName.endsWith("] L"));
+      expect(sourceRows).toHaveLength(scope === "root" ? 2 : 4);
+      const offsets = scope === "root" ? [0] : [0, 100];
+      for (const offset of offsets) {
+        const matching = sourceRows.filter(row => {
+          const geometry = result.computedGeometry.get(row.generatedElementId);
+          return geometry?.kind === "line" && geometry.start.x === offset + 20 * (row.iterationIndex + 1);
+        });
+        expect(matching.map(row => row.iterationIndex)).toEqual([0, 1]);
+        for (const source of matching) {
+          const expectedX = offset + 20 * (source.iterationIndex + 1);
+          const peers = result.forGroupGeneratedRows.filter(row => row.forGroupId === source.forGroupId &&
+            row.iterationIndex === source.iterationIndex);
+          expect(peers).toHaveLength(4);
+          for (const name of ["Direct", "Aliased", "Indexed"]) {
+            const occurrences = peers.filter(row => row.elementName.endsWith(`] ${name}`));
+            expect(occurrences).toHaveLength(1);
+            const row = occurrences[0]!;
+            expect(row.occurrencePath).toEqual(source.occurrencePath);
+            expect(row.generatedElementId).not.toBe(source.generatedElementId);
+            const x = name === "Indexed" ? offset + 20 : expectedX;
+            expect(result.computedGeometry.get(row.generatedElementId)).toMatchObject({
+              kind: "line", elementId: row.generatedElementId, start: { x, y: 0 }, end: { x, y: 8 }
+            });
+          }
+        }
+      }
+    }
+    expect(normalizeParityPayload(native)).toEqual(normalizeParityPayload(ts));
+  }, 30_000);
+
+  it.each([
+    ["out-of-range", "line L = segment(start: (20 * i, 0), end: (20 * i, 8))", "line Read = from(source: L[2])",
+      "evaluation-collection-index-invalid"],
+    ["forward", "line Read = from(source: L)", "line L = segment(start: (20 * i, 0), end: (20 * i, 8))",
+      "evaluation-collection-index-unavailable"]
+  ])("#2810 does not fall back to another iteration for %s line references", async (_case, first, second, code) => {
+    const fixture = fixtureFromSource([
+      "nui 1", "for i in range(min: 1, max: 2, step: 1) {", first, second, "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    const { reference, rust } = await evaluateBoth(fixture);
+    for (const result of [reference, rust]) {
+      const errors = result.errors.filter(error => error.elementName.endsWith("] Read"));
+      expect(errors).toHaveLength(2);
+      for (const error of errors) expect(error.message).toContain(code);
+      expect([...result.computedGeometry.values()].some(value => value.name.endsWith("] Read"))).toBe(false);
+    }
+  }, 30_000);
+
+  it("#2810 keeps a failed current line unavailable even after a valid earlier occurrence", async () => {
+    const fixture = fixtureFromSource([
+      "nui 1",
+      "for i in range(min: 1, max: 2, step: 1) {",
+      "  line L = segment(start: (20 / (2 - i), 0), end: (20 / (2 - i), 8))",
+      "  line Read = from(source: L)",
+      "}"
+    ].join("\n"), true);
+    expectCompiledWithoutErrors(fixture);
+    const { reference, rust } = await evaluateBoth(fixture);
+    for (const result of [reference, rust]) {
+      expect([...result.computedGeometry.values()].filter(value => value.name.endsWith("] Read")))
+        .toMatchObject([{ name: "[i=1] Read", kind: "line", start: { x: 20, y: 0 }, end: { x: 20, y: 8 } }]);
+      expect(issueMessagesFor(result, "[i=2] Read").join("\n"))
+        .toContain("evaluation-collection-index-unavailable");
+    }
+  }, 30_000);
+
   it("keeps canonical diagnostics for invalid, unavailable, and out-of-range selectors", async () => {
     const fixture = fixtureFromSource([
       "nui 1",

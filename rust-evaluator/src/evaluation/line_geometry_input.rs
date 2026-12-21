@@ -2448,9 +2448,48 @@ pub(crate) fn materialize_geometry_input_targets_for_runtime(
         let mut materialized_parameters = HashMap::new();
         for (parameter_key, targets) in &parameters {
             let target_count = targets.len();
+            let reads_iteration_line = parameter_key == "source"
+                && target_count == 1
+                && element.get("type").and_then(Value::as_str) == Some("materializedLine");
             let mut materialized = targets
                 .iter()
                 .map(|target| {
+                    // Only line from(source: ...) may interpret its bare source
+                    // as frame-local. Module lowering can request a path view
+                    // of the source; keep that view and its stage unchanged.
+                    let frame_source = match (reads_iteration_line, target) {
+                        (
+                            true,
+                            GeometryInputTarget::ForGroupOccurrence {
+                                template_element_id,
+                                geometry_type,
+                                point_key: None,
+                                stage_path,
+                                target_source_order,
+                                index: None,
+                            },
+                        ) if matches!(geometry_type.as_str(), "line" | "path") => resolver
+                            .and_then(|frame| {
+                                frame.current_geometry_element_id(template_element_id)
+                            })
+                            .map(|id| (id, geometry_type, stage_path, *target_source_order)),
+                        _ => None,
+                    };
+                    if let Some((element_id, geometry_type, stage_path, target_order)) =
+                        frame_source
+                    {
+                        if current_source_order.is_some_and(|order| target_order >= order)
+                            || !state.computed_geometry.contains_key(&element_id)
+                        {
+                            return Err("evaluation-collection-index-unavailable".to_owned());
+                        }
+                        return Ok(vec![GeometryInputTarget::Drawable {
+                            element_id,
+                            geometry_type: geometry_type.clone(),
+                            point_key: None,
+                            stage_path: stage_path.clone(),
+                        }]);
+                    }
                     materialize_target(target, resolver, state, current_source_order, false)
                 })
                 .collect::<Result<Vec<_>, _>>()?

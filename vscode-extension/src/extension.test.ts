@@ -39689,10 +39689,13 @@ it.each(["round trip", "stale dependency", "stale mismatch", "duplicate", "impor
       document.setSourceText(text);
       document.version++;
       emitDocumentChange(document, reason);
-      await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+      // Join the pending graph publication for this version (including Undo/Redo).
+      const snapshot = await host.languageSemanticSnapshotFor(native);
+      expect(host.diagnosticsStateFor(native)).toMatchObject({
         status: "current", owner: "multi-document", documentVersion: document.version
-      }));
-      const published = (await host.languageSemanticSnapshotFor(native))!.compiled;
+      });
+      expect(snapshot).toMatchObject({ documentVersion: document.version, sourceText: text });
+      const published = snapshot!.compiled;
       expect(before(published)).toEqual(before(prior));
       expect(published.diagnostics).toEqual([]);
       return published;
