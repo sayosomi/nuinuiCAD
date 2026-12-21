@@ -2191,6 +2191,50 @@ it("#2367 S4 selects only the exact ordinary direct callee, including CRLF Unico
   expect(queryDslDirectConstructionEvaluationResult(wrongElement, { line: 3, character: lines[3]!.indexOf("coordinate") })).toBeNull();
 });
 
+it("#2367 S5 admits only exact drawable point callees at their authored scope", () => {
+  const lines = ["nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+    "line H = segment(start: A, end: B)", "line V = segment(start: (4,-5), end: (4,5))",
+    "point 針 = offset(from: A, dx: 2, dy: 3)", "group 試験 {",
+    "  point 針 = offset(from: A, dx: 2, dy: 3)", "  point P = polar(from: A, angle: 0, distance: 5)",
+    "  point R = between(start: A, end: B, ratio: 0.25)",
+    "  point T = onLine(from: H#end, distance: 3)",
+    "  point I = intersection(line1: H, line2: V)", "}",
+    "const Seed: point = offset(from: A, dx: 2, dy: 3)",
+    "for i in range(min: 0, max: 1, step: 1) {",
+    "  point Generated = offset(from: A, dx: i, dy: 3)", "}",
+    "if (true) {", "  point Conditional = polar(from: A, angle: 0, distance: 5)", "}",
+    "// offset(from: A, dx: 2, dy: 3)"];
+  const doc = compiled(lines.join("\r\n"), true);
+  const at = (line: number, token: string, delta = 0, input = doc) =>
+    queryDslDirectConstructionEvaluationResult(input, { line, character: lines[line]!.indexOf(token) + delta });
+  const root = at(5, "offset")!;
+  const grouped = at(7, "offset")!;
+  expect(grouped.elementId).not.toBe(root.elementId);
+  for (const [line, token] of [[5, "offset"], [7, "offset"], [8, "polar"], [9, "between"],
+    [10, "onLine"], [11, "intersection"]] as const) {
+    const first = at(line, token)!;
+    expect(first.allowedKinds).toEqual(["point"]);
+    expect(doc.spans.sourceMap.source.slice(first.token.from, first.token.to)).toBe(token);
+    expect(first.destinationStatementId).toBe(doc.statementMap?.statementIdByStatementIndex?.get(first.statementIndex));
+    expect(at(line, token, 1)?.elementId).toBe(first.elementId);
+    expect(at(line, token, token.length)?.elementId).toBe(first.elementId);
+    expect(at(line, token, token.length + 1)).toBeNull();
+  }
+  for (const [line, token] of [[7, "針"], [8, "angle:"], [9, "ratio:"], [10, "distance:"], [11, "line1:"],
+    [13, "offset"], [15, "offset"], [18, "polar"], [20, "offset"]] as const) {
+    expect(at(line, token)).toBeNull();
+  }
+  const stale = { ...doc, statementMap: { ...doc.statementMap!, sourceRevision: doc.statementMap!.sourceRevision + 1 } };
+  expect(at(7, "offset", 0, stale)).toBeNull();
+  const wrongOwner = { ...doc, sourceElementsByStatementIndex: new Map(doc.sourceElementsByStatementIndex) };
+  wrongOwner.sourceElementsByStatementIndex.set(grouped.statementIndex, doc.sourceElementsByStatementIndex.get(root.statementIndex)!);
+  expect(at(7, "offset", 0, wrongOwner)).toBeNull();
+  const wrongKind = { ...doc, sourceElementsByStatementIndex: new Map(doc.sourceElementsByStatementIndex) };
+  const coordinate = at(1, "coordinate")!;
+  wrongKind.sourceElementsByStatementIndex.set(grouped.statementIndex, doc.sourceElementsByStatementIndex.get(coordinate.statementIndex)!);
+  expect(at(7, "offset", 0, wrongKind)).toBeNull();
+});
+
 it("#2154 selects only a proven authored required scalar field token", () => {
   const lines = [
     "nui 1", "record Config(amount: number, label: string, inherited: number = 8)",

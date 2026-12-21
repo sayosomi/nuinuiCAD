@@ -3510,6 +3510,80 @@ it.each(["en", "ja"] as const)("#2367 S4 publishes every direct construction thr
   expect(mocks.clipboard).toHaveBeenCalledTimes(count);
 });
 
+it.each([["en", false], ["ja", false], ["en", true], ["ja", true]] as const)(
+  "#2367 S5 copies the exact point rows through real Rust (%s, Group=%s)", async (language, grouped) => {
+    const cases = [
+      ["offset", "point Off = offset(from: A, dx: 2, dy: 3)", ["(2, 3)", "2", "3"]],
+      ["polar", "point Pol = polar(from: A, angle: 0, distance: 5)", ["(5, 0)", "5", "0"]],
+      ["between", "point BetR = between(start: A, end: B, ratio: 0.25)", ["(2.5, 0)", "2.5", "0"]],
+      ["between", "point BetD = between(start: A, end: B, distance: 7)", ["(7, 0)", "7", "0"]],
+      ["onLine", "point LnR = onLine(from: H#start, ratio: 0.4)", ["(4, 0)", "4", "0"]],
+      ["onLine", "point LnD = onLine(from: H#end, distance: 3)", ["(7, 0)", "7", "0"]],
+      ["intersection", "point Meet = intersection(line1: H, line2: V)", ["(4, 0)", "4", "0"]]
+    ] as const;
+    const body = ["point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+      "line H = segment(start: A, end: B)", "line V = segment(start: (4,-5), end: (4,5))",
+      ...cases.map(row => row[1]), "point Bad = intersection(line1: H, line2: H)"];
+    const lines = ["nui 1", ...(grouped ? ["group 前 {", ...body.map(row => "  " + row), "}"] : body), "// offset("];
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), language, true);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+    request.mockImplementation(input => rust.evaluateInput(input));
+    const captions = [language === "ja" ? "座標" : "Coordinates", "x", "y"];
+    const close = language === "ja" ? "閉じる" : "Close";
+    const select = (line: number, text: string, delta = 0) => {
+      fixture.editor.selection.active = { line, character: lines[line]!.indexOf(text) + delta };
+    };
+    try {
+      expect(request).not.toHaveBeenCalled();
+      let copies = 0;
+      let requests = 0;
+      for (const [callee, declaration, rows] of cases) {
+        const line = lines.findIndex(row => row.trim() === declaration);
+        for (const [index, value] of rows.entries()) {
+          select(line, callee + "(", [0, 1, callee.length][index]!);
+          await run();
+          expect(request).toHaveBeenCalledTimes(++requests);
+          expect(request.mock.calls.at(-1)?.[0].inspectionSelector).toBeUndefined();
+          const picker = pickers.at(-1)!;
+          expect(picker.items.map(item => [item.label, item.description])).toEqual(
+            rows.map((text, i) => [text, "= " + captions[i]]));
+          picker.select(index);
+          picker.accept();
+          expect(mocks.clipboard).toHaveBeenCalledTimes(++copies);
+          expect(mocks.clipboard).toHaveBeenLastCalledWith(value);
+        }
+      }
+      select(lines.length - 1, "offset(");
+      await run();
+      expect(request).toHaveBeenCalledTimes(requests);
+      expect(pickers.at(-1)?.items.map(item => item.label)).toEqual([close]);
+      select(lines.findIndex(row => row.includes("point Bad")), "intersection(");
+      await run();
+      expect(request).toHaveBeenCalledTimes(++requests);
+      expect(pickers.at(-1)?.items.map(item => item.label)).toEqual([close]);
+      select(lines.findIndex(row => row.includes("point Off")), "offset(");
+      request.mockRejectedValueOnce(new Error("native evaluation unavailable"));
+      await run();
+      expect(request).toHaveBeenCalledTimes(++requests);
+      expect(pickers.at(-1)?.items.map(item => item.label)).toEqual([close]);
+      await run();
+      expect(request).toHaveBeenCalledTimes(++requests);
+      const canceled = pickers.at(-1)!;
+      canceled.select(0);
+      canceled.esc();
+      canceled.accept();
+      await run();
+      expect(request).toHaveBeenCalledTimes(++requests);
+      const stale = pickers.at(-1)!;
+      stale.select(1);
+      fixture.generation++;
+      stale.accept();
+      expect(mocks.clipboard).toHaveBeenCalledTimes(copies);
+    } finally { await rust.dispose(); }
+  });
+
 it("#2154 shows one record-field row and copies only its value on the registered Source command", async () => {
   const lines = ["nui 1", "record Config(amount: number, flag: boolean, label: string, fallback: number = 99)",
     'const cfg: Config = Config(amount: 12, flag: false, label: "")', "const direct: number = cfg.amount",
