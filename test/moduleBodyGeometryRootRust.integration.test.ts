@@ -215,3 +215,21 @@ it("#2868 does not substitute a zero coordinate or poison another instance when 
     expect(cuts).toEqual([[3 + 8 / 9, 4]]);
   }
 });
+
+it.each([
+  ["module::Tip + (width, 10)", "(8, 0)", [8, 9.6]],
+  ["(module::Tip + (width, 10))", "(8, 0)", [8, 9.6]],
+  ["module::Tip", "(8, 8)", [4, 5.5]]
+] as const)("#2868 keeps Module-root endpoint qualification for %s", async (start, end, cutX) => {
+  const source = segmentOffsetModuleSource("line", start, end)
+    .replace("  group G {", "  point Tip = coordinate(x: shift, y: 0)\n  group G {")
+    .replace("    point Tip = coordinate(x: shift, y: 0)", "    point Tip = coordinate(x: shift + 50, y: 0)");
+  const { results } = await evaluateSegmentOffsetModule(source);
+  for (const result of results) {
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors ?? []).toEqual([]);
+    const cuts = [...result.computedGeometry.values()].flatMap(geometry =>
+      geometry.kind === "point" && geometry.name === "Cut" ? [[geometry.x, geometry.y]] : []);
+    expect(cuts).toEqual(cutX.map(x => [x, 4]));
+  }
+});
