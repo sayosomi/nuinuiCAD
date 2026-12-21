@@ -33424,6 +33424,133 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await undo(); expect(doc.getText()).toBe(raw);
     });
   });
+  const examplePointDistanceLayouts = ([1, 2] as const).flatMap(ordinal =>
+    ([0, 1, 2] as const).flatMap(depth => (["none", "definition", "instance"] as const).map(local => ({
+      mode: `position${ordinal}-depth${depth}-${local}`, ordinal, depth, local, outcome: "complete" as const
+    }))));
+  const examplePointDistanceControls = ([
+    "first-interior", "second-interior", "first-example-import", "second-multiline", "wrong-fixed-kind", "no-reader", "outside-consumer", "complex-consumer", "indirect-consumer",
+    "first-deep-stale", "first-foreign-fixed", "both-missing", "depth3", "dynamic", "cancel", "stale", "wrong",
+    "source", "foreign-fixed-point", "no-used-import", "foreign-point", "duplicate", "mixed", "expression"
+  ] as const).map(mode => ({
+    mode,
+    ordinal: mode.startsWith("first") ? 1 : 2,
+    depth: mode === "depth3" ? 3 : mode === "first-deep-stale" ? 2 : 1,
+    local: "none",
+    outcome: mode.endsWith("interior") || ["first-example-import", "second-multiline", "no-reader"].includes(mode) ? "complete" :
+      ["cancel", "stale", "first-deep-stale", "wrong", "source", "foreign-point"].includes(mode) ? "no-write" : "no-start"
+  }));
+  it.each([...examplePointDistanceLayouts, ...examplePointDistanceControls])(
+    "#2628 Example distance family $mode", async ({ mode, ordinal, depth, local, outcome }) => {
+    const fixed = ordinal === 1 ? "B" : "A";
+    const fixedName = mode.endsWith("foreign-fixed") || mode === "foreign-fixed-point" ? "RootPoint" :
+      mode === "wrong-fixed-kind" ? "Rail" : fixed;
+    const args = mode === "both-missing" ? "<?>, <?>" : ordinal === 1 ? `<?>, ${fixedName}` : `${fixedName}, <?>`;
+    const importedInExample = mode === "first-example-import";
+    const rootInstance = mode !== "no-used-import" && !importedInExample;
+    const initializer = mode === "second-multiline" ? `distance(\n    ${fixedName},\n    <?>,\n  )` : `distance(${args})`;
+    const dynamic = mode === "dynamic";
+    const chosen = mode.endsWith("interior") ? "Interior" : fixed === "B" ? "A" : "B";
+    const measured = chosen === "Interior" ? ordinal === 1 ? Math.sqrt(97) : 5 : 12;
+    const raw = [
+      "nui 1", 'import "./lib.nui" as lib', ...(rootInstance ? ["instance Saved = lib::Mark()"] : []),
+      ...(local === "none" ? [] : ["module Local() {", "point Own = coordinate(x:71,y:8)", "export { Own: Own }", "}"]),
+      "point RootPoint = coordinate(x:0,y:0)", "line RootRail = segment(start:(0,0),end:(12,0))",
+      "example {", ...(importedInExample ? ["instance Saved = lib::Mark()"] : []), ...(local === "instance" ? ["instance LocalExample = Local()"] : []),
+      ...(depth ? ["point Parent = coordinate(x:7,y:0)"] : []),
+      "group Other {", "point Foreign = coordinate(x:7,y:0)", "}",
+      ...(dynamic ? ["if (true) {"] : []),
+      ...Array.from({ length: depth }, (_, i) => i ? `group Deep${i} {` : "group Work {"),
+      "point A = coordinate(x:0,y:0)", "point B = coordinate(x:12,y:0)", "point Interior = coordinate(x:3,y:4)",
+      "line Rail = segment(start:A,end:B)", "point Off = coordinate(x:6,y:2)",
+      `const L: number = ${initializer}${mode === "expression" ? " + 1" : ""}`,
+      ...(mode === "no-reader" || mode === "outside-consumer" ? [] :
+        [`point Read = coordinate(x:${mode === "complex-consumer" ? "L+1" : "L"},y:42)`]),
+      ...(mode === "indirect-consumer" ? ["point Tail = offset(from:Read,dx:1,dy:2)"] : []),
+      "point Independent = coordinate(x:77,y:21)",
+      ...(mode === "mixed" ? ["line Other = segment(start: <?>,end:B)"] : []),
+      ...(mode === "duplicate" ? ["line Rail = segment(start:(0,0),end:(12,0))"] : []),
+      ...Array.from({ length: depth + Number(dynamic) }, () => "}"),
+      ...(mode === "outside-consumer" ? ["point Read = coordinate(x: Work::L,y:42)"] : []), "}", ""
+    ].join("\n");
+    await setupNative(raw, raw.indexOf("<?>"), "<?>", async ({doc,host,rust,run,proof,replies,emit,patches,undo,savedPath}) => {
+      const native=doc as unknown as vscode.TextDocument;
+      const diag=host.diagnosticsStateFor(native);
+      if(diag.status!=="current" || diag.owner!=="multi-document") throw Error("no saved Graph");
+      const view=async(c:LastGoodDslDocument)=>{
+        const result=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+        expect(result.errors).toEqual([]);
+        return [...result.computedGeometry.values()];
+      };
+      const formal=diag.snapshot.formalOutput?.compiled;
+      expect(formal?.unassignedReferenceDraft).toBeUndefined();
+      if(!formal || !isLastGoodDslDocument(formal)) throw Error("no valid clean formal projection");
+      const published=await view(formal);
+      expect(published.map(g=>g.name).sort()).toEqual([...(rootInstance ? ["Fixed"] : []),"RootPoint","RootRail"]);
+      const snap=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
+      await run();
+      if (outcome === "no-start") {
+        expect(snap).toBeNull();
+        expect(replies().some(m=>m.type==="referencePickStartRequest"&&m.graphSnapshot)).toBe(false);
+        expect(patches).toEqual([]);return;
+      }
+      const projected=snap?.compiled.unassignedReferenceDraft?.compiled;
+      if(!projected || !isLastGoodDslDocument(projected)) throw Error("no draft");
+      const before=await view(projected);
+      expect(before.map(g=>g.name)).not.toContain("Read");
+      const savedPoint = before.find(geometry => geometry.name === "Fixed");
+      if (importedInExample) expect(savedPoint).toMatchObject({ kind: "point", x: 31, y: 41 });
+      else expect(savedPoint).toEqual(published.find(geometry => geometry.name === "Fixed"));
+      const request=await vi.waitFor(()=>{
+        const q=replies().findLast(m=>m.type==="referencePickStartRequest");
+        if(!q || q.graphSnapshot?.result.status!=="started") throw Error("no request");
+        return q;
+      });
+      const pick=request.graphSnapshot!.result;
+      if(pick.status!=="started")throw Error("not started");
+      expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>",expectedGeometryInterface:"point"});
+      expect(pick.candidateReferences.map(candidate => candidate.base).sort()).toEqual(["A","B","Independent","Interior","Off"]);
+      const found=pick.candidateReferences.find(r=>r.base===chosen);
+      expect(found).toBeDefined();
+      expect(pick.candidateReferences.map(r=>r.base)).not.toContain("RootPoint");
+      expect(pick.candidateReferences.some(r=> /Parent|Other|Foreign/.test(r.base))).toBe(false);
+      await emit(pick);
+      if(mode.endsWith("stale")) await writeFile(savedPath,(await readFile(savedPath,"utf8"))+"// stale\n");
+      if(mode==="source") { doc.setSourceText(raw+"// stale\n"); doc.version++; emitDocumentChange(doc); }
+      if (mode === "cancel") await emit({ ...pick, status: "canceled" });
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[mode==="wrong"?{base:"Rail"}:mode==="foreign-point"?{base:"Other::Foreign"}:found!]});
+      if (outcome === "no-write") {
+        expect(patches).toEqual([]);
+        return;
+      }
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:chosen}]));
+      const done=raw.replace("<?>",chosen);
+      expect(doc.getText()).toBe(done);
+      const after=await vi.waitFor(async()=>{
+        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==done)throw Error("no exact completed graph");
+        const scalar = c.bindingAnalysis?.catalog.bindings.find(item => item.name === "L");
+        expect(scalar).toBeDefined();
+        const frame = evaluationPayloadToResult(await rust.evaluate(c.document.elements,
+          buildEvaluationOptions({ compiledDocument: c, evaluationLimitIndex: undefined })));
+        expect(frame.errors).toEqual([]);
+        expect(frame.computedScalarBindings?.get(scalar!.id)).toMatchObject({
+          status: "ok", value: { kind: "number", value: measured }
+        });
+        return [...frame.computedGeometry.values()];
+      });
+      if (mode !== "no-reader") expect(after.find(g=>g.name==="Read")).toMatchObject({kind:"point",x:measured,y:42});
+      expect(after.filter(g=>g.name!=="Read")).toEqual(before);
+      const completedDiagnostics = host.diagnosticsStateFor(native);
+      if (completedDiagnostics.status !== "current" || completedDiagnostics.owner !== "multi-document") {
+        throw Error("no completed saved Graph");
+      }
+      const completedFormal = completedDiagnostics.snapshot.formalOutput?.compiled;
+      if (!completedFormal || !isLastGoodDslDocument(completedFormal)) throw Error("no completed formal projection");
+      expect(await view(completedFormal)).toEqual(published);
+      await undo(); expect(doc.getText()).toBe(raw);
+    });
+  });
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
     ...[false, true].flatMap(example => [0, 1, 2].map(depth =>

@@ -35,9 +35,10 @@ export const ordinaryExamplePickOwnerForReference = (
       compiled.statements[parent.statementIndex]?.kind === "group" &&
       (owner.exported || owner.enclosing?.branch !== "then" ||
         owner.enclosing.statementIndex !== parent.statementIndex)) return null;
-  if (slot.examplePathDistance && ((slot.geometryInterface === "path" ? !isOrdinaryExampleDistancePath(owner, slot.examplePathDistance.allowOpenPolyline) : owner.category !== "point") || owner.exported || owner.enclosing?.branch !== "then" ||
+  const scalarDistance = slot.exampleDistance ?? slot.examplePathDistance;
+  if (scalarDistance && ((slot.geometryInterface === "path" ? !isOrdinaryExampleDistancePath(owner, slot.examplePathDistance?.allowOpenPolyline === true) : owner.category !== "point") || owner.exported || owner.enclosing?.branch !== "then" ||
       compiled.statementMap?.statementIdByStatementIndex?.get(owner.enclosing.statementIndex) !==
-        slot.examplePathDistance.enclosingStatementId)) return null;
+        scalarDistance.enclosingStatementId)) return null;
   let enclosing = owner.enclosing;
   let groupDepth = 0;
   while (enclosing?.branch === "then" && compiled.statements[enclosing.statementIndex]?.kind === "group") {

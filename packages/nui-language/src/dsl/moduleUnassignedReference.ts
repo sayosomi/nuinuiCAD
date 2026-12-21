@@ -12,6 +12,11 @@ import { provenRootExampleBoundary } from "./exampleSourceProjection";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, isPrivateTextLabel, structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
 
+type ExampleDistanceOwner = {
+  enclosingStatementId: string;
+  fixedOperandStatementIds: Readonly<Record<number, string>>;
+};
+
 export type GraphUnassignedReferenceTarget = {
   label: string;
   logicalSpan: DslModuleArgument["valueSpan"];
@@ -29,8 +34,10 @@ export type GraphUnassignedReferenceTarget = {
   ordinaryExampleCandidatesOnly?: true;
   /** This anchor releases a Text label only after validating its runtime drawable. */
   textLabelAnchor?: true;
-  /** Example pathDistance uses ordinary authored operands in one exact saved-graph owner. */
-  examplePathDistance?: { enclosingStatementId: string; allowOpenPolyline: boolean; fixedOperandStatementIds: Readonly<Record<number, string>> };
+  /** Example distance accepts only ordinary points in one exact saved-graph owner. */
+  exampleDistance?: ExampleDistanceOwner;
+  /** Example pathDistance also proves the ordinary path and on-path candidates. */
+  examplePathDistance?: ExampleDistanceOwner & { allowOpenPolyline: boolean };
 };
 
 /**
@@ -354,9 +361,9 @@ export const isOrdinaryExampleDistancePath = (statement: DslStatement, allowOpen
   statement.kind === "element" && statement.category === "line" &&
   (statement.construction === "segment" || (allowOpenPolyline && statement.construction === "polyline"));
 
-/** Prove one unassigned named operand of a private Example pathDistance. This
+/** Prove a single point distance or named pathDistance slot in a private Example const. This
  * is an editor-only Graph admission, not a general parser marker. */
-export const examplePathDistanceSlotFor = (
+export const exampleScalarDistanceSlotFor = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget | undefined => {
   const { graph, rootDocumentId } = context;
@@ -367,11 +374,13 @@ export const examplePathDistanceSlotFor = (
       root.source.normalizedSource !== authored.sourceMap.source || root.statements !== authored.statements ||
       statement?.kind !== "typedDeclaration" || statement.exported || statement.valueType?.kind !== "number" ||
       statement.enclosing?.branch !== "then" || !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return;
-  const operands = scanUnassignedScalarGeometryCall(statement.initializer);
-  if (operands?.length !== 3) return;
+  const distanceOperands = scanUnassignedScalarGeometryCall(statement.initializer, "distance");
+  const operands = distanceOperands ?? scanUnassignedScalarGeometryCall(statement.initializer);
+  if (operands?.length !== (distanceOperands ? 2 : 3) ||
+      distanceOperands?.some(operand => operand.geometryInterface !== "point")) return;
   const holes = operands.filter(operand => operand.arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
   const missing = holes[0];
-  if (holes.length !== 1 || !missing || !missing.arg.key) return;
+  if (holes.length !== 1 || !missing || (!distanceOperands && !missing.arg.key)) return;
 
   const exampleIndex = provenRootExampleBoundary(authored)?.openerIndex;
   if (exampleIndex === undefined) return;
@@ -457,9 +466,10 @@ export const examplePathDistanceSlotFor = (
   if (!physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
       !range || root.source.normalizedSource.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return;
   return {
-    label: missing.arg.key, logicalSpan, physicalSpan, range, geometryInterface: missing.geometryInterface, role: "geometry",
+    label: missing.arg.key ?? `distance ${missing.ordinal + 1}`, logicalSpan, physicalSpan, range, geometryInterface: missing.geometryInterface, role: "geometry",
     structuredSlot: { index: missing.ordinal }, authoredExampleStatementId: exampleId, ordinaryExampleCandidatesOnly: true,
-    examplePathDistance: { enclosingStatementId: ownerId, allowOpenPolyline, fixedOperandStatementIds }
+    ...(distanceOperands ? { exampleDistance: { enclosingStatementId: ownerId, fixedOperandStatementIds } } :
+      { examplePathDistance: { enclosingStatementId: ownerId, allowOpenPolyline, fixedOperandStatementIds } })
   };
 };
 
