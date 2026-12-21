@@ -132,6 +132,34 @@ describe("Module source owner patch", () => {
     expect(applyLineSplices(source, patch.splices)).toContain("outgoing: 7");
   });
 
+  it("#2838 still dispatches changed output data to the normal source patcher", () => {
+    const source = [
+      "nui 1", "module Sample() {", "}", "instance S = Sample()",
+      "group Whole {", "  point A = coordinate(x: 0, y: 10)", "}",
+      "layout L {", "  place Whole(at: (7,8))", "}"
+    ].join("\n");
+    const current = AutomationDocument.fromSource(source).getState();
+    expect(current.doc.diagnostics).toEqual([]);
+    const original = current.doc.document;
+    const layout = original.layouts[0]!;
+    const placement = layout.placements[0]!;
+    const changing = (candidate: typeof placement) => ({
+      ...original,
+      layouts: [{ ...layout, placements: [candidate] }]
+    });
+    const patch = buildModuleModelPatch(current, changing({ ...placement, at: { ...placement.at, y: 9 } }));
+    expect(patch.status).toBe("ready");
+    if (patch.status !== "ready") throw new Error("Expected an actual output edit");
+    const patched = applyLineSplices(source, patch.splices);
+    const recompiled = AutomationDocument.fromSource(patched).getState().doc;
+    expect(recompiled.diagnostics).toEqual([]);
+    expect(recompiled.document.layouts[0]?.placements[0]?.at).toEqual({ x: 7, y: 9 });
+
+    expect(buildModuleModelPatch(current, changing({
+      ...placement, origin: { kind: "point", pointId: "invalid runtime ID" as typeof placement.groupId }
+    }))).toEqual({ status: "unapplied", reason: "source reference must use an unquoted path" });
+  });
+
   it("rejects ambiguous unsupported element data instead of skipping it", async () => {
     const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(false);
     const instance = fixture.compiled.document.elements.find((element) => element.name === "S");
