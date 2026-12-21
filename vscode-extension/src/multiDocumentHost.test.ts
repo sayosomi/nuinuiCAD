@@ -10134,7 +10134,7 @@ it.each([
 
 it.each([
   "clean", "unused", "style", "broken", "malformed", "missing", "style-drift", "late-drift", "broken-indirect",
-  "unreadable", "open-style", "caller", "edited-final-drift", "dependency-final-drift"
+  "unreadable", "open-style", "caller", "edited-final-drift", "dependency-final-drift", "valid-isolated", "valid-isolated-drift"
 ])("#2822 preserves exact public alias rename authority: %s", async (variant) => {
   const library = [
     "nui 1",
@@ -10159,6 +10159,9 @@ it.each([
   }
   if (["style", "style-drift", "late-drift", "open-style", "caller", "edited-final-drift",
     "dependency-final-drift"].includes(variant)) texts.set("bad.nui", badStyle);
+  if (variant === "valid-isolated" || variant === "valid-isolated-drift") {
+    texts.set("bad.nui", "nui 1\npoint Other = coordinate(x: 3, y: 4)");
+  }
   if (variant === "broken") texts.set("bad.nui", use("./lib.nui", "unknown"));
   if (variant === "broken-indirect") texts.set("bad.nui", use("./facade.nui", "unknown"));
   if (variant === "malformed") texts.set("bad.nui", 'nui 1\nimport "./lib.nui');
@@ -10194,8 +10197,9 @@ it.each([
       }
       if (variant === "style-drift" && badReads === 2) return encoder.encode(use("./lib.nui"));
     }
-    if (uri.fsPath === "/workspace/direct.nui" && ++directReads === 3 && variant === "late-drift") {
-      // The first two reads of the excluded file have completed. A change
+    if (uri.fsPath === "/workspace/direct.nui" && ++directReads === 3 &&
+        (variant === "late-drift" || variant === "valid-isolated-drift")) {
+      // The first two reads of the unrelated file have completed. A change
       // during the later edit-source validation need not deliver a watcher.
       readsBeforeLateDrift = badReads;
       mocks.files.set("/workspace/bad.nui", encoder.encode(use("./lib.nui")));
@@ -10210,7 +10214,7 @@ it.each([
     const position = caller ? new vscode.Position(3, 26) : new vscode.Position(3, 12);
     await expect(provider.prepareRename!(requester, position, undefined as never)).resolves.toMatchObject({ placeholder: "tip" });
     const request = provider.provideRenameEdits!(requester, position, "renamed", undefined as never);
-    if (["clean", "unused", "style"].includes(variant)) {
+    if (["clean", "unused", "style", "valid-isolated"].includes(variant)) {
       const result = editsFor(await request);
       expect(result.map(({ uri, range, newText }) =>
         [uri.fsPath, range.start.line, range.start.character, range.end.character, newText]).sort()).toEqual([
@@ -10231,12 +10235,13 @@ it.each([
         "dependency-final-drift": /facade\.nui.*変更がないこと/u,
         "style-drift": /bad\.nui.*変更がないこと/u,
         "late-drift": /bad\.nui.*変更がないこと/u,
+        "valid-isolated-drift": /bad\.nui.*変更がないこと/u,
         missing: /bad\.nui.*missing\.nui/u,
         unreadable: /bad\.nui.*参照を確認できなかった/u,
         broken: /bad\.nui.*unknown/u,
         "broken-indirect": /bad\.nui.*unknown/u
       }[variant] ?? /bad\.nui.*整合性/u;
-      if (variant === "late-drift") {
+      if (variant === "late-drift" || variant === "valid-isolated-drift") {
         const result = await Promise.resolve(request).catch((error: unknown) => error);
         expect(readsBeforeLateDrift).toBe(2);
         expect(result).toEqual(expect.objectContaining({ message: expect.stringMatching(message) }));

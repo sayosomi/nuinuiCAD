@@ -3983,7 +3983,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const graphs: MultiDocumentImportGraph<unknown>[] = [];
     const compiledByDocument = new Map<DocumentId, CompiledDslDocument>();
     const authorities: Array<{ authority: SemanticIndexAuthority; uri?: vscode.Uri }> = [{ authority: root }];
-    let hasExcludedAliasSource = false;
     let released = false;
     const releaseIdentityAuthorities = () => {
       if (released) return;
@@ -4071,9 +4070,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
               artifact?.syntaxValid && artifact.imports.length === 0 && artifact.reExports.length === 0 &&
               graph.nodes.size === 1 && graph.edges.length === 0 && graph.dependencyFingerprints.size === 0 &&
               diagnostic && !this.indexMayReferenceIdentity(built.index, identity)) {
-            // This candidate contributes no occurrence. Keep the same
-            // saved-source proof for discovery and the final alias edit guard.
-            hasExcludedAliasSource = true;
+            // No occurrences, but still part of the final saved read set.
             continue;
           }
           return incomplete("invalid", uri, diagnostic);
@@ -4097,7 +4094,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         authorities.find(({ authority }) => !authority.isCurrent())?.uri);
       return {
         discovery: { status: "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
-        ...(hasExcludedAliasSource ? {
+        ...(publicAliasRename ? {
           findChangedAliasSavedAuthority: () => this.findChangedAliasSavedAuthority(authorities)
         } : {}),
         releaseIdentityAuthorities
