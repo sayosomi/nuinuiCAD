@@ -14,6 +14,7 @@ const existingTargetFiles = [
   targetFile("src/model/referencePickCandidateScopes.test.ts")
 ];
 const migratedTargetFiles = [
+  targetFile("test/sourcePositionReferences.integration.test.ts"),
   targetFile("test/moduleQualifiedGeometryPropertyRust.integration.test.ts"),
   targetFile("test/issue1649ConstExtend.integration.test.ts"),
   targetFile("test/issue1410HighOrderLineAngleRust.integration.test.ts"),
