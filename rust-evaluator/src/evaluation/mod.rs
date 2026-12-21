@@ -6344,6 +6344,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                                 lookup_id: &id,
                                 by_element_id: &text_templates_by_element_id,
                                 scalar_binding_resolver: active_scalar_binding_resolver,
+                                iteration_number: None,
                             },
                             &mut state,
                         )
@@ -6384,6 +6385,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         lookup_id: &id,
                         by_element_id: &text_templates_by_element_id,
                         scalar_binding_resolver: active_scalar_binding_resolver,
+                        iteration_number: None,
                     },
                     (
                         &mut state,

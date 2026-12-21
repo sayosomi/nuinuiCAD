@@ -39,6 +39,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue2432IterationScopeRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2556NestedOrderedCarryRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2557NestedOrdinaryForRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue2551NumberArrayTextRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2441BooleanIterationNumericIfRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2442OrderedStringIterationRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleOptionalPointIterationRust.integration.test.ts"),

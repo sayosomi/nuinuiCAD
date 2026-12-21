@@ -6,10 +6,12 @@
 use super::*;
 use crate::evaluation::for_group::{
     expand_for_group_iteration_from_template, for_group_owned_template_ids,
-    iteration_local_variables, prepare_for_group_iterations, record_for_group_expected_occurrences,
-    IterationScalarBindingResolver, PreparedForGroupIterations,
+    is_root_number_collection_iteration, iteration_local_variables, prepare_for_group_iterations,
+    record_for_group_expected_occurrences, IterationScalarBindingResolver,
+    PreparedForGroupIterations,
 };
 use crate::evaluation::scalars::{ForGroupExecutionEnvironment, ForGroupExecutionError};
+use crate::evaluation::text_evaluator::TextIterationNumber;
 use crate::evaluation::types::element_name;
 
 struct GenericAncestorBindings<'a> {
@@ -360,6 +362,13 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                     &current_child_ancestor_element_id_map,
                     &current_iteration_variable,
                     &current_occurrence_path,
+                    if ancestor_occurrence_path.is_empty()
+                        && is_root_number_collection_iteration(template_for_group)
+                    {
+                        Some(context.iteration_binding_id)
+                    } else {
+                        None
+                    },
                     state,
                 )?;
                 let loop_resolver = resolver.for_group_binding_resolver(environment);
@@ -415,6 +424,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         ancestor_element_id_map: &HashMap<ElementId, ElementId>,
         current_iteration_variable: &Value,
         current_occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
+        text_iteration_binding_id: Option<&str>,
         state: &mut EvaluationState,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
         let Some((mut generated_element, template_id)) = generated
@@ -715,6 +725,14 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             );
         }
 
+        let iteration_number = text_iteration_binding_id
+            .filter(|_| element_type(&generated_element) == Some("text"))
+            .and_then(|id| {
+                TextIterationNumber::from_frame(
+                    current_iteration_variable,
+                    &loop_binding_resolver.resolve_binding(id, state),
+                )
+            });
         let actual = match self.entries_by_element_id.get(&template_id) {
             Some(entries) if !entries.is_empty() => match apply_property_bindings(
                 &generated_element,
@@ -732,6 +750,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                         materialized_element,
                         template_id,
                         local_variables,
+                        iteration_number,
                         state,
                         None,
                     )
@@ -748,6 +767,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 generated_element,
                 template_id,
                 local_variables,
+                iteration_number,
                 state,
                 if GENERATED {
                     selected_legacy
@@ -795,6 +815,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
         generated_element: Value,
         template_id: ElementId,
         local_variables: (HashMap<String, f64>, HashMap<String, String>),
+        iteration_number: Option<TextIterationNumber<'_>>,
         state: &mut EvaluationState,
         legacy_observer: Option<LegacyCoordinateObserver<'_>>,
     ) -> Result<ForGroupExecutionRunOutcome, ForGroupExecutionError> {
@@ -814,6 +835,7 @@ impl<'a> ForGroupExecutionRuntime<'a> {
                 lookup_id: &template_id,
                 by_element_id: self.text_templates_by_element_id,
                 scalar_binding_resolver: Some(&loop_binding_resolver),
+                iteration_number,
             },
             (state, None, legacy_observer),
         );
