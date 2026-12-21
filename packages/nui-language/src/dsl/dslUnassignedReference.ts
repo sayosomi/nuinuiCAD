@@ -85,7 +85,7 @@ const structuredOperand = (statement: Extract<DslStatement, { kind: "element" }>
   return { geometryInterface: valueType.elementType.kind, entries };
 };
 
-/** The caller has proved direct Example ownership. The suffix is syntax,
+/** The caller has identified Example ownership. The suffix is syntax,
  * not part of the edit span, and the other axis is an ordinary finite literal. */
 export const exampleCoordinateReceiverMarkerFor = (
   statement: Extract<DslStatement, { kind: "element" }>, attr: DslAttribute,
@@ -94,9 +94,11 @@ export const exampleCoordinateReceiverMarkerFor = (
   const axis = attr.key;
   if (axis !== "x" && axis !== "y") return;
   const opposite = axis === "x" ? "y" : "x";
+  const coordinateReceiverProperty = attr.value === `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#x` ? "x" :
+    attr.value === `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#y` ? "y" : undefined;
   if (!statement.nameSpan || statement.exported || statement.extractPart || !statement.type ||
       statement.category !== "point" || statement.construction !== "coordinate" ||
-      attr.value !== `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#${opposite}` ||
+      !coordinateReceiverProperty ||
       statement.attrs.filter(argument => argument.key === axis).length !== 1 ||
       statement.attrs.some(argument => argument !== attr && argument.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return;
   const fixed = statement.attrs.filter(argument => argument.key === opposite);
@@ -105,7 +107,7 @@ export const exampleCoordinateReceiverMarkerFor = (
   const span = { start: attr.valueStart, end: attr.valueStart + UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length };
   const physicalSpan = project(span);
   if (!physicalSpan || physicalSpan.segments.length !== 1) return;
-  return { index: 0, field: "coordinateReceiver", geometryInterface: "point", span, physicalSpan };
+  return { index: 0, field: "coordinateReceiver", coordinateReceiverProperty, geometryInterface: "point", span, physicalSpan };
 };
 
 export const structuredReferenceMarkersFor = (

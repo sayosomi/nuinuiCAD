@@ -1269,8 +1269,7 @@ const applyBlockStructure = (
       let marked = false;
       for (const attr of statement.attrs) {
         if (owner?.kind !== "file" && attr !== exampleArgument) {
-          if (logical && owner?.kind === "example" && statement.enclosing?.branch === "then" &&
-              statement.enclosing.statementIndex === owner.exampleIndex) {
+          if (logical && owner?.kind === "example") {
             const marker = exampleCoordinateReceiverMarkerFor(statement, attr,
               span => physicalSpanForLogicalRange(sourceMap, logical, span));
             if (marker) { attr.structuredReferenceMarkers = [marker]; marked = true; }

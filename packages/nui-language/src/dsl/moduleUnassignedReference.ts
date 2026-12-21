@@ -41,6 +41,7 @@ export type GraphUnassignedReferenceTarget = {
   examplePathDistance?: ExampleDistanceOwner & { allowOpenPolyline: boolean };
   /** Shared literal Text: both exact Example calls read the same authored point. */
   sharedModuleTextAnchor?: true;
+  coordinateReceiverProperty?: "x" | "y";
 };
 
 /**
@@ -120,6 +121,7 @@ const structuredGraphTargets = (
       !range || authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
   return [{ label, logicalSpan: marker.span, physicalSpan, geometryInterface: marker.geometryInterface,
     role: "geometry", range, structuredSlot: { index: marker.index, field: marker.field },
+    ...(marker.coordinateReceiverProperty ? { coordinateReceiverProperty: marker.coordinateReceiverProperty } : {}),
     ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
 });
 
@@ -592,10 +594,14 @@ export const resolveGraphUnassignedReferences = (
   if (!exampleId || !root || slots.length !== 1 || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
   const exampleOnly = !root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId);
   const coordinateReceiver = slots[0]?.structuredSlot?.field === "coordinateReceiver";
-  if (coordinateReceiver && (!exampleOnly || root.statements.some(row => row.kind === "moduleDefinition") ||
-      statement.enclosing?.statementIndex !== owner.exampleIndex || statement.enclosing.branch !== "then" ||
-      !context.graph.dependencyFingerprints.size)) return [];
-  if (exampleOnly) {
+  if (coordinateReceiver) {
+    const slot = slots[0]!;
+    if (!context.graph.dependencyFingerprints.size || !slot.coordinateReceiverProperty ||
+        (exampleOnly && (root.statements.some(row => row.kind === "moduleDefinition") ||
+          statement.enclosing?.statementIndex !== owner.exampleIndex || statement.enclosing.branch !== "then" ||
+          slot.label === slot.coordinateReceiverProperty))) return [];
+  }
+  if (exampleOnly || coordinateReceiver) {
     // Example can own these ordinary slots without declaring a Module. Keep
     // the exact Example boundary and admit only the separately proven sites.
     const slot = slots[0]!;
@@ -630,7 +636,7 @@ export const resolveGraphUnassignedReferences = (
       segment.from >= slot.range.from && segment.to <= slot.range.to));
   })) return [];
   return slots.map(slot => ({ ...slot, authoredExampleStatementId: exampleId,
-    ...(exampleOnly ? { ordinaryExampleCandidatesOnly: true as const } : {}) }));
+    ...(exampleOnly || coordinateReceiver ? { ordinaryExampleCandidatesOnly: true as const } : {}) }));
 };
 
 /** Source-owned fixed inputs include the generated member rows of a copy head. */
