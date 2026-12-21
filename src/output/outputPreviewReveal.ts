@@ -1,4 +1,4 @@
-import { subtreeIdsForElement } from "@nuinuicad/nui-language";
+import { descendantIdsForGroup } from "@nuinuicad/nui-language";
 import type { CadElement, ElementId } from "../types/geometry";
 import type {
   DslOutputPreviewRevealRuntimeTarget,
@@ -39,7 +39,8 @@ const runtimeElementIdsForGroup = (
 ): ReadonlySet<ElementId> => {
   const subtreeIds = new Set<ElementId>();
   for (const runtimeElementId of runtimeElementIds) {
-    for (const subtreeId of subtreeIdsForElement([...elements], runtimeElementId)) subtreeIds.add(subtreeId);
+    subtreeIds.add(runtimeElementId);
+    for (const subtreeId of descendantIdsForGroup([...elements], runtimeElementId)) subtreeIds.add(subtreeId);
   }
   return subtreeIds;
 };

@@ -1311,7 +1311,7 @@ sibling into invalid geometry. Output validates selected parts and their
 canonical dependency closures. An invalid excluded part cannot block an
 unrelated healthy export; structural/compiler uncertainty still fails closed.
 Canvas layer visibility is independent of explicit output layer selection.
-Layout placements select source/parts by their actual enclosing runtime group,
+Layout placements select source/parts by their actual enclosing runtime Group or instance,
 and multiple placements remain distinct.
 
 Source tooling treats the head and parts as declarations with exact source
@@ -2586,7 +2586,17 @@ svg 型紙SVG(
 )
 ```
 
-Defaults are `layout.scale = 1`, target-group local origin, inherited place
+A `place` target resolves to an ordinary Group or an existing Module instance
+in the layout's lexical environment, optionally qualified through ordinary
+Groups. Placing an instance selects only its runtime subtree. The Module may
+be local or imported. A placement never instantiates a Module. An instance
+origin may name the instance itself for local coordinates or use a single
+member such as `origin: Pieces::A.base` naming a public point declaration of
+the same instance. Private members, other receivers, non-points and immutable
+value or expression exports are invalid. The evaluated point is used before
+the placement transform.
+
+Defaults are `layout.scale = 1`, target-local origin `(0, 0)`, inherited place
 scale, `place.angle = 0`, `place.mirror = false`, portrait orientation, and
 0 mm SVG margin. Both `print` and `svg` require a nonempty `layers: [layer,
 ...]` selector. A bare selector resolves in the Layer namespace; `::Outline`
@@ -2595,7 +2605,7 @@ container and the terminal name resolves in that scope's Layer namespace.
 Ordinary selectors identify Layer declarations, not spelling alone. `default`
 is selectable explicitly. In either `svg` or `print`, `all color` instead
 matches the exact, case-sensitive source Layer name `color` against each
-drawable's effective Layer within each placed Group. It includes nested Group
+drawable's effective Layer within each placed Group or instance. It includes nested Group
 and Module Layers, including private Layers in saved imports, without changing
 the layout scope or publishing those Layers. Write one unqualified Layer name
 after `all`; `all default` matches effective default membership. A bare `all`

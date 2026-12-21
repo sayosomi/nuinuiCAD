@@ -89,6 +89,7 @@ type ApplyStatement = (
 ) => CadElement;
 
 type BuildSourceOutputModel = (input: {
+  moduleGeometryRuntime?: ModuleGeometryRuntimeCompilation;
   statements: DslStatement[];
   elements: CadElement[];
   nameIndex: NameIndex;
@@ -289,14 +290,22 @@ export const compileMaterializedExecution = ({
         ...existing.slice(insertionIndex)
       ];
   const selectedElementIds = compiledElements.map((element) => element.id);
+  // Runtime-only instance containers are placement targets, not source geometry.
+  const placementIds = new Map(materialization.elementIdBySourceStatementIndex);
+  for (const entry of materialization.executionStatements) {
+    if (entry.type === "moduleInstance" && entry.instancePath.length === 1) {
+      placementIds.set(entry.sourceStatementIndex, entry.runtimeElementId);
+    }
+  }
   const outputModel = buildSourceOutputModel({
+    moduleGeometryRuntime,
     statements,
     elements,
     nameIndex: rootIndex,
     sourceNamespace: context.sourceLexicalResolution?.sourceNamespace,
     moduleSemanticAnalysis: context.moduleSemanticAnalysis,
     moduleRuntimeContext: context.moduleRuntimeContext,
-    elementIdByStatementIndex: materialization.elementIdBySourceStatementIndex,
+    elementIdByStatementIndex: placementIds,
     stableStatementIdByIndex: context.stableStatementIdByIndex,
     diagnostics,
     includeStatement: (_statement, statementIndex) => isCompilableDslStatement(statements, statementIndex)

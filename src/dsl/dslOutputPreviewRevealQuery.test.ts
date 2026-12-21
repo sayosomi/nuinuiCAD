@@ -342,3 +342,16 @@ describe("projectDslOutputPreviewRevealRuntimeTarget", () => {
     });
   });
 });
+
+it("reveals the placed instance without selecting its peer", () => {
+  const { source, compiled, snapshot } = compileSource([
+    "nui 1", "module Piece() {", "  line Edge = segment(start:(0,0),end:(10,0))", "}",
+    "instance First = Piece()", "instance Other = Piece()",
+    "layout Sheet {", "  place First(at:(0,0))", "}", "svg V(layout:Sheet,layers:[default])"
+  ]);
+  for (const token of ["instance First", "instance Other"]) {
+    const target = targetAt(source, compiled, snapshot, token);
+    expect(isDslOutputPreviewRevealSourceTargetStructurallyAvailable({ target, compiled }))
+      .toBe(token === "instance First");
+  }
+});
