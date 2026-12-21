@@ -1,3 +1,4 @@
+import { contrastRatio, relativeLuminance } from "../model/colorContrast";
 import {
   LEGACY_CANVAS_THEME,
   type CanvasTheme
@@ -109,18 +110,6 @@ export const compositeCssColorOver = (color: RgbaColor, background: RgbaColor): 
   hasExplicitAlpha: false
 });
 
-const relativeLuminance = (color: RgbaColor): number => {
-  const linearize = (channel: number) => {
-    const normalized = channel / 255;
-    return normalized <= 0.04045
-      ? normalized / 12.92
-      : ((normalized + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * linearize(color.red) +
-    0.7152 * linearize(color.green) +
-    0.0722 * linearize(color.blue);
-};
-
 const oklabCoordinates = (color: RgbaColor) => {
   const linearize = (channel: number) => {
     const normalized = channel / 255;
@@ -154,14 +143,7 @@ const perceptualColorDistance = (first: RgbaColor, second: RgbaColor): number =>
   );
 };
 
-/** Returns the WCAG contrast ratio between two opaque sRGB colors. */
-export const contrastRatio = (foreground: RgbaColor, background: RgbaColor): number => {
-  const foregroundLuminance = relativeLuminance(foreground);
-  const backgroundLuminance = relativeLuminance(background);
-  const lighter = Math.max(foregroundLuminance, backgroundLuminance);
-  const darker = Math.min(foregroundLuminance, backgroundLuminance);
-  return (lighter + 0.05) / (darker + 0.05);
-};
+export { contrastRatio } from "../model/colorContrast";
 
 const contrastAgainst = (color: RgbaColor, background: RgbaColor) =>
   contrastRatio(compositeCssColorOver(color, background), background);
