@@ -54,7 +54,7 @@ export const getPointAnchor = (element: CadElement, key: string): PointAnchor | 
       element.type === "copyLine" ||
       element.type === "move")
   ) {
-    return element.endPoint;
+    return element.endPoint ?? null;
   }
   if (
     (key === "axisPoint1" || key === "axisPoint2") &&

@@ -810,7 +810,14 @@ const compileTransformationOperation = ({
       return { kind: "extend", point: (result.element as Extract<CadElement, { type: "extendTrim" }>).point };
     case "move": {
       const element = result.element as Extract<CadElement, { type: "move" }>;
-      return { kind: "move", startPoint: element.startPoint, endPoint: element.endPoint, scale: element.scale, angleDeg: element.angleDeg, mirrorX: element.mirrorX };
+      return {
+        kind: "move",
+        startPoint: element.startPoint,
+        ...(statement.attrs.some(attr => attr.key === "to") ? { endPoint: element.endPoint } : {}),
+        scale: element.scale,
+        angleDeg: element.angleDeg,
+        mirrorX: element.mirrorX
+      };
     }
     case "mirrorMove": {
       const element = result.element as Extract<CadElement, { type: "symmetricMove" }>;
@@ -1122,7 +1129,9 @@ const lowerModuleTransformationOperationAnchors = (
       return {
         ...runtimeOperation,
         startPoint: lowerModuleTransformationPointAnchor(sourceOperation.startPoint, runtimeElementIdBySourceElementId, runtimeInstancePath),
-        endPoint: lowerModuleTransformationPointAnchor(sourceOperation.endPoint, runtimeElementIdBySourceElementId, runtimeInstancePath)
+        ...(sourceOperation.endPoint === undefined ? {} : {
+          endPoint: lowerModuleTransformationPointAnchor(sourceOperation.endPoint, runtimeElementIdBySourceElementId, runtimeInstancePath)
+        })
       };
     case "mirrorMove":
       if (sourceOperation.kind !== "mirrorMove") return runtimeOperation;

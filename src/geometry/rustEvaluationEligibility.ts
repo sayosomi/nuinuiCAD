@@ -303,7 +303,7 @@ const pointAnchorInputsForElement = (element: CadElement): { parameterKey: strin
     case "move":
       return [
         { parameterKey: "startPoint", anchor: element.startPoint },
-        { parameterKey: "endPoint", anchor: element.endPoint }
+        ...(element.endPoint === undefined ? [] : [{ parameterKey: "endPoint", anchor: element.endPoint }])
       ];
     case "symmetricCopyLine":
     case "symmetricMove":

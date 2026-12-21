@@ -376,7 +376,7 @@ export const evaluateMoveElement = (element: CadElement, context: ElementEvaluat
       undefined,
       context.computedGeometryValues
     );
-    const endPoint = getPointAnchorOrError(
+    const endPoint = element.endPoint === undefined ? startPoint : getPointAnchorOrError(
       element,
       element.endPoint,
       "end",

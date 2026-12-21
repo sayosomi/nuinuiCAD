@@ -189,11 +189,11 @@ export const rootRecipeNamedPointSpellingSiteAt = (
       recipe.targets.some((target, ordinal) => !target.ownerId || target.source !== use.targets[ordinal]?.source ||
         target.occurrenceIndex !== undefined || target.stagePath.length)) return null;
   const op = recipe.operation;
-  const slots: readonly (readonly [string, PointAnchor])[] = op.kind === "extend" ? [["to", op.point]]
+  const slots: readonly (readonly [string, PointAnchor | undefined])[] = op.kind === "extend" ? [["to", op.point]]
     : op.kind === "move" ? [["from", op.startPoint], ["to", op.endPoint]]
     : op.kind === "mirrorMove" ? [["axis1", op.axisPoint1], ["axis2", op.axisPoint2]] : [];
   const candidates = slots.flatMap(([key, anchor]) => {
-    if (anchor.mode !== "reference") return [];
+    if (anchor?.mode !== "reference") return [];
     const attrs = use.attrs.filter(attr => attr.key === key);
     if (attrs.length !== 1) return [];
     const attr = attrs[0]!;

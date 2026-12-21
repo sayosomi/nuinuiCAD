@@ -794,7 +794,7 @@ const operationDependencies = (operation: TransformationOperation): readonly Typ
     case "extend": return [...anchorDependencies(operation.point)];
     case "move": return [
       ...anchorDependencies(operation.startPoint),
-      ...anchorDependencies(operation.endPoint),
+      ...(operation.endPoint === undefined ? [] : anchorDependencies(operation.endPoint)),
       ...numericReferenceDependencies(operation.scale),
       ...numericReferenceDependencies(operation.angleDeg)
     ];

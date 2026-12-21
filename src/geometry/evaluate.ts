@@ -4362,7 +4362,7 @@ export const evaluateElements = (
           ...base,
           type: "move",
           startPoint: recipe.operation.startPoint,
-          endPoint: recipe.operation.endPoint,
+          ...(recipe.operation.endPoint === undefined ? {} : { endPoint: recipe.operation.endPoint }),
           scale: recipe.operation.scale,
           angleDeg: recipe.operation.angleDeg,
           mirrorX: recipe.operation.mirrorX,

@@ -2476,8 +2476,11 @@ its source use. This applies to `L`, derived points such as `L#start`, numeric
 properties, geometry builtin operands, arrays, and Module arguments. Reads in a
 recipe's arguments see the state before that recipe, including when a coupled
 operation targets the referenced owner. They never see partially transformed
-output. `enabled: false` skips only that recipe; later recipes continue from
-the unchanged geometry.
+output. In `move`, `from` is required. If `to` is omitted, its destination is
+the same evaluated point as `from`: there is no translation, but scaling,
+rotation, and reflection still apply around that pivot.
+`enabled: false` skips only that recipe; later recipes continue from the
+unchanged geometry.
 
 A typed geometry `const` permanently captures its initializer's owner,
 occurrence and prefix identity. Aliasing, arrays, Module parameters and generated

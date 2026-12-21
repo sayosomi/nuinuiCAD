@@ -3,7 +3,7 @@ import { createNuiLanguageSession } from "@nuinuicad/nui-language";
 import { compileDslDocument } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
-import { queryDslCompletion, queryDslReferenceSpellingEdits } from "@nuinuicad/nui-language";
+import { queryDslCompletion, queryDslFormatting, queryDslReferenceSpellingEdits, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
 import { referencePickSourceForReference } from "../vscode/referencePickProtocol";
 import { evaluateElements } from "../geometry/evaluate";
@@ -402,5 +402,53 @@ describe("declarative transformation language integration", () => {
     expect(edited).toContain("// keep this comment\n\nmodule Dress");
     expect(edited).toContain("const moved: line = A");
     expect(edited).toContain("from(source: moved)");
+  });
+});
+
+describe("#2829 omitted move destination", () => {
+  const source = [
+    "nui 1", "point P = coordinate(x: 10, y: 0)",
+    "line L = segment(start: (10, 0), end: (20, 0))",
+    "move L(from:P,angleDeg:90)"
+  ].join("\n");
+
+  it("retains only authored ranges through formatting and canonical serialization", () => {
+    const options = { tabSize: 2, insertSpaces: true };
+    const edits = queryDslFormatting({ normalizedSource: source, options });
+    expect(edits.length).toBeGreaterThan(0);
+    const formatted = [...edits].sort((a, b) => b.range.from - a.range.from).reduce(
+      (text, { range, newText }) => text.slice(0, range.from) + newText + text.slice(range.to), source
+    );
+    expect(formatted).toContain("from: P");
+    expect(formatted).not.toContain("to:");
+    const first = compile(formatted, true).compiled;
+    expect(first.diagnostics).toEqual([]);
+    const serialized = serializeDocumentToDsl(first.document!, 1);
+    expect(serialized).not.toContain("to:");
+    for (const text of [formatted, serialized]) {
+      const { compiled, sourceRevision } = compile(text, true);
+      expect(isLastGoodDslDocument(compiled)).toBe(true);
+      expect(compiled.diagnostics).toEqual([]);
+      expect(compiled.transformationRecipes?.[0]?.operation).toMatchObject({ kind: "move" });
+      expect(compiled.transformationRecipes?.[0]?.operation).not.toHaveProperty("endPoint");
+      expect(queryDslReferenceSpellingEdits(
+        { normalizedSource: text, sourceRevision }, compiled, text.indexOf("angleDeg") + 2
+      )).toEqual({});
+    }
+  });
+
+  it.each([
+    ["to: P", "missing-construction-argument"],
+    ["from: P, to: .from", "invalid-source-reference"],
+    ["from: P, to: ", "missing-attribute-value"]
+  ])("rejects %s rather than treating an explicit destination as omitted", (args, code) => {
+    const { compiled } = compile(source.replace("from:P,angleDeg:90", args), true);
+    expect(compiled.diagnostics.filter(d => d.severity === "error").map(d => d.code)).toContain(code);
+    if (code === "missing-attribute-value") {
+      // Empty values are recoverable editor drafts, not omission.
+      expect(compiled.transformationRecipes?.[0]?.operation).toHaveProperty("endPoint");
+    } else {
+      expect(isLastGoodDslDocument(compiled)).toBe(false);
+    }
   });
 });

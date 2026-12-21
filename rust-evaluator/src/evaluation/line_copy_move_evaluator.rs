@@ -403,18 +403,20 @@ pub(crate) fn evaluate_move_with_commit(
     ) else {
         return false;
     };
-    let Some(end_anchor) = element.get("endPoint") else {
-        return false;
-    };
-    let Some(end_point) = point_anchor_or_error(
-        element,
-        end_anchor,
-        "end",
-        state,
-        &local_variables.0,
-        &local_variables.1,
-    ) else {
-        return false;
+    let end_point = if let Some(end_anchor) = element.get("endPoint") {
+        let Some(point) = point_anchor_or_error(
+            element,
+            end_anchor,
+            "end",
+            state,
+            &local_variables.0,
+            &local_variables.1,
+        ) else {
+            return false;
+        };
+        Some(point)
+    } else {
+        None
     };
     let Some(angle_deg) = evaluate_numeric_or_push(
         element.get("angleDeg").unwrap_or(&Value::Null),
@@ -446,7 +448,7 @@ pub(crate) fn evaluate_move_with_commit(
     }
     let transform = LineTransform::move_between(
         point_to_offset(&start_point),
-        point_to_offset(&end_point),
+        point_to_offset(end_point.as_ref().unwrap_or(&start_point)),
         angle_deg,
         element
             .get("mirrorX")

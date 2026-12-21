@@ -419,7 +419,7 @@ extend Second.Edge#end(to: (-4, 2))`;
       });
       if (runtimeRecipe.operation.kind !== "move") throw new Error("expected a runtime move recipe");
       const runtimeAnchorIdentities = [runtimeRecipe.operation.startPoint, runtimeRecipe.operation.endPoint].map((anchor) =>
-        anchor.mode === "reference" ? anchor.pointId : anchor.mode === "derived" ? anchor.elementId : "coordinate"
+        anchor?.mode === "reference" ? anchor.pointId : anchor?.mode === "derived" ? anchor.elementId : "coordinate"
       );
       expect(runtimeAnchorIdentities).not.toContain(variant.anchorName);
       expect(runtimeAnchorIdentities.every((identity) => !identity.startsWith("@"))).toBe(true);
