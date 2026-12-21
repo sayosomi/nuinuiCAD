@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { compileCanonicalText, compileFreshCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import {
   analyzeTextTemplate,
   compileDslDocument,
@@ -270,6 +270,48 @@ describe("#2834 Module optional paint", () => {
         status: "ok", value: { kind: "string", value: "Ink" }
       });
     }
+  }, 30000);
+
+  it.each([
+    ["true", "none", "a ?? false", true, [["left"]]],
+    ["none", "none", "a ?? false", false, [["left", "right"]]],
+    ["false", "true", "(a ?? b) ?? false", false, [["left"], ["left"]]],
+    ["none", "true", "(a ?? b) ?? false", true, [["left", "right"], ["left"]]],
+    ["none", "none", "(a ?? b) ?? false", false, [["left", "right"], ["left", "right"]]]
+  ] as const)("decodes the reached branches for a=%s, b=%s, %s", async (a, b, condition, enabled, branchRoles) => {
+    const compiled = compileFreshCanonicalText([
+      "nui 1",
+      `const a: boolean? = ${a}`,
+      `const b: boolean? = ${b}`,
+      `if (${condition}) {`,
+      "  group On {",
+      "    point G = coordinate(x: 1, y: 0)",
+      "  }",
+      "}",
+      "point Always = coordinate(x: 0, y: 0)"
+    ].join("\n"));
+    expect(compiled.diagnostics).toEqual([]);
+    expect(compiled.status).toBe("valid");
+    const fixture = { compiled, elements: compiled.doc.document!.elements };
+    const { elements } = fixture;
+    const conditional = elements.find(element => element.type === "conditionalGroup")!;
+    const options = optionsFor(fixture);
+    const payloads = [evaluateElementsReferencePayload(elements, options)];
+    if (runRustParity) {
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      payloads.push(await rustStdio!.evaluate(elements, options));
+    }
+    const traces = payloads.map(payload => {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      expect([...result.computedGeometry.values()].map(geometry => geometry.name).sort()).toEqual(enabled ? ["Always", "G"] : ["Always"]);
+      const trace = result.conditionEvaluationTraces?.get(conditional.id);
+      expect(trace?.finalEvaluation).toMatchObject({ status: "ok", value: { kind: "boolean", value: enabled } });
+      expect(trace?.nodes.filter(node => node.operator === "??")
+        .map(node => node.children.map(child => child.role))).toEqual(branchRoles);
+      return trace;
+    });
+    if (runRustParity) expect(traces[1]).toEqual(traces[0]);
   }, 30000);
 
   it.each([false, true])("diagnoses a selected invalid string instead of treating it as none (bare %s)", async direct => {
