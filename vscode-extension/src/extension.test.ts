@@ -37298,9 +37298,9 @@ it.each([
 it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 external occurrences", "#2597 Fit",
   "#2611 nested Module reveal", "#2611 ambiguous Module reveal",
   "#2615 root const", "#2615 Module Example const", "#2615 saved external const"] as const)("#2558 real Canvas mirror click reaches registered F12 in %s", async kind => {
-  // Bound the traced first Const frames so failure unwinds the fixture
+  // Bound the traced native frames so failure unwinds the fixture
   // before the runner's outer 15-second safety deadline.
-  const initialFrameDeadline = performance.now() + 8_000;
+  const nativeFrameDeadline = performance.now() + 8_000;
   const revealConst = kind.startsWith("#2615");
   const externalConst = kind === "#2615 saved external const";
   const exampleConst = kind === "#2615 Module Example const";
@@ -37429,7 +37429,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   let panel: TestPanel | undefined;
   const pending = new Set<Promise<void>>();
   const errors: unknown[] = [];
-  let initialFrameFailed = false;
+  let frameWaitFailed = false;
   let bridgeClosed = false;
   try {
     await writeFile(root, source);
@@ -37455,6 +37455,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     }) : undefined;
     let heldVersion: number | undefined;
     let heldResponse: Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }> | undefined;
+    let onHeldResponse: ((response: NonNullable<typeof heldResponse>) => void) | undefined;
     const takeHeldResponse = () => {
       const response = heldResponse;
       heldResponse = undefined;
@@ -37552,6 +37553,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           toHost.some(request => request.type === "rustEvaluationRequest" && request.id === message.id &&
             request.canvasGraphIdentity?.documentVersion === heldVersion)) {
         heldResponse = message;
+        onHeldResponse?.(message);
         return Promise.resolve(true);
       }
       deliverToView(message);
@@ -37598,10 +37600,10 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         timer = setTimeout(() => {
           const trace = initialConstFrameError();
           rejectInitialConstFrame?.(new Error(`${kind}: ${trace.stage}; ${JSON.stringify(trace)}`));
-        }, Math.max(0, initialFrameDeadline - performance.now()));
+        }, Math.max(0, nativeFrameDeadline - performance.now()));
         return await frame;
       } catch (error) {
-        initialFrameFailed = true;
+        frameWaitFailed = true;
         throw error;
       } finally {
         clearTimeout(timer);
@@ -38192,17 +38194,31 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       // React has committed its frame before the next real pointer action.
       const swapVersion = doc.version + 1;
       heldVersion = swapVersion;
-      await setSource(edited);
-      const swapResponse = await vi.waitFor(() => {
-        const trace = canvasFrameTrace(swapVersion);
-        const response = heldResponse;
-        if (!response || !trace.graph || trace.accepted ||
-          !trace.replies.some(reply => reply.id === response.id && reply.held)) {
-          throw Error(`Canvas v${swapVersion} not waiting on the swapped-instance response: ${JSON.stringify(trace)}`);
+      const reply = new Promise<NonNullable<typeof heldResponse>>(resolve => { onHeldResponse = resolve; });
+      const swapResponse = await (async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await setSource(edited);
+          // Native I/O is not governed by vi.waitFor's one-second
+          // assertion polling budget. Subscribe before the edit and use
+          // the fixture's existing native-frame deadline.
+          return await Promise.race([reply, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(
+              `Canvas v${swapVersion} did not receive the swapped-instance response: ${JSON.stringify(canvasFrameTrace(swapVersion))}`
+            )), Math.max(0, nativeFrameDeadline - performance.now()));
+          })]);
+        } catch (error) {
+          frameWaitFailed = true;
+          throw error;
+        } finally {
+          clearTimeout(timer);
+          onHeldResponse = undefined;
         }
-        expect(trace.frame?.documentVersion).toBe(swapVersion - 1);
-        return response;
-      });
+      })();
+      const pendingSwap = canvasFrameTrace(swapVersion);
+      expect(pendingSwap.frame?.documentVersion).toBe(swapVersion - 1);
+      expect(pendingSwap.accepted).toBeUndefined();
+      expect(pendingSwap.replies).toContainEqual(expect.objectContaining({ id: swapResponse.id, held: true }));
       expect(takeHeldResponse()).toBe(swapResponse);
       await act(async () => { deliverToView(swapResponse); });
       await vi.waitFor(() => {
@@ -38476,14 +38492,14 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     copyTestReferenceRoles.staged = false;
     // On a failed startup, stop accepting messages and terminate the native
     // transport before waiting on bridge handlers that may be awaiting it.
-    if (initialFrameFailed) bridgeClosed = true;
+    if (frameWaitFailed) bridgeClosed = true;
     mounted?.unmount();
-    if (initialFrameFailed) await native.dispose();
+    if (frameWaitFailed) await native.dispose();
     await Promise.allSettled([...pending]);
     panel?.dispose();
     graph.dispose();
     registry.dispose();
-    if (!initialFrameFailed) await native.dispose();
+    if (!frameWaitFailed) await native.dispose();
     setVscodeWebviewApi(previousApi);
     width.mockRestore(); height.mockRestore(); bounds.mockRestore(); getContext.mockRestore();
     vi.unstubAllGlobals();
