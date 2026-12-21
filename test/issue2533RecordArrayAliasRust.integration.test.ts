@@ -105,4 +105,27 @@ describe("#2533 direct numeric fields of aliases in required Record arrays", () 
       expect(payload.errors.map(error => error.elementName)).toEqual(["[item=0] Ordered", "[item=1] Ordered"]);
     }
   });
+  it("keeps a proven Module parameter with independent carry, array export, and forwarding", async () => {
+    const f = fixtureFromSource([
+      "nui 1", "record Pair(x: number)", "const A: Pair = Pair(x: 7)", "const B: Pair = Pair(x: 23)",
+      "const Alias: Pair = A", "const Items: Pair[] = [Alias, B]",
+      "module Child(values: number[]) {", "}", "module Scan(items: Pair[], position: number) {",
+      "  const Other: number[] = [4, 8]",
+      "  instance Nested = Child(values: Other)",
+      "  for item in items {", "    point Read = coordinate(x: item.x, y: position)", "  }",
+      "  for index in range(min: 1, max: 2, step: 1) carry total: number = 0 {",
+      "    next total = total + index", "  }",
+      "  point End = coordinate(x: total, y: position + 10)",
+      "  export { Readback: Other }",
+      "}", "instance First = Scan(items: Items, position: 1)", "instance Second = Scan(items: Items, position: 2)",
+    ].join("\n"), true);
+    expect(f.compiled?.diagnostics).toEqual([]);
+    const options = optionsFor(f);
+    const wire = buildRustEvaluationInput(f.elements, options);
+    for (const payload of [evaluateElementsReferencePayload(f.elements, options), await rust.evaluateInput(wire)]) {
+      expect(payload.errors).toEqual([]);
+      expect(payload.computedGeometry.filter(point => point.kind === "point").map(({x, y}) => [x, y]))
+        .toEqual([[7, 1], [23, 1], [3, 11], [7, 2], [23, 2], [3, 12]]);
+    }
+  });
 });

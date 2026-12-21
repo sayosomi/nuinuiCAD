@@ -3828,15 +3828,57 @@ export const compileModuleScalarRuntime = ({
     if (context.parentKey || !contextIsReachable(context)) continue;
     const sourceDoc = moduleRuntimeContext?.documentFor(context.definitionDocumentId);
     const defStatements = sourceDoc?.statements ?? statements;
-    // Keep a parameter's original collection when this definition could
-    // forward it or use it in a different collection/scheduler lane.
-    const canUseDirectIterationView = !context.definition.exports.some(value => value.kind === "collection") &&
-      !context.definition.bodyStatements.some(body => {
-        const statement = defStatements[body.statementIndex];
-        return !statement || statement.kind === "moduleInstance" ||
-          (statement.kind === "typedDeclaration" && isDslArrayValueType(dslRequiredValueTypeOf(statement.valueType))) ||
-          (statement.kind === "element" && statement.type === "forGroup" && !!statement.forCarries?.length);
-      });
+    const definitionNamespace = sourceDoc?.sourceLexicalNamespace ?? sourceNamespace;
+    const definitionAnalysis = sourceDoc?.moduleSemanticAnalysis ?? moduleSemanticAnalysis;
+    const directRecordParameterProof = new Map<number, boolean>();
+    const canUseDirectIterationView = (parameter: typeof context.definition.parameters[number]): boolean => {
+      const decided = directRecordParameterProof.get(parameter.parameterIndex);
+      if (decided !== undefined) return decided;
+      const slotId = `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}`;
+      const usesSlot = (value: import("../dsl/geometryArraySemantics").DslArraySemanticValue<unknown>): boolean => {
+        switch (value.kind) {
+          case "alias": return value.targetValueId === slotId;
+          case "map": return value.sourceValueId === slotId;
+          case "if": return usesSlot(value.thenValue) || usesSlot(value.elseValue);
+          case "match": return value.arms.some(arm => usesSlot(arm.value));
+          case "coalesce": return usesSlot(value.left) || usesSlot(value.right);
+          case "literal":
+          case "none": return false;
+        }
+      };
+      // A parameter alias is shared by all its consumers. Look for actual
+      // collection edges from this slot, not unrelated statements by class.
+      const checked = !!definitionNamespace && !!definitionNamespace.geometryArraySemanticAnalysis &&
+        !context.definition.exports.some(value => value.kind === "collection" && value.exportedStatementId === slotId) &&
+        !definitionNamespace.geometryArraySemanticAnalysis.genericValues.some(value =>
+          value.ownerModuleDefinitionStatementIndex === context.definition.statementIndex &&
+            (!value.value || usesSlot(value.value))) &&
+        !collectionCarryInputs.some(carry => context.definition.bodyStatementIds.includes(carry.ownerStatementId) &&
+          [carry.initializerValueId, carry.nextValueId].some(valueId => {
+            if (valueId === slotId) return true;
+            const semantic = collectionCarrySemanticValues.find(value => value.statementId === valueId);
+            return !semantic?.value || usesSlot(semantic.value);
+          })) &&
+        !context.definition.bodyStatements.some(body => {
+          const statement = defStatements[body.statementIndex];
+          if (statement?.kind === "moduleInstance") {
+            const nested = definitionAnalysis.instancesByStatementId.get(body.statementId);
+            return !nested || nested.parameterBindings.some(binding =>
+              binding.value?.kind === "collection" && binding.value.targetValueId === slotId);
+          }
+          if (statement?.kind !== "element" || statement.type !== "forGroup" || !statement.forSource) return false;
+          const parsed = parseDslSourceReference(statement.forSource);
+          if (parsed.kind !== "valid") return true;
+          const path = parsed.reference.path;
+          if (path.absolute || path.segments.length !== 1 || path.segments[0] !== parameter.name) return false;
+          const lookup = resolveSourceLexicalPath(definitionNamespace, body.statementIndex, path);
+          if (lookup.kind === "resolved") return false; // a lexical declaration shadows the parameter
+          return lookup.kind !== "undefined" || !!statement.forCarries?.length ||
+            statement.enclosing?.statementIndex !== context.definition.statementIndex;
+        });
+      directRecordParameterProof.set(parameter.parameterIndex, checked);
+      return checked;
+    };
     for (const body of context.definition.bodyStatements) {
       if (body.statementKind !== "element" || !moduleBodyStatementIsReachable(context, body)) continue;
       for (const site of body.scalarExpressions) {
@@ -3898,7 +3940,7 @@ export const compileModuleScalarRuntime = ({
         const iteration = context.iterations.get(loopBody.statementId);
         if (!runtime || !iteration) continue;
         const numericIterationValueId = directNumericRecordIterationValueIdFor(value.targetValueId);
-        const useNumericIterationView = !optional && canUseDirectIterationView && authoredLiteralIds.has(numericIterationValueId);
+        const useNumericIterationView = !optional && authoredLiteralIds.has(numericIterationValueId) && canUseDirectIterationView(parameter);
         const callerSourceValueId = useNumericIterationView ? numericIterationValueId : value.targetValueId;
         if (!optional && !requiredModuleRecordCallers.has(callerSourceValueId)) {
           const memberStatementIds = source.value.members.map(member => {
