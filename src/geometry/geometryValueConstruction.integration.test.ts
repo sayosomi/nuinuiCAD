@@ -2511,8 +2511,8 @@ describe("#2830 immutable from values", () => {
     ")",
     "const EarlyPath: path = from(source: Edge)",
     "move Edge(from: (0, 0), to: (3, 4))",
-    "const Middle: point = from(source: Edge#start)",
     "const MiddlePath: path = from(source: Edge)",
+    "const Middle: point = from(source: MiddlePath#start)",
     "reverse Edge()",
     "const Late: point = from(source: Edge#start)",
     "const LatePath: path = from(source: Edge)",
@@ -2587,6 +2587,23 @@ describe("#2830 immutable from values", () => {
     const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
     expect(errors.length).toBeGreaterThan(0);
     if (code) expect(errors.map(diagnostic => diagnostic.code)).toContain(code);
+    expect(compiled.document).toBeNull();
+  });
+
+  it.each([
+    ["root", "const Prior: path = from(source: Edge)", "path", "module-geometry-type-mismatch"],
+    ["Module", "const Prior: path = from(source: Edge)", "path", "module-geometry-type-mismatch"],
+    ["root", "const Prior: path? = none", "point", "module-optional-value-required"],
+    ["Module", "const Prior: path? = none", "point", "module-optional-value-required"]
+  ] as const)("rejects an incompatible or absent value endpoint in %s (%s)", (scope, prior, expected, code) => {
+    const body = [
+      "line Edge = segment(start: (0, 0), end: (10, 0))",
+      prior,
+      `const Invalid: ${expected} = from(source: Prior#start)`
+    ].join("\n");
+    const source = scope === "root" ? body : `module Part() {\n  group G {\n${body}\n  }\n}\nexample {\n instance A = Part()\n}`;
+    const compiled = compile(`nui 1\n${source}`);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error").map(diagnostic => diagnostic.code)).toContain(code);
     expect(compiled.document).toBeNull();
   });
 });

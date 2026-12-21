@@ -3037,12 +3037,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       requireOptional?: boolean;
       allowPointOffset?: boolean;
       captureProvenInterface?: true;
+      requireTypedPresentEndpoint?: true;
     } = {}
   ): ModuleGeometryReferenceSemantic => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const statement = statements[statementIndex];
-    const isExtractIntervalBoundary = expected === "point" &&
-      statement?.kind === "element" && statement.extractPart?.declaration === "extract";
+    const requiresTypedPresentEndpoint = options.requireTypedPresentEndpoint === true ||
+      (expected === "point" && statement?.kind === "element" && statement.extractPart?.declaration === "extract");
     if (
       expected === "line" &&
       options.role === "lineReferenceList" &&
@@ -4007,7 +4008,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     }
     if (lookup.kind === "parameter") {
       // The endpoint becomes a point only after the receiver is proven required.
-      if (isExtractIntervalBoundary && pointKey && isDslOptionalValueType(lookup.parameter.parameter.valueType)) {
+      if (requiresTypedPresentEndpoint && pointKey && isDslOptionalValueType(lookup.parameter.parameter.valueType)) {
         addLocal(statementIndex, issue("module-optional-value-required", baseSpan,
           `optional module parameter「${base}」は optional value を解決してから参照してください。`, {
             relatedSources: relatedForParameter(lookup.definition, lookup.parameter.index),
@@ -4224,7 +4225,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       const expectedValueType = options.expectedValueType ?? { kind: options.expectedInterfaceType ?? (expected === "point" ? "point" : "path") } satisfies DslValueType;
       const optionalSourceRequiresResolution = isDslOptionalValueType(actualValueType) && !isDslOptionalValueType(expectedValueType);
       const compatible = pointKey
-        ? (!isExtractIntervalBoundary || !optionalSourceRequiresResolution) &&
+        ? (!requiresTypedPresentEndpoint || (expected === "point" && !optionalSourceRequiresResolution)) &&
           actualInterfaceType !== "point" && isLineEndpointPointKey(pointKey)
         : Boolean(!optionalSourceRequiresResolution && actualValueType && actualRequiredValueType && isDslValueTypeAssignable(actualValueType, expectedValueType));
       const optionalRequirementSatisfied = !options.requireOptional || isDslOptionalValueType(actualValueType);
@@ -4410,7 +4411,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const argument = invocation.args.find(item => item.key === "source");
     if (!argument) return null;
     return resolveGeometry(statementIndex, ownerIndex, argument.value, argument.valueSpan, expected === "point" ? "point" : "line", {
-      expectedInterfaceType: expected, allowCoordinate: false,
+      // The endpoint of a typed path binding is a point, not a path;
+      // optional receivers must be resolved before reading that point.
+      expectedInterfaceType: expected, allowCoordinate: false, requireTypedPresentEndpoint: true,
       role: expected === "point" ? "pointReference" : "lineReference"
     });
   };
