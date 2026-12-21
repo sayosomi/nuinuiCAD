@@ -150,6 +150,7 @@ import { registerVscodeCoordinateOffsetConversionFeature } from "./coordinateOff
 import { registerVscodeSourceGeometryReferenceCopyFeature } from "./sourceGeometryReferenceCopyFeature";
 import { queryDslSourceGeometryReferenceCopy } from "@nuinuicad/nui-language";
 import { registerVscodeReferenceSpellingFeature, type ReferenceSpellingExecutionAuthority } from "./referenceSpellingCommandFeature";
+import { geometryReferenceRetargetTranslatorFor } from "./geometryReferenceRetargetLocalization";
 import { registerVscodeGeometryReferenceRetargetFeature } from "./geometryReferenceRetargetCommandFeature";
 import {
   createNuiRefactorCodeActionProvider,
@@ -6504,9 +6505,146 @@ export const activate = (
       };
     }
   });
+  let nextGeometryRetargetCanvasRequest = 0;
+  let retireGeometryRetargetCanvasRequest: (() => void) | null = null;
   const geometryReferenceRetargetFeature = registerVscodeGeometryReferenceRetargetFeature({
-    languageAnalysisSessionFor
+    languageAnalysisSessionFor,
+    chooseCanvasCandidate: async ({ editor, documentVersion, normalizedSource, proofs, isSourceCurrent }) => {
+      retireGeometryRetargetCanvasRequest?.();
+      const document = editor.document;
+      const key = documentKey(document);
+      const authority = readSourceConversionAuthority(document);
+      const unavailable = () => void vscode.window.showInformationMessage(
+        geometryReferenceRetargetTranslatorFor(extensionDisplayLanguage())("geometryReferenceRetarget.canvasUnavailable")
+      );
+      const hasSource = () => isSourceCurrent() && isOpenDocument(document) && authority?.isCurrent() === true;
+      if (!authority || !hasSource() || !await authority.savedDependenciesAreCurrent() ||
+          !hasSource() || canvasSourceHandoffSession !== null) {
+        unavailable();
+        return null;
+      }
+      const existing = sessions.get(key, "canvas");
+      const session = existing ?? createCanvasPanel(document, true);
+      if (!session || session.document !== document || session.inFlightCanvasHistory !== null) {
+        unavailable();
+        return null;
+      }
+      const { panel } = session;
+      const request = {
+        type: "geometryReferenceRetargetCanvasStart",
+        requestId: ++nextGeometryRetargetCanvasRequest, documentUri: session.hostDocumentUri,
+        documentVersion, normalizedSource, proofs
+      } satisfies ExtensionToVscodeMessage;
+      return new Promise<number | null>((resolve) => {
+        let done = false;
+        let started = false;
+        let settling = false;
+        let incarnationId: string | undefined;
+        const listeners: vscode.Disposable[] = [];
+        const current = () => hasSource() && sessions.get(key, "canvas") === session &&
+          panel.visible && session.inFlightCanvasHistory === null && canvasSourceHandoffSession === null;
+        const ready = () => current() && session.webviewReady &&
+          session.authoritativeDocumentVersion === documentVersion &&
+          surfaceFeedbackDiagnostics.currentCanvasUpdate(session.surfaceFeedbackSession) === null;
+        const ownsFrame = () => ready() && incarnationId !== undefined &&
+          surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, incarnationId);
+        const send = async (message: ExtensionToVscodeMessage): Promise<boolean> => {
+          try {
+            return await panel.webview.postMessage(message);
+          } catch {
+            return false;
+          }
+        };
+        const release = () => {
+          if (done) return false;
+          done = true;
+          clearTimeout(timer);
+          listeners.forEach(listener => listener.dispose());
+          if (retireGeometryRetargetCanvasRequest === cancel) retireGeometryRetargetCanvasRequest = null;
+          return true;
+        };
+        const cancel = (report = false) => {
+          if (!release()) return;
+          if (incarnationId !== undefined) void send({
+            type: "geometryReferenceRetargetCanvasCancel", requestId: request.requestId,
+            documentVersion, documentUri: request.documentUri
+          });
+          if (report) unavailable();
+          resolve(null);
+        };
+        const tryStart = () => {
+          if (done || incarnationId !== undefined || !ready()) return;
+          incarnationId = surfaceFeedbackDiagnostics.confirmedIncarnationId(session.surfaceFeedbackSession) ?? undefined;
+          if (incarnationId === undefined) return;
+          void send(request).then(delivered => { if (!delivered) cancel(true); });
+        };
+        const finish = async (candidateIndex: number | null) => {
+          if (settling || done) return;
+          settling = true;
+          try {
+            if (!ownsFrame() || !started || (candidateIndex !== null &&
+              (!await authority.savedDependenciesAreCurrent() || !ownsFrame() || !panel.active))) {
+              cancel(candidateIndex !== null && hasSource());
+              return;
+            }
+            if (panel.active && hasSource()) {
+              const restored = await vscode.window.showTextDocument(document, {
+                viewColumn: editor.viewColumn, preserveFocus: false, preview: false
+              });
+              if (restored !== editor || !ownsFrame() || !hasSource()) {
+                cancel();
+                return;
+              }
+            }
+            if (release()) resolve(candidateIndex);
+          } catch {
+            cancel(hasSource());
+          }
+        };
+        const timer = setTimeout(() => cancel(true), 15_000);
+        retireGeometryRetargetCanvasRequest = cancel;
+        listeners.push(panel.webview.onDidReceiveMessage((message: VscodeToExtensionMessage) => {
+          if (done) return;
+          if (message.type === "webviewAuthoritativeDocumentReady" || message.type === "canvasFrameDrawn") {
+            tryStart();
+            return;
+          }
+          if (message.type !== "geometryReferenceRetargetCanvasResult" ||
+            message.requestId !== request.requestId || message.documentVersion !== documentVersion ||
+            message.documentUri !== request.documentUri || incarnationId === undefined) return;
+          if (message.status === "started") {
+            if (!ownsFrame()) { cancel(hasSource()); return; }
+            if (started) return;
+            started = true;
+            clearTimeout(timer);
+            panel.reveal(vscode.ViewColumn.Beside, false);
+          } else if (message.status === "confirmed" && started && panel.active &&
+                     proofs.some(proof => proof.candidateIndex === message.candidateIndex)) {
+            void finish(message.candidateIndex);
+          } else if (message.status === "canceled" && started) {
+            void finish(null);
+          } else {
+            cancel(message.status !== "canceled" && hasSource());
+          }
+        }), panel.onDidDispose(() => cancel()), panel.onDidChangeViewState(() => {
+          if (settling) return;
+          if (!current() || (started && !panel.active)) cancel();
+          else tryStart();
+        }), vscode.window.onDidChangeActiveTextEditor(next => {
+          if (next && next !== editor) cancel();
+        }), vscode.window.onDidChangeTextEditorSelection(event => {
+          if (event.textEditor === editor && !hasSource()) cancel();
+        }), vscode.workspace.onDidChangeTextDocument(event => {
+          if (event.document === document) cancel();
+        }), vscode.workspace.onDidCloseTextDocument(closed => {
+          if (closed === document) cancel();
+        }));
+        if (existing && !panel.visible) panel.reveal(vscode.ViewColumn.Beside, true);
+        tryStart();
+      });
+    }
   });
+  context.subscriptions.push({ dispose: () => retireGeometryRetargetCanvasRequest?.() });
   // Tickets contain a lifetime stamp, never a plan or semantic object.
   // The keys are existing compiler/graph publications; the map retains none.
   const referenceSpellingPublications = new WeakMap<object, number>();

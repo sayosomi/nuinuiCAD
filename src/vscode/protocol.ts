@@ -1,3 +1,4 @@
+import type { GeometryRetargetCanvasCandidateProof } from "./geometryReferenceRetargetCanvasProof";
 import type { VscodeCanvasLayerDeclarationDefinition, VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerViewUpdate, VscodeCanvasLayerViewRestore } from "./canvasLayerVisibilityProtocol";
 import type { NativeReleaseHostEvidence } from "../performance/nativeCanvasReleaseHostTimeline";
 import type {
@@ -348,6 +349,26 @@ export type CanvasDraftDefinitionFrameProof = {
   evaluationRequestId: number;
 };
 
+export type GeometryReferenceRetargetCanvasTicket = {
+  requestId: number;
+  documentUri: string;
+  documentVersion: number;
+};
+
+export type GeometryReferenceRetargetCanvasStart = GeometryReferenceRetargetCanvasTicket & {
+  type: "geometryReferenceRetargetCanvasStart";
+  normalizedSource: string;
+  proofs: readonly GeometryRetargetCanvasCandidateProof[];
+};
+
+export type GeometryReferenceRetargetCanvasCancel = GeometryReferenceRetargetCanvasTicket & {
+  type: "geometryReferenceRetargetCanvasCancel";
+};
+
+export type GeometryReferenceRetargetCanvasResult = GeometryReferenceRetargetCanvasTicket & {
+  type: "geometryReferenceRetargetCanvasResult";
+} & ({ status: "started" | "canceled" | "stale" } | { status: "confirmed"; candidateIndex: number });
+
 export type VscodeToExtensionMessage =
   | VscodeCanvasLayerViewUpdate
   | VscodeCanvasLayerDeclarationDefinition
@@ -391,6 +412,7 @@ export type VscodeToExtensionMessage =
   | VscodeInlineModuleSelectionResult
   | VscodeCanvasThemeToExtensionMessage
   | VscodeReferencePickToExtensionMessage
+  | GeometryReferenceRetargetCanvasResult
   | { type: "canvasActivePickDefinitionFocusProof"; probeId: number; confirmationId: number; current: boolean }
   | {
       type: "canvasSourceDefinitionShortcutProof";
@@ -551,6 +573,8 @@ export type ExtensionToVscodeMessage =
   | { type: "commitText"; sourceText: string; documentVersion: number; reason: VscodeDocumentChangeReason; hostDocumentUri?: string; imageResources?: VscodeCanvasImageResources; hoverSourceGeneration?: number }
   | VscodeMultiDocumentGraphPublication
   | VscodeExtensionToReferencePickMessage
+  | GeometryReferenceRetargetCanvasStart
+  | GeometryReferenceRetargetCanvasCancel
   | { type: "canvasSourceDefinitionShortcutProbe"; probeId: number; documentVersion: number; invokedAt: number }
   | { type: "canvasActivePickDefinitionFocusProbe"; probeId: number; confirmationId: number }
   | { type: "canvasSourceDefinitionShortcutRetire"; invokedAt: number }

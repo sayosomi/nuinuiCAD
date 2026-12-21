@@ -17,6 +17,14 @@ export const geometryReferenceRetargetTranslationCatalog = {
     en: "Select replacement geometry",
     ja: "置き換えるジオメトリを選択"
   },
+  "geometryReferenceRetarget.chooseCanvas": {
+    en: "Choose from Canvas…",
+    ja: "Canvasから選択…"
+  },
+  "geometryReferenceRetarget.canvasUnavailable": {
+    en: "nuinuiCAD: No compatible replacement could be verified on the current Canvas. You can still choose a replacement by name.",
+    ja: "nuinuiCAD: 現在の Canvas で置換可能な図形を確認できませんでした。名前からは引き続き選択できます。"
+  },
   "geometryReferenceRetarget.geometryDescription": {
     en: "{type} geometry",
     ja: "{type} ジオメトリ"
