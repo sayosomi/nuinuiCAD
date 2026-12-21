@@ -697,8 +697,18 @@ const moduleMoveRuntimeRefusal = (
     // Conversely, equal present values do not make different declarations
     // equivalent: changing one Style later must still affect the same figure.
     if (properties.some(([, property]) => property.winner && !property.winner.modifierSourceIdentity)) return null;
+    const colorRead = item.paintReads.color;
+    const mayUsePriorColor = colorRead !== undefined && colorRead.read.kind !== "geometryProperty";
+    const preceding = mayUsePriorColor ? item.previousColorPaints ?? [] : [];
+    const base = mayUsePriorColor ? item.colorBaseWinner : null;
+    if ((base && !base.modifierSourceIdentity) ||
+        preceding.some(({ winner }) => winner && !winner.modifierSourceIdentity)) return null;
+    // A none result can expose a prior paint or base: compare those
+    // suppliers too, still ignoring the owner Group of each Style.
+    const priorColor = mayUsePriorColor ? [base?.modifierSourceIdentity ?? null,
+      preceding.map(({ cell, winner }) => [cell, winner?.modifierSourceIdentity ?? null])] : null;
     return [item.activity, properties.map(([key, property]) =>
-      [key, property.value, property.winner?.modifierSourceIdentity ?? null]), item.scalarSources, item.paintReads];
+      [key, property.value, property.winner?.modifierSourceIdentity ?? null]), item.scalarSources, item.paintReads, priorColor];
   };
   const subtreeRuntimeIds = target.subtreeStatementIndices?.flatMap(index => {
     const id = before.statementMap?.statementIdByStatementIndex?.get(index);
