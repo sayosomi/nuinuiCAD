@@ -10401,6 +10401,13 @@ export const compileModuleScalarRuntime = ({
         ? context ? controlForContextScope(context, sourceScopeId) : sourceControls.get(sourceScopeId)
         : undefined;
       const frameOwnerIds = control?.ownerChain.filter(owner => owner.kind === "forGroup").map(owner => owner.ownerStatementId) ?? [];
+      const sourceStatement = declarationStatements[entry.sourceStatementIndex];
+      // The named copy's immutable value is consumed by its generated member
+      // drawables. If the enclosing branch is inactive, those consumers are
+      // not evaluated, so the shared copy value must not eagerly read inputs.
+      const conditionalNamedCopy = context !== undefined && entry.construction.kind === "transformCopy" &&
+        sourceStatement?.kind === "element" && sourceStatement.extractPart?.declaration === "transformCopy" &&
+        control?.ownerChain.some(owner => owner.kind === "conditionalBranch");
       let frameLocal = isLoopLocalGeometryValue(entry, declarationStatements);
       // Transparent reference exports inherit the caller's generated frame.
       // Their resolved leaf is already transported to every consuming target.
@@ -10409,7 +10416,7 @@ export const compileModuleScalarRuntime = ({
           moduleRuntimeContext?.documentFor(context.instanceDocumentId)?.statements ?? statements);
         context = context.parentKey ? contextsByKey.get(context.parentKey) : undefined;
       }
-      return capturedCarryGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence)) || frameLocal
+      return capturedCarryGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence)) || frameLocal || conditionalNamedCopy
         ? { ...entry, lazy: true, ...(frameOwnerIds.length ? { frameOwnerIds } : {}) } : entry;
     }),
     geometryCarryNextPrograms,

@@ -4364,6 +4364,7 @@ describe("VS Code production document lifecycle", () => {
           if (!rail || !homonym) throw Error("Missing distinct Rail occurrences");
           const startDraftPick = async () => {
             const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "started").length;
+            const revealsBeforeStart = panel!.reveal.mock.calls.length;
             const from = source.indexOf("<?>"), to = from + 3;
             const start = document.positionAt(from), end = document.positionAt(to);
             Object.assign(editor.selection, { anchor:start,active:end,start,end,isEmpty:false });
@@ -4372,6 +4373,13 @@ describe("VS Code production document lifecycle", () => {
             mocks.activeTabInput = new mocks.TabInputText(document.uri);
             await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
             await vi.waitFor(() => expect(toHost.filter(m => m.type === "referencePickResult" && m.status === "started")).toHaveLength(before + 1), {timeout:3000});
+            if (draftF12Probe === "pick-active" || draftF12Probe === "pick-active-segment") {
+              // Posting the start receipt is not the Host accepting it.
+              // The Host reveals the panel after its saved-graph check and
+              // installs the started-draft fence before revealing it.
+              await vi.waitFor(() => expect(panel!.reveal.mock.calls.slice(revealsBeforeStart))
+                .toContainEqual([vscode.ViewColumn.Beside, false]), { timeout: 3000 });
+            }
             viewport.focus();
           };
           const dismissDraftPick = async (escape: boolean, afterDelivery?: () => void) => {
@@ -9604,11 +9612,26 @@ describe("VS Code production document lifecycle", () => {
         else deliver(message);
         return Promise.resolve(true);
       });
+      const initialVersion = doc.version;
+      let initialFrame: Extract<VscodeToExtensionMessage, { type: "canvasFrameDrawn" }> | undefined;
+      let initialObservation: Extract<VscodeToExtensionMessage, { type: "canvasObservationPublication" }>["snapshot"] = null;
+      let markInitialCanvasReady!: () => void;
+      const initialCanvasReady = new Promise<void>(resolve => { markInitialCanvasReady = resolve; });
       const api: VscodeWebviewApi = { postMessage: message => {
         requests.push(message);
         const operation = handle(JSON.parse(JSON.stringify(message))).catch(error => { errors.push(error); });
         pending.add(operation);
-        void operation.then(() => pending.delete(operation));
+        void operation.then(() => {
+          pending.delete(operation);
+          if (message.type === "canvasFrameDrawn" && message.documentVersion === initialVersion) initialFrame = message;
+          if (message.type === "canvasObservationPublication" &&
+              (message.snapshot === null ? message.documentVersion : message.snapshot.documentVersion) === initialVersion) {
+            initialObservation = message.snapshot;
+          }
+          if (initialFrame && initialObservation?.isCurrent && !initialObservation.isStale &&
+              initialObservation.evaluationStatus === "ready" &&
+              initialFrame.evaluationRequestRevision === initialObservation.evaluationRequestRevision) markInitialCanvasReady();
+        });
       } };
       setVscodeWebviewApi(api);
       useCadDocumentStore.setState(initialCadDocumentState());
@@ -9625,7 +9648,20 @@ describe("VS Code production document lifecycle", () => {
         doc.setSourceText(text);
         emitDocumentChange(doc, reason, change ? [change] : undefined);
       });
-      await vi.waitFor(() => expect(requests).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: doc.version })));
+      // Source edits below require the warm frame that the real webview actually
+      // drew from the current evaluation, not merely an initial host reply.
+      let initialFrameTimeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const missingInitialFrame = new Promise<never>((_resolve, reject) => {
+          initialFrameTimeout = setTimeout(() => reject(new Error(
+            `Missing warm current Canvas frame: ${JSON.stringify({ initialVersion, initialFrame, initialObservation,
+              requests: requests.map(request => request.type), replies: replies.map(reply => reply.type), errors: errors.map(String) })}`
+          )), 8_000);
+        });
+        await Promise.race([initialCanvasReady, missingInitialFrame]);
+      } finally {
+        clearTimeout(initialFrameTimeout);
+      }
       const replace = async (oldText: string, text: string, reason?: number) => {
         const previous = doc.getText();
         const rangeOffset = previous.indexOf(oldText);
