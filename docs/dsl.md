@@ -257,6 +257,9 @@ uses its parent scope. A named call can use `instance Use[Guide] = Shape()`;
 that selector resolves in the caller and supplies presentation to descendants.
 Use the same Style selector list for named or anonymous drawables and groups.
 Applying a Style to an anonymous declaration does not give it a reference name.
+Write one property per line. The last property before the Style's closing brace
+may omit its comma, even with blank lines or comments before the brace.
+Other properties still require a comma.
 Drawing Profiles and legacy Style override blocks are removed from nui1.
 An inline `width` accepts a finite non-negative decimal pixel value with the required
 `px` suffix. `0px` (also `0.0px`) suppresses ordinary strokes while preserving

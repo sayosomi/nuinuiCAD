@@ -4,7 +4,9 @@
 
 `style` defines reusable drawing properties. Properties cascade independently
 from outer groups to inner groups and elements, with later assigned Styles
-overriding only the properties they provide.
+overriding only the properties they provide. Put one property on each line.
+A comma is required after every property except the last one before the
+Style's closing brace. Blank lines and comments may follow that last property.
 
 The common properties are:
 
