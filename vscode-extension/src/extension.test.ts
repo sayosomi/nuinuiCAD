@@ -37139,6 +37139,7 @@ describe("#2570 same-Group registered stage authority", () => {
 
   it.each([
     "move <?>(from: Prior, to: To)",
+    "move A(from: <?>, angleDeg: 90)",
     "mirrorMove <?>(axis1: Prior, axis2: To)",
     "edge [<?>, A#start](index: 0)"
   ])("does not widen grouped marker support to %s", async(raw) => {

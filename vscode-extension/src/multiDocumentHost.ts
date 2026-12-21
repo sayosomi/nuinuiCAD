@@ -2303,8 +2303,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const index = execution.statementMap.byElementId.get(id)?.statementIndex;
       return index === undefined ? undefined : execution.statementMap.statementIdByStatementIndex?.get(index);
     };
+    // Completion proves the authored operands of the admitted Pick shape.
+    // An omitted Move destination is not an authored second point.
     const stageInputs = operation?.kind === "extend" ? [operation.point]
-      : operation?.kind === "move" ? [operation.startPoint, operation.endPoint]
+      : operation?.kind === "move" ? [operation.startPoint, ...(operation.endPoint ? [operation.endPoint] : [])]
         : operation?.kind === "mirrorMove" ? [operation.axisPoint1, operation.axisPoint2] : [];
     if (stagePhase) {
       const authored = recipe && execution.statements[recipe.sourceStatementIndex];
