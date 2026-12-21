@@ -9589,26 +9589,26 @@ describe("VS Code production document lifecycle", () => {
       let holdCandidates = false;
       let heldCandidates: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyStaleCandidatesResult" }> | undefined;
       type StaleReply = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
-      const appliedNativeStaleReplies = new Set<StaleReply>();
-      const heldNativeStaleReplies: StaleReply[] = [];
-      let holdNativeStaleReplies = variant === "native pointer fallback delayed delivery";
+      const appliedStaleReplies = new Set<StaleReply>();
+      const heldStaleReplies: StaleReply[] = [];
+      let holdStaleReplies = variant === "native pointer fallback delayed delivery" || variant === "#2582 settled";
       const deliver = (message: ExtensionToVscodeMessage) => {
         const data = JSON.parse(JSON.stringify(message));
-        if (nativeBoundary && message.type === "rustEvaluationResponse" && message.staleIncarnationId) {
+        if (message.type === "rustEvaluationResponse" && message.staleIncarnationId) {
           // Posting a response to the webview is not equivalent to applying
           // it; an intervening stale-frame update may retire a pointer gesture.
           queueMicrotask(() => {
             void Promise.resolve(act(async () => {
               window.dispatchEvent(new MessageEvent("message", { data }));
-            })).then(() => { appliedNativeStaleReplies.add(message); }, error => { errors.push(error); });
+            })).then(() => { appliedStaleReplies.add(message); }, error => { errors.push(error); });
           });
         } else queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
       };
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         replies.push(message);
         if (holdCandidates && message.type === "canvasReferenceCopyStaleCandidatesResult") heldCandidates = message;
-        else if (holdNativeStaleReplies && message.type === "rustEvaluationResponse" && message.staleIncarnationId)
-          heldNativeStaleReplies.push(message);
+        else if (holdStaleReplies && message.type === "rustEvaluationResponse" && message.staleIncarnationId)
+          heldStaleReplies.push(message);
         else deliver(message);
         return Promise.resolve(true);
       });
@@ -9694,12 +9694,27 @@ describe("VS Code production document lifecycle", () => {
       } else {
         await changeSource(broken);
       }
-      await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
-        type: "rustEvaluationResponse", staleIncarnationId: expect.any(String)
-      })));
-      const oldPublication = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
-        message.status === "current" && message.canvasRuntime?.staleForCurrent);
-      if (oldPublication?.type !== "multiDocumentGraphPublication" || oldPublication.status !== "current") throw Error("missing stale frame");
+      const { oldPublication, staleReply } = await vi.waitFor(() => {
+        const oldPublication = replies.findLast(message => message.type === "multiDocumentGraphPublication" &&
+          message.status === "current" && message.documentVersion === doc.version && message.canvasRuntime?.staleForCurrent);
+        if (oldPublication?.type !== "multiDocumentGraphPublication" || oldPublication.status !== "current") {
+          throw new Error("Missing retained Canvas publication for the current Source");
+        }
+        const runtime = oldPublication.canvasRuntime!;
+        const staleIdentity = runtime.staleForCurrent!;
+        const request = requests.findLast(message => message.type === "rustEvaluationRequest" &&
+          message.canvasStaleGraphIdentity?.documentVersion === oldPublication.documentVersion &&
+          message.canvasStaleGraphIdentity.currentGraphRevision === staleIdentity.graphRevision &&
+          message.canvasStaleGraphIdentity.currentSourceRevision === staleIdentity.sourceRevision &&
+          message.canvasStaleGraphIdentity.oldGraphRevision === runtime.graphRevision &&
+          message.canvasStaleGraphIdentity.oldSourceRevision === runtime.rootSourceRevision);
+        if (request?.type !== "rustEvaluationRequest") throw new Error("Missing requested retained Canvas frame");
+        const staleReply = replies.findLast((message): message is StaleReply =>
+          message.type === "rustEvaluationResponse" && message.id === request.id &&
+          message.staleIncarnationId === request.canvasStaleGraphIdentity?.incarnationId);
+        if (!staleReply) throw new Error("Missing retained Canvas response");
+        return { oldPublication, staleReply };
+      });
       const oldElements = oldPublication.canvasRuntime!.preparedRustEvaluation.input.elements;
       const visible = oldElements.find(element => element.name === "Visible")!.id;
       const tip = oldElements.find(element => element.name === "Tip")!.id;
@@ -9763,29 +9778,22 @@ describe("VS Code production document lifecycle", () => {
       const candidateReplies = () => replies.filter(m => m.type === "canvasReferenceCopyStaleCandidatesResult");
       let firstPointerStarted = false;
       const startFirstPointer = async () => {
-        if (nativeBoundary) await vi.waitFor(() => {
-          const state = oldPublication.canvasRuntime!.staleForCurrent!;
-          const request = requests.findLast(message => message.type === "rustEvaluationRequest" &&
-            message.canvasStaleGraphIdentity?.documentVersion === doc.version &&
-            message.canvasStaleGraphIdentity.currentGraphRevision === state.graphRevision &&
-            message.canvasStaleGraphIdentity.currentSourceRevision === state.sourceRevision);
-          if (request?.type !== "rustEvaluationRequest") throw new Error("Missing requested retained Canvas frame");
-          const reply = replies.findLast((message): message is StaleReply =>
-            message.type === "rustEvaluationResponse" && message.id === request.id &&
-            message.staleIncarnationId === request.canvasStaleGraphIdentity?.incarnationId);
-          expect(reply && appliedNativeStaleReplies.has(reply)).toBe(true);
+        // The warm line stroke can predate the broken Source, and a posted
+        // Rust reply does not yet make the retained frame actionable.
+        await vi.waitFor(() => {
+          expect(appliedStaleReplies.has(staleReply)).toBe(true);
           expect(mounted!.container.querySelector("[data-stale-reference-copy-indicator='true']")).not.toBeNull();
         });
         firstPointerStarted = true;
         await click(editSlotCase ? 10.6 : 10, editSlotCase ? 19.9 : 20);
       };
       const firstPointer = startFirstPointer();
-      if (holdNativeStaleReplies) {
+      if (holdStaleReplies) {
         await Promise.resolve();
-        expect(heldNativeStaleReplies.length).toBeGreaterThan(0);
+        expect(heldStaleReplies).toContain(staleReply);
         expect(firstPointerStarted).toBe(false);
-        holdNativeStaleReplies = false;
-        for (const reply of heldNativeStaleReplies) deliver(reply);
+        holdStaleReplies = false;
+        for (const reply of heldStaleReplies) deliver(reply);
       }
       await firstPointer;
       if (variant === "#2582 outside" || variant === "#2582 gap" || variant === "#2582 undo") {

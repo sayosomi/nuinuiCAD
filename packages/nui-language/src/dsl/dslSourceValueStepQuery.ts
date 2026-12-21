@@ -30,7 +30,9 @@ import { parseRecordConstructorFields, type RecordConstructorFieldSemantic } fro
 import { parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { resolveParameterTargetAt } from "./dslParameterSpans";
-import { commonParameterDefinitionFor, findParameterDefinition, offsetLineSideParameterDefinition } from "../parameters/parameterDefinitions";
+import {
+  commonParameterDefinitionFor, findParameterDefinition, offsetLineSideParameterDefinition, polylineClosedParameterDefinition
+} from "../parameters/parameterDefinitions";
 import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { findNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
@@ -687,8 +689,10 @@ export const queryDslSourceValueStepIntent = (
           const key = argument.parameterKey ?? argument.arg;
           const token = logical.logicalText.slice(span.start, span.end);
           // Leave number tokens inside a gate expression to existing numeric Step.
-          if ((key === "enabled" || key === "visible") && (token === "false" || token === "true") &&
-              commonParameterDefinitionFor(key)?.kind === "boolean") {
+          const booleanDefinition = spec.elementType === "polyline" && key === polylineClosedParameterDefinition.key
+            ? polylineClosedParameterDefinition
+            : key === "enabled" || key === "visible" ? commonParameterDefinitionFor(key) : undefined;
+          if (booleanDefinition?.kind === "boolean" && (token === "false" || token === "true")) {
             return [{ attribute, choices: ["false", "true"] as readonly string[], prefix: "" }];
           }
 
