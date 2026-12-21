@@ -37455,6 +37455,12 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     }) : undefined;
     let heldVersion: number | undefined;
     let heldResponse: Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }> | undefined;
+    const takeHeldResponse = () => {
+      const response = heldResponse;
+      heldResponse = undefined;
+      heldVersion = undefined;
+      return response;
+    };
     const canvasFrameTrace = (version: number, history = toHost, outbound = toView) => {
       const publication = outbound.filter(message => message.type === "multiDocumentGraphPublication")
         .findLast(message => message.documentVersion === version);
@@ -38173,15 +38179,6 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       expect(editor.revealRange).not.toHaveBeenCalled();
       const edited = source.replace("A = lib::Neighbor(dy: 10)", "A = lib::Neighbor(dy: 65)")
         .replace("B = lib::Neighbor(dy: 65)", "B = lib::Neighbor(dy: 10)");
-      await act(async () => {
-        doc.setSourceText(edited);
-        doc.version += 1;
-        emitDocumentChange(doc);
-        await Promise.all([...pending]);
-      });
-      await vi.waitFor(expectCurrentFrame);
-      await expectExternal("B", 10);
-      await expectExternal("A", 65);
       const setSource = async (text: string) => {
         await act(async () => {
           doc.setSourceText(text);
@@ -38190,6 +38187,32 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           await Promise.all([...pending]);
         });
       };
+      // Publication of the swapped instances can precede delivery of the
+      // native response. Hold and release that real response inside act so
+      // React has committed its frame before the next real pointer action.
+      const swapVersion = doc.version + 1;
+      heldVersion = swapVersion;
+      await setSource(edited);
+      const swapResponse = await vi.waitFor(() => {
+        const trace = canvasFrameTrace(swapVersion);
+        const response = heldResponse;
+        if (!response || !trace.graph || trace.accepted ||
+          !trace.replies.some(reply => reply.id === response.id && reply.held)) {
+          throw Error(`Canvas v${swapVersion} not waiting on the swapped-instance response: ${JSON.stringify(trace)}`);
+        }
+        expect(trace.frame?.documentVersion).toBe(swapVersion - 1);
+        return response;
+      });
+      expect(takeHeldResponse()).toBe(swapResponse);
+      await act(async () => { deliverToView(swapResponse); });
+      await vi.waitFor(() => {
+        const trace = canvasFrameTrace(swapVersion);
+        expect(trace.stage, JSON.stringify(trace)).toBe("drawn");
+        expect(trace.accepted?.rustRequestId).toBe(swapResponse.id);
+        expectCurrentFrame();
+      });
+      await expectExternal("B", 10);
+      await expectExternal("A", 65);
       const priorFrame = toHost.findLast(message => message.type === "canvasFrameDrawn");
       if (!priorFrame) throw Error("Missing preceding visible frame");
       const hiddenVersion = doc.version + 1;
@@ -38234,9 +38257,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         expect(trace.frame, JSON.stringify(trace)).toEqual(priorFrame);
       });
       await noOldHit();
-      const response = heldResponse;
-      heldResponse = undefined;
-      heldVersion = undefined;
+      const response = takeHeldResponse();
       if (!response) throw Error("Missing held Rust response");
       await act(async () => { deliverToView(response); });
       await vi.waitFor(() => {
