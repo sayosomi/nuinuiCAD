@@ -49,7 +49,7 @@ describe("DSL nui 1 element serializer", () => {
   it("serializes all element types from their registry construction", () => {
     for (const [type, category, construction] of calls) {
       const original = minimal(type);
-      const element = original.type === "text" ? { ...original, angleDeg: 30 } : original;
+      const element = original.type === "text" ? { ...original, angleDeg: 30, anchorPosition: "bottomRight" as const } : original;
       const block = serializeElementStatementBlock(element, documentDslRefs([...referenceElements, element]));
       const spec = constructionForElementType(type);
 
