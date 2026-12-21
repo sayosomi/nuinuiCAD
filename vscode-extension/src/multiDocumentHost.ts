@@ -2521,7 +2521,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     document: vscode.TextDocument
   ): Promise<Pick<VscodeMultiDocumentLanguageSemanticSnapshot,
     "sourceDocumentUri" | "sourceRevision" | "sourceText" | "compiled"
-  > | null> {
+  > & { verifyCurrentGraph: () => Promise<boolean> } | null> {
     const current = await this.currentRootSemanticStateFor(document);
     if (!current?.isCurrent()) return null;
     const { documentId, documentUri, graph, compiled, normalizedSource, sourceRevision } = current;
@@ -2533,7 +2533,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         compiled.moduleRuntimeContext?.graph === graph &&
         compiled.moduleRuntimeContext.rootDocumentId === documentId
       ));
-    if (exact) return { sourceDocumentUri: documentUri, sourceRevision, sourceText: normalizedSource, compiled };
+    const verifyCurrentGraph = async () => current.isCurrent() &&
+      (graph.dependencyFingerprints.size === 0 || await this.savedGraphSourcesCurrent(graph, current.isCurrent, { observeOnly: true })) &&
+      current.isCurrent();
+    if (exact) return { sourceDocumentUri: documentUri, sourceRevision, sourceText: normalizedSource, compiled, verifyCurrentGraph };
 
     const tolerantCompiler = this.options.completionSemanticRootCompiler;
     if (!tolerantCompiler) return null;
@@ -2552,7 +2555,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       tolerant.spans.sourceMap.source !== normalizedSource ||
       tolerant.spans.sourceMap.sourceRevision !== sourceRevision
     ) return null;
-    return { sourceDocumentUri: documentUri, sourceRevision, sourceText: normalizedSource, compiled: tolerant };
+    return { sourceDocumentUri: documentUri, sourceRevision, sourceText: normalizedSource, compiled: tolerant, verifyCurrentGraph };
   }
 
   private currentRootSemanticStateFor(document: vscode.TextDocument): Promise<RootConsumerSnapshot | null> {

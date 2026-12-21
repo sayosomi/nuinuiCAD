@@ -149,6 +149,8 @@ export type DslCompletionCandidate = {
   detail?: string;
   identity?: string;
   documentation?: ModuleDocumentation;
+  /** A typed Module argument's public-member qualifier, not a complete value. */
+  moduleArgumentInstanceHead?: true;
   /** Authored construction inputs are source-only, not evaluated properties. */
   authoredNumericInput?: "namespace" | "argument";
   /** Canonical source spelling when a semantic label requires quoting or qualification. */
@@ -441,7 +443,8 @@ const moduleCandidate = (candidate: ModuleCompletionCandidate): DslCompletionCan
   label: candidate.label,
   ...(candidate.detail ? { detail: candidate.detail } : {}),
   ...(candidate.identity ? { identity: candidate.identity } : {}),
-  ...(candidate.sourceText ? { sourceText: candidate.sourceText } : {})
+  ...(candidate.sourceText ? { sourceText: candidate.sourceText } : {}),
+  ...(candidate.moduleArgumentInstanceHead ? { moduleArgumentInstanceHead: true } : {})
 });
 
 const uniqueCandidates = (candidates: readonly DslCompletionCandidate[]) => {
@@ -2540,7 +2543,8 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     // namespace outside it so only the member prefix is ranked/replaced.
     logicalRange.from += "input.".length;
   }
-  if (candidates.some((candidate) => candidate.authoredNumericInput) ||
+  if (candidates.some(candidate => candidate.moduleArgumentInstanceHead) ||
+      candidates.some((candidate) => candidate.authoredNumericInput) ||
       (context.kind === "parameter" && stagedAuthoredReferenceRoles && context.parameter.definition.kind === "lineEndpointReference") ||
       (context.kind === "elementParameter" && (context.authoredGeometrySelectors || context.authoredMemberAccess)) ||
       (context.kind === "moduleQualifiedMember" && context.authoredModuleMember)) {

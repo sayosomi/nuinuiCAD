@@ -160,29 +160,30 @@ export const createNuiCompletionProvider = (
       // Prefix-filtered results must be re-queried as the native prefix changes.
       return result.category === "layerReference" ? new vscode.CompletionList(items, true) : items;
     };
-    const provideFor = (querySource: SourceSnapshot, semanticSource?: Parameters<typeof queryDslCompletion>[0]["semantic"]) => {
-      if (!semanticSource) {
-        const result = session.completion(normalizedOffsetAt(normalizedSource, position));
-        return projectResult(querySource, result);
-      }
-      const result = queryDslCompletion({
-        source: querySource,
-        position: normalizedOffsetAt(querySource.normalizedSource, position),
-        semantic: semanticSource
-      });
-      return projectResult(querySource, result);
-    };
-
     const multiDocument = activeVscodeMultiDocumentHost();
     if (!multiDocument) {
       const result = session.completion(normalizedOffsetAt(normalizedSource, position));
       return projectResult(source, result);
     }
-    return multiDocument.completionSemanticSnapshotFor(document).then((snapshot) => {
-      if (document.getText() !== rawSource || document.version !== documentVersion || session.getSourceRevision() !== source.sourceRevision) return [];
-      return snapshot && snapshot.sourceText === normalizedSource && snapshot.sourceRevision === source.sourceRevision
-        ? provideFor({ normalizedSource: snapshot.sourceText, sourceRevision: snapshot.sourceRevision }, snapshot)
-        : provideFor(source);
+    return multiDocument.completionSemanticSnapshotFor(document).then(async (snapshot) => {
+      const sourceIsCurrent = () => document.getText() === rawSource && document.version === documentVersion &&
+        session.getSourceRevision() === source.sourceRevision;
+      if (!sourceIsCurrent()) return [];
+      if (!snapshot || snapshot.sourceText !== normalizedSource || snapshot.sourceRevision !== source.sourceRevision) {
+        return projectResult(source, session.completion(normalizedOffsetAt(normalizedSource, position)));
+      }
+      const querySource = { normalizedSource: snapshot.sourceText, sourceRevision: snapshot.sourceRevision };
+      const result = queryDslCompletion({
+        source: querySource,
+        position: normalizedOffsetAt(querySource.normalizedSource, position),
+        semantic: snapshot
+      });
+      const typedMember = result?.context.kind === "moduleQualifiedMember" &&
+        result.context.authoredModuleMember && result.context.argumentIndex !== undefined &&
+        /^[\p{L}\p{N}_]+$/u.test(result.context.qualifiedInstanceName);
+      const typedHead = result?.candidates.some(candidate => candidate.moduleArgumentInstanceHead);
+      if ((typedMember || typedHead) && !(await snapshot.verifyCurrentGraph())) return [];
+      return sourceIsCurrent() ? projectResult(querySource, result) : [];
     });
   }
 });

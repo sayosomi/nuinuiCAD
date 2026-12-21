@@ -94,7 +94,9 @@ export type ModuleCompletionCandidate = {
   label: string;
   detail?: string;
   identity?: string;
-  /** Canonical source spelling for literals with a distinct source marker. */
+  /** Instance qualifier admitted by a typed Module argument. */
+  moduleArgumentInstanceHead?: true;
+  /** Canonical source spelling for a distinct marker or qualifier. */
   sourceText?: string;
 };
 
@@ -1472,6 +1474,65 @@ const moduleScalarExpectedType = (
   return context?.kind === "operand" ? context.expectedType ?? rootType : rootType;
 };
 
+const isStaticModuleArgumentCompletionOwner = (compiled: CompiledDslDocument, statementIndex: number) => {
+  for (let edge = compiled.statements[statementIndex]?.enclosing; edge;) {
+    if (edge.branch !== "then") return false;
+    const parent = compiled.statements[edge.statementIndex];
+    if (parent?.kind === "moduleDefinition" || parent?.kind === "example") return !parent.enclosing;
+    if (parent?.kind !== "group") return false;
+    edge = parent.enclosing;
+  }
+  return true;
+};
+
+const priorArgumentInstance = (
+  compiled: CompiledDslDocument,
+  statementIndex: number,
+  name: string,
+  request: ModuleCompletionRequest
+) => {
+  const result = visibleLookup(compiled, statementIndex, name, request.scopeId, request.sourceOrderIndex)?.lookup;
+  return result?.kind === "resolved" && result.declaration.kind === "moduleInstance" &&
+    result.declaration.statementIndex < (request.sourceOrderIndex ?? statementIndex) ? result.declaration : null;
+};
+
+const moduleArgumentInstanceHeads = (
+  compiled: CompiledDslDocument,
+  statementIndex: number,
+  argumentIndex: number,
+  request: ModuleCompletionRequest
+): ModuleCompletionCandidate[] => {
+  const span = request.argumentValueSpan;
+  const text = request.liveStatementText;
+  if (!span || text === undefined || !isStaticModuleArgumentCompletionOwner(compiled, statementIndex)) return [];
+  // Do not replace a receiver inside an expression, selector, or scoped path.
+  const form = /^([\p{L}\p{N}_]*)(\.([\p{L}\p{N}_]*))?(?=\s*(?:[,)]|$))/u.exec(text.slice(span.start));
+  if (!form || span.end > span.start + form[1]!.length) return [];
+  const prefix = text.slice(span.start, span.end).toLowerCase();
+  const names = new Set(compiled.sourceLexicalNamespace?.allDeclarations
+    .filter(entry => entry.kind === "moduleInstance" && entry.name.toLowerCase().startsWith(prefix))
+    .map(entry => entry.name));
+  const results: ModuleCompletionCandidate[] = [];
+  for (const name of names) {
+    const declaration = priorArgumentInstance(compiled, statementIndex, name, request);
+    if (!declaration || !isStaticModuleArgumentCompletionOwner(compiled, declaration.statementIndex)) continue;
+    const instance = compiled.moduleSemanticAnalysis?.instancesByStatementId.get(declaration.statementId);
+    if (!instance || instance.calleeResolution !== "resolved") continue;
+    const members = qualifiedMemberCompletions(compiled, statementIndex, {
+      ...request, kind: "qualifiedMember", argumentIndex, logicalCursorPosition: undefined,
+      qualifiedInstanceName: name, authoredModuleMember: true
+    });
+    // Reuse the member query's type and visibility rules. Keep a typed member
+    // suffix in place rather than replacing it with a second qualification.
+    if (!members.length || (form[3] && !members.some(member => member.label.startsWith(form[3]!)))) continue;
+    results.push({
+      kind: "module", label: name + ".", sourceText: form[2] ? name : name + ".",
+      identity: declaration.statementId, moduleArgumentInstanceHead: true
+    });
+  }
+  return results;
+};
+
 const moduleArgumentValues = (compiled: CompiledDslDocument, statementIndex: number, argumentIndex: number, request: ModuleCompletionRequest): ModuleCompletionCandidate[] => {
   const parameterType = moduleArgumentParameterType(compiled, statementIndex, argumentIndex, request);
   if (scalarWordKindAtRequest(request) === "choiceLiteral" && parameterType?.kind !== "choice") return [];
@@ -1479,11 +1540,14 @@ const moduleArgumentValues = (compiled: CompiledDslDocument, statementIndex: num
   if (arrayContext) return geometryArrayCandidates(compiled, statementIndex, arrayContext, request);
   const slot = moduleArgumentParameterSlot(compiled, statementIndex, argumentIndex, request);
   if (slot?.recordTypeIdentity) return recordCompletions(compiled, statementIndex, slot.recordTypeIdentity, request);
-  if (parameterType?.kind === "point") return geometryCompletions(compiled, statementIndex, "point", request);
+  const heads = slot && parameterType ? moduleArgumentInstanceHeads(compiled, statementIndex, argumentIndex, request) : [];
+  if (heads.some(head => head.sourceText !== head.label)) return heads;
+  if (parameterType?.kind === "point") return [...geometryCompletions(compiled, statementIndex, "point", request), ...heads];
   const geometryInterfaceType = moduleGeometryInterfaceTypeOf(parameterType);
-  return geometryInterfaceType
+  const ordinary = geometryInterfaceType
     ? geometryInterfaceCompletions(compiled, statementIndex, geometryInterfaceType, request)
     : scalarCompletions(compiled, statementIndex, moduleScalarExpectedType(parameterType, argumentIndex, request), request);
+  return [...ordinary, ...heads];
 };
 
 const deferredInstanceIdOf = (target: ModuleScalarSourceTarget | ModuleGeometrySourceTarget | ModuleGeometryPropertySourceTarget | null) =>
@@ -1728,6 +1792,11 @@ const sourceQualifiedGeometryArrayCandidates = (
 const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementIndex: number, request: ModuleCompletionRequest): ModuleCompletionCandidate[] => {
   const analysis = compiled.moduleSemanticAnalysis;
   if (!analysis) return [];
+  // Bare instance heads and their continuation must agree on the same
+  // lexical instance. Qualified receiver forms have their own resolution.
+  if (request.argumentIndex !== undefined && request.authoredModuleMember && request.qualifiedInstanceName &&
+      /^[\p{L}\p{N}_]+$/u.test(request.qualifiedInstanceName) &&
+      !priorArgumentInstance(compiled, statementIndex, request.qualifiedInstanceName, request)) return [];
   const context = qualifiedMemberContextAt(compiled, statementIndex, request);
   const semanticInstanceStatementId = context?.instanceStatementId ?? stableQualifiedInstanceIdAt(compiled, statementIndex, request);
   const instanceStatementId = semanticInstanceStatementId ?? (() => {
