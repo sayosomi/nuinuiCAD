@@ -2457,6 +2457,7 @@ fn transformation_plan_dependency_available(
 fn transformation_recipe_plan_ready(
     recipe_index: usize,
     is_move: bool,
+    skipped: bool,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
     state: &EvaluationState,
     completion: &ElementCompletionFacts<'_>,
@@ -2519,47 +2520,52 @@ fn transformation_recipe_plan_ready(
     if !predecessors_ready {
         return false;
     }
-    if plan
-        .get("geometryValuePrerequisites")
-        .and_then(Value::as_array)
-        .is_some_and(|occurrences| {
-            occurrences.iter().any(|occurrence| {
-                geometry_value_runtime::decode_geometry_value_occurrence_payload(occurrence)
-                    .ok()
-                    .map_or(true, |occurrence| {
-                        !state.computed_geometry_values.contains_key(&occurrence)
-                            && !state.lazy_geometry_value_programs.contains_key(&occurrence)
-                    })
+    if !skipped
+        && plan
+            .get("geometryValuePrerequisites")
+            .and_then(Value::as_array)
+            .is_some_and(|occurrences| {
+                occurrences.iter().any(|occurrence| {
+                    geometry_value_runtime::decode_geometry_value_occurrence_payload(occurrence)
+                        .ok()
+                        .map_or(true, |occurrence| {
+                            !state.computed_geometry_values.contains_key(&occurrence)
+                                && !state.lazy_geometry_value_programs.contains_key(&occurrence)
+                        })
+                })
             })
-        })
     {
         return false;
     }
-    let scalar_prerequisites_ready = plan
-        .get("scalarPrerequisites")
-        .and_then(Value::as_array)
-        .map(|binding_ids| {
-            binding_ids.iter().all(|binding_id| {
-                let Some(binding_id) = binding_id.as_str() else {
-                    return false;
-                };
-                scalar_binding_resolver.is_some_and(|resolver| {
-                    match resolver.resolve_binding(binding_id, state) {
-                        ScalarEvaluation::Ok { .. } => true,
-                        ScalarEvaluation::Error { issue_code, .. } => {
-                            issue_code != "evaluation-binding-unavailable"
+    let scalar_prerequisites_ready = skipped
+        || plan
+            .get("scalarPrerequisites")
+            .and_then(Value::as_array)
+            .map(|binding_ids| {
+                binding_ids.iter().all(|binding_id| {
+                    let Some(binding_id) = binding_id.as_str() else {
+                        return false;
+                    };
+                    scalar_binding_resolver.is_some_and(|resolver| {
+                        match resolver.resolve_binding(binding_id, state) {
+                            ScalarEvaluation::Ok { .. } => true,
+                            ScalarEvaluation::Error { issue_code, .. } => {
+                                issue_code != "evaluation-binding-unavailable"
+                            }
                         }
-                    }
+                    })
                 })
             })
-        })
-        .unwrap_or(true);
+            .unwrap_or(true);
     if !scalar_prerequisites_ready {
         return false;
     }
     ["prerequisites", "argumentDependencies"]
         .iter()
         .all(|field| {
+            if skipped && *field == "argumentDependencies" {
+                return true;
+            }
             plan.get(*field)
                 .and_then(Value::as_array)
                 .map(|dependencies| {
@@ -2762,7 +2768,43 @@ impl TransformationInspection {
 struct TransformationDispatch<'a> {
     candidate_recipe_indices: Option<&'a HashSet<usize>>,
     scope: Option<&'a HashMap<ElementId, ElementId>>,
+    conditional_group_states: Option<&'a HashMap<ElementId, Option<&'static str>>>,
     inspection: Option<&'a mut TransformationInspection>,
+}
+
+#[derive(PartialEq)]
+enum TransformationGuard {
+    Active,
+    Skipped,
+    Waiting,
+}
+
+fn transformation_guard(
+    recipe: &Value,
+    conditional_group_states: Option<&HashMap<ElementId, Option<&'static str>>>,
+    scope: Option<&HashMap<ElementId, ElementId>>,
+) -> TransformationGuard {
+    if let Some(guards) = recipe
+        .get("runtimeConditionalGuards")
+        .and_then(Value::as_array)
+    {
+        for guard in guards {
+            let Some(controller) = guard.get("controllerId").and_then(Value::as_str) else {
+                return TransformationGuard::Waiting;
+            };
+            let runtime_id = scope
+                .and_then(|scope| scope.get(controller))
+                .map_or(controller, String::as_str);
+            let Some(active) = conditional_group_states.and_then(|states| states.get(runtime_id))
+            else {
+                return TransformationGuard::Waiting;
+            };
+            if active.is_none() || *active != guard.get("branch").and_then(Value::as_str) {
+                return TransformationGuard::Skipped;
+            }
+        }
+    }
+    TransformationGuard::Active
 }
 
 fn record_transformation_checkpoint(
@@ -2777,6 +2819,11 @@ fn record_transformation_checkpoint(
     state.transformation_stage_geometry.insert(key, geometry);
 }
 
+enum TransformationInvocation<'a> {
+    Active(Option<&'a mut TransformationInspection>),
+    Skipped,
+}
+
 fn execute_transformation_invocation(
     recipe: &Value,
     recipe_index: usize,
@@ -2784,15 +2831,9 @@ fn execute_transformation_invocation(
     numeric_entries_by_element_id: &HashMap<ElementId, Vec<ValidatedNumericBinding>>,
     scalar_binding_resolver: Option<&dyn ScalarDocumentBindingResolver>,
     state: &mut EvaluationState,
-    inspection: Option<&mut TransformationInspection>,
+    invocation: TransformationInvocation<'_>,
 ) {
     let recipe_id = recipe.get("id").and_then(Value::as_str).unwrap_or_default();
-    let selected = inspection.filter(|request| request.selector.recipe_id == recipe_id);
-    let selected = selected.and_then(|request| {
-        request.attempts = request.attempts.saturating_add(1);
-        request.committed = None;
-        (request.attempts == 1).then_some(request)
-    });
     if targets.is_empty() {
         return;
     }
@@ -2848,179 +2889,200 @@ fn execute_transformation_invocation(
     for (id, input) in inputs {
         state.computed_geometry.insert(id, input);
     }
-    let Some(raw_synthetic) = transformation_synthetic_element(recipe, targets) else {
-        return;
-    };
-    let error_count_before = state.errors.len();
-    let source_order = recipe
-        .get("runtimeSourceOrder")
-        .or_else(|| recipe.get("sourceStatementIndex"))
-        .and_then(Value::as_u64)
-        .map(|order| order as usize);
-    let selection = selected.filter(|request| {
-        let selector = &request.selector;
-        let Some(source_targets) = recipe.get("targets").and_then(Value::as_array) else {
-            return false;
-        };
-        let mut authored = drawable_provenance(state);
-        recipe.get("construction").and_then(Value::as_str) == Some(selector.construction.as_str())
-            && recipe.pointer("/operation/kind").and_then(Value::as_str)
-                == Some(selector.construction.as_str())
-            && recipe.get("enabled").and_then(Value::as_bool) == Some(true)
-            && recipe.get("sourceStatementId").and_then(Value::as_str)
-                == Some(selector.source_statement_id.as_str())
-            && recipe.get("sourceStatementIndex").and_then(Value::as_u64)
-                == Some(selector.source_statement_index as u64)
-            && source_order == Some(selector.source_order)
-            && recipe.get("stageName").and_then(Value::as_str) == Some(selector.stage_name.as_str())
-            && recipe
-                .get("recipeOwnerPath")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty)
-            && recipe.get("runtimeInstancePath").is_none()
-            && source_targets.len() == selector.targets.len()
-            && targets.len() == selector.targets.len()
-            && selector
-                .targets
-                .iter()
-                .zip(source_targets)
-                .zip(targets)
-                .all(|((requested, source), target)| {
-                    let owner = requested.owner_id.as_str();
-                    source.get("ownerId").and_then(Value::as_str) == Some(owner)
-                        && source
-                            .get("stagePath")
-                            .and_then(Value::as_array)
-                            .is_some_and(Vec::is_empty)
-                        && source.get("occurrenceIndex").is_none()
-                        && source.get("endpointKey").and_then(Value::as_str)
-                            == requested.endpoint_key.as_deref()
-                        && target.owner_id == owner
-                        && target.runtime_owner_id == owner
-                        && target.stage_path.is_empty()
-                        && target.endpoint_key == requested.endpoint_key
-                        && authored(owner)
-                        && offset_paths::is_line_like_geometry(state.computed_geometry.get(owner))
-                })
-    });
     let mut observed = None;
-    let scalar_materialized = if let Some(entries) = numeric_entries_by_element_id.get(recipe_id) {
-        let materialized_module = recipe
-            .get("runtimeInstancePath")
-            .and_then(Value::as_array)
-            .is_some_and(|path| !path.is_empty());
-        let measurements_only = materialized_module
-            && !entries.is_empty()
-            && entries
-                .iter()
-                .all(ValidatedNumericBinding::is_binding_free_direct_path_distance);
-        let empty_resolver = geometry_value_runtime::EmptyBindingResolver;
-        // This binding-free expression needs geometry stages, not a
-        // canonical scalar-program resolver.
-        let resolver = scalar_binding_resolver.or_else(|| {
-            measurements_only.then_some(&empty_resolver as &dyn ScalarDocumentBindingResolver)
+    let mut selection = None;
+    let mut kernel_committed = false;
+    if let TransformationInvocation::Active(inspection) = invocation {
+        let selected = inspection.filter(|request| request.selector.recipe_id == recipe_id);
+        let selected = selected.and_then(|request| {
+            request.attempts = request.attempts.saturating_add(1);
+            request.committed = None;
+            (request.attempts == 1).then_some(request)
         });
-        let Some(resolver) = resolver else {
-            state.errors.push(geometry_error(
-                &raw_synthetic,
-                "transformation numeric bindings require the compiled scalar binding resolver"
-                    .to_owned(),
-            ));
-            for (id, previous) in &original {
-                if let Some(previous) = previous {
-                    state.computed_geometry.insert(id.clone(), previous.clone());
-                } else {
-                    state.computed_geometry.remove(id);
-                }
-            }
+
+        let Some(raw_synthetic) = transformation_synthetic_element(recipe, targets) else {
             return;
         };
-        let materialized = if let Some(request) = selection.as_ref() {
-            apply_numeric_bindings_for_transformation_inspection(
-                &raw_synthetic,
-                entries,
-                resolver,
-                source_order,
-                state,
-                &request.selector,
-                &mut observed,
-            )
-        } else if materialized_module
-            && entries
-                .iter()
-                .any(ValidatedNumericBinding::is_binding_free_direct_path_distance)
+        let error_count_before = state.errors.len();
+        let source_order = recipe
+            .get("runtimeSourceOrder")
+            .or_else(|| recipe.get("sourceStatementIndex"))
+            .and_then(Value::as_u64)
+            .map(|order| order as usize);
+        selection = selected.filter(|request| {
+            let selector = &request.selector;
+            let Some(source_targets) = recipe.get("targets").and_then(Value::as_array) else {
+                return false;
+            };
+            let mut authored = drawable_provenance(state);
+            recipe.get("construction").and_then(Value::as_str)
+                == Some(selector.construction.as_str())
+                && recipe.pointer("/operation/kind").and_then(Value::as_str)
+                    == Some(selector.construction.as_str())
+                && recipe.get("enabled").and_then(Value::as_bool) == Some(true)
+                && recipe.get("sourceStatementId").and_then(Value::as_str)
+                    == Some(selector.source_statement_id.as_str())
+                && recipe.get("sourceStatementIndex").and_then(Value::as_u64)
+                    == Some(selector.source_statement_index as u64)
+                && source_order == Some(selector.source_order)
+                && recipe.get("stageName").and_then(Value::as_str)
+                    == Some(selector.stage_name.as_str())
+                && recipe
+                    .get("recipeOwnerPath")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+                && recipe.get("runtimeInstancePath").is_none()
+                && source_targets.len() == selector.targets.len()
+                && targets.len() == selector.targets.len()
+                && selector
+                    .targets
+                    .iter()
+                    .zip(source_targets)
+                    .zip(targets)
+                    .all(|((requested, source), target)| {
+                        let owner = requested.owner_id.as_str();
+                        source.get("ownerId").and_then(Value::as_str) == Some(owner)
+                            && source
+                                .get("stagePath")
+                                .and_then(Value::as_array)
+                                .is_some_and(Vec::is_empty)
+                            && source.get("occurrenceIndex").is_none()
+                            && source.get("endpointKey").and_then(Value::as_str)
+                                == requested.endpoint_key.as_deref()
+                            && target.owner_id == owner
+                            && target.runtime_owner_id == owner
+                            && target.stage_path.is_empty()
+                            && target.endpoint_key == requested.endpoint_key
+                            && authored(owner)
+                            && offset_paths::is_line_like_geometry(
+                                state.computed_geometry.get(owner),
+                            )
+                    })
+        });
+
+        let scalar_materialized = if let Some(entries) =
+            numeric_entries_by_element_id.get(recipe_id)
         {
-            let recipe_position = recipe
-                .get("runtimeSourceOrder")
-                .or_else(|| recipe.get("sourceStatementIndex"))
-                .and_then(Value::as_f64);
-            apply_numeric_bindings_at_recipe_position(
-                &raw_synthetic,
-                entries,
-                resolver,
-                source_order,
-                recipe_position,
-                state,
-            )
-        } else {
-            apply_numeric_bindings(&raw_synthetic, Some(entries), resolver, source_order, state)
-        };
-        match materialized {
-            Ok(materialized) => materialized,
-            Err(errors) => {
-                state.errors.extend(errors);
-                for target in targets {
-                    let id = &target.runtime_owner_id;
-                    if target.stage_path.is_empty() || target.stage_path == ["final".to_owned()] {
-                        state.computed_geometry.remove(id);
-                    } else if let Some(previous) = original.get(id).and_then(Option::as_ref) {
+            let materialized_module = recipe
+                .get("runtimeInstancePath")
+                .and_then(Value::as_array)
+                .is_some_and(|path| !path.is_empty());
+            let measurements_only = materialized_module
+                && !entries.is_empty()
+                && entries
+                    .iter()
+                    .all(ValidatedNumericBinding::is_binding_free_direct_path_distance);
+            let empty_resolver = geometry_value_runtime::EmptyBindingResolver;
+            // This binding-free expression needs geometry stages, not a
+            // canonical scalar-program resolver.
+            let resolver = scalar_binding_resolver.or_else(|| {
+                measurements_only.then_some(&empty_resolver as &dyn ScalarDocumentBindingResolver)
+            });
+            let Some(resolver) = resolver else {
+                state.errors.push(geometry_error(
+                    &raw_synthetic,
+                    "transformation numeric bindings require the compiled scalar binding resolver"
+                        .to_owned(),
+                ));
+                for (id, previous) in &original {
+                    if let Some(previous) = previous {
                         state.computed_geometry.insert(id.clone(), previous.clone());
                     } else {
                         state.computed_geometry.remove(id);
                     }
                 }
                 return;
-            }
-        }
-    } else {
-        raw_synthetic
-    };
-    let synthetic = materialize_transformation_value(&scalar_materialized, state);
-    let kernel_committed = if recipe
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
-    {
-        let local_variables = (HashMap::new(), HashMap::new());
-        match recipe.get("construction").and_then(Value::as_str) {
-            Some("edge") => evaluate_edge_with_commit(&synthetic, &local_variables, state),
-            Some("extend") => evaluate_extend_trim_with_commit(&synthetic, &local_variables, state),
-            Some("move") => evaluate_move_with_commit(&synthetic, &local_variables, state),
-            Some("mirrorMove") => {
-                evaluate_symmetric_move_with_commit(&synthetic, &local_variables, state)
-            }
-            Some("reverse") => {
-                evaluate_path_reverse(&synthetic, state);
-                false
-            }
-            _ => false,
-        }
-    } else {
-        false
-    };
-    if state.errors.len() != error_count_before {
-        let is_move = recipe.get("construction").and_then(Value::as_str) == Some("move");
-        for target in targets {
-            let id = &target.runtime_owner_id;
-            if is_move && target.stage_path.is_empty() {
-                state.computed_geometry.remove(id);
-            } else if let Some(previous) = original.get(id).and_then(Option::as_ref) {
-                state.computed_geometry.insert(id.clone(), previous.clone());
+            };
+            let materialized = if let Some(request) = selection.as_ref() {
+                apply_numeric_bindings_for_transformation_inspection(
+                    &raw_synthetic,
+                    entries,
+                    resolver,
+                    source_order,
+                    state,
+                    &request.selector,
+                    &mut observed,
+                )
+            } else if materialized_module
+                && entries
+                    .iter()
+                    .any(ValidatedNumericBinding::is_binding_free_direct_path_distance)
+            {
+                let recipe_position = recipe
+                    .get("runtimeSourceOrder")
+                    .or_else(|| recipe.get("sourceStatementIndex"))
+                    .and_then(Value::as_f64);
+                apply_numeric_bindings_at_recipe_position(
+                    &raw_synthetic,
+                    entries,
+                    resolver,
+                    source_order,
+                    recipe_position,
+                    state,
+                )
             } else {
-                state.computed_geometry.remove(id);
+                apply_numeric_bindings(&raw_synthetic, Some(entries), resolver, source_order, state)
+            };
+            match materialized {
+                Ok(materialized) => materialized,
+                Err(errors) => {
+                    state.errors.extend(errors);
+                    for target in targets {
+                        let id = &target.runtime_owner_id;
+                        if target.stage_path.is_empty() || target.stage_path == ["final".to_owned()]
+                        {
+                            state.computed_geometry.remove(id);
+                        } else if let Some(previous) = original.get(id).and_then(Option::as_ref) {
+                            state.computed_geometry.insert(id.clone(), previous.clone());
+                        } else {
+                            state.computed_geometry.remove(id);
+                        }
+                    }
+                    return;
+                }
             }
+        } else {
+            raw_synthetic
+        };
+        let synthetic = materialize_transformation_value(&scalar_materialized, state);
+        kernel_committed = if recipe
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+        {
+            let local_variables = (HashMap::new(), HashMap::new());
+            match recipe.get("construction").and_then(Value::as_str) {
+                Some("edge") => evaluate_edge_with_commit(&synthetic, &local_variables, state),
+                Some("extend") => {
+                    evaluate_extend_trim_with_commit(&synthetic, &local_variables, state)
+                }
+                Some("move") => evaluate_move_with_commit(&synthetic, &local_variables, state),
+                Some("mirrorMove") => {
+                    evaluate_symmetric_move_with_commit(&synthetic, &local_variables, state)
+                }
+                Some("reverse") => {
+                    evaluate_path_reverse(&synthetic, state);
+                    false
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if state.errors.len() != error_count_before {
+            let is_move = recipe.get("construction").and_then(Value::as_str) == Some("move");
+            for target in targets {
+                let id = &target.runtime_owner_id;
+                if is_move && target.stage_path.is_empty() {
+                    state.computed_geometry.remove(id);
+                } else if let Some(previous) = original.get(id).and_then(Option::as_ref) {
+                    state.computed_geometry.insert(id.clone(), previous.clone());
+                } else {
+                    state.computed_geometry.remove(id);
+                }
+            }
+            return;
         }
-        return;
     }
     let stage_name = recipe.get("stageName").and_then(Value::as_str);
     let alias = recipe
@@ -3129,6 +3191,7 @@ fn execute_transformation_recipes_through(
     completion: &ElementCompletionFacts<'_>,
     state: &mut EvaluationState,
     scope: Option<&HashMap<ElementId, ElementId>>,
+    conditional_group_states: &HashMap<ElementId, Option<&'static str>>,
 ) {
     execute_transformation_recipes_selected(
         recipes,
@@ -3138,6 +3201,7 @@ fn execute_transformation_recipes_through(
         state,
         TransformationDispatch {
             scope,
+            conditional_group_states: Some(conditional_group_states),
             ..TransformationDispatch::default()
         },
     );
@@ -3154,6 +3218,7 @@ fn execute_transformation_recipes_selected(
     let TransformationDispatch {
         candidate_recipe_indices,
         scope,
+        conditional_group_states,
         ..
     } = dispatch;
     for (recipe_index, recipe) in recipes.iter().enumerate() {
@@ -3255,9 +3320,51 @@ fn execute_transformation_recipes_selected(
                 continue;
             }
         }
+        let guard = transformation_guard(recipe, conditional_group_states, scope);
+        if guard == TransformationGuard::Waiting {
+            // Generated controllers have no root receipt. A global dispatch
+            // may retire (but cannot rerun) fully receipted generated frames.
+            if scope.is_none()
+                && !source_targets.is_empty()
+                && source_targets.iter().all(|target| {
+                    let Some(owner_id) = target.get("ownerId").and_then(Value::as_str) else {
+                        return false;
+                    };
+                    if target.get("occurrenceIndex").is_some() {
+                        return false;
+                    }
+                    let Some(expected) = state
+                        .for_group_expected_occurrence_count_by_template_id
+                        .get(owner_id)
+                    else {
+                        return false;
+                    };
+                    let rows = state
+                        .for_group_generated_rows
+                        .iter()
+                        .filter(|row| row.template_element_id == owner_id)
+                        .collect::<Vec<_>>();
+                    *expected == rows.len()
+                        && generated_owner_groups_resolved(owner_id, state, completion)
+                        && rows.iter().all(|row| {
+                            state
+                                .completed_transformation_targets
+                                .get(&recipe_index)
+                                .is_some_and(|done| done.contains(&row.generated_element_id))
+                        })
+                })
+            {
+                state
+                    .completed_transformation_recipe_indices
+                    .insert(recipe_index);
+            }
+            continue;
+        }
+        let skipped = guard == TransformationGuard::Skipped;
         if !transformation_recipe_plan_ready(
             recipe_index,
             recipe.get("construction").and_then(Value::as_str) == Some("move"),
+            skipped,
             scalar_binding_resolver,
             state,
             completion,
@@ -3265,7 +3372,7 @@ fn execute_transformation_recipes_selected(
         ) {
             continue;
         }
-        if let Some(resolver) = scalar_binding_resolver {
+        if let Some(resolver) = scalar_binding_resolver.filter(|_| !skipped) {
             let occurrences = state
                 .transformation_dependency_plans
                 .as_ref()
@@ -3388,7 +3495,11 @@ fn execute_transformation_recipes_selected(
                             numeric_entries_by_element_id,
                             scalar_binding_resolver,
                             state,
-                            dispatch.inspection.as_deref_mut(),
+                            if skipped {
+                                TransformationInvocation::Skipped
+                            } else {
+                                TransformationInvocation::Active(dispatch.inspection.as_deref_mut())
+                            },
                         );
                     }
                 }
@@ -3401,7 +3512,11 @@ fn execute_transformation_recipes_selected(
                         numeric_entries_by_element_id,
                         scalar_binding_resolver,
                         state,
-                        dispatch.inspection.as_deref_mut(),
+                        if skipped {
+                            TransformationInvocation::Skipped
+                        } else {
+                            TransformationInvocation::Active(dispatch.inspection.as_deref_mut())
+                        },
                     );
                 }
             } else {
@@ -3412,7 +3527,11 @@ fn execute_transformation_recipes_selected(
                     numeric_entries_by_element_id,
                     scalar_binding_resolver,
                     state,
-                    dispatch.inspection.as_deref_mut(),
+                    if skipped {
+                        TransformationInvocation::Skipped
+                    } else {
+                        TransformationInvocation::Active(dispatch.inspection.as_deref_mut())
+                    },
                 );
             }
             state
@@ -5109,6 +5228,14 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                         {
                             return None;
                         }
+                        if transformation_guard(
+                            transformation_recipes.get(index)?,
+                            Some(&conditional_group_states),
+                            None,
+                        ) != TransformationGuard::Active
+                        {
+                            return None;
+                        }
                         let id = plan.get("recipeId")?.as_str()?;
                         dependency_rank_by_endpoint_id
                             .get(&format!("transformation-recipe:recipe:{id}"))
@@ -5162,6 +5289,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     &mut state,
                     TransformationDispatch {
                         inspection: transformation_inspection.as_mut(),
+                        conditional_group_states: Some(&conditional_group_states),
                         ..TransformationDispatch::default()
                     },
                 );
@@ -6496,6 +6624,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
             &mut state,
             TransformationDispatch {
                 candidate_recipe_indices: Some(&terminally_unblocked_recipe_indices),
+                conditional_group_states: Some(&conditional_group_states),
                 inspection: transformation_inspection.as_mut(),
                 ..TransformationDispatch::default()
             },

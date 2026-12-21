@@ -52,6 +52,9 @@ export type TransformationRecipe = {
   /** Runtime-only Module identity used when attaching per-instance scalar
    * products to this recipe. */
   runtimeInstancePath?: readonly string[];
+  /** Enclosing authored conditions, outermost first, lowered to this
+   * instance's controller templates. Loop frames remap them at runtime. */
+  runtimeConditionalGuards?: readonly { controllerId: ElementId; branch: "then" | "else" }[];
 };
 
 /** The compiler-owned interpretation of the dotted member suffix on a
