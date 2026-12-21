@@ -3592,6 +3592,18 @@ const compileDslDocumentInternal = (
             : choiceType ? { kind: "choice", value: literal.raw, options: choiceType.options } : null;
       return value && scalarValueMatchesType(type, value) ? value : null;
     };
+    const negativeRootNumberLiteral = (sourceText: string): ScalarValue | null => {
+      const text = sourceText.trim();
+      // The source literal scanner handles unsigned tokens. At this one
+      // collection boundary, the canonical expression parser must recognize
+      // just a single unary minus applied to an authored numeric token.
+      if (!/^-[\t ]*[0-9.]/.test(text)) return null;
+      const { ast, diagnostics } = parseScalarExpression(text, { start: 0, end: text.length });
+      return diagnostics.length === 0 && ast?.kind === "unary" && ast.operator === "-" &&
+        ast.operand.kind === "numberLiteral" && Number.isFinite(ast.operand.value)
+        ? { kind: "number", value: -ast.operand.value }
+        : null;
+    };
     const append = (valueId: string, collectionValue: NonNullable<typeof collectionAnalysis.genericValues[number]["value"]>, sourceStatementId: string, sourceOrder: number): void => {
       if (collectionValue.kind === "coalesce") {
         const leftValueId = `${valueId}:left`;
@@ -3799,9 +3811,19 @@ const compileDslDocumentInternal = (
         continue;
       }
       const members: ScalarProgramCollectionMember[] = [];
+      const scopes = sourceLexicalNamespace?.scopeIndex;
+      const isRootNumberArray = isDslArrayValueType(value.declaredValueType) &&
+        value.declaredValueType.elementType.kind === "number" && elementType.kind === "number" &&
+        scopes && scopes.scopeOfStatement.get(value.statementIndex) === scopes.rootScopeId;
       for (const member of collectionValue.members) {
         if (member.target.kind === "scalarBinding") {
           members.push({ kind: "binding", type: elementType, bindingId: member.target.bindingId });
+          continue;
+        }
+        if (member.target.kind === "scalarExpression" && member.target.statementId === value.statementId) {
+          const scalarValue = isRootNumberArray ? negativeRootNumberLiteral(member.sourceText) : null;
+          if (!scalarValue) break;
+          members.push({ kind: "literal", type: elementType, value: scalarValue });
           continue;
         }
         if (member.target.kind === "scalarValue" && member.target.statementId === value.statementId) {
