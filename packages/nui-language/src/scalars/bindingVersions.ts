@@ -1,5 +1,6 @@
 // Evaluation-neutral binding version graph. This module consumes compiler
 // products only; it never parses source || resolves a target/reference.
+import { encodeIdentityTuple } from "../document/identityTuple";
 import type { BindingAnalysis, BindingAnalysisEntry } from "./bindingAnalysis";
 import { bindingIdForStableStatementId, type BindingCatalogOrder, type BindingId } from "./bindingCatalog";
 import { scalarExpressionTypeOfDslValueType, type DslArrayValueType, type DslGeometryValueType } from "../dsl/dslValueTypes";
@@ -97,6 +98,7 @@ export type BindingVersionGraph = {
   immutableForGroups?: ReadonlyMap<string, ImmutableForGroupPlan>;
   /** Compiler-resolved caller edges for direct required Record field reads in Module loops. */
   moduleLocalOptionalRecordIterations?: readonly ModuleLocalOptionalRecordIteration[];
+  rootOptionalRecordIterations?: readonly RootOptionalRecordIteration[];
   moduleRecordIterationAuthority?: readonly ModuleRecordIterationAuthority[];
   moduleRequiredRecordCallerAuthority?: readonly ModuleRequiredRecordCallerAuthority[];
   moduleOptionalRecordCallerAuthority?: readonly ModuleOptionalRecordCallerAuthority[];
@@ -143,6 +145,16 @@ export type ModuleLocalOptionalRecordIteration = {
   /** Every member refers to its exact compiled constructor or explicit none. */
   memberValueIds: readonly string[];
 };
+
+/** One root literal loop's direct, read-only whole Record alias. */
+export type RootOptionalRecordIteration = Omit<ModuleLocalOptionalRecordIteration,
+  "instancePath" | "definitionId" | "authoredLoopId"> & {
+  aliasScopeId: string;
+  explicitNoneOrdinals: readonly number[];
+};
+
+export const rootIterationRecordAliasValueId = (ownerId: string, aliasStatementId: string) =>
+  `root-iteration-record-alias:${encodeIdentityTuple([ownerId, aliasStatementId])}`;
 
 export type ModuleRecordIterationAuthority = {
   elementId: string;

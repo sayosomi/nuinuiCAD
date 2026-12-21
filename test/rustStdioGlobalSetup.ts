@@ -64,6 +64,7 @@ const stdioTargetTestFiles = new Set([
   resolve(repositoryRoot, "test/issue1410HighOrderLineAngleRust.integration.test.ts"),
   resolve(repositoryRoot, "test/moduleCollectionCarryRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue2585ModuleLocalOptionalRecordRust.integration.test.ts"),
+  resolve(repositoryRoot, "test/issue2518RootOptionalRecordRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1412LineAngleInteractionRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1415ScalarMetamorphicRust.integration.test.ts"),
   resolve(repositoryRoot, "test/issue1417ControlFlowMetamorphicRust.integration.test.ts"),

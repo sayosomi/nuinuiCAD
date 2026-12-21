@@ -95,7 +95,7 @@ import type { BindingId } from "@nuinuicad/nui-language";
 import type { ForGroupExecutionOwner } from "../scalars/forGroupMutationControl";
 import { isDocumentDependencyScheduledVersion, type ForGroupExecutionStatement } from "../scalars/linearMutationEvaluator";
 import { degreesToRadians, normalizeDegrees360 } from "@nuinuicad/nui-language";
-import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor } from "@nuinuicad/nui-language";
+import { inlineRecordCollectionMemberId, moduleCollectionValueIdFor, recordValueCollectionIdFor, rootIterationRecordAliasValueId } from "@nuinuicad/nui-language";
 import type { ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { GeometryValueProgram } from "@nuinuicad/nui-language";
 import {
@@ -3128,7 +3128,7 @@ export const evaluateElements = (
       const iterationBindingId = mutationOwner?.iterationBindingId ?? moduleMutationOwner?.iterationBindingId ??
         `binding:iteration:${(sourceElement ?? element).id}`;
 
-      const wholeRecord = options.bindingVersions?.moduleLocalOptionalRecordIterations?.find(authority => {
+      const moduleWholeRecord = options.bindingVersions?.moduleLocalOptionalRecordIterations?.find(authority => {
         const origin = options.moduleMaterialization?.originByRuntimeElementId.get(sourceForGroup.id);
         const instancePath = origin?.runtimeInstancePath ?? origin?.instancePath;
         const sourcePositions = options.scalarProgram?.collectionValues?.find(value => value.valueId === authority.sourceValueId);
@@ -3150,12 +3150,38 @@ export const evaluateElements = (
             position.kind === "literal" && position.type.kind === "number" &&
             position.value.kind === "number" && position.value.value === ordinal);
       });
+      const rootWholeRecord = !sourceForGroup.parentGroupId && sourceForGroup.id === element.id &&
+        !ancestorOccurrencePath.length && !moduleMutationOwner && options.bindingVersions?.rootOptionalRecordIterations?.find(authority => {
+          const sourcePositions = options.scalarProgram?.collectionValues?.find(node => node.valueId === authority.sourceValueId);
+          return authority.elementId === sourceForGroup.id && authority.ownerId === sourceForGroup.id &&
+            authority.aliasScopeId === `for:${sourceForGroup.id}` &&
+            authority.iterationBindingId === iterationBindingId && iterationBindingId === `binding:iteration:${sourceForGroup.id}` &&
+            (!mutationOwner || (mutationOwner.scopeId === authority.aliasScopeId &&
+              mutationOwner.ownerStatementId === authority.ownerId)) &&
+            authority.sourceStatementId === authority.sourceValueId &&
+            authority.sourceValueId === forGroupElement.iterationSourceValueId &&
+            authority.source === forGroupElement.iterationSource && authority.sourceOrder === forGroupElement.iterationSourceOrder &&
+            authority.aliasValueId === rootIterationRecordAliasValueId(authority.ownerId, authority.aliasStatementId) &&
+            options.scalarProgram?.collectionValues?.some(node => node.kind === "coalesce" &&
+              options.scalarProgram?.collectionValues?.some(left => left.valueId === node.leftValueId &&
+                left.kind === "alias" && left.targetValueId === authority.aliasValueId)) &&
+            forGroupElement.iterationElementValueType?.kind === "optional" &&
+            forGroupElement.iterationElementValueType.valueType.kind === "record" &&
+            forGroupElement.iterationElementValueType.valueType.identity === authority.typeIdentity &&
+            authority.memberValueIds.length === iterationValues.length &&
+            sourcePositions?.kind === "literal" && sourcePositions.members.length === iterationValues.length &&
+            sourcePositions.members.every((position, ordinal) =>
+              position.kind === "literal" && position.type.kind === "number" && position.value.kind === "number" &&
+              position.value.value === ordinal);
+        });
+      const wholeRecord = moduleWholeRecord ?? (rootWholeRecord || undefined);
       const wholeRecordMembers = wholeRecord && (() => {
         const nodes = new Map(options.scalarProgram?.collectionValues?.map(node => [node.valueId, node]));
         return wholeRecord.memberValueIds.map((memberId, ordinal) => {
           const statementId = inlineRecordCollectionMemberId(wholeRecord.sourceStatementId, 0, ordinal);
-          if (memberId !== recordValueCollectionIdFor(wholeRecord.instancePath, statementId)) return undefined;
+          if (memberId !== recordValueCollectionIdFor(moduleWholeRecord?.instancePath ?? [], statementId)) return undefined;
           const member = nodes.get(memberId);
+          if (rootWholeRecord && (member?.kind === "none") !== rootWholeRecord.explicitNoneOrdinals.includes(ordinal)) return undefined;
           const seedId = `${memberId}:constructor-seed`;
           const seed = nodes.get(seedId);
           if (member?.kind === "none") return seed === undefined ? memberId : undefined;
