@@ -75,4 +75,13 @@ describe("#2550 authored negative number-array literals", () => {
     expect(() => fixtureFromSource("nui 1\nconst Named: number[] = [-1.25mm]", true))
       .toThrow(/array-invalid-member/);
   });
+  it("keeps the existing map for an optional outer array", () => {
+    const fixture = fixtureFromSource("nui 1\nconst Named: number[]? = [-11]", true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    const descriptors = optionsFor(fixture).scalarProgram?.collectionValues ?? [];
+    const mapped = descriptors.find(value => value.kind === "map");
+    expect(mapped).toBeDefined();
+    expect(descriptors.find(value => value.valueId === mapped?.sourceValueId))
+      .toMatchObject({ kind: "literal", members: [{ kind: "literal", value: { kind: "number", value: 0 } }] });
+  });
 });

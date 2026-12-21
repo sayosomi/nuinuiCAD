@@ -3812,8 +3812,9 @@ const compileDslDocumentInternal = (
       }
       const members: ScalarProgramCollectionMember[] = [];
       const scopes = sourceLexicalNamespace?.scopeIndex;
-      const isRootNumberArray = elementType.kind === "number" && scopes &&
-        scopes.scopeOfStatement.get(value.statementIndex) === scopes.rootScopeId;
+      const isRootNumberArray = isDslArrayValueType(value.declaredValueType) &&
+        value.declaredValueType.elementType.kind === "number" && elementType.kind === "number" &&
+        scopes && scopes.scopeOfStatement.get(value.statementIndex) === scopes.rootScopeId;
       for (const member of collectionValue.members) {
         if (member.target.kind === "scalarBinding") {
           members.push({ kind: "binding", type: elementType, bindingId: member.target.bindingId });
