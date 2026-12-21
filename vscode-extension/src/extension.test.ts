@@ -32678,9 +32678,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ].join("\n");
     const dependency="nui 1\nexport module Other() {\n point P=coordinate(x:91,y:12)\n export { Point: P }\n}\n";
     const offset=source.indexOf(line)+line.indexOf(old);
-    await setupNative(source,offset,old,async ({run,replies,proof,host,doc,rust,emit,patches,savedPath,acknowledge,undo})=>{
+    await setupNative(source,offset,old,async ({run,replies,proof,host,doc,rust,emit,patches,savedPath,acknowledge,undo,pickListenerCount})=>{
       const nd=doc as unknown as vscode.TextDocument;
       const snapshot=await host.unassignedReferencePickSemanticSnapshotFor(nd,proof.to);
+      const idleListenerCount = pickListenerCount();
       await run();
       const request=await vi.waitFor(()=>{const m=replies().findLast(p=>p.type==="referencePickStartRequest"); if(!m)throw Error("no registered request"); return m;});
       expect(request).toMatchObject({mode:"target-bound", targetProof:{range:proof,oldText:old,expectedGeometryInterface:kind==="parts"?"path":"point"}});
@@ -32751,9 +32752,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(patches).toEqual([]);
         current = await startAgain(current.requestId);
       }
+      expect(pickListenerCount()).toBe(idleListenerCount + 1);
       await emit(current);
       await confirm(current, pick);
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:spelling}]));
+      // Receipt delivery does not await native graph validation or the edit.
+      await vi.waitFor(() => expect(pickListenerCount()).toBe(idleListenerCount), { timeout: 4_000 });
+      expect(patches).toEqual([{...proof,text:spelling}]);
       const next=source.slice(0,proof.from)+spelling+source.slice(proof.to);
       expect(doc.getText()).toBe(next);
       const c=await vi.waitFor(async()=>{const x=(await host.languageSemanticSnapshotFor(nd))?.compiled;if(!x||!isLastGoodDslDocument(x)||x.spans.sourceMap.source!==next)throw Error("no current post-edit compile");return x;});
@@ -33079,9 +33083,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (!current || !isLastGoodDslDocument(current)) throw new Error("Filled syntax is not accepted");
         await evaluate(current, rust);
       }, undefined, undefined, libraryFixture);
-    await setupNative(fixture, fixture.indexOf("<?>"), "<?>", async ({doc,host,rust,run,replies,emit,proof,patches}) => {
+    await setupNative(fixture, fixture.indexOf("<?>"), "<?>", async ({doc,host,rust,run,replies,emit,proof,patches,pickListenerCount}) => {
       const native = doc as unknown as vscode.TextDocument;
       expect(await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to)).not.toBeNull();
+      const idleListenerCount = pickListenerCount();
       await run();
       const started = await vi.waitFor(() => {
         const result = replies().findLast(reply => reply.type === "referencePickStartRequest")?.graphSnapshot?.result;
@@ -33091,9 +33096,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const pick = started.candidateReferences?.find(ref => ref.authoredMember?.receiver === "Demo" && ref.authoredMember.name === member);
       expect(started.candidateReferences?.some(ref => ref.authoredMember?.name === "Fixed" && ref.authoredMember.receiver !== "Viewing")).toBe(false);
       if (!pick) throw new Error("Missing ordinary public drawable");
+      expect(pickListenerCount()).toBe(idleListenerCount + 1);
       await emit(started);
       await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [pick] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "Demo." + member }]));
+      await vi.waitFor(() => expect(pickListenerCount()).toBe(idleListenerCount), { timeout: 4_000 });
+      expect(patches).toEqual([{ ...proof, text: "Demo." + member }]);
       const complete = await vi.waitFor(async () => {
         const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
         if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== doc.getText()) throw new Error("Missing exact completion");
