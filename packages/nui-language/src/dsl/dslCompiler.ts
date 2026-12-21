@@ -1708,6 +1708,7 @@ const resolvePlacementTarget = ({
 
 const resolveLayoutOrigin = ({
   moduleGeometryRuntime,
+  deferInstances,
   token,
   statementIndex,
   target,
@@ -1721,6 +1722,7 @@ const resolveLayoutOrigin = ({
   token: string | undefined;
   statementIndex: number;
   moduleGeometryRuntime?: ReturnType<typeof buildModuleGeometryRuntime>;
+  deferInstances: boolean;
   target: CadElement;
   targetDeclaration: { statementId: string } | null;
   sourceNamespace?: SourceLexicalNamespaceIndex;
@@ -1739,16 +1741,28 @@ const resolveLayoutOrigin = ({
     ));
     return { kind: "localOrigin" };
   }
-  if (target.type === "moduleInstance") {
-    const reference = parseDslAuthoredGeometryOperandReference(token);
-    const member = reference?.postfix?.[0];
-    if (reference && reference.postfix?.length === 1 && member?.kind === "member" && !member.optional) {
-      const receiver = resolveSourceLexicalPath(sourceNamespace, statementIndex, reference.path, { authoredRolePath: true });
-      const pointId = receiver.kind === "resolved" && receiver.declaration.statementId === targetDeclaration?.statementId
+  const reference = parseDslAuthoredGeometryOperandReference(token);
+  const member = reference?.postfix?.[0];
+  if (reference && reference.postfix?.length === 1 && member?.kind === "member" && !member.optional) {
+    const receiver = resolveSourceLexicalPath(sourceNamespace, statementIndex, reference.path, { authoredRolePath: true });
+    if (target.type === "moduleInstance" || receiver.kind === "resolved" && receiver.declaration.kind === "moduleInstance") {
+      // The initial source-only pass has not materialized lexical instances.
+      if (deferInstances) return { kind: "localOrigin" };
+      const pointId = receiver.kind === "resolved" &&
+        (target.type !== "moduleInstance" || receiver.declaration.statementId === targetDeclaration?.statementId)
         ? moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(statementIndex, reference.path, member.name)
         : null;
       const point = pointId && elements.find(element => element.id === pointId);
-      if (point && isPointElement(point)) return { kind: "point", pointId: point.id };
+      if (point && isPointElement(point)) {
+        if (target.type === "moduleInstance" || isDescendantOf(point, target.id, new Map(elements.map(element => [element.id, element])))) {
+          return { kind: "point", pointId: point.id };
+        }
+        diagnostics.push(diagnostic(
+          line, `origin の点は配置対象グループの内部にありません: ${token}`,
+          "place-origin-outside-target-group", { reference: token }
+        ));
+        return { kind: "localOrigin" };
+      }
       diagnostics.push(diagnostic(line, `origin の参照先を解決できません: ${token}`,
         "place-origin-unresolved", { reference: token }));
       return { kind: "localOrigin" };
@@ -2179,6 +2193,7 @@ export const buildSourceOutputModel = ({
         groupId: target.group.id,
         origin: resolveLayoutOrigin({
           moduleGeometryRuntime,
+          deferInstances: !moduleSemanticAnalysis,
           token: attr(member.attrs, "origin"),
           statementIndex: memberIndex,
           target: target.group,

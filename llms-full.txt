@@ -3611,7 +3611,11 @@ published point with that position, use `place bang(origin: bang.base, at: (10, 
 The point must be a public point declaration on that same instance. Private
 points, computed value exports and points on another instance are invalid.
 You can qualify the instance through Groups, as in `Pieces::bang`. A Module
-definition cannot be placed directly.
+definition cannot be placed directly. To place a whole Group but align it
+using a point published by one of its instances, write
+`place Pieces(origin: Pieces::Nested::bang.base, at: (10, 20))`.
+The instance must be inside the placed Group. The other contents of the
+Group are placed with the same transform.
 
 `place.mirror` accepts the bare values `false`, `true`, and `both`. `false`
 emits the ordinary side only and is the default. `true` emits the mirrored side

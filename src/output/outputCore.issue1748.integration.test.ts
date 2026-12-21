@@ -993,3 +993,83 @@ describe("#2817 optional Style fill in concrete Module instances", () => {
     expect(compiled.diagnostics.some(d => d.severity === "error" && d.line > 7)).toBe(true);
   });
 });
+
+it("#2818 places an entire Group using an imported descendant's exact public point", async () => {
+  const dependency = [
+    "nui 1", "export module Head(x: number) {", "  group Internal {",
+    "    point Mark = coordinate(x: x, y: 6)",
+    "    line Ink = segment(start: Mark, end: (x + 10, 6))", "  }",
+    "  export { anchor: Internal::Mark }", "}"
+  ].join("\n");
+  const rootId = documentIdFromHost("file:///2818/root.nui");
+  const libraryId = documentIdFromHost("file:///2818/head.nui");
+  const compile = async (origin: string) => {
+    const text = [
+      "nui 1", 'import "./head.nui" as lib', "group Whole {",
+      "  line Peer = segment(start: (30, 20), end: (40, 20))",
+      "  group Inner {", "    instance A = lib::Head(x: 5)", "    instance B = lib::Head(x: 15)", "  }",
+      "  point Helper = from(source: Inner::A.anchor)", "}",
+      "group Outside {", "  instance A = lib::Head(x: 50)", "}",
+      "layout L {", `  place Whole(origin: ${origin}, at: (70, 70), angle: 90, mirror: true)`, "}",
+      "svg S(layout: L, layers: [default])", "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
+    ].join("\n");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: rootId, normalizedSource: text, sourceRevision: 7 },
+      stagedAuthoredEndpoint: true,
+      declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: libraryId, normalizedSource: dependency,
+        savedSourceFingerprint: savedSourceFingerprintFromHost("2818-head-saved")
+      } }) }
+    });
+    expect(graph.valid).toBe(true);
+    const artifact = graph.nodes.get(rootId)!.artifact;
+    return compileFormalOutputFor(compileDslDocument(text, {
+      preparsed: artifact.parsed, stagedRootScalarReferenceRoles: true, sourceRevision: 7,
+      assignedStatementIds: artifact.statementIdByStatementIndex,
+      moduleRuntimeContext: createModuleRuntimeContext(graph,
+        analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+    }));
+  };
+  const libraryBaseline = [
+    { name: "Peer", start: { x: 56, y: 45 }, end: { x: 56, y: 35 } },
+    { name: "Ink", start: { x: 70, y: 70 }, end: { x: 70, y: 60 } },
+    { name: "Ink", start: { x: 70, y: 60 }, end: { x: 70, y: 50 } }
+  ];
+  const out = [];
+  for (const [label, origin, yOffset] of [
+    ["helper", "Whole::Helper", 0], ["direct-A", "Whole::Inner::A.anchor", 0], ["direct-B", "Whole::Inner::B.anchor", 10]
+  ] as const) {
+    const doc = await compile(origin);
+    expect(doc.diagnostics.filter(row => row.severity === "error")).toEqual([]);
+    if (!isLastGoodDslDocument(doc)) throw new Error("expected a valid Group placement");
+    const opts = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(doc.document.elements, opts);
+    expect(prepared.rustEligible).toBe(true);
+    const native = evaluationPayloadToResult(await bounded(rust!.request(prepared.input) as Promise<EvaluationPayload>, "#2818 evaluation"));
+    const reference = evaluateElementsReference(doc.document.elements, opts);
+    const expected = libraryBaseline.map(row => ({ name: row.name,
+      start: { ...row.start, y: row.start.y + yOffset }, end: { ...row.end, y: row.end.y + yOffset }
+    }));
+    for (const evaluation of [native, reference]) {
+      expect(evaluation.errors).toEqual([]);
+      for (const output of [doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!]) {
+        const plan = buildOutputPlan({ compiledDocument: doc, evaluation, output });
+        expect(plan.drawables).toMatchObject(expected);
+      }
+    }
+    if (yOffset !== 0) continue;
+    const svg = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[0]!, evaluation: native });
+    const pdf = buildOutputPlan({ compiledDocument: doc, output: doc.document.printOutputs[0]!, evaluation: native });
+    const svgPath = join(artifactDirectory, `group-origin-${label}.svg`);
+    const pdfPath = join(artifactDirectory, `group-origin-${label}.pdf`);
+    expect(await bounded(rust!.exportOutput({ path: svgPath, payload: svg.rustPayload }), "#2818 SVG")).toEqual({ exported: true });
+    expect(await bounded(rust!.exportOutput({ path: pdfPath, payload: pdf.rustPayload }), "#2818 PDF")).toEqual({ exported: true });
+    out.push([readFileSync(svgPath, "utf8"), parsePdf(readFileSync(pdfPath)).pages.map(page => page.ops)]);
+  }
+  expect(out).toHaveLength(2);
+  expect(out[0]).toEqual(out[1]);
+  const outside = await compile("Outside::A.anchor");
+  expect(outside.diagnostics.filter(row => row.severity === "error").map(row => row.code))
+    .toEqual(["place-origin-outside-target-group"]);
+}, 30_000);

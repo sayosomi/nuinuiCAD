@@ -2634,8 +2634,12 @@ be local or imported. A placement never instantiates a Module. An instance
 origin may name the instance itself for local coordinates or use a single
 member such as `origin: Pieces::A.base` naming a public point declaration of
 the same instance. Private members, other receivers, non-points and immutable
-value or expression exports are invalid. The evaluated point is used before
-the placement transform.
+value or expression exports are invalid. When the target is a Group, the
+origin may also name a public point of an existing Module instance inside
+that Group, for example `place Pieces(origin: Pieces::Nested::A.base, at: (10, 20))`.
+The instance must be a descendant of the placed Group; the origin moves
+the entire Group and does not narrow it to that instance. The evaluated
+point is used before the placement transform.
 
 Defaults are `layout.scale = 1`, target-local origin `(0, 0)`, inherited place
 scale, `place.angle = 0`, `place.mirror = false`, portrait orientation, and
