@@ -4338,7 +4338,8 @@ export const evaluateElements = (
 
   const transformationSyntheticElement = (
     recipe: TransformationRecipe,
-    targets: readonly RuntimeRecipeTarget[]
+    targets: readonly RuntimeRecipeTarget[],
+    scope?: ReadonlyMap<ElementId, ElementId>
   ): CadElement => {
     const base = { id: recipe.id, name: recipe.construction, activity: "visible" as const };
     switch (recipe.operation.kind) {
@@ -4368,14 +4369,21 @@ export const evaluateElements = (
           mirrorX: recipe.operation.mirrorX,
           baseLineIds: targets.map((target) => target.runtimeOwnerId)
         };
-      case "mirrorMove":
+      case "mirrorMove": {
+        // The recipe still names the authored axis points. Its active frame
+        // proves the runtime identities; points outside it stay unchanged.
+        const axisInFrame = (axis: PointAnchor): PointAnchor => {
+          const generatedId = axis.mode === "reference" ? scope?.get(axis.pointId) : undefined;
+          return axis.mode === "reference" && generatedId ? { ...axis, pointId: generatedId } : axis;
+        };
         return {
           ...base,
           type: "symmetricMove",
-          axisPoint1: recipe.operation.axisPoint1,
-          axisPoint2: recipe.operation.axisPoint2,
+          axisPoint1: axisInFrame(recipe.operation.axisPoint1),
+          axisPoint2: axisInFrame(recipe.operation.axisPoint2),
           baseLineIds: targets.map((target) => target.runtimeOwnerId)
         };
+      }
       case "reverse":
         return { ...base, type: "pathReverse", targetLineId: targets[0]!.runtimeOwnerId };
     }
@@ -4416,7 +4424,8 @@ export const evaluateElements = (
     recipe: TransformationRecipe,
     recipeIndex: number,
     targets: readonly RuntimeRecipeTarget[],
-    bindingLookup = scalarBindingResolver?.resolveBinding ?? (() => unavailableScalarBinding())
+    bindingLookup = scalarBindingResolver?.resolveBinding ?? (() => unavailableScalarBinding()),
+    scope?: ReadonlyMap<ElementId, ElementId>
   ) => {
     const selected = transformationInspection?.recipeId === recipe.id ? transformationInspection : undefined;
     const firstSelectedAttempt = selected ? inspection?.beginTransformationAttempt(recipe.id) : false;
@@ -4471,7 +4480,7 @@ export const evaluateElements = (
       }
       return Object.fromEntries(Object.entries(candidate).map(([key, child]) => [key, materializeTransformationValue(child)]));
     };
-    const rawSynthetic = transformationSyntheticElement(recipe, targets);
+    const rawSynthetic = transformationSyntheticElement(recipe, targets, scope);
     const scalarSourceOrder = recipe.runtimeSourceOrder ?? recipe.sourceStatementIndex;
     const recipeEntries = transformationNumericBindingsByRecipeId.get(recipe.id);
     const admitsInspection = selected && firstSelectedAttempt && recipe.enabled && recipe.construction === selected.construction &&
@@ -4605,7 +4614,7 @@ export const evaluateElements = (
     if (expandedTargets.some((targets) => targets.length === 0)) return;
     const invoke = (targets: readonly RuntimeRecipeTarget[]) => {
       if (!skipped) {
-        executeTransformationInvocation(recipe, recipeIndex, targets, bindingLookup);
+        executeTransformationInvocation(recipe, recipeIndex, targets, bindingLookup, scope);
       } else {
         for (const target of targets) {
           const input = transformationTargetInput(target);
