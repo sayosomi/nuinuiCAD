@@ -5011,9 +5011,10 @@ export const evaluateElements = (
       typedDependencyEndpointId(edge.from) === endpointId && graphEdgeIsActive(edge)
     ).every((edge) => visitGeometryPrerequisites(typedDependencyEndpointId(edge.to), new Set([endpointId])));
   };
-  const activateReadyConditionalControllers = (sourceExecutionPositionLimit: number): boolean => {
-    if (!options.typedDependencyGraph || !scalarBindingResolver) return false;
+  const activateReadyConditionalControllers = (sourceExecutionPositionLimit: number) => {
+    if (!options.typedDependencyGraph || !scalarBindingResolver) return { changed: false, nonStyleActivated: false };
     let changed = false;
+    let nonStyleActivated = false;
     let progressed = true;
     while (progressed) {
       progressed = false;
@@ -5068,6 +5069,7 @@ export const evaluateElements = (
           conditionalBranchSelections.set(candidate.controllerId, selected ? "left" : "right");
           if (selected && entryIndex !== undefined) evaluatedGeometryValueEntries.add(entryIndex);
           changed = true;
+          nonStyleActivated = true;
           progressed = true;
           continue;
         }
@@ -5083,6 +5085,7 @@ export const evaluateElements = (
         if (!branch) continue;
         conditionalBranchSelections.set(candidate.controllerId, branch);
         changed = true;
+        nonStyleActivated ||= !candidate.sourceEndpointId.startsWith("style-property:");
         progressed = true;
       }
     }
@@ -5108,7 +5111,7 @@ export const evaluateElements = (
         });
       }
     }
-    return changed;
+    return { changed, nonStyleActivated };
   };
   const reorderPendingElements = (pending: CadElement[]) => {
     if (!options.typedDependencyGraph) return;
@@ -5410,7 +5413,10 @@ export const evaluateElements = (
       const nextSourceExecutionPosition = options.scalarExecutionPositionByElementId?.get(nextElement.id) ??
         options.statementInfoByElementId?.get(nextElement.id)?.statementIndex ??
         evaluationPosition;
-      if (activateReadyConditionalControllers(nextSourceExecutionPosition)) reorderPendingElements(pendingElements);
+      const firstActivation = activateReadyConditionalControllers(nextSourceExecutionPosition);
+      if (firstActivation.changed && (firstActivation.nonStyleActivated || !linearMutationOrderingActive)) {
+        reorderPendingElements(pendingElements);
+      }
       const activeDependencyProjection = options.typedDependencyGraph
         ? resolveTypedDependencyGraphRuntime(options.typedDependencyGraph, conditionalBranchSelections)
         : undefined;
@@ -5423,8 +5429,10 @@ export const evaluateElements = (
         options.statementInfoByElementId?.get(pendingElements[0]!.id)?.statementIndex ??
         evaluationPosition;
       evaluateGeometryValuesThrough(nextRank, nextSourceOrder, conditionalBranchSelections);
-      if (activateReadyConditionalControllers(nextSourceOrder)) {
-        reorderPendingElements(pendingElements);
+      const lastActivation = activateReadyConditionalControllers(nextSourceOrder);
+      if (lastActivation.changed) {
+        // Style activation can update the dependency graph without advancing a scoped source timeline.
+        if (lastActivation.nonStyleActivated || !linearMutationOrderingActive) reorderPendingElements(pendingElements);
         continue;
       }
       element = pendingElements.shift()!;

@@ -5443,6 +5443,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                 }),
         ) {
             let mut changed = false;
+            let mut non_style_activated = false;
             let mut progressed = true;
             while progressed {
                 progressed = false;
@@ -5587,6 +5588,8 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     };
                     conditional_branch_selections.insert(candidate.controller_id, branch);
                     changed = true;
+                    non_style_activated |=
+                        !candidate.source_endpoint_id.starts_with("style-property:");
                     progressed = true;
                 }
             }
@@ -5624,23 +5627,27 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                             .unwrap_or(entry.execution_position)
                     })
                     .collect();
-                let rank = projected
-                    .evaluation_order
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(rank, id)| {
-                        element_index_by_id.get(id).map(|index| (*index, rank))
-                    })
-                    .collect::<HashMap<usize, usize>>();
-                pending_indices.sort_by_key(|index| {
-                    (
-                        rank.get(index).copied().unwrap_or(usize::MAX),
-                        original_pending_order
-                            .get(index)
-                            .copied()
-                            .unwrap_or(usize::MAX),
-                    )
-                });
+                // Style selection updates active prerequisites and ranks, but
+                // does not authorize advancing a scoped source timeline.
+                if non_style_activated || !linear_mutation_ordering_active {
+                    let rank = projected
+                        .evaluation_order
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(rank, id)| {
+                            element_index_by_id.get(id).map(|index| (*index, rank))
+                        })
+                        .collect::<HashMap<usize, usize>>();
+                    pending_indices.sort_by_key(|index| {
+                        (
+                            rank.get(index).copied().unwrap_or(usize::MAX),
+                            original_pending_order
+                                .get(index)
+                                .copied()
+                                .unwrap_or(usize::MAX),
+                        )
+                    });
+                }
             }
         }
         let index = pending_indices.remove(0);
