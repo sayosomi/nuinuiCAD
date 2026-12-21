@@ -10134,7 +10134,7 @@ it.each([
 
 it.each([
   "clean", "unused", "style", "broken", "malformed", "missing", "style-drift", "late-drift", "broken-indirect",
-  "unreadable", "open-style", "caller"
+  "unreadable", "open-style", "caller", "edited-final-drift", "dependency-final-drift"
 ])("#2822 preserves exact public alias rename authority: %s", async (variant) => {
   const library = [
     "nui 1",
@@ -10157,7 +10157,8 @@ it.each([
     texts.set("facade.nui", facade);
     texts.set("indirect.nui", use("./facade.nui"));
   }
-  if (["style", "style-drift", "late-drift", "open-style", "caller"].includes(variant)) texts.set("bad.nui", badStyle);
+  if (["style", "style-drift", "late-drift", "open-style", "caller", "edited-final-drift",
+    "dependency-final-drift"].includes(variant)) texts.set("bad.nui", badStyle);
   if (variant === "broken") texts.set("bad.nui", use("./lib.nui", "unknown"));
   if (variant === "broken-indirect") texts.set("bad.nui", use("./facade.nui", "unknown"));
   if (variant === "malformed") texts.set("bad.nui", 'nui 1\nimport "./lib.nui');
@@ -10168,7 +10169,10 @@ it.each([
   mocks.textDocuments = [root, ...(caller ? [caller] : []),
     ...(variant === "open-style" ? [documentFor("/workspace/bad.nui", badStyle)] : [])];
   mocks.findFiles.mockResolvedValue(
-    [...texts.keys(), ...(variant === "unreadable" ? ["bad.nui"] : [])].map(file => vscode.Uri.file(`/workspace/${file}`))
+    [...texts.keys(), ...(variant === "unreadable" ? ["bad.nui"] : [])]
+      // Even a graph dependency not independently enumerated must stay current.
+      .filter(file => variant !== "dependency-final-drift" || file !== "facade.nui")
+      .map(file => vscode.Uri.file(`/workspace/${file}`))
   );
   const host = createVscodeModuleMultiDocumentHost(undefined, true);
   const read = vi.mocked(vscode.workspace.fs.readFile);
@@ -10176,9 +10180,18 @@ it.each([
   let badReads = 0;
   let directReads = 0;
   let readsBeforeLateDrift: number | undefined;
+  let directReadsBeforeDrift: number | undefined;
   read.mockImplementation(async (uri) => {
     if (uri.fsPath === "/workspace/bad.nui") {
       badReads += 1;
+      if (variant === "edited-final-drift" && badReads === 3) {
+        directReadsBeforeDrift = directReads;
+        mocks.files.set("/workspace/direct.nui", encoder.encode(use("./lib.nui", "replacement")));
+      }
+      if (variant === "dependency-final-drift" && badReads === 3) {
+        mocks.files.set("/workspace/facade.nui", encoder.encode(`${facade}
+// dependency changed`));
+      }
       if (variant === "style-drift" && badReads === 2) return encoder.encode(use("./lib.nui"));
     }
     if (uri.fsPath === "/workspace/direct.nui" && ++directReads === 3 && variant === "late-drift") {
@@ -10208,12 +10221,14 @@ it.each([
           ["/workspace/lib.nui", 3, 11, 14, "renamed"]
         ]);
       if (variant === "style") {
-        expect(badReads).toBe(3);
+        expect(badReads).toBe(4);
         await expect(host.provideReferences(root, position, true)).resolves.toEqual({ handled: true, value: [] });
       }
     } else {
       const message = {
         caller: /名前の変更を適用できませんでした/u,
+        "edited-final-drift": /direct\.nui.*変更がないこと/u,
+        "dependency-final-drift": /facade\.nui.*変更がないこと/u,
         "style-drift": /bad\.nui.*変更がないこと/u,
         "late-drift": /bad\.nui.*変更がないこと/u,
         missing: /bad\.nui.*missing\.nui/u,
@@ -10229,6 +10244,7 @@ it.each([
       } else {
         await expect(request).rejects.toThrow(message);
         if (variant === "style-drift") expect(badReads).toBe(2);
+        if (variant === "edited-final-drift") expect(directReadsBeforeDrift).toBeGreaterThanOrEqual(3);
       }
     }
     expect(mocks.applyEdit).not.toHaveBeenCalled();

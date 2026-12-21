@@ -519,7 +519,7 @@ type ReverseDiscoveryResult = {
   graphs: readonly MultiDocumentImportGraph<unknown>[];
   compiledByDocument: ReadonlyMap<DocumentId, CompiledDslDocument>;
   isCurrent?: () => boolean;
-  findChangedExcludedAliasSource?: () => Promise<vscode.Uri | undefined>;
+  findChangedAliasSavedAuthority?: () => Promise<vscode.Uri | undefined>;
   releaseIdentityAuthorities?: () => void;
 };
 
@@ -2048,11 +2048,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           workspaceEdit.replace(uri, rangeFor(source.normalizedSource, edit), edit.newText);
         }
       }
-      // Excluded saved files have no edit range to validate above. Sample
-      // them after that final round of edit-source I/O, before returning any
-      // edits; a watcher need not arrive between these reads.
-      if (reverse.findChangedExcludedAliasSource) {
-        const changed = await reverse.findChangedExcludedAliasSource();
+      // Validate the complete saved authority after edit-source I/O. Nothing
+      // asynchronous may follow this boundary before returning the edit.
+      if (reverse.findChangedAliasSavedAuthority) {
+        const changed = await reverse.findChangedAliasSavedAuthority();
         if (changed) return stale(changed.fsPath);
       }
       if (!query.isCurrent() || (reverse.isCurrent && !reverse.isCurrent())) return stale();
@@ -3984,11 +3983,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const graphs: MultiDocumentImportGraph<unknown>[] = [];
     const compiledByDocument = new Map<DocumentId, CompiledDslDocument>();
     const authorities: Array<{ authority: SemanticIndexAuthority; uri?: vscode.Uri }> = [{ authority: root }];
-    const excludedAliasSources: Array<{
-      savedRoot: DependencySavedSourceSnapshot;
-      uri: vscode.Uri;
-      isCurrent: () => boolean;
-    }> = [];
+    let hasExcludedAliasSource = false;
     let released = false;
     const releaseIdentityAuthorities = () => {
       if (released) return;
@@ -4078,7 +4073,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
               diagnostic && !this.indexMayReferenceIdentity(built.index, identity)) {
             // This candidate contributes no occurrence. Keep the same
             // saved-source proof for discovery and the final alias edit guard.
-            excludedAliasSources.push({ savedRoot: built.savedRoot, uri, isCurrent: built.isCurrent });
+            hasExcludedAliasSource = true;
             continue;
           }
           return incomplete("invalid", uri, diagnostic);
@@ -4102,12 +4097,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         authorities.find(({ authority }) => !authority.isCurrent())?.uri);
       return {
         discovery: { status: "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
-        ...(excludedAliasSources.length ? {
-          findChangedExcludedAliasSource: async () => {
-            const currentBytes = await Promise.all(excludedAliasSources.map(({ savedRoot }) =>
-              this.savedSourceStillCurrent(savedRoot)));
-            return excludedAliasSources.find((source, index) => !currentBytes[index] || !source.isCurrent())?.uri;
-          }
+        ...(hasExcludedAliasSource ? {
+          findChangedAliasSavedAuthority: () => this.findChangedAliasSavedAuthority(authorities)
         } : {}),
         releaseIdentityAuthorities
       };
@@ -4115,6 +4106,53 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       releaseIdentityAuthorities();
       return incomplete();
     }
+  }
+
+  private async findChangedAliasSavedAuthority(
+    authorities: readonly { authority: SemanticIndexAuthority }[]
+  ): Promise<vscode.Uri | undefined> {
+    const sources = new Map<DocumentId, DependencySavedSourceSnapshot>();
+    const collect = (source: DependencySavedSourceSnapshot): boolean => {
+      const prior = sources.get(source.documentId);
+      if (prior) return prior.normalizedSource === source.normalizedSource &&
+        prior.savedSourceFingerprint === source.savedSourceFingerprint;
+      sources.set(source.documentId, source);
+      return true;
+    };
+    for (const { authority } of authorities) {
+      const { graph } = authority.index;
+      if (authority.savedRoot && !collect(authority.savedRoot)) {
+        return vscode.Uri.parse(String(authority.savedRoot.documentId));
+      }
+      for (const [id, fingerprint] of graph.dependencyFingerprints) {
+        const source = graph.nodes.get(id)?.artifact.source;
+        if (source?.kind !== "dependency-saved" || source.documentId !== id ||
+            source.savedSourceFingerprint !== fingerprint || !collect(source)) {
+          return vscode.Uri.parse(String(id));
+        }
+      }
+    }
+
+    const batch = [...sources.values()].map(source => {
+      const uri = vscode.Uri.parse(String(source.documentId));
+      const uriKey = uri.toString();
+      const uriToken = this.savedObservationTokenByUri.get(uriKey);
+      const documentToken = this.savedObservationTokenByDocumentId.get(source.documentId);
+      return {
+        source, uri,
+        stillOwned: () => this.savedObservationTokenByUri.get(uriKey) === uriToken &&
+          this.savedObservationTokenByDocumentId.get(source.documentId) === documentToken
+      };
+    });
+    // A complete first pass may overlap a write to a file already sampled by
+    // another read. Confirm the batch once, not one lane at a time or in a retry
+    // loop. This is bounded sampling, not an atomic workspace snapshot.
+    for (let pass = 0; pass < 2; pass += 1) {
+      const current = await Promise.all(batch.map(({ source }) => this.savedSourceStillCurrent(source)));
+      const changed = batch.find((entry, index) => !current[index] || !entry.stillOwned());
+      if (changed) return changed.uri;
+    }
+    return undefined;
   }
 
   private indexMayReferenceIdentity(
