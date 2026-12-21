@@ -27,7 +27,7 @@ export type GraphUnassignedReferenceTarget = {
   range: { from: number; to: number };
   phase?: "stageHeader" | "stagePoint";
   stageOrdinal?: number;
-  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver"; name?: string };
+  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver" | "coordinateReceiver"; name?: string };
   exampleInstanceIds?: readonly string[];
   /** The Source slot is owned by this top-level Example, not by an instantiated Module body. */
   authoredExampleStatementId?: string;
@@ -531,6 +531,10 @@ export const resolveGraphUnassignedReferences = (
   const exampleId = root?.statementIdByStatementIndex.get(owner.exampleIndex);
   if (!exampleId || !root || slots.length !== 1 || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
   const exampleOnly = !root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId);
+  const coordinateReceiver = slots[0]?.structuredSlot?.field === "coordinateReceiver";
+  if (coordinateReceiver && (!exampleOnly || root.statements.some(row => row.kind === "moduleDefinition") ||
+      statement.enclosing?.statementIndex !== owner.exampleIndex || statement.enclosing.branch !== "then" ||
+      !context.graph.dependencyFingerprints.size)) return [];
   if (exampleOnly) {
     // Example can own these ordinary slots without declaring a Module. Keep
     // the exact Example boundary and admit only the separately proven sites.
@@ -540,7 +544,7 @@ export const resolveGraphUnassignedReferences = (
         statement.category === "point" && statement.construction === "offset" && slot.label === "from") :
       statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";
-    if (!supported || root.statements[index] !== statement) return [];
+    if ((!supported && !coordinateReceiver) || root.statements[index] !== statement) return [];
     let parent = statement.enclosing;
     let groups = 0;
     while (parent?.branch === "then" && parent.statementIndex !== owner.exampleIndex) {

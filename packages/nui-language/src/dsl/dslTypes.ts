@@ -105,7 +105,7 @@ export type DslSpan = {
 
 export type DslStructuredReferenceMarker = {
   index: number;
-  field?: "point" | "lengthReceiver";
+  field?: "point" | "lengthReceiver" | "coordinateReceiver";
   geometryInterface: "point" | "line" | "path";
   span: DslSpan;
   physicalSpan: DslPhysicalSpan;

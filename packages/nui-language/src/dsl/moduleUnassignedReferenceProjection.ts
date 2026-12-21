@@ -268,7 +268,8 @@ export const projectGraphUnassignedReferenceDraft = (
         }
       }
       markerRanges.push(...markers.map(marker => ({ ...marker.range,
-        allowsScalarMarkerDiagnostic: !!angle || !!marker.examplePathDistance || !!marker.exampleDistance || marker.structuredSlot?.field === "lengthReceiver" })));
+        allowsScalarMarkerDiagnostic: !!angle || !!marker.examplePathDistance || !!marker.exampleDistance || marker.structuredSlot?.field === "lengthReceiver" ||
+          marker.structuredSlot?.field === "coordinateReceiver" })));
     }
   }
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();

@@ -2,6 +2,7 @@ import { isOrdinaryExampleDistancePath, parseDslSourceReference, resolveSourceLe
 export { rootStageSlotForPick };
 import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
+import type { ElementId } from "../types/geometry";
 
 export const ordinaryExamplePickSlotFor = (compiled: CompiledDslDocument, target: DslReferencePickTarget) =>
   compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(slot =>
@@ -19,6 +20,9 @@ export const ordinaryExamplePickOwnerForReference = (
   const resolved = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, parsed.reference.path,
     { authoredRolePath: true });
   if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry") return null;
+  const coordinateReceiver = slot.structuredSlot?.field === "coordinateReceiver";
+  if (coordinateReceiver && (parsed.reference.path.absolute || parsed.reference.path.moduleBody ||
+      parsed.reference.path.segments.length !== 1 || parsed.reference.postfix?.length)) return null;
   const id = resolved.declaration.statementId;
   const index = resolved.declaration.statementIndex;
   if (compiled.statementMap?.statementIdByStatementIndex?.get(index) !== id) return null;
@@ -40,6 +44,9 @@ export const ordinaryExamplePickOwnerForReference = (
       compiled.statementMap?.statementIdByStatementIndex?.get(owner.enclosing.statementIndex) !==
         scalarDistance.enclosingStatementId)) return null;
   let enclosing = owner.enclosing;
+  if (coordinateReceiver && (!owner.nameSpan || owner.exported ||
+      enclosing?.statementIndex !== parent?.statementIndex || id === target.sourceAnchor.statementId ||
+      compiled.unassignedReferenceDraft?.excludedStatementIds.has(id))) return null;
   let groupDepth = 0;
   while (enclosing?.branch === "then" && compiled.statements[enclosing.statementIndex]?.kind === "group") {
     if (++groupDepth > 2) return null;
@@ -48,6 +55,39 @@ export const ordinaryExamplePickOwnerForReference = (
   if (enclosing?.branch !== "then" || compiled.statements[enclosing.statementIndex]?.kind !== "example" ||
       compiled.statementMap?.statementIdByStatementIndex?.get(enclosing.statementIndex) !== slot.authoredExampleStatementId) return null;
   return id;
+};
+
+/** Look up the completed receiver through the typed coordinate, not the
+ * result's name or position. The stable authoring ID must survive recompile. */
+export const completedExampleCoordinateReceiver = (
+  execution: CompiledDslDocument, statementId: string, selectedPointId: string, parameterKey: string
+): { receiverId: ElementId; pickedId: ElementId; axis: "x" | "y"; propertyKey: "x" | "y"; fixed: number } | undefined => {
+  if (parameterKey !== "x" && parameterKey !== "y") return undefined;
+  const propertyKey = parameterKey === "x" ? "y" : "x";
+  const map = execution.statementMap;
+  const index = map?.statementIndexByStatementId?.get(statementId);
+  const analysis = execution.moduleSemanticAnalysis;
+  const sites = analysis?.rootElementScalarExpressionsByStatementId.get(statementId)?.filter(site => site.parameterKey === parameterKey);
+  const expression = sites?.length === 1 ? sites[0]?.expression : undefined;
+  const property = expression?.geometryProperties.length === 1 ? expression.geometryProperties[0] : undefined;
+  const ast = expression?.ast;
+  const member = ast?.kind === "referenceAccess" && ast.postfix.length === 1 ? ast.postfix[0] : undefined;
+  const point = property?.target;
+  if (index === undefined || expression?.type?.kind !== "number" ||
+      ast?.kind !== "referenceAccess" || ast.receiver.kind !== "reference" ||
+      member?.kind !== "geometry" || member.optional || member.name !== propertyKey ||
+      property?.resolution !== "resolved" || property.property !== propertyKey ||
+      point?.kind !== "sourceGeometryProperty" || point.category !== "point" || point.property !== propertyKey ||
+      point.statementId !== selectedPointId || point.identity?.localIdentity !== selectedPointId ||
+      point.identity.documentId !== analysis?.documentId ||
+      map?.statementIdByStatementIndex?.get(point.statementIndex) !== selectedPointId ||
+      point.stagePath?.length !== 1 || point.stagePath[0] !== "final") return undefined;
+  const receiverId = map?.elementIdByStatementIndex.get(index);
+  const pickedId = map?.elementIdByStatementIndex.get(point.statementIndex);
+  const receiver = execution.document?.elements.find(element => element.id === receiverId);
+  const fixed = receiver?.type === "freePoint" ? receiver[propertyKey] : undefined;
+  return receiverId && pickedId && typeof fixed === "number" && Number.isFinite(fixed)
+    ? { receiverId, pickedId, axis: parameterKey, propertyKey, fixed } : undefined;
 };
 
 /** An Example draft omits its unfinished drawable, so its independent fixed
