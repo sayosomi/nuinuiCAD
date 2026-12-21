@@ -597,3 +597,18 @@ describe("#2597 rendered mirror preview Fit bounds", () => {
     expect(canvasPresentationEligibleElementIds(input)).not.toContain("mirror");
   });
 });
+
+it("includes a conditional text backdrop in Fit only against the actual Canvas ground", () => {
+  const geometry = { ...textGeometry({ text: "AB\n日本", fontSize: 4 }), angleDeg: 90 } as ComputedGeometry;
+  const elements = [element("text", "text")];
+  const evaluation = {
+    ...evaluationFor([geometry], ["text"]),
+    effectiveDrawingModifierResolutions: new Map([["text", {
+      background: { value: { kind: "autoContrast", foreground: "#F2D8BE" }, winner: null }
+    }]])
+  };
+  expect(currentCanvasFitDrawingBounds({ elements, evaluation, canvasBackground: "#FFFFFF", showCanvasPoints: false }))
+    .toEqual({ minX: 9, minY: 19, maxX: 19.8, maxY: 29 });
+  expect(currentCanvasFitDrawingBounds({ elements, evaluation, canvasBackground: "#1E1E1E", showCanvasPoints: false }))
+    .toEqual({ minX: 10, minY: 20, maxX: 18.8, maxY: 28 });
+});

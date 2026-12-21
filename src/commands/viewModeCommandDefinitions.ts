@@ -30,7 +30,8 @@ const fitDrawing = (context?: CommandContext) => {
   const drawing = {
     elements,
     evaluation,
-    canvasLayerPresentation: presentation?.canvasLayerPresentation
+    canvasLayerPresentation: presentation?.canvasLayerPresentation,
+    canvasBackground: presentation?.canvasBackground
   };
   const bounds = presentation?.canvasLayerPresentation
     ? currentCanvasFitDrawingBounds({

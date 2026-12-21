@@ -1,6 +1,7 @@
 import type { ExampleDrawingStyleContext } from "./cadDocumentTypes";
 import type {
   CadElementType,
+  DrawingModifierBackground,
   DrawingModifierDefinition,
   DrawingModifierFill,
   DrawingModifierProperties,
@@ -175,7 +176,7 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
     let fillWinner: DrawingModifierPropertyWinner | null = null;
     let fillOpacity = 1;
     let fillOpacityWinner: DrawingModifierPropertyWinner | null = null;
-    let background: DrawingModifierFill = { kind: "none" };
+    let background: DrawingModifierBackground = { kind: "none" };
     let backgroundWinner: DrawingModifierPropertyWinner | null = null;
     const scalarSources: DrawingModifierScalarSources = {};
     const paintReads: DrawingModifierPaintReads = {};

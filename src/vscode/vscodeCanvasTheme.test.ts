@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { LEGACY_CANVAS_THEME } from "../components/canvasTheme";
+import { canvasThemeCssVariables, LEGACY_CANVAS_THEME } from "../components/canvasTheme";
+import { resolveTextBackgroundPaint } from "../model/textBackgroundPaint";
 import {
   compositeCssColorOver,
   contrastRatio,
@@ -65,6 +66,27 @@ const hueDistanceFor = (firstValue: string, secondValue: string, backgroundValue
 };
 
 describe("resolveVSCodeCanvasTheme", () => {
+  it("matches autoContrast to the actual opaque Canvas surface for an alpha editor background", () => {
+    const theme = resolveVSCodeCanvasTheme(stylesFor({
+      "--vscode-editor-background": "rgba(0, 0, 0, .5)"
+    }));
+    // The bitmap and viewport each lay 50%-opaque black over the base
+    // panel: 1/4 of RGB(251, 251, 250) is the visible drawing surface.
+    expect(parseCssColor(theme.background)).toMatchObject({
+      red: 62.75, green: 62.75, blue: 62.5, alpha: 1
+    });
+    expect(canvasThemeCssVariables(theme)).toHaveProperty("--canvas-background", theme.background);
+    expect(resolveTextBackgroundPaint({ kind: "autoContrast", foreground: "#000000" }, theme.background))
+      .toEqual({ kind: "fixed", hex: "#FAFAFA" });
+    expect(resolveTextBackgroundPaint({ kind: "autoContrast", foreground: "DMC300" }, theme.background))
+      .toEqual({ kind: "fixed", hex: "#3F3F3F" });
+  });
+
+  it.each(["transparent", "#12345600"])("uses the solid panel under a fully transparent token %s", token => {
+    const theme = resolveVSCodeCanvasTheme(stylesFor({ "--vscode-editor-background": token }));
+    expect(parseCssColor(theme.background)).toMatchObject({ red: 251, green: 251, blue: 250, alpha: 1 });
+  });
+
   it("maps active VS Code CSS variables to the shared CanvasTheme DTO", () => {
     const theme = resolveVSCodeCanvasTheme(stylesFor({
       "--vscode-editor-foreground": "#111111",

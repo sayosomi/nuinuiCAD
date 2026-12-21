@@ -28,6 +28,11 @@ export type DrawingModifierFillColor =
 
 export type DrawingModifierFill = DrawingModifierFillColor;
 
+/** A resolved string, whose effective paint depends on the drawing surface.
+ * This recipe is valid only in the text backdrop slot, never on shape fill. */
+export type DrawingModifierBackground = DrawingModifierFill
+  | { kind: "autoContrast"; foreground: string };
+
 export type DrawingModifierStroke = {
   widthPx: number;
   /** Runtime renderer spelling; the DSL source property is `lineType`. */
@@ -44,7 +49,7 @@ export type DrawingModifierProperties = {
   /** Internal presentation-only fill contribution. Omission means no contribution. */
   fill?: DrawingModifierFill;
   /** Text-only presentation paint; explicit none clears inherited paint. */
-  background?: DrawingModifierFill;
+  background?: DrawingModifierBackground;
   /** Internal presentation-only fill opacity contribution, valid in [0, 1]. */
   fillOpacity?: number;
 };

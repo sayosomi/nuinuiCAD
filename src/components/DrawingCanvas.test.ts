@@ -15,7 +15,7 @@ import {
   movePointElementByDeltaInElements
 } from "../model/elementDragTransforms";
 import type { EvaluationEngineState } from "../geometry/useEvaluationEngine";
-import { LEGACY_CANVAS_THEME } from "./canvasTheme";
+import { LEGACY_CANVAS_THEME, type CanvasTheme } from "./canvasTheme";
 import { sampleElements } from "../test/fixtures/sampleData";
 import { initialCadDocumentState } from "../state/cadDocumentStore";
 import { DEFAULT_CANVAS_VIEWPORT, useCadDocumentStore, useCadStore } from "../state/useCadStore";
@@ -448,13 +448,15 @@ const renderSourceBackedCanvas = ({
   showCanvasGeometryNames = true,
   hiddenLayerIds = new Set<string>(),
   canvasViewport = DEFAULT_CANVAS_VIEWPORT,
-  showCanvasDraggableTargets = false
+  showCanvasDraggableTargets = false,
+  canvasTheme
 }: {
   source: string;
   showCanvasGeometryNames?: boolean;
   hiddenLayerIds?: ReadonlySet<string>;
   canvasViewport?: CanvasHostAdapter["canvasViewport"];
   showCanvasDraggableTargets?: boolean;
+  canvasTheme?: CanvasTheme;
 }) => {
   const compiled = compileFreshCanonicalText(source);
   if (!compiled.doc.document) {
@@ -470,6 +472,7 @@ const renderSourceBackedCanvas = ({
     elements,
     canonicalElements: elements,
     compiledDocument: compiled.currentCompiled,
+    ...(canvasTheme ? { canvasTheme } : {}),
     selectedElementId: null,
     selectedElementIds: [],
     canvasViewport,
@@ -488,12 +491,12 @@ const renderSourceBackedCanvas = ({
       unmappedModuleDrawableIds: new Set()
     }
   });
-  const view = render(createElement(DrawingCanvas, {
-    evaluation,
-    canvasFocusRef: createRef<HTMLDivElement>(),
-    hostAdapter
-  }));
-  return { ...view, compiled, elements, evaluation, hostAdapter };
+  const props = { evaluation, canvasFocusRef: createRef<HTMLDivElement>(), hostAdapter };
+  const view = render(createElement(DrawingCanvas, props));
+  return {
+    ...view, compiled, elements, evaluation, hostAdapter,
+    rerenderTheme: (theme: CanvasTheme) => view.rerender(createElement(DrawingCanvas, { ...props, hostAdapter: { ...hostAdapter, canvasTheme: theme } }))
+  };
 };
 
 const referenceEvaluationState = (revision: number): EvaluationEngineState => ({
@@ -5042,6 +5045,47 @@ describe("DrawingCanvas pending pointer intents", () => {
 
     return { view, viewport, deliverEvaluationState };
   };
+
+  it("repaints the same styled label through dark, light, and dark Canvas themes", async () => {
+    const source = [
+      "nui 1", 'record LabelColors(ink: string = "#F2D8BE")',
+      "const C: LabelColors = LabelColors()",
+      "style Old {", "  background: #336699,", "}",
+      "style Adaptive {", "  color: C.ink,", "  background: autoContrast(C.ink),", "}",
+      'text Caption[Old, Adaptive] = label(text: "Sample", anchor: (3, 10), size: 4, angleDeg: 15)'
+    ].join("\n");
+    const fills: Array<{ color: string; box: number[] }> = [];
+    const textPositions: number[][] = [];
+    const ctx = {
+      ...mockCanvasContext(), fillStyle: "", strokeText: vi.fn(), rotate: vi.fn(),
+      fillText: vi.fn((_text: string, x: number, y: number) => textPositions.push([x, y])),
+      translate: vi.fn(),
+      fillRect: vi.fn((...box: number[]) => fills.push({ color: ctx.fillStyle, box }))
+    };
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    const dark = { ...LEGACY_CANVAS_THEME, background: "#1E1E1E" };
+    const light = { ...LEGACY_CANVAS_THEME, background: "#FFFFFF" };
+    const view = renderSourceBackedCanvas({ source, canvasTheme: dark });
+    const frame = async (expected: string[]) => {
+      await waitFor(() => expect(ctx.fillText).toHaveBeenCalledWith("Sample", 0, expect.any(Number)));
+      expect(fills.map(fill => fill.color)).toEqual(expected);
+      expect(ctx.fillStyle.toLowerCase()).toBe("#f2d8be");
+      const position = textPositions.at(-1);
+      const translation = ctx.translate.mock.calls.at(-1);
+      const rotation = ctx.rotate.mock.calls.at(-1);
+      fills.length = 0;
+      textPositions.length = 0;
+      ctx.fillText.mockClear();
+      ctx.translate.mockClear();
+      ctx.rotate.mockClear();
+      return [position, translation, rotation];
+    };
+    const first = await frame(["#1E1E1E"]);
+    view.rerenderTheme(light);
+    expect(await frame(["#FFFFFF", "#222222"])).toEqual(first);
+    view.rerenderTheme(dark);
+    expect(await frame(["#1E1E1E"])).toEqual(first);
+  });
 
   it("moves the pressed point by the drag delta even when the drop position is blank", async () => {
     const { viewport, deliverEvaluationState } = renderPendingCanvas({

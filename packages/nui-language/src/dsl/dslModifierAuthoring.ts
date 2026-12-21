@@ -82,6 +82,18 @@ export const parseModifierFillValue = (
 
 // A direct literal keeps its existing grammar, even if a const has the same
 // name as a reserved color. Only defer a bare Source name to compilation.
+/** This call is a paint recipe, not a general scalar built-in. Keep the
+ * positional argument span so Source diagnostics do not underline the call. */
+export const modifierAutoContrastCall = (key: string, value: string) => {
+  if (key !== "background" || !/^autoContrast\s*\(/.test(value)) return null;
+  const { ast, diagnostics } = parseScalarExpression(value, { start: 0, end: value.length }, { rolePostfix: true });
+  const argument = ast?.kind === "call" && ast.name === "autoContrast" && ast.args.length === 1
+    ? ast.args[0] : undefined;
+  if (diagnostics.length || argument?.kind !== "positional") return { kind: "invalid" as const };
+  const operand = argument.expression;
+  return { kind: "argument" as const, operand, text: value.slice(operand.span.start, operand.span.end) };
+};
+
 export const modifierConstExpectedType = (key: string): "string" | "number" | null =>
   isModifierColorProperty(key) ? "string" :
     key === "width" || key === "fillOpacity" ? "number" : null;

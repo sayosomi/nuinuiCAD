@@ -84,7 +84,7 @@ import {
   type CanvasRectangleMembershipMode
 } from "./canvasRectangleSelection";
 import { canvasDrawingBoundsForVisibleIds } from "../geometry/canvasDrawingBounds";
-import { canvasThemeCssVariables } from "./canvasTheme";
+import { canvasThemeCssVariables, LEGACY_CANVAS_THEME } from "./canvasTheme";
 import type {
   CanvasOverlayData,
   CanvasOverlayText,
@@ -4162,7 +4162,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     conversionPointCandidateId(candidate) === conversionPreviewId);
 
   return (
-    <section className="canvas-panel">
+    <section className="canvas-panel" style={{ backgroundColor: LEGACY_CANVAS_THEME.background }}>
       <div
         className={[
           "canvas-viewport",

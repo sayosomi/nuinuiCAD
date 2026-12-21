@@ -1185,7 +1185,6 @@ textarea {
   height: 100vh;
   min-height: 0;
   overflow: hidden;
-  background: #fbfbfa;
 }
 
 .canvas-workspace {
