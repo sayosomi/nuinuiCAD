@@ -137,3 +137,27 @@ it("takes independently calculated transformed endpoints, visible mirror sides a
     `${drawableIndex}:${segmentIndex}:${endpoint}`)).size).toBe(16);
   expect(snap.points.every(p => p.placeId === mirrored.id)).toBe(true);
 });
+
+it("#2846 narrow guide-point precedence: vertical, horizontal, corner, radius, lock, tie", () => {
+  const snapshot = (coords: readonly (readonly [number, number])[]) => outputPlaceSnapSnapshotFor(plan([
+    place("t", coords.map(([x, y]) => ({ ...drawable, ...line, start: { x, y }, end: { x, y } })))
+  ], print(190, 277)), "m");
+  const snap = (points: readonly (readonly [number, number])[], x: number, y: number, zoom = 1, lock?: "x" | "y") =>
+    outputPlaceSnapCorrectionFor(snapshot(points), { x, y }, zoom, lock);
+  expect(snap([[190, 90], [190, 90]], 187, 91)).toMatchObject({ kind: "point", x: 190, y: 90, target: { drawableIndex: 0, endpoint: 0 } });
+  expect(snap([[90, 277]], 91, 274)).toMatchObject({ kind: "point", x: 90, y: 277 });
+  expect(snap([[190, 90]], 187, 91, 3.2)).toMatchObject({ kind: "page", x: 190 });
+  expect(snap([[190, 90]], 187, 91, 1, "y")).toMatchObject({ kind: "page", x: 190 });
+  expect(snap([[190, 90]], 187, 91, 1, "x")).toBeNull();
+  expect(snap([[190, 90]], 187, 90, 1, "y")).toMatchObject({ kind: "point", x: 190, y: 90 });
+  expect(snap([[190, 272], [186, 277]], 187, 274)).toMatchObject({ kind: "point", x: 186, y: 277 }); // Existing closest whole point already wins.
+  expect(snap([[190, 270], [183, 277]], 187, 274)).toMatchObject({ kind: "page", x: 190, y: 277 });
+  expect(snap([[190, 277]], 187, 274)).toMatchObject({ kind: "point", x: 190, y: 277 });
+  const beyond = snapshot([[190, 280]]);
+  const vertical = beyond.edges.filter(e => e.axis === "x" && e.coordinate === 190);
+  expect(outputPlaceSnapCorrectionFor({ ...beyond, edges: vertical }, { x: 187, y: 274 }, 1))
+    .toEqual({ kind: "page", edges: vertical, x: 190 }); // Within radius but beyond the finite guide.
+  expect(snap([[190, 86], [190, 90]], 187, 91)).toMatchObject({ kind: "point", x: 190, y: 90 });
+  expect(snap([[190 + 1e-10, 90]], 187, 91)).toMatchObject({ kind: "page", x: 190 });
+  expect(snap([[186, 91], [190, 90]], 187, 91)).toMatchObject({ kind: "point", x: 186, y: 91 });
+});

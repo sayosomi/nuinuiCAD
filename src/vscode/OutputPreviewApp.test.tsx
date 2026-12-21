@@ -1670,6 +1670,76 @@ describe("Output Preview application", () => {
     await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
   });
 
+  it("#2846 pointer snap commits vertex on finite print overlap guide", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const fixture = [
+      "nui 1",
+      "group Moving {",
+      "  line M = segment(start: (10, 20), end: (50, 20))",
+      "}",
+      "group Target {",
+      "  line T = segment(start: (90, 40), end: (140, 40))",
+      "}",
+      "layout L {",
+      "  place Moving(at: (100, 50))",
+      "  place Target(at: (100, 50))",
+      "}",
+      "print S(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)"
+    ].join("\n");
+    const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
+    const acceptedPlans: OutputPlan[] = [];
+    mocks.evaluateOutputPlan.mockImplementation(async ({ compiledDocument, output }: Parameters<typeof actual.evaluateOutputPlan>[0]) => {
+      const plan = await actual.evaluateOutputPlan({ compiledDocument, output });
+      acceptedPlans.push(plan);
+      return plan;
+    });
+    renderFixture(fixture);
+    sendImportedSource(fixture);
+    await screen.findByLabelText("Output preview");
+    const before = geometryPathData().map(lineScreenPoints);
+    expect(before).toHaveLength(2);
+    const [source, target] = [before[0]![0], before[1]![0]];
+    fireEvent.click(screen.getByRole("button", { name: "Place Moving" }));
+    const menu = screen.getByRole("listbox", { name: "Overlapping place handles" });
+    const movingOption = screen.getAllByRole("option", { hidden: true }).find(option =>
+      menu.contains(option) && option.textContent?.includes("Moving"));
+    if (!movingOption) throw new Error("missing Moving placement candidate");
+    fireEvent.click(movingOption);
+    const points = screen.getAllByRole("button", { name: "Move place from point" });
+    expect(points).toHaveLength(2);
+    const marker = points[0]!;
+    const pointer = { pointerId: 2846, button: 0 };
+    const guides = [...screen.getByLabelText("Output preview").querySelectorAll('line[data-output-preview-layer="overlap-guide"]')];
+    expect(guides.some(guide => {
+      const [x1, x2, y1, y2] = ["x1", "x2", "y1", "y2"].map(a => Number(guide.getAttribute(a)));
+      return Math.abs(x1! - target.x) < 1e-8 && Math.abs(x2! - target.x) < 1e-8 &&
+        target.y >= Math.min(y1!, y2!) && target.y <= Math.max(y1!, y2!);
+    })).toBe(true);
+    const stride = acceptedPlans.at(-1)?.print?.strideXmm;
+    expect(stride).toBe(190);
+    const zoom = (before[0]![1].x - source.x) / 40;
+    expect(zoom).toBeGreaterThan(0);
+    const down = { clientX: source.x, clientY: source.y };
+    const near = { clientX: target.x - 3 * zoom, clientY: target.y - zoom };
+    await act(async () => { fireEvent.pointerDown(marker, { ...pointer, ...down, buttons: 1 }); });
+    await act(async () => { fireEvent.pointerMove(marker, { ...pointer, ...near, buttons: 1 }); });
+    expect(screen.getByRole("img", { name: "Snap target" })).toHaveAttribute("data-output-place-snap", "point");
+    const snapped = geometryPathData().map(lineScreenPoints);
+    expect(snapped[0]![0].x).toBeCloseTo(target.x, 8);
+    expect(snapped[0]![0].y).toBeCloseTo(target.y, 8);
+    expect(snapped[1]).toEqual(before[1]);
+    await act(async () => { fireEvent.pointerUp(marker, { ...pointer, ...near, buttons: 0 }); });
+    const commits = placeCommitMessages();
+    expect(commits).toHaveLength(1);
+    const changed = fixture.replace("place Moving(at: (100, 50))", "place Moving(at: (180, 70))");
+    expect(sourceAfterPlaceCommit(fixture, commits[0]!)).toBe(changed);
+    postWindowMessage({ type: "commitText", sourceText: changed, documentVersion: 2, hostDocumentUri: importedRootUri, reason: "edit" });
+    await waitFor(() => expect(acceptedPlans.at(-1)?.placements.map(p => p.at)).toEqual([{ x: 180, y: 70 }, { x: 100, y: 50 }]));
+    expect(geometryPathData().map(lineScreenPoints)).toEqual(snapped);
+
+    expect(screen.queryByRole("img", { name: "Snap target" })).toBeNull();
+  });
+
   it("#2066 snaps a selected geometry vertex and commits one exact at-only edit", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const fixture = [

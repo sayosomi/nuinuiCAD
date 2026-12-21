@@ -2664,6 +2664,17 @@ The instance must be a descendant of the placed Group; the origin moves
 the entire Group and does not narrow it to that instance. The evaluated
 point is used before the placement transform.
 
+When Output Preview moves a placement, an eligible vertex that already wins
+the whole-correction distance comparison, including a tie, still wins.
+If the print page correction wins, prefer the nearest eligible vertex lying
+exactly on every accepted finite page edge. Eligibility still uses the
+10 CSS-pixel snap radius and any Shift-locked axis. A single edge may be
+refined to a vertex on that edge; a two-edge corner requires the same point
+on both edges. If no such vertex exists, keep the page-only correction.
+Page edges are finite boundaries of the usable print area, not physical paper
+edges or the drawn guide extensions in the overlap margin. This affects only
+interactive placement, not the evaluation or export of authored output.
+
 Defaults are `layout.scale = 1`, target-local origin `(0, 0)`, inherited place
 scale, `place.angle = 0`, `place.mirror = false`, portrait orientation, and
 0 mm SVG margin. Both `print` and `svg` require a nonempty `layers: [layer,
