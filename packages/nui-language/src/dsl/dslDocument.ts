@@ -7225,18 +7225,21 @@ const compileDslDocumentInternal = (
       const wholeSource = wholeCandidates && optionalRootSourceAuthority.get(element.id);
       const wholeAlias = wholeCandidates && wholeSource && (() => {
         const collections = scalarProgram?.collectionValues ?? [];
-        const coalesces = new Set(collections.flatMap(node => node.kind === "coalesce" ? [node.leftValueId] : []));
+        const coalesces = collections.flatMap(node =>
+          node.kind === "coalesce" ? [{ valueId: node.valueId, leftValueId: node.leftValueId }] : []
+        );
         const reached = wholeCandidates.flatMap(candidate => {
-          const useIds = collections.flatMap(node => node.kind === "alias" &&
-            node.targetValueId === candidate.aliasValueId && coalesces.has(node.valueId) ? [node.valueId] : []);
-          return useIds.length ? [{ candidate, useIds }] : [];
+          const lhsIds = new Set(collections.flatMap(node => node.kind === "alias" &&
+            node.targetValueId === candidate.aliasValueId ? [node.valueId] : []));
+          const uses = coalesces.filter(use => lhsIds.has(use.leftValueId));
+          return uses.length ? [{ candidate, uses }] : [];
         });
         // The bounded contract borrows one authored alias, regardless of other
         // declarations that never reach this whole-value consumer.
         if (reached.length !== 1) return false;
-        const { candidate, useIds } = reached[0]!;
+        const { candidate, uses } = reached[0]!;
         const aliasValueId = rootIterationRecordAliasValueId(wholeSource.ownerId, candidate.aliasStatementId);
-        for (const useId of useIds) rootIterationRecordAliasTargets.set(useId, aliasValueId);
+        for (const use of uses) rootIterationRecordAliasTargets.set(use.leftValueId, aliasValueId);
         rootOptionalRecordIterations.push({
           ...candidate,
           aliasValueId,
@@ -7251,7 +7254,7 @@ const compileDslDocumentInternal = (
         });
         return {
           aliasStatementId: candidate.aliasStatementId,
-          coalesceLeftValueIds: useIds,
+          coalesceUses: uses,
           explicitNoneOrdinals: candidate.explicitNoneOrdinals
         };
       })();

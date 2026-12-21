@@ -613,7 +613,7 @@ export type ForGroupElement = CadElementBase & {
   /** Compiler-only receipt from the root loop's lexical declaration and literal members. */
   rootOptionalRecordUse?: {
     aliasStatementId: string;
-    coalesceLeftValueIds: readonly string[];
+    coalesceUses: readonly { valueId: string; leftValueId: string }[];
     explicitNoneOrdinals: readonly number[];
   };
 

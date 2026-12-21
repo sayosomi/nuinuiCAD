@@ -3158,12 +3158,15 @@ export const evaluateElements = (
           if (!use || use.aliasStatementId !== authority.aliasStatementId ||
               use.explicitNoneOrdinals.length !== authority.explicitNoneOrdinals.length ||
               use.explicitNoneOrdinals.some((ordinal, index) => ordinal !== authority.explicitNoneOrdinals[index])) return false;
-          const coalesceUses = new Set(collections.flatMap(node => node.kind === "coalesce" ? [node.leftValueId] : []));
-          const actualUses = collections.flatMap(node =>
+          const actualAliases = new Set(collections.flatMap(node =>
             node.kind === "alias" && node.targetValueId === authority.aliasValueId ? [node.valueId] : []
-          );
-          if (!actualUses.length || actualUses.length !== use.coalesceLeftValueIds.length ||
-              actualUses.some((id, index) => id !== use.coalesceLeftValueIds[index] || !coalesceUses.has(id))) return false;
+          ));
+          const actualUses = collections.flatMap(node => node.kind === "coalesce" && actualAliases.has(node.leftValueId)
+            ? [{ valueId: node.valueId, leftValueId: node.leftValueId }] : []);
+          if (!actualUses.length || actualUses.length !== use.coalesceUses.length ||
+              actualUses.length !== actualAliases.size || actualUses.some((actual, index) =>
+                actual.leftValueId !== `${actual.valueId}:left` || actual.valueId !== use.coalesceUses[index]!.valueId ||
+                actual.leftValueId !== use.coalesceUses[index]!.leftValueId)) return false;
           return authority.elementId === sourceForGroup.id && authority.ownerId === sourceForGroup.id &&
             authority.aliasScopeId === `for:${sourceForGroup.id}` &&
             authority.iterationBindingId === iterationBindingId && iterationBindingId === `binding:iteration:${sourceForGroup.id}` &&

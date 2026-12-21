@@ -138,6 +138,28 @@ describe("#2518 requires the exact root frame member", () => {
       } })).rejects.toThrow(/scalar-payload-invalid-control-owner/);
     }
   });
+  it("keeps two distinct authored coalesces that read the same exact alias", async () => {
+    const source = makeSource([memberA, "none", memberB], false, [
+      ...wholeBody.slice(0, 2),
+      "  const selectedAgain: Pair = typed ?? fallback",
+      "  point Mark = coordinate(x: selected.x, y: selectedAgain.inner.y)"
+    ]);
+    const expected = {errors: [], points: [[0, 23], [83, 17], [4, 77]]};
+    expect(await inspect(source)).toEqual([expected, expected]);
+  });
+  it("rejects an extra coalesce using an already admitted left Alias", async () => {
+    const { wire, client } = compile(makeSource([memberA, "none"], false));
+    const bindings = wire.bindingVersions!;
+    const [authority] = bindings.rootOptionalRecordIterations!;
+    const left = bindings.collectionValues!.find(node =>
+      node.kind === "alias" && node.targetValueId === authority!.aliasValueId);
+    const existing = bindings.collectionValues!.find(node =>
+      node.kind === "coalesce" && node.leftValueId === left?.valueId);
+    expect(existing?.kind).toBe("coalesce");
+    await expect(client.evaluateInput({ ...wire, bindingVersions: {
+      ...bindings, collectionValues: [...bindings.collectionValues!, { ...existing!, valueId: "extra-coalesce" }]
+    } })).rejects.toThrow(/scalar-payload-invalid-control-owner/);
+  });
   it("coalesces explicit none outside a loop without frame authority", async () => {
     const source = [...header, "const typed: Pair? = none", "const selected: Pair = typed ?? fallback",
       "point Mark = coordinate(x: selected.x, y: selected.inner.y)"].join("\n");

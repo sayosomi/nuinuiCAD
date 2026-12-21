@@ -617,11 +617,7 @@ fn decode_root_optional_record_iteration(
     )?;
     reject_unexpected_fields(
         usage,
-        &[
-            "aliasStatementId",
-            "coalesceLeftValueIds",
-            "explicitNoneOrdinals",
-        ],
+        &["aliasStatementId", "coalesceUses", "explicitNoneOrdinals"],
         label,
     )?;
     if usage.get("aliasStatementId").and_then(Value::as_str) != Some(alias)
@@ -629,25 +625,31 @@ fn decode_root_optional_record_iteration(
     {
         return Err(invalid());
     }
-    let left_id = |value: &ValidatedScalarProgramCollection| match &value.value {
-        ValidatedScalarProgramCollectionValue::Coalesce { left_value_id, .. } => {
-            Some(left_value_id.clone())
+    let actual_aliases: HashSet<_> = collections.iter().filter_map(|node| {
+        matches!(&node.value, ValidatedScalarProgramCollectionValue::Alias(target) if target == alias_value_id)
+            .then_some(node.value_id.as_str())
+    }).collect();
+    let mut actual_uses = collections.iter().filter_map(|node| match &node.value {
+        ValidatedScalarProgramCollectionValue::Coalesce { left_value_id, .. }
+            if actual_aliases.contains(left_value_id.as_str()) =>
+        {
+            Some((node.value_id.as_str(), left_value_id.as_str()))
         }
         _ => None,
-    };
-    let coalesce_left_ids: HashSet<_> = collections.iter().filter_map(left_id).collect();
-    let mut actual_uses = collections.iter().filter_map(|value| {
-        matches!(&value.value, ValidatedScalarProgramCollectionValue::Alias(target) if target == alias_value_id)
-            .then_some(value.value_id.as_str())
     });
     let expected_uses = usage
-        .get("coalesceLeftValueIds")
+        .get("coalesceUses")
         .and_then(Value::as_array)
-        .filter(|ids| !ids.is_empty())
+        .filter(|ids| !ids.is_empty() && ids.len() == actual_aliases.len())
         .ok_or_else(invalid)?;
     for expected in expected_uses {
-        let actual = actual_uses.next().ok_or_else(invalid)?;
-        if expected.as_str() != Some(actual) || !coalesce_left_ids.contains(actual) {
+        let expected = as_object(expected, label)?;
+        reject_unexpected_fields(expected, &["valueId", "leftValueId"], label)?;
+        let (value_id, left_id) = actual_uses.next().ok_or_else(invalid)?;
+        if left_id != format!("{value_id}:left")
+            || expected.get("valueId").and_then(Value::as_str) != Some(value_id)
+            || expected.get("leftValueId").and_then(Value::as_str) != Some(left_id)
+        {
             return Err(invalid());
         }
     }
