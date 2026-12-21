@@ -875,14 +875,17 @@ describe("#2525 required Record path-alias endpoints in Module scalar builtins",
   });
   afterAll(() => rust?.dispose());
 
-  const sourceFor = (expression: string) => [
+  const sourceFor = (
+    expression: string,
+    { recordType = "R", initializer = "r.rail", argument = ", r: Values" } = {}
+  ) => [
     "nui 1", "record R(rail: path)",
-    "module Measure(direct: path, pin: point, r: R) {",
-    "  const alias: path = r.rail", `  const q: number = ${expression}`,
+    `module Measure(direct: path, pin: point, r: ${recordType}) {`,
+    `  const alias: path = ${initializer}`, `  const q: number = ${expression}`,
     "  export { v: q }", "}",
     "line L = segment(start: (0, 0), end: (100, 0))",
     "point Pin = onLine(from: L, distance: 20)",
-    "const Values: R = R(rail: L)", "instance I = Measure(direct: L, pin: Pin, r: Values)",
+    "const Values: R = R(rail: L)", `instance I = Measure(direct: L, pin: Pin${argument})`,
     "point Result = coordinate(x: I.v, y: 0)"
   ].join("\n");
 
@@ -944,5 +947,25 @@ describe("#2525 required Record path-alias endpoints in Module scalar builtins",
     expect(scalar?.expression.type ?? null).toBeNull();
     const result = evaluateElementsReferencePayload(fixture.elements, optionsFor(fixture));
     expect(result.computedGeometry.find(g => g.name === "Result")).toBeUndefined();
+  });
+
+  it.each([
+    ["supplied optional Record parameter", { recordType: "R?" }],
+    ["omitted optional Record parameter", { recordType: "R?", argument: "" }],
+    ["from construction used as initializer", { initializer: "from(source: r.rail)" }]
+  ] as const)("does not extend scalar typing to a %s", async (_name, shape) => {
+    const fixture = fixtureFromSource(sourceFor("distance(pin, alias#end)", shape), true);
+    expect(fixture.compiled?.diagnostics).toEqual([]);
+    const scalar = fixture.compiled?.doc.moduleSemanticAnalysis?.definitions[0]?.bodyStatements
+      .flatMap(statement => statement.scalarExpressions).at(0);
+    expect(scalar?.expression.type).toBeNull();
+    const options = optionsFor(fixture);
+    const wire = buildRustEvaluationInput(fixture.elements, options);
+    const call = wire.bindingVersions?.versions.find(version =>
+      version.initializer.kind === "call" && version.initializer.name === "distance");
+    expect(call?.initializer.type).toBeNull();
+    expect(evaluateElementsReferencePayload(fixture.elements, options).computedGeometry.find(g => g.name === "Result"))
+      .toBeUndefined();
+    await expect(rust.evaluateInput(wire)).rejects.toThrow("scalar-payload-literal-type-mismatch");
   });
 });

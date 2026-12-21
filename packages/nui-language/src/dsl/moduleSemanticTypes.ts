@@ -288,6 +288,8 @@ export type ModuleGeometrySourceTarget =
       /** Reference aliases retain their resolved backing target. A pure
        * construction has no drawable/source backing target and carries null. */
       backingTarget: ModuleGeometrySourceTarget | null;
+      /** Source-semantic proof carried only to static operand occurrences. */
+      directRequiredRecordPathAlias?: true;
       ownerModuleDefinitionStatementId?: StatementIdentity | null;
       ownerModuleDefinitionStatementIndex?: number | null;
       pointKey?: string;
@@ -347,12 +349,9 @@ export const isModuleRecordPathAliasEndpoint = (
   expected === "point" &&
   (pointKey === "start" || pointKey === "end") &&
   reference.target?.kind === "geometryValue" &&
-  reference.target.declaredInterfaceType === "path" &&
+  reference.target.directRequiredRecordPathAlias === true &&
   reference.target.backingTarget === target &&
-  target.record.kind === "recordParameter" &&
-  target.valueType.kind === "path" &&
-  (target.fieldPath?.length ?? 1) === 1 &&
-  target.collectionIndex === undefined;
+  target.record.kind === "recordParameter";
 
 export type ModuleParentSourceTarget = {
   kind: "sourceContainer";
@@ -940,6 +939,8 @@ export type ModuleGeometryValueSemantic = {
   statementIndex: number;
   identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
   name: string;
+  /** Bare static path alias of one required field of a required Record parameter. */
+  directRequiredRecordPathAlias?: true;
   /** Compiler-owned argument occurrence; not an authored or exported name. */
   inlinePointOffset?: true;
   declaredInterfaceType: ModuleGeometryInterfaceType;
