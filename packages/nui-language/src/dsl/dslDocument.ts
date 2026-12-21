@@ -1351,23 +1351,23 @@ const compileDslDocumentInternal = (
       }
       const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
       if (targets.size && (!exactExampleSlot || (targets.size === 1 && [...targets.values()][0]?.length === 1))) {
-        // Only the graph-proved direct Example endpoint borrows an ordinary
+        // Only the graph-proved Example endpoint borrows an ordinary
         // marker during this private dependency binding pass. The authored
         // parse and unsupported diagnostic path never see this annotation.
-        const directEnd = targets.size === 1 ? targets.entries().next().value : undefined;
-        const directEndSlot = directEnd?.[1].length === 1 ? directEnd[1][0] : undefined;
-        const bindEnd = directEndSlot?.label === "end" && directEndSlot.ordinaryExampleCandidatesOnly === true &&
-          directEnd !== undefined;
+        const exampleEnd = targets.size === 1 ? targets.entries().next().value : undefined;
+        const exampleEndSlot = exampleEnd?.[1].length === 1 ? exampleEnd[1][0] : undefined;
+        const bindEnd = exampleEndSlot?.label === "end" && exampleEndSlot.ordinaryExampleCandidatesOnly === true &&
+          exampleEnd !== undefined;
         const bindingAuthored = bindEnd ? {
           ...authored,
-          unassignedReferenceStatementIndexes: [directEnd[0]],
+          unassignedReferenceStatementIndexes: [exampleEnd[0]],
           statements: authored.statements.map((statement, index) =>
-            index === directEnd[0] && statement.kind === "element" ? {
+            index === exampleEnd[0] && statement.kind === "element" ? {
               ...statement,
               attrs: statement.attrs.map(attr => {
                 const segment = attr.physicalSpan?.segments[0];
                 return attr.key === "end" && attr.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN &&
-                  segment?.from === directEndSlot.range.from && segment?.to === directEndSlot.range.to ? {
+                  segment?.from === exampleEndSlot.range.from && segment?.to === exampleEndSlot.range.to ? {
                     ...attr, unassignedReference: { kind: "unassignedReference" as const, role: "geometry" as const, geometryInterface: "point" as const }
                   } : attr;
               })

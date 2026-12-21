@@ -26,6 +26,15 @@ export const ordinaryExamplePickOwnerForReference = (
   if (owner?.kind !== "element" || owner.extractPart ||
       (slot.geometryInterface === "point" ? owner.category !== "point" :
         owner.category !== "line" && !(target.copySource && owner.category === "point"))) return null;
+  const consumer = compiled.statements[target.sourceAnchor.statementIndex];
+  const parent = consumer?.enclosing;
+  // A grouped segment end only accepts ordinary points from the exact same
+  // innermost Group, both when listing candidates and on confirmation.
+  if (consumer?.kind === "element" && consumer.construction === "segment" &&
+      slot.label === "end" && parent?.branch === "then" &&
+      compiled.statements[parent.statementIndex]?.kind === "group" &&
+      (owner.exported || owner.enclosing?.branch !== "then" ||
+        owner.enclosing.statementIndex !== parent.statementIndex)) return null;
   if (slot.examplePathDistance && ((slot.geometryInterface === "path" ? !isOrdinaryExampleDistancePath(owner, slot.examplePathDistance.allowOpenPolyline) : owner.category !== "point") || owner.exported || owner.enclosing?.branch !== "then" ||
       compiled.statementMap?.statementIdByStatementIndex?.get(owner.enclosing.statementIndex) !==
         slot.examplePathDistance.enclosingStatementId)) return null;
