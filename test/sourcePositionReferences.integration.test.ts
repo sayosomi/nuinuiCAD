@@ -1,14 +1,29 @@
 import { compileCanonicalText, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { emptyDocument, compileDslDocument, serializeTransformationRecipeLines } from "@nuinuicad/nui-language";
-import { describe, expect, it } from "vitest";
-import { fixtureFromSource as compileFixtureFromSource, optionsFor, evaluateWithRustFixture, createRustStdioParityClient } from "./evaluationParitySupport";
+import { afterAll, describe, expect, inject, it } from "vitest";
+import { fixtureFromSource as compileFixtureFromSource, optionsFor, createRustStdioParityClient, type EvaluationFixture } from "./evaluationParitySupport";
 import { evaluationPayloadToResult } from "../src/geometry/evaluationPayload";
 import { evaluateElements } from "../src/geometry/evaluate";
 
 const fixtureFromSource = (source: string) => compileFixtureFromSource(source, true);
 
+const startPinnedRust = () => {
+  const prebuiltBinaryPath = inject("rustStdioParityBinaryPath");
+  if (typeof prebuiltBinaryPath !== "string" || !prebuiltBinaryPath) {
+    throw new Error("Source position parity requires the prebuilt Rust evaluation binary");
+  }
+  return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
+};
+
+let sharedRust: ReturnType<typeof startPinnedRust> | undefined;
+const evaluateFixtureWithRust = async (fixture: EvaluationFixture) => {
+  const rust = sharedRust ??= startPinnedRust();
+  return evaluationPayloadToResult(await rust.evaluate(fixture.elements, optionsFor(fixture)));
+};
+afterAll(() => sharedRust?.dispose());
+
 describe("source-position geometry references (#1567)", () => {
-  it("preserves exported const prefixes in caller recipe arguments", () => {
+  it("preserves exported const prefixes in caller recipe arguments", async () => {
     const fixture = fixtureFromSource(`nui 1
 module Source() {
  line L = segment(start: (0, 0), end: (10, 0))
@@ -24,7 +39,7 @@ move Caller(from: I.original#start, to: I.shifted#end)
 const captured: line = Caller
 line Preview = from(source: captured)`);
     const result = evaluateElements(fixture.elements, optionsFor(fixture));
-    const rust = evaluationPayloadToResult(evaluateWithRustFixture(process.cwd(), fixture));
+    const rust = await evaluateFixtureWithRust(fixture);
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
     expect(rust.errors).toEqual([]);
@@ -32,7 +47,7 @@ line Preview = from(source: captured)`);
     for (const name of ["Caller", "Preview"]) expect(result.computedGeometry.get(fixture.elements.find(element => element.name === name)!.id))
       .toMatchObject({ start: { x: 15, y: 0 }, end: { x: 17, y: 0 } });
   });
-  it("captures the initializer prefix and materializes independent drawable owners", () => {
+  it("captures the initializer prefix and materializes independent drawable owners", async () => {
     const fixture = fixtureFromSource(`nui 1
 line L = segment(start: (0, 0), end: (100, 0))
 const original: line = L
@@ -45,7 +60,7 @@ line shifted_preview = from(source: shifted)
 point reversed_preview = from(source: reversedStart)
 `);
     const result = evaluateElements(fixture.elements, optionsFor(fixture));
-    const rust = evaluationPayloadToResult(evaluateWithRustFixture(process.cwd(), fixture));
+    const rust = await evaluateFixtureWithRust(fixture);
     expect(rust.errors).toEqual([]);
     expect([...rust.computedGeometry]).toEqual([...result.computedGeometry]);
     expect(result.errors).toEqual([]);
@@ -80,7 +95,7 @@ const afterX: number = L#length
     expect(scalar("afterX")).toMatchObject({ status: "ok", value: { value: 200 } });
   });
 
-  it("uses captured point-array members before a subsequent recipe without a false cycle", () => {
+  it("uses captured point-array members before a subsequent recipe without a false cycle", async () => {
     const fixture = fixtureFromSource(`nui 1
 line L = segment(start: (0, 0), end: (10, 0))
 const original: line = L
@@ -93,7 +108,7 @@ module M(points: point[]) {
 instance Use = M(points: [original#start, original#end])`);
     const options = optionsFor(fixture);
     const ts = evaluateElements(fixture.elements, options);
-    const rust = evaluationPayloadToResult(evaluateWithRustFixture(process.cwd(), fixture));
+    const rust = await evaluateFixtureWithRust(fixture);
     expect(ts.errors).toEqual([]);
     expect(rust.errors).toEqual([]);
     expect([...rust.computedGeometry]).toEqual([...ts.computedGeometry]);
@@ -101,7 +116,7 @@ instance Use = M(points: [original#start, original#end])`);
     expect(ts.computedGeometry.get(fixture.elements.find(element => element.name === "L")!.id)).toMatchObject({ start: { x: 20, y: 0 }, end: { x: 30, y: 0 } });
   });
 
-  it.each([false, true])("captures recipe argument values in generated frames (Module=%s)", module => {
+  it.each([false, true])("captures recipe argument values in generated frames (Module=%s)", async module => {
     const body = `for i in range(min: 0, max: 1, step: 1) {
 line L = segment(start: (i * 10, 0), end: (i * 10 + 10, 0))
 const saved: line = L[i]
@@ -111,7 +126,7 @@ line Preview = from(source: saved)
 }`;
     const fixture = fixtureFromSource(`nui 1\n${module ? `module M() {\n${body}\n}\ninstance Use = M()` : body}`);
     const result = evaluateElements(fixture.elements, optionsFor(fixture));
-    const rust = evaluationPayloadToResult(evaluateWithRustFixture(process.cwd(), fixture));
+    const rust = await evaluateFixtureWithRust(fixture);
     expect(result.errors).toEqual([]);
     expect(rust.errors).toEqual([]);
     expect([...rust.computedGeometry]).toEqual([...result.computedGeometry]);
@@ -206,9 +221,9 @@ instance Old = M(g: saved)
 instance New = M(g: L)`,
       lines: { Preview: [0, 0, 100, 0] }
     }
-  ])("$name", ({ source, lines }) => {
+  ])("$name", async ({ source, lines }) => {
     const fixture = fixtureFromSource(`nui 1\n${source}\n`);
-    const results = [evaluateElements(fixture.elements, optionsFor(fixture)), evaluationPayloadToResult(evaluateWithRustFixture(process.cwd(), fixture))];
+    const results = [evaluateElements(fixture.elements, optionsFor(fixture)), await evaluateFixtureWithRust(fixture)];
     for (const result of results) {
       expect(result.errors).toEqual([]);
       for (const [name, coordinates] of Object.entries(lines)) {
@@ -219,7 +234,7 @@ instance New = M(g: L)`,
     }
   });
 
-  it("keeps indexed and bulk generated prefixes isolated by occurrence", () => {
+  it("keeps indexed and bulk generated prefixes isolated by occurrence", async () => {
     const fixture = fixtureFromSource(`nui 1
 for i in range(min: 0, max: 2, step: 1) {
   line L = segment(start: (i * 100, 0), end: (i * 100 + 10, 0))
@@ -230,7 +245,7 @@ for i in range(min: 0, max: 2, step: 1) {
   move L(from: (0, 0), to: (0, 20))
 }
 `);
-    for (const result of [evaluateElements(fixture.elements, optionsFor(fixture)), evaluationPayloadToResult(evaluateWithRustFixture(process.cwd(), fixture))]) {
+    for (const result of [evaluateElements(fixture.elements, optionsFor(fixture)), await evaluateFixtureWithRust(fixture)]) {
       expect(result.errors).toEqual([]);
       for (const name of ["A", "B", "L"]) {
         const template = fixture.elements.find((element) => element.name === name)!;
@@ -304,7 +319,7 @@ line Preview = from(source: saved)
     const previewId = first.doc.document.elements.find(element => element.name === "Preview")!.id;
     expect(second.doc.document.elements.find(element => element.name === "Preview")!.id).toBe(previewId);
     expect(second.sourceText).toContain("// authored comment retained on save");
-    const rust = createRustStdioParityClient(process.cwd());
+    const rust = startPinnedRust();
     try {
       for (const [compiled, end] of [[first, 100], [second, 160], [first, 100]] as const) {
         const fixture = { compiled, elements: compiled.doc.document.elements };

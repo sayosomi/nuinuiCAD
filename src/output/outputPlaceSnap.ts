@@ -82,15 +82,19 @@ export const outputPlaceSnapCorrectionFor = (
 ): OutputPlaceSnapCorrection | null => {
   if (!finitePoint(raw) || !Number.isFinite(zoom) || zoom <= 0) return null;
   const radius = OUTPUT_PLACE_SNAP_RADIUS_PX / zoom;
-  let point: OutputPlaceSnapPoint | undefined;
-  let pointDistance = Infinity;
-  for (const target of snapshot.points) {
-    if (lockedAxis && raw[lockedAxis] !== target.point[lockedAxis]) continue;
-    const distance = Math.hypot(target.point.x - raw.x, target.point.y - raw.y);
-    if (distance > radius || distance >= pointDistance) continue;
-    point = target;
-    pointDistance = distance;
-  }
+  const nearestPoint = (accept?: (point: OutputPoint) => boolean) => {
+    let target: OutputPlaceSnapPoint | undefined;
+    let distance = Infinity;
+    for (const candidate of snapshot.points) {
+      const point = candidate.point;
+      if (lockedAxis && raw[lockedAxis] !== point[lockedAxis]) continue;
+      const correction = Math.hypot(point.x - raw.x, point.y - raw.y);
+      if (correction > radius || correction >= distance || (accept && !accept(point))) continue;
+      target = candidate;
+      distance = correction;
+    }
+    return { target, distance };
+  };
 
   // An edge can move only its normal axis. Prefer the nearest finite edge
   // on each axis, then verify that a combined correction still hits both.
@@ -137,11 +141,21 @@ export const outputPlaceSnapCorrectionFor = (
   const pageDistance = vertical || horizontal
     ? Math.hypot(vertical ? vertical.coordinate - raw.x : 0, horizontal ? horizontal.coordinate - raw.y : 0)
     : Infinity;
-  if (point && pointDistance <= pageDistance) return { kind: "point", target: point, ...point.point };
-  return vertical || horizontal ? {
+  const { target, distance } = nearestPoint();
+  if (target && distance <= pageDistance) return { kind: "point", target, ...target.point };
+
+  const edges = [...(vertical ? [vertical] : []), ...(horizontal ? [horizontal] : [])];
+  if (edges.length === 0) return null;
+  // A point on the accepted edge(s) preserves the whole page correction.
+  // Prefer it over the page-only result without extending the finite guides
+  // or combining a point on just one of a corner's edges with the other edge.
+  const { target: guidePoint } = nearestPoint(point => edges.every(edge =>
+    point[edge.axis] === edge.coordinate && within(point[edge.axis === "x" ? "y" : "x"], edge.from, edge.to)));
+  if (guidePoint) return { kind: "point", target: guidePoint, ...guidePoint.point };
+  return {
     kind: "page",
-    edges: [...(vertical ? [vertical] : []), ...(horizontal ? [horizontal] : [])],
+    edges,
     ...(vertical ? { x: vertical.coordinate } : {}),
     ...(horizontal ? { y: horizontal.coordinate } : {})
-  } : null;
+  };
 };

@@ -130,6 +130,12 @@ export const offsetLineSideParameterDefinition = {
   choiceOptions: ["right", "left"],
 } as const satisfies ParameterDefinition;
 
+export const polylineClosedParameterDefinition = {
+  key: "closed",
+  label: "閉じる",
+  kind: "boolean",
+} as const satisfies ParameterDefinition;
+
 const parameterDefinitionsForElement = (
   element: CadElement,
 ): ParameterDefinition[] => {
@@ -361,7 +367,7 @@ const parameterDefinitionsForElement = (
         ...(element.points ?? []).flatMap((anchor, index) => pointAnchorParameters({
           anchor, key: `points:${index}`, label: `点 ${index + 1}`, allowCoordinate: true
         }).filter(definition => definition.kind === "number")),
-        { key: "closed", label: "閉じる", kind: "boolean" },
+        polylineClosedParameterDefinition,
       ];
     case "angleLengthLine":
       return [

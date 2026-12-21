@@ -46,7 +46,7 @@ import { resolveSourceLexicalPath } from "@nuinuicad/nui-language";
 import { sourceOwnerForRuntimeElementId } from "@nuinuicad/nui-language";
 import { queryDslCanvasRevealSourceTarget } from "@nuinuicad/nui-language";
 import { queryDslCanvasSourceDefinitionQualified } from "@nuinuicad/nui-language";
-import { queryDslReferencePickTarget } from "@nuinuicad/nui-language";
+import { queryDslReferencePickTarget, queryDslSourceValueStepIntent } from "@nuinuicad/nui-language";
 import { referencePickAuthoredText } from "../vscode/referencePickProtocol";
 import { parseDslAuthoredGeometryOperandReference, parseDslReferenceToken } from "@nuinuicad/nui-language";
 import { referencePickCandidates } from "../model/referencePickCandidates";
@@ -4910,4 +4910,91 @@ describe("#2814 conditional named copy values", () => {
         ? row.segments.flatMap(segment => segment.kind === "line" ? [segment.end.x - segment.start.x] : []) : [])).toEqual([10]);
     }
   });
+});
+
+it("#2845 changes only the closing edge of the authored polyline, not a same-named saved neighbor", async () => {
+  const uri = "file:///fixtures/2845/root.nui";
+  const root = rootSource(uri, [
+    "nui 1", 'import "./lib.nui" as lib', "instance Other = lib::Neighbor()",
+    "module Ear() {", "  group Seam {", "    group Box {",
+    "      point A = coordinate(x: 0, y: 0)", "      point B = coordinate(x: 10, y: 0)",
+    "      point C = coordinate(x: 10, y: 10)", "      point D = coordinate(x: 0, y: 10)",
+    "      line Border = polyline(points: [A, B, C, D], closed: true)",
+    "    }", "  }", "}", "example {", "  instance Own = Ear()", "}"
+  ].join("\n"));
+  const library = savedSource("file:///fixtures/2845/lib.nui", "neighbor-2845", [
+    "nui 1", "export module Neighbor() {",
+    "  line Border = polyline(points: [(20, 20), (30, 20), (25, 30)], closed: true)", "}"
+  ].join("\n"));
+  const dependencies = new Map([[`${uri}|./lib.nui`, library]]);
+  const cache = new SavedDocumentArtifactCache();
+  const initial = await compileImported(root, dependencies, cache);
+  const closed = initial.compiled;
+  const start = root.normalizedSource.indexOf("closed: true") + "closed: ".length;
+  const intent = queryDslSourceValueStepIntent({
+    source: root, semantic: { compiled: closed, sourceRevision: root.sourceRevision },
+    selections: [{ start, end: start + 4 }], direction: -1
+  });
+  expect(intent.kind).toBe("edit");
+  if (intent.kind !== "edit") throw new Error("missing Step plan for closed polyline");
+  const { from, to, newText } = intent.plan.edit;
+  const openRoot = {
+    ...root, sourceRevision: root.sourceRevision + 1,
+    normalizedSource: root.normalizedSource.slice(0, from) + newText + root.normalizedSource.slice(to)
+  };
+  const { compiled: open } = await compileImported(
+    openRoot, dependencies, cache, initial.graph.nodes.get(root.documentId)?.artifact.statementIdByStatementIndex
+  );
+  const reverse = queryDslSourceValueStepIntent({
+    source: openRoot, semantic: { compiled: open, sourceRevision: openRoot.sourceRevision },
+    selections: [{ start: from, end: from + newText.length }], direction: 1
+  });
+  expect(reverse).toMatchObject({ kind: "edit", plan: { edit: {
+    from, to: from + "false".length, expectedText: "false", newText: "true"
+  } } });
+  expect(closed.diagnostics).toEqual([]);
+  expect(open.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(closed) || !isLastGoodDslDocument(open)) throw new Error("missing exact polyline graph");
+  const targetIds = closed.document.elements.filter(element => element.name === "Border" &&
+    sourceOwnerForRuntimeElementId(closed, element.id)?.source?.kind === "root-current").map(element => element.id);
+  expect(targetIds).toHaveLength(1);
+  const id = targetIds[0]!;
+  const importedId = closed.document.elements.find(element => element.name === "Border" &&
+    sourceOwnerForRuntimeElementId(closed, element.id)?.source?.kind === "dependency-saved")?.id;
+  expect(importedId).toBeDefined();
+  const injected = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof injected !== "string") throw new Error("missing production Rust stdio snapshot");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: injected });
+  try {
+    const evaluateRust = async (doc: typeof closed) => evaluationPayloadToResult(await rust.evaluate(
+      doc.document.elements, buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex })
+    ));
+    for (const [before, after] of [
+      [evaluateCompiled(closed), evaluateCompiled(open)], [await evaluateRust(closed), await evaluateRust(open)]
+    ] as const) {
+      expect(before.errors).toEqual([]);
+      expect(after.errors).toEqual([]);
+      const closedBorder = before.computedGeometry.get(id);
+      const openBorder = after.computedGeometry.get(id);
+      if (closedBorder?.kind !== "polyline" || openBorder?.kind !== "polyline") throw new Error("missing exact Border");
+      expect(closedBorder.closed).toBe(true);
+      expect(before.computedGeometry.get(importedId!)).toMatchObject({
+        kind: "polyline", closed: true, start: { x: 20, y: 20 }
+      });
+      expect(openBorder.closed).toBe(false);
+      const corners = [
+        { x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }
+      ];
+      const position = ({ x, y }: { x: number; y: number }) => ({ x, y });
+      expect(openBorder.segments.map(segment => [position(segment.start), position(segment.end)])).toEqual([
+        [corners[0], corners[1]], [corners[1], corners[2]], [corners[2], corners[3]]
+      ]);
+      expect(closedBorder.segments.slice(0, 3)).toEqual(openBorder.segments);
+      expect(closedBorder.segments.slice(3)).toMatchObject([{ start: corners[3], end: corners[0] }]);
+      const others = (result: typeof before) => [...result.computedGeometry].filter(([elementId]) => elementId !== id);
+      expect(others(after)).toEqual(others(before));
+    }
+  } finally {
+    await rust.dispose();
+  }
 });
