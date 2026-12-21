@@ -820,6 +820,16 @@ export const applyArgs = (
         break;
       case "choice": {
         const literal = scanScalarSourceLiteral(value);
+        if (next.type === "text" && parameterKey === "anchorPosition" &&
+            (literal?.kind !== "choice" || !parameter.choiceOptions?.includes(literal.raw))) {
+          diagnostics.push({
+            severity: "error", line: resolvers.line, column: scanned.valueSpan.start + 1,
+            code: "invalid-choice-literal",
+            message: "anchorPosition には @topLeft、@bottomLeft、@topRight、@bottomRight、@topCenter、@bottomCenter のいずれかを指定してください。",
+            logicalSpan: scanned.valueSpan
+          });
+          break;
+        }
         if (literal?.kind === "choice") next = setParameterValue(next, parameterKey, literal.raw);
         break;
       }

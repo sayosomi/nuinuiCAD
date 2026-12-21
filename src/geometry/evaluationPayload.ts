@@ -19,7 +19,7 @@ import type {
 } from "../types/geometry";
 import type { ComputedBezierSegment, ComputedGeometryValueEntry, ComputedOffsetLineSegment,
   ComputedPolylineSegment, MirrorCopyPreview } from "./evaluationTypes";
-import { geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
+import { geometryValueOccurrenceKey, isTextAnchorPosition } from "@nuinuicad/nui-language";
 import type { BindingId } from "@nuinuicad/nui-language";
 import type { BindingVersionId } from "@nuinuicad/nui-language";
 import type { BindingVersionRuntimeHistory } from "../scalars/linearMutationEvaluator";
@@ -499,7 +499,7 @@ const terminalGeometryShapes = {
   },
   text: {
     ...identityFields, kind: literal("text"), text: string, anchor: nullable(point),
-    fontSize: finite, angleDeg: optional(finite)
+    fontSize: finite, angleDeg: optional(finite), anchorPosition: optional(isTextAnchorPosition)
   },
   image: {
     ...identityFields, kind: literal("image"), sourcePath: string, origin: point, naturalWidthPx: finite,

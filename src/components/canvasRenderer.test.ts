@@ -1377,3 +1377,45 @@ it.each([
     ["line"]
   ]);
 });
+
+it("moves Canvas label paint and backdrop together around a fixed bottom-right anchor", () => {
+  const { ctx } = strokeContext();
+  const frames: Array<Array<readonly unknown[]>> = [];
+  const events: Array<readonly unknown[]> = [];
+  Object.assign(ctx, {
+    translate: (x: number, y: number) => events.push(["move", x, y]),
+    rotate: (angle: number) => events.push(["rotate", angle]),
+    fillRect: (...args: number[]) => events.push(["backdrop", ...args]),
+    strokeText: vi.fn(),
+    fillText: (text: string, x: number, y: number) => events.push(["text", text, x, y])
+  });
+  const resolutions = effectiveDrawingModifierResolutionById(
+    [{ id: "label", type: "text", activity: "visible", modifierNames: ["Solid"] }],
+    [{ name: "Solid", background: { kind: "fixed", hex: "#FFFFFF" } }]
+  );
+  for (const text of ["AB\n日本", "AB\n日本語\n"]) {
+    renderCanvasGeometry({
+      ctx, size: { width: 100, height: 100 }, viewport: { panX: 0, panY: 0, zoom: 1 },
+      lines: [], arcs: [], curves: [], offsetLines: [], points: [],
+      texts: [{
+        text: { kind: "text", elementId: "label", name: "Label", text, angleDeg: 90,
+          anchorPosition: "bottomRight", anchor: point("anchor", 34, 56), fontSize: 4 },
+        screen: { x: 34, y: 56 }, fontSizePx: 4
+      }],
+      drawingOrder: { ids: ["label"], rankById: new Map([["label", 0]]) },
+      effectiveDrawingModifierResolutions: resolutions,
+      visibleElementIds: new Set(["label"]), selectedElementIdSet: new Set(), selectedElementId: null,
+      canvasGridSettings: { enabled: false, spacingMm: 10, majorEvery: 5, snapEnabled: false },
+      showCanvasFills: false, showCanvasPoints: false, isPointPickActive: false,
+      isNumericReferencePickActive: false, isLinePickActive: false
+    });
+    frames.push(events.splice(0).slice(1));
+  }
+  expect(frames[0]).toEqual([
+    ["move", 34, 56], ["rotate", -Math.PI / 2], ["move", -8, -8.8],
+    ["backdrop", -1, -1, 10, 10.8], ["text", "AB", 0, 3.2], ["text", "日本", 0, 8]
+  ]);
+  expect(frames[1]!.slice(0, 4)).toEqual([
+    ["move", 34, 56], ["rotate", -Math.PI / 2], ["move", -12, -13.6], ["backdrop", -1, -1, 14, 15.6]
+  ]);
+});

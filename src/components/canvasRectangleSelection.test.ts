@@ -105,6 +105,16 @@ describe("Canvas rectangle membership", () => {
     expect(member(aabbOnly, "crossing")).toEqual([]);
   });
 
+  it("applies the non-default anchor before Window or Crossing admission", () => {
+    const text = { elementId: "label", text: "AB\n日本", anchorPosition: "bottomRight" as const };
+    const select = (angleDeg: number, mode: CanvasRectangleMembershipInput["mode"], rectangle: CanvasRectangleMembershipInput["rectangle"]) =>
+      canvasRectangleMemberIds({ mode, rectangle, texts: [{ text: { ...text, angleDeg }, screen: { x: 100, y: 100 }, fontSizePx: 4 }] });
+    expect(select(0, "window", { left: 91, right: 100, top: 91, bottom: 100 })).toEqual(["label"]);
+    expect(select(90, "window", { left: 91, right: 100, top: 100, bottom: 108 })).toEqual(["label"]);
+    expect(select(90, "crossing", { left: 94, right: 96, top: 102, bottom: 104 })).toEqual(["label"]);
+    expect(select(90, "crossing", { left: 102, right: 104, top: 96, bottom: 98 })).toEqual([]);
+  });
+
   it("uses the shared text hit bounds for Window and Crossing semantics", () => {
     const input = {
       texts: [

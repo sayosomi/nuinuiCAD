@@ -1,3 +1,5 @@
+import type { TextAnchorPosition } from "@nuinuicad/nui-language";
+
 export const TEXT_LAYOUT_LINE_HEIGHT_EM = 1.2;
 export const TEXT_LAYOUT_ASCENT_EM = 0.8;
 export const TEXT_LAYOUT_DESCENT_EM = 0.2;
@@ -224,15 +226,44 @@ export const rotateTextLayoutOffset = ({ x, y }: TextLayoutPoint, angleDeg: numb
   }
 };
 
-export const rotatedTextBlockOffsets = (
-  layout: Pick<LogicalTextLayout, "width" | "height">,
+type TextBlockSize = Pick<LogicalTextLayout, "width" | "height">;
+
+/** The authored anchor expressed in the existing top-left Y-up text geometry. */
+export const textAnchorInBlock = (
+  { width, height }: TextBlockSize,
+  position: TextAnchorPosition = "topLeft"
+): TextLayoutPoint => {
+  switch (position) {
+    case "topLeft": return { x: 0, y: 0 };
+    case "bottomLeft": return { x: 0, y: -height };
+    case "topRight": return { x: width, y: 0 };
+    case "bottomRight": return { x: width, y: -height };
+    case "topCenter": return { x: width / 2, y: 0 };
+    case "bottomCenter": return { x: width / 2, y: -height };
+  }
+};
+
+/** Map an existing text-geometry point to a rotated offset from the chosen anchor. */
+export const positionTextLayoutOffset = (
+  { x, y }: TextLayoutPoint,
+  anchorInBlock: TextLayoutPoint,
   angleDeg: number
+): TextLayoutPoint => rotateTextLayoutOffset({
+  x: x - anchorInBlock.x,
+  y: y - anchorInBlock.y
+}, angleDeg);
+
+export const rotatedTextBlockOffsets = (
+  layout: TextBlockSize,
+  angleDeg: number,
+  position?: TextAnchorPosition
 ): readonly [TextLayoutPoint, TextLayoutPoint, TextLayoutPoint, TextLayoutPoint] => {
   const { width, height } = layout;
+  const anchorInBlock = textAnchorInBlock(layout, position);
   return [
-    { x: 0, y: 0 },
-    rotateTextLayoutOffset({ x: width, y: 0 }, angleDeg),
-    rotateTextLayoutOffset({ x: width, y: -height }, angleDeg),
-    rotateTextLayoutOffset({ x: 0, y: -height }, angleDeg)
+    positionTextLayoutOffset({ x: 0, y: 0 }, anchorInBlock, angleDeg),
+    positionTextLayoutOffset({ x: width, y: 0 }, anchorInBlock, angleDeg),
+    positionTextLayoutOffset({ x: width, y: -height }, anchorInBlock, angleDeg),
+    positionTextLayoutOffset({ x: 0, y: -height }, anchorInBlock, angleDeg)
   ];
 };

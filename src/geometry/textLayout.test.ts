@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   clearTextLayoutCacheForTests,
   resolveLogicalTextLayout,
+  positionTextLayoutOffset,
+  textAnchorInBlock,
   rotatedTextBlockOffsets,
   rotateTextLayoutOffset,
   textBackgroundBounds,
@@ -28,6 +30,29 @@ describe("shared logical text layout", () => {
     const mixed = resolveLogicalTextLayout("AB日本", 4);
     expect(mixed.lines[0]?.graphemeRuns.map((run) => run.startX)).toEqual([0, 2.48, 4.96, 8.96]);
     expect(mixed.width).toBe(12.96);
+  });
+
+  it.each([
+    ["topLeft", 0, 0], ["bottomLeft", 0, 8.8], ["topRight", -8, 0],
+    ["bottomRight", -8, 8.8], ["topCenter", -4, 0], ["bottomCenter", -4, 8.8]
+  ] as const)("uses the %s position of the whole logical block, not one line", (position, x, y) => {
+    const layout = resolveLogicalTextLayout("AB\n日本", 4);
+    expect(rotatedTextBlockOffsets(layout, 0, position)[0]).toEqual({ x, y });
+  });
+
+  it("keeps the selected corner fixed after rotation; updates for new text and size", () => {
+    const layout = resolveLogicalTextLayout("AB\n日本", 4);
+    const anchor = textAnchorInBlock(layout, "bottomRight");
+    expect(rotatedTextBlockOffsets(layout, 90, "bottomRight")[0]).toEqual({ x: -8.8, y: -8 });
+    expect(rotatedTextBlockOffsets(layout, 90, "bottomRight")[2]).toEqual({ x: 0, y: 0 });
+    const first = positionTextLayoutOffset({ x: 0, y: layout.lines[0]!.baselineY }, anchor, 90);
+    const second = positionTextLayoutOffset({ x: 0, y: layout.lines[1]!.baselineY }, anchor, 90);
+    expect(first.x + 7).toBeCloseTo(1.4, 10);
+    expect(second.x + 7).toBeCloseTo(6.2, 10);
+    expect(first.y + 6).toBe(-2);
+    expect(second.y + 6).toBe(-2);
+    const edited = resolveLogicalTextLayout("ABC\n日本語\n", 2);
+    expect(rotatedTextBlockOffsets(edited, 0, "bottomRight")[0]).toEqual({ x: -6, y: 6.8 });
   });
 
   it("rotates label baselines and the full block about the upper-left anchor", () => {

@@ -2541,11 +2541,18 @@ literal braces.
 
 ## Text label layout
 
-A label's authored `anchor` is the top-left corner of its logical text block in
-Y-up drafting coordinates. For font size `s`, the first baseline has local
-offset `(0, -0.8s)`; later line baselines are each `1.2s` farther down.
-The optional numeric `angleDeg` rotates the whole label about that unchanged
-anchor. Positive angles are counterclockwise in Y-up coordinates; omission is
+A label's authored `anchor` is a point in Y-up drafting coordinates. The
+optional `anchorPosition` argument selects the point of the whole logical text
+block placed there. It accepts exactly the choice literals `@topLeft`,
+`@bottomLeft`, `@topRight`, `@bottomRight`, `@topCenter`, and `@bottomCenter`.
+Omission is equivalent to `@topLeft`. This choice does not change the relative
+alignment of lines within the block.
+
+In local coordinates from the logical top-left, the first baseline at font
+size `s` has offset `(0, -0.8s)`; later line baselines are each `1.2s` farther
+down. With logical width `W` and height `H`, the selected position `h` uses
+`x = 0, W/2, W` and `y = 0, -H`. The optional numeric `angleDeg` places a
+local point `q` at `anchor + rotate(q - h, angleDeg)` in drafting coordinates. Positive angles are counterclockwise in Y-up coordinates; omission is
 equivalent to zero. A supplied angle must resolve to a finite number. No
 readability correction changes the authored orientation. The rotated logical
 block provides approximate bounds for Canvas selection and fitting; selection

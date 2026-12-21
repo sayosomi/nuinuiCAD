@@ -1,3 +1,4 @@
+import { isTextAnchorPosition } from "@nuinuicad/nui-language";
 import type { CadElement, ComputedText } from "../types/geometry";
 import { geometryError, getPointAnchorOrError, numericError } from "./evaluationContext";
 import type { ElementEvaluationContext } from "./elementEvaluatorTypes";
@@ -8,6 +9,12 @@ export const evaluateTextElement = (
   context: ElementEvaluationContext
 ) => {
   if (element.type !== "text") return false;
+
+  const anchorPosition = element.anchorPosition;
+  if (anchorPosition !== undefined && !isTextAnchorPosition(anchorPosition)) {
+    context.errors.push(geometryError(element, `${element.name} の anchorPosition が不正です。`));
+    return true;
+  }
 
   const fontSize = numericError(
     element,
@@ -104,7 +111,8 @@ export const evaluateTextElement = (
     text: text.text ?? "",
     anchor: anchor ?? null,
     fontSize,
-    angleDeg
+    angleDeg,
+    ...(anchorPosition === undefined ? {} : { anchorPosition })
   };
   context.computedGeometry.set(element.id, computed);
   const observer = context.observeLiteralNumericParameter;

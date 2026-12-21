@@ -1,3 +1,4 @@
+import { TEXT_ANCHOR_POSITIONS } from "../model/cadDocumentTypes";
 import { pointAnchorForElement } from "../model/pointAnchors";
 import type { CadElement, PointAnchor } from "../types/geometry";
 import type { ScalarType } from "../scalars/types";
@@ -189,6 +190,7 @@ const parameterDefinitionsForElement = (
           valueType: { kind: "optional", valueType: { kind: "point" } },
         }),
         { key: "fontSize", label: "文字サイズ", kind: "number" },
+        { key: "anchorPosition", label: "文字の基準位置", kind: "choice", choiceOptions: TEXT_ANCHOR_POSITIONS },
         { key: "angleDeg", label: "角度", kind: "number" },
       ];
     case "freePoint":

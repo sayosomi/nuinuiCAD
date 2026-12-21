@@ -1,3 +1,4 @@
+import { textHitCorners } from "./DrawingCanvasHitTest";
 import type { DrawingModifierStroke, ElementId } from "../types/geometry";
 import { pickRefForOption, pickRefKey } from "../model/pickReferences";
 import type { ViewportSize } from "./canvasViewport";
@@ -210,14 +211,20 @@ export const CanvasOverlay = ({
   const selectedLabels = selectedElementIdSet.size > 0
     ? overlayTexts.filter(({ text }) => selectedElementIdSet.has(text.elementId))
     : [];
-  const labelTextProps = ({ text, screen, fontSizePx }: CanvasOverlayText) => ({
-    text: text.text,
-    x: screen.x,
-    y: screen.y,
-    anchor: "top-left" as const,
-    fontSize: fontSizePx,
-    transform: text.angleDeg ? `rotate(${-(text.angleDeg % 360)} ${screen.x} ${screen.y})` : undefined
-  });
+  const labelTextProps = ({ text, screen, fontSizePx }: CanvasOverlayText) => {
+    const origin = text.anchorPosition && text.anchorPosition !== "topLeft"
+      ? textHitCorners({ text: text.text, screen, fontSizePx, angleDeg: text.angleDeg,
+        anchorPosition: text.anchorPosition })[0] ?? screen
+      : screen;
+    return {
+      text: text.text,
+      x: origin.x,
+      y: origin.y,
+      anchor: "top-left" as const,
+      fontSize: fontSizePx,
+      transform: text.angleDeg ? `rotate(${-(text.angleDeg % 360)} ${origin.x} ${origin.y})` : undefined
+    };
+  };
   const pointNamesEnabled = showCanvasPointNames;
   const geometryNamesEnabled = showCanvasGeometryNames;
   const identityCandidatesById = new Map<ElementId, CanvasIdentityCandidate>();

@@ -75,8 +75,12 @@ placement and output behavior.
 同じ配置内で複数の指定が同じ図形を選んでも、重複して出力しません。
 Canvas のレイヤー表示は正式出力に影響しません。
 
-Label anchors identify the top-left of the logical text block in Y-up
-coordinates. Canvas, previews, and SVG draw whole lines with natural glyph shapes
+By default, a label's `anchor` identifies the top-left of its logical text block.
+For example, `label(text: "DMC300", anchor: Guide, size: 5, anchorPosition: @topRight)`
+places its top-right at `Guide`. The alternatives are `@topLeft`, `@bottomLeft`,
+`@topRight`, `@bottomRight`, `@topCenter`, and `@bottomCenter`. They position
+the whole block, without changing line alignment. Rotation keeps the chosen
+point fixed in Y-up coordinates. Canvas, previews, and SVG draw whole lines with natural glyph shapes
 and spacing from the current font; selection bounds remain approximate. The
 PDF encoder keeps its deterministic metrics. Placement transforms the baseline
 and text once. In PDF only, a supported precomposed character can represent a

@@ -7,10 +7,11 @@ import type {
   ComputedOffsetLine,
   ComputedPolyline,
   ComputedPoint,
-  ElementId
+  ElementId,
+  TextAnchorPosition
 } from "../types/geometry";
 import type { NumericMeasurementKey } from "../geometry/numericExpressions";
-import { resolveLogicalTextLayout, rotatedTextBlockOffsets, rotateTextLayoutOffset } from "../geometry/textLayout";
+import { resolveLogicalTextLayout, rotatedTextBlockOffsets, rotateTextLayoutOffset, textAnchorInBlock } from "../geometry/textLayout";
 import {
   compareCanvasAuxiliaryHitOrder,
   type CanvasIdentityKind
@@ -204,24 +205,25 @@ export type ScreenTextHitBounds = {
 
 /** The shared approximate bounds used by both text hit testing and identity labels. */
 export const textHitBounds = (
-  item: { text: string; screen: ScreenPoint; fontSizePx: number }
+  item: { text: string; screen: ScreenPoint; fontSizePx: number; anchorPosition?: TextAnchorPosition }
 ): ScreenTextHitBounds => {
   const screen = safeScreenPoint(item.screen);
   const fontSizePx = Number.isFinite(item.fontSizePx) && item.fontSizePx > 0 ? item.fontSizePx : 0;
   const layout = resolveLogicalTextLayout(item.text, fontSizePx);
+  const anchor = textAnchorInBlock(layout, item.anchorPosition);
   return {
-    left: screen.x,
-    top: screen.y,
+    left: screen.x - anchor.x,
+    top: screen.y + anchor.y,
     width: layout.width,
     height: layout.height
   };
 };
 
 export const textHitCorners = (
-  item: { text: string; screen: ScreenPoint; fontSizePx: number; angleDeg?: number }
+  item: { text: string; screen: ScreenPoint; fontSizePx: number; angleDeg?: number; anchorPosition?: TextAnchorPosition }
 ): readonly ScreenPoint[] => {
-  const { left, top, width, height } = textHitBounds(item);
-  return rotatedTextBlockOffsets({ width, height }, item.angleDeg ?? 0).map(
+  const { left, top, width, height } = textHitBounds({ ...item, anchorPosition: undefined });
+  return rotatedTextBlockOffsets({ width, height }, item.angleDeg ?? 0, item.anchorPosition).map(
     (point) => ({ x: left + point.x, y: top - point.y })
   );
 };
@@ -250,7 +252,7 @@ type CanvasGeometryHitTestInput = {
   joinedPaths?: Array<{ line: ComputedJoinedPath; points: ScreenPoint[] }>;
   polylines?: Array<{ polyline: ComputedPolyline; points: ScreenPoint[] }>;
   images?: Array<{ image: { elementId: ElementId; name?: string }; corners: ScreenPoint[] }>;
-  texts?: Array<{ text: { elementId: ElementId; name?: string; text: string; angleDeg?: number }; screen: ScreenPoint; fontSizePx: number }>;
+  texts?: Array<{ text: { elementId: ElementId; name?: string; text: string; angleDeg?: number; anchorPosition?: TextAnchorPosition }; screen: ScreenPoint; fontSizePx: number }>;
   points: Array<{ point: ComputedPoint; screen: ScreenPoint }>;
   isFilledInterior?: (elementId: ElementId, screen: ScreenPoint) => boolean;
   /** Optional fill-only hits appended after existing hit kinds, ordered by actual paint. */
@@ -383,7 +385,7 @@ export const hitTestCanvasGeometry = ({
 
 const pointInTextBounds = (
   point: ScreenPoint,
-  item: { text: { text: string; angleDeg?: number }; screen: ScreenPoint; fontSizePx: number }
+  item: { text: { text: string; angleDeg?: number; anchorPosition?: TextAnchorPosition }; screen: ScreenPoint; fontSizePx: number }
 ) => {
   const bounds = textHitBounds({
     text: item.text.text,
@@ -394,9 +396,12 @@ const pointInTextBounds = (
     { x: point.x - bounds.left, y: bounds.top - point.y },
     -(item.text.angleDeg ?? 0)
   );
+  const anchor = textAnchorInBlock(bounds, item.text.anchorPosition);
+  const x = local.x + anchor.x;
+  const y = local.y + anchor.y;
   const epsilon = item.text.angleDeg ? 1e-9 : 0;
-  return local.x >= -epsilon && local.x <= bounds.width + epsilon &&
-    local.y >= -bounds.height - epsilon && local.y <= epsilon;
+  return x >= -epsilon && x <= bounds.width + epsilon &&
+    y >= -bounds.height - epsilon && y <= epsilon;
 };
 
 const pointInPolygon = (point: ScreenPoint, polygon: ScreenPoint[]) => {

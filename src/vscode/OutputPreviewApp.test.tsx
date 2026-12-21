@@ -1927,6 +1927,41 @@ describe("Output Preview application", () => {
     expect(background()).toHaveLength(expected ? 1 : 0);
   });
 
+  it("shows the anchored bottom-right label at the same position in Preview and its placement highlight", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
+    const source = [
+      "nui 1", "group G {",
+      '  text Bare = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 90)',
+      '  text Chosen = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 90, anchorPosition: @bottomRight)',
+      "}", "layout L {", "  place G(at: (20, 40), scale: 2)", "}",
+      "svg S(layout: L, layers: [default], margin: 2)"
+    ].join("\n");
+    const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
+    mocks.evaluateOutputPlan.mockImplementation(async ({ compiledDocument, output }) =>
+      actual.evaluateOutputPlan({ compiledDocument, output })
+    );
+    renderFixture(source);
+    sendImportedSource(source);
+    const svg = await screen.findByLabelText("Output preview");
+    const transforms = (layer: string) => [...svg.querySelectorAll(`text[data-output-preview-layer="${layer}"]`)]
+      .map(node => node.getAttribute("transform"));
+    await waitFor(() => expect(transforms("geometry")).toHaveLength(2));
+    const ordinary = transforms("geometry");
+    const components = (value: string | null) =>
+      value?.match(/^translate\(([^ ]+) ([^ ]+)\) rotate\(-90\) scale\(([^ ]+) /)?.slice(1).map(Number) ?? [];
+    const [oldX, oldY, zoom] = components(ordinary[0]!);
+    const [nextX, nextY, nextZoom] = components(ordinary[1]!);
+    expect(nextZoom).toBe(zoom);
+    // At +90°, the local corner adjustment rotates to (-8.8, -8)
+    // in the Y-up drawing; scale 2 and then project to screen.
+    expect(nextX! - oldX!).toBeCloseTo(-17.6 * zoom!, 8);
+    expect(nextY! - oldY!).toBeCloseTo(16 * zoom!, 8);
+    const handle = document.querySelector<HTMLButtonElement>("button[data-place-id]");
+    expect(handle).not.toBeNull();
+    fireEvent.pointerEnter(handle!);
+    await waitFor(() => expect(transforms("place-highlight")).toEqual(ordinary));
+  });
+
   it("keeps one mirror-both handle while highlighting and dragging both sides", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
