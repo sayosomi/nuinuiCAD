@@ -2647,8 +2647,14 @@ Groups. Placing an instance selects only its runtime subtree. The Module may
 be local or imported. A placement never instantiates a Module. An instance
 origin may name the instance itself for local coordinates or use a single
 member such as `origin: Pieces::A.base` naming a public point declaration of
-the same instance. Private members, other receivers, non-points and immutable
-value or expression exports are invalid. When the target is a Group, the
+the same instance. An instance origin may also name an authored drawable point
+declared in the same file-root or ordinary Group scope as the instance, such as
+`place A(origin: Base, at: (10, 20))` or
+`place Pieces::A(origin: Pieces::Base, at: (10, 20))`. Both paths resolve from the
+layout as usual; the scope check compares the declarations, not the layout's
+scope. The point is an evaluation dependency, not additional placed geometry.
+Private members, other receivers, points in other scopes, non-points, and
+immutable value or expression exports are invalid. When the target is a Group, the
 origin may also name a public point of an existing Module instance inside
 that Group, for example `place Pieces(origin: Pieces::Nested::A.base, at: (10, 20))`.
 The instance must be a descendant of the placed Group; the origin moves
