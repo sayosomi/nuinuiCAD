@@ -17646,6 +17646,35 @@ describe("VS Code production document lifecycle", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     const incoming: VscodeToExtensionMessage[] = [];
     const outgoing: ExtensionToVscodeMessage[] = [];
+    let observeFrame: (() => void) | undefined;
+    const waitForCurrentFrame = (version: number) => {
+      const isCurrentFrameDrawn = () => {
+        const publication = outgoing.findLast(message => message.type === "multiDocumentGraphPublication" &&
+          message.documentVersion === version);
+        if (publication?.type !== "multiDocumentGraphPublication" ||
+            publication.status !== "current" || !publication.graph.valid || !publication.canvasRuntime) return false;
+        const ready = incoming.findLast(message => message.type === "webviewReady");
+        return ready?.type === "webviewReady" && "incarnationId" in ready &&
+          incoming.some(message => message.type === "canvasFrameDrawn" &&
+          message.incarnationId === ready.incarnationId && message.documentVersion === version &&
+          message.graphIdentity?.hostDocumentUri === publication.graph.rootDocumentId &&
+          message.graphIdentity.graphRevision === publication.graph.revision &&
+          message.graphIdentity.sourceRevision === publication.graph.rootSource.sourceRevision);
+      };
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          observeFrame = undefined;
+          reject(new Error(`No current Canvas frame for version ${version}; outbound: ${incoming.map(m => m.type).join(", ")}`));
+        }, 4_000);
+        observeFrame = () => {
+          if (!isCurrentFrameDrawn()) return;
+          clearTimeout(timer);
+          observeFrame = undefined;
+          resolve();
+        };
+        observeFrame();
+      });
+    };
     const pending = new Set<Promise<unknown>>();
     const errors: unknown[] = [];
     let panel: TestPanel | undefined;
@@ -17662,12 +17691,14 @@ describe("VS Code production document lifecycle", () => {
       const inbound = messageHandlerFor(panel);
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         outgoing.push(message);
+        observeFrame?.();
         const data = JSON.parse(JSON.stringify(message));
         queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
         return Promise.resolve(true);
       });
       const api: VscodeWebviewApi = { getState: () => nativeState, setState, postMessage: message => {
         incoming.push(message);
+        observeFrame?.();
         const task = Promise.resolve().then(() => inbound(JSON.parse(JSON.stringify(message))))
           .catch(error => { errors.push(error); });
         pending.add(task);
@@ -17697,13 +17728,8 @@ describe("VS Code production document lifecycle", () => {
             await Promise.all([...pending]);
           });
         }
+        await waitForCurrentFrame(version);
         await vi.waitFor(() => {
-          const publication = outgoing.findLast(message => message.type === "multiDocumentGraphPublication" &&
-            message.status === "current" && message.documentVersion === version);
-          expect(publication).toMatchObject({ graph: { valid: true }, canvasRuntime: expect.any(Object) });
-          expect(incoming).toContainEqual(expect.objectContaining({
-            type: "canvasFrameDrawn", documentVersion: version, graphIdentity: expect.any(Object)
-          }));
           const names = [...mounted!.container.querySelectorAll("[data-element-identity]")]
             .map(label => label.textContent?.split("::").at(-1));
           expect(names).toEqual(expect.arrayContaining(["Joined", "Tail"]));
