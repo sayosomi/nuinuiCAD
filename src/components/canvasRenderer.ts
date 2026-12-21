@@ -22,7 +22,7 @@ import {
 import type { CanvasOverlayImage, CanvasOverlayText } from "./DrawingCanvasTypes";
 import { paintCanvasFill, traceCanvasArc, traceCanvasSegments, type CanvasFillPresentation } from "./canvasFillPresentation";
 import type { CanvasPaintOrder } from "./canvasDrawOrder";
-import { resolveLogicalTextLayout, textBackgroundBounds, TEXT_LAYOUT_ASCENT_EM, TEXT_LAYOUT_LINE_HEIGHT_EM } from "../geometry/textLayout";
+import { resolveLogicalTextLayout, textAnchorInBlock, textBackgroundBounds, TEXT_LAYOUT_ASCENT_EM, TEXT_LAYOUT_LINE_HEIGHT_EM } from "../geometry/textLayout";
 import type { EffectiveDrawingModifierResolution } from "@nuinuicad/nui-language";
 import {
   DEFAULT_CANVAS_GRID_SETTINGS,
@@ -576,6 +576,12 @@ export const renderCanvasGeometry = ({
     ctx.save();
     ctx.translate(screen.x, screen.y);
     if (text.angleDeg) ctx.rotate(-((text.angleDeg % 360) * Math.PI / 180));
+    const positioned = text.anchorPosition && text.anchorPosition !== "topLeft";
+    const layout = positioned ? resolveLogicalTextLayout(text.text, fontSizePx) : undefined;
+    if (layout) {
+      const aligned = textAnchorInBlock(layout, text.anchorPosition);
+      ctx.translate(-aligned.x, aligned.y);
+    }
     ctx.font = `${fontSizePx}px ${fontFamily}`;
     ctx.textAlign = "start";
     ctx.textBaseline = "alphabetic";
@@ -586,7 +592,7 @@ export const renderCanvasGeometry = ({
     );
     let paintedBackdrop = false;
     if (background) {
-      const bounds = textBackgroundBounds(resolveLogicalTextLayout(text.text, fontSizePx));
+      const bounds = textBackgroundBounds(layout ?? resolveLogicalTextLayout(text.text, fontSizePx));
       if (bounds) {
         ctx.save();
         ctx.globalAlpha = 1;

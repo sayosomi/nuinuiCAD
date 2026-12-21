@@ -408,7 +408,7 @@ export const useCanvasOverlayData = ({
         representativeScreen: screenSpaceCumulativeLengthMidpoint(points, points[0])
       })),
       ...overlayTexts.map(({ text, screen, fontSizePx }) => {
-        const [first, , opposite] = textHitCorners({ text: text.text, screen, fontSizePx, angleDeg: text.angleDeg });
+        const [first, , opposite] = textHitCorners({ text: text.text, screen, fontSizePx, angleDeg: text.angleDeg, anchorPosition: text.anchorPosition });
         return {
           elementId: text.elementId,
           name: normalizedIdentityName(text.name),

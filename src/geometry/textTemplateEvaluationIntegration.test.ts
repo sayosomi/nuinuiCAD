@@ -700,3 +700,53 @@ it("keeps the two independent indexes of a nominal record-field collection in a 
     expect(result.computedGeometry.get(elementId)).toMatchObject({ kind: "text", text: "10" });
   }
 });
+
+it("preserves the same authored anchor coordinate in TS and Rust for all label anchor positions", () => {
+  const positions = [undefined, "topLeft", "bottomLeft", "topRight", "bottomRight", "topCenter", "bottomCenter"];
+  const source = [
+    "nui 1",
+    ...positions.map((position, index) =>
+      `text T${index} = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: 90${position ? `, anchorPosition: @${position}` : ""})`)
+  ].join("\n");
+  const { elements, options, result } = evaluateSource(source);
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, options));
+  expect(result.errors).toEqual([]);
+  expect(rust.errors).toEqual([]);
+  for (const [index, position] of positions.entries()) {
+    const element = elements.find(row => row.name === `T${index}`)!;
+    for (const got of [result, rust]) {
+      const geometry = got.computedGeometry.get(element.id);
+      expect(geometry).toMatchObject({ kind: "text", anchor: { x: 7, y: 6 }, fontSize: 4, angleDeg: 90 });
+      if (position) expect(geometry).toHaveProperty("anchorPosition", position);
+      else expect(geometry).not.toHaveProperty("anchorPosition");
+    }
+  }
+});
+
+it("retains a Module Group label anchor position when Example is materialized", () => {
+  const source = `nui 1
+module Panel() {
+  group Marks {
+    text T = label(text: "AB", anchor: (7, 6), size: 4, angleDeg: 90, anchorPosition: @topCenter)
+  }
+}
+example {
+  instance One = Panel()
+}
+`;
+  const compiled = compileFreshCanonicalText(source, true);
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.doc) throw new Error("Expected materialized Example");
+  const elements = compiled.doc.document.elements;
+  const options = buildEvaluationOptions({ compiledDocument: compiled.doc, evaluationLimitIndex: undefined });
+  const compiledLabel = elements.find(element => element.type === "text" && element.anchorPosition === "topCenter")!;
+  expect(compiledLabel).toBeDefined();
+  const reference = evaluateElements(elements, options);
+  const rust = evaluationPayloadToResult(evaluateWithProvidedRust(elements, options));
+  for (const got of [reference, rust]) {
+    expect(got.errors).toEqual([]);
+    expect(got.computedGeometry.get(compiledLabel.id)).toMatchObject({
+      kind: "text", text: "AB", anchorPosition: "topCenter", anchor: { x: 7, y: 6 }, angleDeg: 90
+    });
+  }
+});

@@ -11,7 +11,8 @@ import type {
   CadElementType,
   DrawingModifierStroke,
   DrawingModifierStrokeColor,
-  ElementId
+  ElementId,
+  TextAnchorPosition
 } from "@nuinuicad/nui-language";
 import type { GeometryValueOccurrence } from "@nuinuicad/nui-language";
 import type { GeometryValueOccurrenceKey } from "@nuinuicad/nui-language";
@@ -336,6 +337,7 @@ export type ComputedText = {
   anchor: ComputedPoint | null;
   fontSize: number;
   angleDeg?: number;
+  anchorPosition?: TextAnchorPosition;
 };
 
 export type ComputedGeometry =

@@ -41,7 +41,8 @@ import { projectEffectiveDrawableLayers, type EffectiveDrawableLayer, type Sourc
 import {
   protectedTextLineWidth,
   resolveLogicalTextLayout,
-  rotateTextLayoutOffset,
+  positionTextLayoutOffset,
+  textAnchorInBlock,
   textBackgroundBounds,
   type TextLayoutBounds,
   TEXT_LAYOUT_ASCENT_EM,
@@ -685,7 +686,12 @@ const outputGeometryFor = (
     const baselineOffset = fontSizeMm * TEXT_LAYOUT_ASCENT_EM;
     const authoredAnchor = pointOf(geometry.anchor);
     const labelAngle = (geometry.angleDeg ?? 0) % 360;
-    const baseline = rotateTextLayoutOffset({ x: 0, y: -authoredFontSizeMm * TEXT_LAYOUT_ASCENT_EM }, labelAngle);
+    const anchorInBlock = geometry.anchorPosition && geometry.anchorPosition !== "topLeft"
+      ? textAnchorInBlock(resolveLogicalTextLayout(geometry.text, authoredFontSizeMm), geometry.anchorPosition)
+      : { x: 0, y: 0 };
+    const baseline = positionTextLayoutOffset(
+      { x: 0, y: -authoredFontSizeMm * TEXT_LAYOUT_ASCENT_EM }, anchorInBlock, labelAngle
+    );
     return [{
       kind: "text",
       elementId,
