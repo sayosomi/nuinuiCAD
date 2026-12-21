@@ -5,7 +5,7 @@ import { importedModuleCalleeSpellingEdits } from "./dslReferenceSpellingImporte
 import { localModuleSuppliedArgumentSpellingSiteAt } from "./dslReferenceSpellingModuleSuppliedArgument";
 import { localModuleCalleeSpellingSiteAt } from "./dslReferenceSpellingModuleCallee";
 import { moduleExportReferenceSpellingEdits } from "./dslReferenceSpellingModuleExport";
-import { localModuleRecipeSpellingSiteAt, localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleStaticPointSpellingSiteAt, localModuleGeneratedEndpointSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, localModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
+import { localModuleRecipeSpellingSiteAt, localModuleCollectionForSourceSpellingSiteAt, localControlledConstSpellingSiteAt, localGeneratedPropertySpellingSiteAt, localModuleBodyPointOffsetSpellingSiteAt, localModuleStaticGeometrySpellingSiteAt, localModuleGeneratedEndpointSpellingSiteAt, localModuleConstInitializerSpellingSiteAt, localModuleParameterDefaultSpellingSiteAt, localModuleSameNameArgumentSpellingEdits, typedReferenceSpellingSiteAt } from "./dslReferenceSpellingTypedSite";
 import { immutableGeometryOperandSpellingSiteAt, mirrorCopySpellingSiteAt, ordinaryReferenceSpellingSiteAt, outputOrPlacementReferenceSpellingSiteAt, publicLayerVisibilityReceiverSpellingSiteAt, publicStyleColorSpellingSiteAt, referenceSpellingGroupPath } from "./dslReferenceSpellingSite";
 import { extractOperandLookupIndex } from "./extractSemantic";
 import type { CompiledDslDocument } from "./dslDocument";
@@ -66,9 +66,12 @@ export const queryDslReferenceSpellingEdits = (
     : use?.kind === "element" && use.construction === "offset"
       ? (use.attrs.some(attr => attr.key === "from" && attr.value.endsWith("#input#from"))
           ? constructionPointSpellingSiteAt(source, compiled, useIndex, caret)
-          : null) ?? (use.enclosing ? localModuleBodyPointOffsetSpellingSiteAt(source, compiled, use, useIndex, caret) : null)
-    : use?.kind === "element" && (use.construction === "label" || use.construction === "segment") && use.enclosing
-      ? localModuleStaticPointSpellingSiteAt(source, compiled, use, useIndex, caret)
+          : null) ?? (use.enclosing
+            ? localModuleStaticGeometrySpellingSiteAt(source, compiled, use, useIndex, caret) ??
+              localModuleBodyPointOffsetSpellingSiteAt(source, compiled, use, useIndex, caret)
+            : null)
+    : use?.kind === "element" && (use.construction === "label" || use.construction === "segment" || use.construction === "polar" || use.construction === "intersection") && use.enclosing
+      ? localModuleStaticGeometrySpellingSiteAt(source, compiled, use, useIndex, caret)
     : use?.kind === "element" && use.construction === "bezier" && use.enclosing
       ? localModuleGeneratedEndpointSpellingSiteAt(source, compiled, use, useIndex, caret)
     : use?.kind === "element" && use.type === "forGroup" && use.forSource
