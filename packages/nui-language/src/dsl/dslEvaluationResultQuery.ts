@@ -4762,9 +4762,8 @@ export type DslGeneratedOuterConstEvaluationResultTarget = DslEvaluationResultTa
   templateElementId: string;
 };
 
-const eagerTypedPointReferenceAt = (
+const provesEagerTypedPointReference = (
   root: TypedScalarExpression,
-  offset: number,
   name: string,
   bindingId: string,
   nameSpan: DslSpan
@@ -4776,7 +4775,7 @@ const eagerTypedPointReferenceAt = (
   for (let remaining = maxInspectionNodes; pending.length; remaining--) {
     if (remaining <= 0) return false;
     const node = pending.pop()!;
-    if (offset < node.span.start || offset >= node.span.end) continue;
+    if (nameSpan.start < node.span.start || nameSpan.end > node.span.end) continue;
     switch (node.kind) {
       case "reference":
         if (found || node.type?.kind !== "number" || node.bindingId !== bindingId ||
@@ -4812,29 +4811,36 @@ export const queryDslGeneratedOuterConstEvaluationResult = (
   const { site, statement, template, opening, ownerElementId, bindingVersions, bindingAnalysis: { catalog } } = proof;
   for (const key of ["x", "y"] as const) {
     const argument = attributeValueSpan(statement, key);
-    if (!argument || site.local < argument.start || site.local >= argument.end) continue;
+    if (!argument || classifyDslCaretHit(caretSpan(argument), site.local, site.logical.logicalText.length) === "none") continue;
     const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(site.start, key));
     const slot = template[key];
     if (!binding || typeof slot !== "object" || slot.kind !== "expression" || slot.expression !== binding.expression ||
         binding.references.length > maxInspectionNodes) return null;
-    let match: (typeof binding.references)[number] | undefined;
-    for (const reference of binding.references) {
-      if (!reference.physicalNameSpan?.segments.some(span => span.from <= site.offset && site.offset < span.to)) continue;
-      if (match) return null;
-      match = reference;
-    }
-    const physical = match?.physicalNameSpan;
-    const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
-    if (!match || !token || physical?.sourceRevision !== site.map.sourceRevision ||
+    const candidates = binding.references.flatMap(reference =>
+      reference.physicalNameSpan?.segments.map(span => ({ reference, span })) ?? []);
+    const hit = selectDslCaretTarget(candidates, site.offset, site.map.source.length);
+    if (!hit) return null;
+    const { reference: match, span: token } = hit;
+    if (match.physicalNameSpan?.sourceRevision !== site.map.sourceRevision || match.physicalNameSpan.segments.length !== 1 ||
         site.map.source.slice(token.from, token.to) !== match.name) return null;
+    // A compact operator occupies its own caret position, even when it is
+    // immediately after the name. Do not fall back to that name on the operator.
+    if (site.offset === token.to && site.local < argument.end &&
+        isNumericArithmeticOperator(site.map.source[site.offset] ?? "")) return null;
     if (binding.typedExpression) {
       const nameSpan = { start: match.nameSpan.start - argument.start, end: match.nameSpan.end - argument.start };
-      if (!eagerTypedPointReferenceAt(binding.typedExpression, site.local - argument.start, match.name, match.bindingId, nameSpan)) return null;
+      if (!provesEagerTypedPointReference(binding.typedExpression, match.name, match.bindingId, nameSpan)) return null;
     } else {
-      const source = selectGeneratedLegacyCoordinateTargetAtCaret(compiled, {
+      const source = proveSelectedLegacyPointCoordinate(compiled, {
         sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
-      }, template.id, site.local, site.offset);
-      if (!source || !("referenceBindingId" in source) || source.key !== key || source.referenceBindingId !== match.bindingId) return null;
+      }, template.id, key);
+      if (!source || source.binding !== binding || token.from < source.sourceSpan.from || token.to > source.sourceSpan.to) return null;
+      const projected = source.project({ start: token.from - source.sourceSpan.from, end: token.to - source.sourceSpan.from });
+      if (!projected || projected.start !== match.expressionStart || projected.end !== match.expressionEnd ||
+          source.normalized.slice(projected.start, projected.end) !== match.name ||
+          binding.references.some(reference => reference !== match &&
+            reference.expressionStart !== null && reference.expressionEnd !== null &&
+            reference.expressionStart < projected.end && reference.expressionEnd > projected.start)) return null;
     }
     const declaration = catalog.bindingsById.get(match.bindingId);
     if (!declaration || declaration.effectiveScopeId !== catalog.scopeIndex.rootScopeId ||

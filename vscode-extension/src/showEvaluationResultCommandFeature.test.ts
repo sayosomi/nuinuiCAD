@@ -5178,8 +5178,13 @@ it.each([
   { x: "distance(A, B) + offset", lowering: "typed", variable: "offset", expected: "-12", ordered: true },
   { x: "offset", lowering: "typed", variable: "offset", expected: "-12" },
   { x: "distance(A, B) + offset", lowering: "typed", variable: "offset", expected: "-12" },
-  { x: "other", lowering: "typed", variable: "other", expected: "-17" }
-])("#2590 registered repeated-range reference $x ($lowering, ordered=$ordered)", async ({ x, lowering, variable, expected, ordered }) => {
+  { x: "other", lowering: "typed", variable: "other", expected: "-17" },
+  { x: "offset", lowering: "typed", variable: "offset", expected: "-12", caretEdge: "terminal" },
+  { x: "offset", lowering: "typed", variable: "offset", expected: "-12", caretEdge: "start" },
+  { x: "i + offset", lowering: "legacy", variable: "offset", expected: "-12", caretEdge: "terminal" },
+  { x: "offset + i", lowering: "legacy", variable: "offset", expected: "-12", caretEdge: "terminal" }
+])("#2590 registered repeated-range reference $x ($lowering, ordered=$ordered, caret=$caretEdge)",
+async ({ x, lowering, variable, expected, ordered, caretEdge }) => {
   const rust = createRustStdioParityClient(process.cwd(), {
     prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
   });
@@ -5216,7 +5221,7 @@ it.each([
       }
       return result;
     });
-    const character = lines[7]!.indexOf(variable) + 2;
+    const character = lines[7]!.indexOf(variable) + (caretEdge === "terminal" ? variable.length : caretEdge === "start" ? 0 : 2);
     fixture.editor.selection.active = { line: 7, character };
     await run();
     expect(request).toHaveBeenCalledTimes(1);
@@ -5230,10 +5235,11 @@ it.each([
   }
 });
 
-it.each(["operator", "iteration", "shadowed", "lazy reference", "later error", "missing point", "missing binding", "stale selection"] as const)(
+it.each(["operator", "attached operator", "outside", "iteration", "shadowed", "lazy reference", "later error", "missing point", "missing binding", "stale selection"] as const)(
   "#2590 registered command fails closed for %s", async mode => {
-    const denied = ["operator", "iteration", "shadowed", "lazy reference"].includes(mode);
-    const x = mode === "lazy reference" ? "if (false) { offset } else { 5 }" : "distance(A, B) + offset + i";
+    const denied = ["operator", "attached operator", "outside", "iteration", "shadowed", "lazy reference"].includes(mode);
+    const x = mode === "lazy reference" ? "if (false) { offset } else { 5 }" :
+      mode === "attached operator" ? "offset+i" : "distance(A, B) + offset + i";
     const y = mode === "later error" ? "1 / (1 - i)" : "i";
     const lines = [
       "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 3)", "const offset: number = -12",
@@ -5244,7 +5250,7 @@ it.each(["operator", "iteration", "shadowed", "lazy reference", "later error", "
     const line = lines.length - 2;
     const point = lines[line]!;
     const character = mode === "operator" ? point.indexOf("+ offset") : mode === "iteration" ? point.lastIndexOf("+ i") + 2 :
-      point.indexOf("offset") + 2;
+      mode === "attached operator" ? point.indexOf("+") : mode === "outside" ? point.indexOf("offset") - 1 : point.indexOf("offset") + 2;
     const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true, true, true);
     fixture.editor.selection.active = { line, character };
     const rust = denied ? undefined : createRustStdioParityClient(process.cwd(), {
