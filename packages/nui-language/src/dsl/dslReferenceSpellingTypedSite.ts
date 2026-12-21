@@ -2148,7 +2148,7 @@ const moduleSegmentPointSlots = [["start", "startPoint"], ["end", "endPoint"]] a
 
 /** Prove the authored ordinary point in the supported static Module slots,
  * not a synthesized value or any one materialized occurrence. */
-export const localModuleStaticPointSpellingSiteAt = (
+export const localModuleStaticGeometrySpellingSiteAt = (
   source: SourceSnapshot, compiled: CompiledDslDocument, use: DslStatement, useIndex: number, caret: number
 ) => {
   const map = compiled.statementMap;
@@ -2157,7 +2157,35 @@ export const localModuleStaticPointSpellingSiteAt = (
   if (use.kind !== "element") return null;
   const label = use.category === "text" && use.construction === "label";
   const segment = use.category === "line" && use.construction === "segment";
-  if ((!label && !segment) || use.extractPart || use.sourceRevision !== source.sourceRevision || !compiled.document ||
+  const context = compiled.moduleRuntimeContext;
+  const graph = context?.graph;
+  const savedGraph = context && graph && context.valid && graph.valid && context.analysis.graph === graph &&
+    graph.rootSource.kind === "root-current" && graph.rootSource.sourceRevision === source.sourceRevision &&
+    graph.rootSource.normalizedSource === source.normalizedSource && graph.dependencyFingerprints.size > 0;
+  const offset = use.category === "point" && use.construction === "offset" && savedGraph;
+  const polar = use.category === "point" && use.construction === "polar" && savedGraph &&
+    context.documentFor(context.rootDocumentId)?.moduleSemanticAnalysis.instances.some(instance => {
+      const dependency = instance.callee?.definitionIdentity?.documentId;
+      const alias = instance.authoredCalleeImport;
+      return instance.calleeResolution === "resolved" && instance.identity?.documentId === context.rootDocumentId &&
+        dependency !== undefined && alias !== undefined && graph.dependencyFingerprints.has(dependency) &&
+        graph.edges.some(edge => edge.status === "resolved" && edge.importerDocumentId === context.rootDocumentId &&
+          edge.targetDocumentId === dependency && edge.importIdentity.localIdentity === alias.statementId);
+    }) &&
+    ["angle", "distance"].every(key => {
+      const attrs = use.attrs.filter(attr => attr.key === key);
+      return attrs.length === 1 && /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/u.test(attrs[0]!.value) &&
+        Number.isFinite(Number(attrs[0]!.value));
+    });
+  const from = offset || polar;
+  const intersection = use.category === "point" && use.construction === "intersection" && savedGraph &&
+    [["index", "0"], ["extensions", "false"]].every(([key, allowed]) => {
+      const attrs = use.attrs.filter(attr => attr.key === key);
+      return attrs.length === 0 || (attrs.length === 1 && attrs[0]!.value === allowed);
+    });
+  const expected = intersection ? "line" : "point";
+  const role = intersection ? "lineReference" : "pointReference";
+  if ((!label && !segment && !from && !intersection) || use.extractPart || use.sourceRevision !== source.sourceRevision || !compiled.document ||
       !map || map.sourceRevision !== source.sourceRevision || !namespace || !analysis ||
       (compiled.moduleRuntimeContext && (!compiled.moduleRuntimeContext.valid ||
         analysis.documentId !== compiled.moduleRuntimeContext.rootDocumentId))) return null;
@@ -2177,11 +2205,32 @@ export const localModuleStaticPointSpellingSiteAt = (
 
   const entry = moduleBodyEntryAt(owner.bodyStatements, useIndex, useId, use.kind, analysis.documentId);
   if (!entry) return null;
-  const keys = segment ? moduleSegmentPointSlots : [["anchor", "anchor"]] as const;
+  // The unchanged side must also be an authored ordinary segment, not a
+  // published member, generated path, parameter, or different stage.
+  if (intersection) {
+    const span = attributeValueSpan(use, "line2");
+    if (!span || use.attrs.filter(attr => attr.key === "line2").length !== 1) return null;
+    const sites = entry.geometryReferences.filter(site => !site.runtimeOnly && site.parameterKey === "line2Id" && sameSpan(site.span, span));
+    const reference = sites.length === 1 ? sites[0]!.reference : null;
+    const target = reference?.target;
+    const line = target?.kind === "sourceGeometry" ? compiled.statements[target.statementIndex] : undefined;
+    if (reference?.resolution !== "resolved" || reference.role !== "lineReference" || !sameSpan(reference.span, span) ||
+        target?.kind !== "sourceGeometry" || target.geometryKind !== "line" || target.pointKey !== undefined ||
+        target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
+        !target.identity || target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId ||
+        ids.get(target.statementIndex) !== target.statementId ||
+        map.statementIndexByStatementId?.get(target.statementId) !== target.statementIndex ||
+        referenceSpellingGroupPath(compiled, namespace, namespace.scopeIndex.scopeOfStatement.get(target.statementIndex), owner.bodyScopeId, false) === null ||
+        moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
+        line?.kind !== "element" || line.category !== "line" || line.construction !== "segment" || line.extractPart) return null;
+  }
+  const keys = segment ? moduleSegmentPointSlots
+    : intersection ? [["line1", "line1Id"]] as const
+      : from ? [["from", "fromPoint"]] as const : [["anchor", "anchor"]] as const;
   const candidates = keys.flatMap(([attribute, key]) => {
     const span = attributeValueSpan(use, attribute);
-    if (!span) return [];
-    if (segment) {
+    if (!span || ((from || intersection) && use.attrs.filter(arg => arg.key === attribute).length !== 1)) return [];
+    if (segment || from || intersection) {
       const physical = exactPhysicalSpan(compiled.spans, use, span);
       const range = physical?.segments[0];
       if (!range || physical?.sourceRevision !== source.sourceRevision || physical.segments.length !== 1 ||
@@ -2193,8 +2242,8 @@ export const localModuleStaticPointSpellingSiteAt = (
   });
   if (candidates.length !== 1) return null;
   const { span: authoredSpan, reference: anchor } = candidates[0]!;
-  if (anchor.resolution !== "resolved" || anchor.role !== "pointReference" ||
-      anchor.expectedGeometryKind !== "point" || anchor.coordinate !== null ||
+  if (anchor.resolution !== "resolved" || anchor.role !== role ||
+      anchor.expectedGeometryKind !== expected || anchor.coordinate !== null ||
       !sameSpan(anchor.span, authoredSpan)) return null;
 
   let point = anchor;
@@ -2213,10 +2262,10 @@ export const localModuleStaticPointSpellingSiteAt = (
     point = offset.from;
   }
   const target = point.target;
-  if (point.resolution !== "resolved" || point.role !== "pointReference" ||
-      point.expectedGeometryKind !== "point" || point.coordinate !== null ||
+  if (point.resolution !== "resolved" || point.role !== role ||
+      point.expectedGeometryKind !== expected || point.coordinate !== null ||
       !point.nameSpan || !sameSpan(point.nameSpan, point.span) ||
-      target?.kind !== "sourceGeometry" || target.geometryKind !== "point" || target.pointKey !== undefined ||
+      target?.kind !== "sourceGeometry" || target.geometryKind !== expected || target.pointKey !== undefined ||
       target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
       (target.identity && (target.identity.documentId !== analysis.documentId || target.identity.localIdentity !== target.statementId)) ||
       moduleOwnerIndexOf(compiled.statements, target.statementIndex) !== ownerIndex ||
@@ -2242,8 +2291,10 @@ export const localModuleStaticPointSpellingSiteAt = (
   };
   const declaration = resolve(parsed.reference.path);
   if (declaration?.kind !== "geometry" || declaration.statement.kind !== "element" ||
-      declaration.statement.category !== "point" || declaration.statement.extractPart ||
+      declaration.statement.category !== expected || declaration.statement.extractPart ||
       declaration.statementId !== target.statementId || declaration.statementIndex !== target.statementIndex ||
+      ((from || intersection) && (declaration.scopeId !== useScope || !target.identity)) ||
+      (intersection && declaration.statement.construction !== "segment") ||
       (segment && referenceSpellingGroupPath(compiled, namespace, declaration.scopeId, owner.bodyScopeId, false) === null)) return null;
   return { reference: parsed.reference, range, declaration, closedScopeId: owner.bodyScopeId,
     terminalNamespace: undefined, shortenOnly: true as const,

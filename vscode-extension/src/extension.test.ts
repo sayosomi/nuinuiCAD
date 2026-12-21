@@ -42766,3 +42766,357 @@ it.each(["declaration", "move", "edge", "static Group, no import", "sibling coll
     }
   }
 );
+
+const modulePointFromShorteningCases = [
+  { fixture: "count0 first caret via Refactor", count:0, at:"first", operand:"Seam::Box::Anchor", replacement:"Anchor" },
+  { fixture: "count1", count:1, operand:"Seam::Box::Anchor", replacement:"Anchor" },
+  { fixture: "count2 terminal caret via Palette", count:2, at:"terminal", palette:true, multiline:true, operand:"Seam::Box::Anchor", replacement:"Anchor" },
+  { fixture: "outside target scope", count:2, operand:"Seam::Box::Anchor", replacement:null, outsideBox:true },
+  { fixture: "bare would capture the polar itself", count:1, operand:"Seam::Box::Anchor", replacement:null, outsideSeam:true, self:true },
+  { fixture: "wrong nearer name", count:1, operand:"Seam::Box::Anchor", replacement:null, outsideSeam:true },
+  { fixture: "caret on numeric dx", count:1, operand:"Seam::Box::Anchor", replacement:null, at:"outside" },
+  { fixture: "already shortest", count:1, operand:"Anchor", replacement:null },
+  { fixture: "current Source drifts", count:1, operand:"Seam::Box::Anchor", replacement:"Anchor", stale:"source" },
+  { fixture: "saved import drifts", count:1, operand:"Seam::Box::Anchor", replacement:"Anchor", stale:"dependency" },
+  { fixture: "dynamic owner", count:1, operand:"Seam::Box::Anchor", replacement:null, excluded:"dynamic" },
+  { fixture: "endpoint does not qualify", count:1, operand:"Seam::Box::Inner#start", replacement:null, excluded:"derived" },
+  { fixture: "Module body root", count:1, operand:"Face::Seam::Box::Anchor", replacement:null, excluded:"body-root" },
+  { fixture: "file-root control", count:0, operand:"Seam::Box::Anchor", replacement:"Anchor", root:true }
+] as const;
+
+it.each([
+  ...(["offset", "polar"] as const).flatMap(construction =>
+    modulePointFromShorteningCases.map(row => ({ ...row, construction }))),
+  { fixture: "polar angle bound to a variable", count: 1, operand: "Seam::Box::Anchor", replacement: null,
+    construction: "polar", computedAngle: true },
+  { fixture: "polar without a used saved import", count: 1, operand: "Seam::Box::Anchor", replacement: null,
+    construction: "polar", unusedImport: true }
+] as const)("#2709 registered Shorten Reference for $construction from: $fixture", async row => {
+  const { count, operand, replacement } = row;
+  const root = "root" in row;
+  const excluded = "excluded" in row ? row.excluded : undefined;
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2709-endpoint-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const dependency = "nui 1\nexport module External() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
+  const targetName = "self" in row ? "Anchor" : "Target";
+  const { construction } = row;
+  const options = construction === "polar"
+    ? `angle: ${"computedAngle" in row ? "Bearing" : "0"}, distance: 2` : "dx: 2, dy: -3";
+  const point = (value: string) => "multiline" in row
+    ? `point ${targetName} = ${construction}(
+  ${options},
+  from: ${value}
+) // exact remainder`
+    : `point ${targetName} = ${construction}(from: ${value},  ${options}) // exact remainder`;
+  const sourceFor = (spelling: string) => [
+    "nui 1", 'import "./library.nui" as lib',
+    ...("unusedImport" in row ? [] : ["instance Saved = lib::External()"]),
+    ...(root ? [] : ["module Draft(X: number) {"]),
+    ...("computedAngle" in row ? ["const Bearing: number = 0"] : []),
+    ...(excluded === "dynamic" ? ["for i in range(min:0,max:1,step:1) {"] : []),
+    "group Face {", "point B = coordinate(x: 31, y: 12)", "group Seam {",
+    "point Anchor = coordinate(x: -51, y: 9)",
+    "group Box {", `point Anchor = coordinate(x: ${root ? "4" : "X"}, y: 9)`,
+    ...(excluded === "derived" ? ["line Inner = segment(start: B, end: (12, 13))"] : []),
+    ...(!("outsideBox" in row) && !("outsideSeam" in row) && excluded !== "body-root" ? [point(spelling)] : []),
+    "}", ...("outsideBox" in row ? [point(spelling)] : []), "}",
+    ...("outsideSeam" in row ? [
+      ...("self" in row ? [] : ["point Anchor = coordinate(x: -71, y: 34)"]), "group Box {",
+      "point Anchor = coordinate(x: -81, y: 43)", "}", point(spelling)
+    ] : []),
+    "group Sibling {", "point Anchor = coordinate(x: -91, y: 27)", "}", "}",
+    ...(excluded === "dynamic" ? ["}"] : []), ...(excluded === "body-root" ? [point(spelling)] : []),
+    ...(root ? [] : ["}", ...Array.from({ length: count }, (_, i) => `instance Draft${i} = Draft(X: ${4 + 10 * i})`)])
+  ].join("\n");
+  const source = sourceFor(operand);
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(library, dependency);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const from = source.indexOf(operand, source.indexOf(`point ${targetName} = ${construction}`));
+    const caret = "at" in row ? row.at : "interior";
+    const at = doc.positionAt(caret === "first" ? from : caret === "terminal" ? from + operand.length :
+      caret === "outside" ? source.indexOf(options, source.indexOf(`point ${targetName} = ${construction}`)) + 4 : from + 1);
+    const editor = editorFor(doc);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = doc as unknown as vscode.TextDocument;
+    const current = () => host.diagnosticsStateFor(native);
+    const capture = async () => {
+      await vi.waitFor(() => expect(current()).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: doc.version,
+        snapshot: { compiled: { document: expect.any(Object) }, graph: { valid: true } }
+      }));
+      const state = current();
+      const compiled = state.status === "current" && state.owner === "multi-document" ? state.snapshot.compiled : null;
+      if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Expected current graph-backed compiler product");
+      return compiled;
+    };
+    const original = await capture();
+    const provider = mocks.codeActionRegistrations
+      .find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const actions = provider.provideCodeActions(native, undefined as never,
+      { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: undefined },
+      { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
+    const offers = actions.filter(action => action.command?.command === "nuinuiCAD.shortenReference");
+    if (!root) expect(actions.some(action => action.command?.command === "nuinuiCAD.expandReference")).toBe(false);
+    const effective = replacement;
+    expect(offers).toHaveLength(effective ? 1 : 0);
+    const before = current();
+    const stale = "stale" in row ? row.stale : undefined;
+    if (stale === "source") {
+      doc.setSourceText(source + "\n// new Source");
+      doc.version += 1;
+      emitDocumentChange(doc);
+    } else if (stale === "dependency") {
+      await writeFile(library, dependency.replace("20, y:", "30, y:"));
+      expect(current()).toEqual(before);
+    }
+    await commandHandlerFor("nuinuiCAD.shortenReference")!(
+      ...(("palette" in row || ("stale" in row && row.stale === "dependency")) ? [] : offers[0]?.command?.arguments ?? [])
+    );
+    if (!effective || stale) {
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(stale === "source" ? source + "\n// new Source" : source);
+      if (stale && effective) expect(mocks.showInformationMessage).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^Cannot verify the reference/));
+      return;
+    }
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: doc.positionAt(from), end: doc.positionAt(from + operand.length) }, replacement
+    );
+    const [range, newText] = editor.editBuilder.replace.mock.calls[0]!;
+    const candidate = source.slice(0, doc.offsetAt(range.start)) + newText + source.slice(doc.offsetAt(range.end));
+    expect(candidate).toBe(sourceFor(effective));
+    expect(await readFile(library, "utf8")).toBe(dependency);
+    const authorPoint = (compiled: LastGoodDslDocument, spelling: string) => {
+      if (root) return null;
+      const owner = [...(compiled.moduleSemanticAnalysis?.definitionsByStatementId.values() ?? [])].find(definition => definition.name === "Draft");
+      const slot = owner?.bodyStatements.flatMap(entry => entry.geometryReferences).find(site =>
+        site.parameterKey === "fromPoint" && site.reference.source === spelling && !site.runtimeOnly);
+      expect(slot?.reference).toMatchObject({
+        role: "pointReference", expectedGeometryKind: "point", resolution: "resolved",
+        target: { kind: "sourceGeometry", geometryKind: "point", stagePath: ["final"], identity: { documentId: expect.any(String) } }
+      });
+      return slot?.reference.target;
+    };
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    try {
+      const observe = async (compiled: LastGoodDslDocument, spelling: string) => {
+        const { elements, evaluationLimitIndex } = compiled.document;
+        const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex });
+        const prepared = prepareRustEvaluation(elements, options);
+        expect(prepared.rustEligible).toBe(true);
+        const lines = elements.filter(element => element.type === (construction === "polar" ? "polarOffsetPoint" : "offsetPoint") && element.name?.split("::").at(-1) === "Target");
+        expect(lines).toHaveLength(root ? 1 : count);
+        const endpoints = (evaluation: ReturnType<typeof evaluateElementsReference>) => {
+          expect(evaluation.errors).toEqual([]);
+          return lines.map((element, i) => {
+            const value = evaluation.computedGeometry.get(element.id);
+            expect(value).toMatchObject({
+              kind: "point", x: 6 + 10 * i, y: construction === "polar" ? 9 : 6
+            });
+            return [element.id, value];
+          });
+        };
+        return { author: authorPoint(compiled, spelling), reference: endpoints(evaluateElementsReference(elements, options)),
+          native: endpoints(await evaluatePreparedRust(prepared, rust.evaluateInput)) };
+      };
+      const originalEvidence = await observe(original, operand);
+      // Deliver the edit and one native Undo publication through the Host
+      // test double, without replacing the fixture's saved dependency.
+      for (const [text, spelling, reason] of [[candidate, effective, undefined], [source, operand, 1]] as const) {
+        doc.setSourceText(text);
+        doc.version += 1;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason);
+        expect(doc.getText()).toBe(text);
+        expect(await observe(await capture(), spelling)).toEqual(originalEvidence);
+      }
+    } finally {
+      rust.dispose();
+    }
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { fixture: "count0 first caret via Refactor", count:0, at:"first", operand:"Seam::Box::Anchor", replacement:"Anchor" },
+  { fixture: "count1 with default index and extensions", count:1, operand:"Seam::Box::Anchor", replacement:"Anchor", defaultOptions:true },
+  { fixture: "extensions enabled", count:1, operand:"Seam::Box::Anchor", replacement:null, extensions:true },
+  { fixture: "count2 terminal caret via Palette", count:2, at:"terminal", palette:true, multiline:true, operand:"Seam::Box::Anchor", replacement:"Anchor" },
+  { fixture: "outside target scope", count:2, operand:"Seam::Box::Anchor", replacement:null, outsideBox:true },
+  { fixture: "wrong nearer name", count:1, operand:"Seam::Box::Anchor", replacement:null, outsideSeam:true },
+  { fixture: "caret on numeric index", count:1, operand:"Seam::Box::Anchor", replacement:null, at:"outside" },
+  { fixture: "already shortest", count:1, operand:"Anchor", replacement:null },
+  { fixture: "current Source drifts", count:1, operand:"Seam::Box::Anchor", replacement:"Anchor", stale:"source" },
+  { fixture: "saved import drifts", count:1, operand:"Seam::Box::Anchor", replacement:"Anchor", stale:"dependency" },
+  { fixture: "dynamic owner", count:1, operand:"Seam::Box::Anchor", replacement:null, excluded:"dynamic" },
+  { fixture: "Module body root", count:1, operand:"Face::Seam::Box::Anchor", replacement:null, excluded:"body-root" },
+  { fixture: "file-root control", count:0, operand:"Seam::Box::Anchor", replacement:"Anchor", root:true }
+] as const)("#2709 saved intersection line1 $fixture", async row => {
+  const { count, operand, replacement } = row;
+  const root = "root" in row;
+  const excluded = "excluded" in row ? row.excluded : undefined;
+  const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2709-endpoint-"));
+  const path = join(folder, "root.nui");
+  const library = join(folder, "library.nui");
+  const dependency = "nui 1\nexport module External() {\n  point X = coordinate(x: 20, y: 20)\n}\n";
+  const targetName = "Target";
+  const options = "defaultOptions" in row ? "" : "extensions" in row ? ", index: 0, extensions: true" : ", index: 0";
+  const point = (value: string) => "multiline" in row
+    ? `point ${targetName} = intersection(
+  line2: ${excluded==="body-root" ? "Face::Guide":"Guide"}${options},
+  line1: ${value}
+) // exact remainder`
+    : `point ${targetName} = intersection(line1: ${value}, line2: ${excluded==="body-root" ? "Face::Guide":"Guide"}${options}) // exact remainder`;
+  const sourceFor = (spelling: string) => [
+    "nui 1", 'import "./library.nui" as lib', "instance Saved = lib::External()",
+    ...(root ? [] : ["module Draft(X: number) {"]),
+    ...(excluded === "dynamic" ? ["for i in range(min:0,max:1,step:1) {"] : []),
+    "group Face {", "line Guide = segment(start:(-110,9),end:(110,9))", "group Seam {",
+    "line Anchor = segment(start:(-51,0),end:(-51,18))",
+    "group Box {", `line Anchor = segment(start:(${root ? "4" : "X"},0),end:(${root ? "4" : "X"},18))`,
+    ...(!("outsideBox" in row) && !("outsideSeam" in row) && excluded !== "body-root" ? [point(spelling)] : []),
+    "}", ...("outsideBox" in row ? [point(spelling)] : []), "}",
+    ...("outsideSeam" in row ? [
+      ...("self" in row ? [] : ["line Anchor = segment(start:(-71,0),end:(-71,18))"]), "group Box {",
+      "line Anchor = segment(start:(-81,0),end:(-81,18))", "}", point(spelling)
+    ] : []),
+    "group Sibling {", "line Anchor = segment(start:(-91,0),end:(-91,18))", "}", "}",
+    ...(excluded === "dynamic" ? ["}"] : []), ...(excluded === "body-root" ? [point(spelling)] : []),
+    ...(root ? [] : ["}", ...Array.from({ length: count }, (_, i) => `instance Draft${i} = Draft(X: ${4 + 10 * i})`)])
+  ].join("\n");
+  const source = sourceFor(operand);
+  let context: ReturnType<typeof setup> | undefined;
+  try {
+    await writeFile(path, source);
+    await writeFile(library, dependency);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const raw = doc.getText;
+    doc.getText = (range?: vscode.Range) => range
+      ? raw().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : raw();
+    const from = source.indexOf(operand, source.indexOf(`point ${targetName} = polar`));
+    const caret = "at" in row ? row.at : "interior";
+    const at = doc.positionAt(caret === "first" ? from : caret === "terminal" ? from + operand.length :
+      caret === "outside" ? source.indexOf("index: 0", source.indexOf(`point ${targetName} = polar`)) + 4 : from + 1);
+    const editor = editorFor(doc);
+    editor.selection = { anchor: at, active: at, start: at, end: at };
+    editor.selections = [editor.selection];
+    context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const native = doc as unknown as vscode.TextDocument;
+    const current = () => host.diagnosticsStateFor(native);
+    const capture = async () => {
+      await vi.waitFor(() => expect(current()).toMatchObject({
+        status: "current", owner: "multi-document", documentVersion: doc.version,
+        snapshot: { compiled: { document: expect.any(Object) }, graph: { valid: true } }
+      }));
+      const state = current();
+      const compiled = state.status === "current" && state.owner === "multi-document" ? state.snapshot.compiled : null;
+      if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Expected current graph-backed compiler product");
+      return compiled;
+    };
+    const original = await capture();
+    const provider = mocks.codeActionRegistrations
+      .find(r => r.providedCodeActionKinds.includes("refactor.rewrite"))!.provider as vscode.CodeActionProvider;
+    const actions = provider.provideCodeActions(native, undefined as never,
+      { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: undefined },
+      { isCancellationRequested: false } as vscode.CancellationToken) as vscode.CodeAction[];
+    const offers = actions.filter(action => action.command?.command === "nuinuiCAD.shortenReference");
+    if (!root) expect(actions.some(action => action.command?.command === "nuinuiCAD.expandReference")).toBe(false);
+    expect(offers).toHaveLength(replacement ? 1 : 0);
+    const before = current();
+    const stale = "stale" in row ? row.stale : undefined;
+    if (stale === "source") {
+      doc.setSourceText(source + "\n// new Source");
+      doc.version += 1;
+      emitDocumentChange(doc);
+    } else if (stale === "dependency") {
+      await writeFile(library, dependency.replace("20, y:", "30, y:"));
+      expect(current()).toEqual(before);
+    }
+    await commandHandlerFor("nuinuiCAD.shortenReference")!(
+      ...(("palette" in row || ("stale" in row && row.stale === "dependency")) ? [] : offers[0]?.command?.arguments ?? [])
+    );
+    if (!replacement || stale) {
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(doc.getText()).toBe(stale === "source" ? source + "\n// new Source" : source);
+      if (stale && replacement) expect(mocks.showInformationMessage).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^Cannot verify the reference/));
+      return;
+    }
+    expect(editor.edit).toHaveBeenCalledExactlyOnceWith(expect.any(Function), { undoStopBefore: true, undoStopAfter: true });
+    expect(editor.editBuilder.replace).toHaveBeenCalledExactlyOnceWith(
+      { start: doc.positionAt(from), end: doc.positionAt(from + operand.length) }, replacement
+    );
+    const [range, newText] = editor.editBuilder.replace.mock.calls[0]!;
+    const candidate = source.slice(0, doc.offsetAt(range.start)) + newText + source.slice(doc.offsetAt(range.end));
+    expect(candidate).toBe(sourceFor(replacement));
+    expect(await readFile(library, "utf8")).toBe(dependency);
+    const authorPoint = (compiled: LastGoodDslDocument, spelling: string) => {
+      if (root) return null;
+      const owner = [...(compiled.moduleSemanticAnalysis?.definitionsByStatementId.values() ?? [])].find(definition => definition.name === "Draft");
+      const slot = owner?.bodyStatements.flatMap(entry => entry.geometryReferences).find(site =>
+        site.parameterKey === "line1Id" && site.reference.source === spelling && !site.runtimeOnly);
+      expect(slot?.reference).toMatchObject({
+        role: "lineReference", expectedGeometryKind: "line", resolution: "resolved",
+        target: { kind: "sourceGeometry", geometryKind: "line", stagePath: ["final"], identity: { documentId: expect.any(String) } }
+      });
+      return slot?.reference.target;
+    };
+    const rust = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    try {
+      const observe = async (compiled: LastGoodDslDocument, spelling: string) => {
+        const { elements, evaluationLimitIndex } = compiled.document;
+        const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex });
+        const prepared = prepareRustEvaluation(elements, options);
+        expect(prepared.rustEligible).toBe(true);
+        const lines = elements.filter(element => element.type === "intersectionPoint" && element.name?.split("::").at(-1) === "Target");
+        expect(lines).toHaveLength(root ? 1 : count);
+        const endpoints = (evaluation: ReturnType<typeof evaluateElementsReference>) => {
+          expect(evaluation.errors).toEqual([]);
+          return lines.map((element, i) => {
+            const value = evaluation.computedGeometry.get(element.id);
+            expect(value).toMatchObject({
+              kind: "point", x: 4 + 10 * i, y: 9
+            });
+            return [element.id, value];
+          });
+        };
+        return { author: authorPoint(compiled, spelling), reference: endpoints(evaluateElementsReference(elements, options)),
+          native: endpoints(await evaluatePreparedRust(prepared, rust.evaluateInput)) };
+      };
+      const originalEvidence = await observe(original, operand);
+      // Deliver the edit and one native Undo publication through the Host
+      // test double, without replacing the fixture's saved dependency.
+      for (const [text, spelling, reason] of [[candidate, replacement, undefined], [source, operand, 1]] as const) {
+        doc.setSourceText(text);
+        doc.version += 1;
+        doc.isDirty = true;
+        emitDocumentChange(doc, reason);
+        expect(doc.getText()).toBe(text);
+        expect(await observe(await capture(), spelling)).toEqual(originalEvidence);
+      }
+    } finally {
+      rust.dispose();
+    }
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
