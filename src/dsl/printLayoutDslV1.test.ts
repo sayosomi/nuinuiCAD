@@ -822,7 +822,8 @@ describe("#2257 public Module Layer output selection", () => {
         const text = source.replaceAll("[Left::A.seam, Right::B.seam]", `[${selected}${suffix}]`);
         const compiled = compileWithStatementIds(text);
         expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
-        const document = compiled.document!;
+        if (!isLastGoodDslDocument(compiled)) throw new Error("expected a valid output-layer fixture");
+        const document = compiled.document;
         const evaluation = evaluateElementsReference(document.elements, buildEvaluationOptions({
           compiledDocument: compiled, evaluationLimitIndex: document.evaluationLimitIndex
         }));
