@@ -37,7 +37,7 @@ import {
 import { vscodeMultiDocumentGraphSnapshot, type VscodeMultiDocumentGraphPublication } from "./multiDocumentGraphTransport";
 import { projectVscodeMultiDocumentCanvasRuntime, serializeSourceEditingDocument } from "./multiDocumentRuntimeTransport";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
-import { evaluatePreparedRust } from "../geometry/rustEvaluationRunner";
+import { evaluatePreparedRust, prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import * as documentCompiler from "@nuinuicad/nui-language/document";
 import type { VscodeToExtensionMessage, VscodeWebviewApi } from "./protocol";
@@ -1670,7 +1670,7 @@ describe("Output Preview application", () => {
     await waitFor(() => expect(screen.queryByLabelText("Place details for G")).toBeNull());
   });
 
-  it("#2846 pointer snap commits vertex on finite print overlap guide", async () => {
+  it("#2846 pointer snap commits vertex on finite print overlap guide", async ({ onTestFinished }) => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const fixture = [
       "nui 1",
@@ -1687,15 +1687,28 @@ describe("Output Preview application", () => {
       "print S(layout: L, layers: [default], paper: a4, orientation: portrait, overlap: 10)"
     ].join("\n");
     const actual = await vi.importActual<typeof import("../output/outputCore")>("../output/outputCore");
+    const rust = withRequiredRustStdioParityBinary(inject("rustStdioParityBinaryPath" as never), prebuiltBinaryPath => {
+      assertRustStdioSnapshot(prebuiltBinaryPath);
+      return createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
+    });
+    onTestFinished(() => rust.dispose());
+    const transport = vi.fn(rust.evaluateInput);
+    const evaluateWithRust: NonNullable<Parameters<typeof actual.evaluateOutputPlan>[0]["evaluate"]> =
+      async (elements, options) => {
+        const prepared = prepareRustEvaluation(elements, options);
+        expect(prepared.rustEligible).toBe(true);
+        return evaluatePreparedRust(prepared, transport);
+      };
     const acceptedPlans: OutputPlan[] = [];
-    mocks.evaluateOutputPlan.mockImplementation(async ({ compiledDocument, output }: Parameters<typeof actual.evaluateOutputPlan>[0]) => {
-      const plan = await actual.evaluateOutputPlan({ compiledDocument, output });
+    mocks.evaluateOutputPlan.mockImplementation(async (request: Parameters<typeof actual.evaluateOutputPlan>[0]) => {
+      const plan = await actual.evaluateOutputPlan({ ...request, evaluate: evaluateWithRust });
       acceptedPlans.push(plan);
       return plan;
     });
     renderFixture(fixture);
     sendImportedSource(fixture);
     await screen.findByLabelText("Output preview");
+    expect(transport.mock.calls.length).toBeGreaterThan(0);
     const before = geometryPathData().map(lineScreenPoints);
     expect(before).toHaveLength(2);
     const [source, target] = [before[0]![0], before[1]![0]];
@@ -1733,8 +1746,10 @@ describe("Output Preview application", () => {
     expect(commits).toHaveLength(1);
     const changed = fixture.replace("place Moving(at: (100, 50))", "place Moving(at: (180, 70))");
     expect(sourceAfterPlaceCommit(fixture, commits[0]!)).toBe(changed);
+    const rustCallsBeforeRejoin = transport.mock.calls.length;
     postWindowMessage({ type: "commitText", sourceText: changed, documentVersion: 2, hostDocumentUri: importedRootUri, reason: "edit" });
     await waitFor(() => expect(acceptedPlans.at(-1)?.placements.map(p => p.at)).toEqual([{ x: 180, y: 70 }, { x: 100, y: 50 }]));
+    expect(transport.mock.calls.length).toBeGreaterThan(rustCallsBeforeRejoin);
     expect(geometryPathData().map(lineScreenPoints)).toEqual(snapped);
 
     expect(screen.queryByRole("img", { name: "Snap target" })).toBeNull();
