@@ -27,7 +27,7 @@ export type GraphUnassignedReferenceTarget = {
   range: { from: number; to: number };
   phase?: "stageHeader" | "stagePoint";
   stageOrdinal?: number;
-  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver" | "coordinateReceiver"; name?: string };
+  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver" | "coordinateReceiver" | "coordinateAngle"; name?: string };
   exampleInstanceIds?: readonly string[];
   /** The Source slot is owned by this top-level Example, not by an instantiated Module body. */
   authoredExampleStatementId?: string;
@@ -42,6 +42,7 @@ export type GraphUnassignedReferenceTarget = {
   /** Shared literal Text: both exact Example calls read the same authored point. */
   sharedModuleTextAnchor?: true;
   coordinateReceiverProperty?: "x" | "y";
+  coordinateAngleFixedPointId?: string;
 };
 
 /**
@@ -594,6 +595,23 @@ export const resolveGraphUnassignedReferences = (
   if (!exampleId || !root || slots.length !== 1 || provenRootExampleBoundary(authored)?.openerIndex !== owner.exampleIndex) return [];
   const exampleOnly = !root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId);
   const coordinateReceiver = slots[0]?.structuredSlot?.field === "coordinateReceiver";
+  const coordinateAngle = slots[0]?.structuredSlot?.field === "coordinateAngle";
+  let coordinateAngleFixedPointId: string | undefined;
+  if (coordinateAngle) {
+    if (exampleOnly || !context.graph.dependencyFingerprints.size || statement.kind !== "element") return [];
+    const slot = slots[0]!;
+    const axis = statement.attrs.find(attr => attr.key === slot.label);
+    const operands = axis && scanUnassignedScalarGeometryCall(axis.value);
+    const fixed = operands && operands.find(operand => operand.ordinal !== slot.structuredSlot?.index);
+    const parsed = fixed && parseDslSourceReference(fixed.arg.value);
+    const resolved = parsed?.kind === "valid" && resolveSourceLexicalPath(root.sourceLexicalNamespace, index, parsed.reference.path);
+    if (!resolved || resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry") return [];
+    const point = resolved.declaration.statement;
+    if (point.kind !== "element" || point.category !== "point" || !point.nameSpan || point.exported || point.extractPart ||
+        point.enclosing?.branch !== "then" || point.enclosing.statementIndex !== statement.enclosing?.statementIndex ||
+        root.statementIdByStatementIndex.get(resolved.declaration.statementIndex) !== resolved.declaration.statementId) return [];
+    coordinateAngleFixedPointId = resolved.declaration.statementId;
+  }
   if (coordinateReceiver) {
     const slot = slots[0]!;
     if (!context.graph.dependencyFingerprints.size || !slot.coordinateReceiverProperty ||
@@ -601,7 +619,7 @@ export const resolveGraphUnassignedReferences = (
           statement.enclosing?.statementIndex !== owner.exampleIndex || statement.enclosing.branch !== "then" ||
           slot.label === slot.coordinateReceiverProperty))) return [];
   }
-  if (exampleOnly || coordinateReceiver) {
+  if (exampleOnly || coordinateReceiver || coordinateAngle) {
     // Example can own these ordinary slots without declaring a Module. Keep
     // the exact Example boundary and admit only the separately proven sites.
     const slot = slots[0]!;
@@ -610,7 +628,7 @@ export const resolveGraphUnassignedReferences = (
         statement.category === "point" && statement.construction === "offset" && slot.label === "from") :
       statement.kind === "extract" && statement.declaration === "transformCopy" &&
         slot.label === "parts" && slot.structuredSlot?.field === "source";
-    if ((!supported && !coordinateReceiver) || root.statements[index] !== statement) return [];
+    if ((!supported && !coordinateReceiver && !coordinateAngle) || root.statements[index] !== statement) return [];
     let parent = statement.enclosing;
     let groups = 0;
     while (parent?.branch === "then" && parent.statementIndex !== owner.exampleIndex) {
@@ -636,7 +654,8 @@ export const resolveGraphUnassignedReferences = (
       segment.from >= slot.range.from && segment.to <= slot.range.to));
   })) return [];
   return slots.map(slot => ({ ...slot, authoredExampleStatementId: exampleId,
-    ...(exampleOnly || coordinateReceiver ? { ordinaryExampleCandidatesOnly: true as const } : {}) }));
+    ...(exampleOnly || coordinateReceiver || coordinateAngle ? { ordinaryExampleCandidatesOnly: true as const } : {}),
+    ...(coordinateAngleFixedPointId ? { coordinateAngleFixedPointId } : {}) }));
 };
 
 /** Source-owned fixed inputs include the generated member rows of a copy head. */
