@@ -3035,7 +3035,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       typeMismatchRelatedSources?: readonly DiagnosticRelatedSource[];
       expectedValueType?: DslValueType;
       requireOptional?: boolean;
-      allowPointOffset?: boolean;
+      allowPointOffset?: boolean | "segmentEndpoint";
       captureProvenInterface?: true;
       requirePresentTypedSource?: true;
     } = {}
@@ -3084,8 +3084,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       return semantic(null, "invalid");
     };
     if (!trimmed) return semantic(null, "undefined");
+    // An opted-in segment endpoint can be an expression beginning with
+    // module::. Resolve the bare-reference rules on its operand, not the pair.
+    const segmentPointOffset = options.allowPointOffset === "segmentEndpoint" && expectedDiagnosticType === "point"
+      ? inlinePointOffsetFor(statementIndex, ownerIndex, trimmed, semanticSpan)
+      : null;
     let moduleBodyGeometry: Extract<SourceLexicalLookup, { kind: "resolved" }> | null = null;
-    if (trimmed.startsWith("module::")) {
+    if (!segmentPointOffset && trimmed.startsWith("module::")) {
       const prefix = { start: semanticSpan.start, end: semanticSpan.start + "module::".length };
       const reject = (code: string, at: DslSpan, message: string) => {
         addLocal(statementIndex, issue(code, at, message));
@@ -3112,8 +3117,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       }
       moduleBodyGeometry = lookup;
     }
-    if (options.allowPointOffset && expectedDiagnosticType === "point") {
-      const value = inlinePointOffsetFor(statementIndex, ownerIndex, trimmed, semanticSpan);
+    if (segmentPointOffset || (options.allowPointOffset === true && expectedDiagnosticType === "point")) {
+      const value = segmentPointOffset ?? inlinePointOffsetFor(statementIndex, ownerIndex, trimmed, semanticSpan);
       if (value) {
         return semantic({
           kind: "geometryValue",
@@ -5135,6 +5140,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           "point",
           {
             expectedInterfaceType: "point",
+            // Pure Module segments use the same identity-free point inputs
+            // as other supported point consumers, not an extra drawable.
+            allowPointOffset: ownerIndex !== null && invocation.construction === "segment" &&
+              (expectedInterfaceType === "line" || expectedInterfaceType === "path") ? "segmentEndpoint" : false,
             allowCoordinate: true,
             role: "lineEndpointReference",
             scalarResolver: options.scalarResolver,

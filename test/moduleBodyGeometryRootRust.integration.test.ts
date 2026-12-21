@@ -119,3 +119,117 @@ it.each(["authoring", "formal-output"] as const)(
     await rust.dispose();
   }
 });
+
+const segmentOffsetModuleSource = (type: string, start: string, end: string, firstWidth = 8) => [
+  "nui 1",
+  "module Piece(shift: number, width: number) {",
+  "  group G {",
+  "    point Tip = coordinate(x: shift, y: 0)",
+  "    const Origin: point = Tip",
+  `    const Guide: ${type} = segment(start: ${start}, end: ${end})`,
+  "    line Across = segment(start: (0, 4), end: (30, 4))",
+  "    point Cut = intersection(line1: Across, line2: Guide, index: 0)",
+  "  }", "}",
+  `instance First = Piece(shift: 0, width: ${firstWidth})`,
+  "instance Second = Piece(shift: 3, width: 9)"
+].join("\n");
+
+const evaluateSegmentOffsetModule = async (source: string) => {
+  const compiled = compileDslDocument(source, { stagedRootScalarReferenceRoles: true });
+  expect(compiled.diagnostics).toEqual([]);
+  if (!compiled.document) throw new Error("Expected complete segment fixture");
+  const { elements, evaluationLimitIndex } = compiled.document;
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex });
+  const prepared = prepareRustEvaluation(elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const prebuiltBinaryPath = inject("rustStdioParityBinaryPath");
+  if (typeof prebuiltBinaryPath !== "string") throw new Error("Missing selected Rust evaluator");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath });
+  try {
+    return {
+      program: prepared.input.geometryValueProgram ?? [],
+      results: [evaluateElements(elements, options), await evaluatePreparedRust(prepared, rust.evaluateInput)]
+    };
+  } finally {
+    await rust.dispose();
+  }
+};
+
+it.each([
+  ["line", "Tip + (width, 10)", "Origin - (-width, 0)", [8, 12], [8, 12], 2],
+  ["path", "(Origin + (width, 10))", "Tip - (-width, 0)", [8, 12], [8, 12], 2],
+  ["line", "Tip + (width, 10)", "(8, 0)", [8, 12], [8, 9.6], 1]
+] as const)("#2868 evaluates inline endpoints of const %s (start %s; end %s)", async (type, start, end, topX, cutX, inlineCount) => {
+  const { program, results } = await evaluateSegmentOffsetModule(segmentOffsetModuleSource(type, start, end));
+  const segments = program.filter(entry => entry.construction.kind === "segment");
+  expect(segments).toHaveLength(2);
+  for (const entry of segments) {
+    if (entry.construction.kind !== "segment") throw new Error("Expected segment construction");
+    const endpoints = [entry.construction.start, entry.construction.end].flatMap(operand =>
+      operand.kind === "target" && operand.target.kind === "geometryValue" ? [operand.target.occurrence] : []);
+    expect(endpoints).toHaveLength(inlineCount);
+    expect(new Set(endpoints.map(endpoint => endpoint.sourceStatementId)).size).toBe(inlineCount);
+    for (const endpoint of endpoints) {
+      expect(endpoint.instancePath).toEqual(entry.occurrence.instancePath);
+      const point = program.find(other => other.occurrence.sourceStatementId === endpoint.sourceStatementId &&
+        other.occurrence.instancePath.every((part, index) => part === endpoint.instancePath[index]) &&
+        other.occurrence.instancePath.length === endpoint.instancePath.length);
+      expect(point?.construction.kind).toBe("offsetPoint");
+      expect(point?.executionPosition).toBeLessThan(entry.executionPosition);
+    }
+  }
+  for (const result of results) {
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors ?? []).toEqual([]);
+    const geometry = [...result.computedGeometry.values()];
+    expect(geometry.map(g => g.name).sort()).toEqual(["Across", "Across", "Cut", "Cut", "Tip", "Tip"]);
+    expect(geometry.flatMap(g => g.kind === "point" && g.name === "Cut" ? [[g.x, g.y]] : [])).toEqual(cutX.map(x => [x, 4]));
+    const values = [...(result.computedGeometryValues?.values() ?? [])].filter(value => value.value.kind === "line");
+    expect(values.map(entry => {
+      const line = entry.value;
+      if (line.kind !== "line") throw new Error("Expected a computed line value");
+      return [[line.start.x, line.start.y], [line.end.x, line.end.y]];
+    })).toEqual(topX.map((x, index) => [[x, 10], [inlineCount === 1 ? 8 : topX[index], 0]]));
+  }
+});
+
+it.each([
+  ["point", "Tip + (width, 10)"],
+  ["line", "Across + (width, 10)"],
+  ["line", "Tip + (width, 10, 1)"],
+  ["line", "Tip + (true, 10)"]
+])("#2868 keeps invalid immutable segment endpoints or annotations rejected (%s, %s)", (type, start) => {
+  const compiled = compileDslDocument(segmentOffsetModuleSource(type, start, "Tip"), { stagedRootScalarReferenceRoles: true });
+  expect(compiled.document).toBeNull();
+  expect(compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+});
+
+it("#2868 does not substitute a zero coordinate or poison another instance when an inline offset fails", async () => {
+  const { results } = await evaluateSegmentOffsetModule(
+    segmentOffsetModuleSource("line", "Tip + (8 / width, 10)", "Tip + (8 / width, 0)", 0)
+  );
+  for (const result of results) {
+    expect(result.errors.map(error => error.elementName)).toEqual(["Cut"]);
+    const cuts = [...result.computedGeometry.values()].flatMap(g =>
+      g.kind === "point" && g.name === "Cut" ? [[g.x, g.y]] : []);
+    expect(cuts).toEqual([[3 + 8 / 9, 4]]);
+  }
+});
+
+it.each([
+  ["module::Tip + (width, 10)", "(8, 0)", [8, 9.6]],
+  ["(module::Tip + (width, 10))", "(8, 0)", [8, 9.6]],
+  ["module::Tip", "(8, 8)", [4, 5.5]]
+] as const)("#2868 keeps Module-root endpoint qualification for %s", async (start, end, cutX) => {
+  const source = segmentOffsetModuleSource("line", start, end)
+    .replace("  group G {", "  point Tip = coordinate(x: shift, y: 0)\n  group G {")
+    .replace("    point Tip = coordinate(x: shift, y: 0)", "    point Tip = coordinate(x: shift + 50, y: 0)");
+  const { results } = await evaluateSegmentOffsetModule(source);
+  for (const result of results) {
+    expect(result.errors).toEqual([]);
+    expect(result.geometryValueErrors ?? []).toEqual([]);
+    const cuts = [...result.computedGeometry.values()].flatMap(geometry =>
+      geometry.kind === "point" && geometry.name === "Cut" ? [[geometry.x, geometry.y]] : []);
+    expect(cuts).toEqual(cutX.map(x => [x, 4]));
+  }
+});
