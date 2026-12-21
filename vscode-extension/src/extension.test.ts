@@ -17646,6 +17646,35 @@ describe("VS Code production document lifecycle", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     const incoming: VscodeToExtensionMessage[] = [];
     const outgoing: ExtensionToVscodeMessage[] = [];
+    let observeFrame: (() => void) | undefined;
+    const waitForCurrentFrame = (version: number) => {
+      const isCurrentFrameDrawn = () => {
+        const publication = outgoing.findLast(message => message.type === "multiDocumentGraphPublication" &&
+          message.documentVersion === version);
+        if (publication?.type !== "multiDocumentGraphPublication" ||
+            publication.status !== "current" || !publication.graph.valid || !publication.canvasRuntime) return false;
+        const ready = incoming.findLast(message => message.type === "webviewReady");
+        return ready?.type === "webviewReady" && "incarnationId" in ready &&
+          incoming.some(message => message.type === "canvasFrameDrawn" &&
+          message.incarnationId === ready.incarnationId && message.documentVersion === version &&
+          message.graphIdentity?.hostDocumentUri === publication.graph.rootDocumentId &&
+          message.graphIdentity.graphRevision === publication.graph.revision &&
+          message.graphIdentity.sourceRevision === publication.graph.rootSource.sourceRevision);
+      };
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          observeFrame = undefined;
+          reject(new Error(`No current Canvas frame for version ${version}; outbound: ${incoming.map(m => m.type).join(", ")}`));
+        }, 4_000);
+        observeFrame = () => {
+          if (!isCurrentFrameDrawn()) return;
+          clearTimeout(timer);
+          observeFrame = undefined;
+          resolve();
+        };
+        observeFrame();
+      });
+    };
     const pending = new Set<Promise<unknown>>();
     const errors: unknown[] = [];
     let panel: TestPanel | undefined;
@@ -17662,12 +17691,14 @@ describe("VS Code production document lifecycle", () => {
       const inbound = messageHandlerFor(panel);
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         outgoing.push(message);
+        observeFrame?.();
         const data = JSON.parse(JSON.stringify(message));
         queueMicrotask(() => act(() => { window.dispatchEvent(new MessageEvent("message", { data })); }));
         return Promise.resolve(true);
       });
       const api: VscodeWebviewApi = { getState: () => nativeState, setState, postMessage: message => {
         incoming.push(message);
+        observeFrame?.();
         const task = Promise.resolve().then(() => inbound(JSON.parse(JSON.stringify(message))))
           .catch(error => { errors.push(error); });
         pending.add(task);
@@ -17697,13 +17728,8 @@ describe("VS Code production document lifecycle", () => {
             await Promise.all([...pending]);
           });
         }
+        await waitForCurrentFrame(version);
         await vi.waitFor(() => {
-          const publication = outgoing.findLast(message => message.type === "multiDocumentGraphPublication" &&
-            message.status === "current" && message.documentVersion === version);
-          expect(publication).toMatchObject({ graph: { valid: true }, canvasRuntime: expect.any(Object) });
-          expect(incoming).toContainEqual(expect.objectContaining({
-            type: "canvasFrameDrawn", documentVersion: version, graphIdentity: expect.any(Object)
-          }));
           const names = [...mounted!.container.querySelectorAll("[data-element-identity]")]
             .map(label => label.textContent?.split("::").at(-1));
           expect(names).toEqual(expect.arrayContaining(["Joined", "Tail"]));
@@ -23877,8 +23903,8 @@ describe("VS Code native definition lifecycle", () => {
         const rhs = source.indexOf("Placed.Outline", label);
         for (let offset = rhs; offset < rhs + "Placed.Outline".length; offset++) {
           const link = await at(offset);
-          expect(link?.targetSelectionRange.start).toEqual(doc.positionAt(part));
-          expect(link?.targetSelectionRange.end).toEqual(doc.positionAt(part + "Outline".length));
+          expect(link?.targetSelectionRange?.start).toEqual(doc.positionAt(part));
+          expect(link?.targetSelectionRange?.end).toEqual(doc.positionAt(part + "Outline".length));
           expect(link?.originSelectionRange?.start).toEqual(doc.positionAt(rhs));
           expect(link?.originSelectionRange?.end).toEqual(doc.positionAt(rhs + "Placed.Outline".length));
         }
@@ -23886,13 +23912,13 @@ describe("VS Code native definition lifecycle", () => {
       }
       const trim = source.indexOf("Trim.Edge", block);
       expect(await at(trim + 1)).toBeUndefined();
-      expect((await at(trim + "Trim.".length + 1))?.targetSelectionRange.start).toEqual(doc.positionAt(source.indexOf("Edge:", start)));
+      expect((await at(trim + "Trim.".length + 1))?.targetSelectionRange?.start).toEqual(doc.positionAt(source.indexOf("Edge:", start)));
       const ordinary = source.indexOf("Line: Rail", block) + "Line: ".length;
-      expect((await at(ordinary + 1))?.targetSelectionRange.start).toEqual(doc.positionAt(source.indexOf("Rail =", start)));
+      expect((await at(ordinary + 1))?.targetSelectionRange?.start).toEqual(doc.positionAt(source.indexOf("Rail =", start)));
       const use = source.indexOf("Placed.Outline#end", start);
-      expect((await at(use + "Placed.".length + 1))?.targetSelectionRange.start).toEqual(doc.positionAt(part));
+      expect((await at(use + "Placed.".length + 1))?.targetSelectionRange?.start).toEqual(doc.positionAt(part));
     }
-    expect((await at(source.indexOf("Demo.tip") + "Demo.".length + 1))?.targetSelectionRange.start)
+    expect((await at(source.indexOf("Demo.tip") + "Demo.".length + 1))?.targetSelectionRange?.start)
       .toEqual(doc.positionAt(source.indexOf("tip:")));
   });
 
@@ -30066,8 +30092,9 @@ describe("#2565 registered Move to Another Group", () => {
           expect(await list()).toContainEqual(move);
           if (scenario === "safe") {
             const caret = editor.selection;
-            const start = native.positionAt(native.offsetAt(caret.active) - 1);
-            editor.selection = { ...caret, anchor: start, start, isEmpty: false };
+            const start = doc.positionAt(doc.offsetAt(caret.active) - 1);
+            const rangeSelection = { ...caret, anchor: start, start, isEmpty: false };
+            editor.selection = rangeSelection;
             editor.selections = [editor.selection];
             expect(await list()).not.toContainEqual(move);
             await command();
@@ -30596,7 +30623,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           unsupported: ["unexpected character '?'"],
           formal: ["Invalid source reference '<?>'."]
         } as const;
-        if (mode === "valid" || mode === "valid-ja") throw Error("Unexpected positive fixture");
         const from = source.indexOf(line), to = from + line.length;
         expect(placeholderRows.map(row => ({
           code: row.code, severity: row.severity, message: row.message,
@@ -32678,9 +32704,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ].join("\n");
     const dependency="nui 1\nexport module Other() {\n point P=coordinate(x:91,y:12)\n export { Point: P }\n}\n";
     const offset=source.indexOf(line)+line.indexOf(old);
-    await setupNative(source,offset,old,async ({run,replies,proof,host,doc,rust,emit,patches,savedPath,acknowledge,undo})=>{
+    await setupNative(source,offset,old,async ({run,replies,proof,host,doc,rust,emit,patches,savedPath,acknowledge,undo,pickListenerCount})=>{
       const nd=doc as unknown as vscode.TextDocument;
       const snapshot=await host.unassignedReferencePickSemanticSnapshotFor(nd,proof.to);
+      const idleListenerCount = pickListenerCount();
       await run();
       const request=await vi.waitFor(()=>{const m=replies().findLast(p=>p.type==="referencePickStartRequest"); if(!m)throw Error("no registered request"); return m;});
       expect(request).toMatchObject({mode:"target-bound", targetProof:{range:proof,oldText:old,expectedGeometryInterface:kind==="parts"?"path":"point"}});
@@ -32751,9 +32778,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(patches).toEqual([]);
         current = await startAgain(current.requestId);
       }
+      expect(pickListenerCount()).toBe(idleListenerCount + 1);
       await emit(current);
       await confirm(current, pick);
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:spelling}]));
+      // Receipt delivery does not await native graph validation or the edit.
+      await vi.waitFor(() => expect(pickListenerCount()).toBe(idleListenerCount), { timeout: 4_000 });
+      expect(patches).toEqual([{...proof,text:spelling}]);
       const next=source.slice(0,proof.from)+spelling+source.slice(proof.to);
       expect(doc.getText()).toBe(next);
       const c=await vi.waitFor(async()=>{const x=(await host.languageSemanticSnapshotFor(nd))?.compiled;if(!x||!isLastGoodDslDocument(x)||x.spans.sourceMap.source!==next)throw Error("no current post-edit compile");return x;});
@@ -33079,9 +33109,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (!current || !isLastGoodDslDocument(current)) throw new Error("Filled syntax is not accepted");
         await evaluate(current, rust);
       }, undefined, undefined, libraryFixture);
-    await setupNative(fixture, fixture.indexOf("<?>"), "<?>", async ({doc,host,rust,run,replies,emit,proof,patches}) => {
+    await setupNative(fixture, fixture.indexOf("<?>"), "<?>", async ({doc,host,rust,run,replies,emit,proof,patches,pickListenerCount}) => {
       const native = doc as unknown as vscode.TextDocument;
       expect(await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to)).not.toBeNull();
+      const idleListenerCount = pickListenerCount();
       await run();
       const started = await vi.waitFor(() => {
         const result = replies().findLast(reply => reply.type === "referencePickStartRequest")?.graphSnapshot?.result;
@@ -33091,9 +33122,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const pick = started.candidateReferences?.find(ref => ref.authoredMember?.receiver === "Demo" && ref.authoredMember.name === member);
       expect(started.candidateReferences?.some(ref => ref.authoredMember?.name === "Fixed" && ref.authoredMember.receiver !== "Viewing")).toBe(false);
       if (!pick) throw new Error("Missing ordinary public drawable");
+      expect(pickListenerCount()).toBe(idleListenerCount + 1);
       await emit(started);
       await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [pick] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "Demo." + member }]));
+      await vi.waitFor(() => expect(pickListenerCount()).toBe(idleListenerCount), { timeout: 4_000 });
+      expect(patches).toEqual([{ ...proof, text: "Demo." + member }]);
       const complete = await vi.waitFor(async () => {
         const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
         if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== doc.getText()) throw new Error("Missing exact completion");
@@ -39472,7 +39505,7 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
         pending.delete(delivery);
         if (message.type === "canvasFrameDrawn" && message.documentVersion === doc.version) frame = message;
         if (message.type === "canvasObservationPublication" &&
-            (message.snapshot?.documentVersion ?? message.documentVersion) === doc.version) {
+            (message.snapshot === null ? message.documentVersion : message.snapshot.documentVersion) === doc.version) {
           observed = message.snapshot ?? undefined;
         }
         if (frame && observed?.isCurrent && observed.evaluationStatus === "ready" &&

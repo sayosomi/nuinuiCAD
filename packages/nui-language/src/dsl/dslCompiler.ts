@@ -329,7 +329,7 @@ const normalizedTransformationNumeric = (
 
 const sourceReferencePath = (token: string, line: number, diagnostics: DslDiagnostic[]) => {
   const parsed = parseDslSourceReference(token);
-  if (parsed.kind !== "valid" || parsed.reference.property) {
+  if (parsed.kind !== "valid" || parsed.reference.property || parsed.reference.occurrenceIndex !== null) {
     diagnostics.push(diagnostic(
       line,
       `参照が不正です: ${token}`,
@@ -1590,7 +1590,8 @@ const isDescendantOf = (element: CadElement, ancestorId: ElementId, elementsById
   return false;
 };
 
-const resolveSourceGroup = ({
+const resolvePlacementTarget = ({
+  deferInstances,
   token,
   statementIndex,
   sourceNamespace,
@@ -1600,6 +1601,7 @@ const resolveSourceGroup = ({
   line,
   diagnostics
 }: {
+  deferInstances: boolean;
   token: string;
   statementIndex: number;
   sourceNamespace?: SourceLexicalNamespaceIndex;
@@ -1610,11 +1612,13 @@ const resolveSourceGroup = ({
   diagnostics: DslDiagnostic[];
 }) => {
   if (sourceNamespace) {
-    const resolved = sourceDeclarationFor(token, statementIndex, ["group"], sourceNamespace, line, diagnostics);
+    const resolved = sourceDeclarationFor(token, statementIndex, ["group", "moduleInstance"], sourceNamespace, line, diagnostics);
     if (!resolved) return null;
+    // Lexical preflight precedes materialization of instance containers.
+    if (deferInstances && resolved.declaration.kind === "moduleInstance") return null;
     const groupId = elementIdByStatementIndex.get(resolved.declaration.statementIndex);
     const group = groupId ? elements.find((element) => element.id === groupId) : undefined;
-    if (!group || group.type !== "group") {
+    if (!group || group.type !== resolved.declaration.kind) {
       diagnostics.push(diagnostic(
         line,
         `place の参照先はグループではありません: ${token}`,
@@ -1640,6 +1644,7 @@ const resolveSourceGroup = ({
 };
 
 const resolveLayoutOrigin = ({
+  moduleGeometryRuntime,
   token,
   statementIndex,
   target,
@@ -1652,6 +1657,7 @@ const resolveLayoutOrigin = ({
 }: {
   token: string | undefined;
   statementIndex: number;
+  moduleGeometryRuntime?: ReturnType<typeof buildModuleGeometryRuntime>;
   target: CadElement;
   targetDeclaration: { statementId: string } | null;
   sourceNamespace?: SourceLexicalNamespaceIndex;
@@ -1669,6 +1675,21 @@ const resolveLayoutOrigin = ({
       { reference: token }
     ));
     return { kind: "localOrigin" };
+  }
+  if (target.type === "moduleInstance") {
+    const reference = parseDslAuthoredGeometryOperandReference(token);
+    const member = reference?.postfix?.[0];
+    if (reference && reference.postfix?.length === 1 && member?.kind === "member" && !member.optional) {
+      const receiver = resolveSourceLexicalPath(sourceNamespace, statementIndex, reference.path, { authoredRolePath: true });
+      const pointId = receiver.kind === "resolved" && receiver.declaration.statementId === targetDeclaration?.statementId
+        ? moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(statementIndex, reference.path, member.name)
+        : null;
+      const point = pointId && elements.find(element => element.id === pointId);
+      if (point && isPointElement(point)) return { kind: "point", pointId: point.id };
+      diagnostics.push(diagnostic(line, `origin の参照先を解決できません: ${token}`,
+        "place-origin-unresolved", { reference: token }));
+      return { kind: "localOrigin" };
+    }
   }
   const path = sourceReferencePath(token, line, diagnostics);
   if (!path) return { kind: "localOrigin" };
@@ -1974,6 +1995,7 @@ const outputLayerReferences = (
 };
 
 export const buildSourceOutputModel = ({
+  moduleGeometryRuntime,
   statements,
   elements,
   nameIndex,
@@ -1988,6 +2010,7 @@ export const buildSourceOutputModel = ({
   statements: DslStatement[];
   elements: CadElement[];
   nameIndex: NameIndex;
+  moduleGeometryRuntime?: ReturnType<typeof buildModuleGeometryRuntime>;
   moduleSemanticAnalysis?: CompileDslContext["moduleSemanticAnalysis"];
   moduleRuntimeContext?: CompileDslContext["moduleRuntimeContext"];
   sourceNamespace?: SourceLexicalNamespaceIndex;
@@ -2033,7 +2056,8 @@ export const buildSourceOutputModel = ({
     const placements: LayoutPlacement[] = [];
     for (const [memberIndex, member] of statements.entries()) {
       if (!includeStatement(member, memberIndex) || member.kind !== "place" || member.enclosing?.statementIndex !== statementIndex) continue;
-      const target = resolveSourceGroup({
+      const target = resolvePlacementTarget({
+        deferInstances: !moduleSemanticAnalysis,
         token: member.group,
         statementIndex: memberIndex,
         sourceNamespace,
@@ -2090,6 +2114,7 @@ export const buildSourceOutputModel = ({
         id: placementId,
         groupId: target.group.id,
         origin: resolveLayoutOrigin({
+          moduleGeometryRuntime,
           token: attr(member.attrs, "origin"),
           statementIndex: memberIndex,
           target: target.group,

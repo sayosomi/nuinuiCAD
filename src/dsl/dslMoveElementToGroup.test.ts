@@ -221,3 +221,17 @@ describe("Source Move to Another Group proof", () => {
     expect(queryMoveElementSource({ ...source, sourceRevision: 32 }, compiled, collision.indexOf("Shoulder = offset"))).toBeNull();
   });
 });
+
+it.each(["Wrapped(at: (0, 0))", "Wrapped::A(origin: Wrapped::A.base, at: (0, 0))"])(
+  "keeps the existing module execution guard for place %s", placement => {
+    const { source, compiled } = before(original + [
+      "module Part() {", "  point Base = coordinate(x: 2, y: 4)", "  export { base: Base }", "}",
+      "group Wrapped {", "  instance A = Part()", "}", "layout Sheet {", "  place " + placement, "}", ""
+    ].join("\n"));
+    const target = queryMoveElementSource(source, compiled, source.normalizedSource.indexOf("Shoulder = offset") + 1)!;
+    const destination = queryMoveElementDestinations(compiled, target).find(group => group.path.join(" ") === "Back")!;
+    const reject = vi.fn();
+    expect(planMoveElementReferenceProof(source, compiled, target, destination.id, reject)).toBeNull();
+    expect(reject).toHaveBeenCalledWith("dependent-operation");
+  }
+);

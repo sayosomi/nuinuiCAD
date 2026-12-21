@@ -53,3 +53,14 @@ it.each(["Placed::A.Ink", "Missing::A.Public", "Placed::A?.Public"])("cannot spe
   expect(compiled.diagnostics.some(d => d.severity === "error")).toBe(true);
   expect(query(source.lastIndexOf(selector) + 1)).toEqual({});
 });
+
+it("shortens the placement receiver and public origin independently", () => {
+  const before = input("Placed::A.Public")
+    .replace("  export {", "  point Base = coordinate(x:1,y:2)\n  export { base: Base,")
+    .replace("place Placed(", "place ::Placed::A(origin: ::Placed::A.base, ");
+  const { compiled, query } = compile(before);
+  expect(compiled.diagnostics).toEqual([]);
+  for (const from of [before.indexOf("::Placed"), before.lastIndexOf("::Placed")]) {
+    expect(query(from + 3).shorten).toEqual({ from, to: from + 11, expectedText: "::Placed::A", newText: "Placed::A" });
+  }
+});

@@ -901,7 +901,7 @@ const outputSelectionRoots = (
   };
   for (const placement of layout.placements) {
     const group = elementsById.get(placement.groupId);
-    if (!group || group.type !== "group") {
+    if (!group || (group.type !== "group" && group.type !== "moduleInstance")) {
       throw new OutputPlanError(`Placement ${placement.id} has unresolved group ownership ${placement.groupId}.`);
     }
     const placementTargets = descendants(compiledDocument.document.elements, placement.groupId);

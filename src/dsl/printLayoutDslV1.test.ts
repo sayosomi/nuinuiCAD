@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileDslDocument, planSourceOutputSection, queryDslDefinition, queryDslReferenceSpellingEdits, queryDslRenameTarget, serializeDocumentToDsl } from "@nuinuicad/nui-language";
 import { parseDsl } from "@nuinuicad/nui-language";
-import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElementsReference } from "../geometry/evaluationEngine";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { buildOutputPlan } from "../output/outputCore";
@@ -312,7 +312,7 @@ describe("SAY-63 output layers DSL v1", () => {
       "  place A(origin: B::Q, at: (0, 0))",
       "}",
     ].join("\n"));
-    expect(invalid.diagnostics.some((diagnostic) => diagnostic.message.includes("group ではありません"))).toBe(true);
+    expect(invalid.diagnostics.some((diagnostic) => diagnostic.code === "source-reference-kind-mismatch" && diagnostic.line === 9)).toBe(true);
     expect(invalid.diagnostics.some((diagnostic) => diagnostic.message.includes("内部にありません"))).toBe(true);
   });
 
@@ -964,5 +964,62 @@ describe("#2768 formal by-name layer selectors", () => {
     ["misspelt", "output-layer-reference-undefined"]
   ] as const)("does not broaden ordinary resolution or accept invalid by-name spelling %s", (layers, code) => {
     expect(errors(sourceFor(layers)).map(diagnostic => diagnostic.code)).toEqual([code, code]);
+  });
+});
+
+describe("existing instance placement", () => {
+  const source = [
+    "nui 1", "module Part() {", "  layer Ink",
+    "  point Base = coordinate(x: 2, y: 4)",
+    "  line Edge in Ink = segment(start: Base, end: (12, 4))",
+    "  export { base: Base, edge: Edge, layer ink: layer Ink }", "}",
+    "group Left {", "  instance A = Part()", "}",
+    "instance B = Part()", "instance Other = Part()",
+    "layout Sheet {",
+    "  place Left::A(at: (10, 20))",
+    "  place B(origin: B.base, at: (100, 50), angle: 90, mirror: true)",
+    "  place Left::A(at: (30, 40))", "}",
+    "svg V(layout: Sheet, layers: [all Ink, Left::A.ink])"
+  ].join("\n");
+
+  it("places only the specified runtime subtrees in authored order with each origin and transform", () => {
+    const compiled = compileFreshCanonicalText(source).currentCompiled;
+    expect(compiled.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(compiled)) throw new Error("missing document");
+    const evaluation = evaluateElementsReference(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+    const plan = buildOutputPlan({ compiledDocument: compiled, evaluation, output: compiled.document.svgOutputs[0]! });
+    expect(plan.drawables).toMatchObject([
+      { start: { x: 12, y: 24 }, end: { x: 22, y: 24 } },
+      { start: { x: 100, y: 50 }, end: { x: 100, y: 40 } },
+      { start: { x: 32, y: 44 }, end: { x: 42, y: 44 } }
+    ]);
+    const [first, second] = compiled.document.elements.filter(e => e.name === "Edge");
+    expect(plan.drawables.map(d => d.elementId)).toEqual([first!.id, second!.id, first!.id]);
+  });
+
+  it("navigates to the instance and its public origin", () => {
+    const compiled = compileWithStatementIds(source);
+    const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+    const input = { source: { normalizedSource: source, sourceRevision }, semantic: { sourceRevision, compiled } };
+    for (const position of [source.indexOf("A(at:"), source.indexOf("B.base"), source.indexOf("B.base") + 3]) {
+      expect(queryDslDefinition({ ...input, position })).not.toBeNull();
+    }
+  });
+
+  it.each(["Other.base", "B.Base", "B.edge", "B.unknown", "B.base.x", "B?.base"])(
+    "rejects an invalid instance origin %s", origin => {
+      expect(errors(source.replace("B.base", origin))).not.toEqual([]);
+    });
+  it("rejects an exported immutable point value as a placement origin", () => {
+    const value = source.replace("  export { base: Base", "  const Value: point = Base\n  export { base: Value");
+    expect(errors(value.replace("origin: B.base, ", ""))).toEqual([]);
+    expect(errors(value)).toMatchObject([{ code: "place-origin-unresolved" }]);
+  });
+
+  it.each(["Part", "Missing", "Demo", "B[0]"])("rejects non-instance target %s", name => {
+    expect(errors(source.replace("place B(", "place " + name + "(").replace("origin: B.base, ", "") +
+      "\nexample {\n  instance Demo = Part()\n}")).not.toEqual([]);
   });
 });

@@ -162,3 +162,18 @@ describe("resolveOutputPreviewReveal", () => {
     if (result.status === "resolved") expect(result.highlightedDrawables.map((item) => item.name)).toEqual(["first-A", "second-A"]);
   });
 });
+
+it("highlights repeated occurrences under the selected instance only", () => {
+  const first = drawable("edgeA");
+  const second = drawable("edgeA");
+  const output = plan("svg", "V", "L", [
+    { id: "one", drawables: [first, drawable("edgeB")] },
+    { id: "two", drawables: [second] }
+  ]);
+  expect(resolveOutputPreviewReveal({
+    target: { kind: "group", sourceStatementIndex: 1, runtimeElementIds: ["A"] },
+    elements: [element("A", "moduleInstance"), element("B", "moduleInstance"),
+      element("edgeA", "line", "A"), element("edgeB", "line", "B")],
+    plans: [output], selectedOutputKey: null
+  })).toMatchObject({ status: "resolved", highlightedDrawables: [first, second] });
+});

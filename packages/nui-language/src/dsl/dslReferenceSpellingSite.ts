@@ -681,7 +681,7 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
   };
   const prove = (
     raw: string, range: { from: number; to: number }, expectedId: string,
-    kind: "layout" | "group" | "geometry" | "layer"
+    kind: "layout" | "group" | "geometry" | "layer" | "moduleInstance"
   ) => {
     const parsed = parseDslSourceReference(raw);
     if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
@@ -697,14 +697,31 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
     const selected = sourcePlacementFor(compiled, use, useIndex, id);
     const placement = selected?.placement;
     if (!placement) return null;
-    const groupIndex = map.byElementId.get(placement.groupId)?.statementIndex;
-    const groupId = groupIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(groupIndex);
-    if (groupIndex === undefined || !groupId || reverse.get(groupId) !== groupIndex ||
-        compiled.sourceElementsByStatementIndex.get(groupIndex)?.id !== placement.groupId) return null;
     const targetSpan = use.payloadSpans.group;
     const group = targetSpan ? occurrenceAt(use.group, targetSpan) : null;
     const origin = attrAt("origin");
     if (group && origin) return null;
+    const instance = compiled.moduleMaterialization?.executionStatements.find(entry =>
+      entry.runtimeElementId === placement.groupId && entry.type === "moduleInstance" && entry.instancePath.length === 1);
+    if (instance) {
+      const { sourceStatementId, sourceStatementIndex } = instance;
+      if (reverse.get(sourceStatementId) !== sourceStatementIndex ||
+          map.statementIdByStatementIndex?.get(sourceStatementIndex) !== sourceStatementId) return null;
+      if (group) return prove(group.raw, group.range, sourceStatementId, "moduleInstance");
+      if (!origin) return null;
+      if (placement.origin.kind === "localOrigin") return prove(origin.raw, origin.range, sourceStatementId, "moduleInstance");
+      const ref = parseDslAuthoredGeometryOperandReference(origin.raw);
+      const member = ref?.postfix?.[0];
+      if (!ref || ref.postfix?.length !== 1 || member?.kind !== "member" || member.optional ||
+          compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(useIndex, ref.path, member.name) !== placement.origin.pointId) return null;
+      const range = { from: origin.range.from, to: origin.range.from + ref.pathRange.end };
+      return classifyDslCaretHit(range, caret, source.normalizedSource.length) === "none" ? null :
+        prove(ref.pathText, range, sourceStatementId, "moduleInstance");
+    }
+    const groupIndex = map.byElementId.get(placement.groupId)?.statementIndex;
+    const groupId = groupIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(groupIndex);
+    if (groupIndex === undefined || !groupId || reverse.get(groupId) !== groupIndex ||
+        compiled.sourceElementsByStatementIndex.get(groupIndex)?.id !== placement.groupId) return null;
     if (group) return prove(group.raw, group.range, groupId, "group");
     if (!origin) return null;
     if (placement.origin.kind === "localOrigin") return prove(origin.raw, origin.range, groupId, "group");
