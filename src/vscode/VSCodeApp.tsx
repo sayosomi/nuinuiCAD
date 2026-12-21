@@ -733,9 +733,12 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     }
     return result;
   }, [rustTransport, sourceEvaluationTransport]);
+  const savedRuntimeDependencyCount = currentHostGraph?.graph.dependencyFingerprints.length;
   const multiDocumentRuntimePresentation = useMemo(
-    () => activeMultiDocumentRuntimeSnapshot ? canvasRuntimePresentationFor(activeMultiDocumentRuntimeSnapshot) : null,
-    [activeMultiDocumentRuntimeSnapshot]
+    () => activeMultiDocumentRuntimeSnapshot
+      ? canvasRuntimePresentationFor(activeMultiDocumentRuntimeSnapshot, savedRuntimeDependencyCount)
+      : null,
+    [activeMultiDocumentRuntimeSnapshot, savedRuntimeDependencyCount]
   );
   useEffect(() => {
     if (currentHostGraph) {

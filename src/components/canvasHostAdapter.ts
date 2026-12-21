@@ -1,3 +1,4 @@
+import type { MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
 import type {
   ReactNode } from "react";
@@ -74,6 +75,7 @@ export type CanvasPointDragAction = {
   dy: number;
   angleLocked: boolean;
   distanceLocked: boolean;
+  mixedPolar?: MixedPolarDragConstraint;
   commitMode: CanvasCommitMode;
   baseElements: CadElement[];
   baseEvaluation?: EvaluationResult;
@@ -260,6 +262,8 @@ export type CanvasHostAdapter = {
   toggleCanvasFills?: () => unknown;
   showCanvasDraggableTargets?: boolean;
   /** On-demand authority for an explicit point choice; independent of whether targets are shown. */
+  /** undefined keeps the ordinary path; null refuses an unsupported mixed gesture. */
+  mixedPolarDragFor?: (element: CadElement) => MixedPolarDragConstraint | null | undefined;
   pointOverlapDragSourceProof?: (element: CadElement, parameterKeys: readonly string[]) => boolean;
   draggableSourceProof?: (element: CadElement, parameterKeys: readonly string[]) => boolean;
   hideCanvasDraggableTargets?: () => void;

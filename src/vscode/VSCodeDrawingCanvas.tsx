@@ -1,4 +1,6 @@
 import type { CanvasLayerDefinitionSelection, CanvasLayerRow, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
+import { mixedPolarDragConstraintFor } from "./canvasMixedPolarDrag";
+import { projectMixedPolarDrag, sameMixedPolarDragConstraint, type MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import { ImmutableLineRevealOverlay } from "./ImmutableLineRevealOverlay";
 import type { ComputedGeometryValueLine } from "../geometry/evaluationTypes";
 import { sameCanvasLayerViewFrame, type CanvasLayerSourceDefault, type VscodeCanvasLocalLayerBindingWitness } from "./canvasLayerVisibilityProtocol";
@@ -67,7 +69,7 @@ import {
   type VscodeCanvasFrameIdentity
 } from "./surfaceFeedbackProtocol";
 import { useRevisionCoherentCanvasPresentation } from "../components/canvasRevisionPresentation";
-import { buildModuleModelPatch, geometryDragSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildModuleOwnerElementPatch, buildModuleModelPatch, geometryDragSourceProofFor, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { hasUnassignedReferenceDiagnostics, projectIncompleteReferencePickCandidate, terminalGeometryHoleForPickRequest, projectIndependentReferencePickBrowseCandidate } from "./referencePickCandidateProjection";
 import { referencePickCanvasEvaluationFor } from "./referencePickCanvasSession";
 import { VscodeDragPreviewScheduler } from "./vscodeDragPreviewScheduler";
@@ -2232,6 +2234,35 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       }, elementId).eligible);
     }, [canvasPresentation.renderEvaluation, canvasPresentation.renderEvaluationState, compiledDocumentRevision, selectedElementIds, selectionContainsReadOnly]);
 
+    const mixedPolarCompiled = graphSourceEditing?.compiled ?? canvasPresentation.compiledDocument;
+    const mixedPolarDragFor = useMemo(() => {
+      const cache = new Map<ElementId, MixedPolarDragConstraint | null>();
+      return (element: CadElement) => {
+        if (element.type !== "polarOffsetPoint" ||
+            (typeof element.angleDeg === "number" && typeof element.distance === "number")) return undefined;
+        if (canvasGridSettings.snapEnabled || canvasModalMode || !mixedPolarCompiled ||
+            compilerEditingBlocked || graphFramePinned || runtimeOnlyElementIds.has(element.id) ||
+            suppressUnverifiedGeometry || !canvasPresentation.hasCoherentSnapshot ||
+            (runtimePresentation && !graphSourceEditingIsCurrent) ||
+            !evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, compiledDocumentRevision) ||
+            !canvasPresentation.renderEvaluation.effectiveVisibleElementIds?.has(element.id) ||
+            !canvasPresentation.renderEvaluation.effectiveEnabledElementIds?.has(element.id)) return null;
+        if (!cache.has(element.id)) {
+          const dependencyCount = runtimePresentation
+            ? runtimePresentation.savedDependencyCount
+            : mixedPolarCompiled.statements.some(statement => statement.kind === "import") ? undefined : 0;
+          if (dependencyCount === undefined) return null;
+          cache.set(element.id, mixedPolarDragConstraintFor(
+            mixedPolarCompiled, canvasPresentation.renderEvaluation, element, dependencyCount,
+            runtimePresentation?.polarNumericBindings
+          ));
+        }
+        return cache.get(element.id);
+      };
+    }, [canvasGridSettings.snapEnabled, canvasModalMode, canvasPresentation.hasCoherentSnapshot, canvasPresentation.renderEvaluation,
+      canvasPresentation.renderEvaluationState, compiledDocumentRevision, compilerEditingBlocked, graphFramePinned,
+      graphSourceEditingIsCurrent, mixedPolarCompiled, runtimeOnlyElementIds, runtimePresentation, suppressUnverifiedGeometry]);
+
     const pointOverlapDragSourceProof = useMemo(() => {
       if (canvasModalMode || usableLayerSourceRevision === undefined ||
           suppressUnverifiedGeometry || !canvasPresentation.hasCoherentSnapshot) return undefined;
@@ -2242,11 +2273,15 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       let proof: ReturnType<typeof geometryDragSourceProofFor> | undefined;
       return (element: CadElement, parameterKeys: readonly string[]) => {
         if (runtimeOnlyElementIds.has(element.id) || draggableTargetReadOnlyIds?.has(element.id)) return false;
+        if (element.type === "polarOffsetPoint" && parameterKeys.includes("angleDeg") && parameterKeys.includes("distance")) {
+          const mixed = mixedPolarDragFor(element);
+          if (mixed !== undefined) return mixed !== null;
+        }
         proof ??= geometryDragSourceProofFor(compiled, graph || compiled.moduleMaterialization ? "module" : "root");
         return proof(element, parameterKeys);
       };
     }, [canvasModalMode, canvasPresentation.compiledDocument, canvasPresentation.hasCoherentSnapshot,
-      draggableTargetReadOnlyIds, graphSourceEditing, runtimeOnlyElementIds, runtimePresentation,
+      draggableTargetReadOnlyIds, graphSourceEditing, mixedPolarDragFor, runtimeOnlyElementIds, runtimePresentation,
       suppressUnverifiedGeometry, usableLayerSourceRevision]);
 
     const draggableSourceProof = showCanvasDraggableTargets ? pointOverlapDragSourceProof : undefined;
@@ -2347,6 +2382,31 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       () => (action: CanvasPointDragAction | CanvasBezierHandleDragAction) => {
         if (compilerEditingBlocked || graphFramePinned || runtimeOnlyElementIds.has(action.elementId) ||
             canvasSelectionContainsReadOnly(useCadUiStore.getState(), action.elementId)) return false;
+        if (!("bezierHandleRole" in action) && action.mixedPolar) {
+          if (action.commitMode !== "commit") return false;
+          const state = useCadDocumentStore.getState();
+          const before = action.baseElements.find(element => element.id === action.elementId);
+          const compiled = mixedPolarCompiled;
+          const rejected = { status: "rejected" as const, reason: "invalid-change" as const };
+          if (before?.type !== "polarOffsetPoint" || !sameMixedPolarDragConstraint(mixedPolarDragFor(before), action.mixedPolar) ||
+              !compiled?.document || !compiled.statementMap || state.sourceText !== sourceText ||
+              state.sourceRevision !== sourceMutationRevision ||
+              compiled.spans.sourceMap.source !== sourceText.replace(/\r\n/g, "\n") ||
+              compiled.statementMap.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return rejected;
+          const owner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, before.id);
+          if (owner?.kind !== "ordinary") return rejected;
+          const projected = projectMixedPolarDrag(action.mixedPolar, action.dx, action.dy);
+          if (!projected) return { status: "noop" as const };
+          const after = action.mixedPolar.fixed === "angle" ? { ...before, distance: projected.value } :
+            { ...before, angleDeg: projected.value };
+          const patch = buildModuleOwnerElementPatch({
+            sourceText, docText: sourceText, doc: compiled as LastGoodDslDocument,
+            diagnostics: [], bindingIssueDiagnostics: []
+          }, owner, before, after);
+          if (patch.status === "noop") return { status: "noop" as const };
+          if (patch.status !== "ready") return rejected;
+          return state.commitAuthoritativeSourceSplices({ sourceText, sourceRevision: sourceMutationRevision }, patch.splices);
+        }
         if (action.commitMode === "preview") {
           preparedGraphCommitAuthorityRef.current = currentGraphCommitAuthority
             ? { elementId: action.elementId, authority: currentGraphCommitAuthority }
@@ -2365,7 +2425,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         }
         return result;
       },
-      [commitMultiDocumentSourceElements, compilerEditingBlocked, currentGraphCommitAuthority, graphFramePinned, multiDocumentRuntimePresentation, runtimeOnlyElementIds]
+      [commitMultiDocumentSourceElements, compilerEditingBlocked, currentGraphCommitAuthority, graphFramePinned, mixedPolarCompiled, mixedPolarDragFor, multiDocumentRuntimePresentation, runtimeOnlyElementIds, sourceMutationRevision, sourceText]
     );
     const dragPreviewScheduler = useMemo(
       () => new VscodeDragPreviewScheduler(dispatchGeometryAction),
@@ -2656,6 +2716,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasFills,
       showCanvasDraggableTargets,
       draggableSourceProof,
+      mixedPolarDragFor,
       pointOverlapDragSourceProof,
       hideCanvasDraggableTargets: () => useCadUiStore.getState().setShowCanvasDraggableTargets(false),
       spacePrimaryPanEnabled: true,
@@ -3263,6 +3324,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       showCanvasDirectionArrows,
       showCanvasDraggableTargets,
       draggableSourceProof,
+      mixedPolarDragFor,
       pointOverlapDragSourceProof,
       showCanvasFills,
       hiddenCanvasLayerIds,
