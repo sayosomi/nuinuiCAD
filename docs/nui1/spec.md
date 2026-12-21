@@ -1775,6 +1775,24 @@ of entirely empty lines is not painted. The default is no background.
 This paint is independent of stroke and closed-path fill, has no separate
 identity, and does not change selection, references, or geometry.
 
+Only `background` also accepts `autoContrast(foreground)`, with exactly one
+positional, non-optional `string` argument. A literal string or a supported
+authored string const, public palette value, typed record field, or concrete
+Module string parameter follows its normal lexical and instance binding. This
+recipe cannot be used as a scalar function or as shape paint. Undefined or
+private values, incorrect types, and malformed calls are errors.
+
+With a valid `#RRGGBB` argument, use the WCAG contrast ratio against the
+effective opaque Canvas theme backdrop, or against white for Output Preview,
+SVG, and print/PDF. At an unrounded ratio of at least 4.5:1, clear the
+background (including inherited paint). Otherwise pick the more contrasting
+of `#222222` and `#FAFAFA`; if neither reaches 4.5:1, pick the more
+contrasting of black and white. Ties favor the first listed alternative.
+A resolved string that is not `#RRGGBB` warns on its argument without
+blocking output and paints the destination backdrop as a rectangle. Neither
+case changes the text color, samples overlapping geometry, or fills the
+whole output page.
+
 Legacy `profile` declarations and `for @Profile` Style blocks are rejected by
 the parser.
 

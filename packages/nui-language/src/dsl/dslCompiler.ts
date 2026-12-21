@@ -1,3 +1,4 @@
+import { parseScalarExpression } from "../scalars/expressionParser";
 import type { StatementIdentity } from "../document/statementIdentity";
 import { isPreflightStyleModuleParameter, projectModuleStylePaints, recordStylePaintFailureMessage, resolveRecordStylePaint, resolveStyleModuleParameter, type DependentStylePaint } from "./dslModuleStyleParameterResolution";
 import type { DocumentId } from "../document/multiDocumentPrimitives";
@@ -46,8 +47,8 @@ import type {
   DslSpan,
   DslStatement
 } from "./dslTypes";
-import { isModifierColorProperty, modifierConstExpectedType, modifierConstReference, modifierConstScalarSource, modifierPublicColorReference, modifierPublicScalarSource, parseModifierConstLiteral } from "./dslModifierAuthoring";
-import { scalarTypeOfDslValueType } from "./dslValueTypes";
+import { modifierAutoContrastCall, isModifierColorProperty, modifierConstExpectedType, modifierConstReference, modifierConstScalarSource, modifierPublicColorReference, modifierPublicScalarSource, parseModifierConstLiteral } from "./dslModifierAuthoring";
+import { isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { isAuthoredDslName, unquoteDslString } from "./dslTokens";
 import type { DslMajorVersion } from "./dslVersion";
 import { materializeModuleExecution, type ModuleMaterialization } from "./moduleMaterialization";
@@ -159,23 +160,32 @@ const modifierDefinitionsFromStatements = (
     for (const property of statement.properties) {
       if (seen.has(property.key)) continue;
       seen.add(property.key);
-      const publicColor = modifierPublicColorReference(property.key, property.value, true);
-      const name = publicColor ? property.value.trim() : modifierConstReference(property.key, property.value);
-      if (!name) continue;
+      const autoContrast = modifierAutoContrastCall(property.key, property.value);
+      const argument = autoContrast?.kind === "argument" ? autoContrast.operand : undefined;
+      const sourceValue = autoContrast?.kind === "argument" ? autoContrast.text : property.value;
+      const publicColor = modifierPublicColorReference(property.key, sourceValue, true);
+      const name = publicColor ? sourceValue.trim()
+        : autoContrast ? (argument?.kind === "reference" && !argument.localArgumentDotSpan ? argument.name : null)
+          : modifierConstReference(property.key, sourceValue);
+      if (!name && !autoContrast) continue;
       propertyIndices ??= new Map(statements.flatMap((candidate, index) =>
         candidate.kind === "modifierProperty" ? [[candidate.property, index] as const] : []
       ));
       const useIndex = propertyIndices.get(property);
       if (useIndex === undefined) continue;
       const use = statements[useIndex]!;
-      const report = (code: string, message: string, definitionOwned = false) => {
+      const report = (code: string, message: string, definitionOwned = false, severity: DslDiagnostic["severity"] = "error") => {
         const presentationCode = code === "style-public-color-reference-unavailable" ? "style-const-unresolved" : code;
-        const base = { ...diagnostic(use.line, message, presentationCode, { name, property: property.key }), code };
-        if (!publicColor && !definitionOwned) {
-          diagnostics.push({ ...base, statementIndex: useIndex, logicalSpan: property.valueSpan });
+        const base = { ...diagnostic(use.line, message, presentationCode, { name: name ?? sourceValue, property: property.key }), code, severity };
+        const logicalSpan = argument ? {
+          start: property.valueSpan.start + argument.span.start,
+          end: property.valueSpan.start + argument.span.end
+        } : property.valueSpan;
+        if (!publicColor && !definitionOwned && !autoContrast) {
+          diagnostics.push({ ...base, statementIndex: useIndex, logicalSpan });
           return;
         }
-        const span = use.payloadPhysicalSpans?.value;
+        const span = argument ? use.payloadPhysicalSpans?.autoContrastArgument : use.payloadPhysicalSpans?.value;
         const owner = runtime?.documentFor(documentId);
         if (owner?.sourceIdentity.kind === "dependency-saved") {
           // Keep the saved owner and exact token without letting a root editor
@@ -188,6 +198,24 @@ const modifierDefinitionsFromStatements = (
         diagnostics.push({ ...base, exactSpanOnly: true,
           ...(span ? { physicalSpan: span, sourceRevision: span.sourceRevision } : {}) });
       };
+      const applyAutoContrast = (foreground: string) => {
+        properties.background = { kind: "autoContrast", foreground };
+        if (!/^#[\da-f]{6}$/i.test(foreground)) {
+          report("style-auto-contrast-non-color", "autoContrast の引数が #RRGGBB ではないため、描画先の背景色を使います。", false, "warning");
+        }
+      };
+      if (autoContrast?.kind === "invalid") {
+        report("style-auto-contrast-invalid", "autoContrast には位置指定の string 引数を一つ指定してください。");
+        continue;
+      }
+      if (argument?.kind === "stringLiteral") {
+        applyAutoContrast(argument.value);
+        continue;
+      }
+      if (!name) {
+        report("style-auto-contrast-invalid-argument", "autoContrast には string のリテラルまたは対応する string 参照を指定してください。");
+        continue;
+      }
       if (!publicColor && isModifierColorProperty(property.key) &&
           !moduleAnalysis && stableIds && isPreflightStyleModuleParameter(sourceNamespace, stableIds, statements, ownerIndex, name)) {
         deferredPaint = true;
@@ -197,7 +225,7 @@ const modifierDefinitionsFromStatements = (
           moduleAnalysis && stableIds && dependentStyles) {
         const proof = resolveStyleModuleParameter(sourceNamespace, stableIds, moduleAnalysis, ownerIndex, name);
         if (proof.kind === "parameter") {
-          dependentColors.push({ key: property.key, property, slot: proof.slot });
+          dependentColors.push({ key: property.key, property, slot: proof.slot, ...(autoContrast ? { autoContrast: true } : {}) });
           continue;
         }
         if (proof.kind === "invalidType" || proof.kind === "iteration") {
@@ -206,9 +234,11 @@ const modifierDefinitionsFromStatements = (
         }
       }
       if (publicColor && isModifierColorProperty(property.key)) {
-        const record = resolveRecordStylePaint(property.key, property.value, sourceNamespace, ownerIndex, moduleAnalysis, runtime);
-        if (record?.kind === "fixed") {
-          properties[property.key] = record.color;
+        const record = resolveRecordStylePaint(property.key, sourceValue, sourceNamespace, ownerIndex, moduleAnalysis, runtime,
+          undefined, autoContrast !== null);
+        if (record?.kind === "fixed" || record?.kind === "autoContrast") {
+          if (record.kind === "autoContrast") applyAutoContrast(record.foreground);
+          else properties[property.key] = record.color;
           scalarSources[property.key] = record.source;
           continue;
         }
@@ -234,8 +264,19 @@ const modifierDefinitionsFromStatements = (
         continue;
       }
       const type = modifierConstExpectedType(property.key);
-      if (declaration.kind !== "typedDeclaration" || scalarTypeOfDslValueType(declaration.valueType)?.kind !== type) {
+      if (declaration.kind !== "typedDeclaration" || (autoContrast && (declaration.bindingKind !== "const" || isDslOptionalValueType(declaration.valueType))) ||
+          scalarTypeOfDslValueType(declaration.valueType)?.kind !== type) {
         report("style-const-invalid-type", `style の ${property.key} には ${type} 型の const「${name}」が必要です。`);
+        continue;
+      }
+      if (autoContrast) {
+        const text = declaration.initializer;
+        const parsed = parseScalarExpression(text, { start: 0, end: text.length });
+        if (parsed.diagnostics.length || parsed.ast?.kind !== "stringLiteral") {
+          report("style-const-not-literal", `autoContrast の定数「${name}」には string リテラルを指定してください。`);
+          continue;
+        }
+        applyAutoContrast(parsed.ast.value);
         continue;
       }
       const literal = parseModifierConstLiteral(property.key, declaration.initializer);

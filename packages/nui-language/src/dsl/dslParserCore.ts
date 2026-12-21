@@ -59,6 +59,7 @@ import {
 import { isCompilableDslStatement } from "./dslCompilationGuard";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import {
+  modifierAutoContrastCall,
   modifierPropertyAuthoringTokens,
   modifierConstReference,
   modifierPublicColorReference,
@@ -510,12 +511,16 @@ const parseModifierProperty = (
     hasTrailingComma,
     authoringTokens: modifierPropertyAuthoringTokens(key, logicalText.slice(valueStart, valueEnd), { start: valueStart, end: valueEnd })
   };
+  const autoContrast = modifierAutoContrastCall(key, property.value);
+  const argument = autoContrast?.kind === "argument" ? autoContrast.operand.span : undefined;
   return {
     property,
     keywordSpan: { start: keyStart, end: keyEnd },
     name: key,
     nameSpan: { start: keyStart, end: keyEnd },
-    payloadSpans: { value: property.valueSpan },
+    payloadSpans: { value: property.valueSpan, ...(argument ? {
+      autoContrastArgument: { start: valueStart + argument.start, end: valueStart + argument.end }
+    } : {}) },
     attrs: [],
     opensBlock: false
   };
@@ -1416,7 +1421,8 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
       !modifierPublicColorReference("fill", fillProperties[0].value, true) &&
       !modifierStylePaintRead("fill", fillProperties[0].value)
       ? parseModifierFill("fill", fillProperties[0].value, diagnostics, definition.line) : null;
-    definition.background = backgroundProperties[0] && !modifierConstReference("background", backgroundProperties[0].value) &&
+    definition.background = backgroundProperties[0] && !modifierAutoContrastCall("background", backgroundProperties[0].value) &&
+      !modifierConstReference("background", backgroundProperties[0].value) &&
       !modifierPublicColorReference("background", backgroundProperties[0].value, true)
       ? parseModifierFill("background", backgroundProperties[0].value, diagnostics, definition.line) : null;
     definition.fillOpacity = fillOpacityProperties[0] && !modifierConstReference("fillOpacity", fillOpacityProperties[0].value)
