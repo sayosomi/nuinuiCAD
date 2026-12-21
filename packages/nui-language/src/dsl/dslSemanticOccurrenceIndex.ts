@@ -2457,8 +2457,32 @@ const addSourceOutputOccurrences = (compiled: CompiledDslDocument, add: AddOccur
     for (const key of ["group", "origin", "layout"]) {
       const valueSpan = statement.payloadSpans[key];
       if (!valueSpan) continue;
-      const parsed = parseDslSourceReference(logical.logicalText.slice(valueSpan.start, valueSpan.end));
-      if (parsed.kind !== "valid" || parsed.reference.property) continue;
+      const token = logical.logicalText.slice(valueSpan.start, valueSpan.end);
+      const parsed = parseDslSourceReference(token);
+      if (parsed.kind !== "valid") continue;
+      if (statement.kind === "place" && (key === "group" || key === "origin")) {
+        const receiver = resolveSourceLexicalPath(namespace, statementIndex, parsed.reference.path, { authoredRolePath: true });
+        if (receiver.kind === "resolved" && receiver.declaration.kind === "moduleInstance") {
+          const statementId = receiver.declaration.statementId;
+          const { pathRange } = parsed.reference;
+          addQualifiedPathOccurrences(compiled, add, statementIndex, {
+            start: valueSpan.start + pathRange.start, end: valueSpan.start + pathRange.end
+          }, { kind: "module", target: { kind: "moduleInstance", statementId } }, true);
+          const member = key === "origin" && parseDslAuthoredGeometryOperandReference(token)?.postfix?.[0];
+          if (member && member.kind === "member" && !member.optional) {
+            const pointId = compiled.moduleGeometryRuntime?.resolveRootAuthoredDrawableMember?.(
+              statementIndex, parsed.reference.path, member.name);
+            const origin = pointId && compiled.moduleMaterialization?.originByRuntimeElementId.get(pointId);
+            if (origin) addPhysicalOccurrence(add, compiled, statementIndex, {
+              start: valueSpan.start + member.nameRange.start, end: valueSpan.start + member.nameRange.end
+            }, typedPublicSlotIdentity(compiled, {
+              instanceStatementId: statementId, exportName: member.name, exportedStatementId: origin.sourceStatementId
+            }, "geometry"), "reference");
+          }
+          continue;
+        }
+      }
+      if (parsed.reference.property) continue;
       addQualifiedPathOccurrences(compiled, add, statementIndex, {
         start: valueSpan.start + parsed.reference.pathRange.start,
         end: valueSpan.start + parsed.reference.pathRange.end

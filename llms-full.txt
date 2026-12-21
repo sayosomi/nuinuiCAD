@@ -3591,16 +3591,24 @@ in the visible Output Preview; you do not need to focus the panel first.
 ## Layouts and placement
 
 `layout` is a named top-level declaration containing direct `place` entries.
-Each `place` selects a group and can set an origin, position, scale, angle, and
+Each `place` selects a Group or an existing Module instance and can set an
+origin, position, scale, angle, and
 mirror flag. Layouts cannot contain arbitrary geometry declarations. `print`
 and `svg` are bodyless output declarations that refer to a layout in the same
 legal lexical scope.
 
-The defaults are layout scale `1`, the selected group's local origin, place
+The defaults are layout scale `1`, local origin `(0, 0)`, place
 scale inherited from the layout, angle `0`, and `mirror: false`. Literal scales
 must be finite and positive. Literal angles are normalized to `[0, 360)`.
 Placement `enabled`/`visible` gates and drawing Styles still apply to the placed
-group; see [Styles](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md).
+target; see [Styles](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md).
+
+For `instance bang = Bang()`, write `place bang(at: (10, 20))`. To align a
+published point with that position, use `place bang(origin: bang.base, at: (10, 20))`.
+The point must be a public point declaration on that same instance. Private
+points, computed value exports and points on another instance are invalid.
+You can qualify the instance through Groups, as in `Pieces::bang`. A Module
+definition cannot be placed directly.
 
 `place.mirror` accepts the bare values `false`, `true`, and `both`. `false`
 emits the ordinary side only and is the default. `true` emits the mirrored side
@@ -3659,12 +3667,12 @@ svg FirstPiece(layout: Pattern, layers: [Pieces::A.seam], margin: 2)
 ```
 
 Use `layers: [all color]` in either SVG or print to select all effective Layers
-named exactly `color` inside the Groups placed by that layout. The match is
+named exactly `color` inside the Groups or instances placed by that layout. The match is
 case-sensitive, includes nested ordinary Groups and Modules (also private
 Layers in saved imported Modules), and does not require a public Layer export.
 A bare `color` still selects just one resolved declaration. Use a single
 unqualified name after `all`; `all default` selects effective default
-membership. If nothing in the placed Groups matches, the result is empty.
+membership. If nothing in the placed targets matches, the result is empty.
 You can mix by-name and individual selectors: overlapping matches do not
 repeat a drawable within a placement, and distinct placements remain
 distinct. Canvas Layer visibility does not affect the output.

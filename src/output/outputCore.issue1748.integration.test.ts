@@ -556,9 +556,13 @@ describe("#1801 const-backed paint in production artifacts", () => {
 });
 
 describe("#2257 exact instance Layer selection in real SVG and PDF output", () => {
-  it.each([false, true].flatMap(imported => [false, true].map(layerFirst => ({ imported, layerFirst }))))(
-    "keeps only the selected instance's Layer geometry with equal public names (imported=$imported, Layer first=$layerFirst)",
-    async ({ imported, layerFirst }) => {
+  it.each([false, true].flatMap(imported => [
+    { imported, layerFirst: false, direct: false },
+    { imported, layerFirst: true, direct: false },
+    { imported, layerFirst: false, direct: true }
+  ]))(
+    "keeps only the selected instance's Layer geometry with equal public names (imported=$imported, Layer first=$layerFirst, direct=$direct)",
+    async ({ imported, layerFirst, direct }) => {
     const table = layerFirst ? "layer seam: layer Seam, seam: Outline" : "seam: Outline, layer seam: layer Seam";
     const definition = [
       "module Piece() {", "  layer Seam", "  layer Draft",
@@ -566,7 +570,7 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
       "  line Outline = segment(start: (0, 0), end: (20, 0))",
       "  line Stitch[Thread] in Seam = segment(start: (0, 5), end: (20, 5))",
       "  line Helper in Draft = segment(start: (0, 400), end: (20, 400))",
-      "  export { " + table + " }", "}"
+      "  point Base = coordinate(x: 2, y: 4)", "  export { base: Base, " + table + " }", "}"
     ].join("\n");
     const callee = imported ? "p::Piece()" : "Piece()";
     const root = [
@@ -575,7 +579,8 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
       "  line Decoy in Seam = segment(start: (0, 420), end: (20, 420))", "}",
       "group Right {", "  instance B = " + callee, "}",
       "point OrdinaryProbe = coordinate(x: Left::A.seam#length, y: 0)",
-      "layout L {", "  place Left(at: (10, 10))", "  place Right(at: (260, 40))", "}",
+      "layout L {", direct ? "  place Left::A(origin: Left::A.base, at: (12, 14))" : "  place Left(at: (10, 10))",
+      direct ? "  place Right::B(at: (260, 40))" : "  place Right(at: (260, 40))", "}",
       "svg SA(layout: L, layers: [Left::A.seam], margin: 0)",
       "svg SB(layout: L, layers: [Right::B.seam], margin: 0)",
       "svg SAB(layout: L, layers: [Left::A.seam, Right::B.seam], margin: 0)",
@@ -641,8 +646,8 @@ describe("#2257 exact instance Layer selection in real SVG and PDF output", () =
     for (const [i, indices] of [[0], [1], [0, 1]].entries()) {
       const svg = buildOutputPlan({ compiledDocument: doc, output: doc.document.svgOutputs[i]!, evaluation: native });
       const pdf = buildOutputPlan({ compiledDocument: doc, output: doc.document.printOutputs[i]!, evaluation: native });
-      const svgPath = join(artifactDirectory, `public-layer-${imported}-${layerFirst}-${i}.svg`);
-      const pdfPath = join(artifactDirectory, `public-layer-${imported}-${layerFirst}-${i}.pdf`);
+      const svgPath = join(artifactDirectory, `public-layer-${imported}-${layerFirst}-${direct}-${i}.svg`);
+      const pdfPath = join(artifactDirectory, `public-layer-${imported}-${layerFirst}-${direct}-${i}.pdf`);
       expect(await bounded(rust!.exportOutput({ path: svgPath, payload: svg.rustPayload }), "#2257 SVG")).toEqual({ exported: true });
       expect(await bounded(rust!.exportOutput({ path: pdfPath, payload: pdf.rustPayload }), "#2257 PDF")).toEqual({ exported: true });
       const svgRoot = new DOMParser().parseFromString(readFileSync(svgPath, "utf8"), "image/svg+xml").documentElement;

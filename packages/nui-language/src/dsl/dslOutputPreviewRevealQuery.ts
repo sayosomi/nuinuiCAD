@@ -146,6 +146,11 @@ const sourceElementTargetFor = (
     : { kind: "geometry", elementId, sourceStatementIndex: statementIndex };
 };
 
+const rootInstanceFor = (compiled: DslOutputPreviewRevealRuntimeProjectionInput["compiled"], index: number) =>
+  compiled.moduleMaterialization?.executionStatements.find(entry =>
+    entry.type === "moduleInstance" && entry.instancePath.length === 1 && entry.sourceStatementIndex === index &&
+    entry.sourceStatementId === compiled.statementMap?.statementIdByStatementIndex?.get(index));
+
 const sourceTargetForStatementIndex = (
   compiled: CompiledDslDocument,
   sourceStatementIndex: number
@@ -180,6 +185,10 @@ const sourceTargetForStatementIndex = (
       : null;
   }
 
+  if (statement.kind === "moduleInstance") {
+    const instance = rootInstanceFor(compiled, sourceStatementIndex);
+    return instance ? { kind: "group", elementId: instance.runtimeElementId, sourceStatementIndex } : null;
+  }
   const elementId = compiled.statementMap.elementIdByStatementIndex.get(sourceStatementIndex);
   return elementId ? sourceElementTargetFor(compiled, elementId) : null;
 };
@@ -240,6 +249,11 @@ export const projectDslOutputPreviewRevealRuntimeTarget = ({
   moduleGeometryRuntime,
   elements
 }: DslOutputPreviewRevealRuntimeProjectionInput): DslOutputPreviewRevealRuntimeProjectionResult => {
+  if (target.kind === "group" && rootInstanceFor(compiled, target.sourceStatementIndex)?.runtimeElementId === target.elementId) {
+    return { status: "resolved", target: {
+      kind: "group", sourceStatementIndex: target.sourceStatementIndex, runtimeElementIds: [target.elementId]
+    } };
+  }
   const canvasTarget: DslCanvasRevealSourceTarget = target.kind === "semantic"
     ? target
     : { kind: "statement-owner", sourceStatementIndex: target.sourceStatementIndex };
@@ -299,6 +313,10 @@ const currentElementTarget = (
   const statement = compiled.statements[target.sourceStatementIndex];
   if (!statement || statement.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return false;
   if (!element) return false;
+  if (statement.kind === "moduleInstance") {
+    return target.kind === "group" && element.type === "moduleInstance" &&
+      rootInstanceFor(compiled, target.sourceStatementIndex)?.runtimeElementId === element.id;
+  }
   if (target.kind === "group" ? !isGroupElement(element) : isGroupElement(element)) return false;
   if (compiled.statementMap?.elementIdByStatementIndex.get(target.sourceStatementIndex) !== target.elementId) return false;
   return compiled.statementMap.byElementId.get(target.elementId)?.statementIndex === target.sourceStatementIndex;
@@ -389,7 +407,7 @@ export const isDslOutputPreviewRevealSourceTargetStructurallyAvailable = ({
     if (!outputLayoutIds.has(layout.id)) continue;
     for (const placement of layout.placements) {
       const group = elementsById.get(placement.groupId);
-      if (group && isGroupElement(group)) placedGroupIds.add(group.id);
+      if (group && (isGroupElement(group) || group.type === "moduleInstance")) placedGroupIds.add(group.id);
     }
   }
   if (placedGroupIds.size === 0) return false;
