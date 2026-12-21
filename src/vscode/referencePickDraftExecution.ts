@@ -2,6 +2,7 @@ import { isOrdinaryExampleDistancePath, parseDslSourceReference, resolveSourceLe
 export { rootStageSlotForPick };
 import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui-language";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
+import type { ElementId } from "../types/geometry";
 
 export const ordinaryExamplePickSlotFor = (compiled: CompiledDslDocument, target: DslReferencePickTarget) =>
   compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(slot =>
@@ -60,7 +61,7 @@ export const ordinaryExamplePickOwnerForReference = (
  * result's name or position. The stable authoring ID must survive recompile. */
 export const completedExampleCoordinateReceiver = (
   execution: CompiledDslDocument, statementId: string, selectedPointId: string, parameterKey: string
-) => {
+): { receiverId: ElementId; pickedId: ElementId; axis: "x" | "y"; propertyKey: "x" | "y"; fixed: number } | undefined => {
   if (parameterKey !== "x" && parameterKey !== "y") return undefined;
   const propertyKey = parameterKey === "x" ? "y" : "x";
   const map = execution.statementMap;
