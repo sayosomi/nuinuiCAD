@@ -570,12 +570,18 @@ export type ImageElement = CadElementBase & {
   mirrorX: boolean;
 };
 
+export const TEXT_ANCHOR_POSITIONS = ["topLeft", "bottomLeft", "topRight", "bottomRight", "topCenter", "bottomCenter"] as const;
+export type TextAnchorPosition = typeof TEXT_ANCHOR_POSITIONS[number];
+export const isTextAnchorPosition = (value: unknown): value is TextAnchorPosition =>
+  TEXT_ANCHOR_POSITIONS.some(position => position === value);
+
 export type TextElement = CadElementBase & {
   type: "text";
   text: string;
   anchor: PointAnchor | null;
   fontSize: NumericValue;
   angleDeg?: NumericValue;
+  anchorPosition?: TextAnchorPosition;
 };
 
 export type GroupElement = CadElementBase & {

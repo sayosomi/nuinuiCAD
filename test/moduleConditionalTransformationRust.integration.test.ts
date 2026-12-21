@@ -221,3 +221,25 @@ instance Neither = Chain(dx: 40, use_end: true, extend_more: false)
     expect(endpoints, backend).toEqual([[3, 8], [20, 29], [40, 45]]);
   });
 });
+
+it("does not publish a successful stage when the condition itself fails", async () => {
+  const source = `nui 1
+module M(d: number = 0) {
+  line L = segment(start: (5, 0), end: (5, 8))
+  if (d / d > 0) {
+    reverse L()
+  } else {
+    reverse L()
+  }
+  const Captured: line = L
+  line Read = from(source: Captured)
+}
+instance Off = M()
+`;
+  await withProductionEvaluation(source, (result, backend) => {
+    expect([...result.computedGeometry.values()].some(row => row.name === "Read"), backend).toBe(false);
+    expect(result.errors.some(error => error.elementName === "Read"), backend).toBe(true);
+    expect([...result.conditionEvaluationTraces?.values() ?? []].map(trace => trace.finalEvaluation), backend)
+      .toMatchObject([{ status: "error", issueCode: "evaluation-divide-by-zero" }]);
+  });
+});

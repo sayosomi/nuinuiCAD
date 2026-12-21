@@ -24,7 +24,12 @@ const ascent = 3.2;
 const descent = 0.8;
 const mmToPt = 72 / 25.4;
 type Point = { x: number; y: number };
-type Case = { name: string; theta: number; phi: number; scale: number; mirror: false | true | "both" };
+const cornerOffsets = {
+  topLeft: [0, 0], bottomLeft: [0, -8.8], topRight: [8, 0],
+  bottomRight: [8, -8.8], topCenter: [4, 0], bottomCenter: [4, -8.8]
+} as const;
+type Case = { name: string; theta: number; phi: number; scale: number; mirror: false | true | "both";
+  anchorPosition?: keyof typeof cornerOffsets };
 const cases: Case[] = [
   { name: "none", theta: 0, phi: 0, scale: 1, mirror: false },
   { name: "right", theta: 90, phi: 90, scale: 2, mirror: false },
@@ -33,14 +38,20 @@ const cases: Case[] = [
   { name: "oblique-reflected", theta: 30, phi: 45, scale: 2, mirror: true },
   { name: "oblique-both", theta: 30, phi: 45, scale: 2, mirror: "both" },
   { name: "negative", theta: -30, phi: 0, scale: 1, mirror: false },
-  { name: "half", theta: 180, phi: 0, scale: 1, mirror: false }
+  { name: "half", theta: 180, phi: 0, scale: 1, mirror: false },
+  ...Object.keys(cornerOffsets).map(anchorPosition => ({
+    name: `anchored-${anchorPosition}`, theta: 90, phi: 0, scale: 1, mirror: false as const,
+    anchorPosition: anchorPosition as keyof typeof cornerOffsets
+  })),
+  { name: "anchored-oblique-reflected", theta: 30, phi: 45, scale: 2, mirror: true, anchorPosition: "bottomRight" }
 ];
 const rotate = (x: number, y: number, degrees: number): Point => {
   const a = Math.PI * degrees / 180;
   return { x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) };
 };
 const expectedPoint = (x: number, y: number, variant: Case): Point => {
-  const q = rotate(x, y, variant.theta);
+  const [hx, hy] = variant.anchorPosition ? cornerOffsets[variant.anchorPosition] : [0, 0];
+  const q = rotate(x - hx, y - hy, variant.theta);
   // A=(7,6), O=(2,3), B=(40,226). Use authored transforms, never the plan.
   const r = rotate((q.x + 5) * (variant.mirror === true ? -1 : 1), q.y + 3, variant.phi);
   return { x: 40 + variant.scale * r.x, y: 226 + variant.scale * r.y };
@@ -53,7 +64,7 @@ const axisFootprint = (variant: Case): Point[] => {
   const halfStroke = 25.4 / 96 / 2; // one default CSS pixel, converted to physical units
   const sides = variant.mirror === "both" ? [false, true] : [variant.mirror];
   return sides.flatMap(mirror => [[0, 0], [4, 0], [0, -4]].flatMap(([x, y]) => {
-    const point = expectedPoint(x!, y!, { ...variant, theta: 0, mirror });
+    const point = expectedPoint(x!, y!, { ...variant, theta: 0, mirror, anchorPosition: undefined });
     return [-halfStroke, halfStroke].flatMap(dx => [-halfStroke, halfStroke].map(dy => ({ x: point.x + dx, y: point.y + dy })));
   }));
 };
@@ -89,7 +100,7 @@ const checkA4Clip = (page: ReturnType<typeof parsePdf>["pages"][number]) => {
 };
 const sourceFor = (variant: Case) =>
   fixture
-    .replace("size: 4, angleDeg: 30)\n}\n\nlayout Ordinary", `size: 4, angleDeg: ${variant.theta})\n}\n\nlayout Ordinary`)
+    .replace("size: 4, angleDeg: 30)\n}\n\nlayout Ordinary", `size: 4, angleDeg: ${variant.theta}${variant.anchorPosition ? `, anchorPosition: @${variant.anchorPosition}` : ""})\n}\n\nlayout Ordinary`)
     .replace("at: (40, 226), scale: 2, angle: 45, mirror: false", `at: (40, 226), scale: ${variant.scale}, angle: ${variant.phi}, mirror: ${variant.mirror}`);
 const compile = (source: string) => {
   const result = compileFreshCanonicalText(source);
@@ -355,14 +366,20 @@ describe("#1780 real label-angle output", () => {
 
   it("uses the rotated transformed line boundary to allocate real A4 pages", async () => {
     const observations = [];
-    for (const [y, rows] of [[268.999, 1], [269, 1], [269.001, 2]] as const) {
-      const source = frozen.replace("anchor: (20, 30), size: 4)", `anchor: (20, ${y}), size: 4, angleDeg: 90)`);
+    const cases = [
+      { position: "topLeft", threshold: 269, dx: 0, dy: 0 },
+      { position: "bottomRight", threshold: 277, dx: -8.8, dy: -8 }
+    ] as const;
+    for (const { position, threshold, dx, dy } of cases) for (const [offset, rows] of [[-0.001, 1], [0, 1], [0.001, 2]] as const) {
+      const y = threshold + offset;
+      const source = frozen.replace("anchor: (20, 30), size: 4)",
+        `anchor: (20, ${y}), size: 4, angleDeg: 90, anchorPosition: @${position})`);
       expect(source).not.toBe(frozen);
       const plan = await planFor(compile(source), "print");
       const text = plan.drawables.find((d): d is OutputText => d.kind === "text")!;
-      near(outputDrawableBounds(text).maxY, y + 8);
+      near(outputDrawableBounds(text).maxY, y + dy + 8);
       expect(plan.print!.pages).toHaveLength(rows);
-      const name = `a4-${y}.pdf`;
+      const name = `a4-${position}-${y}.pdf`;
       const parsed = parsePdf(await artifact(name, plan));
       expect(parsed.pages).toHaveLength(rows);
       const pageOrigins = parsed.pages.map((page, row) => {
@@ -372,13 +389,14 @@ describe("#1780 real label-angle output", () => {
         const transforms = page.ops.filter(op => op.op === "Tm" && Number(op.args[1]) === 1);
         expect(transforms).toHaveLength(2);
         transforms.forEach(({ args }, i) => {
-          const expected = [0, 1, -1, 0, ([23.2, 28][i]! - origin.x) * mmToPt, (y - origin.y) * mmToPt];
+          const expected = [0, 1, -1, 0, ([23.2, 28][i]! + dx - origin.x) * mmToPt, (y + dy - origin.y) * mmToPt];
           args.forEach((value, component) => near(Number(value), expected[component]!, 0.001));
         });
         return origin;
       });
       observations.push({ name, pageOrigins, starts: [
-        { x: 23.2, y }, { x: 23.2, y: y + 2.48 }, { x: 28, y }, { x: 28, y: y + 4 }
+        { x: 23.2 + dx, y: y + dy }, { x: 23.2 + dx, y: y + dy + 2.48 },
+        { x: 28 + dx, y: y + dy }, { x: 28 + dx, y: y + dy + 4 }
       ] });
     }
     writeFileSync(join(artifacts, "boundary-observation.json"), JSON.stringify(observations, null, 2));

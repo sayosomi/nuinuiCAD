@@ -301,6 +301,16 @@ describe("visibleCanvasDrawingBounds", () => {
     })).toEqual({ minX: 7, minY: 6, maxX: 15.8, maxY: 14 });
   });
 
+  it("fits the rotated multiline text block around its chosen bottom-right corner", () => {
+    const label = { ...textGeometry({ x: 7, y: 6, text: "AB\n日本", fontSize: 4 }),
+      angleDeg: 90, anchorPosition: "bottomRight" as const };
+    const bounds = visibleCanvasDrawingBounds({
+      elements: [element("text", "text")], evaluation: evaluationFor([label], ["text"])
+    });
+    expect(bounds?.minX).toBeCloseTo(-1.8, 10);
+    expect(bounds).toMatchObject({ minY: -2, maxX: 7, maxY: 6 });
+  });
+
   it("resolves text bounds without browser measurement capability", () => {
 
     expect(visibleCanvasDrawingBounds({

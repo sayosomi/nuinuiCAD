@@ -4793,11 +4793,12 @@ export const evaluateElements = (
         let waiting = false;
         for (const guard of recipe.runtimeConditionalGuards ?? []) {
           const id = scope?.get(guard.controllerId) ?? guard.controllerId;
-          if (!conditionalGroupStates.has(id)) {
+          const branch = conditionalGroupStates.get(id);
+          if (branch === undefined || branch === null) {
             waiting = true;
             break;
           }
-          if (conditionalGroupStates.get(id) !== guard.branch) {
+          if (branch !== guard.branch) {
             skipped = true;
             break;
           }

@@ -139,6 +139,22 @@ pub(crate) fn evaluate_text(
     state: &mut EvaluationState,
     literal_observer: Option<LiteralNumericObserver<'_>>,
 ) {
+    let anchor_position = match element.get("anchorPosition") {
+        None => None,
+        Some(value) => match value.as_str() {
+            Some(
+                position @ ("topLeft" | "bottomLeft" | "topRight" | "bottomRight" | "topCenter"
+                | "bottomCenter"),
+            ) => Some(position),
+            _ => {
+                state.errors.push(geometry_error(
+                    element,
+                    format!("{} の anchorPosition が不正です。", element_name(element)),
+                ));
+                return;
+            }
+        },
+    };
     let Some(font_size) = evaluate_numeric_or_push(
         element.get("fontSize").unwrap_or(&Value::Null),
         state,
@@ -226,19 +242,19 @@ pub(crate) fn evaluate_text(
         }
     };
     let id = element_id(element).unwrap_or_default();
-    insert_geometry(
-        state,
-        id.clone(),
-        json!({
-            "kind": "text",
-            "elementId": id,
-            "name": element_name(element),
-            "text": text,
-            "anchor": anchor,
-            "fontSize": font_size,
-            "angleDeg": angle_deg
-        }),
-    );
+    let mut geometry = json!({
+        "kind": "text",
+        "elementId": id,
+        "name": element_name(element),
+        "text": text,
+        "anchor": anchor,
+        "fontSize": font_size,
+        "angleDeg": angle_deg
+    });
+    if let Some(position) = anchor_position {
+        geometry["anchorPosition"] = json!(position);
+    }
+    insert_geometry(state, id, geometry);
     if let Some(observer) = literal_observer {
         observe_literal_numeric(
             observer,

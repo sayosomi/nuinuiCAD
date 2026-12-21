@@ -2799,7 +2799,10 @@ fn transformation_guard(
             else {
                 return TransformationGuard::Waiting;
             };
-            if active.is_none() || *active != guard.get("branch").and_then(Value::as_str) {
+            let Some(active) = *active else {
+                return TransformationGuard::Waiting;
+            };
+            if Some(active) != guard.get("branch").and_then(Value::as_str) {
                 return TransformationGuard::Skipped;
             }
         }

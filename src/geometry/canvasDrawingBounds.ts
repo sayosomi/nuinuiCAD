@@ -7,7 +7,7 @@ import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../m
 import { mirrorCopyPreviewFill, mirrorCopyPreviewHasStroke, visibleMirrorCopyPreviewGroups } from "./mirrorCopyPreviewPresentation";
 import type { ComputedGeometryValueOffsetLineSegment } from "./evaluationTypes";
 import type { GeneratedCanvasSelectionIndex } from "../model/generatedCanvasSelection";
-import { resolveLogicalTextLayout, rotateTextLayoutOffset, rotatedTextBlockOffsets, textBackgroundBounds } from "./textLayout";
+import { positionTextLayoutOffset, resolveLogicalTextLayout, rotatedTextBlockOffsets, textAnchorInBlock, textBackgroundBounds } from "./textLayout";
 import { effectiveDrawingModifierResolutionsFromResult } from "../model/drawingModifierInspectionRuntime";
 import type {
   CadElement,
@@ -390,14 +390,15 @@ export const canvasDrawingBoundsForVisibleIds = ({
         const extent = canvasTextDrawableExtent(geometry);
         if (!extent) break;
         const angle = geometry.angleDeg ?? 0;
-        for (const corner of rotatedTextBlockOffsets(extent, angle)) {
+        for (const corner of rotatedTextBlockOffsets(extent, angle, geometry.anchorPosition)) {
           bounds = includePoint(bounds, geometry.anchor.x + corner.x, geometry.anchor.y + corner.y);
         }
         const background = resolveTextBackgroundPaint(styles?.get(geometry.elementId)?.background?.value, canvasBackground);
         const rect = background ? textBackgroundBounds(extent) : undefined;
         if (rect) {
+          const anchor = textAnchorInBlock(extent, geometry.anchorPosition);
           for (const x of [rect.minX, rect.maxX]) for (const y of [rect.minY, rect.maxY]) {
-            const corner = rotateTextLayoutOffset({ x, y }, angle);
+            const corner = positionTextLayoutOffset({ x, y }, anchor, angle);
             bounds = includePoint(bounds, geometry.anchor.x + corner.x, geometry.anchor.y + corner.y);
           }
         }
