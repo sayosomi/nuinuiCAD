@@ -32402,19 +32402,23 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:chosen}]));
       const done=raw.replace("<?>",chosen);
       expect(doc.getText()).toBe(done);
-      const after=await vi.waitFor(async()=>{
-        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
-        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==done)throw Error("no exact completed graph");
-        const scalar = c.bindingAnalysis?.catalog.bindings.find(item => item.name === "L");
-        expect(scalar).toBeDefined();
-        const frame = evaluationPayloadToResult(await rust.evaluate(c.document.elements,
-          buildEvaluationOptions({ compiledDocument: c, evaluationLimitIndex: undefined })));
-        expect(frame.errors).toEqual([]);
-        expect(frame.computedScalarBindings?.get(scalar!.id)).toMatchObject({
-          status: "ok", value: { kind: "number", value: measured }
-        });
-        return [...frame.computedGeometry.values()];
+      // This consumer awaits the captured root's pending build internally.
+      // Neither graph publication nor Rust evaluation belongs in a retry loop.
+      const snapshot = await host.languageSemanticSnapshotFor(native);
+      const completed = snapshot?.compiled;
+      if (!completed || !isLastGoodDslDocument(completed) || completed.spans.sourceMap.source !== done) {
+        throw Error("no exact completed graph");
+      }
+      expect(snapshot?.documentVersion).toBe(doc.version);
+      const scalar = completed.bindingAnalysis?.catalog.bindings.find(item => item.name === "L");
+      expect(scalar).toBeDefined();
+      const frame = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
+      expect(frame.errors).toEqual([]);
+      expect(frame.computedScalarBindings?.get(scalar!.id)).toMatchObject({
+        status: "ok", value: { kind: "number", value: measured }
       });
+      const after = [...frame.computedGeometry.values()];
       if (mode !== "no-reader") expect(after.find(g=>g.name==="Read")).toMatchObject({kind:"point",x:measured+Number(derived),y:42});
       if (mode==="polyline-indirect-consumer") expect(after.find(g=>g.name==="Tail")).toMatchObject({kind:"point",x:measured+1,y:44});
       if (tailLine) expect(after.find(g=>g.name==="Tail")).toMatchObject({kind:"line",start:{x:measured+Number(derived),y:42},end:{x:50,y:44}});

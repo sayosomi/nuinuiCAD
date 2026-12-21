@@ -1,8 +1,10 @@
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { compileDslDocument, createModuleRuntimeContext, queryDslCompletion, queryDslDefinition, queryDslReferences, planDslRenameEditsResult } from "@nuinuicad/nui-language";
-import { compileFreshCanonicalText } from "@nuinuicad/nui-language/document";
+import { compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { describe, expect, it } from "vitest";
+import { evaluateElementsReference } from "../geometry/evaluationEngine";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 
 const source = (style: string, argument = 'hair: "#D0FBB2"') => [
   "nui 1",
@@ -143,14 +145,20 @@ it("accepts a directly initialized caller const, but not an alias initializer", 
   expect(alias.diagnostics.some(item => item.code === "style-const-not-literal")).toBe(true);
 });
 
-it("does not open width or optional strings, and preserves the existing fixed const route", () => {
-  for (const text of [
-    source("hair").replace("width: 0px", "width: hair"),
-    source("hair").replace('hair: string = "#6F2F00"', "hair: string?")
+it("does not open width or optional color/background and preserves the existing fixed const route", () => {
+  for (const [text, property] of [
+    [source("hair").replace("width: 0px", "width: hair"), "width"],
+    ...["color", "background"].map(property => [
+      source("hair").replace('hair: string = "#6F2F00"', "hair: string? = none")
+        .replace("fill: hair", `${property}: hair`), property
+    ])
   ]) {
     const result = compileFreshCanonicalText(text);
-    expect(result.status, text).toBe("fatal");
-    expect(result.diagnostics.some(item => item.severity === "error")).toBe(true);
+    expect(result.status, property).toBe("fatal");
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({
+      severity: "error", code: property === "width" ? "style-const-unresolved" : "style-const-invalid-type",
+      presentation: expect.objectContaining({ parameters: expect.objectContaining({ property }) })
+    }));
   }
   const existing = compileFreshCanonicalText(
     source("HairAtRoot").replace("nui 1", 'nui 1\nconst HairAtRoot: string = "#FFC9C9"')
@@ -159,6 +167,32 @@ it("does not open width or optional strings, and preserves the existing fixed co
   expect(existing.doc.document?.modifiers).toEqual([
     expect.objectContaining({ fill: { kind: "fixed", hex: "#ffc9c9" } })
   ]);
+});
+
+it("#2817 admits optional strings for fill only; explicit and omitted none both clear paint", () => {
+  const authored = source("hair").replace('hair: string = "#6F2F00"', "hair: string? = none") +
+    "\ninstance Clear = Colored(hair: none)";
+  const result = compileFreshCanonicalText(authored);
+  expect(result.status).toBe("valid");
+  expect(result.diagnostics).toEqual([]);
+  const compiled = result.currentCompiled;
+  if (!isLastGoodDslDocument(compiled)) throw new Error("expected compiled optional fill");
+  const model = compiled.document;
+  const evaluation = evaluateElementsReference(model.elements, buildEvaluationOptions({
+    compiledDocument: compiled, evaluationLimitIndex: undefined
+  }));
+  expect(evaluation.errors).toEqual([]);
+  for (const [name, expected] of [
+    ["Lime", { kind: "fixed", hex: "#d0fbb2" }],
+    ["Brown", { kind: "none" }],
+    ["Clear", { kind: "none" }]
+  ] as const) {
+    const instance = model.elements.find(element => element.type === "moduleInstance" && element.name === name);
+    const child = model.elements.find(element => element.name === "Closed" && element.parentGroupId === instance?.id);
+    expect(instance).toBeDefined();
+    expect(child).toBeDefined();
+    expect(evaluation.effectiveDrawingModifierResolutions?.get(child!.id)?.fill.value).toEqual(expected);
+  }
 });
 
 const savedPaint = async (specialization: string, definition: string) => {
