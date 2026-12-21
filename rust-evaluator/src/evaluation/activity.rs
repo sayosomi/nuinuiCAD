@@ -63,8 +63,14 @@ fn style_paint_read(modifier: &Value, key: &str) -> Option<StylePaintRead> {
         TypedScalarExpression::GeometryProperty { property, .. } => {
             matches!(property.as_str(), "style.color" | "style.fill")
         }
-        TypedScalarExpression::Reference { binding_id: Some(_), r#type: Some(ScalarType::Optional { value_type }), .. } => {
-            key == "fill" && input.get("fallback").is_none() && matches!(value_type.as_ref(), ScalarType::String)
+        TypedScalarExpression::Reference {
+            binding_id: Some(_),
+            r#type: Some(ScalarType::Optional { value_type }),
+            ..
+        } => {
+            key == "fill"
+                && input.get("fallback").is_none()
+                && matches!(value_type.as_ref(), ScalarType::String)
         }
         _ => false,
     };
@@ -81,7 +87,12 @@ fn style_paint_read(modifier: &Value, key: &str) -> Option<StylePaintRead> {
         })
         .cloned();
     let scalar_source_name = matches!(&read, TypedScalarExpression::Reference { .. })
-        .then(|| input.get("scalarSourceName").and_then(Value::as_str).map(str::to_owned))
+        .then(|| {
+            input
+                .get("scalarSourceName")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
         .flatten();
     Some(StylePaintRead {
         read: Arc::new(read),
@@ -337,7 +348,10 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             if let Some(read) = &contribution.fill_read {
                 paint_reads.insert("fill", read.clone());
                 // An invalid selected scalar paint cannot fall back to inherited paint.
-                if matches!(read.read.as_ref(), super::scalars::TypedScalarExpression::Reference { .. }) {
+                if matches!(
+                    read.read.as_ref(),
+                    super::scalars::TypedScalarExpression::Reference { .. }
+                ) {
                     fill = Value::Null;
                 }
                 fill_winner = Some(winner.clone());

@@ -865,16 +865,30 @@ pub(super) fn resolve_effective_style_paint(
         return None;
     }
     let result = (|| {
-        if let TypedScalarExpression::Reference { binding_id: Some(binding_id), .. } = cell.read.as_ref() {
+        if let TypedScalarExpression::Reference {
+            binding_id: Some(binding_id),
+            ..
+        } = cell.read.as_ref()
+        {
             if slot != "fill" || cell.fallback.is_some() {
                 return None;
             }
             return match resolver.resolve_binding(binding_id, state) {
-                ScalarEvaluation::Ok { value: ScalarValue::None, .. } => Some((json!({"kind": "none"}), None)),
-                ScalarEvaluation::Ok { value: ScalarValue::String(hex), .. } => {
+                ScalarEvaluation::Ok {
+                    value: ScalarValue::None,
+                    ..
+                } => Some((json!({"kind": "none"}), None)),
+                ScalarEvaluation::Ok {
+                    value: ScalarValue::String(hex),
+                    ..
+                } => {
                     let hex = hex.to_ascii_lowercase();
-                    super::activity::is_normalized_style_hex(&hex)
-                        .then(|| (json!({"kind": "fixed", "hex": hex}), cell.scalar_source_name.clone()))
+                    super::activity::is_normalized_style_hex(&hex).then(|| {
+                        (
+                            json!({"kind": "fixed", "hex": hex}),
+                            cell.scalar_source_name.clone(),
+                        )
+                    })
                 }
                 _ => None,
             };
