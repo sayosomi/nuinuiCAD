@@ -239,6 +239,15 @@ conditionals or loops. Existing point behavior is unchanged. See the
 The exact lowercase name `module` is reserved. Rename an old declaration
 of that name and its uses; it is not migrated automatically.
 
+## Read a geometry reference without drawing a copy
+
+Use `const Origin: point = from(source: Edge#start)` or
+`const Guide: path = from(source: Edge)` when later geometry should read the
+referenced point or path without adding another drawable to Canvas or export.
+The reference reads the source at its own position in the transformation
+sequence. The singular `const` syntax accepts only `source`; use a drawable
+`point` or `path` declaration if you need a separate selectable copy.
+
 ## Source formatting
 
 The VS Code extension provides the standard **Format Document** and **Format

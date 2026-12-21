@@ -4374,6 +4374,47 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     return semantic(selectedPointTarget, "resolved", null, selectedRole);
   };
 
+  // This is an authored const initializer, not a general pure construction.
+  // Resolve only the original source argument and reuse the ordinary immutable
+  // reference value (including its use-site stage and source ranges).
+  const resolveConstGeometryFrom = (
+    statementIndex: number,
+    ownerIndex: number | null,
+    statement: Extract<DslStatement, { kind: "typedDeclaration" }>,
+    span: DslSpan
+  ): ModuleGeometryReferenceSemantic | null | undefined => {
+    const expected = statement.valueType?.kind;
+    const raw = statement.initializer;
+    if ((expected !== "point" && expected !== "path") || !/^from\s*\(/u.test(raw)) return undefined;
+    const parsed = parseDslConstructionInvocation(raw, {
+      spanOffset: span.start,
+      spec: constructionFor(expected, "from")!,
+      allowCommonArguments: false
+    });
+    for (const diagnostic of parsed.diagnostics) {
+      addLocal(statementIndex, issue(diagnostic.code ?? "invalid-construction-call", diagnostic.span,
+        diagnostic.message, diagnostic.presentation ? { presentation: diagnostic.presentation } : {}));
+    }
+    const invocation = parsed.invocation;
+    if (!invocation || parsed.diagnostics.length) return null;
+    const tailStart = invocation.callSpan.end + 1;
+    const tail = raw.slice(tailStart - span.start);
+    const tailText = tail.trim();
+    if (tailText) {
+      const start = tailStart + tail.indexOf(tailText);
+      addLocal(statementIndex, issue("trailing-token-after-call", { start, end: start + tailText.length },
+        "呼び出しの「)」の後に余分なトークンがあります。",
+        { presentation: { key: "diagnostic.trailing-token-after-call" } }));
+      return null;
+    }
+    const argument = invocation.args.find(item => item.key === "source");
+    if (!argument) return null;
+    return resolveGeometry(statementIndex, ownerIndex, argument.value, argument.valueSpan, expected === "point" ? "point" : "line", {
+      expectedInterfaceType: expected, allowCoordinate: false,
+      role: expected === "point" ? "pointReference" : "lineReference"
+    });
+  };
+
   const authoredGeometryConstructionByStatementId = new Map<StatementIdentity, string>();
   const parseGeometryValueConstruction = (
     statementIndex: number,
@@ -8155,6 +8196,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const statementId = statementIdAt(stableStatementIdByIndex, statementIndex);
     const initializerSpan = statement.payloadSpans.initializer;
     let initializer: ModuleGeometryReferenceSemantic | null = null;
+    let fromInitializer = false;
     let construction: ModuleGeometryConstructionSemantic | null = null;
     let valueExpression: ModuleGeometryValueExpressionSemantic | null = null;
     if (initializerSpan) {
@@ -8241,13 +8283,15 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             { presentation: { key: "diagnostic.geometry-value-construction-control-flow-unsupported" } }
           ));
         } else {
-          construction = parseGeometryValueConstruction(
-            statementIndex,
-            null,
-            statement.initializer,
-            initializerSpan,
-            geometryInterfaceType
-          );
+          const reference = resolveConstGeometryFrom(statementIndex, null, statement, initializerSpan);
+          if (reference !== undefined) {
+            fromInitializer = true;
+            initializer = reference;
+          } else {
+            construction = parseGeometryValueConstruction(
+              statementIndex, null, statement.initializer, initializerSpan, geometryInterfaceType
+            );
+          }
         }
       } else {
         const parsedReference = parseDslSourceReference(statement.initializer.trim());
@@ -8294,7 +8338,11 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     };
     geometryValuesByStatementIndex.set(statementIndex, value);
     if (initializer && initializerSpan) {
-      rootGeometryReferencesByStatementId.set(statementId, [{ parameterKey: null, span: initializerSpan, reference: initializer }]);
+      rootGeometryReferencesByStatementId.set(statementId, [{
+        parameterKey: fromInitializer ? "source" : null,
+        span: fromInitializer ? initializer.span : initializerSpan,
+        reference: initializer
+      }]);
     } else if (valueExpression) {
       const sites: ModuleGeometryReferenceSite[] = [];
       const collectConstruction = (constructionValue: ModuleGeometryConstructionSemantic, prefix: string) => {
@@ -9867,6 +9915,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       analyzeExpression,
       resolveGeometry,
       resolveGeometryConstruction: parseGeometryValueConstruction,
+      resolveConstGeometryFrom,
       parseGeometryValueExpression,
       resolveBodyScalar: (statementIndex, reference) => resolveBodyScalar(statementIndex, definition.statementIndex, reference),
       resolveBodyBareScalar: (statementIndex, reference) => resolveBodyBareScalar(statementIndex, definition.statementIndex, reference),

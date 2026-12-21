@@ -1,5 +1,5 @@
 import { describe, expect, inject, it } from "vitest";
-import { compileDslDocument, geometryValueOccurrenceKey } from "@nuinuicad/nui-language";
+import { compileDslDocument, geometryValueOccurrenceKey, queryDslDefinition } from "@nuinuicad/nui-language";
 import { parseDslSnapshot } from "@nuinuicad/nui-language";
 import { buildEvaluationOptions } from "./productionEvaluationContext";
 import { evaluateElements } from "./evaluate";
@@ -2500,5 +2500,93 @@ describe("pure geometry construction runtime", () => {
     expect(result.errors).toEqual([]);
     expect(result.geometryValueErrors).toEqual([]);
     expect([...result.computedGeometryValues!.values()].at(-1)?.value).toEqual({ kind: "point", x: 2, y: 3 });
+  });
+});
+
+describe("#2830 immutable from values", () => {
+  const stageSource = (x: number) => [
+    `line Edge = segment(start: (${x}, 0), end: (20, 0))`,
+    "const Early: point = from(",
+    "  source: Edge#start,",
+    ")",
+    "const EarlyPath: path = from(source: Edge)",
+    "move Edge(from: (0, 0), to: (3, 4))",
+    "const Middle: point = from(source: Edge#start)",
+    "const MiddlePath: path = from(source: Edge)",
+    "reverse Edge()",
+    "const Late: point = from(source: Edge#start)",
+    "const LatePath: path = from(source: Edge)",
+    "line L1 = segment(start: Early, end: Late)",
+    "line L2 = segment(start: Middle, end: Late)",
+    "path Prior = from(source: EarlyPath)",
+    "path Mid = from(source: MiddlePath)",
+    "path End = from(source: LatePath)"
+  ].join("\n");
+
+  it.each(["root", "static Group", "local Module Group", "Module Group in Example"] as const)(
+    "reads exactly the referenced stage while keeping constants non-drawable in %s",
+    (scope) => {
+      const instances = "instance A = Part()\ninstance B = Part()";
+      const wrap = (body: string) => scope === "root" ? body : scope === "static Group" ? `group G {\n${body}\n}` :
+        `module Part() {\n  group G {\n${body}\n  }\n}\n${scope === "Module Group in Example" ? `example {\n${instances}\n}` : instances}`;
+      for (const x of [10, 11]) {
+        const source = `nui 1\n${wrap(stageSource(x))}`;
+        const { compiled, result } = evaluate(source);
+        if (x === 10) {
+          const use = source.indexOf("source: Edge#start") + "source: ".length;
+          const name = source.indexOf("line Edge") + "line ".length;
+          expect(queryDslDefinition({
+            source: { normalizedSource: source, sourceRevision: 0 },
+            position: use + 1, semantic: { compiled, sourceRevision: 0 }
+          })).toEqual({ referenceRange: { from: use, to: use + 4 }, declarationRange: { from: name, to: name + 4 } });
+        }
+        const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+        const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document.elements, options));
+        const count = scope === "root" || scope === "static Group" ? 1 : 2;
+
+        expect(compiled.geometryValueProgram).toHaveLength(6 * count);
+        expect(compiled.geometryValueProgram?.every(entry => entry.construction.kind === "reference")).toBe(true);
+        expect(compiled.document.elements.filter(element => ["Early", "EarlyPath", "Middle", "MiddlePath", "Late", "LatePath"].includes(element.name))).toEqual([]);
+        for (const evaluated of [result, rust]) {
+          expect(evaluated.errors).toEqual([]);
+          expect(evaluated.geometryValueErrors ?? []).toEqual([]);
+          const edges = [...evaluated.computedGeometry.values()];
+          for (const [name, start, end] of [
+            ["L1", { x, y: 0 }, { x: 23, y: 4 }],
+            ["L2", { x: x + 3, y: 4 }, { x: 23, y: 4 }],
+            ["Prior", { x, y: 0 }, { x: 20, y: 0 }],
+            ["Mid", { x: x + 3, y: 4 }, { x: 23, y: 4 }],
+            ["End", { x: 23, y: 4 }, { x: x + 3, y: 4 }]
+          ] as const) {
+            const matches = edges.filter(edge => edge.name === name);
+            expect(matches).toHaveLength(count);
+            for (const match of matches) expect(match).toMatchObject({ start, end });
+          }
+        }
+      }
+    }
+  );
+
+  it.each([
+    ["missing", "const V: point = from()", "missing-construction-argument"],
+    ["duplicate", "const V: point = from(source: Edge#start, source: Edge#end)", "construction-argument-duplicate"],
+    ["metadata", "const V: point = from(source: Edge#start, visible: false)", "unknown-construction-argument"],
+    ["unknown source", "const V: path = from(source: Missing)", undefined],
+    ["wrong point", "const V: point = from(source: Edge)", "module-geometry-type-mismatch"],
+    ["wrong path", "const V: path = from(source: Edge#start)", undefined],
+    ["coordinate instead of a reference", "const V: point = from(source: (0, 0))", undefined],
+    ["cycle", "const V: path = from(source: W)\nconst W: path = from(source: V)", undefined],
+    ["line", "const V: line = from(source: Edge)", "geometry-value-unsupported-construction"],
+    ["optional", "const V: path? = from(source: Edge)", "geometry-value-unsupported-construction"],
+    ["collection", "const V: path[] = from(source: Edge)", undefined],
+    ["value branch", "const V: path = if (true) { from(source: Edge) } else { Edge }", "geometry-value-unsupported-construction"],
+    ["trailing expression", "const V: path = from(source: Edge) + 1", "trailing-token-after-call"],
+    ["mutation target", "const V: path = from(source: Edge)\nreverse V()", undefined]
+  ] as const)("rejects %s without admitting a drawable V", (_label, statement, code) => {
+    const compiled = compile(`nui 1\nline Edge = segment(start: (0, 0), end: (10, 0))\n${statement}`);
+    const errors = compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error");
+    expect(errors.length).toBeGreaterThan(0);
+    if (code) expect(errors.map(diagnostic => diagnostic.code)).toContain(code);
+    expect(compiled.document).toBeNull();
   });
 });

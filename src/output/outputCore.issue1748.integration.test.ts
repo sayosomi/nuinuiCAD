@@ -1392,3 +1392,117 @@ describe("#2853 imported paint activation preserves the scoped geometry timeline
     }
   });
 });
+
+it("#2830 renders only drawable consumers of immutable from values in a saved Module", async () => {
+  const dependency = [
+    "nui 1",
+    "export module Part(x: number) {",
+    "  layer Draft",
+    "  layer Ink",
+    "  group Detail {",
+    "    line Edge in Draft = segment(start: (x, 5), end: (x + 10, 5))",
+    "    const Early: point = from(source: Edge#start)",
+    "    point Marked in Draft = from(source: Early)",
+    "    move Edge(from: (0, 0), to: (3, 4))",
+    "    reverse Edge()",
+    "    const Later: point = from(source: Edge#start)",
+    "    line Stitch in Ink = segment(start: Early, end: Later)",
+    "    arc Bend in Draft = arc(center: (x, 20), radius: 5, start: 0, end: 90, direction: @counterclockwise)",
+    "    const RoundValue: path = from(source: Bend)",
+    "    path Round in Ink = from(source: RoundValue)",
+    "    line Border in Draft = polyline(points: [(x, 40), (x + 3, 40), (x + 3, 44)], closed: true)",
+    "    const ClosedValue: path = from(source: Border)",
+    "    path Closed in Ink = from(source: ClosedValue)",
+    "  }",
+    "  export { anchor: Detail::Marked, curve: Detail::Round }",
+    "}"
+  ].join("\n");
+  const text = [
+    "nui 1", 'import "./part.nui" as lib', "layer Probe",
+    "group Pieces {",
+    "  instance A = lib::Part(x: 20)", "  instance B = lib::Part(x: 60)",
+    "  const PublicPoint: point = from(source: A.anchor)",
+    "  const PublicPath: path = from(source: B.curve)",
+    "  line ExternalStitch in Probe = segment(start: PublicPoint, end: (20, 12))",
+    "  path ExternalRound in Probe = from(source: PublicPath)",
+    "}",
+    "layout L {", "  place Pieces(at: (0, 0))", "}",
+    "svg S(layout: L, layers: [all Ink])", "print P(layout: L, layers: [all Ink], paper: a4, overlap: 0)"
+  ].join("\n");
+  const rootId = documentIdFromHost("file:///2830/root.nui");
+  const libraryId = documentIdFromHost("file:///2830/part.nui");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", documentId: rootId, normalizedSource: text, sourceRevision: 3 },
+    stagedAuthoredEndpoint: true,
+    declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: libraryId, normalizedSource: dependency,
+      savedSourceFingerprint: savedSourceFingerprintFromHost("2830-saved")
+    } }) }
+  });
+  expect(graph.diagnostics).toEqual([]);
+  const root = graph.nodes.get(rootId)!.artifact;
+  const doc = compileDslDocument(text, {
+    preparsed: root.parsed, stagedRootScalarReferenceRoles: true, sourceRevision: 3,
+    assignedStatementIds: root.statementIdByStatementIndex,
+    moduleRuntimeContext: createModuleRuntimeContext(graph,
+      analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+  });
+  expect(doc.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(doc)) throw new Error("Expected valid saved-import document");
+  const formal = compileFormalOutputFor(doc);
+  expect(formal.diagnostics).toEqual([]);
+  if (!isLastGoodDslDocument(formal)) throw new Error("Expected a valid formal output document");
+  const options = buildEvaluationOptions({ compiledDocument: formal, evaluationLimitIndex: formal.document.evaluationLimitIndex });
+  const prepared = prepareRustEvaluation(formal.document.elements, options);
+  expect(prepared.rustEligible).toBe(true);
+  const ts = evaluateElementsReference(formal.document.elements, options);
+  const native = evaluationPayloadToResult(await bounded(rust!.request(prepared.input) as Promise<EvaluationPayload>, "#2830 evaluation"));
+  expect(formal.geometryValueProgram).toHaveLength(10);
+  // Neither of the element surfaces that feed Canvas (authored/runtime
+  // elements and computed drawable IDs) gain an entry for a const.
+  const originals = ["Edge", "Bend", "Border", "Marked"];
+  const consumers = ["Stitch", "Round", "Closed"];
+  const expected = [...originals, ...consumers, ...originals, ...consumers, "ExternalStitch", "ExternalRound"].sort();
+  expect(formal.document.elements.filter(element => !["group", "moduleInstance"].includes(element.type))
+    .map(element => element.name).sort()).toEqual(expected);
+  for (const evaluation of [ts, native]) {
+    expect(evaluation.errors).toEqual([]);
+    expect(evaluation.geometryValueErrors ?? []).toEqual([]);
+    const geometry = [...evaluation.computedGeometry.values()];
+    expect(geometry.map(row => row.name).sort()).toEqual(expected);
+    const byName = (name: string) => geometry.filter(row => row.name === name);
+    expect(byName("Marked")).toMatchObject([20, 60].map(x => ({ kind: "point", x, y: 5 })));
+    expect(byName("Stitch")).toMatchObject([20, 60].map(x =>
+      ({ kind: "line", start: { x, y: 5 }, end: { x: x + 13, y: 9 } })));
+    expect(byName("ExternalStitch")).toMatchObject([{ kind: "line", start: { x: 20, y: 5 }, end: { x: 20, y: 12 } }]);
+    expect(byName("ExternalRound")).toMatchObject([{ kind: "arcLine", start: { x: 65, y: 20 }, end: { x: 60, y: 25 } }]);
+    expect(byName("Round")).toMatchObject([20, 60].map(x =>
+      ({ kind: "arcLine", start: { x: x + 5, y: 20 }, end: { x, y: 25 }, radius: 5 })));
+    expect(byName("Closed")).toMatchObject([20, 60].map(x => ({
+      kind: "polyline", closed: true, segments: [
+        { start: { x, y: 40 }, end: { x: x + 3, y: 40 } },
+        { start: { x: x + 3, y: 40 }, end: { x: x + 3, y: 44 } },
+        { start: { x: x + 3, y: 44 }, end: { x, y: 40 } }
+      ]
+    })));
+    for (const output of [formal.document.svgOutputs[0]!, formal.document.printOutputs[0]!]) {
+      const plan = buildOutputPlan({ compiledDocument: formal, output, evaluation });
+      expect(plan.drawables.map(row => row.name).sort()).toEqual([...consumers, ...consumers].sort());
+      if (evaluation !== native) continue;
+      const path = join(artifactDirectory, `immutable-from.${plan.kind === "svg" ? "svg" : "pdf"}`);
+      expect(await bounded(rust!.exportOutput({ path, payload: plan.rustPayload }), "#2830 export")).toEqual({ exported: true });
+      if (plan.kind === "svg") {
+        const svg = new DOMParser().parseFromString(readFileSync(path, "utf8"), "image/svg+xml");
+        const paths = [...svg.querySelectorAll("path")].map(row => row.getAttribute("d"));
+        expect(paths).toHaveLength(6);
+        expect(paths.filter(row => row?.includes("A "))).toHaveLength(2);
+        expect(paths.filter(row => row?.endsWith("Z"))).toHaveLength(2);
+      } else {
+        const [page] = parsePdf(readFileSync(path)).pages;
+        expect(page?.ops.filter(row => row.op === "c")).toHaveLength(2);
+        expect(page?.ops.filter(row => row.op === "S")).toHaveLength(6);
+      }
+    }
+  }
+});
