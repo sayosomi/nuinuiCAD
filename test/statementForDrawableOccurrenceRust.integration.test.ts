@@ -415,7 +415,8 @@ describe("statement-for drawable occurrence targets through persistent Rust stdi
     requiredLiteral(reversed).members.reverse();
     await expect(rustStdio.evaluateInput(reversed)).rejects.toThrow();
     const proof = wire.bindingVersions?.moduleRequiredRecordCallerAuthority;
-    expect(proof).toHaveLength(6);
+    expect(proof?.filter(caller => caller.sourceValueId.startsWith("statement:typedDeclaration:"))).toHaveLength(6);
+    expect(proof?.filter(caller => caller.sourceValueId.startsWith("record-iteration-fields:"))).toHaveLength(1);
     expect(proof?.filter(caller => caller.sourceValueId === first.targetValueId)).toHaveLength(1);
     const mutatedDuplicate = structuredClone(wire);
     const repeatedMembers = requiredLiteral(mutatedDuplicate).members;

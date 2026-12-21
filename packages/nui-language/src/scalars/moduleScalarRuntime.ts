@@ -3814,11 +3814,11 @@ export const compileModuleScalarRuntime = ({
   const moduleRecordReads = new Map<ElementId, {
     callerSourceValueId: string;
     parameterIndex: number;
+    directNumericIterationValueId?: string;
     optionalMemberValueIds?: readonly string[];
     fields: Map<number, NonNullable<NonNullable<MaterializedForGroupCollectionSource["iterationRecordProjection"]>["fields"]>[number]>;
   }>();
   const requiredModuleRecordCallers = new Map<string, ModuleRequiredRecordCallerAuthority>();
-  const directRecordIterationCallerByParameter = new Map<string, string>();
   const authoredLiteralIds = new Set(documentScalarProgram?.collectionValues?.flatMap(node =>
     node.kind === "literal" ? [node.valueId] : []) ?? []);
   const optionalModuleRecordCallers = new Map<string, ModuleOptionalRecordCallerAuthority>();
@@ -3828,57 +3828,6 @@ export const compileModuleScalarRuntime = ({
     if (context.parentKey || !contextIsReachable(context)) continue;
     const sourceDoc = moduleRuntimeContext?.documentFor(context.definitionDocumentId);
     const defStatements = sourceDoc?.statements ?? statements;
-    const definitionNamespace = sourceDoc?.sourceLexicalNamespace ?? sourceNamespace;
-    const definitionAnalysis = sourceDoc?.moduleSemanticAnalysis ?? moduleSemanticAnalysis;
-    const directRecordParameterProof = new Map<number, boolean>();
-    const canUseDirectIterationView = (parameter: typeof context.definition.parameters[number]): boolean => {
-      const decided = directRecordParameterProof.get(parameter.parameterIndex);
-      if (decided !== undefined) return decided;
-      const slotId = `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}`;
-      const usesSlot = (value: import("../dsl/geometryArraySemantics").DslArraySemanticValue<unknown>): boolean => {
-        switch (value.kind) {
-          case "alias": return value.targetValueId === slotId;
-          case "map": return value.sourceValueId === slotId;
-          case "if": return usesSlot(value.thenValue) || usesSlot(value.elseValue);
-          case "match": return value.arms.some(arm => usesSlot(arm.value));
-          case "coalesce": return usesSlot(value.left) || usesSlot(value.right);
-          case "literal":
-          case "none": return false;
-        }
-      };
-      // A parameter alias is shared by all its consumers. Look for actual
-      // collection edges from this slot, not unrelated statements by class.
-      const checked = !!definitionNamespace && !!definitionNamespace.geometryArraySemanticAnalysis &&
-        !context.definition.exports.some(value => value.kind === "collection" && value.exportedStatementId === slotId) &&
-        !definitionNamespace.geometryArraySemanticAnalysis.genericValues.some(value =>
-          value.ownerModuleDefinitionStatementIndex === context.definition.statementIndex &&
-            (!value.value || usesSlot(value.value))) &&
-        !collectionCarryInputs.some(carry => context.definition.bodyStatementIds.includes(carry.ownerStatementId) &&
-          [carry.initializerValueId, carry.nextValueId].some(valueId => {
-            if (valueId === slotId) return true;
-            const semantic = collectionCarrySemanticValues.find(value => value.statementId === valueId);
-            return !semantic?.value || usesSlot(semantic.value);
-          })) &&
-        !context.definition.bodyStatements.some(body => {
-          const statement = defStatements[body.statementIndex];
-          if (statement?.kind === "moduleInstance") {
-            const nested = definitionAnalysis.instancesByStatementId.get(body.statementId);
-            return !nested || nested.parameterBindings.some(binding =>
-              binding.value?.kind === "collection" && binding.value.targetValueId === slotId);
-          }
-          if (statement?.kind !== "element" || statement.type !== "forGroup" || !statement.forSource) return false;
-          const parsed = parseDslSourceReference(statement.forSource);
-          if (parsed.kind !== "valid") return true;
-          const path = parsed.reference.path;
-          if (path.absolute || path.segments.length !== 1 || path.segments[0] !== parameter.name) return false;
-          const lookup = resolveSourceLexicalPath(definitionNamespace, body.statementIndex, path);
-          if (lookup.kind === "resolved") return false; // a lexical declaration shadows the parameter
-          return lookup.kind !== "undefined" || !!statement.forCarries?.length ||
-            statement.enclosing?.statementIndex !== context.definition.statementIndex;
-        });
-      directRecordParameterProof.set(parameter.parameterIndex, checked);
-      return checked;
-    };
     for (const body of context.definition.bodyStatements) {
       if (body.statementKind !== "element" || !moduleBodyStatementIsReachable(context, body)) continue;
       for (const site of body.scalarExpressions) {
@@ -3939,36 +3888,36 @@ export const compileModuleScalarRuntime = ({
         const runtime = bodyRuntimeEntry(context, loopBody);
         const iteration = context.iterations.get(loopBody.statementId);
         if (!runtime || !iteration) continue;
-        const numericIterationValueId = directNumericRecordIterationValueIdFor(value.targetValueId);
-        const useNumericIterationView = !optional && authoredLiteralIds.has(numericIterationValueId) && canUseDirectIterationView(parameter);
-        const callerSourceValueId = useNumericIterationView ? numericIterationValueId : value.targetValueId;
-        if (!optional && !requiredModuleRecordCallers.has(callerSourceValueId)) {
-          const memberStatementIds = source.value.members.map(member => {
+        const callerSourceValueId = value.targetValueId;
+        const numericIterationValueId = directNumericRecordIterationValueIdFor(callerSourceValueId);
+        const useNumericIterationView = !optional && !loop.forCarries?.length &&
+          authoredLiteralIds.has(numericIterationValueId);
+        if (!optional && (!requiredModuleRecordCallers.has(callerSourceValueId) ||
+            (useNumericIterationView && !requiredModuleRecordCallers.has(numericIterationValueId)))) {
+          const sourceMembers = source.value.members.map(member => {
             if (member.target.kind !== "recordValue") return null;
-            const analysis = sourceNamespace?.recordSemanticAnalysis;
-            const resolved = analysis?.valuesByStatementId.get(member.target.statementId);
-            if (!resolved || resolved.typeIdentity !== nominal.identity) return null;
-            // The runtime verifies each projected slot against the exact
-            // member at its original ordinal. Use the same canonical field
-            // owner as literal lowering, never a scan of matching values.
-            return (useNumericIterationView && sourceNamespace
-              ? canonicalDirectRecordArrayMember(sourceNamespace, source, resolved)?.statementId : undefined)
-              ?? resolved.statementId;
+            const resolved = sourceNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(member.target.statementId);
+            return resolved && resolved.typeIdentity === nominal.identity ? resolved : null;
           });
-          if (memberStatementIds.some(id => id === null)) continue;
+          if (sourceMembers.some(member => member === null)) continue;
+          const members = sourceMembers.filter(member => member !== null);
           requiredModuleRecordCallers.set(callerSourceValueId, {
             sourceValueId: callerSourceValueId, typeIdentity: nominal.identity,
-            memberStatementIds: memberStatementIds.filter(id => id !== null)
+            memberStatementIds: members.map(member => member.statementId)
           });
-        }
-        if (useNumericIterationView) {
-          const parameterId = moduleCollectionValueIdFor(context.path,
-            `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}`);
-          directRecordIterationCallerByParameter.set(parameterId, callerSourceValueId);
+          if (useNumericIterationView && sourceNamespace) {
+            requiredModuleRecordCallers.set(numericIterationValueId, {
+              sourceValueId: numericIterationValueId, typeIdentity: nominal.identity,
+              memberStatementIds: members.map(member =>
+                canonicalDirectRecordArrayMember(sourceNamespace, source, member)?.statementId ?? member.statementId)
+            });
+          }
         }
         const bindingId = moduleRecordCollectionBinderFieldIdForPath([], iteration.id, [target.field]);
         const admitted = moduleRecordReads.get(runtime.elementId) ?? {
-          callerSourceValueId, parameterIndex: parameter.parameterIndex, fields: new Map(), ...(optionalMemberValueIds ? { optionalMemberValueIds } : {})
+          callerSourceValueId, parameterIndex: parameter.parameterIndex, fields: new Map(),
+          ...(useNumericIterationView ? { directNumericIterationValueId: numericIterationValueId } : {}),
+          ...(optionalMemberValueIds ? { optionalMemberValueIds } : {})
         };
         if (optional) {
           const consumerRuntime = bodyRuntimeEntry(context, body);
@@ -5956,8 +5905,7 @@ export const compileModuleScalarRuntime = ({
         moduleCollectionValues.push({
           valueId,
           kind: "alias",
-          targetValueId: directRecordIterationCallerByParameter.get(valueId) ??
-            collectionValueIdFor(binding.value.targetValueId, context.parentKey ? contextsByKey.get(context.parentKey) ?? null : null)
+          targetValueId: collectionValueIdFor(binding.value.targetValueId, context.parentKey ? contextsByKey.get(context.parentKey) ?? null : null)
         });
       } else if (binding?.value?.kind === "collectionLiteral") {
         const callerContext = context.parentKey ? contextsByKey.get(context.parentKey) ?? null : null;
@@ -9823,7 +9771,10 @@ export const compileModuleScalarRuntime = ({
     }
     const fields = typeIdentity && recordRead && iteration ? [...recordRead.fields.values()] : undefined;
     if (fields && typeIdentity && recordRead && iteration) {
-      if (!recordRead.optionalMemberValueIds) usedRequiredModuleRecordCallers.add(recordRead.callerSourceValueId);
+      if (!recordRead.optionalMemberValueIds) {
+        usedRequiredModuleRecordCallers.add(recordRead.callerSourceValueId);
+        if (recordRead.directNumericIterationValueId) usedRequiredModuleRecordCallers.add(recordRead.directNumericIterationValueId);
+      }
       moduleRecordIterationAuthority.push({
         elementId: entry.runtimeElementId, ownerId: moduleOwnerIdFor(context.path, body.statementId),
         iterationBindingId: iteration.id, parameterValueId: iterationSourceValueId,
@@ -9835,7 +9786,7 @@ export const compileModuleScalarRuntime = ({
       });
     }
     materializedForGroupCollectionSourcesByElementId.set(entry.runtimeElementId, {
-      iterationSourceValueId,
+      iterationSourceValueId: recordRead?.directNumericIterationValueId ?? iterationSourceValueId,
       iterationSourceOrder: executionPositionForValue(context.path, sourceStatementIndex),
       iterationElementValueType: wholeRecordNominal ?? valueType.elementType,
       ...(fields && typeIdentity ? { iterationRecordProjection: { typeIdentity, fields, ...(recordRead?.optionalMemberValueIds ? { optionalMemberValueIds: recordRead.optionalMemberValueIds } : {}) } } : {}),

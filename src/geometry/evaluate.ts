@@ -35,6 +35,7 @@ import {
   isLineLikeElement,
   isContainerElement,
   elementTypesWithoutOwnDrawableGeometry,
+  directNumericRecordIterationValueIdFor,
   moduleRecordCollectionBinderFieldIdForPath,
   elementDisplayName
 } from "@nuinuicad/nui-language";
@@ -3002,18 +3003,25 @@ export const evaluateElements = (
             )
           );
         }
-      const collection = options.scalarProgram?.collectionValues?.find((candidate) =>
+        const collections = options.scalarProgram?.collectionValues;
+        const collection = collections?.find((candidate) =>
           candidate.valueId === forGroupElement.iterationSourceValueId
         );
         const resolveCollectionRecordField = scalarBindingResolver?.resolveCollectionRecordField;
         const recordProjection = forGroupElement.iterationRecordProjection;
-        const moduleRecordSource = recordProjection && collection?.kind === "alias"
-          ? options.bindingVersions?.moduleRecordIterationAuthority?.find(authority =>
-            authority.elementId === element.id && authority.parameterValueId === collection.valueId &&
-            authority.callerSourceValueId === collection.targetValueId && authority.typeIdentity === recordProjection.typeIdentity)
+        const moduleRecordSource = recordProjection && options.bindingVersions?.moduleRecordIterationAuthority?.find(authority => {
+          if (authority.elementId !== element.id || authority.typeIdentity !== recordProjection.typeIdentity) return false;
+          const parameter = collections?.find(candidate => candidate.valueId === authority.parameterValueId);
+          return parameter?.kind === "alias" && parameter.targetValueId === authority.callerSourceValueId &&
+            (collection?.valueId === parameter.valueId ||
+              (!forGroupElement.carries?.length && !recordProjection.optionalMemberValueIds &&
+                collection?.valueId === directNumericRecordIterationValueIdFor(authority.callerSourceValueId)));
+        });
+        const moduleRecordValueId = moduleRecordSource
+          ? (collection?.valueId === moduleRecordSource.parameterValueId ? moduleRecordSource.callerSourceValueId : collection?.valueId)
           : undefined;
-        const recordCollection = moduleRecordSource
-          ? options.scalarProgram?.collectionValues?.find(candidate => candidate.valueId === moduleRecordSource.callerSourceValueId)
+        const recordCollection = moduleRecordValueId
+          ? collections?.find(candidate => candidate.valueId === moduleRecordValueId)
           : collection;
         const optionalIds = recordProjection?.optionalMemberValueIds;
         if (recordProjection && optionalIds && optionalIds.length === length) {
@@ -3032,9 +3040,9 @@ export const evaluateElements = (
           const recordMembers = iterationValues.map((index) => {
             const member = recordCollection.members[index];
             if (!member || member.kind !== "record") return new Map<BindingId, ScalarEvaluation>();
-            if (moduleRecordSource && recordProjection) {
+            if (moduleRecordValueId && recordProjection) {
               return new Map(recordProjection.fields.map(field => [field.bindingId, resolveCollectionRecordField(
-                moduleRecordSource.callerSourceValueId, index, field, sourceOrder
+                moduleRecordValueId, index, field, sourceOrder
               )] as const));
             }
             return new Map(member.fields.map((field) => [
