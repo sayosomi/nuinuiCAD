@@ -41870,6 +41870,8 @@ describe("#2860 registered typed instance completion", () => {
     ...cases(["empty", "prefix", "suffix", "before dot", "before existing member", "after dot", "member", "member middle", "valid"]),
     ...cases(["prefix", "after dot", "member"], false),
     ...cases(["prefix", "member"], true, "module"),
+    ...cases(["prefix", "member"], true, "root"),
+    ...cases(["Japanese prefix", "Japanese middle", "Japanese member", "Japanese stale member", "Japanese forward member"]),
     ...cases([
       "forward", "scope", "duplicate", "shadow", "wrong type", "private only", "expression", "stale saved", "stale member",
       "stale source", "scalar prefix", "scalar member", "point prefix", "point member", "forward member", "scope member",
@@ -41882,19 +41884,24 @@ describe("#2860 registered typed instance completion", () => {
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     const insideModule = scope === "module";
+    const atRoot = scope === "root";
+    const japanese = mode.startsWith("Japanese ");
+    const instanceName = japanese ? "前・身頃" : "Front";
     const scalar = mode.startsWith("scalar");
     const point = mode.startsWith("point");
     const argument = scalar ? "count" : point ? "anchor" : "outline";
     const tokenByMode: Record<string, string> = {
       empty: "|", suffix: "Fro|nt", "before dot": "Fro|nt.", "before existing member": "Fro|nt.Upper",
       "after dot": "Front.|", member: "Front.U|", "member middle": "Front.Up|per", valid: "Front.Upper|",
+      "Japanese prefix": "前・|", "Japanese middle": "前|・身頃", "Japanese member": "前・身頃.U|pper",
+      "Japanese stale member": "前・身頃.U|", "Japanese forward member": "前・身頃.U|",
       expression: "Fro| + 1", "stale member": "Front.U|", "scalar member": "Front.Sc|", "point member": "Front.K|",
       "forward member": "Front.U|", "scope member": "Front.U|", "shadow member": "Front.U|",
       "wrong type member": "Front.P|", "private only member": "Front.N|", "incompatible existing member": "Fro|nt.Knot"
     };
     const reference = tokenByMode[mode] ?? "Fro|";
     const producer = mode.startsWith("wrong type") ? "PointOnly" : mode.startsWith("private only") ? "PrivateOnly" : "Piece";
-    const front = `  instance Front = ${saved ? "lib::" : ""}${producer}()`;
+    const front = `  instance ${instanceName} = ${saved ? "lib::" : ""}${producer}()`;
     const back = `  instance Back = Consumer(${argument}: ${reference}, size: 5) // preserve`;
     const placedFront = mode.startsWith("scope") ? ["  group One {", front, "  }"] : [front];
     const placedBack = mode.startsWith("shadow") ? ["  group Shadow {", "    point Front = coordinate(x: 5, y: 6)", back, "  }"] : [back];
@@ -41904,9 +41911,9 @@ describe("#2860 registered typed instance completion", () => {
     const fixture = [
       "nui 1", ...(saved ? ['import "./library.nui" as lib'] : definitions),
       ...consumer, "}",
-      ...(insideModule ? ["module Wrapper() {", "  group Work {"] : ["example {"]),
-      ...(mode.startsWith("forward") ? [back, front] : [...placedFront, ...(mode === "duplicate" ? [front] : []), ...placedBack]),
-      ...(insideModule ? ["  }", "}", "example {", "  instance Show = Wrapper()", "}"] : ["}"]),
+      ...(insideModule ? ["module Wrapper() {", "  group Work {"] : atRoot ? [] : ["example {"]),
+      ...(mode.startsWith("forward") || mode === "Japanese forward member" ? [back, front] : [...placedFront, ...(mode === "duplicate" ? [front] : []), ...placedBack]),
+      ...(insideModule ? ["  }", "}", "example {", "  instance Show = Wrapper()", "}"] : atRoot ? [] : ["}"]),
       ""
     ].join("\n");
     const offset = fixture.indexOf("|");
@@ -41942,7 +41949,7 @@ describe("#2860 registered typed instance completion", () => {
           return captured;
         });
       }
-      if (mode === "stale saved" || mode === "stale member") {
+      if (mode === "stale saved" || mode === "stale member" || mode === "Japanese stale member") {
         await writeFile(dependency, library.replace("export { Upper, Lower, Knot, Scale }", "export { Knot }"));
       }
       const provider = mocks.completionRegistrations[0]!.provider as vscode.CompletionItemProvider;
@@ -41956,10 +41963,13 @@ describe("#2860 registered typed instance completion", () => {
       const items = await run(offset, mode === "after dot" ? "." : undefined);
       const nameOf = (item: vscode.CompletionItem) => typeof item.label === "string" ? item.label : item.label.label;
       const names = items.map(nameOf);
-      const heads = items.filter(item => nameOf(item) === "Front.");
+      const heads = items.filter(item => nameOf(item) === `${instanceName}.`);
       const memberItems = items.filter(item => exposedLabels.includes(nameOf(item)));
-      const headModes = ["empty", "prefix", "suffix", "before dot", "before existing member", "scalar prefix", "point prefix"];
-      const memberModes = ["after dot", "member", "member middle", "valid", "scalar member", "point member"];
+      const headModes = [
+        "empty", "prefix", "suffix", "before dot", "before existing member", "scalar prefix", "point prefix",
+        "Japanese prefix", "Japanese middle"
+      ];
+      const memberModes = ["after dot", "member", "member middle", "valid", "scalar member", "point member", "Japanese member"];
       const edit = (item: vscode.CompletionItem, text: string) => {
         const range = item.range as vscode.Range;
         const from = doc.offsetAt(range.start);
@@ -41968,14 +41978,16 @@ describe("#2860 registered typed instance completion", () => {
         const insertion = String(item.insertText);
         return { from, to, insertion, updated: text.slice(0, from) + insertion + text.slice(to) };
       };
-      if (headModes.includes(mode)) {
+      if (!atRoot && headModes.includes(mode)) {
         expect(heads).toHaveLength(1);
         const result = edit(heads[0]!, source);
         const hasDot = mode.startsWith("before ");
-        expect(source.slice(result.from, result.to)).toBe(mode === "empty" ? "" : mode === "suffix" || hasDot ? "Front" : "Fro");
-        expect(result.insertion).toBe(hasDot ? "Front" : "Front.");
+        const expectedRange = japanese ? (mode === "Japanese middle" ? instanceName : "前・") :
+          mode === "empty" ? "" : mode === "suffix" || hasDot ? instanceName : "Fro";
+        expect(source.slice(result.from, result.to)).toBe(expectedRange);
+        expect(result.insertion).toBe(hasDot ? instanceName : `${instanceName}.`);
         const preservedMember = mode === "before existing member" ? "Upper" : "";
-        expect(result.updated).toContain(`Consumer(${argument}: Front.${preservedMember}, size: 5) // preserve`);
+        expect(result.updated).toContain(`Consumer(${argument}: ${instanceName}.${preservedMember}, size: 5) // preserve`);
         if (mode === "prefix" && !insideModule && saved) {
           updateEditorSource(result.updated);
           const followups = await run(result.from + result.insertion.length, ".");
@@ -41991,7 +42003,7 @@ describe("#2860 registered typed instance completion", () => {
         expect(memberItems.map(nameOf).sort()).toEqual(scalar ? ["Scale"] : point ? ["Knot"] : ["Lower", "Upper"]);
         const chosen = scalar ? "Scale" : point ? "Knot" : "Upper";
         const result = edit(memberItems.find(item => nameOf(item) === chosen)!, source);
-        expect(result.updated).toContain(`Consumer(${argument}: Front.${chosen}, size: 5) // preserve`);
+        expect(result.updated).toContain(`Consumer(${argument}: ${instanceName}.${chosen}, size: 5) // preserve`);
         if (mode === "valid") expect(snapshot?.compiled.document).toBeTruthy();
       } else {
         if (mode === "stale source") expect(changedAfterCapture).toBe(true);

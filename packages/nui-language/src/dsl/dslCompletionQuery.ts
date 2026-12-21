@@ -38,7 +38,10 @@ import {
   type SourceRevision,
   type SourceSnapshot
 } from "./logicalStatementSourceMap";
-import { parseDslReferenceToken, parseDslSourceReferenceAt, formatDslReferencePath, type DslReferencePath } from "./dslReferenceTokens";
+import {
+  isSingleAuthoredReferenceName, parseDslReferenceToken, parseDslSourceReferenceAt,
+  formatDslReferencePath, type DslReferencePath
+} from "./dslReferenceTokens";
 import {
   resolveSourceLexicalPath,
   resolveAuthoredSourceGeometryDeclaration,
@@ -50,6 +53,7 @@ import {
 } from "./sourceLexicalNamespaceIndex";
 import {
   moduleCompletionCandidates,
+  isStaticModuleArgumentCompletionOwner,
   moduleGeometryEndpointCandidates,
   moduleGeometryPropertyCandidates,
   moduleAuthoredGeometryMemberNumericProperties,
@@ -150,7 +154,7 @@ export type DslCompletionCandidate = {
   identity?: string;
   documentation?: ModuleDocumentation;
   /** A typed Module argument's public-member qualifier, not a complete value. */
-  moduleArgumentInstanceHead?: true;
+  moduleArgumentInstanceHead?: { receiverEnd: number };
   /** Authored construction inputs are source-only, not evaluated properties. */
   authoredNumericInput?: "namespace" | "argument";
   /** Canonical source spelling when a semantic label requires quoting or qualification. */
@@ -195,6 +199,8 @@ export type DslCompletionQueryResult = {
   context: Exclude<DslCompletionContext, null>;
   category: Exclude<DslCompletionContext, null>["kind"];
   replacementRange: DslCompletionRange;
+  /** A host must recheck its saved graph before publishing these Module arguments. */
+  requireCurrentSavedGraph?: true;
   candidates: readonly DslCompletionCandidate[];
 };
 
@@ -444,7 +450,7 @@ const moduleCandidate = (candidate: ModuleCompletionCandidate): DslCompletionCan
   ...(candidate.detail ? { detail: candidate.detail } : {}),
   ...(candidate.identity ? { identity: candidate.identity } : {}),
   ...(candidate.sourceText ? { sourceText: candidate.sourceText } : {}),
-  ...(candidate.moduleArgumentInstanceHead ? { moduleArgumentInstanceHead: true } : {})
+  ...(candidate.moduleArgumentInstanceHead ? { moduleArgumentInstanceHead: candidate.moduleArgumentInstanceHead } : {})
 });
 
 const uniqueCandidates = (candidates: readonly DslCompletionCandidate[]) => {
@@ -2543,11 +2549,15 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     // namespace outside it so only the member prefix is ranked/replaced.
     logicalRange.from += "input.".length;
   }
-  if (candidates.some(candidate => candidate.moduleArgumentInstanceHead) ||
-      candidates.some((candidate) => candidate.authoredNumericInput) ||
+  const typedHead = candidates.find(candidate => candidate.moduleArgumentInstanceHead)?.moduleArgumentInstanceHead;
+  const typedMember = context.kind === "moduleQualifiedMember" && context.authoredModuleMember &&
+    context.argumentIndex !== undefined && isSingleAuthoredReferenceName(context.qualifiedInstanceName) &&
+    compiled !== undefined && exact && isStaticModuleArgumentCompletionOwner(compiled, statementIndex);
+  if (typedHead) logicalRange.to = typedHead.receiverEnd;
+  if (!typedHead && (candidates.some((candidate) => candidate.authoredNumericInput) ||
       (context.kind === "parameter" && stagedAuthoredReferenceRoles && context.parameter.definition.kind === "lineEndpointReference") ||
       (context.kind === "elementParameter" && (context.authoredGeometrySelectors || context.authoredMemberAccess)) ||
-      (context.kind === "moduleQualifiedMember" && context.authoredModuleMember)) {
+      (context.kind === "moduleQualifiedMember" && context.authoredModuleMember))) {
     // The prefix ends at the caret for candidate selection. Applying the
     // candidate replaces the rest of that identifier, not adjacent syntax.
     const suffix = input.lineText.slice(logicalRange.to).match(/^[\p{L}\p{N}_]+/u)?.[0];
@@ -2568,6 +2578,7 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     context,
     category: context.kind,
     replacementRange,
+    ...(typedHead || typedMember ? { requireCurrentSavedGraph: true } : {}),
     candidates: uniqueCandidates(candidates)
   };
 };

@@ -178,11 +178,7 @@ export const createNuiCompletionProvider = (
         position: normalizedOffsetAt(querySource.normalizedSource, position),
         semantic: snapshot
       });
-      const typedMember = result?.context.kind === "moduleQualifiedMember" &&
-        result.context.authoredModuleMember && result.context.argumentIndex !== undefined &&
-        /^[\p{L}\p{N}_]+$/u.test(result.context.qualifiedInstanceName);
-      const typedHead = result?.candidates.some(candidate => candidate.moduleArgumentInstanceHead);
-      if ((typedMember || typedHead) && !(await snapshot.verifyCurrentGraph())) return [];
+      if (result?.requireCurrentSavedGraph && !(await snapshot.verifyCurrentGraph())) return [];
       return sourceIsCurrent() ? projectResult(querySource, result) : [];
     });
   }

@@ -23,7 +23,10 @@ import {
 } from "./moduleSemanticTypes";
 import { scopeChain, type ScopeId } from "../scalars/lexicalScopeIndex";
 import { scanCallArgs, type ScannedArg } from "./dslArgScanner";
-import { formatDslReferencePath, parseDslReferenceToken, parseDslSourceReference } from "./dslReferenceTokens";
+import {
+  formatDslReferencePath, isSingleAuthoredReferenceName, parseDslReferenceToken,
+  parseDslSourceReference, parseDslSourceReferenceAt
+} from "./dslReferenceTokens";
 import {
   isModuleGeometryInterfaceAssignable,
   moduleGeometryInterfaceTypeOf,
@@ -95,7 +98,7 @@ export type ModuleCompletionCandidate = {
   detail?: string;
   identity?: string;
   /** Instance qualifier admitted by a typed Module argument. */
-  moduleArgumentInstanceHead?: true;
+  moduleArgumentInstanceHead?: { receiverEnd: number };
   /** Canonical source spelling for a distinct marker or qualifier. */
   sourceText?: string;
 };
@@ -1474,10 +1477,12 @@ const moduleScalarExpectedType = (
   return context?.kind === "operand" ? context.expectedType ?? rootType : rootType;
 };
 
-const isStaticModuleArgumentCompletionOwner = (compiled: CompiledDslDocument, statementIndex: number) => {
-  for (let edge = compiled.statements[statementIndex]?.enclosing; edge;) {
+export const isStaticModuleArgumentCompletionOwner = (compiled: CompiledDslDocument, statementIndex: number) => {
+  const enclosing = compiled.statements[statementIndex]?.enclosing;
+  if (!enclosing) return false;
+  for (let edge: typeof enclosing | null = enclosing; edge;) {
     if (edge.branch !== "then") return false;
-    const parent = compiled.statements[edge.statementIndex];
+    const parent: (typeof compiled.statements)[number] | undefined = compiled.statements[edge.statementIndex];
     if (parent?.kind === "moduleDefinition" || parent?.kind === "example") return !parent.enclosing;
     if (parent?.kind !== "group") return false;
     edge = parent.enclosing;
@@ -1505,9 +1510,27 @@ const moduleArgumentInstanceHeads = (
   const span = request.argumentValueSpan;
   const text = request.liveStatementText;
   if (!span || text === undefined || !isStaticModuleArgumentCompletionOwner(compiled, statementIndex)) return [];
-  // Do not replace a receiver inside an expression, selector, or scoped path.
-  const form = /^([\p{L}\p{N}_]*)(\.([\p{L}\p{N}_]*))?(?=\s*(?:[,)]|$))/u.exec(text.slice(span.start));
-  if (!form || span.end > span.start + form[1]!.length) return [];
+  const value = liveArguments(request)?.[argumentIndex]?.valueSpan;
+  if (!value) return [];
+  // Complete one bare receiver in a whole argument, not an arbitrary
+  // expression. Use the regular Source grammar, including its full names.
+  let receiverEnd = span.start;
+  let tail: string | null = null;
+  if (value.start !== value.end) {
+    if (span.start !== value.start) return [];
+    const parsed = parseDslSourceReferenceAt(text, value.start, value.end, {
+      rolePostfix: true, allowIncompleteProperty: true
+    });
+    if (parsed.kind !== "valid" || parsed.end !== value.end) return [];
+    const ref = parsed.reference;
+    if (ref.path.absolute || ref.path.moduleBody || ref.path.segments.length !== 1) return [];
+    const postfix = ref.postfix ?? [];
+    const suffix = postfix[0];
+    if (postfix.length > 1 || (suffix && (suffix.kind !== "member" || suffix.optional))) return [];
+    receiverEnd = ref.pathRange.end;
+    tail = suffix?.kind === "member" ? suffix.name : null;
+  }
+  if (span.end > receiverEnd) return [];
   const prefix = text.slice(span.start, span.end).toLowerCase();
   const names = new Set(compiled.sourceLexicalNamespace?.allDeclarations
     .filter(entry => entry.kind === "moduleInstance" && entry.name.toLowerCase().startsWith(prefix))
@@ -1524,10 +1547,10 @@ const moduleArgumentInstanceHeads = (
     });
     // Reuse the member query's type and visibility rules. Keep a typed member
     // suffix in place rather than replacing it with a second qualification.
-    if (!members.length || (form[3] && !members.some(member => member.label.startsWith(form[3]!)))) continue;
+    if (!members.length || (tail && !members.some(member => member.label.startsWith(tail)))) continue;
     results.push({
-      kind: "module", label: name + ".", sourceText: form[2] ? name : name + ".",
-      identity: declaration.statementId, moduleArgumentInstanceHead: true
+      kind: "module", label: name + ".", sourceText: tail === null ? name + "." : name,
+      identity: declaration.statementId, moduleArgumentInstanceHead: { receiverEnd }
     });
   }
   return results;
@@ -1795,7 +1818,8 @@ const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementInde
   // Bare instance heads and their continuation must agree on the same
   // lexical instance. Qualified receiver forms have their own resolution.
   if (request.argumentIndex !== undefined && request.authoredModuleMember && request.qualifiedInstanceName &&
-      /^[\p{L}\p{N}_]+$/u.test(request.qualifiedInstanceName) &&
+      isStaticModuleArgumentCompletionOwner(compiled, statementIndex) &&
+      isSingleAuthoredReferenceName(request.qualifiedInstanceName) &&
       !priorArgumentInstance(compiled, statementIndex, request.qualifiedInstanceName, request)) return [];
   const context = qualifiedMemberContextAt(compiled, statementIndex, request);
   const semanticInstanceStatementId = context?.instanceStatementId ?? stableQualifiedInstanceIdAt(compiled, statementIndex, request);
