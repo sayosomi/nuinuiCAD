@@ -19,7 +19,7 @@ import type { ParseDslResult } from "./dslTypes";
 const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
   const root = context.documentFor(context.rootDocumentId);
   if (!root) return [];
-  const result: { consumer: string; producer: string; key: string }[] = [];
+  const result: { consumer: string; producer: string; key: string; readsOwnFinalGeometry: boolean }[] = [];
   const add = (consumer: string, sites: readonly ModuleGeometryReferenceSite[]) => {
     for (const site of sites) {
       if (site.runtimeOnly || !site.reference.target || site.reference.resolution !== "resolved") continue;
@@ -28,8 +28,11 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
       if (target.kind !== "sourceGeometry" || target.identity?.documentId !== context.rootDocumentId ||
           root.statementIdByStatementIndex.get(target.statementIndex) !== target.identity.localIdentity) continue;
       const producer = target.identity.localIdentity;
-      result.push({ consumer, producer, key: JSON.stringify([consumer, producer, site.parameterKey, site.span,
-        target.category, target.stagePath, resolved.pointKey]) });
+      result.push({
+        consumer, producer,
+        key: JSON.stringify([consumer, producer, site.parameterKey, site.span, target.category, target.stagePath, resolved.pointKey]),
+        readsOwnFinalGeometry: consumer === producer && target.stagePath?.length === 1 && target.stagePath[0] === "final"
+      });
     }
   };
   for (const [consumer, sites] of root.moduleSemanticAnalysis.rootGeometryReferencesByStatementId) add(consumer, sites);
@@ -39,6 +42,30 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
     }
   }
   return result;
+};
+
+/** Projection may hide a real inter-statement cycle by deleting all its
+ * statements. Check the authored graph before deletion, without omission
+ * links and without interpreting same-statement stage edges as recursion. */
+const hasDraftDependencyCycle = (excluded: ReadonlySet<string>, consumers: ReadonlyMap<string, ReadonlySet<string>>) => {
+  const incoming = new Map([...excluded].map(id => [id, 0]));
+  for (const producer of excluded) {
+    for (const consumer of consumers.get(producer) ?? []) {
+      const count = incoming.get(consumer);
+      if (consumer !== producer && count !== undefined) incoming.set(consumer, count + 1);
+    }
+  }
+  const ready = [...excluded].filter(id => incoming.get(id) === 0);
+  for (let index = 0; index < ready.length; index++) {
+    const producer = ready[index]!;
+    for (const consumer of consumers.get(producer) ?? []) {
+      const count = incoming.get(consumer);
+      if (consumer === producer || count === undefined) continue;
+      incoming.set(consumer, count - 1);
+      if (count === 1) ready.push(consumer);
+    }
+  }
+  return ready.length !== excluded.size;
 };
 
 type ScalarClosure = {
@@ -204,6 +231,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const seeds = new Set<string>();
   const authoredExampleSlots = new Set<number>();
   const copySeeds = new Set<number>();
+  const ordinarySeedDefinitions = new Set<number>();
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number; allowsScalarMarkerDiagnostic: boolean }[] = [];
@@ -233,19 +261,31 @@ export const projectGraphUnassignedReferenceDraft = (
       } else {
         seeds.add(id);
         if (statement.kind === "extract" && statement.declaration === "transformCopy") copySeeds.add(index);
+        if (statement.kind === "element" && !statement.exported && !statement.extractPart) {
+          const owner = authoredReferenceSlotOwnerFor(authored.statements, statement);
+          if (owner?.kind === "module") ordinarySeedDefinitions.add(owner.definitionIndex);
+        }
       }
       markerRanges.push(...markers.map(marker => ({ ...marker.range,
         allowsScalarMarkerDiagnostic: !!angle || !!marker.examplePathDistance || marker.structuredSlot?.field === "lengthReceiver" })));
     }
   }
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
-  if (copySeeds.size) {
+  // A complete copy can transitively read an ordinary incomplete Module
+  // drawable. Index its exact head/parts before building the closure, even
+  // when the copy itself contributes no marker.
+  if (copySeeds.size || ordinarySeedDefinitions.size) {
     const publishedMembers = new Map<number, { id: string; ordinal: number; name: string }[]>();
     for (const [index, statement] of authored.statements.entries()) {
       if (statement.kind !== "element" || statement.extractPart?.declaration !== "transformCopy") continue;
       const id = oldIds.get(index);
       if (!id) continue;
       const { declarationIndex, partIndex } = statement.extractPart;
+      const head = authored.statements[declarationIndex];
+      if (head?.kind !== "extract" || head.declaration !== "transformCopy" ||
+          statement.enclosing?.statementIndex !== declarationIndex || statement.enclosing.branch !== "then" ||
+          statement.sourceRevision !== head.sourceRevision || statement.documentRange.from !== head.documentRange.from ||
+          statement.documentRange.to !== head.documentRange.to) continue;
       const entries = publishedMembers.get(declarationIndex) ?? [];
       entries.push({ id, ordinal: partIndex, name: statement.name });
       publishedMembers.set(declarationIndex, entries);
@@ -257,6 +297,10 @@ export const projectGraphUnassignedReferenceDraft = (
           new Set(members.map(member => member.ordinal)).size !== members.length ||
           new Set(members.map(member => member.id)).size !== members.length ||
           members.some(member => owner.parts[member.ordinal]?.name !== member.name || copyMembers.has(member.id))) continue;
+      if (!copySeeds.size) {
+        const scope = authoredReferenceSlotOwnerFor(authored.statements, owner);
+        if (scope?.kind !== "module" || !ordinarySeedDefinitions.has(scope.definitionIndex)) continue;
+      }
       const ids = members.map(member => member.id);
       ids.forEach(member => copyMembers.add(member));
       copyOwners.set(index, { id, members: ids });
@@ -358,11 +402,14 @@ export const projectGraphUnassignedReferenceDraft = (
   // A reached copy consumes its authored inputs once and publishes all
   // parts together. If any canonical member enters the closure, omit the
   // head and all its siblings; independent same-named heads have other IDs.
+  const copyOmissions = new Map<string, readonly string[]>();
   for (const { id, members } of copyOwners.values()) {
-    for (const member of members) {
-      link(id, member);
-      link(member, id);
-    }
+    copyOmissions.set(id, members);
+    for (const member of members) copyOmissions.set(member, [id]);
+  }
+  function* downstreamForOmission(producer: string) {
+    yield* consumers.get(producer) ?? [];
+    yield* copyOmissions.get(producer) ?? [];
   }
 
   for (const {id,members} of extractOwners.values()) for (const member of members) link(id,member);
@@ -373,7 +420,7 @@ export const projectGraphUnassignedReferenceDraft = (
     const reach = (seed: string) => {
       const closure = new Set([seed]);
       for (const producer of closure) {
-        for (const consumer of consumers.get(producer) ?? []) closure.add(consumer);
+        for (const consumer of downstreamForOmission(producer)) closure.add(consumer);
       }
       return closure;
     };
@@ -466,13 +513,20 @@ export const projectGraphUnassignedReferenceDraft = (
   const excluded = seeds;
   const queue = [...seeds];
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
-    for (const consumer of consumers.get(queue[cursor]!) ?? []) {
+    for (const consumer of downstreamForOmission(queue[cursor]!)) {
       if (!consumer) return;
       if (!excluded.has(consumer)) {
         excluded.add(consumer);
         queue.push(consumer);
       }
     }
+  }
+  if (ordinarySeedDefinitions.size && [...copyOwners].some(([index, copy]) =>
+      !copySeeds.has(index) && excluded.has(copy.id))) {
+    // A resolved authored read of the statement's own final geometry is a
+    // true self-cycle, unlike internal typed edges between its stages.
+    if (authoredEdges.some(edge => edge.readsOwnFinalGeometry && excluded.has(edge.consumer)) ||
+        hasDraftDependencyCycle(excluded, consumers)) return;
   }
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
   const indexById = root.statementMap.statementIndexByStatementId;
