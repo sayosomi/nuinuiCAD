@@ -279,3 +279,67 @@ it("#2246 rejects Enter if the wrapping heading hides the first candidate line",
   await waitFor(() => expect(onCancel).toHaveBeenCalled());
   expect(row.closest("[data-canvas-reference-array]")).not.toHaveAttribute("data-array-preview-presented");
 });
+
+it("#2803 keeps one live ordinary graph proof on equal preparation rerender", async () => {
+  const post = vi.fn<(message: CanvasReferenceCopyFromWebview) => void>();
+  const current = () => true;
+  const collectBatch = () => null;
+  const uri = "file:///pattern.nui";
+  const preparation: CanvasReferenceCopyPreparation = {
+    identity: {
+      incarnationId: "incarnation", documentVersion: 1, hostDocumentUri: uri,
+      normalizedSource: "nui 1", runtimeElementId: "the-selected-line",
+      graph: {
+        rootDocumentId: uri, graphRevision: 1, sourceRevision: 1, evaluationRequestId: 1,
+        sourceDocumentId: uri, instancePath: []
+      }
+    },
+    hiddenLayerIds: new Set(), ordinarySelectionEpoch: 1
+  };
+  const { result, rerender } = renderHook(({ selection }: { selection: CanvasReferenceCopyPreparation }) =>
+    useVSCodeCanvasReferenceCopy({
+      preparation: selection, collectBatch, incarnationId: "incarnation", post,
+      isCurrent: current, popupFits: current
+    }), { initialProps: { selection: preparation } });
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  const first = post.mock.calls[0]![0];
+  if (first.type !== "canvasReferenceCopyProof" || !first.identity) throw Error("Expected a real proof");
+  act(() => result.current.receive({ type: "canvasReferenceCopyProofResult", generation: first.generation, leaves }));
+  expect(result.current.available?.generation).toBe(first.generation);
+  await act(async () => {
+    rerender({ selection: { ...preparation, identity: { ...preparation.identity, graph: { ...preparation.identity.graph!, instancePath: [] } },
+      hiddenLayerIds: new Set() } });
+  });
+  expect(post.mock.calls.map(([m]) => m.type === "canvasReferenceCopyProof" ?
+    [m.generation, m.identity?.runtimeElementId ?? null] : m.type))
+    .toEqual([[first.generation, "the-selected-line"]]);
+  expect(result.current.available?.generation).toBe(first.generation);
+
+  // A genuine reselect can end on the same ID and graph; it must not keep
+  // the first generation's authority.
+  await act(async () => { rerender({ selection: { ...preparation, ordinarySelectionEpoch: 2 } }); });
+  expect(post.mock.calls.map(([m]) => m.type === "canvasReferenceCopyProof" ?
+    [m.generation, m.identity?.runtimeElementId ?? null] : m.type))
+    .toEqual([[first.generation, "the-selected-line"], [first.generation + 1, null], [first.generation + 2, "the-selected-line"]]);
+  expect(result.current.available).toBeNull();
+  act(() => result.current.receive({ type: "canvasReferenceCopyProofResult", generation: first.generation, leaves }));
+  expect(result.current.available).toBeNull();
+
+  const nextSelection = { ...preparation, ordinarySelectionEpoch: 2 };
+  let lastGeneration = first.generation + 2;
+  for (const selection of [
+    { ...nextSelection, hiddenLayerIds: new Set(["newly-hidden"]) },
+    { ...nextSelection, hiddenLayerIds: new Set(["newly-hidden"]), identity: {
+      ...nextSelection.identity, graph: { ...nextSelection.identity.graph!, evaluationRequestId: 2 }
+    } }
+  ]) {
+    act(() => result.current.receive({ type: "canvasReferenceCopyProofResult", generation: lastGeneration, leaves }));
+    expect(result.current.available?.generation).toBe(lastGeneration);
+    await act(async () => { rerender({ selection }); });
+    expect(post.mock.calls.slice(-2).map(([m]) => m.type === "canvasReferenceCopyProof" ?
+      [m.generation, m.identity?.runtimeElementId ?? null] : m.type))
+      .toEqual([[lastGeneration + 1, null], [lastGeneration + 2, "the-selected-line"]]);
+    expect(result.current.available).toBeNull();
+    lastGeneration += 2;
+  }
+});

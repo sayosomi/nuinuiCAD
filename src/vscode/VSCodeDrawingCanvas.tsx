@@ -16,7 +16,7 @@ import {
   generatedCanvasReferenceName, generatedCanvasReferenceRoots,
   referencePickCandidateForSelectedElement, referencePickCandidateForSelectedGeneratedOccurrence
 } from "../model/referencePickCandidates";
-import { canvasReferenceArrayPreviewIsReadable, canvasReferenceCopyPopupFits, sameLiveGeneratedCopyAuthority, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
+import { canvasReferenceArrayPreviewIsReadable, canvasReferenceCopyPopupFits, sameRetainableCopyAuthority, useVSCodeCanvasReferenceCopy, type CanvasReferenceCopyPreparation } from "./useVSCodeCanvasReferenceCopy";
 import { VSCodeCanvasReferenceCopyPopup } from "./VSCodeCanvasReferenceCopyPopup";
 import { CanvasOverlapCandidateMenu } from "../components/CanvasOverlapCandidateMenu";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
@@ -1577,9 +1577,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const [ordinaryCopySelectionEpoch, advanceOrdinaryCopySelectionEpoch] = useState(0);
     const currentCopyPreparation = useMemo(() => {
       // A new selection lifetime invalidates the memo even if the ID returned.
-      void ordinaryCopySelectionEpoch;
-      return ordinaryCopySelectionId === null ? null : prepareOrdinaryCopy(ordinaryCopySelectionId);
-    }, [prepareOrdinaryCopy, ordinaryCopySelectionId, ordinaryCopySelectionEpoch]);
+      const prepared = ordinaryCopySelectionId === null ? null : prepareOrdinaryCopy(ordinaryCopySelectionId);
+      return prepared?.identity.graph && !draftCopyFrameCurrent
+        ? { ...prepared, ordinarySelectionEpoch: ordinaryCopySelectionEpoch }
+        : prepared;
+    }, [prepareOrdinaryCopy, ordinaryCopySelectionId, ordinaryCopySelectionEpoch, draftCopyFrameCurrent]);
     const selectedGeneratedOccurrence = generatedSelectionSubject.kind === "generated" && generatedHighlight !== null
       ? generatedSelectionSubject : null;
     // Layer controls can become ready without changing the generated-selection
@@ -1792,7 +1794,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     const copySelectionIsCurrent = useCallback((prepared: CanvasReferenceCopyPreparation) => {
       const currentPreparation = copyPreparationRef.current;
       if ((!prepared.batch && currentPreparation?.identity !== prepared.identity &&
-          (!currentPreparation || !sameLiveGeneratedCopyAuthority(prepared, currentPreparation))) ||
+          (!currentPreparation || !sameRetainableCopyAuthority(prepared, currentPreparation))) ||
         !drawingCanvasRef.current?.isCanvasReferenceCopyReady?.() ||
         referencePickActiveRef.current || !isCanvasReferenceCopyAuthorityCurrent?.(prepared.identity)) return false;
       const ui = useCadUiStore.getState();

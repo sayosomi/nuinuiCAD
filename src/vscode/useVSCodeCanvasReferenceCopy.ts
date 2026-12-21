@@ -19,6 +19,8 @@ export type CanvasReferenceCopyPreparation = {
   displayName?: string;
   localUnsupported?: true;
   generatedVisibilityToken?: object;
+  /** Local selection lifetime for a verified ordinary graph proof. */
+  ordinarySelectionEpoch?: number;
   localPrivateModule?: true;
   graphPrivateTemplateId?: string;
 };
@@ -51,6 +53,29 @@ export const sameLiveGeneratedCopyAuthority = (
   return shallow(leftGeneratedKey, rightGeneratedKey) && leftOccurrencePath.length === rightOccurrencePath.length &&
     leftOccurrencePath.every((step, i) => shallow(step, rightOccurrencePath[i]));
 };
+
+/** Equal ordinary graph wrappers do not start a new selection lifetime. */
+const sameLiveOrdinaryCopyAuthority = (
+  left: CanvasReferenceCopyPreparation, right: CanvasReferenceCopyPreparation
+): boolean => {
+  const { graph: leftGraph, ...leftIdentity } = left.identity;
+  const { graph: rightGraph, ...rightIdentity } = right.identity;
+  const ordinary = (value: CanvasReferenceCopyPreparation) => value.ordinarySelectionEpoch !== undefined &&
+    !value.batch && !value.generatedVisibilityToken && !value.localLeaves && !value.displayName &&
+    !value.localUnsupported && !value.localPrivateModule && !value.graphPrivateTemplateId &&
+    value.presentationElementId === undefined && !value.identity.generated && !value.identity.staleGraph &&
+    !value.identity.localGraph && !value.identity.localExample && value.identity.batchSelectionGeneration === undefined;
+  if (!leftGraph || !rightGraph || !ordinary(left) || !ordinary(right) ||
+      left.ordinarySelectionEpoch !== right.ordinarySelectionEpoch ||
+      left.layerView !== right.layerView || !shallow(left.hiddenLayerIds, right.hiddenLayerIds) ||
+      !shallow(leftIdentity, rightIdentity)) return false;
+  const { instancePath: leftInstancePath, ...leftGraphKey } = leftGraph;
+  const { instancePath: rightInstancePath, ...rightGraphKey } = rightGraph;
+  return shallow(leftGraphKey, rightGraphKey) && shallow(leftInstancePath, rightInstancePath);
+};
+
+export const sameRetainableCopyAuthority = (left: CanvasReferenceCopyPreparation, right: CanvasReferenceCopyPreparation) =>
+  sameLiveGeneratedCopyAuthority(left, right) || sameLiveOrdinaryCopyAuthority(left, right);
 
 export const canvasReferenceCopyPopupFits = (viewport: ViewportSize, top: number, batch?: true): boolean => {
   const width = viewport.width - 2 * CANVAS_POPUP_MARGIN_PX;
@@ -211,11 +236,11 @@ export const useVSCodeCanvasReferenceCopy = ({
     nextChunk(0);
   }, [incarnationId, post, retire]);
   // Unmount or a changed transport always retires. In-place render updates
-  // retain only a still-current, equivalent verified graph-generated proof.
+  // retain only a still-current, equivalent verified graph proof.
   useLayoutEffect(() => retire, [retire]);
   useLayoutEffect(() => {
     const previous = proofRef.current;
-    if (previous && (!preparation || !sameLiveGeneratedCopyAuthority(previous, preparation) || !isCurrent(previous))) retire();
+    if (previous && (!preparation || !sameRetainableCopyAuthority(previous, preparation) || !isCurrent(previous))) retire();
   }, [isCurrent, preparation, retire]);
   useEffect(() => {
     if (!post || !preparation) return;
@@ -225,7 +250,7 @@ export const useVSCodeCanvasReferenceCopy = ({
     queueMicrotask(() => {
       if (disposed || !isCurrent(preparation)) return;
       const previous = proofRef.current;
-      if (previous && sameLiveGeneratedCopyAuthority(previous, preparation) && isCurrent(previous)) return;
+      if (previous && sameRetainableCopyAuthority(previous, preparation) && isCurrent(previous)) return;
       const next = ++generation.current;
       proofRef.current = { ...preparation, generation: next, leaves: [] };
       post({
