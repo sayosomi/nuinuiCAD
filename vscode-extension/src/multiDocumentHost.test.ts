@@ -210,7 +210,6 @@ import {
   canonicalVscodeDocumentId,
   observeVscodeMultiDocumentGraphPhases,
   VscodeMultiDocumentHost,
-  type VscodeMultiDocumentHandled,
   type VscodeMultiDocumentHostOptions,
   type VscodeMultiDocumentSemanticRootCompiler
 } from "./multiDocumentHost";
@@ -276,7 +275,7 @@ const documentFor = (
 
 const asTextDocument = (document: TestDocument): vscode.TextDocument => document;
 
-const handledValue = <T>(result: VscodeMultiDocumentHandled<T>): T => {
+const handledValue = <T>(result: { handled: false } | { handled: true; value: T }): T => {
   if (!result.handled) throw new Error("expected the active host to handle the request");
   return result.value;
 };
@@ -10132,3 +10131,93 @@ it.each([
     }
   }
 );
+
+it.each([
+  "clean", "unused", "style", "broken", "malformed", "missing", "style-drift", "broken-indirect",
+  "unreadable", "open-style", "caller"
+])("#2822 preserves exact public alias rename authority: %s", async (variant) => {
+  const library = [
+    "nui 1",
+    "export module Face() {",
+    "  point P = coordinate(x: 0, y: 0)",
+    "  export { tip: P }",
+    "}"
+  ].join("\n");
+  const facade = 'nui 1\nimport "./lib.nui" as lib\nexport lib::Face';
+  const use = (importPath: string, member = "tip") => [
+    "nui 1", `import "${importPath}" as imported`, "instance A = imported::Face()",
+    `point Q = offset(from: A.${member}, dx: 0, dy: 0)`
+  ].join("\n");
+  const badStyle = [
+    "nui 1", "style Ink {", "  fill: Missing,", "}", "line L[Ink] = segment(start: (0, 0), end: (2, 0))"
+  ].join("\n");
+  const texts = new Map([["lib.nui", library]]);
+  if (variant !== "unused") {
+    texts.set("direct.nui", use("./lib.nui"));
+    texts.set("facade.nui", facade);
+    texts.set("indirect.nui", use("./facade.nui"));
+  }
+  if (["style", "style-drift", "open-style", "caller"].includes(variant)) texts.set("bad.nui", badStyle);
+  if (variant === "broken") texts.set("bad.nui", use("./lib.nui", "unknown"));
+  if (variant === "broken-indirect") texts.set("bad.nui", use("./facade.nui", "unknown"));
+  if (variant === "malformed") texts.set("bad.nui", 'nui 1\nimport "./lib.nui');
+  if (variant === "missing") texts.set("bad.nui", 'nui 1\nimport "./missing.nui" as missing');
+  for (const [file, source] of texts) mocks.files.set(`/workspace/${file}`, encoder.encode(source));
+  const root = documentFor("/workspace/lib.nui", library);
+  const caller = variant === "caller" ? documentFor("/workspace/direct.nui", use("./lib.nui")) : undefined;
+  mocks.textDocuments = [root, ...(caller ? [caller] : []),
+    ...(variant === "open-style" ? [documentFor("/workspace/bad.nui", badStyle)] : [])];
+  mocks.findFiles.mockResolvedValue(
+    [...texts.keys(), ...(variant === "unreadable" ? ["bad.nui"] : [])].map(file => vscode.Uri.file(`/workspace/${file}`))
+  );
+  const host = createVscodeModuleMultiDocumentHost(undefined, true);
+  const read = vi.mocked(vscode.workspace.fs.readFile);
+  const readOriginal = read.getMockImplementation()!;
+  let badReads = 0;
+  read.mockImplementation(async (uri) => {
+    if (uri.fsPath === "/workspace/bad.nui") {
+      badReads += 1;
+      if (variant === "style-drift" && badReads === 2) return encoder.encode(use("./lib.nui"));
+    }
+    return readOriginal(uri);
+  });
+  host.start();
+  try {
+    const requester = caller ?? root;
+    await vi.waitFor(() => expect(latestCurrentGraphFor(requester.uri.toString())?.valid).toBe(true));
+    const provider = createNuiRenameProvider(() => createLanguageAnalysisSession(library, { stagedRootScalarReferenceRoles: true }), () => "ja");
+    const position = caller ? new vscode.Position(3, 26) : new vscode.Position(3, 12);
+    await expect(provider.prepareRename!(requester, position, undefined as never)).resolves.toMatchObject({ placeholder: "tip" });
+    const request = provider.provideRenameEdits!(requester, position, "renamed", undefined as never);
+    if (["clean", "unused", "style"].includes(variant)) {
+      const result = editsFor(await request);
+      expect(result.map(({ uri, range, newText }) =>
+        [uri.fsPath, range.start.line, range.start.character, range.end.character, newText]).sort()).toEqual([
+          ...(variant === "unused" ? [] : [
+            ["/workspace/direct.nui", 3, 25, 28, "renamed"],
+            ["/workspace/indirect.nui", 3, 25, 28, "renamed"]
+          ]),
+          ["/workspace/lib.nui", 3, 11, 14, "renamed"]
+        ]);
+      if (variant === "style") {
+        expect(badReads).toBe(2);
+        await expect(host.provideReferences(root, position, true)).resolves.toEqual({ handled: true, value: [] });
+      }
+    } else {
+      const message = {
+        caller: /名前の変更を適用できませんでした/u,
+        "style-drift": /bad\.nui.*変更がないこと/u,
+        missing: /bad\.nui.*missing\.nui/u,
+        unreadable: /bad\.nui.*参照を確認できなかった/u,
+        broken: /bad\.nui.*unknown/u,
+        "broken-indirect": /bad\.nui.*unknown/u
+      }[variant] ?? /bad\.nui.*整合性/u;
+      await expect(request).rejects.toThrow(message);
+      if (variant === "style-drift") expect(badReads).toBe(2);
+    }
+    expect(mocks.applyEdit).not.toHaveBeenCalled();
+  } finally {
+    read.mockImplementation(readOriginal);
+    host.dispose();
+  }
+});
