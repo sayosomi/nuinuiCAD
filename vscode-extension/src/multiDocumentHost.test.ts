@@ -10133,7 +10133,7 @@ it.each([
 );
 
 it.each([
-  "clean", "unused", "style", "broken", "malformed", "missing", "style-drift", "broken-indirect",
+  "clean", "unused", "style", "broken", "malformed", "missing", "style-drift", "late-drift", "broken-indirect",
   "unreadable", "open-style", "caller"
 ])("#2822 preserves exact public alias rename authority: %s", async (variant) => {
   const library = [
@@ -10157,7 +10157,7 @@ it.each([
     texts.set("facade.nui", facade);
     texts.set("indirect.nui", use("./facade.nui"));
   }
-  if (["style", "style-drift", "open-style", "caller"].includes(variant)) texts.set("bad.nui", badStyle);
+  if (["style", "style-drift", "late-drift", "open-style", "caller"].includes(variant)) texts.set("bad.nui", badStyle);
   if (variant === "broken") texts.set("bad.nui", use("./lib.nui", "unknown"));
   if (variant === "broken-indirect") texts.set("bad.nui", use("./facade.nui", "unknown"));
   if (variant === "malformed") texts.set("bad.nui", 'nui 1\nimport "./lib.nui');
@@ -10174,10 +10174,18 @@ it.each([
   const read = vi.mocked(vscode.workspace.fs.readFile);
   const readOriginal = read.getMockImplementation()!;
   let badReads = 0;
+  let directReads = 0;
+  let readsBeforeLateDrift: number | undefined;
   read.mockImplementation(async (uri) => {
     if (uri.fsPath === "/workspace/bad.nui") {
       badReads += 1;
       if (variant === "style-drift" && badReads === 2) return encoder.encode(use("./lib.nui"));
+    }
+    if (uri.fsPath === "/workspace/direct.nui" && ++directReads === 3 && variant === "late-drift") {
+      // The first two reads of the excluded file have completed. A change
+      // during the later edit-source validation need not deliver a watcher.
+      readsBeforeLateDrift = badReads;
+      mocks.files.set("/workspace/bad.nui", encoder.encode(use("./lib.nui")));
     }
     return readOriginal(uri);
   });
@@ -10200,20 +10208,28 @@ it.each([
           ["/workspace/lib.nui", 3, 11, 14, "renamed"]
         ]);
       if (variant === "style") {
-        expect(badReads).toBe(2);
+        expect(badReads).toBe(3);
         await expect(host.provideReferences(root, position, true)).resolves.toEqual({ handled: true, value: [] });
       }
     } else {
       const message = {
         caller: /名前の変更を適用できませんでした/u,
         "style-drift": /bad\.nui.*変更がないこと/u,
+        "late-drift": /bad\.nui.*変更がないこと/u,
         missing: /bad\.nui.*missing\.nui/u,
         unreadable: /bad\.nui.*参照を確認できなかった/u,
         broken: /bad\.nui.*unknown/u,
         "broken-indirect": /bad\.nui.*unknown/u
       }[variant] ?? /bad\.nui.*整合性/u;
-      await expect(request).rejects.toThrow(message);
-      if (variant === "style-drift") expect(badReads).toBe(2);
+      if (variant === "late-drift") {
+        const result = await Promise.resolve(request).catch((error: unknown) => error);
+        expect(readsBeforeLateDrift).toBe(2);
+        expect(result).toEqual(expect.objectContaining({ message: expect.stringMatching(message) }));
+        expect(badReads).toBe(3);
+      } else {
+        await expect(request).rejects.toThrow(message);
+        if (variant === "style-drift") expect(badReads).toBe(2);
+      }
     }
     expect(mocks.applyEdit).not.toHaveBeenCalled();
   } finally {

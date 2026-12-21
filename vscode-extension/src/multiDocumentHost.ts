@@ -519,6 +519,7 @@ type ReverseDiscoveryResult = {
   graphs: readonly MultiDocumentImportGraph<unknown>[];
   compiledByDocument: ReadonlyMap<DocumentId, CompiledDslDocument>;
   isCurrent?: () => boolean;
+  findChangedExcludedAliasSource?: () => Promise<vscode.Uri | undefined>;
   releaseIdentityAuthorities?: () => void;
 };
 
@@ -2046,6 +2047,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           }
           workspaceEdit.replace(uri, rangeFor(source.normalizedSource, edit), edit.newText);
         }
+      }
+      // Excluded saved files have no edit range to validate above. Sample
+      // them after that final round of edit-source I/O, before returning any
+      // edits; a watcher need not arrive between these reads.
+      if (reverse.findChangedExcludedAliasSource) {
+        const changed = await reverse.findChangedExcludedAliasSource();
+        if (changed) return stale(changed.fsPath);
       }
       if (!query.isCurrent() || (reverse.isCurrent && !reverse.isCurrent())) return stale();
       return { handled: true, value: workspaceEdit };
@@ -3974,6 +3982,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const graphs: MultiDocumentImportGraph<unknown>[] = [];
     const compiledByDocument = new Map<DocumentId, CompiledDslDocument>();
     const authorities: Array<{ authority: SemanticIndexAuthority; uri?: vscode.Uri }> = [{ authority: root }];
+    const excludedAliasSources: Array<{
+      savedRoot: DependencySavedSourceSnapshot;
+      uri: vscode.Uri;
+      isCurrent: () => boolean;
+    }> = [];
     let released = false;
     const releaseIdentityAuthorities = () => {
       if (released) return;
@@ -4061,8 +4074,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
               artifact?.syntaxValid && artifact.imports.length === 0 && artifact.reExports.length === 0 &&
               graph.nodes.size === 1 && graph.edges.length === 0 && graph.dependencyFingerprints.size === 0 &&
               diagnostic && !this.indexMayReferenceIdentity(built.index, identity)) {
-            // This candidate contributes no occurrence, but its saved source
-            // remains in the same freshness checks as every other candidate.
+            // This candidate contributes no occurrence. Keep the same
+            // saved-source proof for discovery and the final alias edit guard.
+            excludedAliasSources.push({ savedRoot: built.savedRoot, uri, isCurrent: built.isCurrent });
             continue;
           }
           return incomplete("invalid", uri, diagnostic);
@@ -4086,6 +4100,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         authorities.find(({ authority }) => !authority.isCurrent())?.uri);
       return {
         discovery: { status: "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
+        ...(excludedAliasSources.length ? {
+          findChangedExcludedAliasSource: async () => {
+            const currentBytes = await Promise.all(excludedAliasSources.map(({ savedRoot }) =>
+              this.savedSourceStillCurrent(savedRoot)));
+            return excludedAliasSources.find((source, index) => !currentBytes[index] || !source.isCurrent())?.uri;
+          }
+        } : {}),
         releaseIdentityAuthorities
       };
     } catch {
