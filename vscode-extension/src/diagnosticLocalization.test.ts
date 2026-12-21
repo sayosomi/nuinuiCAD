@@ -1451,10 +1451,10 @@ describe("diagnostic presentation localization", () => {
       family: "source reference ambiguous",
       source: "nui 1\npoint P = coordinate(x: 0, y: 0)\nlayout L {\n  place P(at: (0, 0))\n}",
       code: "source-reference-kind-mismatch",
-      parameters: { reference: "P", expected: "group" },
-      fallback: "参照先「P」は group ではありません。",
-      english: "Reference 'P' is not one of the expected declaration kinds: group.",
-      japanese: "参照先「P」は group ではありません。",
+      parameters: { reference: "P", expected: "group / moduleInstance" },
+      fallback: "参照先「P」は group / moduleInstance ではありません。",
+      english: "Reference 'P' is not one of the expected declaration kinds: group / moduleInstance.",
+      japanese: "参照先「P」は group / moduleInstance ではありません。",
       diagnostics: automationDiagnosticsFor
     },
     {
