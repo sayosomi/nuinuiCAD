@@ -441,12 +441,26 @@ const colorFrom = (
   return value || fallback;
 };
 
+/** Preserve the visible Canvas surface: the bitmap previously painted the
+ * editor token once over the viewport's identical CSS background, both over
+ * the solid panel. Publish the composed color so paint, Fit and diagnostics
+ * all use the same backdrop rather than blending over an assumed white. */
+const opaqueCanvasSurface = (value: string): string => {
+  if (value.toLowerCase() === "transparent") return LEGACY_CANVAS_THEME.background;
+  const token = parseCssColor(value);
+  if (!token) return value;
+  if (token.alpha === 1) return value;
+  const panel = parseCssColor(LEGACY_CANVAS_THEME.background)!;
+  const viewport = compositeCssColorOver(token, panel);
+  return formatAdjustedColor(compositeCssColorOver(token, viewport));
+};
+
 /** Resolves the active VS Code webview theme without exposing host details downstream. */
 export const resolveVSCodeCanvasTheme = (styles: CssVariableSource): CanvasTheme => {
   const foreground = colorFrom(styles, "--vscode-editor-foreground", LEGACY_CANVAS_THEME.foreground);
   const muted = colorFrom(styles, "--vscode-descriptionForeground", LEGACY_CANVAS_THEME.muted);
   const accentSeed = colorFrom(styles, "--vscode-focusBorder", LEGACY_CANVAS_THEME.accent);
-  const background = colorFrom(styles, "--vscode-editor-background", LEGACY_CANVAS_THEME.background);
+  const background = opaqueCanvasSurface(colorFrom(styles, "--vscode-editor-background", LEGACY_CANVAS_THEME.background));
   const accent = strengthenContrast(accentSeed, foreground, background, 3);
   const selectionSeed = colorFrom(styles, "--vscode-editor-selectionHighlightBorder", accentSeed);
   const selection = resolveSelectionColor(selectionSeed, accent, foreground, background);

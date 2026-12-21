@@ -1870,15 +1870,24 @@ describe("Output Preview application", () => {
     expect(vi.mocked(api.postMessage).mock.calls.some(([message]) => message.type === "outputPreviewPlaceCommit")).toBe(false);
   });
 
-  it("#2416 gives only the authored display label one pointer-transparent background", async () => {
+  it.each([
+    ["fixed", "#FFFFFF", "#333333"],
+    ["autoContrast", "#FFFFFF", "#222222"],
+    ["autoContrast", "#000000", null],
+    ["autoContrast", "DMC300", "#FFFFFF"]
+  ] as const)("keeps the authored label geometry in Output Preview for %s(%s)", async (mode, argument, expected) => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(viewportRect);
     const source = [
       "nui 1",
       "style Dark {", "  background: #333333,", "}",
       "style Clear {", "  background: none,", "}",
+      "style Choice {",
+      `  color: ${argument === "DMC300" ? "#000000" : argument},`,
+      mode === "fixed" ? "  background: #333333," : `  background: autoContrast("${argument}"),`,
+      "}",
       "group G {",
       "  line Behind = segment(start: (0, 8), end: (24, 8))",
-      '  text Shown[Dark] = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 15)',
+      '  text Shown[Dark, Choice] = label(text: "AB\\n日本", anchor: (3, 10), size: 4, angleDeg: 15)',
       '  text Bare[Dark, Clear] = label(text: "AB", anchor: (16, 10), size: 4)',
       "}",
       "layout L {",
@@ -1894,22 +1903,28 @@ describe("Output Preview application", () => {
     sendImportedSource(source);
     const svg = await screen.findByLabelText("Output preview");
     const background = () => svg.querySelectorAll("rect[data-output-preview-text-background]");
-    await waitFor(() => expect(background()).toHaveLength(1));
-    const rect = background()[0]!;
-    const label = rect.nextElementSibling!;
-    expect(rect).toHaveAttribute("pointer-events", "none");
-    expect(rect).toHaveAttribute("aria-hidden", "true");
-    expect(rect).toHaveAttribute("fill", "#333333");
-    expect(rect.getAttribute("transform")).toBe(label.getAttribute("transform"));
-    expect(label.tagName.toLowerCase()).toBe("text");
-    expect(label.textContent).toBe("AB日本");
-    expect(Number(rect.getAttribute("width"))).toBeCloseTo(10);
-    expect(Number(rect.getAttribute("height"))).toBeCloseTo(10.8);
+    await waitFor(() => expect(svg.querySelectorAll("text")).toHaveLength(2));
+    const label = [...svg.querySelectorAll("text")].find(node => node.textContent === "AB日本")!;
+    expect(label).toBeDefined();
+    expect(label.querySelectorAll("tspan")).toHaveLength(2);
+    expect(label.getAttribute("fill")?.toLowerCase()).toBe(argument === "DMC300" ? "#000000" : argument.toLowerCase());
+    expect(label.getAttribute("transform")).toContain("rotate(-15)");
+    expect(background()).toHaveLength(expected ? 1 : 0);
+    if (expected) {
+      const rect = background()[0]!;
+      expect(rect).toHaveAttribute("pointer-events", "none");
+      expect(rect).toHaveAttribute("aria-hidden", "true");
+      expect(rect).toHaveAttribute("fill", expected);
+      expect(rect.nextElementSibling).toBe(label);
+      expect(rect.getAttribute("transform")).toBe(label.getAttribute("transform"));
+      expect(Number(rect.getAttribute("width"))).toBeCloseTo(10);
+      expect(Number(rect.getAttribute("height"))).toBeCloseTo(10.8);
+    }
     const handle = document.querySelector<HTMLButtonElement>("button[data-place-id]");
     expect(handle).not.toBeNull();
     fireEvent.pointerEnter(handle!);
     await waitFor(() => expect(svg.querySelectorAll('text[data-output-preview-layer="place-highlight"]')).toHaveLength(2));
-    expect(background()).toHaveLength(1);
+    expect(background()).toHaveLength(expected ? 1 : 0);
   });
 
   it("keeps one mirror-both handle while highlighting and dragging both sides", async () => {
