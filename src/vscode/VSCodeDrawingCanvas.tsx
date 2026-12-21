@@ -2378,35 +2378,39 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       dispatchSharedCanvasCommand(definition.sharedCommandId);
     }, [canvasGridSettings.enabled, canvasGridSettings.majorEvery, canvasGridSettings.spacingMm, canvasGridSettings.snapEnabled, canvasModalMode, dispatchSharedCanvasCommand, onConfigureCanvasGrid, onToggleCanvasGrid, onToggleCanvasGridSnap]);
 
+    // Mixed polar previews are local overlays. Only release needs the current
+    // evaluated constraint; that changing frame must not reset the legacy preview queue.
+    const commitMixedPolarDrag = useCallback((action: CanvasPointDragAction) => {
+      if (action.commitMode !== "commit" || !action.mixedPolar) return false;
+      const state = useCadDocumentStore.getState();
+      const before = action.baseElements.find(element => element.id === action.elementId);
+      const compiled = mixedPolarCompiled;
+      const rejected = { status: "rejected" as const, reason: "invalid-change" as const };
+      if (before?.type !== "polarOffsetPoint" || !sameMixedPolarDragConstraint(mixedPolarDragFor(before), action.mixedPolar) ||
+          !compiled?.document || !compiled.statementMap || state.sourceText !== sourceText ||
+          state.sourceRevision !== sourceMutationRevision ||
+          compiled.spans.sourceMap.source !== sourceText.replace(/\r\n/g, "\n") ||
+          compiled.statementMap.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return rejected;
+      const owner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, before.id);
+      if (owner?.kind !== "ordinary") return rejected;
+      const projected = projectMixedPolarDrag(action.mixedPolar, action.dx, action.dy);
+      if (!projected) return { status: "noop" as const };
+      const after = action.mixedPolar.fixed === "angle" ? { ...before, distance: projected.value } :
+        { ...before, angleDeg: projected.value };
+      const patch = buildModuleOwnerElementPatch({
+        sourceText, docText: sourceText, doc: compiled as LastGoodDslDocument,
+        diagnostics: [], bindingIssueDiagnostics: []
+      }, owner, before, after);
+      if (patch.status === "noop") return { status: "noop" as const };
+      if (patch.status !== "ready") return rejected;
+      return state.commitAuthoritativeSourceSplices({ sourceText, sourceRevision: sourceMutationRevision }, patch.splices);
+    }, [mixedPolarCompiled, mixedPolarDragFor, sourceMutationRevision, sourceText]);
+
     const dispatchGeometryAction = useMemo(
       () => (action: CanvasPointDragAction | CanvasBezierHandleDragAction) => {
         if (compilerEditingBlocked || graphFramePinned || runtimeOnlyElementIds.has(action.elementId) ||
             canvasSelectionContainsReadOnly(useCadUiStore.getState(), action.elementId)) return false;
-        if (!("bezierHandleRole" in action) && action.mixedPolar) {
-          if (action.commitMode !== "commit") return false;
-          const state = useCadDocumentStore.getState();
-          const before = action.baseElements.find(element => element.id === action.elementId);
-          const compiled = mixedPolarCompiled;
-          const rejected = { status: "rejected" as const, reason: "invalid-change" as const };
-          if (before?.type !== "polarOffsetPoint" || !sameMixedPolarDragConstraint(mixedPolarDragFor(before), action.mixedPolar) ||
-              !compiled?.document || !compiled.statementMap || state.sourceText !== sourceText ||
-              state.sourceRevision !== sourceMutationRevision ||
-              compiled.spans.sourceMap.source !== sourceText.replace(/\r\n/g, "\n") ||
-              compiled.statementMap.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return rejected;
-          const owner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, before.id);
-          if (owner?.kind !== "ordinary") return rejected;
-          const projected = projectMixedPolarDrag(action.mixedPolar, action.dx, action.dy);
-          if (!projected) return { status: "noop" as const };
-          const after = action.mixedPolar.fixed === "angle" ? { ...before, distance: projected.value } :
-            { ...before, angleDeg: projected.value };
-          const patch = buildModuleOwnerElementPatch({
-            sourceText, docText: sourceText, doc: compiled as LastGoodDslDocument,
-            diagnostics: [], bindingIssueDiagnostics: []
-          }, owner, before, after);
-          if (patch.status === "noop") return { status: "noop" as const };
-          if (patch.status !== "ready") return rejected;
-          return state.commitAuthoritativeSourceSplices({ sourceText, sourceRevision: sourceMutationRevision }, patch.splices);
-        }
+        if (!("bezierHandleRole" in action) && action.mixedPolar) return false;
         if (action.commitMode === "preview") {
           preparedGraphCommitAuthorityRef.current = currentGraphCommitAuthority
             ? { elementId: action.elementId, authority: currentGraphCommitAuthority }
@@ -2425,7 +2429,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         }
         return result;
       },
-      [commitMultiDocumentSourceElements, compilerEditingBlocked, currentGraphCommitAuthority, graphFramePinned, mixedPolarCompiled, mixedPolarDragFor, multiDocumentRuntimePresentation, runtimeOnlyElementIds, sourceMutationRevision, sourceText]
+      [commitMultiDocumentSourceElements, compilerEditingBlocked, currentGraphCommitAuthority, graphFramePinned, multiDocumentRuntimePresentation, runtimeOnlyElementIds]
     );
     const dragPreviewScheduler = useMemo(
       () => new VscodeDragPreviewScheduler(dispatchGeometryAction),
@@ -2532,7 +2536,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         if (prepared?.elementId === action.elementId) preparedGraphCommitAuthorityRef.current = null;
         const graphBacked = graphAuthority !== undefined || Boolean(multiDocumentRuntimePresentation?.sourceEditing);
         const previousCommandError = useCadUiStore.getState().commandErrorMessage;
-        const result = measureNativeReleaseWork("dispatch-mutation", () => dragPreviewScheduler.dispatchCommit(action));
+        const result = measureNativeReleaseWork("dispatch-mutation", () => {
+          if (!action.mixedPolar) return dragPreviewScheduler.dispatchCommit(action);
+          dragPreviewScheduler.cancel();
+          return commitMixedPolarDrag(action);
+        });
         if (mutationWasApplied(result)) {
           return postRelease(result, action.elementId, graphBacked, graphAuthority);
         } else if (graphBacked &&
@@ -2575,7 +2583,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         return result;
       }
       };
-    }, [compiledDocument, compilerEditingBlocked, currentGraphCommitAuthority, dragPreviewScheduler, graphFramePinned, hostDocumentEpoch,
+    }, [commitMixedPolarDrag, compiledDocument, compilerEditingBlocked, currentGraphCommitAuthority, dragPreviewScheduler, graphFramePinned, hostDocumentEpoch,
       multiDocumentRuntimePresentation, postCanvasSourceText, postTrackedGeometryRelease, runtimeOnlyElementIds]);
 
     const applyCoordinatePointConversionBasePick = useCallback((action: CanvasPointPickAction) => {
