@@ -1,6 +1,7 @@
 import { sourceDeclarationsInNamespace } from "../dsl/sourceLexicalNamespaceIndex";
 import { documentRecordTypeIdentity, readableRecordFields } from "../dsl/recordSemanticAnalysis";
 import type { CompiledDslDocument } from "../dsl/dslDocument";
+import type { DslDiagnostic } from "../dsl/dslTypes";
 import { compileSourceSemanticRenameCandidate } from "./sourceSemanticRenameCandidate";
 import { createDslSemanticOccurrenceIndex, dslSemanticIdentityKey } from "../dsl/dslSemanticOccurrenceIndex";
 import { parseGeometryArrayDeferredModuleExportId } from "../dsl/geometryArraySemanticAnalysis";
@@ -561,6 +562,39 @@ const analyzeDirectConstRename = (
     directRelocation: { plan, additionalEdits: outside, backingId: slot.targetStatementId } };
 };
 
+const unusedStyleWarningOwner = (compiled: CompiledDslDocument, diagnostic: DslDiagnostic) => {
+  const span = diagnostic.physicalSpan;
+  if (diagnostic.severity !== "warning" || diagnostic.code !== "unused-drawing-style" ||
+      !span || span.sourceRevision !== compiled.spans.sourceMap.sourceRevision || span.segments.length !== 1) return null;
+  const segment = span.segments[0]!;
+  const styles = compiled.sourceLexicalNamespace?.styleDeclarations.filter(declaration => {
+    const name = declaration.statement.namePhysicalSpan;
+    return name?.sourceRevision === span.sourceRevision && name.segments.length === 1 &&
+      name.segments[0]?.from === segment.from && name.segments[0]?.to === segment.to;
+  });
+  return styles?.length === 1 ? styles[0]!.statementId : null;
+};
+
+const mayKeepExistingUnusedStyleWarning = (
+  before: CompiledDslDocument, after: CompiledDslDocument, target: ModuleSemanticTarget
+) => {
+  if (target.kind !== "moduleSource" || !before.moduleSemanticAnalysis) return false;
+  const definition = before.moduleSemanticAnalysis.definitions.find(owner =>
+    owner.localScalars.some(scalar => scalar.statementId === target.statementId && scalar.type?.kind === "number"));
+  if (!definition || definition.exports.some(entry => entry.exportedStatementId === target.statementId) ||
+      definition.sourceExportEntries?.some(entry => entry.targetStatementId === target.statementId)) return false;
+
+  const prior = new Map<string, string>();
+  for (const diagnostic of before.diagnostics) {
+    const owner = unusedStyleWarningOwner(before, diagnostic);
+    if (owner !== null) prior.set(owner, diagnostic.message);
+  }
+  return after.diagnostics.every(diagnostic => {
+    const owner = unusedStyleWarningOwner(after, diagnostic);
+    return owner !== null && prior.get(owner) === diagnostic.message;
+  });
+};
+
 export const analyzeModuleSemanticRename = (
   sourceText: string,
   compiled: CompiledDslDocument,
@@ -665,7 +699,7 @@ export const analyzeModuleSemanticRename = (
   const geometryArrayStillResolves = geometryArrayOnly && target.kind === "moduleSource" && after?.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.valuesByStatementId.has(target.statementId);
   if (
     !after ||
-    after.diagnostics.length > 0 ||
+    (after.diagnostics.length > 0 && !mayKeepExistingUnusedStyleWarning(compiled, after, target)) ||
     (geometryArrayOnly ? !geometryArrayStillResolves : !after.moduleSemanticAnalysis || moduleSemanticStableFingerprint(after) !== moduleSemanticStableFingerprint(compiled))
   ) {
     return { verdict: "rejected", reason: "capture" };
