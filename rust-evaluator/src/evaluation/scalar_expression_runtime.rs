@@ -18,7 +18,7 @@ use super::types::{
 };
 use crate::evaluation::line_geometry_input::resolve_geometry_collection_endpoint_member;
 use crate::evaluation::scalars::geometry_builtin_runtime;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 struct ResolverEnvironment<'a> {
@@ -865,6 +865,34 @@ pub(super) fn resolve_effective_style_paint(
         return None;
     }
     let result = (|| {
+        if let TypedScalarExpression::Reference {
+            binding_id: Some(binding_id),
+            ..
+        } = cell.read.as_ref()
+        {
+            if slot != "fill" || cell.fallback.is_some() {
+                return None;
+            }
+            return match resolver.resolve_binding(binding_id, state) {
+                ScalarEvaluation::Ok {
+                    value: ScalarValue::None,
+                    ..
+                } => Some((json!({"kind": "none"}), None)),
+                ScalarEvaluation::Ok {
+                    value: ScalarValue::String(hex),
+                    ..
+                } => {
+                    let hex = hex.to_ascii_lowercase();
+                    super::activity::is_normalized_style_hex(&hex).then(|| {
+                        (
+                            json!({"kind": "fixed", "hex": hex}),
+                            cell.scalar_source_name.clone(),
+                        )
+                    })
+                }
+                _ => None,
+            };
+        }
         let TypedScalarExpression::GeometryProperty {
             element_id: source_id,
             for_group_template_element_id,

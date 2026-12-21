@@ -10,9 +10,9 @@ import { modifierConstScalarSource, modifierPublicColorReference, modifierPublic
 import type { MaterializedExecutionStatement } from "./moduleMaterialization";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { DslDiagnostic, DslModifierProperty, DslStatement } from "./dslTypes";
-import { resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, resolveSourcePublicStringConst,
+import { resolveSourceLexicalDeclaration, resolveSourceLexicalPathSegments, resolveSourcePublicModuleMemberReceiver, resolveSourcePublicStringConst,
   resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver } from "./sourceLexicalNamespaceIndex";
-import { isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
+import { dslRequiredValueTypeOf, isDslOptionalValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import type { ModuleDefinitionSemantic, ModuleRecordFieldSourceTarget, ModuleSemanticAnalysis, ResolvedModuleParameter } from "./moduleSemanticTypes";
 import type { SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
@@ -80,6 +80,20 @@ export const isPreflightStyleModuleParameter = (
       }))
     }]
   }, index, name).kind === "parameter";
+};
+
+/** Preflight has no scalar program yet. Defer only a nearest local optional
+ * const candidate, then require the exact typed paint site in the final pass. */
+export const isPreflightOptionalModuleFillConst = (
+  namespace: SourceLexicalNamespaceIndex, index: number, name: string
+) => {
+  const owner = containingModuleScope(namespace, index);
+  if (!owner) return false;
+  const lookup = resolveSourceLexicalDeclaration(namespace, index, name);
+  if (lookup.kind !== "resolved" || containingModuleScope(namespace, lookup.declaration.statementIndex) !== owner) return false;
+  const declaration = lookup.declaration.statement;
+  return declaration.kind === "typedDeclaration" && declaration.bindingKind === "const" &&
+    isDslOptionalValueType(declaration.valueType) && dslRequiredValueTypeOf(declaration.valueType)?.kind === "string";
 };
 
 /** Runtime IDs are not authored declaration identities or rename targets. */

@@ -130,6 +130,7 @@ export type DocumentGeometryRuntime = {
   elementsById: ReadonlyMap<ElementId, CadElement>;
   activities: ReadonlyMap<ElementId, EffectiveElementActivity>;
   resolveEffectiveStyle?: (elementId: ElementId) => EffectiveDrawingModifierRuntime | undefined;
+  resolveStyleBinding?: (bindingId: BindingId) => ScalarEvaluation;
   generatedInputValues?: ReadonlyMap<string, ReadonlyMap<BindingId, ScalarEvaluation>>;
   forGroupGeneratedRows?: readonly import("./evaluationTypes").ForGroupGeneratedRow[];
   /** Expected total occurrences for a source/template drawable once the
@@ -245,6 +246,14 @@ export const resolveDependentStylePaint = (
   }
   const visit = JSON.stringify([ownerId, key]);
   if (stack.has(visit)) return {ok: false};
+  if (cell.read.kind === "reference") {
+    if (key !== "fill" || cell.fallback || cell.read.bindingId === null) return {ok: false};
+    const scalar = context.geometry.resolveStyleBinding?.(cell.read.bindingId);
+    if (scalar?.status !== "ok") return {ok: false};
+    if (scalar.value.kind === "none") return {ok: true, paint: {kind: "none"}, name: null};
+    if (scalar.value.kind !== "string" || (scalar.value.value.length !== 7 || !/^#[0-9a-fA-F]{6}$/.test(scalar.value.value))) return {ok: false};
+    return {ok: true, paint: {kind: "fixed", hex: scalar.value.value.toLowerCase()}, name: cell.scalarSourceName ?? null};
+  }
   const receiver = resolveStyleReceiver(context, cell.read);
   const sourceKey = stylePaintSlot(cell.read.property);
   if (!receiver || !sourceKey) return {ok: false};

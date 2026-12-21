@@ -1806,8 +1806,8 @@ non-negative. Opacity must be within `0..1`; values are never clamped.
 Write `width: sharedWidth` without a `px` suffix on the const reference.
 An inline width still requires `px`. Direct theme roles and `none` retain
 their paint meaning even if a const has the same name. Computed const
-initializers and aliases are not accepted. The Module parameter exception
-below applies only to color, fill and background.
+initializers and aliases are not accepted by this fixed-literal rule. The
+Module parameter and optional fill exceptions below are separate.
 
 For `color`, `fill`, and `background` only, a Style may also use an authored
 `Instance.PublicConst` reference. Resolve the instance in the Style's
@@ -1841,12 +1841,25 @@ its existing argument, omitted-argument default, or permitted parameter
 forwarding. A concrete supplied argument at file scope or inside any number of
 nested static Groups rooted at file scope may also read the same fixed-color
 record field described above. Defaults use definition scope and only apply to omitted
-arguments. Supplied arguments use caller scope. A computed or optional
-string, a theme-role string, or a refused public value is not a color and
-must not silently fall back to the default. Ordinary string parameters
+arguments. Supplied arguments use caller scope. This fixed-color parameter
+rule rejects computed or optional strings, theme-role strings, and refused
+public values without falling back to the default. Ordinary string parameters
 that do not supply a Style keep their usual rules. Materialization uses
 each concrete instance's paint without changing source parameter or Style
 identity, selector precedence, or drawing geometry.
+
+For `fill` only, a bare name inside a Module or its static Groups may also
+resolve to an immutable `string?` parameter or `const` of that same Module.
+The nearest lexical binding wins. Use a `const` for a computed value such as
+a conditional color choice. Read the value of the concrete instance, including
+when the Module comes from a saved import. A present string must be a six-digit
+`#RRGGBB` color. `none` explicitly clears inherited fill, without affecting
+stroke, and is different from omitting the property. A paint read sees the
+same resolved color, and its supplier follows the ordinary `sourceName`
+rules. An invalid color or
+unavailable value is an error, not `none` and not a fallback to inherited fill.
+This exception does not allow direct expressions, mutable or dynamic-loop
+bindings, or optional public palette or record field references.
 
 A Style may be declared at the document root, in a Group, or in a Module
 body. A selector is a single bare name. It resolves to the nearest Style

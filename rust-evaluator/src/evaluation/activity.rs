@@ -52,15 +52,29 @@ struct ModifierPropertyContribution {
 pub(crate) struct StylePaintRead {
     pub(crate) read: Arc<super::scalars::TypedScalarExpression>,
     pub(crate) fallback: Option<Value>,
+    pub(crate) scalar_source_name: Option<String>,
 }
 
 fn style_paint_read(modifier: &Value, key: &str) -> Option<StylePaintRead> {
     let input = modifier.get("paintReads")?.get(key)?;
     let read = super::scalars::validate_typed_expression_payload(input.get("read")?).ok()?;
-    if !matches!(&read, super::scalars::TypedScalarExpression::GeometryProperty {
-        property, ..
-    } if matches!(property.as_str(), "style.color" | "style.fill"))
-    {
+    use super::scalars::{ScalarType, TypedScalarExpression};
+    let supported = match &read {
+        TypedScalarExpression::GeometryProperty { property, .. } => {
+            matches!(property.as_str(), "style.color" | "style.fill")
+        }
+        TypedScalarExpression::Reference {
+            binding_id: Some(_),
+            r#type: Some(ScalarType::Optional { value_type }),
+            ..
+        } => {
+            key == "fill"
+                && input.get("fallback").is_none()
+                && matches!(value_type.as_ref(), ScalarType::String)
+        }
+        _ => false,
+    };
+    if !supported {
         return None;
     }
     let fallback = input
@@ -72,9 +86,18 @@ fn style_paint_read(modifier: &Value, key: &str) -> Option<StylePaintRead> {
                     .is_some_and(is_normalized_style_hex)
         })
         .cloned();
+    let scalar_source_name = matches!(&read, TypedScalarExpression::Reference { .. })
+        .then(|| {
+            input
+                .get("scalarSourceName")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .flatten();
     Some(StylePaintRead {
         read: Arc::new(read),
         fallback,
+        scalar_source_name,
     })
 }
 
@@ -324,6 +347,13 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             }
             if let Some(read) = &contribution.fill_read {
                 paint_reads.insert("fill", read.clone());
+                // An invalid selected scalar paint cannot fall back to inherited paint.
+                if matches!(
+                    read.read.as_ref(),
+                    super::scalars::TypedScalarExpression::Reference { .. }
+                ) {
+                    fill = Value::Null;
+                }
                 fill_winner = Some(winner.clone());
                 apply_origin("fill", None);
             } else if let Some(property) = contribution.fill.as_ref() {

@@ -6983,10 +6983,13 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     }
                 } else {
                     let name = element_display_name(&element);
-                    state.errors.push(geometry_error(
-                        &element,
-                        format!("{name} の実効Style {slot} を評価できません。"),
-                    ));
+                    let message = match style.paint_reads.get(slot).map(|cell| cell.read.as_ref()) {
+                        Some(scalars::TypedScalarExpression::Reference { name: binding, .. }) => format!(
+                            "{name} の Style fill「{binding}」を評価できません。#RRGGBB または none が必要です。"
+                        ),
+                        _ => format!("{name} の実効Style {slot} を評価できません。"),
+                    };
+                    state.errors.push(geometry_error(&element, message));
                 }
             }
         }

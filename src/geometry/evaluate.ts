@@ -464,6 +464,7 @@ export const evaluateElements = (
     elementsById: runtimeElementsById,
     get activities() { return activities; },
     resolveEffectiveStyle: (elementId: ElementId) => drawingModifierRuntime.get(elementId),
+    resolveStyleBinding: (bindingId: BindingId) => scalarBindingLookupFor([])(bindingId),
     forGroupGeneratedRows,
     forGroupExpectedOccurrenceCountByTemplateId,
     generatedInputValues,
@@ -5619,7 +5620,13 @@ export const evaluateElements = (
         }, elementId, runtime, key);
         if (!result.ok || (key === "color" && (result.paint === null || result.paint.kind === "none"))) {
           const element = runtimeElementsById.get(elementId) ?? elementsById.get(templateId);
-          if (element) errors.push(geometryError(element, `${geometry.name} の実効Style ${key} を評価できません。`));
+          if (element) {
+            const read = runtime.paintReads[key]?.read;
+            const message = read?.kind === "reference"
+              ? `${geometry.name} の Style fill「${read.name}」を評価できません。#RRGGBB または none が必要です。`
+              : `${geometry.name} の実効Style ${key} を評価できません。`;
+            errors.push(geometryError(element, message));
+          }
           continue;
         }
         if (key === "fill") {
