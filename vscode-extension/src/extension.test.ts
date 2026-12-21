@@ -33788,6 +33788,78 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  it.each([
+    { axis: "x", selector: "x", coordinate: "x: <?>#x, y: 11", expected: {x: 8, y: 11} },
+    { axis: "y", selector: "y", coordinate: "x: 11, y: <?>#y", expected: {x: 11, y: 9} }
+  ])("#2628 resumes the saved static Example coordinate receiver on $axis with #$selector", async ({ coordinate, expected }) => {
+    const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2628-coordinate-reopen-")));
+    const root = join(directory, "root.nui");
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', "module Unused() {", "point Local = coordinate(x:64,y:19)", "}",
+      "example {", "group Work {", "group Detail {",
+      "point A = coordinate(x:3,y:4)", "point B = coordinate(x:8,y:9)",
+      `point Measured = coordinate(${coordinate})`, "point After = offset(from:Measured,dx:2,dy:3)",
+      "}", "}", "instance Saved = lib::Mark()", "}", ""
+    ].join("\n");
+    const savedSource = source.replace("point Measured", "// saved before finishing the reference\n  point Measured");
+    const start = async (rig: { run: NonNullable<ReturnType<typeof commandHandlerFor>>; replies: () => ExtensionToVscodeMessage[] }) => {
+      await rig.run();
+      return vi.waitFor(() => {
+        const message = rig.replies().findLast(item => item.type === "referencePickStartRequest");
+        const pick = message?.graphSnapshot?.result;
+        if (message?.mode !== "target-bound" || pick?.status !== "started") throw Error("Expected an exact coordinate receiver Pick");
+        return { message, pick };
+      });
+    };
+    let original: TestDocument | undefined;
+    try {
+      await setupNative(source, source.indexOf("<?>"), "<?>", async rig => {
+        original = rig.doc;
+        const { pick } = await start(rig);
+        await rig.emit(pick);
+        await rig.emit({ ...pick, status: "canceled" });
+        expect(rig.patches).toEqual([]);
+        rig.doc.setSourceText(savedSource);
+        rig.doc.version++;
+        emitDocumentChange(rig.doc);
+        await writeFile(root, rig.doc.getText());
+      }, directory, root);
+
+      const reopened = await readFile(root, "utf8");
+      expect(reopened).toBe(savedSource);
+      expect(reopened.indexOf("<?>")).not.toBe(source.indexOf("<?>"));
+      await setupNative(reopened, reopened.indexOf("<?>"), "<?>", async rig => {
+        expect(rig.doc).not.toBe(original);
+        expect(rig.doc.uri.toString()).toBe(original?.uri.toString());
+        const { message, pick } = await start(rig);
+        expect(message.targetProof).toMatchObject({range:rig.proof,oldText:"<?>",expectedGeometryInterface:"point"});
+        expect(pick.candidateReferences.map(reference => reference.base).sort()).toEqual(["A", "B"]);
+        const chosen = pick.candidateReferences.find(reference => reference.base === "B")!;
+        await rig.emit(pick);
+        await rig.emit({ ...pick, status: "confirmed", resultKind: "geometry", references: [chosen] });
+        await vi.waitFor(() => expect(rig.patches).toEqual([{ ...rig.proof, text: "B" }]));
+        const complete = reopened.replace("<?>", "B");
+        expect(rig.doc.getText()).toBe(complete);
+        const compiled = await vi.waitFor(async () => {
+          const current = (await rig.host.languageSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument))?.compiled;
+          if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== complete)
+            throw Error("Expected fresh compiled coordinate after reopened Pick");
+          return current;
+        });
+        const outcome = evaluationPayloadToResult(await rig.rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+        expect(outcome.errors).toEqual([]);
+        const geometry = [...outcome.computedGeometry.values()];
+        expect(geometry.find(item => item.name === "Measured")).toMatchObject(expected);
+        expect(geometry.find(item => item.name === "After")).toMatchObject({ x: expected.x + 2, y: expected.y + 3 });
+        await rig.undo();
+        expect(rig.doc.getText()).toBe(reopened);
+      }, directory, root);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 15_000);
+
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
     ...[false, true].flatMap(example => [0, 1, 2].map(depth =>
