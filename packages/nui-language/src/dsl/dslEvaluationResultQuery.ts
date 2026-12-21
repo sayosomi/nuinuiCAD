@@ -3835,6 +3835,36 @@ export const queryDslLocalRangeInspectionSite = (
   };
 };
 
+const plainDeclarationForEvaluation = (compiled: CompiledDslDocument, index: number) => {
+  const { statements, statementMap, bindingAnalysis, bindingVersions } = compiled;
+  if (!statementMap || !bindingAnalysis || !bindingVersions) return null;
+  const { catalog } = bindingAnalysis;
+  const statement = statements[index];
+  const statementId = statementMap.statementIdByStatementIndex?.get(index);
+  if (statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
+      !statementId || !statement.nameSpan || !statement.payloadSpans.initializer) return null;
+  const type = statement.valueType?.kind;
+  if (!primitive(type)) return null;
+  const bindingId = bindingIdForStableStatementId(statementId);
+  const binding = catalog.bindingsById.get(bindingId);
+  if (!binding || binding.kind !== "typed" || binding.mutability !== "const" ||
+      binding.declaredType?.kind !== type || binding.statementIndex !== index ||
+      binding.name !== statement.name || !binding.nameSpan || !sameSpan(binding.nameSpan, statement.nameSpan)) return null;
+  for (let scopeId: string | null = binding.effectiveScopeId; scopeId !== null;) {
+    const scope = catalog.scopeIndex.scopes.get(scopeId);
+    if (!scope || (scope.kind !== "group" && scope.kind !== "root")) return null;
+    scopeId = scope.parentId;
+  }
+  const ids = bindingVersions.versionIdsByBindingId.get(bindingId);
+  const version = ids?.length === 1 ? bindingVersions.versionsById.get(ids[0]!) : undefined;
+  if (!version || version.kind !== "declare" || version.id !== statementId ||
+      version.bindingId !== bindingId || version.declaredType.kind !== type ||
+      version.control.kind !== "linear" || version.control.ownerChain.length !== 0 ||
+      version.initialState.kind === "poisoned" || !version.initializer) return null;
+  const proof = { bindingId, statementId, versionId: version.id, type };
+  return { statement, nameSpan: statement.nameSpan, proof, version };
+};
+
 export const queryDslEvaluationResult = (
   compiled: CompiledDslDocument,
   caret: { line: number; character: number }
@@ -3856,32 +3886,7 @@ export const queryDslEvaluationResult = (
   if (!site) return null;
   const { map, logical, offset, local, start, end } = site;
   const { catalog } = bindingAnalysis;
-  const plainDeclaration = (index: number) => {
-    const statement = statements[index];
-    const statementId = statementMap.statementIdByStatementIndex?.get(index);
-    if (statement?.kind !== "typedDeclaration" || statement.bindingKind !== "const" ||
-        !statementId || !statement.nameSpan || !statement.payloadSpans.initializer) return null;
-    const type = statement.valueType?.kind;
-    if (!primitive(type)) return null;
-    const bindingId = bindingIdForStableStatementId(statementId);
-    const binding = catalog.bindingsById.get(bindingId);
-    if (!binding || binding.kind !== "typed" || binding.mutability !== "const" ||
-        binding.declaredType?.kind !== type || binding.statementIndex !== index ||
-        binding.name !== statement.name || !binding.nameSpan || !sameSpan(binding.nameSpan, statement.nameSpan)) return null;
-    for (let scopeId: string | null = binding.effectiveScopeId; scopeId !== null;) {
-      const scope = catalog.scopeIndex.scopes.get(scopeId);
-      if (!scope || (scope.kind !== "group" && scope.kind !== "root")) return null;
-      scopeId = scope.parentId;
-    }
-    const ids = bindingVersions.versionIdsByBindingId.get(bindingId);
-    const version = ids?.length === 1 ? bindingVersions.versionsById.get(ids[0]!) : undefined;
-    if (!version || version.kind !== "declare" || version.id !== statementId ||
-        version.bindingId !== bindingId || version.declaredType.kind !== type ||
-        version.control.kind !== "linear" || version.control.ownerChain.length !== 0 ||
-        version.initialState.kind === "poisoned" || !version.initializer) return null;
-    const proof = { bindingId, statementId, versionId: version.id, type };
-    return { statement, nameSpan: statement.nameSpan, proof, version };
-  };
+  const plainDeclaration = (index: number) => plainDeclarationForEvaluation(compiled, index);
 
   let statementIndex: number | undefined;
   for (let i = start; i < end; i++) {
@@ -4654,7 +4659,7 @@ export const isCurrentSelectedLegacyNumericInspectionSelector = (
     proof.normalized.slice(selector.targetSpan.start, selector.targetSpan.end) === operator;
 };
 
-/** Internal generic-only target; not admitted by the Host or transport. */
+/** Source proof for the existing per-occurrence generated numeric inspection. */
 export type DslGeneratedLegacyRangeTarget = {
   executionMode: "generic" | "ordered";
   ownerStatementId: string;
@@ -4665,9 +4670,9 @@ export type DslGeneratedLegacyRangeTarget = {
   source: SelectedGeneratedLegacyCoordinateTarget;
 };
 
-export const queryDslGeneratedLegacyRangeTarget = (
+const generatedRootRangePointSite = (
   compiled: CompiledDslDocument, caret: { line: number; character: number }
-): DslGeneratedLegacyRangeTarget | null => {
+) => {
   let work = maxInspectionBytes;
   const site = locateCaret(compiled, caret, units => (work -= units) >= 0);
   const { statementMap, bindingVersions, bindingAnalysis } = compiled;
@@ -4703,6 +4708,17 @@ export const queryDslGeneratedLegacyRangeTarget = (
       binder?.kind !== "iteration" || binder.effectiveScopeId !== scopeId ||
       binder.declaredType?.kind !== "number" || binder.name !== slot.name ||
       !binder.nameSpan || !sameSpan(binder.nameSpan, slot.nameSpan)) return null;
+  return { site, statement, statementMap, bindingAnalysis, bindingVersions, opening, template, ownerStatementId,
+    ownerElementId, scopeId, iterationBindingId, templateStatementId };
+};
+
+export const queryDslGeneratedLegacyRangeTarget = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslGeneratedLegacyRangeTarget | null => {
+  const proof = generatedRootRangePointSite(compiled, caret);
+  if (!proof) return null;
+  const { site, bindingVersions, opening, template, ownerStatementId, ownerElementId, scopeId,
+    iterationBindingId, templateStatementId, bindingAnalysis: { catalog } } = proof;
   if (bindingVersions.requiresExecutionOrdering) {
     // Global ordering does not imply this loop has an ordered scheduler Exit.
     let remaining = maxInspectionNodes;
@@ -4738,6 +4754,99 @@ export const queryDslGeneratedLegacyRangeTarget = (
       !binding.references.some(reference => reference.bindingId === iterationBindingId && reference.physicalNameSpan)) return null;
   return { executionMode: bindingVersions.requiresExecutionOrdering ? "ordered" : "generic",
     ownerStatementId, ownerElementId, scopeId, iterationBindingId, templateStatementId, source: { ...source, key: source.key } };
+};
+
+/** A local immutable reference, not a selector for an iteration. */
+export type DslGeneratedOuterConstEvaluationResultTarget = DslEvaluationResultTarget & {
+  forGroupElementId: string;
+  templateElementId: string;
+};
+
+const eagerTypedPointReferenceAt = (
+  root: TypedScalarExpression,
+  offset: number,
+  name: string,
+  bindingId: string,
+  nameSpan: DslSpan
+): boolean => {
+  // Follow the exact authored span through eager scalar operands. A condition
+  // or short-circuit expression would need a separate taken-branch receipt.
+  const pending = [root];
+  let found = false;
+  for (let remaining = maxInspectionNodes; pending.length; remaining--) {
+    if (remaining <= 0) return false;
+    const node = pending.pop()!;
+    if (offset < node.span.start || offset >= node.span.end) continue;
+    switch (node.kind) {
+      case "reference":
+        if (found || node.type?.kind !== "number" || node.bindingId !== bindingId ||
+            node.name !== name || !sameSpan(node.nameSpan, nameSpan)) return false;
+        found = true;
+        break;
+      case "group":
+        pending.push(node.expression);
+        break;
+      case "unary":
+        pending.push(node.operand);
+        break;
+      case "binary":
+        if (node.operator === "??" || node.operator === "&&" || node.operator === "||") return false;
+        pending.push(node.left, node.right);
+        break;
+      case "call":
+        if (!node.target || node.args.length > remaining) return false;
+        for (const argument of node.args) if (argument.kind === "scalar") pending.push(argument.expression);
+        break;
+      default:
+        return false;
+    }
+  }
+  return found;
+};
+
+export const queryDslGeneratedOuterConstEvaluationResult = (
+  compiled: CompiledDslDocument, caret: { line: number; character: number }
+): DslGeneratedOuterConstEvaluationResultTarget | null => {
+  const proof = generatedRootRangePointSite(compiled, caret);
+  if (!proof || !compiled.document || proof.statement.construction !== "coordinate" || compiled.document.evaluationLimitIndex !== undefined) return null;
+  const { site, statement, template, opening, ownerElementId, bindingVersions, bindingAnalysis: { catalog } } = proof;
+  for (const key of ["x", "y"] as const) {
+    const argument = attributeValueSpan(statement, key);
+    if (!argument || site.local < argument.start || site.local >= argument.end) continue;
+    const binding = compiled.numericBindings?.get(propertyBindingOccurrenceKey(site.start, key));
+    const slot = template[key];
+    if (!binding || typeof slot !== "object" || slot.kind !== "expression" || slot.expression !== binding.expression ||
+        binding.references.length > maxInspectionNodes) return null;
+    let match: (typeof binding.references)[number] | undefined;
+    for (const reference of binding.references) {
+      if (!reference.physicalNameSpan?.segments.some(span => span.from <= site.offset && site.offset < span.to)) continue;
+      if (match) return null;
+      match = reference;
+    }
+    const physical = match?.physicalNameSpan;
+    const token = physical?.segments.length === 1 ? physical.segments[0] : undefined;
+    if (!match || !token || physical?.sourceRevision !== site.map.sourceRevision ||
+        site.map.source.slice(token.from, token.to) !== match.name) return null;
+    if (binding.typedExpression) {
+      const nameSpan = { start: match.nameSpan.start - argument.start, end: match.nameSpan.end - argument.start };
+      if (!eagerTypedPointReferenceAt(binding.typedExpression, site.local - argument.start, match.name, match.bindingId, nameSpan)) return null;
+    } else {
+      const source = selectGeneratedLegacyCoordinateTargetAtCaret(compiled, {
+        sourceRevision: site.map.sourceRevision, normalizedSource: site.map.source
+      }, template.id, site.local, site.offset);
+      if (!source || !("referenceBindingId" in source) || source.key !== key || source.referenceBindingId !== match.bindingId) return null;
+    }
+    const declaration = catalog.bindingsById.get(match.bindingId);
+    if (!declaration || declaration.effectiveScopeId !== catalog.scopeIndex.rootScopeId ||
+        declaration.statementIndex >= opening || declaration.name !== match.name) return null;
+    const root = plainDeclarationForEvaluation(compiled, declaration.statementIndex);
+    if (!root || root.statement.enclosing || root.proof.bindingId !== match.bindingId || root.proof.type !== "number") return null;
+    return {
+      owner: root.proof, token, expression: match.name, forGroupElementId: ownerElementId, templateElementId: template.id,
+      requiresExecutionOrdering: bindingVersions.requiresExecutionOrdering === true, requiresPublicBinding: true
+    };
+  }
+  return null;
 };
 
 /** Reads a terminal result only. Root is the final coordinate; the returned

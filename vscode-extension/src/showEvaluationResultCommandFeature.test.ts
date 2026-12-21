@@ -5171,3 +5171,113 @@ it.each([false,true])("#2160 registered Source proves only the last committed di
     }
   }finally{await rust.dispose();}
 });
+
+it.each([
+  { x: "distance(A, B) + offset + i", lowering: "legacy", variable: "offset", expected: "-12" },
+  { x: "offset + i", lowering: "legacy", variable: "offset", expected: "-12" },
+  { x: "distance(A, B) + offset", lowering: "typed", variable: "offset", expected: "-12", ordered: true },
+  { x: "offset", lowering: "typed", variable: "offset", expected: "-12" },
+  { x: "distance(A, B) + offset", lowering: "typed", variable: "offset", expected: "-12" },
+  { x: "other", lowering: "typed", variable: "other", expected: "-17" }
+])("#2590 registered repeated-range reference $x ($lowering, ordered=$ordered)", async ({ x, lowering, variable, expected, ordered }) => {
+  const rust = createRustStdioParityClient(process.cwd(), {
+    prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+  });
+  const lines = [
+    "nui 1", "// 縫い代🧵", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 3)",
+    "const offset: number = -12", "const other: number = -17",
+    "for i in range(min: 0, max: 1, step: 1) {", `  point Q = coordinate(x: ${x}, y: i)`, "}",
+    ...(ordered ? ["for j in range(min: 0, max: 0, step: 1) carry tally: number = 0 {", "  next tally = tally + 1", "}"] : [])
+  ];
+  const text = lines.join("\r\n");
+  const session = createLanguageAnalysisSession(text, { stagedRootScalarReferenceRoles: true });
+  const compiled = session.runtimeEvaluationSnapshot()?.compiled;
+  if (!compiled) throw Error("missing exact compiled source");
+  expect(Boolean(compiled.bindingVersions?.requiresExecutionOrdering)).toBe(Boolean(ordered));
+  const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+  const wire = buildRustEvaluationInput(compiled.document.elements, options);
+  const template = compiled.document.elements.find(element => element.name === "Q")!;
+  const numeric = wire.scalarExpressionPayload?.numericBindings.find(entry => entry.parameterKey === "x" && entry.elementId === template.id);
+  expect(numeric).toBeDefined();
+  expect(numeric!.typedExpression ? "typed" : "legacy").toBe(lowering);
+  try {
+    const reference = evaluateElementsReference(compiled.document.elements, options);
+    const { fixture, run, request, pickers, replaceSession } = setup(text, "en", true, true, true);
+    replaceSession(session);
+    request.mockImplementation(async input => {
+      expect(input).toEqual(wire);
+      const result = await rust.evaluateInput(input);
+      expect(result.errors).toEqual([]);
+      const rows = result.forGroupGeneratedRows?.filter(row => row.templateElementId === template.id) ?? [];
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(result.computedGeometry.find(shape => shape.elementId === row.generatedElementId))
+          .toEqual(reference.computedGeometry.get(row.generatedElementId));
+      }
+      return result;
+    });
+    const character = lines[7]!.indexOf(variable) + 2;
+    fixture.editor.selection.active = { line: 7, character };
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    const picker = pickers.at(-1)!;
+    expect(picker.items).toEqual([{ label: expected, description: `= ${variable}`, copy: expected }]);
+    picker.select(0);
+    picker.accept();
+    await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(expected));
+  } finally {
+    await rust.dispose();
+  }
+});
+
+it.each(["operator", "iteration", "shadowed", "lazy reference", "later error", "missing point", "missing binding", "stale selection"] as const)(
+  "#2590 registered command fails closed for %s", async mode => {
+    const denied = ["operator", "iteration", "shadowed", "lazy reference"].includes(mode);
+    const x = mode === "lazy reference" ? "if (false) { offset } else { 5 }" : "distance(A, B) + offset + i";
+    const y = mode === "later error" ? "1 / (1 - i)" : "i";
+    const lines = [
+      "nui 1", "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 3)", "const offset: number = -12",
+      "for i in range(min: 0, max: 1, step: 1) {",
+      ...(mode === "shadowed" ? ["  const offset: number = -7"] : []),
+      `  point Q = coordinate(x: ${x}, y: ${y})`, "}"
+    ];
+    const line = lines.length - 2;
+    const point = lines[line]!;
+    const character = mode === "operator" ? point.indexOf("+ offset") : mode === "iteration" ? point.lastIndexOf("+ i") + 2 :
+      point.indexOf("offset") + 2;
+    const { fixture, run, request, pickers } = setup(lines.join("\r\n"), "en", true, true, true);
+    fixture.editor.selection.active = { line, character };
+    const rust = denied ? undefined : createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    try {
+      const captured: EvaluationPayload[] = [];
+      if (rust) request.mockImplementation(async input => {
+        const result = await rust.evaluateInput(input);
+        captured.push(result);
+        if (mode === "stale selection") fixture.editor.selection.active = { line, character: 2 };
+        const generated = result.forGroupGeneratedRows?.find(row => row.iterationIndex === 0);
+        if (mode === "missing point") return {
+          ...result, computedGeometry: result.computedGeometry.filter(geometry => geometry.elementId !== generated?.generatedElementId)
+        };
+        if (mode === "missing binding") return { ...result, computedScalarBindings: [] };
+        return result;
+      });
+      await run();
+      expect(request).toHaveBeenCalledTimes(denied ? 0 : 1);
+      if (mode === "later error") {
+        const first = captured[0]?.forGroupGeneratedRows?.find(row => row.iterationIndex === 0);
+        expect(captured[0]?.computedGeometry.find(geometry => geometry.elementId === first?.generatedElementId)?.kind).toBe("point");
+        expect(captured[0]?.errors.length).toBeGreaterThan(0);
+      }
+      const picker = pickers.at(-1)!;
+      if (mode === "stale selection") expect(picker.hide).toHaveBeenCalled();
+      else expect(picker.items).toEqual([{ label: "Close", detail: expect.any(String) }]);
+      picker.select(0);
+      picker.accept();
+      expect(mocks.clipboard).not.toHaveBeenCalled();
+    } finally {
+      await rust?.dispose();
+    }
+  }
+);
