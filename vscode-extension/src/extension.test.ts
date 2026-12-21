@@ -4373,7 +4373,7 @@ describe("VS Code production document lifecycle", () => {
             mocks.activeTabInput = new mocks.TabInputText(document.uri);
             await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
             await vi.waitFor(() => expect(toHost.filter(m => m.type === "referencePickResult" && m.status === "started")).toHaveLength(before + 1), {timeout:3000});
-            if (draftF12Probe === "pick-active" || draftF12Probe === "pick-active-segment") {
+            if (["pick-active", "pick-active-segment", "pick-active-read-focus", "pick-active-read-viewport"].includes(draftF12Probe)) {
               // Posting the start receipt is not the Host accepting it.
               // The Host reveals the panel after its saved-graph check and
               // installs the started-draft fence before revealing it.
@@ -4471,21 +4471,30 @@ describe("VS Code production document lifecycle", () => {
                     ? { ...pick, frame: { ...pick.frame, evaluationRequestId: pick.frame.evaluationRequestId - 1 } }
                     : pick;
                 if (heldSavedRead) {
-                  let entered = () => {};
+                  let savedReadEntered = false;
                   let release = () => {};
-                  const began = new Promise<void>(resolve => { entered = resolve; });
                   const gate = new Promise<void>(resolve => { release = resolve; });
+                  onTestFinished(() => release());
                   const readFile = vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
                   const heldRead = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async uri => {
                     if (uri.fsPath === libraryPath) {
-                      entered();
+                      savedReadEntered = true;
                       await gate;
                     }
                     return readFile(uri);
                   });
                   let delivery: Promise<void> | undefined;
+                  let deliverySettled = false;
                   try {
-                    await act(async () => { delivery = handle({ ...proof, activePick }); await began; });
+                    // Let act finish even if Host refuses before reading the
+                    // library. A missing read must not strand this test's
+                    // open act, filesystem spy, or deferred gate.
+                    await act(async () => {
+                      delivery = handle({ ...proof, activePick });
+                      void delivery.then(() => { deliverySettled = true; }, () => { deliverySettled = true; });
+                    });
+                    await vi.waitFor(() => expect(savedReadEntered || deliverySettled).toBe(true), { timeout: 3000 });
+                    if (!savedReadEntered) throw new Error("Active Pick definition proof settled before the saved dependency read");
                     await act(async () => handle({ ...proof, activePick })); // Replay while the read is in flight.
                     expect(heldRead.mock.calls.filter(([uri]) => uri.fsPath === libraryPath)).toHaveLength(1);
                     if (draftF12Probe === "pick-active-read-viewport") {
