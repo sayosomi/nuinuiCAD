@@ -11528,9 +11528,9 @@ describe("VS Code production document lifecycle", () => {
     const rootPath = join(directory, "root.nui");
     const source = [
       "nui 1",
-      "module M() {",
+      "module M(cutX: number = -3) {",
       "  line L = segment(start: (0, 0), end: (10, 0))",
-      "  line V = segment(start: (-3, -1), end: (-3, 1))",
+      "  line V = segment(start: (cutX, -1), end: (cutX, 1))",
       "  group G {",
       "    const P: point = intersection(line1: L, line2: V)",
       "    extend L#start(to: P)",
@@ -11644,10 +11644,20 @@ describe("VS Code production document lifecycle", () => {
       await vi.waitFor(() => {
         expect(payloads.length).toBeGreaterThan(beforeTwo);
         expect(payloads.at(-1)?.geometryValueErrors).toHaveLength(2);
-        expect(messages).toContainEqual({
-          type: "runtimeDiagnosticsPublication", documentVersion: document.version, diagnostics: []
+        expect(errors()).toEqual([expected, expect.objectContaining({
+          message: expect.stringMatching(/`J`.*intersection.*extensions/),
+          range: { start: { line, character }, end: { line, character: character + 1 } }
+        })]);
+      });
+      const mixed = two.replace("instance J = M()", "instance J = M(cutX: 3)");
+      const beforeMixed = await advance(mixed);
+      await vi.waitFor(() => {
+        expect(payloads.length).toBeGreaterThan(beforeMixed);
+        expect(payloads.at(-1)?.geometryValueErrors).toHaveLength(1);
+        expect(payloads.at(-1)?.computedGeometry.find(item => item.name === "L")).toMatchObject({
+          start: { x: 3, y: 0 }
         });
-        expect(errors()).toEqual([]);
+        expect(errors()).toEqual([expected]);
       });
 
       delayNext = true;
@@ -11688,7 +11698,7 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 20_000);
 
-  it.each(["local", "foreign", "two local instances"] as const)(
+  it.each(["local", "foreign", "two local instances", "mixed local instances"] as const)(
     "#2737 attributes a current Rust const intersection failure only in the supported %s scope",
     async scope => {
       const directory = realpathSync(await mkdtemp(join(tmpdir(), "nuinui-2737-")));
@@ -11696,9 +11706,9 @@ describe("VS Code production document lifecycle", () => {
       const guidePath = join(directory, "guide.nui");
       const brokenPath = join(directory, "broken.nui");
       const moduleSource = [
-        "module M() {",
+        "module M(cutX: number = -3) {",
         "  line L = segment(start: (0, 0), end: (10, 0))",
-        "  line V = segment(start: (-3, -1), end: (-3, 1))",
+        "  line V = segment(start: (cutX, -1), end: (cutX, 1))",
         "  group G {",
         "    const P: point = intersection(line1: L, line2: V)",
         "    extend L#start(to: P)",
@@ -11715,7 +11725,7 @@ describe("VS Code production document lifecycle", () => {
         "  instance Other = Side::Guide()",
         "  point Stay = from(source: Other.Q)",
         scope === "foreign" ? "  instance I = Broken::M()" : "  instance I = M()",
-        ...(scope === "two local instances" ? ["  instance J = M()"] : []),
+        ...(scope === "two local instances" ? ["  instance J = M()"] : scope === "mixed local instances" ? ["  instance J = M(cutX: 3)"] : []),
         "}", ""
       ].join("\n");
       const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
@@ -11770,6 +11780,23 @@ describe("VS Code production document lifecycle", () => {
           if (response?.type !== "rustEvaluationResponse") throw Error("Expected the Rust stdio result");
           const payload = response.payload as EvaluationPayload;
           expect(payload.errors).toEqual([]);
+          const state = host.diagnosticsStateFor(document as unknown as vscode.TextDocument);
+          if (state.status !== "current" || state.owner !== "multi-document" || !state.snapshot.compiled ||
+              !isLastGoodDslDocument(state.snapshot.compiled)) {
+            throw Error("Expected the current authored graph");
+          }
+          const compiled = state.snapshot.compiled;
+          const evaluatedDocument = compiled.document;
+          const reference = evaluationResultToPayload(evaluateElementsReference(evaluatedDocument.elements,
+            buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: evaluatedDocument.evaluationLimitIndex })
+          ));
+          const geometrySummary = (result: EvaluationPayload) => result.computedGeometry.map(item =>
+            [item.elementId, item.name, item.kind,
+              item.kind === "line" ? [item.start, item.end] : item.kind === "point" ? [item.x, item.y] : null]
+          ).sort();
+          expect(reference.errors).toEqual(payload.errors);
+          expect(reference.geometryValueErrors ?? []).toEqual(payload.geometryValueErrors ?? []);
+          expect(geometrySummary(reference)).toEqual(geometrySummary(payload));
           return {
             payload,
             report: {
@@ -11785,7 +11812,7 @@ describe("VS Code production document lifecycle", () => {
         }[]).filter(diagnostic => diagnostic.severity === 0);
         const first = await graphFor();
         const { payload, report } = await evaluate(first, 1);
-        expect(payload.computedGeometry.map(item => item.name).sort()).toEqual(["Q", "Stay"]);
+        expect(payload.computedGeometry.map(item => item.name).sort()).toEqual(scope === "mixed local instances" ? ["L", "Q", "Stay", "V"] : ["Q","Stay"]);
         expect(report.runtimeGeometry.geometryValueErrors).toHaveLength(scope === "two local instances" ? 2 : 1);
         const failure = report.runtimeGeometry.geometryValueErrors[0]!;
         await handle({ ...report, rustRequestId: 999 });
@@ -11794,7 +11821,7 @@ describe("VS Code production document lifecycle", () => {
         } });
         expect(errors()).toEqual([]);
         await handle(report);
-        if (scope !== "local") {
+        if (scope === "foreign") {
           expect(errors()).toEqual([]);
           expect(collection.entries.get(`file://${brokenPath}`) ?? []).toEqual([]);
           return;
@@ -11802,16 +11829,17 @@ describe("VS Code production document lifecycle", () => {
 
         const line = source.split("\n").findIndex(text => text.includes("const P"));
         const character = source.split("\n")[line]!.indexOf("P");
-        const expected = expect.objectContaining({
-          message: expect.stringMatching(/`I`.*intersection.*extensions/),
+        const expectedFor = (name: string) => expect.objectContaining({
+          message: expect.stringMatching(new RegExp("`" + name + "`.*intersection.*extensions")),
           range: {
             start: { line, character },
             end: { line, character: character + 1 }
           }
         });
-        expect(errors()).toEqual([expected]);
+        const expected = scope === "two local instances" ? [expectedFor("I"), expectedFor("J")] : [expectedFor("I")];
+        expect(errors()).toEqual(expected);
         await handle(report);
-        expect(errors()).toEqual([expected]);
+        expect(errors()).toEqual(expected);
 
         await writeFile(guidePath, guideSource(55));
         await (host as unknown as {
@@ -11826,11 +11854,34 @@ describe("VS Code production document lifecycle", () => {
         const stillBroken = await evaluate(afterSavedChange, 2);
         expect(stillBroken.payload.computedGeometry.find(item => item.name === "Q")).toMatchObject({ x: 55 });
         await handle(stillBroken.report);
-        expect(errors()).toEqual([expected]);
+        expect(errors()).toEqual(expected);
 
+        if (scope !== "local") {
+          let currentSource = source;
+          let previousGraph = afterSavedChange;
+          for (const name of scope === "two local instances" ? ["J", "I"] : ["I"]) {
+            currentSource = currentSource.replace(`instance ${name} = M()`, `instance ${name} = M(cutX: 3)`);
+            document.setSourceText(currentSource);
+            document.version += 1;
+            document.isDirty = true;
+            emitDocumentChange(document);
+            const current = await graphFor(previousGraph.graph.revision);
+            for (const listener of mocks.multiDocumentDiagnosticsListeners) listener(document.uri.toString());
+            const recovered = await evaluate(current, document.version + 2);
+            const oneRemains = name === "J";
+            expect(recovered.report.runtimeGeometry.geometryValueErrors).toHaveLength(oneRemains ? 1 : 0);
+            expect(recovered.payload.computedGeometry.filter(item => item.name === "L"))
+              .toHaveLength(oneRemains ? 1 : 2);
+            await handle(recovered.report);
+            await handle(stillBroken.report);
+            expect(errors()).toEqual(oneRemains ? [expectedFor("I")] : []);
+            previousGraph = current;
+          }
+          return;
+        }
         for (const [next, movedStart] of [
           [source.replace("line2: V)", "line2: V, extensions: true)"), -3],
-          [source.replaceAll("(-3,", "(3,"), 3]
+          [source.replace("cutX: number = -3", "cutX: number = 3"), 3]
         ] as const) {
           document.setSourceText(next);
           document.version += 1;

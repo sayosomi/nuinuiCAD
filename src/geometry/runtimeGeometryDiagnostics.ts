@@ -116,8 +116,9 @@ const isLocalExampleIntersection = (document: CompiledDslDocument, statementId: 
 };
 
 /** For a current canonical Canvas result, attribute only a static
- * intersection in a same-document Module with one direct Example occurrence.
- * The runtime key selects a program entry, never a guessed source location. */
+ * intersection in a direct Example instance of a same-document Module.
+ * The full runtime key selects the failing instance and program entry, even
+ * when sibling instances share the same declaration. */
 const localModuleIntersectionOwner = (
   document: CompiledDslDocument,
   rootDocumentId: string | undefined,
@@ -184,10 +185,6 @@ const localModuleIntersectionOwner = (
         identity?.kind !== "moduleInstance" || identity.path.length !== 1 ||
         identity.path[0] !== instance.statementId) return null;
   }
-  // No multi-instance presentation yet: only one occurrence of this authored
-  // declaration can exist in the current materialized program.
-  if (document.geometryValueProgram?.some(other => other !== entry &&
-      other.occurrence.sourceStatementId === statementId)) return null;
   return instance;
 };
 
