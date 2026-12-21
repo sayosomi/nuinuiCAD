@@ -13,7 +13,7 @@ import {
   normalizedSourceFor,
   vscodeRangeForNormalized
 } from "./sourceOffsetAdapter";
-import { renameRejectionMessageFor, renameTranslatorFor } from "./renameLocalization";
+import { renameRejectionMessageFor, renameTranslatorFor, type PublicAliasDiscoveryRejection } from "./renameLocalization";
 
 export const nuiRenameSelector: vscode.DocumentSelector = {
   language: "nui",
@@ -29,7 +29,7 @@ const vscodeDisplayLanguage = (): string => {
 };
 
 export const renameRejectionMessage = (
-  rejection: DslRenameRejection,
+  rejection: DslRenameRejection | PublicAliasDiscoveryRejection,
   displayLanguage = vscodeDisplayLanguage()
 ): string => renameRejectionMessageFor(rejection, displayLanguage);
 
@@ -144,7 +144,7 @@ export const createNuiRenameProvider = (
       const request = {};
       latest.set(document, request);
       const version = document.version;
-      const refusal = (rejection: DslRenameRejection, authority?: () => boolean | PromiseLike<boolean>): never => {
+      const refusal = (rejection: DslRenameRejection | PublicAliasDiscoveryRejection, authority?: () => boolean | PromiseLike<boolean>): never => {
         const language = displayLanguageFor();
         const message = renameRejectionMessage(rejection, language);
         if (rejection.reason !== "same-scope-collision" || !rejection.conflictingGroup || !authority) throw new Error(message);

@@ -1,9 +1,19 @@
-import type { DslRenameRejection } from "@nuinuicad/nui-language";
+import { diagnosticMessageFor } from "./diagnosticLocalization";
+import type { DslDiagnostic, DslRenameRejection } from "@nuinuicad/nui-language";
 import {
   createTranslator,
   resolveLocale,
   type TranslationCatalog
 } from "./localization";
+
+export type PublicAliasDiscoveryRejection = {
+  reason: "public-alias-discovery";
+  stage: "unavailable" | "invalid" | "changed";
+  file?: string;
+  diagnostic?: Pick<DslDiagnostic, "message" | "presentation"> & {
+    suffixPresentation?: DslDiagnostic["presentation"];
+  };
+};
 
 export const renameTranslationCatalog = {
   "rename.prepareUnavailable": {
@@ -14,6 +24,19 @@ export const renameTranslationCatalog = {
     en: "Rename could not be applied.",
     ja: "名前の変更を適用できませんでした。"
   },
+  "rename.discoveryUnavailable": {
+    en: "Rename stopped because possible references could not be verified in {file}.",
+    ja: "{file} の参照を確認できなかったため、名前の変更を中止しました。"
+  },
+  "rename.discoveryInvalid": {
+    en: "Rename stopped because Source and references could not be validated in {file}.",
+    ja: "{file} の Source と参照の整合性を確認できなかったため、名前の変更を中止しました。"
+  },
+  "rename.discoveryChanged": {
+    en: "Rename stopped because the Source could no longer be confirmed unchanged in {file}. Try again.",
+    ja: "{file} の Source に変更がないことを確認できなかったため、名前の変更を中止しました。再試行してください。"
+  },
+  "rename.discoveryWorkspace": { en: "the workspace", ja: "ワークスペース" },
   "rename.currentSourceInvalid": {
     en: "Rename is unavailable because the current Source has errors. Fix them and try again.",
     ja: "現在の Source にエラーがあるため、名前を変更できません。エラーを修正してから再試行してください。"
@@ -57,11 +80,18 @@ export const renameTranslatorFor = (displayLanguage: string) =>
   createTranslator(renameTranslationCatalog, resolveLocale(displayLanguage));
 
 export const renameRejectionMessageFor = (
-  rejection: DslRenameRejection,
+  rejection: DslRenameRejection | PublicAliasDiscoveryRejection,
   displayLanguage: string
 ): string => {
   const translator = renameTranslatorFor(displayLanguage);
   switch (rejection.reason) {
+    case "public-alias-discovery": {
+      const file = rejection.file ?? translator("rename.discoveryWorkspace");
+      const message = translator(rejection.stage === "changed" ? "rename.discoveryChanged" :
+        rejection.stage === "invalid" ? "rename.discoveryInvalid" : "rename.discoveryUnavailable", { file });
+      const detail = rejection.diagnostic && diagnosticMessageFor(rejection.diagnostic, displayLanguage);
+      return detail ? `${message} ${detail}` : message;
+    }
     case "invalid-name":
       return translator("rename.invalidName");
     case "same-scope-collision":
