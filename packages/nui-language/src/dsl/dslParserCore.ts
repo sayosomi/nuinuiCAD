@@ -64,6 +64,7 @@ import {
   modifierConstReference,
   modifierPublicColorReference,
   modifierStylePaintRead,
+  modifierOptionalPaintCoalesce,
   parseModifierColorValue,
   parseModifierFillOpacityValue,
   parseModifierFillValue,
@@ -1383,6 +1384,12 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
       )
       .map((statement) => statement.property);
     definition.properties = properties;
+    let parent = owner;
+    while (parent?.kind === "group") {
+      parent = parent.enclosing ? statements[parent.enclosing.statementIndex] : undefined;
+    }
+    const isModuleStyleCoalesce = (key: string, value: string) =>
+      parent?.kind === "moduleDefinition" && modifierOptionalPaintCoalesce(key, value);
     const propertiesByKey = new Map<string, DslModifierProperty[]>();
     for (const property of properties) {
       const sameKey = propertiesByKey.get(property.key) ?? [];
@@ -1428,11 +1435,13 @@ const finalizeModifierStatements = (statements: DslStatement[], diagnostics: Dsl
     definition.lineType = lineTypeProperties[0] ? parseModifierLineType(lineTypeProperties[0].value, diagnostics, definition.line) : null;
     definition.color = colorProperties[0] && !modifierConstReference("color", colorProperties[0].value) &&
       !modifierPublicColorReference("color", colorProperties[0].value, true) &&
-      !modifierStylePaintRead("color", colorProperties[0].value)
+      !modifierStylePaintRead("color", colorProperties[0].value) &&
+      !isModuleStyleCoalesce("color", colorProperties[0].value)
       ? parseModifierColor(colorProperties[0].value, diagnostics, definition.line) : null;
     definition.fill = fillProperties[0] && !modifierConstReference("fill", fillProperties[0].value) &&
       !modifierPublicColorReference("fill", fillProperties[0].value, true) &&
-      !modifierStylePaintRead("fill", fillProperties[0].value)
+      !modifierStylePaintRead("fill", fillProperties[0].value) &&
+      !isModuleStyleCoalesce("fill", fillProperties[0].value)
       ? parseModifierFill("fill", fillProperties[0].value, diagnostics, definition.line) : null;
     definition.background = backgroundProperties[0] && !modifierAutoContrastCall("background", backgroundProperties[0].value) &&
       !modifierConstReference("background", backgroundProperties[0].value) &&

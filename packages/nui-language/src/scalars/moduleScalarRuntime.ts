@@ -190,7 +190,7 @@ type LoweredRootOptionalTextHole = {
 export type MaterializedStylePaintSite = {
   styleIdentity: string;
   key: "color" | "fill";
-  read: Extract<TypedScalarExpression, { kind: "geometryProperty" | "reference" }>;
+  read: Extract<TypedScalarExpression, { kind: "geometryProperty" | "reference" | "binary" }>;
   scalarSourceName?: string;
   fallback?: NonNullable<import("../dsl/moduleSemanticTypes").ModuleStylePaintSite["fallback"]>["color"];
 };
@@ -10322,12 +10322,15 @@ export const compileModuleScalarRuntime = ({
   const appendStylePaintSite = (site: import("../dsl/moduleSemanticTypes").ModuleStylePaintSite, context?: InstanceContext) => {
     if (site.ownerDefinitionStatementId !== context?.definition.statementId) return;
     const read = lowerCollectionScalar(site.expression, context);
-    const optionalFill = site.key === "fill" && !site.fallback && read.kind === "reference" && read.bindingId !== null &&
-      read.type?.kind === "optional" && read.type.valueType.kind === "string";
+    const optionalStringBinding = (node: TypedScalarExpression) => node.kind === "reference" &&
+      node.bindingId !== null && node.type?.kind === "optional" && node.type.valueType.kind === "string";
+    const optionalPaint = !site.fallback && read.type?.kind === "optional" && read.type.valueType.kind === "string" &&
+      ((read.kind === "reference" && optionalStringBinding(read)) ||
+        (read.kind === "binary" && read.operator === "??" && optionalStringBinding(read.left) && optionalStringBinding(read.right)));
     const donorPaint = read.kind === "geometryProperty" && !!read.type &&
       (read.property === "style.color" || read.property === "style.fill") &&
       (!!read.elementId || !!read.forGroupOccurrenceTemplateElementId) && read.targetSourceOrder !== null;
-    if (!optionalFill && !donorPaint) {
+    if (!optionalPaint && !donorPaint) {
       const source = context && moduleRuntimeContext?.documentFor(context.definitionDocumentId);
       const owner = (source?.statements ?? statements)[site.statementIndex];
       const physicalSpan = owner?.payloadPhysicalSpans?.value;

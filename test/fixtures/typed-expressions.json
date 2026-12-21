@@ -567,6 +567,33 @@
       "expected": { "status": "ok", "type": { "kind": "number" }, "value": { "kind": "number", "value": 9 } }
     },
     {
+      "name": "coalesce-present-retains-optional-type-and-skips-optional-rhs",
+      "description": "a present left value is returned with its original optional type without touching the optional RHS",
+      "ast": {
+        "kind": "binary", "operator": "??", "type": { "kind": "optional", "valueType": { "kind": "number" } },
+        "left": { "kind": "reference", "name": "present", "bindingId": "binding:present", "type": { "kind": "optional", "valueType": { "kind": "number" } } },
+        "right": { "kind": "reference", "name": "rhs", "bindingId": "binding:rhs", "type": { "kind": "optional", "valueType": { "kind": "number" } } }
+      },
+      "bindings": {
+        "binding:present": { "status": "ok", "type": { "kind": "optional", "valueType": { "kind": "number" } }, "value": { "kind": "number", "value": 7 } }
+      },
+      "tripwireBindingIds": ["binding:rhs"],
+      "expected": { "status": "ok", "type": { "kind": "optional", "valueType": { "kind": "number" } }, "value": { "kind": "number", "value": 7 } }
+    },
+    {
+      "name": "coalesce-two-none-values-remains-none",
+      "description": "the optional fallback is evaluated and may itself be none",
+      "ast": {
+        "kind": "binary", "operator": "??", "type": { "kind": "optional", "valueType": { "kind": "boolean" } },
+        "left": { "kind": "noneLiteral", "type": { "kind": "optional", "valueType": { "kind": "boolean" } } },
+        "right": { "kind": "reference", "name": "fallback", "bindingId": "binding:fallback", "type": { "kind": "optional", "valueType": { "kind": "boolean" } } }
+      },
+      "bindings": {
+        "binding:fallback": { "status": "ok", "type": { "kind": "optional", "valueType": { "kind": "boolean" } }, "value": { "kind": "none" } }
+      },
+      "expected": { "status": "ok", "type": { "kind": "optional", "valueType": { "kind": "boolean" } }, "value": { "kind": "none" } }
+    },
+    {
       "name": "coalesce-rejects-wrong-underlying-type-at-runtime",
       "description": "a left optional string cannot satisfy a numeric coalesce node",
       "ast": {

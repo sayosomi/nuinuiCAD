@@ -682,8 +682,9 @@ left-associative, and is a remainder rather than a percentage. Exponentiation
 
 The coalescing operator `lhs ?? rhs` has the loosest binary precedence. The
 left side must have type `T?`; a present value is returned without evaluating
-the right side, while `none` evaluates the right side. The right side must be
-assignable to `T`, and the result type is `T`. Optionality is the canonical
+the right side, while `none` evaluates the right side. A right side assignable
+to `T` produces `T`. When both sides have the same optional scalar type `T?`,
+the result is also `T?`. Optionality is the canonical
 immutable value type used by scalar expressions; it is not a Module-only slot
 flag.
 
@@ -2716,8 +2717,8 @@ The initial `width` expression is resolved in the caller's normal scope and
 its dependencies are preserved. A shorthand argument or omitted default
 does not supply a call-local name.
 
-A non-optional string parameter can supply a fixed `color` or `fill` in
-a Style inside the Module. See [Colors supplied by a Module caller](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md#colors-supplied-by-a-module-caller).
+Required and optional string parameters can supply a fixed `color` or `fill`
+in a static Style inside the Module. See [Colors supplied by a Module caller](https://raw.githubusercontent.com/sayosomi/nuinuiCAD/main/docs/dsl/en/modifiers.md#colors-supplied-by-a-module-caller).
 
 ## Example instances
 
@@ -3469,8 +3470,29 @@ instance Lime = Patch(tint: "#D0FBB2")
 instance Brown = Patch()
 ```
 
-This does not accept computed strings, theme-role strings, or optional
-parameters as colors, and does not parameterize width or fill opacity.
+The required-parameter form does not accept computed strings or theme-role
+strings. A static Style can also use an optional `string?` parameter or
+coalesce two optional parameters of the same Module for `color` or `fill`:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module Patch(dark: string?, light: string?) {
+  style Cloth {
+    color: dark,
+    fill: dark ?? light,
+    width: 2px,
+  }
+  line Edge[Cloth] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)
+}
+instance Lime = Patch(light: "#D0FBB2")
+```
+
+For optional paint the caller can pass a computed value. A selected string
+must be a six-digit hex color. When the result is `none`, `fill` clears the
+fill, but `color` retains the preceding stroke color from the Style cascade.
+You still cannot write `color: none` or use these expressions in other fields
+such as width or fill opacity.
 
 ## Text backgrounds
 

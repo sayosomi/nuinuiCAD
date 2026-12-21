@@ -785,8 +785,10 @@ const checkNode = (
           return { kind: "binary", span: node.span, operator: node.operator, left, right, type: null };
         }
         const right = checkNode(node.right, underlying, state);
-        const rightOk = right.type !== null && dslCoalesceResultType(left.type, right.type) !== null;
-        if (right.type !== null && !rightOk) {
+        const resultType = right.type?.kind === "optional" &&
+          dslCoalesceResultType(left.type, right.type.valueType) !== null ? right.type
+          : dslCoalesceResultType(left.type, right.type) !== null ? underlying : null;
+        if (right.type !== null && !resultType) {
           addDiagnostic(state, {
             code: "coalesce-rhs-type-mismatch",
             span: right.span,
@@ -799,7 +801,7 @@ const checkNode = (
             ...(plainScalarType(right.type) ? { actualType: plainScalarType(right.type) } : {})
           });
         }
-        return { kind: "binary", span: node.span, operator: node.operator, left, right, type: rightOk ? underlying : null };
+        return { kind: "binary", span: node.span, operator: node.operator, left, right, type: resultType };
       }
       const left = checkNode(node.left, null, state);
       const right = checkNode(node.right, null, state);

@@ -32,7 +32,7 @@ impl Default for EffectiveElementActivity {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DrawingModifierPropertyWinner {
+pub(crate) struct DrawingModifierPropertyWinner {
     #[serde(skip_serializing_if = "Option::is_none")]
     owner_element_id: Option<ElementId>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -58,19 +58,32 @@ pub(crate) struct StylePaintRead {
 fn style_paint_read(modifier: &Value, key: &str) -> Option<StylePaintRead> {
     let input = modifier.get("paintReads")?.get(key)?;
     let read = super::scalars::validate_typed_expression_payload(input.get("read")?).ok()?;
-    use super::scalars::{ScalarType, TypedScalarExpression};
+    use super::scalars::{ScalarBinaryOperator, ScalarType, TypedScalarExpression};
+    let optional_string_binding = |node: &TypedScalarExpression| {
+        matches!(node,
+            TypedScalarExpression::Reference {
+                binding_id: Some(_), r#type: Some(ScalarType::Optional { value_type }), ..
+            } if matches!(value_type.as_ref(), ScalarType::String)
+        )
+    };
     let supported = match &read {
         TypedScalarExpression::GeometryProperty { property, .. } => {
             matches!(property.as_str(), "style.color" | "style.fill")
         }
-        TypedScalarExpression::Reference {
-            binding_id: Some(_),
+        TypedScalarExpression::Reference { .. } => {
+            input.get("fallback").is_none() && optional_string_binding(&read)
+        }
+        TypedScalarExpression::Binary {
+            operator: ScalarBinaryOperator::Coalesce,
+            left,
+            right,
             r#type: Some(ScalarType::Optional { value_type }),
             ..
         } => {
-            key == "fill"
-                && input.get("fallback").is_none()
+            input.get("fallback").is_none()
                 && matches!(value_type.as_ref(), ScalarType::String)
+                && optional_string_binding(left)
+                && optional_string_binding(right)
         }
         _ => false,
     };
@@ -129,6 +142,9 @@ pub(crate) struct EffectiveDrawingModifierRuntime {
     pub(crate) resolution: Value,
     pub(crate) scalar_source_names: HashMap<&'static str, String>,
     pub(crate) paint_reads: HashMap<&'static str, StylePaintRead>,
+    // Furthest first (append in cascade order, consume in reverse).
+    pub(crate) previous_color_paints: Vec<(StylePaintRead, Option<DrawingModifierPropertyWinner>)>,
+    pub(crate) color_base_winner: Option<DrawingModifierPropertyWinner>,
     pub(crate) activity: EffectiveElementActivity,
     pub(crate) has_modifier: bool,
     pub(crate) stroke: Value,
@@ -301,6 +317,8 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
             "role": if example_style.is_some() { "muted" } else { "foreground" }
         });
         let mut color_winner: Option<DrawingModifierPropertyWinner> = None;
+        let mut color_base_winner = None;
+        let mut previous_color_paints = Vec::new();
         let mut fill = Value::Null;
         let mut fill_winner: Option<DrawingModifierPropertyWinner> = None;
         let mut fill_opacity = Value::from(1.0);
@@ -336,21 +354,30 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
                 style_winner = Some(winner.clone());
             }
             if let Some(read) = &contribution.color_read {
-                paint_reads.insert("color", read.clone());
+                let previous = paint_reads.insert("color", read.clone());
+                if matches!(
+                    read.read.as_ref(),
+                    super::scalars::TypedScalarExpression::GeometryProperty { .. }
+                ) {
+                    previous_color_paints.clear();
+                } else if let Some(previous) = previous {
+                    previous_color_paints.push((previous, color_winner.clone()));
+                }
                 color_winner = Some(winner.clone());
-                apply_origin("color", None);
             } else if let Some(property) = contribution.color.as_ref() {
                 paint_reads.remove("color");
+                previous_color_paints.clear();
                 color = property.value.clone();
                 color_winner = Some(winner.clone());
+                color_base_winner = color_winner.clone();
                 apply_origin("color", Some(property));
             }
             if let Some(read) = &contribution.fill_read {
                 paint_reads.insert("fill", read.clone());
                 // An invalid selected scalar paint cannot fall back to inherited paint.
-                if matches!(
+                if !matches!(
                     read.read.as_ref(),
-                    super::scalars::TypedScalarExpression::Reference { .. }
+                    super::scalars::TypedScalarExpression::GeometryProperty { .. }
                 ) {
                     fill = Value::Null;
                 }
@@ -478,6 +505,8 @@ pub(crate) fn effective_drawing_modifier_runtime_by_element_id(
                 resolution,
                 scalar_source_names,
                 paint_reads,
+                previous_color_paints,
+                color_base_winner,
                 activity,
                 has_modifier,
                 stroke,

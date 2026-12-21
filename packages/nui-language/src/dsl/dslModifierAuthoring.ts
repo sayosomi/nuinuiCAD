@@ -131,6 +131,17 @@ export const modifierPublicScalarSource = (documentId: string | undefined, block
   name
 });
 
+/** Parse only the two bare operands allowed in a Module paint coalesce.
+ * Authored owner and parameter types are checked by module analysis. */
+export function modifierOptionalPaintCoalesce(key: string, value: string) {
+  if ((key !== "color" && key !== "fill") || !value.includes("??")) return null;
+  const { ast, diagnostics } = parseScalarExpression(value, { start: 0, end: value.length });
+  if (diagnostics.length || ast?.kind !== "binary" || ast.operator !== "??" ||
+      ast.left.kind !== "reference" || ast.left.localArgumentDotSpan ||
+      ast.right.kind !== "reference" || ast.right.localArgumentDotSpan) return null;
+  return { left: ast.left, right: ast.right };
+}
+
 export type ModifierStylePaintRead = {
   readonly reference: DslSourceReference;
   readonly property: "color" | "fill";

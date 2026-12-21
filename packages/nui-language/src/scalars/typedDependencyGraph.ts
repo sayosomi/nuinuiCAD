@@ -2141,7 +2141,20 @@ export const buildTypedDependencyGraph = ({
     for (const key of ["color", "fill"] as const) {
       const read = runtime.paintReads[key]?.read;
       const from = read && paintEndpoint(id, `style.${key}`);
-      if (read && from) addScalarProgramDependencies(from, read, []);
+      if (!read || !from) continue;
+      addScalarProgramDependencies(from, read, []);
+      if (key !== "color") continue;
+      const guards: TypedDependencyActivationGuard[] = [];
+      let controller = read;
+      for (const {cell} of runtime.previousColorPaints ?? []) {
+        guards.push({
+          controllerId: `style-color:${from.id}:${guards.length}`,
+          branch: "right",
+          controllerExpression: controller
+        });
+        addScalarProgramDependencies(from, cell.read, guards.slice());
+        controller = cell.read;
+      }
     }
   }
   const addProgramTargetDependency = (

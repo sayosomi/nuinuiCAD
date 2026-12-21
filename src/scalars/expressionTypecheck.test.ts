@@ -1143,6 +1143,18 @@ describe("typecheckScalarExpression / optional values and coalescing", () => {
     });
   });
 
+  it("keeps the type optional for a same-type optional fallback before unwrapping", () => {
+    const references = [
+      { kind: "resolvedType", bindingId: "binding:first", type: optionalNumber },
+      { kind: "resolvedType", bindingId: "binding:second", type: optionalNumber }
+    ] as const;
+    expect(check("first ?? second", null, [...references])).toMatchObject({ type: optionalNumber, diagnostics: [] });
+    expect(check("first ?? second ?? 10", null, [...references])).toMatchObject({ type: { kind: "number" }, diagnostics: [] });
+    expect(check("first ?? second", null, [
+      references[0], { ...references[1], type: { kind: "optional", valueType: { kind: "string" } } }
+    ]).diagnostics).toContainEqual(expect.objectContaining({ code: "coalesce-rhs-type-mismatch" }));
+  });
+
   it("rejects plain left operands and mismatched RHS values for ??", () => {
     const plain = check("10 ?? 20");
     expect(plain.type).toBeNull();

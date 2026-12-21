@@ -1,4 +1,4 @@
-import { modifierConstReference, modifierStylePaintRead } from "./dslModifierAuthoring";
+import { modifierConstReference, modifierStylePaintRead, modifierOptionalPaintCoalesce } from "./dslModifierAuthoring";
 import { styleReadPropertyType } from "../model/drawingModifierInspection";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { bezierPriorParentSlots, hasBezierParentLocalArgument, geometryLocalArgumentParameters, containsCallLocalArgument, parseCallLocalArgumentExpression } from "../scalars/callLocalArgumentReferences";
@@ -9292,9 +9292,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const owner = moduleOwnerIndexOf(statements, statementIndex);
     const start = statement.property.valueSpan.start;
     if (!paint) {
-      const name = owner !== null && statement.property.key === "fill"
-        ? modifierConstReference("fill", statement.property.value) : null;
-      if (!name || owner === null) continue;
+      if (owner === null) continue;
+      const coalesce = modifierOptionalPaintCoalesce(statement.property.key, statement.property.value);
+      const name = modifierConstReference(statement.property.key, statement.property.value);
+      if (!coalesce && !name) continue;
       // Both the Style site and the selected local declaration must be
       // statically owned. No runtime frame or loop alias is inferred.
       const inLoop = (index: number) => {
@@ -9305,23 +9306,48 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         }
         return false;
       };
-      if (inLoop(statementIndex)) continue;
+      const optionalString = { kind: "optional", valueType: { kind: "string" } } as const;
+      const isOptionalString = (type: DslValueType | null | undefined) =>
+        isDslOptionalValueType(type) && dslRequiredValueTypeOf(type)?.kind === "string";
+      const span = statement.property.valueSpan;
+      if (coalesce) {
+        const params = [coalesce.left.name, coalesce.right.name]
+          .map(operand => resolveModuleLexicalDeclaration(statementIndex, owner, operand));
+        if (inLoop(statementIndex) || params.some(found =>
+          found.kind !== "parameter" || !isOptionalString(found.parameter.parameter.valueType))) {
+          addLocal(statementIndex, issue(
+            statement.property.key === "color" ? "style-color-invalid" : "style-fill-invalid", span,
+            "Style の ?? の両辺には、同じ Module の string? 引数が必要です。"
+          ));
+          continue;
+        }
+        const expression = analyzeExpression(statementIndex, owner, statement.property.value, span,
+          optionalString, reference => resolveBodyScalar(statementIndex, owner, reference));
+        if (expression?.ast.kind === "binary" && expression.type) {
+          stylePaintSites.push({
+            ownerStatementId: ownerId, ownerDefinitionStatementId: statementIdAt(stableStatementIdByIndex, owner),
+            statementIndex, key: statement.property.key, expression
+          });
+        }
+        continue;
+      }
+      if (!name || inLoop(statementIndex)) continue;
       const lookup = resolveModuleLexicalDeclaration(statementIndex, owner, name);
+      if (statement.property.key === "color" && lookup.kind !== "parameter") continue;
       const local = lookup.kind === "resolved" ? lookup.declaration : undefined;
       const decl = local?.statement;
       const valueType = lookup.kind === "parameter" ? lookup.parameter.parameter.valueType
         : local && decl?.kind === "typedDeclaration" && decl.bindingKind === "const" &&
           moduleOwnerIndexOf(statements, local.statementIndex) === owner && !inLoop(local.statementIndex)
           ? decl.valueType : undefined;
-      if (!isDslOptionalValueType(valueType) || dslRequiredValueTypeOf(valueType)?.kind !== "string") continue;
-      const span = statement.property.valueSpan;
+      if (!isOptionalString(valueType)) continue;
       const expression = analyzeExpression(statementIndex, owner, statement.property.value, span,
-        { kind: "optional", valueType: { kind: "string" } }, reference => resolveBodyScalar(statementIndex, owner, reference));
+        optionalString, reference => resolveBodyScalar(statementIndex, owner, reference));
       if (expression?.ast.kind !== "reference" || expression.references.length !== 1 ||
           expression.references[0]?.resolution !== "resolved" || !expression.type) continue;
       stylePaintSites.push({
         ownerStatementId: ownerId, ownerDefinitionStatementId: statementIdAt(stableStatementIdByIndex, owner),
-        statementIndex, key: "fill", expression
+        statementIndex, key: statement.property.key, expression
       });
       continue;
     }

@@ -164,6 +164,129 @@ beforeAll(() => {
 });
 afterAll(() => rustStdio?.dispose());
 
+describe("#2834 Module optional paint", () => {
+  const paintSource = (stroke: "none" | "inherited" | "fixed" | "donor", width: 0 | 2,
+    direct: boolean, invalid: boolean) => [
+    "nui 1",
+    'const Computed: string? = if (true) { "#04b506" } else { none }',
+    'const Ink: string = "#eeddcc"',
+    "style Outer {",
+    ...(stroke === "none" ? [] : ["  color: #909090,"]),
+    "  fill: #654321,",
+    "}",
+    ...(stroke === "donor" ? [
+      "style DonorInk {", "  color: Ink,", "}",
+      "line Donor[DonorInk] = segment(start: (30, 0), end: (40, 0))"
+    ] : []),
+    "module P(color: string?, light: string?) {",
+    ...(stroke === "fixed" ? ["  style Earlier {", "    color: #123456,", "  }"] : []),
+    ...(direct ? ["  style EarlierOptional {", "    color: light,", "  }"] : []),
+    "  style Paint {",
+    `    width: ${width}px,`,
+    "    lineType: dashed,",
+    "    fillOpacity: 0.5,",
+    `    color: ${direct ? "color" : "color ?? light"},`,
+    "    fill: color ?? light,",
+    "  }",
+    `  line Patch[${stroke === "fixed" ? "Earlier, " : ""}${direct ? "EarlierOptional, " : ""}Paint] = polyline(points: [(0,0),(8,0),(8,8)], closed: true)`,
+    "  const Chosen: string? = color ?? light",
+    "  export { patch: Patch }",
+    "}",
+    ...(stroke === "donor" ? ["style RuntimeDonor {", "  color: Donor#style#color,", "}"] : []),
+    stroke === "donor" ? "group Placed[Outer, RuntimeDonor] {" : "group Placed[Outer] {",
+    ...(invalid
+      ? [direct ? '  instance I0 = P(color: "not a color")' : '  instance I0 = P(light: "not a color")']
+      : [
+          "  instance I0 = P()",
+          '  instance I1 = P(color: "#a10203")',
+          "  instance I2 = P(light: Computed)",
+          '  instance I3 = P(color: "#a10203", light: "#04b506")',
+          '  instance I4 = P(color: "#a10203", light: "not a color")',
+          ...(direct ? ["  instance I5 = P(color: Computed)"] : [])
+        ]),
+    "}",
+    ...(!invalid ? [
+      "const StrokeBefore: string = Placed::I0.patch#style#color",
+      ...(stroke === "donor" ? ["const StrokeSupplier: string? = sourceName(Placed::I0.patch#style#color)"] : [])
+    ] : []),
+    "layout L {",
+    "  place Placed(at: (0, 0))",
+    "}",
+    "svg Vector(layout: L, layers: [default], margin: 1)"
+  ].join("\n");
+
+  it.each([
+    ["none", 2, false, "foreground", null],
+    ["inherited", 0, false, "#909090", "Outer"],
+    ["fixed", 2, false, "#123456", "Earlier"],
+    ["donor", 2, false, "#eeddcc", "RuntimeDonor"],
+    ["donor", 2, true, "#eeddcc", "RuntimeDonor"]
+  ] as const)("keeps %s stroke when absent (width %s, bare %s)", async (prior, width, direct, preceding, winner) => {
+    const fixture = fixtureFromSource(paintSource(prior, width, direct, false), true);
+    const options = optionsFor(fixture);
+    const payloads = [evaluateElementsReferencePayload(fixture.elements, options)];
+    if (runRustParity) {
+      expect(isRustEligibleFixture(fixture)).toBe(true);
+      payloads.push(await rustStdio!.evaluate(fixture.elements, options));
+    }
+    const compiled = fixture.compiled!.doc;
+    const patches = fixture.elements.filter(element => element.name === "Patch");
+    const expected = [null, "#a10203", "#04b506", "#a10203", "#a10203", ...(direct ? ["#04b506"] : [])];
+    expect(patches).toHaveLength(expected.length);
+    for (const payload of payloads) {
+      const result = evaluationPayloadToResult(payload);
+      expect(result.errors).toEqual([]);
+      const choices = compiled.bindingAnalysis!.catalog.bindings.filter(binding => binding.name === "Chosen");
+      expect(choices.map(binding => result.computedScalarBindings?.get(binding.id))).toEqual(expected.map(hex => ({
+        status: "ok", type: { kind: "optional", valueType: { kind: "string" } },
+        value: hex === null ? { kind: "none" } : { kind: "string", value: hex }
+      })));
+      const plan = buildOutputPlan({ compiledDocument: compiled, evaluation: result, output: compiled.document.svgOutputs![0]! });
+      const drawables = plan.drawables.filter(drawable => drawable.name === "Patch");
+      expect(drawables).toHaveLength(expected.length);
+      for (const [index, patch] of patches.entries()) {
+        const hex = expected[index];
+        const resolution = result.effectiveDrawingModifierResolutions!.get(patch.id)!;
+        expect(result.computedGeometry.get(patch.id)).toMatchObject({ kind: "polyline", closed: true });
+        expect(resolution.color).toMatchObject({
+          value: hex === null && preceding === "foreground" ? { kind: "themeRole", role: preceding }
+            : { kind: "fixed", hex: hex ?? preceding },
+          winner: hex === null && winner === null ? null : { modifierName: hex === null ? winner : direct && index === 2 ? "EarlierOptional" : "Paint" }
+        });
+        expect(resolution.widthPx.value).toBe(width);
+        expect(resolution.lineType.value).toBe("dashed");
+        expect(resolution.fillOpacity.value).toBe(0.5);
+        expect(resolution.fill.value).toEqual(hex ? { kind: "fixed", hex } : { kind: "none" });
+        expect(drawables[index]?.fill?.colorHex ?? null).toBe(hex);
+        expect(Boolean(drawables[index]?.stroke?.widthMm)).toBe(width > 0);
+        if (width > 0 && (hex !== null || preceding !== "foreground")) {
+          expect(drawables[index]?.stroke?.colorHex).toBe(hex ?? preceding);
+        }
+      }
+      expect(scalarBindingFor(fixture, payload, "StrokeBefore")).toMatchObject({
+        status: "ok", value: { kind: "string", value: preceding }
+      });
+      if (prior === "donor") expect(scalarBindingFor(fixture, payload, "StrokeSupplier")).toMatchObject({
+        status: "ok", value: { kind: "string", value: "Ink" }
+      });
+    }
+  }, 30000);
+
+  it.each([false, true])("diagnoses a selected invalid string instead of treating it as none (bare %s)", async direct => {
+    const fixture = fixtureFromSource(paintSource("fixed", 2, direct, true), true);
+    const options = optionsFor(fixture);
+    const payloads = [evaluateElementsReferencePayload(fixture.elements, options)];
+    if (runRustParity) payloads.push(await rustStdio!.evaluate(fixture.elements, options));
+    for (const payload of payloads) {
+      const result = evaluationPayloadToResult(payload);
+      const id = fixture.elements.find(element => element.name === "Patch")!.id;
+      expect(result.errors).toHaveLength(2);
+      expect(result.errors.every(error => error.elementId === id)).toBe(true);
+      expect(result.computedGeometry.get(id)).toMatchObject({ kind: "polyline", closed: true });
+    }
+  }, 30000);
+});
+
 it.each([["Outline", "Outline"], ["Ink", "Seam"]])(
   "#2040 uses the authored geometry, Style and Layer identities (%s, %s)",
   async (ink, layer) => {

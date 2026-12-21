@@ -399,10 +399,10 @@ function* evaluateCoalesceOperator(
   environment: ScalarEvaluationEnvironment
 ): ScalarEvaluationSteps {
   const type = node.type;
-  if (type === null || isDslOptionalValueType(type)) return staticTypeNullError();
+  if (type === null) return staticTypeNullError();
   const left = yield* evaluateTypedExpressionSteps(node.left, environment);
   if (left.status === "error") return propagateError(type, left);
-  const optionalType = { kind: "optional", valueType: type } as const;
+  const optionalType = isDslOptionalValueType(type) ? type : { kind: "optional", valueType: type } as const;
   if (!scalarExpressionTypesEqual(left.type, optionalType) || !scalarValueMatchesType(optionalType, left.value)) {
     return { status: "error", type, issueCode: "evaluation-runtime-value-type-mismatch" };
   }
@@ -471,6 +471,7 @@ function* evaluateArithmeticOrComparisonOperator(
 function* evaluateBinary(node: TypedScalarBinaryExpressionNode, environment: ScalarEvaluationEnvironment): ScalarEvaluationSteps {
   const type = node.type;
   if (type === null) return staticTypeNullError();
+  if (node.operator === "??") return yield* evaluateCoalesceOperator(node, environment);
   if (isDslOptionalValueType(type)) return staticTypeNullError();
 
   if (node.operator === "&&" || node.operator === "||") {
@@ -479,7 +480,6 @@ function* evaluateBinary(node: TypedScalarBinaryExpressionNode, environment: Sca
   if (node.operator === "==" || node.operator === "!=") {
     return yield* evaluateEqualityOperator(node.operator, node.left, node.right, type, environment);
   }
-  if (node.operator === "??") return yield* evaluateCoalesceOperator(node, environment);
   return yield* evaluateArithmeticOrComparisonOperator(node.operator, node.left, node.right, type, environment);
 }
 
