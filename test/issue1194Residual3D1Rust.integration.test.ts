@@ -192,10 +192,23 @@ for (const c of [...cells, ...reductions].filter(c => !process.env.ISSUE1194_RES
     expect(accepted.size).toBeLessThanOrEqual(144);
     if (evidence) writeFileSync(join(evidence, "accepted.sha256"), [...accepted].sort().join("\n") + "\n");
   }
-  if (c.expectedCompilerError && mode === "verify") expect(valid, c.id).toBe(false);
+  // Keep the frozen O4 input and its historical disposition. #2833 makes
+  // its optional comparison valid, exposing the still-invalid public
+  // Record delimiter in the same replay. Require that precise rejection.
+  const o4WithOptionalComparison = c.id === "O4"
+    && sha256 === "ed827b6fc4230f76154986f0e46a2ea7c60f3a5bbc79e0bbc044e2ebdb3532df"
+    && c.expectedCompilerError === "module-scalar-type-mismatch";
+  const expectedCompilerError = o4WithOptionalComparison
+    ? "module-instance-member-requires-dot" : c.expectedCompilerError;
+  if (expectedCompilerError && mode === "verify") expect(valid, c.id).toBe(false);
   if (!valid || !compiled.document || !compiled.statementMap || compiled.majorVersion === null) {
-    if (c.expectedCompilerError) {
-      if (mode === "verify") expect(diagnostics.some(d => d.code === c.expectedCompilerError), json(diagnostics)).toBe(true);
+    if (expectedCompilerError) {
+      if (mode === "verify") {
+        expect(diagnostics.some(d => d.code === expectedCompilerError), json(diagnostics)).toBe(true);
+        if (o4WithOptionalComparison) {
+          expect(diagnostics.some(d => d.presentation?.key === "diagnostic.none-requires-optional-type")).toBe(false);
+        }
+      }
       results.push({ id: c.id, sha256, canonicalSha256, status: "CONTRACT_INVALID", diagnostics });
       return;
     }
