@@ -53,9 +53,10 @@ const sampleValue = (definition: ParameterDefinition): unknown => {
   }
 };
 
-const populatedTemplate = (type: CadElementType) => {
+const populatedTemplate = (type: CadElementType, omittedKeys: readonly string[] = []) => {
   let element = createCadElement(type, [], { createId: () => `completion-${type}` });
   for (const definition of getParameterDefinitions(element)) {
+    if (omittedKeys.includes(definition.key)) continue;
     const value = sampleValue(definition);
     if (value !== undefined) element = setParameterValue(element, definition.key, value);
   }
@@ -67,15 +68,18 @@ const metadataFor = (element: CadElement): DslCompletionElementMetadata => {
   const variants = definitions
     .filter((definition) => definition.kind === "choice" && (definition.choiceOptions?.length ?? 0) > 1)
     .flatMap((definition) => definition.choiceOptions!.map((value) => setParameterValue(element, definition.key, value)));
-  // Exclusive numeric arguments select their own placement variant. The
-  // read-only placementMode choice cannot materialize those alternatives.
+  // Start each numeric mode without sampled siblings. A sibling such as
+  // curveSide survives a numeric assignment and would hide angle on serialization.
   const spec = allConstructionSpecs().find(spec => spec.elementType === element.type);
-  const numericVariants = (spec?.exclusiveGroups ?? []).flatMap(group => group.flatMap(argName => {
-    const arg = spec?.args.find(arg => arg.arg === argName);
-    const key = arg?.parameterKey ?? argName;
-    return definitions.some(definition => definition.key === key && definition.kind === "number")
-      ? [setParameterValue(element, key, 1)] : [];
-  }));
+  const parameterKeyFor = (argName: string) => spec?.args.find(arg => arg.arg === argName)?.parameterKey ?? argName;
+  const numericVariants = (spec?.exclusiveGroups ?? []).flatMap(group => {
+    const keys = group.map(parameterKeyFor);
+    return keys.flatMap(key => {
+      if (!definitions.some(definition => definition.key === key && definition.kind === "number")) return [];
+      const sample = populatedTemplate(element.type, keys.filter(other => other !== key));
+      return [setParameterValue(sample, key, 1)];
+    });
+  });
   const samples = [element, ...variants, ...numericVariants];
   const parameters = new Map<string, DslCompletionParameter>();
   for (const sample of samples) {
