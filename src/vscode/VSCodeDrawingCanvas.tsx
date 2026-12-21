@@ -180,6 +180,9 @@ type VSCodeDrawingCanvasProps = {
   onDiscardGeometryRelease?: (operationId: number) => void;
   postCanvasCommit?: (operationId?: number, coordinatePointConversionRequestId?: number) => void;
   layerViewFrame?: VscodeCanvasFrameIdentity | null;
+  draftLayerViewOverrides?: ReadonlyMap<string, CanvasLayerViewOverride>;
+  onDraftLayerViewEvaluated?: (documentVersion: number, identity: VscodeCanvasFeedbackGraphIdentity,
+    defaults: readonly CanvasLayerSourceDefault[]) => void;
   postLayerViewUpdate?: (overlays: ReadonlyMap<string, CanvasLayerViewOverride>, sourceRevision: number, graphRevision?: number) => void;
   postLayerDeclarationDefinition?: (selection: CanvasLayerDefinitionSelection, sourceRevision: number, graphRevision?: number) => void;
   postLayerBindingDefinition?: (bindingId: string, sourceRevision: number, graphRevision?: number,
@@ -286,6 +289,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     postCanvasCommit,
     postLayerViewUpdate,
     layerViewFrame,
+    draftLayerViewOverrides,
+    onDraftLayerViewEvaluated,
     postLayerBindingDefinition,
     postLayerDeclarationDefinition,
     postCanvasPointerPosition,
@@ -770,6 +775,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       } } : {})
     });
     const viewOverrides = useCadUiStore(state => state.canvasLayerViewOverrides);
+    const displayedLayerOverrides = graphAuthoringDraft && !canvasPresentation.isPinned && !suppressUnverifiedGeometry
+      ? draftLayerViewOverrides ?? viewOverrides : viewOverrides;
     const canvasLayerPresentation = useMemo(() => projectCanvasLayerPresentation({
       rootDocumentId: canvasPresentation.graphRootDocumentId,
       compiledDocument: canvasPresentation.compiledDocument,
@@ -782,7 +789,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       sourceVisibility: Boolean(postLayerViewUpdate),
       // A retained/preview frame preserves its display gates without becoming
       // an authority for a new toggle or a stale Source edit.
-      viewOverrides
+      viewOverrides: displayedLayerOverrides
     }), [
       canvasPresentation.canvasLayerMaterialization,
       canvasPresentation.graphRootDocumentId,
@@ -791,9 +798,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasPresentation.elements,
       canvasPresentation.moduleSemanticContext.moduleMaterialization,
       canvasPresentation.renderEvaluation,
+      displayedLayerOverrides,
       hiddenCanvasLayerIds,
-      postLayerViewUpdate,
-      viewOverrides
+      postLayerViewUpdate
     ]);
     const frameEvaluationState = canvasPresentation.renderEvaluationState;
     const frameSourceRevision = canvasPresentation.compiledDocument?.spans.sourceMap.sourceRevision;
@@ -928,7 +935,33 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (currentLayerDefaults) onCanvasLayerViewFrameEligible?.(frameIdentity, true);
       vscodeWebviewApi()?.postMessage({ type: "canvasFrameDrawn", incarnationId: surfaceFeedbackIncarnationId, ...frameIdentity,
         ...(currentLayerDefaults ? { layerSourceDefaults: currentLayerDefaults } : {}) });
-    }, [frameIdentity, frameEvaluationState, hasCurrentCanvasLayerViewFrame, layerSourceDefaults, onCanvasLayerViewFrameEligible, onNativeReleaseFormalDraw, surfaceFeedbackIncarnationId]);
+    }, [frameIdentity, frameEvaluationState, hasCurrentCanvasLayerViewFrame, layerSourceDefaults, onCanvasLayerViewFrameEligible,
+      onNativeReleaseFormalDraw, surfaceFeedbackIncarnationId]);
+    useLayoutEffect(() => {
+      // A Pick draft deliberately lacks ordinary layer-edit frame authority.
+      // Its rendered evaluation can still prove the effective Source default.
+      if (!onDraftLayerViewEvaluated || !draftLayerViewOverrides || !graphAuthoringDraft ||
+          documentVersion === null || !hasFeedbackGraphIdentity || !layerSourceDefaults ||
+          !feedbackGraphHostDocumentUri || feedbackGraphRevision === undefined || feedbackGraphSourceRevision === undefined ||
+          feedbackGraphHostDocumentUri !== runtimeGraphRootDocumentId ||
+          feedbackGraphRevision !== runtimeGraphRevision ||
+          feedbackGraphSourceRevision !== runtimeGraphSourceRevision ||
+          canvasPresentation.graphRootDocumentId !== runtimeGraphRootDocumentId ||
+          canvasPresentation.isPinned || hasPreviewElements || suppressUnverifiedGeometry || awaitingHostGraph ||
+          frameEvaluationState?.status !== "ready" || frameEvaluationState.isStale ||
+          frameEvaluationState.evaluation !== canvasPresentation.renderEvaluation ||
+          !evaluationStateIsCurrentFor(frameEvaluationState, feedbackGraphRevision) ||
+          frameEvaluationState.evaluation.errors.length > 0) return;
+      onDraftLayerViewEvaluated(documentVersion, {
+        hostDocumentUri: feedbackGraphHostDocumentUri,
+        graphRevision: feedbackGraphRevision,
+        sourceRevision: feedbackGraphSourceRevision
+      }, layerSourceDefaults);
+    }, [awaitingHostGraph, canvasPresentation.graphRootDocumentId, canvasPresentation.isPinned,
+      canvasPresentation.renderEvaluation, documentVersion, draftLayerViewOverrides, feedbackGraphHostDocumentUri,
+      feedbackGraphRevision, feedbackGraphSourceRevision, frameEvaluationState, graphAuthoringDraft,
+      hasFeedbackGraphIdentity, hasPreviewElements, layerSourceDefaults, onDraftLayerViewEvaluated,
+      runtimeGraphRevision, runtimeGraphRootDocumentId, runtimeGraphSourceRevision, suppressUnverifiedGeometry]);
     useLayoutEffect(() => {
       const api = vscodeWebviewApi();
       if (!api || documentVersion === null) return;

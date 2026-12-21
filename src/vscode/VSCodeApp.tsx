@@ -1,6 +1,6 @@
 import type { CanvasLayerDefinitionSelection, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { currentImmutableRevealLine, immutableRevealLineBounds } from "./canvasImmutableLineReveal";
-import { isCanvasLayerViewOverrides, sameCanvasLayerViewFrame, type VscodeCanvasLocalLayerBindingWitness, type VscodeCanvasLayerViewRestore, type VscodeCanvasLayerViewUpdate } from "./canvasLayerVisibilityProtocol";
+import { isCanvasLayerViewOverrides, sameCanvasLayerViewFrame, type CanvasLayerSourceDefault, type VscodeCanvasLocalLayerBindingWitness, type VscodeCanvasLayerViewRestore, type VscodeCanvasLayerViewUpdate } from "./canvasLayerVisibilityProtocol";
 import type { EvaluationResult } from "../types/geometry";
 import { isEditableFocusTarget } from "./webviewEditableFocus";
 import type { CanvasGeneratedSelectionDraft, CanvasGeneratedSelectionProof } from "./canvasGeneratedSelectionProtocol";
@@ -9,7 +9,7 @@ import type {
   VscodeCanvasImageResources,
   VscodeSurfaceCompilerFailure
 } from "./protocol";
-import { createVscodeSurfaceFeedbackIncarnationId, type VscodeCanvasFrameIdentity } from "./surfaceFeedbackProtocol";
+import { createVscodeSurfaceFeedbackIncarnationId, type VscodeCanvasFeedbackGraphIdentity, type VscodeCanvasFrameIdentity } from "./surfaceFeedbackProtocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
@@ -383,6 +383,14 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
   const lastDrawnLayerViewFrame = useRef<VscodeCanvasFrameIdentity | null>(null);
   const pendingLayerView = useRef<VscodeCanvasLayerViewRestore | null>(null);
   const acceptedLayerView = useRef<VscodeCanvasLayerViewRestore | null>(null);
+  // The last acknowledged display choices survive Source changes separately
+  // from the revocable frame receipt. Drafts cannot use them to edit.
+  const [draftLayerMemory, setDraftLayerMemory] = useState<{
+    hostDocumentUri: string;
+    incarnationId: string;
+    acknowledgedVersion: number;
+    overrides: ReadonlyMap<string, CanvasLayerViewOverride>;
+  } | null>(null);
   const [layerViewFrame, setLayerViewFrame] = useState<VscodeCanvasFrameIdentity | null>(null);
   const nextLayerViewId = useRef(0);
   const invalidateLayerView = useCallback(() => {
@@ -493,6 +501,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     setLayerViewFrame(frame);
     const current = useCadUiStore.getState().canvasLayerViewOverrides;
     const next = new Map(receipt.overlays.map(row => [row.rowId, row]));
+    setDraftLayerMemory(next.size ? {
+      hostDocumentUri: receipt.hostDocumentUri, incarnationId: receipt.incarnationId,
+      acknowledgedVersion: receipt.frame.documentVersion, overrides: next
+    } : null);
     if (current.size !== next.size || receipt.overlays.some(row =>
       current.get(row.rowId)?.sourceVisible !== row.sourceVisible || current.get(row.rowId)?.visible !== row.visible)) {
       useCadUiStore.setState({ canvasLayerViewOverrides: next, canvasSelectionEligibleElementIds: null });
@@ -3853,6 +3865,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "replaceTextDocument") {
         if (isStaleHostDocumentVersion(latestHostDocumentVersionRef.current, message.documentVersion)) return;
         const hostDocumentUri = message.hostDocumentUri ?? lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
+        setDraftLayerMemory(memory => memory?.hostDocumentUri === hostDocumentUri ? memory : null);
         setLatestHostDocumentUri(hostDocumentUri);
         const currentFailure = surfaceCompilerFailureRef.current;
         if (currentFailure && currentFailure.documentVersion === message.documentVersion &&
@@ -3966,6 +3979,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
       } else if (message.type === "commitText") {
         if (isStaleHostDocumentVersion(latestHostDocumentVersionRef.current, message.documentVersion)) return;
         const hostDocumentUri = message.hostDocumentUri ?? lastAuthoritativeHostSourceSnapshotRef.current?.hostDocumentUri;
+        setDraftLayerMemory(memory => memory?.hostDocumentUri === hostDocumentUri ? memory : null);
         setLatestHostDocumentUri(hostDocumentUri);
         const currentFailure = surfaceCompilerFailureRef.current;
         if (currentFailure && currentFailure.documentVersion === message.documentVersion &&
@@ -4370,6 +4384,38 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     }
   }, [immutableLineReveal, currentImmutableLineReveal]);
 
+  const draftLayerDisplay = graphAuthoringDraft && authoritativeHostSourceIsApplied && currentHostGraph &&
+    currentHostGraph.documentVersion !== null && draftLayerMemory &&
+    draftLayerMemory.hostDocumentUri === currentHostGraph.hostDocumentUri &&
+    draftLayerMemory.incarnationId === surfaceFeedbackIncarnationId &&
+    draftLayerMemory.acknowledgedVersion < currentHostGraph.documentVersion
+    ? draftLayerMemory : null;
+  const onDraftLayerViewEvaluated = useCallback((documentVersion: number, identity: VscodeCanvasFeedbackGraphIdentity,
+    defaults: readonly CanvasLayerSourceDefault[]) => {
+    const host = lastAuthoritativeHostSourceSnapshotRef.current;
+    if (!draftLayerDisplay || !currentHostGraph || multiDocumentGraphPublicationRef.current !== currentHostGraph ||
+        latestHostDocumentVersionRef.current !== documentVersion || host?.documentVersion !== documentVersion ||
+        host.hostDocumentUri !== draftLayerDisplay.hostDocumentUri ||
+        host.normalizedSource !== currentHostGraph.graph.rootSource.normalizedSource ||
+        host.normalizedSource !== normalizedSourceFor(useCadDocumentStore.getState().sourceText) ||
+        documentVersion !== currentHostGraph.documentVersion || identity.hostDocumentUri !== currentHostGraph.hostDocumentUri ||
+        identity.graphRevision !== currentHostGraph.graph.revision ||
+        identity.sourceRevision !== currentHostGraph.graph.rootSource.sourceRevision) return;
+    // Only a proved new Source default retires a choice; a missing row
+    // in a partial projection is not proof of declaration deletion.
+    const changed = defaults.filter(row => {
+      const prior = draftLayerDisplay.overrides.get(row.rowId);
+      return prior && prior.sourceVisible !== row.sourceVisible;
+    });
+    if (!changed.length) return;
+    setDraftLayerMemory(memory => {
+      if (memory !== draftLayerDisplay) return memory;
+      const overrides = new Map(memory.overrides);
+      for (const { rowId } of changed) overrides.delete(rowId);
+      return overrides.size ? { ...memory, overrides } : null;
+    });
+  }, [currentHostGraph, draftLayerDisplay]);
+
   const surfaceStyle = benchmarkConfig?.expectedRenderSurface
     ? {
         width: `${benchmarkConfig.expectedRenderSurface.cssWidthPx}px`,
@@ -4384,6 +4430,8 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         immutableLineReveal={currentImmutableLineReveal}
         postLayerViewUpdate={postLayerViewUpdate}
         layerViewFrame={layerViewFrame}
+        draftLayerViewOverrides={draftLayerDisplay?.overrides}
+        onDraftLayerViewEvaluated={onDraftLayerViewEvaluated}
         onCanvasLayerViewFrameEligible={onCanvasLayerViewFrameEligible}
         postLayerBindingDefinition={postLayerBindingDefinition}
         postLayerDeclarationDefinition={postLayerDeclarationDefinition}
