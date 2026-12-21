@@ -10114,9 +10114,17 @@ describe("VS Code production document lifecycle", () => {
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         replies.push(message);
         if (holdCandidates && message.type === "canvasReferenceCopyStaleCandidatesResult") heldCandidates = message;
-        else if (holdStaleReplies && message.type === "rustEvaluationResponse" && message.staleIncarnationId)
-          heldStaleReplies.push(message);
-        else deliver(message);
+        else if (holdStaleReplies && message.type === "rustEvaluationResponse" && message.staleIncarnationId) {
+          // The Rust bridge has one in-flight slot. A delayed intermediate
+          // response would block the final revision that this fixture awaits.
+          const request = requests.findLast(candidate => candidate.type === "rustEvaluationRequest" && candidate.id === message.id);
+          if (request?.type === "rustEvaluationRequest" && doc.getText() === broken &&
+              request.canvasStaleGraphIdentity?.documentVersion === doc.version) {
+            heldStaleReplies.push(message);
+          } else {
+            deliver(message);
+          }
+        } else deliver(message);
         return Promise.resolve(true);
       });
       const initialVersion = doc.version;
@@ -10186,9 +10194,18 @@ describe("VS Code production document lifecycle", () => {
         } else {
           await replace(oldOperand, "MissingX");
           if (variant === "#2582 settled") {
-            await vi.waitFor(() => expect(replies).toContainEqual(expect.objectContaining({
-              type: "multiDocumentGraphPublication", documentVersion: doc.version, status: "current"
-            })));
+            const intermediateVersion = doc.version;
+            await vi.waitFor(() => {
+              const intermediateRequest = requests.findLast(message =>
+                message.type === "rustEvaluationRequest" &&
+                message.canvasStaleGraphIdentity?.documentVersion === intermediateVersion);
+              if (intermediateRequest?.type !== "rustEvaluationRequest") throw Error("Missing intermediate retained Canvas request");
+              const intermediateReply = replies.findLast((message): message is StaleReply =>
+                message.type === "rustEvaluationResponse" && message.id === intermediateRequest.id &&
+                message.staleIncarnationId === intermediateRequest.canvasStaleGraphIdentity?.incarnationId);
+              if (!intermediateReply) throw Error("Missing intermediate retained Canvas response");
+              expect(appliedStaleReplies.has(intermediateReply), "The settled edit must release its Rust transport slot").toBe(true);
+            });
           }
           if (variant === "#2582 outside") {
             await replace("x: 50", "x: 51");
