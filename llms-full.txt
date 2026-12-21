@@ -4068,8 +4068,8 @@ axial arc interiors on a line/arc pair. The exact closing seam is supported on
 closed straight polylines or closed pairs of arcs. At a supported outer
 endpoint the direction is still forward, not always toward the inside.
 
-A smooth, exact join involving a regular cubic can also be queried where its
-passage and tangent direction can be proved. For two cubics or an arc and a
+A smooth, exact join involving a cubic can also be queried where its passage
+and tangent direction can be proved. For two cubics or an arc and a
 cubic, the matching direction must be horizontal or vertical. An open line
 and cubic can also return the cubic's interior tangent if that point can be
 certified on the cubic and the line does not give another candidate. The
@@ -4078,8 +4078,10 @@ function rejects corners, folds, multiple passages and merely nearby points
 rather than choosing a direction. At a stationary point of a single open
 cubic, the first nonzero higher derivative can establish a direction if the
 location and derivative order are exact. Endpoints use the one available
-side; an interior fold with opposite directions is rejected. This does not
-extend to stationary points on joined paths.
+side; an interior fold with opposite directions is rejected. At a shared
+endpoint of an open two-segment path, a stationary cubic can likewise supply
+its forward one-sided tangent if the two directions match exactly. This
+does not extend to other stationary positions on multi-segment paths.
 
 ```text
 line Edge = segment(start: (0, 0), end: (10, 10))

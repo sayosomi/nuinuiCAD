@@ -15,6 +15,7 @@ const line = (name: string, start: string, end: string) => `line ${name} = segme
 const join = (parts: string, closed = false) => `line Route = join(paths:[${parts}],closed:${closed})`;
 const poly = (points: string, closed = false) => `line Route = polyline(points:[${points}],closed:${closed})`;
 const upper = arc("A", 0, 90);
+const upwardArc = "arc A = arc(center:(1000,1000),radius:10,start:-90,end:0,direction:@counterclockwise)";
 const regularCubic = curve("A","(0,0)","(100,100)",0,0,20,0);
 const openLineCubic = [regularCubic,line("B","A#end","(150,110)"),join("A,B")];
 const cluster = curve("A", `(${3 * (1 - 2 ** -32)},100)`, "(0,100)", 180, 0, 1, 2 ** -31);
@@ -70,7 +71,19 @@ const cases: readonly [string, string[], number, number, number | string][] = [
   ["single cubic all controls equal", [curve("Route","(0,100)","(0,100)",0,0,0,0)], 0, 100, "invalid-source"],
   ["tiny nonzero first derivative is not stationary", [curve("Route","(0,100)","(10,100)",0,0,2**-48,7)], 0, 100, "unsupported-stationary"],
   ["unproved nonbinary stationary parameter", [curve("Route","(-8,1000)","(27,1000)",0,0,20,45)], 0, 1000, "unsupported-stationary"],
-  ["stationary cubic endpoint", [upper,curve("B","A#end","(80,130)",180,90,0,4),join("A,B")], 100, 110, "unsupported-stationary"],
+  ["stationary quadratic seam from arc", [upwardArc, curve("B", "A#end", "(1010,1100)", 90, 90, 0, 30), join("A,B")], 1010, 1000, 90],
+  ["stationary third-order seam from arc", [upwardArc, curve("B", "A#end", "(1010,1100)", 90, 90, 0, 100), join("A,B")], 1010, 1000, 90],
+  ["stationary seam with an arc corner", [upper, curve("B", "A#end", "(80,130)", 180, 90, 0, 4), join("A,B")], 100, 110, "ambiguous-direction"],
+  ["stationary quadratic seam from line on a diagonal", [line("A", "(-10,90)", "(0,100)"), curve("B", "A#end", "(20,120)", 0, 0, 0, 0), join("A,B")], 0, 100, 45],
+  ["stationary third-order seam from line", [line("A", "(-10,100)", "(0,100)"), curve("B", "A#end", "(20,100)", 0, 0, 0, 20), join("A,B")], 0, 100, 0],
+  ["stationary quadratic seam from cubic", [curve("A", "(-10,100)", "(0,100)", 0, 0, 3, 3), curve("B", "A#end", "(20,100)", 0, 0, 0, 5), join("A,B")], 0, 100, 0],
+  ["stationary seam on both cubics", [curve("A", "(-10,100)", "(0,100)", 0, 0, 3, 0), curve("B", "A#end", "(20,100)", 0, 0, 0, 20), join("A,B")], 0, 100, 0],
+  ["stationary non-cardinal cubic pair stays unsupported", [curve("A", "(-10,90)", "(0,100)", 0, 0, 0, 0), curve("B", "A#end", "(20,120)", 0, 0, 0, 0), join("A,B")], 0, 100, "unsupported-membership"],
+  ["stationary cubic revisits seam", [line("A", "(-100,1000)", "(0,1000)"), curve("B", "A#end", "(10,1000)", 0, 0, 0, 30), join("A,B")], 0, 1000, "ambiguous-station"],
+  ["stationary seam next to degenerate cubic", [line("A", "(-10,100)", "(0,100)"), curve("B", "A#end", "A#end", 0, 0, 0, 0), join("A,B")], 0, 100, "invalid-source"],
+  ["nearby query cannot establish a stationary seam", [line("A", "(-10,100)", "(0,100)"), curve("B", "A#end", "(20,100)", 0, 0, 0, 0), join("A,B")], 0, 100.0005, "unsupported-membership"],
+  ["stationary closed line and cubic stay unsupported", [line("A", "(-10,100)", "(0,100)"), curve("B", "A#end", "A#start", 0, 0, 0, 0), join("A,B", true)], 0, 100, "unsupported-segments"],
+  ["stationary three-piece seam stays unsupported", [line("A", "(-10,100)", "(0,100)"), curve("B", "A#end", "(20,100)", 0, 0, 0, 0), line("C", "B#end", "(30,100)"), join("A,B,C")], 0, 100, "unsupported-segments"],
 ];
 
 it("keeps tangent station, direction and bounded uncertainty distinct with the exact Rust evaluator", async () => {
@@ -100,7 +113,8 @@ it("keeps tangent station, direction and bounded uncertainty distinct with the e
       const scalar = (binding: string) => result.computedScalarBindings?.get(
         fixture.compiled!.doc.bindingAnalysis!.catalog.bindings.find(row => row.name === binding)!.id
       );
-      expect(scalar("T"), name).toMatchObject(typeof expected === "number"
+      const tangent = scalar("T");
+      expect(tangent, `${name}: ${JSON.stringify(tangent)}`).toMatchObject(typeof expected === "number"
         ? { status:"ok", value:{ kind:"number", value:expect.closeTo((expected + (reverse ? 180 : 0)) % 360, 9) } }
         : { status:"error", issueCode:`evaluation-tangent-angle-${expected}` });
       if (label.startsWith("closed")) {

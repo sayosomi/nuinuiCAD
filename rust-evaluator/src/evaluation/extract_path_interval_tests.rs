@@ -1,5 +1,7 @@
 use super::bezier_math::Point;
-use super::extract_path_interval::{extract_path_interval, ExtractBoundary, ExtractInterval};
+use super::extract_path_interval::{
+    extract_path_interval, tangent_angle, ExtractBoundary, ExtractInterval,
+};
 use serde_json::{json, Value};
 
 fn p(x: f64, y: f64) -> Value {
@@ -16,6 +18,34 @@ fn extract(s: &Value, a: ExtractBoundary, b: ExtractBoundary) -> ExtractInterval
 }
 fn near(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-9, "{a} != {b}");
+}
+
+#[test]
+fn tangent_at_stationary_join_rejects_nonfinite_input() {
+    let mut joined = json!({"kind":"joinedPath","closed":false,"segments":[
+        {"kind":"line","start":p(0.0,0.0),"end":p(10.0,0.0)},
+        {"kind":"bezier","start":p(10.0,0.0),"control1":p(10.0,0.0),"control2":p(20.0,0.0),"end":p(30.0,0.0)}
+    ]});
+    let seam = Point { x: 10.0, y: 0.0 };
+    assert_eq!(tangent_angle(&joined, seam), Ok(0.0));
+    assert_eq!(
+        tangent_angle(
+            &joined,
+            Point {
+                x: f64::INFINITY,
+                y: 0.0
+            }
+        )
+        .unwrap_err()
+        .code,
+        "invalid-source"
+    );
+    // JSON cannot represent a nonfinite control; this is its null wire value.
+    joined["segments"][1]["control2"] = p(f64::INFINITY, 0.0);
+    assert_eq!(
+        tangent_angle(&joined, seam).unwrap_err().code,
+        "invalid-source"
+    );
 }
 
 #[test]
