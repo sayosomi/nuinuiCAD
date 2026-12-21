@@ -31981,8 +31981,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       // The two Undo operations invalidate the saved graph. Observe publication
       // for the exact restored Source before asking for its Pick proof.
       let restoreSubscription: vscode.Disposable | undefined;
+      let stopRestoredWait: (() => void) | undefined;
+      onTestFinished(() => stopRestoredWait?.());
       try {
         await new Promise<void>((resolve, reject) => {
+          stopRestoredWait = () => {
+            restoreSubscription?.dispose();
+            restoreSubscription = undefined;
+            reject(new Error("Test finished before the restored mixed Pick graph was published"));
+          };
           const observe = () => {
             const state = host.diagnosticsStateFor(native);
             if (doc.version !== restoredVersion || doc.getText() !== raw) {
@@ -31995,11 +32002,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           restoreSubscription = host.onDiagnosticsChanged(uri => {
             if (uri === restoredUri) observe();
           });
-          onTestFinished(() => restoreSubscription?.dispose());
           observe();
         });
       } finally {
         restoreSubscription?.dispose();
+        stopRestoredWait = undefined;
       }
       const restored = await host.unassignedReferencePickSemanticSnapshotFor(native, to);
       expect(restored?.documentVersion).toBe(restoredVersion);
