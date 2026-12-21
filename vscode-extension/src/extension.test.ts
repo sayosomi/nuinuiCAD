@@ -40847,3 +40847,79 @@ it("#2766 rejects native Layer updates before the exact registered frame and ign
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it.each([
+  { layout: "root", endpoint: "start", example: false },
+  { layout: "oneGroup", endpoint: "end", example: false },
+  { layout: "twoGroups", endpoint: "start", example: true },
+] as const)("#2793 publishes real endpoint diagnostics but does not reject a typed path in $layout", async ({ layout, endpoint, example }) => {
+  const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2793-")));
+  const path = join(directory, "pattern.nui");
+  let context: ReturnType<typeof setup> | undefined;
+  const caseBody = [
+    "line L = segment(start:(-10,0),end:(-10,10))",
+    ...(example ? [] : ["line R = segment(start:(10,0),end:(10,10))"]),
+    "const Side: path = if (flip) { R } else { L }",
+    `point Out = onLine(from: Side#${endpoint}, ratio: 0.7)`,
+    ...(example ? ["line R = segment(start:(10,0),end:(10,10))"] : []),
+  ];
+  const body = layout === "root" ? caseBody :
+    layout === "oneGroup" ? ["group Outer {", ...caseBody, "}"] :
+    ["group Outer {", "group Inner {", ...caseBody, "}", "}"];
+  const instances = ["instance A = Demo(flip:true)", "instance B = Demo(flip:false)"];
+  const source = ["nui 1", "module Demo(flip:boolean = false) {", ...body, "}",
+    ...(example ? ["example {", ...instances, "}"] : instances), ""].join("\n");
+  try {
+    await writeFile(path, source);
+    const doc = documentFor(path, `file://${path}`, source);
+    doc.languageId = "nui";
+    const native = doc as unknown as vscode.TextDocument;
+    context = setup(false, editorFor(doc), [doc], undefined, undefined, activateProductionEntry);
+    const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+    const diagnostics = mocks.diagnosticCollections.find(collection => collection.name === "nuinuiCAD")!;
+    const settled = async (codes: readonly string[]) => vi.waitFor(() => {
+      expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", documentVersion: doc.version });
+      const published = diagnostics.entries.get(doc.uri.toString()) as readonly vscode.Diagnostic[] | undefined;
+      expect(published?.map(item => item.code).sort()).toEqual([...codes].sort());
+    });
+    await settled([]);
+    const art = (await host.languageSemanticSnapshotFor(native))?.compiled;
+    if (!art || !isLastGoodDslDocument(art)) throw Error("Missing exact compiled source");
+    const prepared = prepareRustEvaluation(art.document.elements, buildEvaluationOptions({
+      compiledDocument: art, evaluationLimitIndex: art.document.evaluationLimitIndex
+    }));
+    expect(prepared.rustEligible).toBe(true);
+    const client = createRustStdioParityClient(process.cwd(), {
+      prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+    });
+    try {
+      const result = await evaluatePreparedRust(prepared, client.evaluateInput);
+      expect(result.errors).toEqual([]);
+      const points = [...result.computedGeometry.values()]
+        .flatMap(item => item.kind === "point" && item.name === "Out" ? [[item.x, item.y] as const] : [])
+        .sort(([ax], [bx]) => ax - bx);
+      const y = endpoint === "start" ? 7 : 3;
+      expect(points).toEqual([[-10, y], [10, y]]);
+    } finally {
+      await client.dispose();
+    }
+    const publish = async (next: string, codes: readonly string[]) => {
+      doc.setSourceText(next);
+      doc.version++;
+      doc.isDirty = true;
+      emitDocumentChange(doc);
+      await settled(codes);
+    };
+    if (layout === "root") {
+      await publish(source.replace("from: Side#", "from: Missing#"), ["module-undefined-geometry-reference"]);
+      await publish(source.replace("const Side: path = if (flip) { R } else { L }", "const Side: number = 1"),
+        ["module-geometry-type-mismatch"]);
+      await publish(source.replace(`Side#${endpoint}`, "Side#length"), ["invalid-source-reference"]);
+      await publish(source, []);
+    }
+    expect(await readFile(path, "utf8")).toBe(source);
+  } finally {
+    for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

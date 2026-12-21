@@ -28,7 +28,7 @@ import {
   type NameIndex,
 } from "./dslReferences";
 import type { RuntimeGeometryInputTarget } from "./moduleGeometryRuntimeLowering";
-import { parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
+import { formatDslSourceReference, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { invalidMirrorCopyGroupReference, legacyMirrorCopyGroupSelector, resolveMirrorCopyGroupReference } from "./mirrorCopyGroupReference";
 import { unquoteDslString } from "./dslTokens";
 import type { DslDiagnostic, DslSpan } from "./dslTypes";
@@ -719,6 +719,20 @@ export const applyArgs = (
             }
             if (lineConsumerPolicy(parameterKey) === "readOnly") {
               resolvers.recordGeometryInputTarget?.(next.id, parameterKey, lowered);
+              if (resolvers.recordGeometryInputTarget && lowered.kind === "geometryValue" &&
+                  (lowered.geometryType === "line" || lowered.geometryType === "path") &&
+                  (lowered.pointKey === "start" || lowered.pointKey === "end")) {
+                const reference = parseDslAuthoredGeometryOperandReference(value);
+                if (reference?.postfix?.length === 1 && reference.property === lowered.pointKey) {
+                  // The sidecar already proves the immutable endpoint. Keep
+                  // its source spelling, but do not look for a drawable ID.
+                  next = setParameterValue(next, parameterKey, {
+                    lineId: formatDslSourceReference({ path: reference.path, occurrenceIndex: null, property: null }),
+                    endpointKey: lowered.pointKey
+                  });
+                  break;
+                }
+              }
             }
           }
           next = setParameterValue(next, parameterKey, resolveEndpoint(value, resolvers.index, resolvers.line, diagnostics, next, scanned.valueSpan, resolvers.stagedRootScalarReferenceRoles));
