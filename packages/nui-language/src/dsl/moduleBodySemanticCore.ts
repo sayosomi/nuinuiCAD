@@ -46,6 +46,7 @@ import type {
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, scalarExpressionTypeOfDslValueType } from "./dslValueTypes";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
 import { geometryValueConstructionControlFlowUnsupported } from "./geometryValueConstructionScope";
+import { sourceModuleBodyGeometryScope } from "./sourceLexicalNamespaceIndex";
 
 export type ModuleBodyDefinition = {
   statement: Extract<DslStatement, { kind: "moduleDefinition" }>;
@@ -916,6 +917,16 @@ export const analyzeModuleBody = ({
           });
         }
         if (valueExpression) addGeometryValueExpressionSites(bodySemantic, valueExpression);
+        // Bare alias and from(...) can share a backing target. Certify only
+        // the declaration and required parameter that were resolved here.
+        const backing = initializer?.target;
+        const directRequiredRecordPathAlias = !fromInitializer && statement.valueType?.kind === "path" &&
+          initializer?.resolution === "resolved" && backing?.kind === "recordFieldValue" &&
+          backing.valueType.kind === "path" && !backing.pointKey &&
+          (backing.fieldPath?.length ?? 1) === 1 && backing.collectionIndex === undefined &&
+          backing.record.kind === "recordParameter" && backing.record.definitionStatementId === definition.statementId &&
+          definition.statement.parameters[backing.record.parameterIndex]?.valueType?.kind === "record" &&
+          sourceModuleBodyGeometryScope(input.sourceNamespace, statementIndex)?.staticUse;
         const value: ModuleGeometryValueSemantic = {
           statementId,
           statementIndex,
@@ -928,6 +939,7 @@ export const analyzeModuleBody = ({
           initializer,
           construction,
           valueExpression,
+          ...(directRequiredRecordPathAlias ? { directRequiredRecordPathAlias: true } : {}),
           backingTarget: initializer?.target ?? null
         };
         localGeometryValues.push(value);

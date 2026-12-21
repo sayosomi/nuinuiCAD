@@ -288,6 +288,8 @@ export type ModuleGeometrySourceTarget =
       /** Reference aliases retain their resolved backing target. A pure
        * construction has no drawable/source backing target and carries null. */
       backingTarget: ModuleGeometrySourceTarget | null;
+      /** Source-semantic proof carried only to static operand occurrences. */
+      directRequiredRecordPathAlias?: true;
       ownerModuleDefinitionStatementId?: StatementIdentity | null;
       ownerModuleDefinitionStatementIndex?: number | null;
       pointKey?: string;
@@ -333,6 +335,23 @@ export const unwrapModuleGeometrySourceTarget = (target: ModuleGeometrySourceTar
   pointKey ??= "pointKey" in current ? current.pointKey : undefined;
   return { target: current, ...(pointKey ? { pointKey } : {}) };
 };
+
+/** The declared path remains the owner, but an already-resolved alias
+ * endpoint occupies a point slot in scalar builtins. This is not the
+ * path-plus-endpoint lane used by lineAngle. */
+export const isModuleRecordPathAliasEndpoint = (
+  reference: ModuleGeometryReferenceSemantic,
+  target: ModuleRecordFieldValueSourceTarget,
+  pointKey: string | undefined,
+  expected: ModuleGeometryInterfaceType
+): boolean =>
+  reference.resolution === "resolved" &&
+  expected === "point" &&
+  (pointKey === "start" || pointKey === "end") &&
+  reference.target?.kind === "geometryValue" &&
+  reference.target.directRequiredRecordPathAlias === true &&
+  reference.target.backingTarget === target &&
+  target.record.kind === "recordParameter";
 
 export type ModuleParentSourceTarget = {
   kind: "sourceContainer";
@@ -920,6 +939,8 @@ export type ModuleGeometryValueSemantic = {
   statementIndex: number;
   identity?: DocumentQualifiedSemanticIdentity<StatementIdentity>;
   name: string;
+  /** Bare static path alias of one required field of a required Record parameter. */
+  directRequiredRecordPathAlias?: true;
   /** Compiler-owned argument occurrence; not an authored or exported name. */
   inlinePointOffset?: true;
   declaredInterfaceType: ModuleGeometryInterfaceType;

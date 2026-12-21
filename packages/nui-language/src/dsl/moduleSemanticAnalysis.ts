@@ -4234,6 +4234,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         statementId: targetStatementId,
         statementIndex: lookup.declaration.statementIndex,
         declaredInterfaceType: actualInterfaceType,
+        ...(pointKey && value?.directRequiredRecordPathAlias &&
+          sourceModuleBodyGeometryScope(sourceNamespace, statementIndex)?.staticUse
+          ? { directRequiredRecordPathAlias: true }
+          : {}),
         backingTarget: value?.backingTarget ?? null,
         ownerModuleDefinitionStatementId: value
           ? value.ownerModuleDefinitionStatementId
