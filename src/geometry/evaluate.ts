@@ -1502,7 +1502,10 @@ export const evaluateElements = (
           invalid(target, "evaluation-collection-index-unavailable");
           return null;
         }
-        let elementId = target.index === null ? activeForGroupElementIdMap.get(target.templateElementId) : undefined;
+        const readsIterationLine = element?.type === "materializedLine" && parameterKey === "source" &&
+          (target.geometryType === "line" || target.geometryType === "path") &&
+          target.pointKey === undefined && target.index === null;
+        let elementId = readsIterationLine ? activeForGroupElementIdMap.get(target.templateElementId) : undefined;
         if (elementId !== undefined) {
           // The active frame is authoritative even when its drawable failed.
           if (!computedGeometry.has(elementId)) {
