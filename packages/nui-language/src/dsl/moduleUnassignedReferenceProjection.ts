@@ -4,6 +4,7 @@ import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImpor
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
 import { projectUnassignedAuthoredStatements, type UnassignedReferenceDraft } from "./dslUnassignedReferenceProjection";
+import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
 import {
   authoredExampleGeometrySites, importedUnassignedModuleGeometryEdges, type GraphUnassignedReferenceTarget
@@ -445,7 +446,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const exampleScalarDistance = [...targets].flatMap(([index, slots]) =>
     slots.flatMap(slot => {
       const scope = slot.exampleDistance ?? slot.examplePathDistance;
-      return scope ? [{ index, scope, allowExpandedReaders: slot.examplePathDistance?.allowOpenPolyline === true }] : [];
+      return scope ? [{ index, scope, slot, allowExpandedReaders: slot.examplePathDistance?.allowOpenPolyline === true }] : [];
     }))[0];
   const distanceClosure = new Set<string>();
   let distanceBindingId: string | undefined;
@@ -511,6 +512,41 @@ export const projectGraphUnassignedReferenceDraft = (
         distanceClosure.add(consumer);
         link(ownerId, consumer);
       }
+    }
+    if (exampleScalarDistance.slot.exampleDistance) {
+      // An incomplete const can make the compiler omit typed edges (ordinary
+      // Text, statement conditions, and other expression owners). Check the
+      // dependency closure on an exact private completion before deleting it.
+      // The fixed ordinary point is a legal witness even when used twice.
+      const fixedId = Object.values(scope.fixedOperandStatementIds)[0];
+      const fixedIndex = fixedId && root.statementMap.statementIndexByStatementId?.get(fixedId);
+      const fixed = typeof fixedIndex === "number" ? authored.statements[fixedIndex] : undefined;
+      if (fixed?.kind !== "element" || fixed.category !== "point") return;
+      const { from, to } = exampleScalarDistance.slot.range;
+      const source = authored.sourceMap.source;
+      const completedSource = source.slice(0, from) + fixed.name + source.slice(to);
+      const witness = prepareSourceSemanticGraphCandidate(completedSource, {
+        ...bindingAnalysis, statements: authored.statements, moduleRuntimeContext: context,
+        moduleSemanticAnalysis: root.moduleSemanticAnalysis
+      }, oldIds);
+      if (!witness?.context.valid) return;
+      const checked = compile(witness.parsed, {
+        ...options, sourceRevision: witness.sourceRevision, assignedStatementIds: oldIds,
+        moduleRuntimeContext: witness.context, skipScalarGeometryUnassignedDraft: true
+      });
+      if (!checked.document || checked.diagnostics.some(item => item.severity === "error") ||
+          !checked.typedDependencyGraph || checked.bindingAnalysis?.catalog.bindingsById.get(selectedBindingId)?.statementIndex !== index ||
+          [...oldIds].some(([at, id]) =>
+            checked.statementMap?.statementIdByStatementIndex?.get(at) !== id)) return;
+      const graphReaders = new Set<string>();
+      for (const edge of checked.typedDependencyGraph.edges) {
+        if (edge.to.kind !== "binding" || edge.to.id !== selectedBindingId) continue;
+        if (edge.to.statementIndex !== index) return;
+        const reader = oldIds.get(edge.from.statementIndex);
+        if (edge.reason || !reader || !distanceClosure.has(reader)) return;
+        graphReaders.add(reader);
+      }
+      if ([...distanceClosure].some(id => id !== ownerId && !graphReaders.has(id))) return;
     }
   }
   const excluded = seeds;

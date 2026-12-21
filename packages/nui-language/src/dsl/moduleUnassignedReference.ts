@@ -1,3 +1,4 @@
+import { authoredRecordImportsForAnalysis, documentRecordTypeIdentity } from "./recordSemanticAnalysis";
 import { scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
 import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
 import { scalarTypesEqual } from "../scalars/types";
@@ -410,8 +411,8 @@ export const exampleScalarDistanceSlotFor = (
     scopeId = scope.parentId;
   }
 
-  const isActualImportUse = (call: DslStatement): boolean => {
-    let enclosing = call.enclosing;
+  const isActualImportUse = (use: DslStatement): boolean => {
+    let enclosing = use.enclosing;
     if (!enclosing) return true;
     while (enclosing?.branch === "then") {
       if (enclosing.statementIndex === exampleIndex) return true;
@@ -432,7 +433,26 @@ export const exampleScalarDistanceSlotFor = (
         edge.status === "resolved" && edge.importerDocumentId === rootDocumentId && edge.targetDocumentId === dependency &&
         edge.importIdentity.localIdentity === alias.statementId);
   });
-  if (!usedSavedImport) return;
+  const records = distanceOperands ? root.sourceLexicalNamespace.recordSemanticAnalysis : undefined;
+  const usedSavedRecord = !usedSavedImport && records && authoredRecordImportsForAnalysis(records).some(row => {
+    const declaration = authored.statements[row.statementIndex];
+    const imported = authored.statements[row.importStatementIndex];
+    if (row.role !== "constructor" || row.ownerIndex !== null || declaration?.kind !== "typedDeclaration" ||
+        !isActualImportUse(declaration) || imported?.kind !== "import" ||
+        root.statementIdByStatementIndex.get(row.statementIndex) !== row.statementId ||
+        root.statementIdByStatementIndex.get(row.importStatementIndex) !== row.importStatementId) return false;
+    const logical = authored.logicalStatementByRangeFrom.get(declaration.documentRange.from);
+    const expectedName = `${imported.alias}::${row.memberName}`;
+    if (logical?.logicalText.slice(row.span.start, row.span.end) !== row.name ||
+        (row.name !== expectedName && row.name !== `::${expectedName}`)) return false;
+    const edge = graph.edges.find(edge => edge.status === "resolved" && edge.importerDocumentId === rootDocumentId &&
+      edge.importIdentity.localIdentity === row.importStatementId);
+    const dependency = edge?.targetDocumentId;
+    const publication = dependency && graph.nodes.get(dependency)?.publicApi.publicEntriesByName.get(row.memberName);
+    return dependency && graph.dependencyFingerprints.has(dependency) && publication?.family === "record" &&
+      documentRecordTypeIdentity(publication.identity.documentId, publication.identity.localIdentity) === row.nominalIdentity;
+  });
+  if (!usedSavedImport && !usedSavedRecord) return;
 
   const allowOpenPolyline = root.moduleSemanticAnalysis.definitions.some(definition =>
     definition.identity?.documentId === rootDocumentId &&

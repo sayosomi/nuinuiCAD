@@ -33429,7 +33429,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode: `position${ordinal}-depth${depth}-${local}`, ordinal, depth, local, outcome: "complete" as const
     }))));
   const examplePointDistanceControls = ([
-    "first-interior", "second-interior", "first-example-import", "second-multiline", "wrong-fixed-kind", "no-reader", "outside-consumer", "complex-consumer", "indirect-consumer",
+    "used-saved-record", "shadow-branch", "shadow-text", "shadow-instance", "shadow-record", "independent-literal", "wrong-reader-other-axis", "first-interior", "second-interior", "first-example-import", "second-multiline", "wrong-fixed-kind", "no-reader", "outside-consumer", "complex-consumer", "indirect-consumer",
     "first-deep-stale", "first-foreign-fixed", "both-missing", "depth3", "dynamic", "cancel", "stale", "wrong",
     "source", "foreign-fixed-point", "no-used-import", "foreign-point", "duplicate", "mixed", "expression"
   ] as const).map(mode => ({
@@ -33437,7 +33437,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ordinal: mode.startsWith("first") ? 1 : 2,
     depth: mode === "depth3" ? 3 : mode === "first-deep-stale" ? 2 : 1,
     local: "none",
-    outcome: mode.endsWith("interior") || ["first-example-import", "second-multiline", "no-reader"].includes(mode) ? "complete" :
+    outcome: mode.endsWith("interior") || ["used-saved-record", "first-example-import", "second-multiline", "no-reader", "independent-literal"].includes(mode) ? "complete" :
       ["cancel", "stale", "first-deep-stale", "wrong", "source", "foreign-point"].includes(mode) ? "no-write" : "no-start"
   }));
   it.each([...examplePointDistanceLayouts, ...examplePointDistanceControls])(
@@ -33447,15 +33447,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode === "wrong-fixed-kind" ? "Rail" : fixed;
     const args = mode === "both-missing" ? "<?>, <?>" : ordinal === 1 ? `<?>, ${fixedName}` : `${fixedName}, <?>`;
     const importedInExample = mode === "first-example-import";
-    const rootInstance = mode !== "no-used-import" && !importedInExample;
+    const rootInstance = mode !== "no-used-import" && mode !== "used-saved-record" && !importedInExample;
     const initializer = mode === "second-multiline" ? `distance(\n    ${fixedName},\n    <?>,\n  )` : `distance(${args})`;
     const dynamic = mode === "dynamic";
     const chosen = mode.endsWith("interior") ? "Interior" : fixed === "B" ? "A" : "B";
     const measured = chosen === "Interior" ? ordinal === 1 ? Math.sqrt(97) : 5 : 12;
     const raw = [
       "nui 1", 'import "./lib.nui" as lib', ...(rootInstance ? ["instance Saved = lib::Mark()"] : []),
+      ...(mode === "shadow-instance" ? ["module Reader(V: number) {", "point Extra = coordinate(x:V,y:17)", "}"] : []),
       ...(local === "none" ? [] : ["module Local() {", "point Own = coordinate(x:71,y:8)", "export { Own: Own }", "}"]),
-      "point RootPoint = coordinate(x:0,y:0)", "line RootRail = segment(start:(0,0),end:(12,0))",
+      ...(mode.startsWith("shadow-") ? ["const L: number = 1"] : []),
+      ...(mode === "used-saved-record" ? ["const cfg: lib::Config = lib::Config(x:31)", "point RootPoint = coordinate(x:cfg.x,y:0)"]
+        : ["point RootPoint = coordinate(x:0,y:0)"]), "line RootRail = segment(start:(0,0),end:(12,0))",
       "example {", ...(importedInExample ? ["instance Saved = lib::Mark()"] : []), ...(local === "instance" ? ["instance LocalExample = Local()"] : []),
       ...(depth ? ["point Parent = coordinate(x:7,y:0)"] : []),
       "group Other {", "point Foreign = coordinate(x:7,y:0)", "}",
@@ -33465,7 +33468,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "line Rail = segment(start:A,end:B)", "point Off = coordinate(x:6,y:2)",
       `const L: number = ${initializer}${mode === "expression" ? " + 1" : ""}`,
       ...(mode === "no-reader" || mode === "outside-consumer" ? [] :
-        [`point Read = coordinate(x:${mode === "complex-consumer" ? "L+1" : "L"},y:42)`]),
+        [`point Read = coordinate(x:${mode === "complex-consumer" ? "L+1" : "L"},y:${mode === "wrong-reader-other-axis" ? "MissingHere" : "42"})`]),
+      ...(mode === "shadow-branch" ? ["if (L < 2) {", "point BranchPoint = coordinate(x:4,y:5)", "}"] : []),
+      ...(mode === "shadow-text" ? ['text Label = label(text: "${L}", anchor:A)'] : []),
+      ...(mode === "shadow-instance" ? ["instance LocalReader = Reader(V:L)"] : []),
+      ...(mode === "shadow-record" ? ["const cfg: lib::Config = lib::Config(x:L)", "point Configured = coordinate(x:cfg.x,y:17)"] : []),
+      ...(mode === "independent-literal" ? ['text Label = label(text: "L", anchor:A)'] : []),
       ...(mode === "indirect-consumer" ? ["point Tail = offset(from:Read,dx:1,dy:2)"] : []),
       "point Independent = coordinate(x:77,y:21)",
       ...(mode === "mixed" ? ["line Other = segment(start: <?>,end:B)"] : []),
@@ -33487,6 +33495,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if(!formal || !isLastGoodDslDocument(formal)) throw Error("no valid clean formal projection");
       const published=await view(formal);
       expect(published.map(g=>g.name).sort()).toEqual([...(rootInstance ? ["Fixed"] : []),"RootPoint","RootRail"]);
+      if (mode === "used-saved-record") expect(published.find(shape => shape.name === "RootPoint")).toMatchObject({kind:"point",x:31,y:0});
       const snap=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
       await run();
       if (outcome === "no-start") {

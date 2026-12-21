@@ -1389,7 +1389,7 @@ const compileDslDocumentInternal = (
           });
         });
         const draft = !invalidExampleOwner && projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, targets, options,
-          (preparsed, projectedOptions) => compileDslDocument(normalized, { ...projectedOptions, preparsed }));
+          (preparsed, projectedOptions) => compileDslDocument(preparsed.sourceMap.source, { ...projectedOptions, preparsed }));
         if (draft) {
           const projectedMap = draft.compiled.statementMap;
           const originalElements = new Map<number, ElementId>();
