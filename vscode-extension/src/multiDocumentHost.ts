@@ -2185,7 +2185,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.examplePathDistance,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.examplePathDistance, slot.exampleDistance,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2261,7 +2261,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const statement = execution.statements[index];
       if (!statement) return false;
       releasedIds.add(id);
-      if (openingSlot?.examplePathDistance && statement.kind === "typedDeclaration") {
+      if ((openingSlot?.examplePathDistance || openingSlot?.exampleDistance) && statement.kind === "typedDeclaration") {
         const matches = execution.bindingAnalysis?.catalog.bindings.filter(binding =>
           binding.kind === "typed" && binding.statementIndex === index && binding.name === statement.name &&
           binding.declaredType?.kind === "number");

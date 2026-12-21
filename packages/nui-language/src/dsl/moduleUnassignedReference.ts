@@ -1,3 +1,4 @@
+import { authoredRecordImportsForAnalysis, documentRecordTypeIdentity } from "./recordSemanticAnalysis";
 import { scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
 import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
 import { scalarTypesEqual } from "../scalars/types";
@@ -11,6 +12,11 @@ import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntim
 import { provenRootExampleBoundary } from "./exampleSourceProjection";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, isPrivateTextLabel, structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
+
+type ExampleDistanceOwner = {
+  enclosingStatementId: string;
+  fixedOperandStatementIds: Readonly<Record<number, string>>;
+};
 
 export type GraphUnassignedReferenceTarget = {
   label: string;
@@ -29,8 +35,10 @@ export type GraphUnassignedReferenceTarget = {
   ordinaryExampleCandidatesOnly?: true;
   /** This anchor releases a Text label only after validating its runtime drawable. */
   textLabelAnchor?: true;
-  /** Example pathDistance uses ordinary authored operands in one exact saved-graph owner. */
-  examplePathDistance?: { enclosingStatementId: string; allowOpenPolyline: boolean; fixedOperandStatementIds: Readonly<Record<number, string>> };
+  /** Example distance accepts only ordinary points in one exact saved-graph owner. */
+  exampleDistance?: ExampleDistanceOwner;
+  /** Example pathDistance also proves the ordinary path and on-path candidates. */
+  examplePathDistance?: ExampleDistanceOwner & { allowOpenPolyline: boolean };
 };
 
 /**
@@ -354,9 +362,9 @@ export const isOrdinaryExampleDistancePath = (statement: DslStatement, allowOpen
   statement.kind === "element" && statement.category === "line" &&
   (statement.construction === "segment" || (allowOpenPolyline && statement.construction === "polyline"));
 
-/** Prove one unassigned named operand of a private Example pathDistance. This
+/** Prove a single point distance or named pathDistance slot in a private Example const. This
  * is an editor-only Graph admission, not a general parser marker. */
-export const examplePathDistanceSlotFor = (
+export const exampleScalarDistanceSlotFor = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget | undefined => {
   const { graph, rootDocumentId } = context;
@@ -367,11 +375,13 @@ export const examplePathDistanceSlotFor = (
       root.source.normalizedSource !== authored.sourceMap.source || root.statements !== authored.statements ||
       statement?.kind !== "typedDeclaration" || statement.exported || statement.valueType?.kind !== "number" ||
       statement.enclosing?.branch !== "then" || !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return;
-  const operands = scanUnassignedScalarGeometryCall(statement.initializer);
-  if (operands?.length !== 3) return;
+  const distanceOperands = scanUnassignedScalarGeometryCall(statement.initializer, "distance");
+  const operands = distanceOperands ?? scanUnassignedScalarGeometryCall(statement.initializer);
+  if (operands?.length !== (distanceOperands ? 2 : 3) ||
+      distanceOperands?.some(operand => operand.geometryInterface !== "point")) return;
   const holes = operands.filter(operand => operand.arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
   const missing = holes[0];
-  if (holes.length !== 1 || !missing || !missing.arg.key) return;
+  if (holes.length !== 1 || !missing || (!distanceOperands && !missing.arg.key)) return;
 
   const exampleIndex = provenRootExampleBoundary(authored)?.openerIndex;
   if (exampleIndex === undefined) return;
@@ -401,8 +411,8 @@ export const examplePathDistanceSlotFor = (
     scopeId = scope.parentId;
   }
 
-  const isActualImportUse = (call: DslStatement): boolean => {
-    let enclosing = call.enclosing;
+  const isActualImportUse = (use: DslStatement): boolean => {
+    let enclosing = use.enclosing;
     if (!enclosing) return true;
     while (enclosing?.branch === "then") {
       if (enclosing.statementIndex === exampleIndex) return true;
@@ -412,18 +422,51 @@ export const examplePathDistanceSlotFor = (
     }
     return false;
   };
+  const savedAliasTarget = (importId: string) => {
+    const edge = graph.edges.find(edge => edge.status === "resolved" && edge.importerDocumentId === rootDocumentId &&
+      edge.importIdentity.documentId === rootDocumentId && edge.importIdentity.localIdentity === importId);
+    const target = edge?.targetDocumentId;
+    return target && graph.dependencyFingerprints.has(target) ? target : undefined;
+  };
+  const savedPublication = (importId: string, memberName: string) => {
+    const target = savedAliasTarget(importId);
+    const member = target && graph.nodes.get(target)?.publicApi.publicEntriesByName.get(memberName);
+    return member && graph.dependencyFingerprints.has(member.identity.documentId) ? member : undefined;
+  };
+  const exactImportUse = (statement: DslStatement, importIndex: number, importId: string, memberName: string,
+    span: {start: number; end: number}, spelling: string) => {
+    const directive = authored.statements[importIndex];
+    if (directive?.kind !== "import" || root.statementIdByStatementIndex.get(importIndex) !== importId) return false;
+    const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    const expectedName = `${directive.alias}::${memberName}`;
+    return logical?.logicalText.slice(span.start, span.end) === spelling &&
+      (spelling === expectedName || spelling === `::${expectedName}`);
+  };
   const usedSavedImport = root.moduleSemanticAnalysis.instances.some(instance => {
     const call = root.statements[instance.statementIndex];
-    const dependency = instance.callee?.definitionIdentity?.documentId;
+    const defining = instance.callee?.definitionIdentity;
     const alias = instance.authoredCalleeImport;
-    return call?.kind === "moduleInstance" && isActualImportUse(call) && instance.calleeResolution === "resolved" &&
-      instance.identity?.documentId === rootDocumentId && instance.identity.localIdentity === instance.statementId &&
-      root.statementIdByStatementIndex.get(instance.statementIndex) === instance.statementId &&
-      dependency && alias && graph.dependencyFingerprints.has(dependency) && graph.edges.some(edge =>
-        edge.status === "resolved" && edge.importerDocumentId === rootDocumentId && edge.targetDocumentId === dependency &&
-        edge.importIdentity.localIdentity === alias.statementId);
+    if (call?.kind !== "moduleInstance" || !isActualImportUse(call) || instance.calleeResolution !== "resolved" ||
+        instance.identity?.documentId !== rootDocumentId || instance.identity.localIdentity !== instance.statementId ||
+        root.statementIdByStatementIndex.get(instance.statementIndex) !== instance.statementId ||
+        !defining || !alias) return false;
+    if (!distanceOperands) return savedAliasTarget(alias.statementId) === defining.documentId;
+    if (!exactImportUse(call, alias.statementIndex, alias.statementId, alias.memberName, alias.span, call.moduleName)) return false;
+    const member = savedPublication(alias.statementId, alias.memberName);
+    return member?.family === "module" && member.identity.documentId === defining.documentId &&
+      member.identity.localIdentity === defining.localIdentity;
   });
-  if (!usedSavedImport) return;
+  const records = distanceOperands ? root.sourceLexicalNamespace.recordSemanticAnalysis : undefined;
+  const usedSavedRecord = !usedSavedImport && records && authoredRecordImportsForAnalysis(records).some(row => {
+    const declaration = authored.statements[row.statementIndex];
+    if (row.ownerIndex !== null || declaration?.kind !== "typedDeclaration" || !isActualImportUse(declaration) ||
+        root.statementIdByStatementIndex.get(row.statementIndex) !== row.statementId ||
+        !exactImportUse(declaration, row.importStatementIndex, row.importStatementId, row.memberName, row.span, row.name)) return false;
+    const member = savedPublication(row.importStatementId, row.memberName);
+    return member?.family === "record" &&
+      documentRecordTypeIdentity(member.identity.documentId, member.identity.localIdentity) === row.nominalIdentity;
+  });
+  if (!usedSavedImport && !usedSavedRecord) return;
 
   const allowOpenPolyline = root.moduleSemanticAnalysis.definitions.some(definition =>
     definition.identity?.documentId === rootDocumentId &&
@@ -457,9 +500,10 @@ export const examplePathDistanceSlotFor = (
   if (!physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
       !range || root.source.normalizedSource.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return;
   return {
-    label: missing.arg.key, logicalSpan, physicalSpan, range, geometryInterface: missing.geometryInterface, role: "geometry",
+    label: missing.arg.key ?? `distance ${missing.ordinal + 1}`, logicalSpan, physicalSpan, range, geometryInterface: missing.geometryInterface, role: "geometry",
     structuredSlot: { index: missing.ordinal }, authoredExampleStatementId: exampleId, ordinaryExampleCandidatesOnly: true,
-    examplePathDistance: { enclosingStatementId: ownerId, allowOpenPolyline, fixedOperandStatementIds }
+    ...(distanceOperands ? { exampleDistance: { enclosingStatementId: ownerId, fixedOperandStatementIds } } :
+      { examplePathDistance: { enclosingStatementId: ownerId, allowOpenPolyline, fixedOperandStatementIds } })
   };
 };
 

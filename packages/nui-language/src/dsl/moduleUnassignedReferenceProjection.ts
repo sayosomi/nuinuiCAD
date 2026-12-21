@@ -4,6 +4,7 @@ import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImpor
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
 import { projectUnassignedAuthoredStatements, type UnassignedReferenceDraft } from "./dslUnassignedReferenceProjection";
+import { prepareSourceSemanticGraphCandidate } from "../document/sourceSemanticRenameCandidate";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
 import {
   authoredExampleGeometrySites, importedUnassignedModuleGeometryEdges, type GraphUnassignedReferenceTarget
@@ -267,7 +268,7 @@ export const projectGraphUnassignedReferenceDraft = (
         }
       }
       markerRanges.push(...markers.map(marker => ({ ...marker.range,
-        allowsScalarMarkerDiagnostic: !!angle || !!marker.examplePathDistance || marker.structuredSlot?.field === "lengthReceiver" })));
+        allowsScalarMarkerDiagnostic: !!angle || !!marker.examplePathDistance || !!marker.exampleDistance || marker.structuredSlot?.field === "lengthReceiver" })));
     }
   }
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
@@ -442,13 +443,16 @@ export const projectGraphUnassignedReferenceDraft = (
               edge.exportDocumentId === context.rootDocumentId && ordinaryReaders.has(edge.exportStatementId)))) return;
     }
   }
-  const examplePathDistance = [...targets].flatMap(([index, slots]) =>
-    slots.flatMap(slot => slot.examplePathDistance ? [{ index, scope: slot.examplePathDistance }] : []))[0];
+  const exampleScalarDistance = [...targets].flatMap(([index, slots]) =>
+    slots.flatMap(slot => {
+      const scope = slot.exampleDistance ?? slot.examplePathDistance;
+      return scope ? [{ index, scope, slot, allowExpandedReaders: slot.examplePathDistance?.allowOpenPolyline === true }] : [];
+    }))[0];
   const distanceClosure = new Set<string>();
   let distanceBindingId: string | undefined;
   let distanceOwnerId: string | undefined;
-  if (examplePathDistance) {
-    const { index, scope } = examplePathDistance;
+  if (exampleScalarDistance) {
+    const { index, scope, allowExpandedReaders } = exampleScalarDistance;
     const statement = authored.statements[index];
     const ownerId = oldIds.get(index);
     const enclosingIndex = statement?.enclosing?.statementIndex;
@@ -468,7 +472,7 @@ export const projectGraphUnassignedReferenceDraft = (
         ref.target.statementId === ownerId && ref.target.identity?.documentId === root.documentId &&
         ref.target.identity.localIdentity === ownerId);
     const analysis = root.moduleSemanticAnalysis;
-    if (scope.allowOpenPolyline) {
+    if (allowExpandedReaders) {
       const restoreBindingReads = (consumer: string, expression: ModuleScalarExpressionSemantic) => {
         for (const ref of expression.references) {
           const target = ref.resolution === "resolved" && ref.target?.kind === "documentBinding" ? ref.target : null;
@@ -487,7 +491,7 @@ export const projectGraphUnassignedReferenceDraft = (
     }
     for (const [consumer, site] of analysis.rootScalarExpressionsByStatementId) {
       if (!dependsOnDistance(site.expression)) continue;
-      if (!scope.allowOpenPolyline) return;
+      if (!allowExpandedReaders) return;
       distanceClosure.add(consumer);
       link(ownerId, consumer);
     }
@@ -504,10 +508,45 @@ export const projectGraphUnassignedReferenceDraft = (
           expression.ast.kind === "reference" && expression.ast.name === statement.name && expression.references.length === 1;
         if (drawable?.kind !== "element" || drawable.exported || drawable.extractPart ||
             drawable.enclosing?.branch !== "then" || drawable.enclosing.statementIndex !== enclosingIndex ||
-            (!scope.allowOpenPolyline && !directAxis)) return;
+            (!allowExpandedReaders && !directAxis)) return;
         distanceClosure.add(consumer);
         link(ownerId, consumer);
       }
+    }
+    if (exampleScalarDistance.slot.exampleDistance) {
+      // An incomplete const can make the compiler omit typed edges (ordinary
+      // Text, statement conditions, and other expression owners). Check the
+      // dependency closure on an exact private completion before deleting it.
+      // The fixed ordinary point is a legal witness even when used twice.
+      const fixedId = Object.values(scope.fixedOperandStatementIds)[0];
+      const fixedIndex = fixedId && root.statementMap.statementIndexByStatementId?.get(fixedId);
+      const fixed = typeof fixedIndex === "number" ? authored.statements[fixedIndex] : undefined;
+      if (fixed?.kind !== "element" || fixed.category !== "point") return;
+      const { from, to } = exampleScalarDistance.slot.range;
+      const source = authored.sourceMap.source;
+      const completedSource = source.slice(0, from) + fixed.name + source.slice(to);
+      const witness = prepareSourceSemanticGraphCandidate(completedSource, {
+        ...bindingAnalysis, statements: authored.statements, moduleRuntimeContext: context,
+        moduleSemanticAnalysis: root.moduleSemanticAnalysis
+      }, oldIds);
+      if (!witness?.context.valid) return;
+      const checked = compile(witness.parsed, {
+        ...options, sourceRevision: witness.sourceRevision, assignedStatementIds: oldIds,
+        moduleRuntimeContext: witness.context, skipScalarGeometryUnassignedDraft: true
+      });
+      if (!checked.document || checked.diagnostics.some(item => item.severity === "error") ||
+          !checked.typedDependencyGraph || checked.bindingAnalysis?.catalog.bindingsById.get(selectedBindingId)?.statementIndex !== index ||
+          [...oldIds].some(([at, id]) =>
+            checked.statementMap?.statementIdByStatementIndex?.get(at) !== id)) return;
+      const graphReaders = new Set<string>();
+      for (const edge of checked.typedDependencyGraph.edges) {
+        if (edge.to.kind !== "binding" || edge.to.id !== selectedBindingId) continue;
+        if (edge.to.statementIndex !== index) return;
+        const reader = oldIds.get(edge.from.statementIndex);
+        if (edge.reason || !reader || !distanceClosure.has(reader)) return;
+        graphReaders.add(reader);
+      }
+      if ([...distanceClosure].some(id => id !== ownerId && !graphReaders.has(id))) return;
     }
   }
   const excluded = seeds;
@@ -531,16 +570,16 @@ export const projectGraphUnassignedReferenceDraft = (
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
   const indexById = root.statementMap.statementIndexByStatementId;
   if (!indexById) return;
-  if (examplePathDistance) {
-    if (Object.values(examplePathDistance.scope.fixedOperandStatementIds).some(id => excluded.has(id)) ||
+  if (exampleScalarDistance) {
+    if (Object.values(exampleScalarDistance.scope.fixedOperandStatementIds).some(id => excluded.has(id)) ||
         [...distanceClosure].some(id => !excluded.has(id))) return;
     for (const id of excluded) {
       if (id === distanceOwnerId) continue;
       const at = indexById.get(id);
       const dependent = at === undefined ? undefined : authored.statements[at];
       if (dependent?.enclosing?.branch !== "then" ||
-          oldIds.get(dependent.enclosing.statementIndex) !== examplePathDistance.scope.enclosingStatementId) return;
-      if (!examplePathDistance.scope.allowOpenPolyline) {
+          oldIds.get(dependent.enclosing.statementIndex) !== exampleScalarDistance.scope.enclosingStatementId) return;
+      if (!exampleScalarDistance.allowExpandedReaders) {
         if (!distanceClosure.has(id)) return;
         continue;
       }
