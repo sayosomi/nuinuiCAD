@@ -579,6 +579,38 @@ describe("queryDslReferencePickTarget", () => {
     }
   });
 
+  it.each(["0", "Rail#startAngleDeg"])("#2849 binds the complete tangentOffset angle operand %s", angle => {
+    const source = [
+      "nui 1",
+      "line Rail = segment(start: (0, 0), end: (10, 0))",
+      "point At = coordinate(x: 4, y: 0)",
+      "point Out = tangentOffset(",
+      "  line: Rail,",
+      "  base: At,",
+      `  angle: ${angle},`,
+      "  distance: 10,",
+      ")"
+    ].join("\n");
+    const compiled = compileWithIds(source, 17, true);
+    expectNoCompilerErrors(compiled);
+    const key = source.indexOf("angle:");
+    const from = key + "angle: ".length;
+    const to = from + angle.length;
+    for (const position of [key + 1, from, to - 1, to, to + 1]) {
+      expect(queryAt(source, compiled, position)).toMatchObject({
+        role: "numericPropertyBase",
+        range: { from, to },
+        numericProperty: { kind: "propertySelectionRequired" }
+      });
+    }
+    expect(sliceRange(source, queryAt(source, compiled, source.indexOf("  distance:")))).toBe("10");
+    for (const [parameter, value] of [["line:", "Rail"], ["base:", "At"]]) {
+      const target = queryAt(source, compiled, source.indexOf(parameter));
+      expect(target?.role).toBe("geometry");
+      expect(sliceRange(source, target)).toBe(value);
+    }
+  });
+
   it("disambiguates canonical same-line parameters and exposes unclear boundaries", () => {
     const source = [
       "nui 1",

@@ -1109,4 +1109,50 @@ path Dependent = from(source: E.upper)`;
     expect(results(api).at(-1)).toMatchObject({ status: "confirmed", resultKind: "numericProperty", reference: { base: "other" }, property: "y" });
   });
 
+  it("#2849 confirms a numeric property through the Rust-backed Canvas for tangentOffset.angle", async () => {
+    authoredFixture.enabled = true;
+    vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
+    const sourceText = [
+      "nui 1",
+      "line Base = segment(start: (0, 0), end: (10, 0))",
+      "point At = coordinate(x: 4, y: 0)",
+      "point Measure = coordinate(x: 40, y: 50)",
+      "point Out = tangentOffset(",
+      "  line: Base,",
+      "  base: At,",
+      "  angle: 0,",
+      "  distance: 10,",
+      ")"
+    ].join("\n");
+    const api = apiFor();
+    render(<VSCodeApp api={api} />);
+    await send({ type: "replaceTextDocument", sourceText, documentVersion: 2 });
+    await settle(api);
+    const compiled = useCadDocumentStore.getState().currentCompiled;
+    const source = { normalizedSource: sourceText, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+    const key = sourceText.indexOf("angle:");
+    const from = key + "angle: ".length;
+    const target = queryDslReferencePickTarget({ source, position: key + 1, semantic: { sourceRevision: source.sourceRevision, compiled } });
+    if (!target) throw new Error("Missing tangentOffset.angle Pick target");
+    const targetProof = referencePickTargetProofFor(sourceText, target)!;
+    expect(targetProof).toMatchObject({ role: "numericPropertyBase", oldText: "0", range: { from, to: from + 1 } });
+    await send({ type: "referencePickStartRequest", requestId: 2849, documentUri: "file:///angle-2849.nui",
+      documentVersion: 2, normalizedSourceOffset: key + 1, targetProof });
+    await waitFor(() => expect(results(api).at(-1)).toMatchObject({ status: "started", targetProof }));
+    fireEvent.click(screen.getByRole("button", { name: /Fit the drawing|描画全体を表示/ }));
+    pickAt(40, 50);
+    const choices = screen.getAllByRole("option");
+    expect(choices).toHaveLength(2);
+    const y = choices.find(option => option.querySelector("strong")?.textContent === "Measure#y");
+    expect(y).toBeDefined();
+    fireEvent.click(y!);
+    expect(results(api).some(result => result.status === "confirmed")).toBe(false);
+    expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
+    fireEvent.click(screen.getByRole("button", { name: "確定" }));
+    expect(results(api).at(-1)).toMatchObject({
+      status: "confirmed", resultKind: "numericProperty", reference: { base: "Measure" }, property: "y", targetProof
+    });
+    expect(useCadDocumentStore.getState().sourceText).toBe(sourceText);
+  });
+
 });

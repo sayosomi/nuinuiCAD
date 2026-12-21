@@ -2575,3 +2575,195 @@ it.each([["module::Rail", "none"], ["Rail", "none"], ["module::Rail", "after-sta
       await fs.rm(scratch,{recursive:true,force:true});
     }
   });
+
+it.each([
+  { scope: "root", operand: "0", onKey: true },
+  { scope: "Module with saved import", operand: "Rail#startAngleDeg", onKey: false }
+])("#2849 registered Pick edits only tangentOffset.angle in $scope", async ({ scope, operand, onKey }) => {
+  const imported = scope !== "root";
+  const library = [
+    "nui 1",
+    "export module Guide() {",
+    "  line Mark = segment(start: (1, 20), end: (2, 20))",
+    "  export { Mark }",
+    "}"
+  ].join("\n");
+  const body = [
+    "line Rail = segment(start: (0, 0), end: (10, 0))",
+    "line Alt = segment(start: (5, 0), end: (5, 15))",
+    "point At = coordinate(x: 4, y: 0)",
+    "point Out = tangentOffset(",
+    "  line: Rail,",
+    "  base: At,",
+    `  angle: ${operand}, // keep this comment`,
+    "  distance: 10,",
+    ")"
+  ];
+  const original = [
+    "nui 1",
+    ...(imported ? [
+      'import "./library.nui" as lib', "module M() {",
+      ...body.map(line => "  " + line),
+      "  export { Out }", "}", "example {", "  instance Demo = M()", "  instance Guide = lib::Guide()", "}"
+    ] : body)
+  ].join("\n");
+  const key = original.indexOf("angle:");
+  const from = key + "angle: ".length;
+  const to = from + operand.length;
+  let source = original;
+  const document = pickDocumentFor(() => source);
+  document.positionAt = offset => selectionAt(source, offset).active;
+  document.getText = range => range ? source.slice(document.offsetAt(range.start), document.offsetAt(range.end)) : source;
+  const editor = editorForDocument(document, onKey ? key + 1 : from + 1);
+  const analyze = (revision: number) => graphSemanticSnapshotFor(editor,
+    createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true }), revision, undefined, library, imported, true);
+  const semantic = await analyze(9);
+  expect(semantic.compiled.diagnostics).toEqual([]);
+  expect(semantic.graph.dependencyFingerprints.size).toBe(imported ? 1 : 0);
+  const currentGraph = vi.fn(async () => semantic);
+  mocks.activeTextEditor = editor;
+  mocks.showTextDocument.mockResolvedValue(editor);
+  mocks.multiDocumentHost = { languageSemanticSnapshotFor: currentGraph };
+  const language = createLanguageAnalysisSession(original, { stagedRootScalarReferenceRoles: true });
+  const { panel, webviewListeners } = createPanel();
+  const actual = await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
+  mocks.bridgeFactory.mockImplementation(actual.createVscodeReferencePickSourceBridge);
+
+  const nativeEdit = vi.fn();
+  editor.edit = nativeEdit;
+  const history: { before: string; after: string }[] = [];
+  mocks.executeCommand.mockImplementation(async (command, args) => {
+    if (command !== "editor.action.insertSnippet") return;
+    const [range] = args.ranges as vscode.Range[];
+    expect(args.ranges).toHaveLength(1);
+    const startOffset = document.offsetAt(range.start);
+    const endOffset = document.offsetAt(range.end);
+    expect([startOffset, endOffset]).toEqual([from, to]);
+    expect(args.snippet).toBe("Alt#startAngleDeg");
+    const before = source;
+    source = source.slice(0, startOffset) + args.snippet + source.slice(endOffset);
+    history.push({ before, after: source });
+    document.version++;
+  });
+  const rust = createProvisionedReferencePickRustClient();
+  const transport = vi.fn(rust.evaluateInput);
+  const feature = registerVscodeReferencePickFeature({
+    languageAnalysisSessionFor: () => language,
+    ensureCanvas: () => ({ document, panel, isAuthoritativeReady: () => true }),
+    rustTransport: transport
+  });
+  const prepareLocal = (compiled: nuiLanguage.CompiledDslDocument | undefined) => {
+    if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("Missing current root Source");
+    return prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+    }));
+  };
+  const emit = (message: unknown) => { for (const listener of [...webviewListeners]) listener(message); };
+  const start = async () => {
+    panel.webview.postMessage.mockClear();
+    panel.reveal.mockClear();
+    await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)!();
+    const request = await vi.waitFor(() => {
+      const frame = panel.webview.postMessage.mock.calls.map(([item]) => item)
+        .find(item => item.type === "referencePickStartRequest") as VscodeReferencePickStartRequest | undefined;
+      if (!frame) throw new Error("Missing the registered Source Pick request");
+      return frame;
+    });
+    expect(request.mode).toBe("target-bound");
+    let started = request.graphSnapshot?.result;
+    if (!imported) {
+      expect(started).toBeUndefined();
+      const sourceSnapshot = { normalizedSource: source, sourceRevision: language.getSourceRevision() };
+      const compiled = currentCompiledSemanticSnapshotFor(language, sourceSnapshot)?.compiled;
+      if (!compiled) throw new Error("Missing root semantic receipt");
+      const prepared = prepareLocal(compiled);
+      if (!prepared.rustEligible) throw new Error("Missing root Canvas Rust input");
+      const evaluation = evaluationPayloadToResult(await transport(prepared.input));
+      const local = startVscodeReferencePickCanvasSession({
+        request, source: sourceSnapshot, compiled, evaluation, evaluationIsCurrent: true,
+        authoritativeDocumentUri: document.uri.toString(), authoritativeDocumentVersion: document.version
+      }).result;
+      if (local.status !== "started") throw new Error("Missing Rust-backed root Pick receipt");
+      started = local;
+    }
+    if (!started) throw new Error("Missing Rust-backed graph Pick receipt");
+    expect(started.targetProof).toMatchObject({ role: "numericPropertyBase", oldText: operand, range: { from, to } });
+    expect(started.numericCandidates).toContainEqual({
+      reference: { base: "Alt" },
+      properties: expect.arrayContaining(["startAngleDeg"])
+    });
+    emit(started);
+    await vi.waitFor(() => expect(panel.reveal).toHaveBeenCalledWith(2, false));
+    return started;
+  };
+  const confirm = (started: VscodeReferencePickStartedResult, base = "Alt") => emit({
+    ...started, status: "confirmed", resultKind: "numericProperty", reference: { base }, property: "startAngleDeg"
+  });
+  const waitForEnd = () => vi.waitFor(() => expect(feature.isActiveFor(document)).toBe(false));
+  try {
+    let started = await start();
+    expect(transport).toHaveBeenCalled();
+    if (imported) {
+      emit({ ...started, status: "canceled" });
+      await waitForEnd();
+      started = await start();
+      currentGraph.mockResolvedValue({ ...semantic, graphRevision: 10 });
+      confirm(started);
+      await waitForEnd();
+      currentGraph.mockResolvedValue(semantic);
+      started = await start();
+      document.version++;
+      confirm(started);
+      await waitForEnd();
+      // Publish the same text at the newer Source version for the next Pick.
+      currentGraph.mockResolvedValue({ ...semantic, documentVersion: document.version });
+      started = await start();
+      confirm(started, "Out");
+      await waitForEnd();
+      expect(source).toBe(original);
+      expect(history).toEqual([]);
+      started = await start();
+    }
+    confirm(started);
+    await waitForEnd();
+    const expected = original.slice(0, from) + "Alt#startAngleDeg" + original.slice(to);
+    expect(source).toBe(expected);
+    expect(history).toEqual([{ before: original, after: expected }]);
+    expect(nativeEdit).not.toHaveBeenCalled();
+
+    const after = await analyze(11);
+    expect(after.compiled.diagnostics).toEqual([]);
+    for (const [snapshot, point] of [[semantic, { x: 14, y: 0 }], [after, { x: 4, y: 10 }]] as const) {
+      const prepared = imported ? projectVscodeMultiDocumentCanvasRuntime(snapshot)?.preparedRustEvaluation :
+        prepareLocal(compileDslDocument(snapshot.sourceText, { stagedRootScalarReferenceRoles: true }));
+      if (!prepared?.rustEligible) throw new Error("Missing tangentOffset Rust input");
+      const evaluated = evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+      expect(evaluated.errors).toEqual([]);
+      const out = prepared.input.elements.find(element => element.name === "Out");
+      if (!out) throw new Error("Missing evaluated Out element");
+      const moved = evaluated.computedGeometry.get(out.id);
+      expect(moved).toMatchObject({ kind: "point", x: expect.closeTo(point.x, 10), y: expect.closeTo(point.y, 10) });
+    }
+
+    // The mocked native operation owns one history entry; neither direction
+    // replays the Pick session or submits a second Source edit.
+    const edit = history.pop()!;
+    const revealCount = panel.reveal.mock.calls.length;
+    for (const [reason, text] of [[1, edit.before], [2, edit.after]] as const) {
+      source = text;
+      document.version++;
+      for (const listener of [...mocks.documentChangeListeners]) {
+        listener({ document, contentChanges: [{}], reason });
+      }
+      await flush();
+      expect(document.getText()).toBe(reason === 1 ? original : expected);
+      expect(feature.isActiveFor(document)).toBe(false);
+      expect(webviewListeners).toHaveLength(0);
+      expect(panel.reveal).toHaveBeenCalledTimes(revealCount);
+    }
+    expect(mocks.executeCommand.mock.calls.filter(([command]) => command === "editor.action.insertSnippet")).toHaveLength(1);
+  } finally {
+    feature.dispose();
+    await rust.dispose();
+  }
+});
