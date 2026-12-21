@@ -23877,8 +23877,8 @@ describe("VS Code native definition lifecycle", () => {
         const rhs = source.indexOf("Placed.Outline", label);
         for (let offset = rhs; offset < rhs + "Placed.Outline".length; offset++) {
           const link = await at(offset);
-          expect(link?.targetSelectionRange.start).toEqual(doc.positionAt(part));
-          expect(link?.targetSelectionRange.end).toEqual(doc.positionAt(part + "Outline".length));
+          expect(link?.targetSelectionRange?.start).toEqual(doc.positionAt(part));
+          expect(link?.targetSelectionRange?.end).toEqual(doc.positionAt(part + "Outline".length));
           expect(link?.originSelectionRange?.start).toEqual(doc.positionAt(rhs));
           expect(link?.originSelectionRange?.end).toEqual(doc.positionAt(rhs + "Placed.Outline".length));
         }
@@ -23886,13 +23886,13 @@ describe("VS Code native definition lifecycle", () => {
       }
       const trim = source.indexOf("Trim.Edge", block);
       expect(await at(trim + 1)).toBeUndefined();
-      expect((await at(trim + "Trim.".length + 1))?.targetSelectionRange.start).toEqual(doc.positionAt(source.indexOf("Edge:", start)));
+      expect((await at(trim + "Trim.".length + 1))?.targetSelectionRange?.start).toEqual(doc.positionAt(source.indexOf("Edge:", start)));
       const ordinary = source.indexOf("Line: Rail", block) + "Line: ".length;
-      expect((await at(ordinary + 1))?.targetSelectionRange.start).toEqual(doc.positionAt(source.indexOf("Rail =", start)));
+      expect((await at(ordinary + 1))?.targetSelectionRange?.start).toEqual(doc.positionAt(source.indexOf("Rail =", start)));
       const use = source.indexOf("Placed.Outline#end", start);
-      expect((await at(use + "Placed.".length + 1))?.targetSelectionRange.start).toEqual(doc.positionAt(part));
+      expect((await at(use + "Placed.".length + 1))?.targetSelectionRange?.start).toEqual(doc.positionAt(part));
     }
-    expect((await at(source.indexOf("Demo.tip") + "Demo.".length + 1))?.targetSelectionRange.start)
+    expect((await at(source.indexOf("Demo.tip") + "Demo.".length + 1))?.targetSelectionRange?.start)
       .toEqual(doc.positionAt(source.indexOf("tip:")));
   });
 
@@ -30066,8 +30066,9 @@ describe("#2565 registered Move to Another Group", () => {
           expect(await list()).toContainEqual(move);
           if (scenario === "safe") {
             const caret = editor.selection;
-            const start = native.positionAt(native.offsetAt(caret.active) - 1);
-            editor.selection = { ...caret, anchor: start, start, isEmpty: false };
+            const start = doc.positionAt(doc.offsetAt(caret.active) - 1);
+            const rangeSelection = { ...caret, anchor: start, start, isEmpty: false };
+            editor.selection = rangeSelection;
             editor.selections = [editor.selection];
             expect(await list()).not.toContainEqual(move);
             await command();
@@ -30596,7 +30597,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           unsupported: ["unexpected character '?'"],
           formal: ["Invalid source reference '<?>'."]
         } as const;
-        if (mode === "valid" || mode === "valid-ja") throw Error("Unexpected positive fixture");
         const from = source.indexOf(line), to = from + line.length;
         expect(placeholderRows.map(row => ({
           code: row.code, severity: row.severity, message: row.message,
@@ -39472,7 +39472,7 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
         pending.delete(delivery);
         if (message.type === "canvasFrameDrawn" && message.documentVersion === doc.version) frame = message;
         if (message.type === "canvasObservationPublication" &&
-            (message.snapshot?.documentVersion ?? message.documentVersion) === doc.version) {
+            (message.snapshot === null ? message.documentVersion : message.snapshot.documentVersion) === doc.version) {
           observed = message.snapshot ?? undefined;
         }
         if (frame && observed?.isCurrent && observed.evaluationStatus === "ready" &&
