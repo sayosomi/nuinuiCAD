@@ -422,35 +422,49 @@ export const exampleScalarDistanceSlotFor = (
     }
     return false;
   };
+  const savedAliasTarget = (importId: string) => {
+    const edge = graph.edges.find(edge => edge.status === "resolved" && edge.importerDocumentId === rootDocumentId &&
+      edge.importIdentity.documentId === rootDocumentId && edge.importIdentity.localIdentity === importId);
+    const target = edge?.targetDocumentId;
+    return target && graph.dependencyFingerprints.has(target) ? target : undefined;
+  };
+  const savedPublication = (importId: string, memberName: string) => {
+    const target = savedAliasTarget(importId);
+    const member = target && graph.nodes.get(target)?.publicApi.publicEntriesByName.get(memberName);
+    return member && graph.dependencyFingerprints.has(member.identity.documentId) ? member : undefined;
+  };
+  const exactImportUse = (statement: DslStatement, importIndex: number, importId: string, memberName: string,
+    span: {start: number; end: number}, spelling: string) => {
+    const directive = authored.statements[importIndex];
+    if (directive?.kind !== "import" || root.statementIdByStatementIndex.get(importIndex) !== importId) return false;
+    const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+    const expectedName = `${directive.alias}::${memberName}`;
+    return logical?.logicalText.slice(span.start, span.end) === spelling &&
+      (spelling === expectedName || spelling === `::${expectedName}`);
+  };
   const usedSavedImport = root.moduleSemanticAnalysis.instances.some(instance => {
     const call = root.statements[instance.statementIndex];
-    const dependency = instance.callee?.definitionIdentity?.documentId;
+    const defining = instance.callee?.definitionIdentity;
     const alias = instance.authoredCalleeImport;
-    return call?.kind === "moduleInstance" && isActualImportUse(call) && instance.calleeResolution === "resolved" &&
-      instance.identity?.documentId === rootDocumentId && instance.identity.localIdentity === instance.statementId &&
-      root.statementIdByStatementIndex.get(instance.statementIndex) === instance.statementId &&
-      dependency && alias && graph.dependencyFingerprints.has(dependency) && graph.edges.some(edge =>
-        edge.status === "resolved" && edge.importerDocumentId === rootDocumentId && edge.targetDocumentId === dependency &&
-        edge.importIdentity.localIdentity === alias.statementId);
+    if (call?.kind !== "moduleInstance" || !isActualImportUse(call) || instance.calleeResolution !== "resolved" ||
+        instance.identity?.documentId !== rootDocumentId || instance.identity.localIdentity !== instance.statementId ||
+        root.statementIdByStatementIndex.get(instance.statementIndex) !== instance.statementId ||
+        !defining || !alias) return false;
+    if (!distanceOperands) return savedAliasTarget(alias.statementId) === defining.documentId;
+    if (!exactImportUse(call, alias.statementIndex, alias.statementId, alias.memberName, alias.span, call.moduleName)) return false;
+    const member = savedPublication(alias.statementId, alias.memberName);
+    return member?.family === "module" && member.identity.documentId === defining.documentId &&
+      member.identity.localIdentity === defining.localIdentity;
   });
   const records = distanceOperands ? root.sourceLexicalNamespace.recordSemanticAnalysis : undefined;
   const usedSavedRecord = !usedSavedImport && records && authoredRecordImportsForAnalysis(records).some(row => {
     const declaration = authored.statements[row.statementIndex];
-    const imported = authored.statements[row.importStatementIndex];
-    if (row.role !== "constructor" || row.ownerIndex !== null || declaration?.kind !== "typedDeclaration" ||
-        !isActualImportUse(declaration) || imported?.kind !== "import" ||
+    if (row.ownerIndex !== null || declaration?.kind !== "typedDeclaration" || !isActualImportUse(declaration) ||
         root.statementIdByStatementIndex.get(row.statementIndex) !== row.statementId ||
-        root.statementIdByStatementIndex.get(row.importStatementIndex) !== row.importStatementId) return false;
-    const logical = authored.logicalStatementByRangeFrom.get(declaration.documentRange.from);
-    const expectedName = `${imported.alias}::${row.memberName}`;
-    if (logical?.logicalText.slice(row.span.start, row.span.end) !== row.name ||
-        (row.name !== expectedName && row.name !== `::${expectedName}`)) return false;
-    const edge = graph.edges.find(edge => edge.status === "resolved" && edge.importerDocumentId === rootDocumentId &&
-      edge.importIdentity.localIdentity === row.importStatementId);
-    const dependency = edge?.targetDocumentId;
-    const publication = dependency && graph.nodes.get(dependency)?.publicApi.publicEntriesByName.get(row.memberName);
-    return dependency && graph.dependencyFingerprints.has(dependency) && publication?.family === "record" &&
-      documentRecordTypeIdentity(publication.identity.documentId, publication.identity.localIdentity) === row.nominalIdentity;
+        !exactImportUse(declaration, row.importStatementIndex, row.importStatementId, row.memberName, row.span, row.name)) return false;
+    const member = savedPublication(row.importStatementId, row.memberName);
+    return member?.family === "record" &&
+      documentRecordTypeIdentity(member.identity.documentId, member.identity.localIdentity) === row.nominalIdentity;
   });
   if (!usedSavedImport && !usedSavedRecord) return;
 

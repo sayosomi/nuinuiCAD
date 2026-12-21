@@ -33429,7 +33429,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode: `position${ordinal}-depth${depth}-${local}`, ordinal, depth, local, outcome: "complete" as const
     }))));
   const examplePointDistanceControls = ([
-    "used-saved-record", "shadow-branch", "shadow-text", "shadow-instance", "shadow-record", "independent-literal", "wrong-reader-other-axis", "first-interior", "second-interior", "first-example-import", "second-multiline", "wrong-fixed-kind", "no-reader", "outside-consumer", "complex-consumer", "indirect-consumer",
+    "saved-module-facade", "saved-module-facade-stale", "saved-record-facade", "used-saved-record-type", "used-saved-record", "shadow-branch", "shadow-text", "shadow-instance", "shadow-record", "independent-literal", "wrong-reader-other-axis", "first-interior", "second-interior", "first-example-import", "second-multiline", "wrong-fixed-kind", "no-reader", "outside-consumer", "complex-consumer", "indirect-consumer",
     "first-deep-stale", "first-foreign-fixed", "both-missing", "depth3", "dynamic", "cancel", "stale", "wrong",
     "source", "foreign-fixed-point", "no-used-import", "foreign-point", "duplicate", "mixed", "expression"
   ] as const).map(mode => ({
@@ -33437,8 +33437,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ordinal: mode.startsWith("first") ? 1 : 2,
     depth: mode === "depth3" ? 3 : mode === "first-deep-stale" ? 2 : 1,
     local: "none",
-    outcome: mode.endsWith("interior") || ["used-saved-record", "first-example-import", "second-multiline", "no-reader", "independent-literal"].includes(mode) ? "complete" :
-      ["cancel", "stale", "first-deep-stale", "wrong", "source", "foreign-point"].includes(mode) ? "no-write" : "no-start"
+    outcome: mode.endsWith("interior") || ["saved-module-facade", "saved-record-facade", "used-saved-record-type", "used-saved-record", "first-example-import", "second-multiline", "no-reader", "independent-literal"].includes(mode) ? "complete" :
+      ["cancel", "stale", "saved-module-facade-stale", "first-deep-stale", "wrong", "source", "foreign-point"].includes(mode) ? "no-write" : "no-start"
   }));
   it.each([...examplePointDistanceLayouts, ...examplePointDistanceControls])(
     "#2628 Example distance family $mode", async ({ mode, ordinal, depth, local, outcome }) => {
@@ -33447,7 +33447,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode === "wrong-fixed-kind" ? "Rail" : fixed;
     const args = mode === "both-missing" ? "<?>, <?>" : ordinal === 1 ? `<?>, ${fixedName}` : `${fixedName}, <?>`;
     const importedInExample = mode === "first-example-import";
-    const rootInstance = mode !== "no-used-import" && mode !== "used-saved-record" && !importedInExample;
+    const isRecord = ["used-saved-record", "used-saved-record-type", "saved-record-facade"].includes(mode);
+    const isFacade = mode.startsWith("saved-") && mode.includes("-facade");
+    const rootInstance = mode !== "no-used-import" && !isRecord && !importedInExample;
+    const importedCoordinate = !isRecord ? ["point RootPoint = coordinate(x:0,y:0)"] :
+      mode === "used-saved-record-type" ? ["const cfg: lib::Config? = none", "point RootPoint = coordinate(x:cfg?.x ?? 31,y:0)"] :
+        ["const cfg: lib::Config = lib::Config(x:31)", "point RootPoint = coordinate(x:cfg.x,y:0)"];
     const initializer = mode === "second-multiline" ? `distance(\n    ${fixedName},\n    <?>,\n  )` : `distance(${args})`;
     const dynamic = mode === "dynamic";
     const chosen = mode.endsWith("interior") ? "Interior" : fixed === "B" ? "A" : "B";
@@ -33457,8 +33462,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(mode === "shadow-instance" ? ["module Reader(V: number) {", "point Extra = coordinate(x:V,y:17)", "}"] : []),
       ...(local === "none" ? [] : ["module Local() {", "point Own = coordinate(x:71,y:8)", "export { Own: Own }", "}"]),
       ...(mode.startsWith("shadow-") ? ["const L: number = 1"] : []),
-      ...(mode === "used-saved-record" ? ["const cfg: lib::Config = lib::Config(x:31)", "point RootPoint = coordinate(x:cfg.x,y:0)"]
-        : ["point RootPoint = coordinate(x:0,y:0)"]), "line RootRail = segment(start:(0,0),end:(12,0))",
+      ...importedCoordinate, "line RootRail = segment(start:(0,0),end:(12,0))",
       "example {", ...(importedInExample ? ["instance Saved = lib::Mark()"] : []), ...(local === "instance" ? ["instance LocalExample = Local()"] : []),
       ...(depth ? ["point Parent = coordinate(x:7,y:0)"] : []),
       "group Other {", "point Foreign = coordinate(x:7,y:0)", "}",
@@ -33495,7 +33499,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if(!formal || !isLastGoodDslDocument(formal)) throw Error("no valid clean formal projection");
       const published=await view(formal);
       expect(published.map(g=>g.name).sort()).toEqual([...(rootInstance ? ["Fixed"] : []),"RootPoint","RootRail"]);
-      if (mode === "used-saved-record") expect(published.find(shape => shape.name === "RootPoint")).toMatchObject({kind:"point",x:31,y:0});
+      if (isRecord) expect(published.find(shape => shape.name === "RootPoint")).toMatchObject({kind:"point",x:31,y:0});
       const snap=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
       await run();
       if (outcome === "no-start") {
@@ -33524,7 +33528,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(pick.candidateReferences.map(r=>r.base)).not.toContain("RootPoint");
       expect(pick.candidateReferences.some(r=> /Parent|Other|Foreign/.test(r.base))).toBe(false);
       await emit(pick);
-      if(mode.endsWith("stale")) await writeFile(savedPath,(await readFile(savedPath,"utf8"))+"// stale\n");
+      if (mode.endsWith("stale")) {
+        const changedPath = isFacade ? join(dirname(savedPath), "original.nui") : savedPath;
+        await writeFile(changedPath, (await readFile(changedPath, "utf8")) + "// stale\n");
+      }
       if(mode==="source") { doc.setSourceText(raw+"// stale\n"); doc.version++; emitDocumentChange(doc); }
       if (mode === "cancel") await emit({ ...pick, status: "canceled" });
       await emit({...pick,status:"confirmed",resultKind:"geometry",references:[mode==="wrong"?{base:"Rail"}:mode==="foreign-point"?{base:"Other::Foreign"}:found!]});
@@ -33558,7 +33565,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if (!completedFormal || !isLastGoodDslDocument(completedFormal)) throw Error("no completed formal projection");
       expect(await view(completedFormal)).toEqual(published);
       await undo(); expect(doc.getText()).toBe(raw);
-    });
+    }, undefined, undefined,
+      isFacade ? ['nui 1', 'import "./original.nui" as upstream', `export upstream::${isRecord ? "Config" : "Mark"}`, ""].join("\n") : library,
+      isFacade ? dir => writeFile(join(dir, "original.nui"), library) : undefined);
   });
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),
