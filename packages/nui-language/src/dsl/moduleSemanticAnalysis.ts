@@ -3037,12 +3037,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       requireOptional?: boolean;
       allowPointOffset?: boolean;
       captureProvenInterface?: true;
-      requireTypedPresentEndpoint?: true;
+      requirePresentTypedSource?: true;
     } = {}
   ): ModuleGeometryReferenceSemantic => {
     const lookupIndex = extractOperandLookupIndex(statements, statementIndex);
     const statement = statements[statementIndex];
-    const requiresTypedPresentEndpoint = options.requireTypedPresentEndpoint === true ||
+    const requiresTypedPresentEndpoint = options.requirePresentTypedSource === true ||
       (expected === "point" && statement?.kind === "element" && statement.extractPart?.declaration === "extract");
     if (
       expected === "line" &&
@@ -3076,6 +3076,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       referenceRole: ModuleGeometryReferenceRole = role,
       valueType?: DslValueType
     ) => geometryReference(rawValue, semanticSpan, expected === "point" ? "point" : "line", target, resolution, coordinate, referenceRole, referenceNameSpan, valueType);
+    const rejectOptionalSource = (at: DslSpan, name: string) => {
+      addLocal(statementIndex, issue("module-optional-value-required", at,
+        `optional value「${name}」は明示的に解決してから参照してください。`, {
+          presentation: { key: "diagnostic.module-optional-value-required", parameters: { name, target: name } }
+        }));
+      return semantic(null, "invalid");
+    };
     if (!trimmed) return semantic(null, "undefined");
     let moduleBodyGeometry: Extract<SourceLexicalLookup, { kind: "resolved" }> | null = null;
     if (trimmed.startsWith("module::")) {
@@ -3250,6 +3257,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           : carrySource
             ? carrySource.valueType
             : collectionAnalysis ? collectionValueTypeFor(value) : null;
+      if (options.requirePresentTypedSource) {
+        const declared = collection?.kind === "collection" ? collection.declaredValueType ?? collection.valueType
+          : parameter?.parameter.valueType ?? (value && "declaredValueType" in value ? value.declaredValueType : valueType);
+        if (isDslOptionalValueType(declared) ||
+            (isDslArrayValueType(valueType) && isDslOptionalValueType(valueType.elementType))) {
+          return rejectOptionalSource(baseSpan, base);
+        }
+      }
       const elementType = valueType && isDslArrayValueType(valueType)
         ? valueType.elementType.kind === "point" || valueType.elementType.kind === "line" || valueType.elementType.kind === "path"
           ? valueType.elementType.kind
@@ -3484,15 +3499,19 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           "Module instance の公開 Record には . を使用してください。"));
         return semantic(null, "invalid", null, role);
       }
-      if (recordExport) {
-        if (isDslOptionalValueType(record.valueType)) {
-          addLocal(statementIndex, issue("module-optional-value-required", recordBaseSpan,
-            "optional Record は明示的に解決してから参照してください。"));
-          return semantic(null, "invalid", null, role);
-        }
-        referenceNameSpan = recordBaseSpan;
+      if ((recordExport || options.requirePresentTypedSource) && isDslOptionalValueType(record.valueType)) {
+        if (options.requirePresentTypedSource) return rejectOptionalSource(recordBaseSpan, recordBase);
+        addLocal(statementIndex, issue("module-optional-value-required", recordBaseSpan,
+          "optional Record は明示的に解決してから参照してください。"));
+        return semantic(null, "invalid", null, role);
       }
+      if (recordExport) referenceNameSpan = recordBaseSpan;
       const member = recordMemberFor(record, recordProperty ?? "");
+      if (options.requirePresentTypedSource && isDslOptionalValueType(member?.valueType)) {
+        return rejectOptionalSource(recordPropertyRange ? {
+          start: semanticSpan.start + recordPropertyRange.start, end: semanticSpan.start + recordPropertyRange.end
+        } : recordBaseSpan, recordProperty ? `${recordBase}.${recordProperty}` : recordBase);
+      }
       const memberRequiredValueType = member ? dslRequiredValueTypeOf(member.valueType) : null;
       if (member && memberRequiredValueType && isDslGeometryValueType(memberRequiredValueType)) {
         const pointKey = member.property;
@@ -4411,9 +4430,9 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const argument = invocation.args.find(item => item.key === "source");
     if (!argument) return null;
     return resolveGeometry(statementIndex, ownerIndex, argument.value, argument.valueSpan, expected === "point" ? "point" : "line", {
-      // The endpoint of a typed path binding is a point, not a path;
-      // optional receivers must be resolved before reading that point.
-      expectedInterfaceType: expected, allowCoordinate: false, requireTypedPresentEndpoint: true,
+      // This required value cannot read an unresolved optional owner or
+      // member, and a typed path's endpoint is a point, not another path.
+      expectedInterfaceType: expected, allowCoordinate: false, requirePresentTypedSource: true,
       role: expected === "point" ? "pointReference" : "lineReference"
     });
   };

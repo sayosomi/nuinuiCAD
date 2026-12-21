@@ -2606,4 +2606,47 @@ describe("#2830 immutable from values", () => {
     expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error").map(diagnostic => diagnostic.code)).toContain(code);
     expect(compiled.document).toBeNull();
   });
+
+  it.each([
+    ["optional field", "record Shape(outline: path?)", "const Rec: Shape = Shape(outline: none)", "Rec.outline"],
+    ["optional receiver", "record Shape(outline: path)", "const Rec: Shape? = none", "Rec.outline"],
+    ["optional indexed receiver", "", "const Paths: path[]? = none", "Paths[0]"],
+    ["optional indexed member", "", "const Paths: path?[] = [none]", "Paths[0]"]
+  ] as const)("rejects %s before evaluating an immutable source", (_label, declaration, receiver, reference) => {
+    const source = [
+      "nui 1",
+      declaration,
+      receiver,
+      `const Invalid: path = from(source: ${reference})`,
+      "path Target = from(source: Invalid)"
+    ].join("\n");
+    const compiled = compile(source);
+    expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error").map(diagnostic => diagnostic.code))
+      .toContain("module-optional-value-required");
+    expect(compiled.document).toBeNull();
+  });
+
+  it.each([
+    ["required Record field", "record Shape(outline: path)", "const Rec: Shape = Shape(outline: Edge)", "Rec.outline"],
+    ["required indexed path", "", "const Paths: path[] = [Edge]", "Paths[0]"]
+  ] as const)("reads a %s without materializing the alias", (_label, declaration, receiver, reference) => {
+    const source = [
+      "nui 1",
+      "line Edge = segment(start: (1, 2), end: (8, 5))",
+      declaration,
+      receiver,
+      `const Guide: path = from(source: ${reference})`,
+      "path Target = from(source: Guide)"
+    ].join("\n");
+    const { compiled, result } = evaluate(source);
+    const options = buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined });
+    const rust = evaluationPayloadToResult(evaluateWithProvidedRust(compiled.document.elements, options));
+    expect(compiled.document.elements.some(element => element.name === "Guide")).toBe(false);
+    for (const evaluated of [result, rust]) {
+      expect(evaluated.errors).toEqual([]);
+      expect(evaluated.geometryValueErrors ?? []).toEqual([]);
+      expect([...evaluated.computedGeometry.values()].find(geometry => geometry.name === "Target"))
+        .toMatchObject({ kind: "line", start: { x: 1, y: 2 }, end: { x: 8, y: 5 } });
+    }
+  });
 });
