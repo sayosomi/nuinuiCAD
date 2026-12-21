@@ -5135,6 +5135,10 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           "point",
           {
             expectedInterfaceType: "point",
+            // Pure Module segments use the same identity-free point inputs
+            // as other supported point consumers, not an extra drawable.
+            allowPointOffset: ownerIndex !== null && invocation.construction === "segment" &&
+              (expectedInterfaceType === "line" || expectedInterfaceType === "path"),
             allowCoordinate: true,
             role: "lineEndpointReference",
             scalarResolver: options.scalarResolver,
