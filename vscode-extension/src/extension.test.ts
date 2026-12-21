@@ -3439,7 +3439,7 @@ describe("VS Code production document lifecycle", () => {
     snapshotMissingCaret?: typeof missingCaretCases[number];
     reuseInactiveDefinitionTab?: boolean;
     f12LayerReceiptProbe?: "unchanged" | "hide";
-    auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle";
+    auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance";
     publicExampleCopy?: true;
     publicGeneratedPath?: "segment" | "bezier";
     generatedPathOutsideContract?: "derived source" | "deep instance";
@@ -3469,7 +3469,7 @@ describe("VS Code production document lifecycle", () => {
       publicEndpointProbe: index === 1 ? "end" as const : "start" as const, imported: true, generated: false,
       identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
-    ...(["root-angle","group-angle","root-distance","group-distance","local-root-angle","local-root-distance","local-const-angle","local-const-distance","local-group-angle","local-group-distance","center-distance","stale-angle","stale-dependency-angle", "local-both-literals", "local-tilted-angle", "local-both-bound", "local-snap-angle"] as const).map(auditPolar=>({name:"#2726 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
+    ...(["root-angle","group-angle","root-distance","group-distance","local-root-angle","local-root-distance","local-const-angle","local-const-distance","local-group-angle","local-group-distance","center-distance","stale-angle","stale-dependency-angle", "local-both-literals", "local-tilted-angle", "local-both-bound", "local-snap-angle", "local-coincident-heading", "local-downward-angle", "local-curve-distance"] as const).map(auditPolar=>({name:"#2726 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
       name: `#2701 actual Example tail ${exampleCopyProbe}`, exampleCopyProbe, imported: !exampleCopyProbe.startsWith("local-"),
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
@@ -3585,14 +3585,20 @@ describe("VS Code production document lifecycle", () => {
     const draftLayerProbe = typeof layerViewProbe === "string" && layerViewProbe.startsWith("draftRetention");
     const groupPolar = auditPolar?.includes("group");
     const literalPolar = auditPolar === "local-both-literals";
-    const tiltedPolar = auditPolar === "local-tilted-angle";
+    const tiltedPolar = auditPolar === "local-tilted-angle" || auditPolar === "local-downward-angle";
+    const polarDirection = auditPolar === "local-downward-angle" ? -1 : 1;
+    const heading = tiltedPolar ? `point Heading = coordinate(x:0,y:${40 * polarDirection})`
+      : auditPolar === "local-coincident-heading" ? "point Heading = coordinate(x:0,y:0)" : "point Heading = coordinate(x:40,y:0)";
+    const guide = auditPolar === "local-curve-distance"
+      ? "curve Guide = bezier(start:(-20,20), end:(-10,20), startAngle:0, startLength:2, endAngle:0, endLength:2)"
+      : "line Guide = segment(start:(-20,20),end:(-10,20))";
     const fullyBoundPolar = auditPolar === "local-both-bound";
     const constPolar = auditPolar?.includes("const");
     const boundDistance = auditPolar?.endsWith("distance");
     const source = auditPolar ? [
       "nui 1", ...(imported ? ['import "./library.nui" as lib', "instance N = lib::M(y:70)"] : []),
-      ...(groupPolar ? ["group G {"] : []), "point O = coordinate(x:0,y:0)", tiltedPolar ? "point Heading = coordinate(x:0,y:40)" : "point Heading = coordinate(x:40,y:0)",
-      ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"] : boundDistance ? ["line Guide = segment(start:(-20,20),end:(-10,20))"] : []),
+      ...(groupPolar ? ["group G {"] : []), "point O = coordinate(x:0,y:0)", heading,
+      ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"] : boundDistance ? [guide] : []),
       fullyBoundPolar ? "point P = polar(from: O, angle: A, distance: D) // fixed bytes" :
       boundDistance ? `point P = polar(from: O, angle: 0, distance: ${constPolar ? "K" : "Guide#length"}) // fixed bytes`
       : `point P = polar(from: O, angle: ${literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)"}, distance: 10) // fixed bytes`,
@@ -5353,7 +5359,8 @@ describe("VS Code production document lifecycle", () => {
         await vi.waitFor(() => expect(toHost.some(m=>m.type==="canvasFrameDrawn")).toBe(true));
         const screenFor = (x:number,y:number) => worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
         const center = auditPolar === "center-distance";
-        const start = tiltedPolar ? screenFor(0,10) : screenFor(10,0), target = center ? screenFor(0,0) : screenFor(19,14);
+        const start = tiltedPolar ? screenFor(0, 10 * polarDirection) : screenFor(10, 0);
+        const target = center ? screenFor(0, 0) : screenFor(19, 14 * polarDirection);
         await act(async () => { fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:start.x,clientY:start.y,pointerId:2726}); });
         await act(async () => { fireEvent.pointerMove(viewport,{button:0,buttons:1,clientX:target.x,clientY:target.y,pointerId:2726}); });
         expect(editor.edit).not.toHaveBeenCalled();
@@ -5366,7 +5373,8 @@ describe("VS Code production document lifecycle", () => {
           return;
         }
         const x = tiltedPolar ? 0 : center || fullyBoundPolar ? 10 : boundDistance ? 190/Math.hypot(19,14) : 19;
-        const y = tiltedPolar || literalPolar ? 14 : center || fullyBoundPolar ? 0 : boundDistance ? 140/Math.hypot(19,14) : 0;
+        const y = tiltedPolar || literalPolar ? 14 * polarDirection :
+          center || fullyBoundPolar ? 0 : boundDistance ? 140 / Math.hypot(19, 14) : 0;
         const expectedPreview = screenFor(x,y);
         await vi.waitFor(() => {
           const marker = mounted!.container.querySelector(".overlay-selected-point-glow");

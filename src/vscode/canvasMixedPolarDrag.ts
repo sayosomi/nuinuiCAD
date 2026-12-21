@@ -1,8 +1,8 @@
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
-import { sourceOwnerForRuntimeElementId, type CompiledDslDocument } from "@nuinuicad/nui-language";
+import { atan2Degrees360, sourceOwnerForRuntimeElementId, type CompiledDslDocument } from "@nuinuicad/nui-language";
 import { geometryDragSourceProofFor } from "@nuinuicad/nui-language/document";
 import { polarPointGeometryKernel } from "../geometry/geometryValueKernels";
-import { radiansToDegrees } from "../geometry/evaluateGeometryPrimitives";
+import { computedReferencePathValue } from "../geometry/numericExpressionsRuntime";
 import type { MixedPolarDragConstraint } from "../model/mixedPolarDrag";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 
@@ -105,15 +105,19 @@ export const mixedPolarDragConstraintFor = (
         !authored || !bareName.test(authored[1]!.trim()) || !bareName.test(authored[2]!.trim()) ||
         origin.name !== authored[1]!.trim() || fromTarget.statementId !== origin.elementId) return null;
     const heading = namedPoint(toTarget.statementId);
-    if (!heading || heading.name !== authored[2]!.trim() || (heading.x === origin.x && heading.y === origin.y)) return null;
-    boundValue = radiansToDegrees(Math.atan2(heading.y - origin.y, heading.x - origin.x));
+    if (!heading || heading.name !== authored[2]!.trim()) return null;
+    // Use the same scalar kernel as angle(point, point) in both evaluators.
+    // Coincident points are defined as zero degrees, not an unknown heading.
+    boundValue = atan2Degrees360(heading.y - origin.y, heading.x - origin.x);
   } else if (fixed === "distance" && expression.kind === "geometryProperty" &&
       expression.property === "length" && expression.elementId && finalStage(expression.stagePath) &&
       fixedText === `${expression.elementName}#length` && bareName.test(expression.elementName)) {
     const guide = evaluation.computedGeometry.get(expression.elementId);
     const guideSource = sameScope(expression.elementId);
-    if (guideSource?.statement.construction === "segment" && guide?.kind === "line" &&
-        guide.name === expression.elementName) boundValue = guide.length;
+    if (guideSource?.statement.name === expression.elementName && guide?.name === expression.elementName) {
+      const length = computedReferencePathValue(guide, "length");
+      if (typeof length === "number") boundValue = length;
+    }
   }
   if (boundValue === undefined || !Number.isFinite(boundValue) ||
       (fixed === "distance" && boundValue <= 0)) return null;
