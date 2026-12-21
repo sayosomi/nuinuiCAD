@@ -42022,3 +42022,119 @@ describe("#2860 registered typed instance completion", () => {
     }
   });
 });
+
+it.each(["declaration", "move", "edge", "static Group, no import", "sibling collision", "stale dependency"] as const)(
+  "#2862 registered F2 keeps every exact Extract part reference (%s)", async variant => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-extract-f2-"));
+    const path = join(folder, "main.nui");
+    const dependency = join(folder, "lib.nui");
+    const library = ["nui 1", "export module Other() {", "  point A = coordinate(x: 1, y: 2)", "}", ""].join("\n");
+    const grouped = variant === "static Group, no import";
+    const source = [
+      "nui 1",
+      ...(grouped ? [] : ['import "./lib.nui" as lib', "instance Imported = lib::Other()"]),
+      "module M() {",
+      ...(grouped ? ["  group Body {"] : []),
+      "  line Original = segment(start: (0, 0), end: (10, 0))",
+      "  extract E(source: Original, parts: [Side: start..end, Conflict: start..end])",
+      "  move E.Side(from: (0, 0), to: (0, 1))",
+      "  line Joint = segment(start: (-4, -3), end: (0, 1))",
+      "  edge [Joint#end, E.Side#start](index: 0)",
+      ...(grouped ? ["  }"] : []),
+      "  group seam {",
+      "    line Side = segment(start: (30, 0), end: (32, 0))",
+      "    point P = from(source: Side#end)",
+      "  }",
+      `  export { Side: ${grouped ? "Body::" : ""}E.Side, Seam: seam::Side }`,
+      "}",
+      "example {",
+      "  instance One = M()",
+      "  point Q = from(source: One.Side#end)",
+      "}",
+      ""
+    ].join("\n");
+    let context: ReturnType<typeof setup> | undefined;
+    try {
+      await writeFile(path, source);
+      if (!grouped) await writeFile(dependency, library);
+      const doc = documentFor(path, `file://${path}`, source);
+      doc.languageId = "nui";
+      const native = doc as unknown as vscode.TextDocument;
+      context = setup(false, editorFor(doc), [doc], undefined, undefined, activateProductionEntry);
+      mocks.displayLanguage = "ja";
+      const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
+      const current = await host.languageSemanticSnapshotFor(native);
+      expect(current?.compiled.diagnostics).toEqual([]);
+      expect(current?.compiled.moduleRuntimeContext?.graph.dependencyFingerprints.size).toBe(grouped ? 0 : 1);
+      const provider = mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
+      const declaration = source.indexOf("Side: start");
+      const move = source.indexOf("move E.Side") + "move E.".length;
+      const edge = source.indexOf("E.Side#start") + "E.".length;
+      const backing = source.lastIndexOf("E.Side") + "E.".length;
+      const from = variant === "move" ? move : variant === "edge" ? edge : declaration;
+      const { line, character } = doc.positionAt(from + 2);
+      const where = new vscode.Position(line, character);
+      await expect(Promise.resolve(provider.prepareRename!(native, where, undefined as never))).resolves.toMatchObject({
+        placeholder: "Side", range: { start: doc.positionAt(from), end: doc.positionAt(from + 4) }
+      });
+      const rename = (name: string) => Promise.resolve().then(() => provider.provideRenameEdits(native, where, name, undefined as never));
+      if (variant === "sibling collision" || variant === "stale dependency") {
+        if (variant === "stale dependency") {
+          await writeFile(dependency, library.replace("x: 1", "x: 3"));
+        }
+        await expect(rename(variant === "sibling collision" ? "Conflict" : "Renamed")).rejects.toThrow();
+      } else {
+        const plan = await rename("Renamed") as unknown as {
+          replacements: { uri: vscode.Uri; range: vscode.Range; replacement: string }[];
+        };
+        const edits = plan.replacements.map(edit => {
+          expect(edit.uri.toString()).toBe(native.uri.toString());
+          return { from: doc.offsetAt(edit.range.start), to: doc.offsetAt(edit.range.end), text: edit.replacement };
+        }).sort((a, b) => a.from - b.from);
+        expect(edits).toEqual([declaration, move, edge, backing].map(start => ({ from: start, to: start + 4, text: "Renamed" })));
+        if (variant === "declaration") {
+          const before = current?.compiled;
+          if (!before || !isLastGoodDslDocument(before)) throw Error("Missing exact original Source");
+          const renamed = [...edits].reverse().reduce((text, edit) => text.slice(0, edit.from) + edit.text + text.slice(edit.to), source);
+          doc.setSourceText(renamed);
+          doc.version++;
+          emitDocumentChange(doc);
+          const after = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!after || !isLastGoodDslDocument(after)) throw Error("Missing exact renamed Source");
+          expect(after.diagnostics).toEqual([]);
+          const rust = createRustStdioParityClient(process.cwd(), {
+            prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
+          });
+          try {
+            const geometryOf = async (art: LastGoodDslDocument) => {
+              const prepared = prepareRustEvaluation(art.document.elements, buildEvaluationOptions({
+                compiledDocument: art, evaluationLimitIndex: art.document.evaluationLimitIndex
+              }));
+              expect(prepared.rustEligible).toBe(true);
+              const result = await evaluatePreparedRust(prepared, rust.evaluateInput);
+              expect(result.errors).toEqual([]);
+              expect(result.computedGeometry.size).toBe(8);
+              const geometries = [...result.computedGeometry.values()];
+              // The selected part and its generated endpoints acquire the new
+              // display name. Compare every other field, including runtime IDs.
+              expect(geometries.filter(geometry => geometry.name === "Renamed")).toHaveLength(art === after ? 1 : 0);
+              return JSON.parse(JSON.stringify(geometries, (key, value: unknown) =>
+                key === "name" && typeof value === "string" && (value === "Renamed" || value.startsWith("Renamed."))
+                  ? "Side" + value.slice("Renamed".length) : value)) as unknown;
+            };
+            expect(await geometryOf(after)).toEqual(await geometryOf(before));
+          } finally {
+            await rust.dispose();
+          }
+        } else {
+          expect(doc.getText()).toBe(source);
+        }
+      }
+      expect(mocks.applyEdit).not.toHaveBeenCalled();
+      expect(await readFile(path, "utf8")).toBe(source);
+    } finally {
+      for (const subscription of context?.subscriptions ?? []) subscription.dispose();
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+);
