@@ -204,6 +204,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const seeds = new Set<string>();
   const authoredExampleSlots = new Set<number>();
   const copySeeds = new Set<number>();
+  const ordinarySeedDefinitions = new Set<number>();
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number; allowsScalarMarkerDiagnostic: boolean }[] = [];
@@ -233,19 +234,31 @@ export const projectGraphUnassignedReferenceDraft = (
       } else {
         seeds.add(id);
         if (statement.kind === "extract" && statement.declaration === "transformCopy") copySeeds.add(index);
+        if (statement.kind === "element" && !statement.exported && !statement.extractPart) {
+          const owner = authoredReferenceSlotOwnerFor(authored.statements, statement);
+          if (owner?.kind === "module") ordinarySeedDefinitions.add(owner.definitionIndex);
+        }
       }
       markerRanges.push(...markers.map(marker => ({ ...marker.range,
         allowsScalarMarkerDiagnostic: !!angle || !!marker.examplePathDistance || marker.structuredSlot?.field === "lengthReceiver" })));
     }
   }
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
-  if (copySeeds.size) {
+  // A complete copy can transitively read an ordinary incomplete Module
+  // drawable. Index its exact head/parts before building the closure, even
+  // when the copy itself contributes no marker.
+  if (copySeeds.size || ordinarySeedDefinitions.size) {
     const publishedMembers = new Map<number, { id: string; ordinal: number; name: string }[]>();
     for (const [index, statement] of authored.statements.entries()) {
       if (statement.kind !== "element" || statement.extractPart?.declaration !== "transformCopy") continue;
       const id = oldIds.get(index);
       if (!id) continue;
       const { declarationIndex, partIndex } = statement.extractPart;
+      const head = authored.statements[declarationIndex];
+      if (head?.kind !== "extract" || head.declaration !== "transformCopy" ||
+          statement.enclosing?.statementIndex !== declarationIndex || statement.enclosing.branch !== "then" ||
+          statement.sourceRevision !== head.sourceRevision || statement.documentRange.from !== head.documentRange.from ||
+          statement.documentRange.to !== head.documentRange.to) continue;
       const entries = publishedMembers.get(declarationIndex) ?? [];
       entries.push({ id, ordinal: partIndex, name: statement.name });
       publishedMembers.set(declarationIndex, entries);
@@ -257,6 +270,10 @@ export const projectGraphUnassignedReferenceDraft = (
           new Set(members.map(member => member.ordinal)).size !== members.length ||
           new Set(members.map(member => member.id)).size !== members.length ||
           members.some(member => owner.parts[member.ordinal]?.name !== member.name || copyMembers.has(member.id))) continue;
+      if (!copySeeds.size) {
+        const scope = authoredReferenceSlotOwnerFor(authored.statements, owner);
+        if (scope?.kind !== "module" || !ordinarySeedDefinitions.has(scope.definitionIndex)) continue;
+      }
       const ids = members.map(member => member.id);
       ids.forEach(member => copyMembers.add(member));
       copyOwners.set(index, { id, members: ids });

@@ -34523,6 +34523,183 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  const downstreamCopyLibrary = "nui 1\nexport record Size(width: number = 2)\n";
+  const downstreamCopySource = (seed: string, pivot: string, copiedLine: string) => [
+    "nui 1", 'import "./lib.nui" as lib', "export module Piece(S: lib::Size) {",
+    "  group G {",
+    "    point A = coordinate(x: 0, y: 0)",
+    "    point B = coordinate(x: 6, y: 0)",
+    `    ${seed}`,
+    "    line Independent = segment(start: A, end: B)",
+    `    transformCopy Copy(startPoint: ${pivot}, endPoint: (12, 3), parts: [First: A, Second: B, Span: ${copiedLine}])`,
+    "    point FromCopy = from(source: Copy.First)",
+    "  }",
+    "  group Other {",
+    "    point C = coordinate(x: 8, y: 0)",
+    "    point D = coordinate(x: 10, y: 0)",
+    "    transformCopy Copy(startPoint: C, endPoint: (0, 4), parts: [Here: D])",
+    "  }", "}",
+    "example {",
+    "  const Cfg: lib::Size = lib::Size()",
+    "  instance P = Piece(S: Cfg)",
+    "}", ""
+  ].join("\n");
+
+  it.each([
+    { name: "between start then end", seed: "point Draft = between(start: <?>, end: <?>, ratio: 0.5)",
+      pivot: "Draft", line: "Independent", picks: [["start", "A"], ["end", "B"]], firstX: 9 },
+    { name: "between end then start", seed: "point Draft = between(start: <?>, end: <?>, ratio: 0.5)",
+      pivot: "Draft", line: "Independent", picks: [["end", "B"], ["start", "A"]], firstX: 9 },
+    { name: "offset source", seed: "point Draft = offset(from: <?>, dx: 3, dy: 0)",
+      pivot: "Draft", line: "Independent", picks: [["from", "A"]], firstX: 9 },
+    { name: "segment used as a part", seed: "line Draft = segment(start: <?>, end: B)",
+      pivot: "A", line: "Draft", picks: [["start", "A"]], firstX: 12 }
+  ] as const)("#2856 keeps independent geometry while filling $name", async ({seed, pivot, line, picks, firstX}) => {
+    const source = downstreamCopySource(seed, pivot, line);
+    const first = source.indexOf(`${picks[0][0]}: <?>`) + picks[0][0].length + 2;
+    await setupNative(source, first, "<?>", async rig => {
+      const native = rig.doc as unknown as vscode.TextDocument;
+      const evaluate = async (compiled: CompiledDslDocument) => {
+        if (!isLastGoodDslDocument(compiled)) throw Error("No evaluable document");
+        const result = evaluationPayloadToResult(await rig.rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+        expect(result.errors).toEqual([]);
+        return new Map([...result.computedGeometry.values()].map(shape => [shape.name, shape]));
+      };
+      const expectIndependent = (shapes: Awaited<ReturnType<typeof evaluate>>) => {
+        expect(shapes.get("Independent")).toMatchObject({ start: { x: 0, y: 0 }, end: { x: 6, y: 0 } });
+        expect(shapes.get("Here")).toMatchObject({ x: 2, y: 4 });
+      };
+      const edits: typeof rig.patches = [];
+      const draftInputs: string[] = [];
+      let priorRequest: number | undefined;
+      let expected = source;
+      for (const [slot, spelling] of picks) {
+        draftInputs.push(expected);
+        const from = expected.indexOf(`${slot}: <?>`) + slot.length + 2;
+        const to = from + "<?>".length;
+        const anchor = rig.doc.positionAt(from), active = rig.doc.positionAt(to);
+        Object.assign(rig.editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+        await rig.acknowledge();
+        const draft = await vi.waitFor(async () => {
+          const snapshot = await rig.host.unassignedReferencePickSemanticSnapshotFor(native, to);
+          if (!snapshot?.compiled.unassignedReferenceDraft ||
+              snapshot.compiled.spans.sourceMap.source !== expected) throw Error("No current draft for dependent copy");
+          return snapshot.compiled.unassignedReferenceDraft.compiled;
+        }, { timeout: 2500 });
+        const shown = await evaluate(draft);
+        expectIndependent(shown);
+        for (const name of ["Draft", "First", "Second", "Span", "FromCopy"]) expect(shown.has(name)).toBe(false);
+        await rig.run();
+        const request = await vi.waitFor(() => {
+          const current = rig.replies().findLast(message => message.type === "referencePickStartRequest");
+          if (!current?.graphSnapshot || current.requestId === priorRequest) throw Error("No new exact Pick result");
+          return current;
+        }, { timeout: 2500 });
+        priorRequest = request.requestId;
+        expect(request.targetProof).toMatchObject({ range: { from, to }, oldText: "<?>" });
+        const started = request.graphSnapshot!.result;
+        expect(started.candidateReferences).toContainEqual({ base: spelling });
+        await rig.emit(started);
+        await rig.emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: spelling }] });
+        edits.push({ from, to, text: spelling });
+        expected = expected.slice(0, from) + spelling + expected.slice(to);
+        await vi.waitFor(() => expect(rig.patches).toEqual(edits), { timeout: 2500 });
+        expect(rig.doc.getText()).toBe(expected);
+      }
+      const compiled = await vi.waitFor(async () => {
+        const current = (await rig.host.languageSemanticSnapshotFor(native))?.compiled;
+        if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== expected)
+          throw Error("No current completed document");
+        return current;
+      });
+      const shapes = await evaluate(compiled);
+      expectIndependent(shapes);
+      expect(shapes.get("First")).toMatchObject({ x: firstX, y: 3 });
+      expect(shapes.get("Second")).toMatchObject({ x: firstX + 6, y: 3 });
+      expect(shapes.get("Span")).toMatchObject({ start: { x: firstX, y: 3 }, end: { x: firstX + 6, y: 3 } });
+      expect(shapes.get("FromCopy")).toMatchObject({ x: firstX, y: 3 });
+      for (const prior of draftInputs.reverse()) {
+        await rig.undo();
+        expect(rig.doc.getText()).toBe(prior);
+      }
+    }, undefined, undefined, downstreamCopyLibrary);
+  }, 20000);
+
+  it.each(["cancel", "changed saved import"] as const)("#2856 makes no edit after %s", async outcome => {
+    const source = downstreamCopySource("point Draft = offset(from: <?>, dx: 3, dy: 0)", "Draft", "Independent");
+    await setupNative(source, "from", "<?>", async rig => {
+      const idleListeners = rig.pickListenerCount();
+      await rig.run();
+      const started = await vi.waitFor(() => {
+        const message = rig.replies().findLast(reply => reply.type === "referencePickStartRequest")?.graphSnapshot?.result;
+        if (!message) throw Error("No registered dependent-copy Pick");
+        return message;
+      });
+      const retired = rig.waitForPickRetirement(idleListeners);
+      await rig.emit(started);
+      if (outcome === "cancel") {
+        await rig.emit({ ...started, status: "canceled" });
+        await rig.emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      } else {
+        await writeFile(rig.savedPath, downstreamCopyLibrary.replace("= 2", "= 3"));
+        await rig.emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
+      }
+      await retired;
+      expect(rig.patches).toEqual([]);
+      expect(rig.doc.getText()).toBe(source);
+    }, undefined, undefined, downstreamCopyLibrary);
+  });
+
+  it.each(["bad copy reference", "ambiguous instance", "formal instance"] as const)(
+    "#2856 still refuses an incomplete edit with %s", async mode => {
+      const draft = downstreamCopySource("point Draft = offset(from: <?>, dx: 3, dy: 0)", "Draft", "Independent");
+      const source = mode === "bad copy reference" ? draft.replace("endPoint: (12, 3)", "endPoint: Missing")
+        : mode === "ambiguous instance" ? draft.replace("instance P = Piece(S: Cfg)", "instance P = Piece(S: Cfg)\n  instance Q = Piece(S: Cfg)")
+          : draft.replace(/example \{\n {2}([^\n]+)\n {2}([^\n]+)\n\}/, "$1\n$2") +
+            "layout L {\n  place P(at: (0, 0))\n}\nprint A4(layout: L, layers: [default], paper: a4, overlap: 0)\nexample {\n  point PreviewOnly = coordinate(x: 90, y: 90)\n}\n";
+      await setupNative(source, "from", "<?>", async rig => {
+        const native = rig.doc as unknown as vscode.TextDocument;
+        if (mode !== "ambiguous instance") {
+          expect(await rig.host.unassignedReferencePickSemanticSnapshotFor(native, rig.proof.to)).toBeNull();
+        }
+        await rig.run();
+        expect(rig.replies().some(reply => reply.type === "referencePickStartRequest" && reply.graphSnapshot)).toBe(false);
+        expect(rig.patches).toEqual([]);
+        expect(rig.doc.getText()).toBe(source);
+        if (mode !== "formal instance") return;
+        const formal = () => {
+          const state = rig.host.diagnosticsStateFor(native);
+          if (state.status !== "current" || state.owner !== "multi-document" || state.documentVersion !== rig.doc.version)
+            throw Error("No current formal graph");
+          const output = state.snapshot.formalOutput;
+          if (!output) throw Error("Expected a separate formal projection");
+          return output;
+        };
+        const incomplete = formal();
+        expect(incomplete.compiled?.unassignedReferenceDraft).toBeUndefined();
+        expect(incomplete.compiled?.document ?? null).toBeNull();
+        expect(incomplete.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+        const completeSource = source.replace("<?>", "A");
+        rig.doc.setSourceText(completeSource);
+        rig.doc.isDirty = true;
+        rig.doc.version++;
+        emitDocumentChange(rig.doc);
+        const completed = await vi.waitFor(() => {
+          const { compiled: result, diagnostics } = formal();
+          if (!result || !isLastGoodDslDocument(result) || result.spans.sourceMap.source !== completeSource)
+            throw Error("Expected completed formal output: " + JSON.stringify(diagnostics.map(d => [d.code, d.message])));
+          return result;
+        });
+        const evaluated = evaluationPayloadToResult(await rig.rust.evaluate(completed.document.elements,
+          buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
+        expect(evaluated.errors).toEqual([]);
+        expect(completed.document.elements.some(element => element.name === "PreviewOnly")).toBe(false);
+        expect([...evaluated.computedGeometry.values()].find(shape => shape.name === "FromCopy"))
+          .toMatchObject({ x: 9, y: 3 });
+      }, undefined, undefined, downstreamCopyLibrary);
+    });
+
   it("withholds all generated siblings of a dependent copy until the upstream copy is filled", async () => {
     const dependent = complete.replace("Top: A", "Top: <?>") + [
       "transformCopy Next(startPoint: From, endPoint: To, parts: [NextTop: Copy.Top, NextPeer: B])",
