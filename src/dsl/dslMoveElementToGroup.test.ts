@@ -2,11 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import {
   authoredFromPointGroupMoveOfferAt,
   compileDslDocument,
+  createModuleRuntimeContext,
   parseDslSnapshot,
   planMoveElementReferenceProof,
   queryMoveElementDestinations,
   queryMoveElementSource
 } from "@nuinuicad/nui-language";
+import {
+  analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost, moduleDeclarationContributor
+} from "@nuinuicad/nui-language/workspace";
 import { applyLineSplices, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -186,6 +190,52 @@ describe("Source Move to Another Group proof", () => {
     expect(planMoveElementReferenceProof(source, compiled, target!, destination.id, reject)).toBeNull();
     expect(reject).toHaveBeenCalledWith("drawing-gate");
   });
+
+  it.each(["same", "fixed", "dynamic"] as const)(
+    "#2834 checks reachable stroke suppliers when a Module point is lifted (%s)",
+    async prior => {
+      const normalizedSource = [
+        "nui 1",
+        "module M(color: string?, prior: string?) {",
+        ...(prior === "same" ? [] : ["  style Prior {", `    color: ${prior === "fixed" ? "#aa4455" : "prior"},`, "  }"]),
+        "  style Optional {", "    color: color,", "  }",
+        `  group A${prior === "same" ? "" : "[Prior]"} {`,
+        "    point X[Optional] = coordinate(x: 0, y: 0)",
+        "  }", "}",
+        "style Outer {", "  color: #aa4455,", "}",
+        "group Wrap[Outer] {", '  instance I = M(prior: "#aa4455")', "}", ""
+      ].join("\n");
+      const source = { normalizedSource, sourceRevision: 1 };
+      const documentId = documentIdFromHost("file:///workspace/style-move.nui");
+      const graph = await buildMultiDocumentImportGraph({
+        root: { kind: "root-current", documentId, ...source },
+        stagedAuthoredEndpoint: true,
+        declarationContributors: [moduleDeclarationContributor],
+        loader: { loadSavedDependency: async () => ({ status: "failed", reason: "missing" }) }
+      });
+      const artifact = graph.nodes.get(documentId)?.artifact;
+      if (!artifact) throw new Error("Missing current graph artifact");
+      const compiled = compileDslDocument(normalizedSource, {
+        sourceRevision: source.sourceRevision, preparsed: artifact.parsed,
+        assignedStatementIds: artifact.statementIdByStatementIndex, stagedRootScalarReferenceRoles: true,
+        moduleRuntimeContext: createModuleRuntimeContext(graph,
+          analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+      });
+      expect(compiled.diagnostics).toEqual([]);
+      const target = queryMoveElementSource(source, compiled, normalizedSource.indexOf("X[Optional]"));
+      if (!target) throw new Error("Expected the Module point to be a valid Source target");
+      const reject = vi.fn();
+      const plan = planMoveElementReferenceProof(source, compiled, target, null, reject);
+      if (prior === "same") {
+        expect(plan?.candidateSource.normalizedSource).toContain("  point X[Optional]");
+        expect(reject).not.toHaveBeenCalled();
+      } else {
+        // Equal current hex is insufficient for a different reachable supplier.
+        expect(plan).toBeNull();
+        expect(reject).toHaveBeenCalledExactlyOnceWith("drawing-gate");
+      }
+    }
+  );
 
   it("preserves compiled Print and SVG Layer identities while remapping physical Source spans", () => {
     const { source, compiled } = before(original.replace("nui 1\n", "nui 1\nlayer Shared\n") + [

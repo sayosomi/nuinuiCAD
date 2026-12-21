@@ -445,7 +445,7 @@ export const createModuleSemanticRangeIndex = (compiled: CompiledDslDocument): M
     }
   };
   for (const site of analysis.stylePaintSites ?? []) {
-    if (site.expression.ast.kind === "reference") addScalarExpression(site.statementIndex, site.expression);
+    if (site.expression.ast.kind !== "referenceAccess") addScalarExpression(site.statementIndex, site.expression);
   }
   const addRecordValueExpression = (statementIndex: number, expression: ModuleRecordValueExpressionSemantic): void => {
     if (expression.kind === "constructor") {

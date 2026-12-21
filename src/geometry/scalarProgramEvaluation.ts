@@ -199,7 +199,12 @@ export const generatedOccurrenceRowFor = (...args: Parameters<typeof selectGener
   selectGeneratedOccurrenceRow(...args).row;
 
 type StylePaint = EffectiveDrawingModifierResolution["fill"]["value"];
-type StylePaintResult = { ok: true; paint: StylePaint; name: string | null } | { ok: false };
+type StylePaintResult = {
+  ok: true;
+  paint: StylePaint;
+  name: string | null;
+  winner: EffectiveDrawingModifierResolution["color"]["winner"];
+} | { ok: false };
 
 const stylePaintSlot = (property: string) =>
   property === "style.color" ? "color" : property === "style.fill" ? "fill" : undefined;
@@ -239,28 +244,43 @@ export const resolveDependentStylePaint = (
   context: StyleLookupContext, ownerId: ElementId, runtime: EffectiveDrawingModifierRuntime,
   key: "color" | "fill", stack: ReadonlySet<string> = new Set()
 ): StylePaintResult => {
-  const cell = runtime.paintReads[key];
-  if (!cell) {
+  const initial = runtime.paintReads[key];
+  const base = (): StylePaintResult => {
     const paint = runtime.resolution[key].value;
-    return {ok: true, paint, name: paint && paint.kind !== "none" ? runtime.scalarSources[key]?.name ?? null : null};
-  }
+    return {ok: true, paint, name: paint && paint.kind !== "none" ? runtime.scalarSources[key]?.name ?? null : null,
+      winner: key === "color" ? runtime.colorBaseWinner : runtime.resolution.fill.winner};
+  };
+  if (!initial) return base();
   const visit = JSON.stringify([ownerId, key]);
   if (stack.has(visit)) return {ok: false};
-  if (cell.read.kind === "reference") {
-    if (key !== "fill" || cell.fallback || cell.read.bindingId === null) return {ok: false};
-    const scalar = context.geometry.resolveStyleBinding?.(cell.read.bindingId);
-    if (scalar?.status !== "ok") return {ok: false};
-    if (scalar.value.kind === "none") return {ok: true, paint: {kind: "none"}, name: null};
-    if (scalar.value.kind !== "string" || (scalar.value.value.length !== 7 || !/^#[0-9a-fA-F]{6}$/.test(scalar.value.value))) return {ok: false};
-    return {ok: true, paint: {kind: "fixed", hex: scalar.value.value.toLowerCase()}, name: cell.scalarSourceName ?? null};
+  let cell = initial;
+  let winner = runtime.resolution[key].winner;
+  const preceding = key === "color" ? runtime.previousColorPaints : undefined;
+  for (let index = 0;; index++) {
+    if (cell.read.kind === "geometryProperty") {
+      const receiver = resolveStyleReceiver(context, cell.read);
+      const sourceKey = stylePaintSlot(cell.read.property);
+      if (!receiver || !sourceKey) return {ok: false};
+      const source = resolveDependentStylePaint(context, receiver.elementId, receiver.runtime, sourceKey, new Set(stack).add(visit));
+      if (!source.ok) return source;
+      if (source.paint && source.paint.kind !== "none") return {...source, winner};
+      if (cell.fallback) return {ok: true, paint: cell.fallback, name: null, winner};
+      return key === "fill" ? {ok: true, paint: {kind: "none"}, name: null, winner} : {ok: false};
+    }
+
+    if (cell.fallback || !context.geometry.resolveStyleBinding) return {ok: false};
+    const scalar = evaluateTypedExpression(cell.read, {lookupBinding: context.geometry.resolveStyleBinding});
+    if (scalar.status !== "ok") return {ok: false};
+    if (scalar.value.kind !== "none") {
+      if (scalar.value.kind !== "string" || !/^#[0-9a-fA-F]{6}$/.test(scalar.value.value)) return {ok: false};
+      return {ok: true, paint: {kind: "fixed", hex: scalar.value.value.toLowerCase()},
+        name: cell.scalarSourceName ?? null, winner};
+    }
+    if (key === "fill") return {ok: true, paint: {kind: "none"}, name: null, winner};
+    const previous = preceding?.[index];
+    if (!previous) return base();
+    ({cell, winner} = previous);
   }
-  const receiver = resolveStyleReceiver(context, cell.read);
-  const sourceKey = stylePaintSlot(cell.read.property);
-  if (!receiver || !sourceKey) return {ok: false};
-  const source = resolveDependentStylePaint(context, receiver.elementId, receiver.runtime, sourceKey, new Set(stack).add(visit));
-  if (!source.ok || (source.paint && source.paint.kind !== "none")) return source;
-  if (cell.fallback) return {ok: true, paint: cell.fallback, name: null};
-  return key === "fill" ? {ok: true, paint: {kind: "none"}, name: null} : {ok: false};
 };
 
 export const resolveDocumentGeometryProperty = (

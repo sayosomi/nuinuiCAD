@@ -5623,16 +5623,16 @@ export const evaluateElements = (
           if (element) {
             const read = runtime.paintReads[key]?.read;
             const message = read?.kind === "reference"
-              ? `${geometry.name} の Style fill「${read.name}」を評価できません。#RRGGBB または none が必要です。`
+              ? `${geometry.name} の Style ${key}「${read.name}」を評価できません。#RRGGBB または none が必要です。`
               : `${geometry.name} の実効Style ${key} を評価できません。`;
             errors.push(geometryError(element, message));
           }
           continue;
         }
         if (key === "fill") {
-          resolution = { ...resolution, fill: { ...resolution.fill, value: result.paint } };
+          resolution = { ...resolution, fill: { value: result.paint, winner: result.winner } };
         } else if (result.paint && result.paint.kind !== "none") {
-          resolution = { ...resolution, color: { ...resolution.color, value: result.paint } };
+          resolution = { ...resolution, color: { value: result.paint, winner: result.winner } };
           const stroke = effectiveDrawingModifierStrokes.get(elementId);
           if (stroke) effectiveDrawingModifierStrokes.set(elementId, { ...stroke, color: result.paint });
         }

@@ -405,8 +405,17 @@ A Style declaration's `color` or `fill` may use an explicit
 coalesce an optional fill with a quoted six-digit hex literal, as in
 `color: Patch#style#fill ?? "#000000"`. `fill` also accepts an optional
 paint and uses its `none` result to clear the fill. A fallback handles only
-an actual `none`, not an unavailable reference. Other Style expressions
-are not enabled by this rule.
+an actual `none`, not an unavailable reference.
+
+A static Style in a Module may use its own `string?` parameter directly in
+`color` or `fill`, or coalesce two of that Module's `string?` parameters
+(e.g. `fill: dark ?? light`). The caller may supply a computed optional
+string. Only a selected string is validated as a six-digit hex color.
+When the result is `none`, `fill` clears any prior fill, while `color`
+does not contribute: the preceding effective stroke color and its supplier
+are kept, or the default is used. Other Style properties are unaffected.
+This is not an explicit `color: none` spelling or permission to write
+general expressions in Style fields.
 
 `sourceName(Geometry#style#property)` reads the authored supplier of the
 winning property, not the Style declaration's name. A const or public slot
@@ -677,9 +686,11 @@ The constraints are:
 - `and` and `or` require `boolean` operands and produce `boolean`.
 - `not` requires a `boolean` operand and produces `boolean`.
 - `lhs ?? rhs` requires `lhs` to have type `T?`, evaluates `rhs` only when
-  `lhs` is `none`, and produces the non-optional type `T`. The right side must
-  be assignable to `T`; a present left value is returned without evaluating the
-  right side.
+  `lhs` is `none`, and produces `T` when the right side is assignable to `T`.
+  For scalar `T`, the right side may instead be of the same optional type
+  `T?`; then the result stays `T?`. A present left value is returned without
+  evaluating the right side. This does not widen the coalescing rules for
+  records, arrays, or geometry or change where a bare `none` can infer a type.
 - Optional ordinary-member access uses `?.`; optional geometry access uses
   `?#`. Each requires an optional receiver. If the ordinary read returns
   `U`, the optional read returns `U?`. A `none` receiver does not evaluate

@@ -839,7 +839,7 @@ pub(super) fn resolve_effective_style_paint(
     slot: &'static str,
     stage_path: Option<&[String]>,
     visiting: &mut HashSet<(String, &'static str)>,
-) -> Option<(Value, Option<String>)> {
+) -> Option<(Value, Option<String>, Value)> {
     geometry_builtin_runtime::selected_geometry(state, element_id, stage_path)?;
     let style = state.effective_style.get(element_id).or_else(|| {
         let row = state
@@ -851,47 +851,67 @@ pub(super) fn resolve_effective_style_paint(
     if !super::activity::activity_allows_evaluation(style.activity.activity) {
         return None;
     }
-    let Some(cell) = style.paint_reads.get(slot) else {
+    let base = || {
         let paint = &style.resolution[slot]["value"];
         let supplier = if paint.is_null() || paint["kind"] == "none" {
             None
         } else {
             style.scalar_source_names.get(slot).cloned()
         };
-        return Some((paint.clone(), supplier));
+        let winner = if slot == "color" {
+            json!(style.color_base_winner)
+        } else {
+            style.resolution[slot]["winner"].clone()
+        };
+        (paint.clone(), supplier, winner)
+    };
+    let Some(mut cell) = style.paint_reads.get(slot) else {
+        return Some(base());
     };
     let key = (element_id.to_owned(), slot);
     if !visiting.insert(key.clone()) {
         return None;
     }
     let result = (|| {
-        if let TypedScalarExpression::Reference {
-            binding_id: Some(binding_id),
-            ..
-        } = cell.read.as_ref()
-        {
-            if slot != "fill" || cell.fallback.is_some() {
-                return None;
-            }
-            return match resolver.resolve_binding(binding_id, state) {
+        let mut winner = style.resolution[slot]["winner"].clone();
+        let mut preceding = style.previous_color_paints.iter().rev();
+        while !matches!(
+            cell.read.as_ref(),
+            TypedScalarExpression::GeometryProperty { .. }
+        ) {
+            let scalar = evaluate_document_typed_expression(&cell.read, resolver, state, None);
+            match scalar {
                 ScalarEvaluation::Ok {
                     value: ScalarValue::None,
                     ..
-                } => Some((json!({"kind": "none"}), None)),
+                } if slot == "fill" => {
+                    return Some((json!({"kind": "none"}), None, winner));
+                }
+                ScalarEvaluation::Ok {
+                    value: ScalarValue::None,
+                    ..
+                } => {
+                    let Some((previous, previous_winner)) = preceding.next() else {
+                        return Some(base());
+                    };
+                    cell = previous;
+                    winner = json!(previous_winner);
+                }
                 ScalarEvaluation::Ok {
                     value: ScalarValue::String(hex),
                     ..
                 } => {
                     let hex = hex.to_ascii_lowercase();
-                    super::activity::is_normalized_style_hex(&hex).then(|| {
+                    return super::activity::is_normalized_style_hex(&hex).then(|| {
                         (
                             json!({"kind": "fixed", "hex": hex}),
                             cell.scalar_source_name.clone(),
+                            winner,
                         )
-                    })
+                    });
                 }
-                _ => None,
-            };
+                _ => return None,
+            }
         }
         let TypedScalarExpression::GeometryProperty {
             element_id: source_id,
@@ -926,7 +946,7 @@ pub(super) fn resolve_effective_style_paint(
         } else {
             source_id
         };
-        let (paint, supplier) = resolve_effective_style_paint(
+        let (paint, supplier, _) = resolve_effective_style_paint(
             state,
             resolver,
             source_id,
@@ -938,12 +958,12 @@ pub(super) fn resolve_effective_style_paint(
             return cell
                 .fallback
                 .clone()
-                .map(|fallback| (fallback, None))
+                .map(|fallback| (fallback, None, winner.clone()))
                 .or_else(|| {
-                    (slot == "fill").then(|| (serde_json::json!({ "kind": "none" }), None))
+                    (slot == "fill").then(|| (serde_json::json!({ "kind": "none" }), None, winner))
                 });
         }
-        Some((paint, supplier))
+        Some((paint, supplier, winner))
     })();
     visiting.remove(&key);
     result
@@ -1032,11 +1052,11 @@ pub(crate) fn lookup_geometry_property_with_resolver(
         };
         let raw = dependent
             .as_ref()
-            .map(|(paint, _)| paint)
+            .map(|(paint, _, _)| paint)
             .unwrap_or(&style.resolution[slot]["value"]);
         if origin.is_some() {
             let source_name = match &dependent {
-                Some((_, name)) => name.as_ref(),
+                Some((_, name, _)) => name.as_ref(),
                 None if slot == "fill" && (raw.is_null() || raw["kind"] == "none") => None,
                 None => style.scalar_source_names.get(slot),
             };

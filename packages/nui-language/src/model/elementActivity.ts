@@ -42,6 +42,12 @@ export type EffectiveDrawingModifierRuntime = {
   resolution: EffectiveDrawingModifierResolution;
   scalarSources: DrawingModifierScalarSources;
   paintReads: DrawingModifierPaintReads;
+  /** Nearest-first preceding dynamic strokes; a scalar none may skip to these. */
+  previousColorPaints?: readonly {
+    cell: NonNullable<DrawingModifierPaintReads["color"]>;
+    winner: DrawingModifierPropertyWinner | null;
+  }[];
+  colorBaseWinner: DrawingModifierPropertyWinner | null;
   activity: EffectiveElementActivity;
   hasModifier: boolean;
 };
@@ -172,6 +178,8 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
       ? { kind: "themeRole" as const, role: "muted" as const }
       : { ...defaultDrawingModifierProperties.color };
     let colorWinner: DrawingModifierPropertyWinner | null = null;
+    let colorBaseWinner: DrawingModifierPropertyWinner | null = null;
+    let previousColorPaints: NonNullable<EffectiveDrawingModifierRuntime["previousColorPaints"]>[number][] | undefined;
     let fill: DrawingModifierFill | null = null;
     let fillWinner: DrawingModifierPropertyWinner | null = null;
     let fillOpacity = 1;
@@ -202,13 +210,19 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
       const colorRead = modifier.paintReads?.color;
       const fillRead = modifier.paintReads?.fill;
       if (colorRead) {
+        if (colorRead.read.kind === "geometryProperty") {
+          previousColorPaints = undefined;
+        } else if (paintReads.color) {
+          (previousColorPaints ??= []).push({ cell: paintReads.color, winner: colorWinner });
+        }
         paintReads.color = colorRead;
         colorWinner = winner;
-        delete scalarSources.color;
       } else if (contribution.color) {
         delete paintReads.color;
+        previousColorPaints = undefined;
         color = { ...contribution.color.value };
         colorWinner = winner;
+        colorBaseWinner = winner;
         const scalarSource = modifier.scalarSources?.color;
         if (scalarSource) scalarSources.color = scalarSource;
         else delete scalarSources.color;
@@ -216,7 +230,7 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
       if (fillRead) {
         paintReads.fill = fillRead;
         // An invalid selected scalar paint cannot fall back to inherited paint.
-        if (fillRead.read.kind === "reference") fill = null;
+        if (fillRead.read.kind !== "geometryProperty") fill = null;
         fillWinner = winner;
         delete scalarSources.fill;
       } else if (contribution.fill) {
@@ -266,6 +280,8 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
     runtime.set(element.id, {
       scalarSources,
       paintReads,
+      ...(previousColorPaints ? { previousColorPaints: previousColorPaints.reverse() } : {}),
+      colorBaseWinner,
       hasModifier,
       activity,
       resolution: {

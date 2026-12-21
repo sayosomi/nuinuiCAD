@@ -23,8 +23,9 @@ left-associative, and is a remainder rather than a percentage. Exponentiation
 
 The coalescing operator `lhs ?? rhs` has the loosest binary precedence. The
 left side must have type `T?`; a present value is returned without evaluating
-the right side, while `none` evaluates the right side. The right side must be
-assignable to `T`, and the result type is `T`. Optionality is the canonical
+the right side, while `none` evaluates the right side. A right side assignable
+to `T` produces `T`. When both sides have the same optional scalar type `T?`,
+the result is also `T?`. Optionality is the canonical
 immutable value type used by scalar expressions; it is not a Module-only slot
 flag.
 

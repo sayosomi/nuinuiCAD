@@ -785,8 +785,8 @@ pub(crate) fn finish_logical_right(r#type: ScalarType, output: &mut Vec<ScalarEv
 }
 
 /// `??` evaluates its right child only after the left result is confirmed to
-/// be the canonical `None` value. A present optional value is unwrapped at
-/// this boundary and returned with the non-optional result type.
+/// be the canonical `None` value. The result keeps the right operand's type,
+/// including its optional wrapper when both sides are optional.
 pub(crate) fn continue_coalesce<'a>(
     r#type: ScalarType,
     right: &'a TypedScalarExpression,
@@ -804,8 +804,12 @@ pub(crate) fn continue_coalesce<'a>(
         output.push(propagate_error(r#type, left));
         return;
     };
-    let expected_type = ScalarType::Optional {
-        value_type: Box::new(r#type.clone()),
+    let expected_type = if matches!(r#type, ScalarType::Optional { .. }) {
+        r#type.clone()
+    } else {
+        ScalarType::Optional {
+            value_type: Box::new(r#type.clone()),
+        }
     };
     if left_type != expected_type || !scalar_value_matches_type(&expected_type, &value) {
         output.push(runtime_value_type_mismatch(r#type));

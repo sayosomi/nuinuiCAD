@@ -130,8 +130,29 @@ instance Lime = Patch(tint: "#D0FBB2")
 instance Brown = Patch()
 ```
 
-This does not accept computed strings, theme-role strings, or optional
-parameters as colors, and does not parameterize width or fill opacity.
+The required-parameter form does not accept computed strings or theme-role
+strings. A static Style can also use an optional `string?` parameter or
+coalesce two optional parameters of the same Module for `color` or `fill`:
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module Patch(dark: string?, light: string?) {
+  style Cloth {
+    color: dark,
+    fill: dark ?? light,
+    width: 2px,
+  }
+  line Edge[Cloth] = polyline(points: [(0, 0), (20, 0), (20, 20)], closed: true)
+}
+instance Lime = Patch(light: "#D0FBB2")
+```
+
+For optional paint the caller can pass a computed value. A selected string
+must be a six-digit hex color. When the result is `none`, `fill` clears the
+fill, but `color` retains the preceding stroke color from the Style cascade.
+You still cannot write `color: none` or use these expressions in other fields
+such as width or fill opacity.
 
 ## Text backgrounds
 

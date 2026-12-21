@@ -6969,11 +6969,12 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     None,
                     &mut HashSet::new(),
                 );
-                if let Some((paint, _)) = result {
+                if let Some((paint, _, winner)) = result {
                     if let Some(resolution) =
                         source_effective_drawing_modifier_resolutions.get_mut(&id)
                     {
                         resolution[slot]["value"] = paint.clone();
+                        resolution[slot]["winner"] = winner;
                     }
                     if slot == "color" {
                         if let Some(stroke) = source_effective_drawing_modifier_strokes.get_mut(&id)
@@ -6985,7 +6986,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
                     let name = element_display_name(&element);
                     let message = match style.paint_reads.get(slot).map(|cell| cell.read.as_ref()) {
                         Some(scalars::TypedScalarExpression::Reference { name: binding, .. }) => format!(
-                            "{name} の Style fill「{binding}」を評価できません。#RRGGBB または none が必要です。"
+                            "{name} の Style {slot}「{binding}」を評価できません。#RRGGBB または none が必要です。"
                         ),
                         _ => format!("{name} の実効Style {slot} を評価できません。"),
                     };

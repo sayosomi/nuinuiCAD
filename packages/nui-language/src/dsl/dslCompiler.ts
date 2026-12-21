@@ -143,8 +143,8 @@ const modifierDefinitionsFromStatements = (
 ): DrawingModifierDefinition[] => {
   let propertyIndices: Map<DslModifierProperty, number> | undefined;
   const declarations = new Map(sourceNamespace?.styleDeclarations.map(declaration => [declaration.statementIndex, declaration]));
-  const scalarFillSites = new Set(moduleAnalysis?.stylePaintSites?.flatMap(site =>
-    site.key === "fill" && site.expression.ast.kind === "reference" ? [site.statementIndex] : []));
+  const scalarPaintSites = new Set(moduleAnalysis?.stylePaintSites?.flatMap(site =>
+    site.expression.ast.kind === "reference" ? [site.statementIndex] : []));
   const dependentOwners = new Map(moduleAnalysis?.stylePaintSites?.flatMap(site =>
     site.ownerDefinitionStatementId ? [[site.ownerStatementId, site.ownerDefinitionStatementId] as const] : []));
   return statements.flatMap((statement, ownerIndex) => {
@@ -162,11 +162,11 @@ const modifierDefinitionsFromStatements = (
     for (const property of statement.properties) {
       if (seen.has(property.key)) continue;
       seen.add(property.key);
-      if (property.key === "fill" && scalarFillSites.size) {
+      if ((property.key === "color" || property.key === "fill") && scalarPaintSites.size) {
         propertyIndices ??= new Map(statements.flatMap((s, i) =>
           s.kind === "modifierProperty" ? [[s.property, i] as const] : []));
         const index = propertyIndices.get(property);
-        if (index !== undefined && scalarFillSites.has(index)) continue;
+        if (index !== undefined && scalarPaintSites.has(index)) continue;
       }
       const autoContrast = modifierAutoContrastCall(property.key, property.value);
       const argument = autoContrast?.kind === "argument" ? autoContrast.operand : undefined;

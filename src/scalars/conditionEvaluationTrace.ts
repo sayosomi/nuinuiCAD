@@ -181,7 +181,7 @@ const NODE_KINDS = new Set<TypedScalarExpression["kind"]>([
 const CHILD_ROLES = new Set<ConditionEvaluationTraceChildRole>(["operand", "left", "right", "expression", "argument", "condition", "then", "else", "scrutinee", "arm"]);
 const UNARY_OPERATORS = new Set<ScalarUnaryOperator>(["!", "+", "-"]);
 const BINARY_OPERATORS = new Set<ScalarBinaryOperator>([
-  "||", "&&", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%", "^"
+  "??", "||", "&&", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%", "^"
 ]);
 
 const parseSpan = (value: unknown, context: string): ScalarSpan => {

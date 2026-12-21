@@ -145,10 +145,10 @@ it("accepts a directly initialized caller const, but not an alias initializer", 
   expect(alias.diagnostics.some(item => item.code === "style-const-not-literal")).toBe(true);
 });
 
-it("does not open width or optional color/background and preserves the existing fixed const route", () => {
+it("does not open width or optional background and preserves the existing fixed const route", () => {
   for (const [text, property] of [
     [source("hair").replace("width: 0px", "width: hair"), "width"],
-    ...["color", "background"].map(property => [
+    ...["background"].map(property => [
       source("hair").replace('hair: string = "#6F2F00"', "hair: string? = none")
         .replace("fill: hair", `${property}: hair`), property
     ])
@@ -169,7 +169,41 @@ it("does not open width or optional color/background and preserves the existing 
   ]);
 });
 
-it("#2817 admits optional strings for fill only; explicit and omitted none both clear paint", () => {
+it("#2834 resolves both operand tokens and the bare optional stroke to their authored parameters", () => {
+  const text = source("hair ?? shade")
+    .replace('hair: string = "#6F2F00"', "hair: string?, shade: string?")
+    .replace("    width: 0px,", "    color: hair,");
+  const result = compileFreshCanonicalText(text);
+  expect(result.status).toBe("valid");
+  const compiled = result.currentCompiled;
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  const context = { source: { normalizedSource: text, sourceRevision }, semantic: { compiled, sourceRevision } };
+  for (const [reference, declaration, name] of [
+    ["hair ??", "hair: string?", "hair"], ["shade,", "shade: string?", "shade"], ["hair,", "hair: string?", "hair"]
+  ] as const) {
+    const from = text.indexOf(reference);
+    const target = text.indexOf(declaration);
+    expect(queryDslDefinition({ ...context, position: from + 1 })).toMatchObject({
+      referenceRange: { from, to: from + name.length }, declarationRange: { from: target, to: target + name.length }
+    });
+  }
+});
+
+it.each([
+  ["fill", "hair ?? shade", "shade: number?", "style-fill-invalid"],
+  ["color", "hair ?? shade", "shade: string", "style-color-invalid"],
+  ["color", "none", "shade: string?", "style-color-invalid"],
+  ["width", "hair ?? shade", "shade: string?", "style-width-invalid"],
+  ["background", "hair ?? shade", "shade: string?", "style-background-invalid"]
+])("#2834 does not widen Style %s to unsupported expressions", (key, expression, other, code) => {
+  const text = source("hair", "").replace('hair: string = "#6F2F00"', `hair: string?, ${other}`)
+    .replace("    fill: hair,\n    width: 0px,", `    ${key}: ${expression},`);
+  const result = compileFreshCanonicalText(text);
+  expect(result.status).toBe("fatal");
+  expect(result.diagnostics).toContainEqual(expect.objectContaining({ code, severity: "error" }));
+});
+
+it("#2817 admits optional strings for fill; explicit and omitted none both clear paint", () => {
   const authored = source("hair").replace('hair: string = "#6F2F00"', "hair: string? = none") +
     "\ninstance Clear = Colored(hair: none)";
   const result = compileFreshCanonicalText(authored);
