@@ -205,7 +205,7 @@ export {
 } from "./dsl/dslGeometryConstConversionQuery";
 
 export {
-  authoredFromPointGroupMoveOfferAt,
+  authoredDrawableGroupMoveOfferAt,
   queryMoveElementSource,
   queryMoveElementDestinations,
   planMoveElementReferenceProof,

@@ -95,14 +95,63 @@ const authoredFromPoint = (statement: CompiledDslDocument["statements"][number])
   statement.type === "materializedPoint" && !!statement.name && !statement.extractPart && !statement.opensBlock &&
   statement.attrs.filter(attribute => attribute.key === "source").length === 1;
 
+const authoredFromLineOrPath = (statement: CompiledDslDocument["statements"][number] | undefined) =>
+  statement?.kind === "element" && statement.construction === "from" &&
+  ((statement.category === "line" && statement.type === "materializedLine") ||
+   (statement.category === "path" && statement.type === "materializedPath")) &&
+  !!statement.name && !statement.extractPart && !statement.opensBlock &&
+  statement.attrs.filter(attribute => attribute.key === "source").length === 1;
+
+const authoredFromDrawable = (statement: CompiledDslDocument["statements"][number]) =>
+  authoredFromPoint(statement) || authoredFromLineOrPath(statement);
+
+/** Use the existing canonical member/export binding, not the typed word or
+ * the runtime shape produced by a generated part. */
+const adjacentFromGeometryIsProved = (
+  compiled: CompiledDslDocument, statementIndex: number, statementId: string, moduleId: string
+) => {
+  const statement = compiled.statements[statementIndex];
+  const context = compiled.moduleRuntimeContext;
+  const owner = compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(moduleId);
+  const refs = owner?.bodyStatements.find(body => body.statementId === statementId &&
+    body.statementIndex === statementIndex)?.geometryReferences.filter(ref => !ref.runtimeOnly && ref.parameterKey === "source");
+  const target = refs?.length === 1 ? refs[0]?.reference.target : undefined;
+  if (statement?.kind !== "element" || !context?.valid || !owner ||
+      owner.exports.some(slot => slot.exportedStatementId === statementId || slot.sourceSlot?.targetStatementId === statementId) ||
+      target?.kind !== "deferredModuleExport" || target.pointKey !== undefined || target.stagePath?.length ||
+      target.instanceIdentity?.documentId !== context.rootDocumentId ||
+      target.instanceIdentity.localIdentity !== target.instanceStatementId || !target.exportedIdentity) return false;
+  const receiver = context.instanceFor(target.instanceIdentity);
+  const provider = context.definitionFor(receiver?.callee?.definitionIdentity);
+  if (receiver?.calleeResolution !== "resolved" || receiver.callerModuleDefinitionStatementId !== moduleId ||
+      !provider?.identity || provider.identity.documentId !== target.exportedIdentity.documentId) return false;
+  const exports = provider.exports.filter(slot => slot.kind === "geometry" &&
+    slot.name === target.exportName && slot.interfaceType === statement.category &&
+    slot.exportedStatementId === target.exportedIdentity?.localIdentity &&
+    slot.exportedIdentity?.documentId === target.exportedIdentity?.documentId &&
+    slot.sourceSlot?.targetStatementId === slot.exportedStatementId && slot.sourceSlot.targetSegments.length === 1);
+  const slot = exports.length === 1 ? exports[0] : undefined;
+  if (!slot || slot.kind !== "geometry") return false;
+  const source = context.documentFor(provider.identity.documentId);
+  const declared = source?.statements[slot.exportedStatementIndex];
+  if (source?.statementIdByStatementIndex.get(slot.exportedStatementIndex) !== slot.exportedStatementId ||
+      declared?.enclosing?.statementIndex !== provider.statementIndex || declared.enclosing.branch !== "then") return false;
+  if (statement.category === "line") return declared.kind === "element" && declared.type === "line" &&
+    declared.construction === "segment" && !declared.extractPart && !slot.backingTarget;
+  const geometry = provider.localGeometryValues.find(value => value.statementId === slot.exportedStatementId);
+  const construction = geometry?.construction;
+  return construction?.kind === "polyline" && !construction.collection &&
+    (!construction.closed || (construction.closed.ast?.kind === "booleanLiteral" && construction.closed.ast.value === false));
+};
+
 /** Keep the previous generic offer for ordinary elements, but use exact
  * Source admission for the authored from and static Group subtree routes. */
-export const authoredFromPointGroupMoveOfferAt = (
+export const authoredDrawableGroupMoveOfferAt = (
   source: SourceSnapshot,
   compiled: CompiledDslDocument,
   caret: number
 ): boolean | null => {
-  if (queryDslAuthoredStatementAtCaret(source, compiled, caret, statement => authoredFromPoint(statement) || authoredStaticGroup(statement), true) === null) return null;
+  if (queryDslAuthoredStatementAtCaret(source, compiled, caret, statement => authoredFromDrawable(statement) || authoredStaticGroup(statement), true) === null) return null;
   return queryMoveElementSource(source, compiled, caret) !== null;
 };
 
@@ -114,7 +163,7 @@ export const queryMoveElementSource = (
   if (!cleanSource(source, compiled)) return null;
   const statementIndex = queryDslAuthoredStatementAtCaret(source, compiled, caret, statement =>
     authoredStaticGroup(statement) || statement.kind === "element" && Boolean(statement.name) && !statement.exported && !statement.extractPart &&
-    statement.type !== null && (!statement.type.startsWith("materialized") || authoredFromPoint(statement)) &&
+    statement.type !== null && (!statement.type.startsWith("materialized") || authoredFromDrawable(statement)) &&
     statement.type !== "forGroup" && statement.type !== "conditionalGroup" &&
     statement.type !== "moduleInstance" && statement.type !== "group"
   );
@@ -125,7 +174,9 @@ export const queryMoveElementSource = (
   const info = compiled.statementMap?.statements[statementIndex];
   const isGroup = authoredStaticGroup(compiled.statements[statementIndex]!);
   if (!owner || !statementId || !info || (!isGroup && info.closeBraceLine !== undefined) ||
-      ((isGroup || authoredFromPoint(compiled.statements[statementIndex]!)) && !owner.module)) return null;
+      ((isGroup || authoredFromDrawable(compiled.statements[statementIndex]!)) && !owner.module) ||
+      (authoredFromLineOrPath(compiled.statements[statementIndex]) &&
+        (!owner.module || !adjacentFromGeometryIsProved(compiled, statementIndex, statementId, owner.module.id)))) return null;
   const subtree = isGroup ? staticSubtreeIndices(compiled, statementIndex) : undefined;
   if (isGroup && !subtree) return null;
   const { groups, module } = owner;
@@ -192,18 +243,22 @@ const structuralMoveElementDestinations = (
 ): MoveElementDestination[] => {
   const currentId = target.groups.at(-1)?.id ?? null;
   const lift = moduleBodyLiftAnchor(compiled, target);
+  const adjacentFrom = authoredFromLineOrPath(compiled.statements[target.statementIndex]);
+  if (adjacentFrom && (!target.module ||
+      !adjacentFromGeometryIsProved(compiled, target.statementIndex, target.statementId, target.module.id))) return [];
   const destinations: MoveElementDestination[] =
-    (currentId !== null && !target.subtreeStatementIndices) || lift ? [{ id: null, path: [],
+    (currentId !== null && !target.subtreeStatementIndices && !adjacentFrom) || lift ? [{ id: null, path: [],
       ...(target.module ? { moduleBody: true } : {}), ...(lift ? { afterParent: target.groups[0]!.name } : {}) }] : [];
   for (const declaration of compiled.sourceLexicalNamespace?.allDeclarations ?? []) {
     if (declaration.kind !== "group" || declaration.statementId === currentId) continue;
     const owner = ordinaryOwner(compiled, declaration.statementIndex);
     const info = compiled.statementMap?.statements[declaration.statementIndex];
     if (!owner || owner.module?.id !== target.module?.id || info?.closeBraceLine === undefined) continue;
-    if (target.subtreeStatementIndices) {
+    if (target.subtreeStatementIndices || adjacentFrom) {
       const start = compiled.statementMap?.statements[target.statementIndex]?.line;
       if (owner.groups.at(-1)?.id !== (currentId ?? undefined) || start === undefined ||
           info.closeBraceLine >= start ||
+          (adjacentFrom && compiled.spans.sourceMap.lexicalLines[info.closeBraceLine - 1]?.code.trim() !== "}") ||
           compiled.sourceLines.slice(info.closeBraceLine, start - 1).some(line => line.trim())) continue;
     }
     destinations.push({ id: declaration.statementId, path: [...owner.groups.map(group => group.name), declaration.name] });
@@ -211,19 +266,19 @@ const structuralMoveElementDestinations = (
   return destinations;
 };
 
-/** Invoked command only. Do not advertise the body lift without the same
- * semantic proof used again on confirmation. Preserve ordinary destinations. */
+/** Invoked command only. A body lift or adjacent authored line/path move
+ * must pass the same semantic proof again on confirmation. */
 export const queryMoveElementDestinations = (
   compiled: CompiledDslDocument,
   target: MoveElementSource,
   onBodyLiftRefusal?: (parent: string, reason: MoveElementRefusal, detail?: MoveElementRefusalDetail) => void
 ): MoveElementDestination[] => structuralMoveElementDestinations(compiled, target).filter(destination => {
   const parent = destination.afterParent;
-  if (!parent) return true;
+  if (!parent && !authoredFromLineOrPath(compiled.statements[target.statementIndex])) return true;
   const revision = compiled.statementMap?.sourceRevision;
   return revision !== undefined && planMoveElementReferenceProof(
     { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: revision }, compiled, target, destination.id,
-    (reason, detail) => onBodyLiftRefusal?.(parent, reason, detail)
+    (reason, detail) => { if (parent) onBodyLiftRefusal?.(parent, reason, detail); }
   ) !== null;
 });
 
@@ -1068,7 +1123,10 @@ const prepareMoveElement = (
   const runtimeRefusal = target.module
     ? moduleMoveRuntimeRefusal(compiled, projected.candidate, target, destinationId)
     : inheritedPresentationMatches(compiled, projected.candidate, target, moved) ? null : "drawing-gate";
-  const segmentCandidate = permitSegmentCandidate && runtimeRefusal === "module-execution" &&
+  // The authored-from lane must preserve order; it never borrows the
+  // discretionary order-change proof for ordinary sibling segments.
+  const adjacentFrom = authoredFromLineOrPath(compiled.statements[target.statementIndex]);
+  const segmentCandidate = !adjacentFrom && permitSegmentCandidate && runtimeRefusal === "module-execution" &&
       target.module && destinationId !== null && target.runtimeElementIds && !target.subtreeStatementIndices
     ? proveStaticSiblingSegmentMovePreconditions(compiled, projected.candidate, {
         statementId: target.statementId, destinationId, moduleId: target.module.id, movedRuntimeIds: target.runtimeElementIds
@@ -1081,7 +1139,7 @@ const prepareMoveElement = (
       from: authored.documentRange.from, label: authored.name
     } : undefined);
   }
-  if (target.subtreeStatementIndices) {
+  if (target.subtreeStatementIndices || adjacentFrom) {
     const layer = (document: CompiledDslDocument, index: number, useCandidate: boolean) => {
       const memberships = document.sourceLexicalNamespace?.layerMembershipsByStatementIndex;
       const owners = ordinaryOwner(document, index, useCandidate);
@@ -1092,7 +1150,7 @@ const prepareMoveElement = (
       }
       return null;
     };
-    for (const index of target.subtreeStatementIndices) {
+    for (const index of target.subtreeStatementIndices ?? [target.statementIndex]) {
       const nextIndex = projected.newStatementIndexByOld.get(index);
       const oldLayer = layer(compiled, index, false);
       if (nextIndex === undefined || oldLayer === undefined ||

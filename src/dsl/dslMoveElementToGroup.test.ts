@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  authoredFromPointGroupMoveOfferAt,
+  authoredDrawableGroupMoveOfferAt,
   compileDslDocument,
   createModuleRuntimeContext,
   parseDslSnapshot,
@@ -54,9 +54,9 @@ describe("Source Move to Another Group proof", () => {
     const { source, compiled } = before(text);
     const authoredRoot = text.indexOf("RootCopy");
     const generatedPart = text.indexOf("Output");
-    expect(authoredFromPointGroupMoveOfferAt(source, compiled, authoredRoot)).toBe(false);
+    expect(authoredDrawableGroupMoveOfferAt(source, compiled, authoredRoot)).toBe(false);
     expect(queryMoveElementSource(source, compiled, authoredRoot)).toBeNull();
-    expect(authoredFromPointGroupMoveOfferAt(source, compiled, generatedPart)).toBeNull();
+    expect(authoredDrawableGroupMoveOfferAt(source, compiled, generatedPart)).toBeNull();
     expect(queryMoveElementSource(source, compiled, generatedPart)).toBeNull();
   });
 

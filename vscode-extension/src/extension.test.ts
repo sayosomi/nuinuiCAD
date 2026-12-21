@@ -30670,6 +30670,147 @@ describe("#2565 registered Move to Another Group", () => {
     }, source, true, { focus: moving.trimStart(), name: "Travel", type: "line", library: savedLibrary });
   });
 
+  it.each(["line-adjacent", "path-adjacent", "line-cross-stage", "path-cross-stage", "line-foreign", "path-foreign", "line-generated", "path-generated", "line-cross-order", "path-cross-order", "line-saved", "path-saved", "line-layer", "path-layer", "line-export", "path-export", "path-closed", "line-style", "path-style", "line-disabled", "path-disabled"] as const)(
+    "#2638 registered adjacent authored from drawable: %s", async scenario => {
+      const kind = scenario.startsWith("line") ? "line" : "path";
+      const cross = scenario.endsWith("cross-stage");
+      const crossOrder = scenario.endsWith("cross-order");
+      const saved = scenario.endsWith("saved");
+      const foreign = scenario.endsWith("foreign");
+      const generated = scenario.endsWith("generated");
+      const layerChange = scenario.endsWith("layer");
+      const directExport = scenario.endsWith("export");
+      const closed = scenario.endsWith("closed");
+      const differentStyle = scenario.endsWith("style");
+      const disabled = scenario.endsWith("disabled");
+      const library = [
+        "nui 1", "export record Config(x: number)", "export module Face() {",
+        kind === "line" ? "  line Seed = segment(start:(7,9), end:(13,9))"
+          : `  const Seed: path = polyline(points:[(7,9),(13,9),(13,12)],closed:${closed})`,
+        "  group Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }",
+        "  export { Seed }", "}", ""
+      ].join("\n");
+      const author = `    ${kind} DraftBase = from(source: FaceRef.Seed, visible: false)`;
+      const destination = [layerChange ? "    group Destination in OtherLayer {" :
+        differentStyle ? "    group Destination[Guide] {" : disabled ? "    group Destination(enabled:false) {" : "    group Destination {", "      point Marker = coordinate(x: 17, y: 19)", "    }"];
+      const source = [
+        "nui 1", 'import "./lib.nui" as lib', "const Settings: lib::Config = lib::Config(x: 1)",
+        "module Decoy() {", "  group Foreign {", "    point Fixed = coordinate(x: 1, y: 2)", "  }", "}",
+        "module Pattern(S: lib::Config) {", "  layer Fabric", ...(layerChange ? ["  layer OtherLayer"] : []),
+        ...(differentStyle ? ["  style Guide {", "    width: 3px,", "  }"] : []), "  instance FaceRef = lib::Face()", "  group Outer in Fabric {",
+        ...((cross || crossOrder) ? [author, "    line Intervening = segment(start: (5, 6), end: (7, 8))",
+          ...(cross ? ["    move DraftBase(from: (7,9), to: (9,9))"] : []), ...destination] : [...destination, author]),
+        ...(generated ? ["    transformCopy Copy(startPoint:(0,0), endPoint:(0,10), parts:[Top: DraftBase])"] : []),
+        "  }", "  point Use = offset(from: Outer::DraftBase#start, dx: S.x, dy: 3)",
+        directExport ? "  export { Published: Use, Direct: Outer::DraftBase }" : "  export { Published: Use }", "}",
+        "example {", "  instance Sample = Pattern(S: Settings)", "  instance Other = Pattern(S: lib::Config(x: 5))",
+        "  point ReportOne = from(source: Sample.Published)", "  point ReportTwo = from(source: Other.Published)", "}", ""
+      ].join("\n");
+      const moved = source.replace(destination[2]+"\n"+author, "  "+author+"\n"+destination[2])
+        .replaceAll("Outer::DraftBase", "Outer::Destination::DraftBase");
+      await inRegisteredHost(async ({ doc, editor, host, libPath, command }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const capture = (text: string) => vi.waitFor(async () => {
+          const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== text) throw Error("No exact current graph");
+          return compiled;
+        });
+        const original = await capture(source);
+        if (generated) {
+          const pos = doc.positionAt(source.indexOf("Top:"));
+          editor.selection = { start:pos, end:pos, anchor:pos, active:pos, isEmpty:true } as TestEditor["selection"];
+          editor.selections = [editor.selection];
+          expect(original.statements.some(st => st.kind === "element" && st.name === "Top" && st.extractPart)).toBe(true);
+        }
+        const actionMove = expect.objectContaining({ command: expect.objectContaining({ command:"nuinuiCAD.moveElementToGroup" }) });
+        const provider = mocks.codeActionRegistrations.find(reg => reg.providedCodeActionKinds.includes("refactor.move"))?.provider as vscode.CodeActionProvider;
+        const compilerEntries = vi.fn();
+        setDslCompilerEntryObserverForTest(compilerEntries);
+        const actions = await Promise.resolve().then(() => provider.provideCodeActions(native, undefined as never,
+          { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: "refactor.move" as unknown as vscode.CodeActionKind },
+          { isCancellationRequested: false } as vscode.CancellationToken
+        )).finally(() => setDslCompilerEntryObserverForTest());
+        expect(compilerEntries).not.toHaveBeenCalled();
+        if (directExport || closed) expect(actions).not.toContainEqual(actionMove);
+        else if (!generated) expect(actions).toContainEqual(actionMove);
+        mocks.showQuickPick.mockImplementation(async (rows: readonly { label: string }[]) => {
+          expect(rows.some(row => row.label.endsWith("Foreign"))).toBe(false);
+          if (foreign) {
+            const id = original.sourceLexicalNamespace?.allDeclarations.find(d => d.kind === "group" && d.name === "Foreign")?.statementId;
+            expect(id).toBeDefined();
+            return { label: "Foreign", destination: { id, path: ["Foreign"] } };
+          }
+          if (saved) await writeFile(libPath, library + "// changed after choose was offered\n");
+          const dest = rows.find(row => row.label.endsWith("Destination"));
+          expect(rows.map(row => row.label)).toEqual(["Outer › Destination"]);
+          expect(dest).toBeDefined();
+          return dest;
+        });
+        await command();
+        if (cross || crossOrder || saved || foreign || generated || layerChange || directExport || closed || differentStyle || disabled) {
+          expect(mocks.showQuickPick).toHaveBeenCalledTimes(saved || foreign ? 1 : 0);
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(doc.getText()).toBe(source);
+          if (saved || foreign) expect(mocks.showWarningMessage).toHaveBeenCalledWith(expect.stringMatching(/Source changed/));
+          return;
+        }
+        expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+        expect(editor.edit).toHaveBeenCalledOnce();
+        const edits = editor.editBuilder.replace.mock.calls.map(([range, text]) =>
+          [doc.offsetAt(range.start), doc.offsetAt(range.end), text] as const).sort((a,b)=>b[0]-a[0]);
+        const changed = edits.reduce((s,[start,end,replacement])=>s.slice(0,start)+replacement+s.slice(end), source);
+        expect(changed).toBe(moved);
+        expect(await readFile(libPath, "utf8")).toBe(library);
+        const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
+        try {
+          const evaluate = async (compiled: typeof original) => {
+            const payload = await rust.evaluate(compiled.document.elements, buildEvaluationOptions({
+              compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+            }));
+            const result = evaluationPayloadToResult(payload);
+            expect(result.errors).toEqual([]);
+            const uses = payload.computedGeometry.flatMap(g => g.kind === "point" && g.name === "Use" ? [[g.x,g.y]] : []);
+            expect(uses).toEqual([[8,12],[12,12]]);
+            const execution = compiled.moduleMaterialization!;
+            const exported = payload.computedGeometry.flatMap(g => g.kind === "point" && g.name?.startsWith("Report") ? [[g.x,g.y]] : []);
+            expect(exported).toEqual([[8,12],[12,12]]);
+            const declaration = compiled.statements.findIndex(st => st.name === "DraftBase");
+            let layer = null;
+            for (let at: number | undefined = declaration; at !== undefined; at = compiled.statements[at]?.enclosing?.statementIndex) {
+              const membership = compiled.sourceLexicalNamespace?.layerMembershipsByStatementIndex.get(at);
+              if (membership?.explicit) { layer = membership.layerIdentity; break; }
+            }
+            const ownerIdentities = compiled.sourceLexicalNamespace!.layerDeclarations.filter(d => d.name === "Fabric");
+            expect(ownerIdentities).toHaveLength(1);
+            expect(layer).toEqual(ownerIdentities[0]!.statementId);
+
+            const edges = compiled.typedDependencyGraph?.edges.map(({from,to,kind,requiredness,activation}) => {
+              const stable = (endpoint: typeof from) =>
+                Object.fromEntries(Object.entries(endpoint).filter(([key]) => key !== "statementIndex"));
+              return JSON.stringify([stable(from),stable(to),kind,requiredness,activation]);
+            }).sort();
+            return {
+              geometry: payload.computedGeometry, runtimeBaseOrder: payload.instanceBaseGeometry,
+              compiledBaseOrder: execution.instanceBaseGeometrySnapshots,
+              order: execution.executionStatements.map(entry => [
+                entry.sourceStatementId, entry.runtimeElementId, entry.type, entry.instancePath,
+                execution.sourceExecutionPositionByRuntimeElementId.get(entry.runtimeElementId)
+              ]),
+              edges, active: [...result.effectiveEnabledElementIds ?? []], visible: [...result.effectiveVisibleElementIds ?? []],
+              layer
+            };
+          };
+          const before = await evaluate(original);
+          for (const [bytes, reason] of [[changed, undefined], [source, 1], [changed, 2]] as const) {
+            doc.setSourceText(bytes); doc.version++; doc.isDirty = true;
+            emitDocumentChange(doc, reason);
+            expect(await evaluate(await capture(bytes))).toEqual(before);
+          }
+        } finally { await rust.dispose(); }
+      }, source, true, {focus: author, name:"DraftBase", type: kind === "line" ? "materializedLine" : "materializedPath", library });
+    }
+  );
+
   it.each(["safe", "nonadjacent", "foreign destination", "saved dependency changed"] as const)(
     "#2638 registered authored from point: %s", async scenario => {
       const nonadjacent = scenario === "nonadjacent";
