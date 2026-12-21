@@ -1708,6 +1708,11 @@ describe("Output Preview application", () => {
     renderFixture(fixture);
     sendImportedSource(fixture);
     await screen.findByLabelText("Output preview");
+    const expectCanonicalPdf = (documentVersion: number) => waitFor(() =>
+      expect(outputExportAvailabilityMessages().at(-1)).toMatchObject({
+        documentVersion, format: "pdf", outputKey: outputKeyFor("print", "S")
+      }));
+    await expectCanonicalPdf(1);
     expect(transport.mock.calls.length).toBeGreaterThan(0);
     const before = geometryPathData().map(lineScreenPoints);
     expect(before).toHaveLength(2);
@@ -1748,7 +1753,8 @@ describe("Output Preview application", () => {
     expect(sourceAfterPlaceCommit(fixture, commits[0]!)).toBe(changed);
     const rustCallsBeforeRejoin = transport.mock.calls.length;
     postWindowMessage({ type: "commitText", sourceText: changed, documentVersion: 2, hostDocumentUri: importedRootUri, reason: "edit" });
-    await waitFor(() => expect(acceptedPlans.at(-1)?.placements.map(p => p.at)).toEqual([{ x: 180, y: 70 }, { x: 100, y: 50 }]));
+    await expectCanonicalPdf(2);
+    expect(acceptedPlans.at(-1)?.placements.map(p => p.at)).toEqual([{ x: 180, y: 70 }, { x: 100, y: 50 }]);
     expect(transport.mock.calls.length).toBeGreaterThan(rustCallsBeforeRejoin);
     expect(geometryPathData().map(lineScreenPoints)).toEqual(snapped);
 
