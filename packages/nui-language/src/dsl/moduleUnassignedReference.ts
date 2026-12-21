@@ -269,15 +269,25 @@ const resolveExtractHeadUnassignedReferences = (
   return exampleInstanceIds.length === 1 ? slots.map(slot => ({ ...slot, exampleInstanceIds })) : [];
 };
 
-/** The direct Example end has its own proven fixed point and a separately
- * used root import. The marker schema alone proves neither. */
-const directExampleSegmentEndIsProven = (
+/** An Example end needs a proven fixed point in its authoring scope and
+ * a separately used root import. The marker schema alone proves neither. */
+const exampleSegmentEndIsProven = (
   authored: ParseDslResult, context: ModuleRuntimeContext, root: ModuleRuntimeDocument,
   index: number, exampleIndex: number
 ): boolean => {
   const statement = root.statements[index];
-  if (statement?.enclosing?.branch !== "then" || statement.enclosing.statementIndex !== exampleIndex ||
-      authored.unassignedReferenceStatementIndexes?.length || context.graph.dependencyFingerprints.size !== 1) return false;
+  const parent = statement?.enclosing;
+  if (parent?.branch !== "then" || authored.unassignedReferenceStatementIndexes?.length ||
+      context.graph.dependencyFingerprints.size !== 1) return false;
+  let cursor = parent;
+  let groups = 0;
+  while (cursor.statementIndex !== exampleIndex) {
+    const group = root.statements[cursor.statementIndex];
+    if (group?.kind !== "group" || group !== authored.statements[cursor.statementIndex] ||
+        !root.statementIdByStatementIndex.has(cursor.statementIndex) ||
+        group.enclosing?.branch !== "then" || ++groups > 2) return false;
+    cursor = group.enclosing;
+  }
   const usedSavedModule = root.moduleSemanticAnalysis.instances.some(instance => {
     const callee = instance.callee?.definitionIdentity;
     const alias = instance.authoredCalleeImport;
@@ -292,13 +302,15 @@ const directExampleSegmentEndIsProven = (
   const fixedSites = authoredExampleGeometrySites(authored, root, index)?.filter(({ site }) => site.parameterKey === "startPoint");
   const fixed = fixedSites?.length === 1 ? fixedSites[0]?.site.reference : undefined;
   const target = fixed?.target;
-  if (fixed?.resolution !== "resolved" || target?.kind !== "sourceGeometry" ||
-      target.identity?.documentId !== root.documentId || target.pointKey ||
+  if (fixed?.resolution !== "resolved" || fixed.role !== "pointReference" ||
+      fixed.expectedGeometryKind !== "point" || target?.kind !== "sourceGeometry" ||
+      target.identity?.documentId !== root.documentId ||
+      target.identity.localIdentity !== target.statementId || target.pointKey ||
       target.stagePath?.length !== 1 || target.stagePath[0] !== "final" ||
       root.statementIdByStatementIndex.get(target.statementIndex) !== target.statementId) return false;
   const node = root.statements[target.statementIndex];
   if (node?.kind !== "element" || node.category !== "point" || node.construction !== "coordinate" ||
-      node.exported || node.extractPart || node.enclosing?.branch !== "then" || node.enclosing.statementIndex !== exampleIndex) return false;
+      node.exported || node.extractPart || node.enclosing?.branch !== "then" || node.enclosing.statementIndex !== parent.statementIndex) return false;
   return (["x", "y"] as const).every(key => {
     const values = node.attrs.filter(attr => attr.key === key);
     const value = values.length === 1 ? values[0]?.value.trim() : undefined;
@@ -309,7 +321,7 @@ const directExampleSegmentEndIsProven = (
 /** Recognize the end value only at the graph-owned boundary. A source
  * parser cannot tell whether the saved Module is used or start is resolved;
  * marking at parse time changes ordinary invalid-reference errors. */
-const resolveDirectExampleSegmentEnd = (
+const resolveExampleSegmentEnd = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number,
   statement: Extract<DslStatement, { kind: "element" }>
 ): GraphUnassignedReferenceTarget[] => {
@@ -323,7 +335,7 @@ const resolveDirectExampleSegmentEnd = (
       source.sourceRevision !== authored.sourceRevision ||
       context.graph.nodes.get(context.rootDocumentId)?.artifact.parsed.sourceMap !== authored.sourceMap ||
       root.moduleSemanticAnalysis.definitions.some(definition => definition.identity?.documentId === root.documentId) ||
-      !directExampleSegmentEndIsProven(authored, context, root, index, owner.exampleIndex)) return [];
+      !exampleSegmentEndIsProven(authored, context, root, index, owner.exampleIndex)) return [];
   const holes = statement.attrs.filter(attribute => attribute.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN));
   const attribute = holes.length === 1 && holes[0]?.key === "end" ? holes[0] : undefined;
   const marker = attribute && unassignedReferenceForOrdinaryArgument(statement, attribute);
@@ -466,7 +478,7 @@ export const resolveGraphUnassignedReferences = (
       ? statement.attrs.some(attr => attr.unassignedReference || attr.structuredReferenceMarkers?.length)
         ? resolveOrdinaryGraphUnassignedReferences(authored, context, index)
         : authoredReferenceSlotOwnerFor(authored.statements, statement)?.kind === "example"
-          ? resolveDirectExampleSegmentEnd(authored, context, index, statement)
+          ? resolveExampleSegmentEnd(authored, context, index, statement)
           : resolveExampleModuleUnassignedReferences(authored, context, index)
       : [];
   const owner = slots.length ? authoredReferenceSlotOwnerFor(authored.statements, statement) : null;

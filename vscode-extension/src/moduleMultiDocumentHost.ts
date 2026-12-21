@@ -392,12 +392,12 @@ export const projectVscodeModuleDiagnostics = (
     (authored ? !!ordinaryExample : slot?.authoredExampleStatementId === undefined);
   // End slots require a materialized independent saved Module and the
   // sole exact core diagnostic. The typed graph has already proved the
-  // fixed start for its direct Example-only end slot.
+  // fixed start and authoring scope of its Example end slot.
   const analysis = analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles });
   const onlyPlaceholderDiagnostic = compiled?.diagnostics.length === 1 && !compiled.bindingIssueDiagnostics?.length &&
     graph.diagnostics.length === 0 && analysis.diagnostics.length === 0;
   const ordinaryEnd = ordinaryOwner && slot?.label === "end" && usedSavedModule &&
-    (authored ? !!ordinaryExample && depth === 0 && slot.ordinaryExampleCandidatesOnly === true
+    (authored ? !!ordinaryExample && slot.ordinaryExampleCandidatesOnly === true
       : slot.authoredExampleStatementId === undefined && independentCoordinateAt("startPoint", true)) &&
     onlyPlaceholderDiagnostic;
   // Warn only for the existing typed XY Offset operand in the exact ordinary
