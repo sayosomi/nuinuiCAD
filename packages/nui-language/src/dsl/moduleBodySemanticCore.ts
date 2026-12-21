@@ -148,6 +148,7 @@ export const analyzeModuleBody = ({
   analyzeExpression: analyzeSourceExpression,
   resolveGeometry,
   resolveGeometryConstruction,
+  resolveConstGeometryFrom,
   parseGeometryValueExpression,
   resolveBodyScalar,
   resolveBodyBareScalar,
@@ -163,6 +164,10 @@ export const analyzeModuleBody = ({
   analyzeExpression: AnalyzeExpression;
   resolveGeometry: ResolveGeometry;
   resolveGeometryConstruction: ResolveGeometryConstruction;
+  resolveConstGeometryFrom: (
+    statementIndex: number, ownerIndex: number,
+    statement: Extract<DslStatement, { kind: "typedDeclaration" }>, span: DslSpan
+  ) => ModuleGeometryReferenceSemantic | null | undefined;
   parseGeometryValueExpression: (args: {
     statementIndex: number;
     ownerIndex: number | null;
@@ -662,6 +667,7 @@ export const analyzeModuleBody = ({
         const optionalGeometry = statement.valueType?.kind === "optional";
         const initializerSpan = statement.payloadSpans.initializer;
         let initializer: ModuleGeometryReferenceSemantic | null = null;
+        let fromInitializer = false;
         let construction: ModuleGeometryConstructionSemantic | null = null;
         let valueExpression: ModuleGeometryValueExpressionSemantic | null = null;
         if (initializerSpan) {
@@ -761,19 +767,25 @@ export const analyzeModuleBody = ({
                 presentation: { key: "diagnostic.geometry-value-construction-control-flow-unsupported" }
               });
             } else {
-              construction = resolveGeometryConstruction(
-                statementIndex,
-                definition.statementIndex,
-                statement.initializer,
-                initializerSpan,
-                geometryInterfaceType,
-                {
-                  scalarResolver: (reference) => resolveBodyScalar(statementIndex, reference),
-                  bareScalarResolver: (reference) => resolveBodyBareScalar(statementIndex, reference),
-                  geometryPropertyResolver: (reference) => resolveBodyGeometryProperty(statementIndex, reference),
-                  geometryBuiltinResolver: (reference) => resolveBodyGeometryBuiltin(statementIndex, reference)
-                }
-              );
+              const reference = resolveConstGeometryFrom(statementIndex, definition.statementIndex, statement, initializerSpan);
+              if (reference !== undefined) {
+                fromInitializer = true;
+                initializer = reference;
+              } else {
+                construction = resolveGeometryConstruction(
+                  statementIndex,
+                  definition.statementIndex,
+                  statement.initializer,
+                  initializerSpan,
+                  geometryInterfaceType,
+                  {
+                    scalarResolver: (reference) => resolveBodyScalar(statementIndex, reference),
+                    bareScalarResolver: (reference) => resolveBodyBareScalar(statementIndex, reference),
+                    geometryPropertyResolver: (reference) => resolveBodyGeometryProperty(statementIndex, reference),
+                    geometryBuiltinResolver: (reference) => resolveBodyGeometryBuiltin(statementIndex, reference)
+                  }
+                );
+              }
             }
           } else {
             const parsedReference = parseDslSourceReference(statement.initializer.trim());
@@ -802,7 +814,9 @@ export const analyzeModuleBody = ({
             }
           }
         }
-        if (initializer && initializerSpan) addGeometry(bodySemantic, null, initializerSpan, initializer);
+        if (initializer && initializerSpan) {
+          addGeometry(bodySemantic, fromInitializer ? "source" : null, fromInitializer ? initializer.span : initializerSpan, initializer);
+        }
         if (construction?.kind === "coordinate") {
           if (construction.x) addScalar(bodySemantic, "construction:x", construction.x.ast.span, construction.x);
           if (construction.y) addScalar(bodySemantic, "construction:y", construction.y.ast.span, construction.y);

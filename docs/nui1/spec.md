@@ -1189,7 +1189,7 @@ image
 the materialization-only drawable declaration category for the
 `from(source: ...)` construction. Existing direct `curve`, `arc`, and `line`
 construction categories remain unchanged; `path` does not replace or rename
-them. A `from(...)` declaration creates a new drawable identity with its own
+them. A drawable `from(...)` declaration creates a new identity with its own
 base/final recipe, gates, style, and Canvas/Output membership while retaining a
 live dependency on the source value or captured prefix. Immutable geometry values remain
 identity-free until materialized by this construction.
@@ -2246,7 +2246,7 @@ The old Module member declaration modifier is not supported. File-level
 ### Immutable single-geometry reference values
 
 Typed declarations may create one immutable geometry value with `const` and an
-ordinary reference or pure-construction initializer:
+ordinary reference, a named reference initializer, or a pure-construction initializer:
 
 ```text
 const origin: point = A
@@ -2262,6 +2262,18 @@ and a geometry value cannot be assigned to a scalar or record type. Aliases
 follow the ordinary lexical namespace, dependency, module
 parameter, and export rules; alias chains are allowed when each step is
 assignable.
+
+A singular `const` with declared type `point` or `path` may also write the
+reference as its entire initializer: `const origin: point = from(source: AB#start)`
+or `const outline: path = from(source: AB)`. The one named `source` argument
+must be a compatible geometry reference; a point reference may name a
+derived point. Resolution and transformation-prefix selection happen at
+the written reference. The initializer neither creates a drawable nor
+provides permission to mutate its source. These forms are allowed at file
+scope and in static Groups, including Groups inside a Module. They do not
+extend `from` to a general pure construction, a geometry argument expression,
+or a branch or carry expression. `line`, optional types, and collections do
+not use this form, and no drawable metadata is permitted.
 
 The initializer may be an existing bare geometry reference accepted by the
 existing geometry resolver, or one of the currently implemented pure

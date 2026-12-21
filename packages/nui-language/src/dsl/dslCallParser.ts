@@ -92,6 +92,8 @@ export type ParseDslConstructionInvocationOptions = {
   /** Semantic callers may select the applicable registry overload before
    * validation. Generic parser callers retain the registry's first candidate. */
   spec?: import("./dslConstructions").DslConstructionSpec;
+  /** A value form can reuse declared arguments without drawable metadata. */
+  allowCommonArguments?: boolean;
 };
 
 export type ParseDslCallOptions = { opensBlock?: boolean; requireStyleName?: boolean; stagedAuthoredEndpoint?: true };
@@ -455,6 +457,7 @@ const validateArgs = (
   args: ScannedArg[],
   diagnostics: DslCallDiagnostic[],
   payloadSpans: Record<string, DslSpan>,
+  allowCommonArguments = true
 ) => {
   if (category === "use") return null;
   const spec = constructionFor(category, construction);
@@ -503,7 +506,7 @@ const validateArgs = (
   }
 
   validateScannedArgs(category, construction, categorySpan, constructionSpan, args,
-    diagnostics, payloadSpans, spec.args, category === "transformation" ? spec.args : [...spec.args, ...commonArgSpecs],
+    diagnostics, payloadSpans, spec.args, category === "transformation" || !allowCommonArguments ? spec.args : [...spec.args, ...commonArgSpecs],
     spec.exclusiveGroups ?? []);
   return spec;
 };
@@ -661,7 +664,7 @@ export const parseDslValueForRangeCall = (source: string, span: DslSpan): {
  */
 export const parseDslConstructionInvocation = (
   source: string,
-  { spanOffset = 0, spec: selectedSpec }: ParseDslConstructionInvocationOptions = {}
+  { spanOffset = 0, spec: selectedSpec, allowCommonArguments = true }: ParseDslConstructionInvocationOptions = {}
 ): DslConstructionInvocationParseResult => {
   const diagnostics: DslCallDiagnostic[] = [];
   const head = source.match(identifier);
@@ -699,7 +702,8 @@ export const parseDslConstructionInvocation = (
       parameters: { category: "geometry", construction }
     });
   } else {
-    validateArgs(category, construction, { start: 0, end: construction.length }, { start: 0, end: construction.length }, scanned.args, diagnostics, payloadSpans);
+    validateArgs(category, construction, { start: 0, end: construction.length }, { start: 0, end: construction.length },
+      scanned.args, diagnostics, payloadSpans, allowCommonArguments);
   }
   const projectSpan = (span: DslSpan): DslSpan => ({ start: span.start + spanOffset, end: span.end + spanOffset });
   const projectedDiagnostics = diagnostics.map((item) => ({ ...item, span: projectSpan(item.span) }));
