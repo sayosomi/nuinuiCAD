@@ -520,6 +520,7 @@ type ReverseDiscoveryResult = {
   compiledByDocument: ReadonlyMap<DocumentId, CompiledDslDocument>;
   isCurrent?: () => boolean;
   findChangedAliasSavedAuthority?: () => Promise<vscode.Uri | undefined>;
+  findChangedAliasDiscoveryAuthority?: () => vscode.Uri | undefined;
   releaseIdentityAuthorities?: () => void;
 };
 
@@ -1989,7 +1990,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!query.index.valid) return { handled: true, value: undefined };
 
     const publicAlias = this.isExplicitModuleExportAliasDeclaration(query);
-    const stale = (file = document.uri.fsPath): VscodeRenameHandled => ({
+    const stale = (file?: string): VscodeRenameHandled => ({
       handled: true, value: undefined,
       ...(publicAlias ? { rejection: { reason: "public-alias-discovery", stage: "changed", file } } : {})
     });
@@ -2005,7 +2006,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     try {
       if (!query.isCurrent() || (query.selected.publicIdentity &&
         (reverse.discovery?.status !== "complete" || !reverse.isCurrent?.()))) {
-        return reverse.rejection ? { handled: true, value: undefined, rejection: reverse.rejection } : stale();
+        return reverse.rejection ? { handled: true, value: undefined, rejection: reverse.rejection } :
+          stale(reverse.findChangedAliasDiscoveryAuthority?.()?.fsPath);
       }
 
       const primaryCompiled = this.rootByDocumentId.get(query.documentId)?.compiled;
@@ -2054,7 +2056,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const changed = await reverse.findChangedAliasSavedAuthority();
         if (changed) return stale(changed.fsPath);
       }
-      if (!query.isCurrent() || (reverse.isCurrent && !reverse.isCurrent())) return stale();
+      if (!query.isCurrent() || (reverse.isCurrent && !reverse.isCurrent())) {
+        return stale(reverse.findChangedAliasDiscoveryAuthority?.()?.fsPath);
+      }
       return { handled: true, value: workspaceEdit };
     } finally {
       reverse.releaseIdentityAuthorities?.();
@@ -4006,15 +4010,19 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         item.location.source.sourceRevision === graph.rootSource.sourceRevision);
     };
     const openDocuments = vscode.workspace.textDocuments.filter(supportedDocument).map(document => ({
-      document, version: document.version, uri: document.uri.toString(), source: document.getText()
+      document, version: document.version, uri: document.uri, source: document.getText()
     }));
-    const openDocumentsAreCurrent = () => {
+    const findChangedOpenDocument = () => {
       const current = vscode.workspace.textDocuments.filter(supportedDocument);
-      return current.length === openDocuments.length && openDocuments.every(({ document, version, uri, source }) =>
-        current.includes(document) && document.version === version &&
-        document.uri.toString() === uri && document.getText() === source
+      const changed = openDocuments.find(({ document, version, uri, source }) =>
+        !current.includes(document) || document.version !== version ||
+        document.uri.toString() !== uri.toString() || document.getText() !== source
       );
+      return changed?.uri ?? current.find(document =>
+        !openDocuments.some(snapshot => snapshot.document === document))?.uri;
     };
+    const findChangedDiscoveryAuthority = () => findChangedOpenDocument() ??
+      authorities.find(({ authority, uri }) => uri && !authority.isCurrent())?.uri;
     if (cancelled()) return incomplete();
     let uris: vscode.Uri[];
     try {
@@ -4022,7 +4030,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     } catch {
       return incomplete();
     }
-    if (cancelled() || !root.isCurrent() || !openDocumentsAreCurrent()) return incomplete();
+    if (cancelled()) return incomplete();
+    const changedOpenDocument = findChangedOpenDocument();
+    if (!root.isCurrent() || changedOpenDocument) {
+      return publicAliasRename ? incomplete("changed", changedOpenDocument) : incomplete();
+    }
 
     const rootId = root.index.graph.rootDocumentId;
     const candidateUris = new Map<DocumentId, vscode.Uri>();
@@ -4083,19 +4095,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           }
         }
       }
-      const isCurrent = () => !cancelled() && openDocumentsAreCurrent() && authorities.every(({ authority }) => authority.isCurrent());
-      if (!isCurrent()) return incomplete("changed", authorities.find(({ authority }) => !authority.isCurrent())?.uri);
+      const isCurrent = () => !cancelled() && !findChangedOpenDocument() && authorities.every(({ authority }) => authority.isCurrent());
+      if (!isCurrent()) return incomplete("changed",
+        publicAliasRename ? findChangedDiscoveryAuthority() : undefined);
       const current = await Promise.all(authorities.map(async ({ authority }) =>
         await this.savedGraphSourcesCurrent(authority.index.graph, authority.isCurrent) &&
           (!authority.savedRoot || await this.savedSourceStillCurrent(authority.savedRoot))
       ));
       const stale = current.indexOf(false);
-      if (stale !== -1 || !isCurrent()) return incomplete("changed", authorities[stale]?.uri ??
-        authorities.find(({ authority }) => !authority.isCurrent())?.uri);
+      if (stale !== -1 || !isCurrent()) return incomplete("changed",
+        publicAliasRename ? findChangedOpenDocument() ?? authorities[stale]?.uri ?? findChangedDiscoveryAuthority() : undefined);
       return {
         discovery: { status: "complete", indexes }, indexes, graphs, compiledByDocument, isCurrent,
         ...(publicAliasRename ? {
-          findChangedAliasSavedAuthority: () => this.findChangedAliasSavedAuthority(authorities)
+          findChangedAliasSavedAuthority: () => this.findChangedAliasSavedAuthority(authorities),
+          findChangedAliasDiscoveryAuthority: findChangedDiscoveryAuthority
         } : {}),
         releaseIdentityAuthorities
       };
