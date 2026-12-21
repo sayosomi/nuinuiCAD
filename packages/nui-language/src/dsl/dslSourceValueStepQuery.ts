@@ -219,12 +219,14 @@ export const queryDslSourceValueStep = ({
   return null;
 };
 
-const authoredDrawableModuleIndex = (compiled: CompiledDslDocument, statement: DslStatement, index: number) => {
+const authoredDrawableModuleScope = (compiled: CompiledDslDocument, statement: DslStatement, index: number) => {
+  let groupDepth = 0;
   for (let enclosing = statement.enclosing, child = index; enclosing;) {
     if (enclosing.branch !== "then" || enclosing.statementIndex >= child) return null;
     const parent = compiled.statements[enclosing.statementIndex];
-    if (parent?.kind === "moduleDefinition") return enclosing.statementIndex;
+    if (parent?.kind === "moduleDefinition") return { moduleIndex: enclosing.statementIndex, groupDepth };
     if (parent?.kind !== "group") return null;
+    groupDepth++;
     child = enclosing.statementIndex;
     enclosing = parent.enclosing;
   }
@@ -679,9 +681,10 @@ export const queryDslSourceValueStepIntent = (
     // Source element map. Prove finite literals in the current authored body,
     // without substituting an occurrence from a Module instance.
     if (!element && !statement.extractPart && isGeometryDeclarationCategory(statement.category) && statement.type) {
-      const moduleIndex = authoredDrawableModuleIndex(compiled, statement, index);
+      const moduleScope = authoredDrawableModuleScope(compiled, statement, index);
       const spec = constructionFor(statement.category, statement.construction);
-      if (moduleIndex !== null && spec?.elementType === statement.type) {
+      if (moduleScope && spec?.elementType === statement.type) {
+        const { moduleIndex, groupDepth } = moduleScope;
         const options = statement.attrs.flatMap(attribute => {
           const span = { start: attribute.valueStart, end: attribute.valueEnd };
           if (!inSpan(span)) return [];
@@ -704,15 +707,11 @@ export const queryDslSourceValueStepIntent = (
             return [{ attribute, choices: anchorChoices, prefix: "@" }];
           }
 
-          // Scope this choice admission to ordinary authored offsets in the
-          // Module body or its immediate, static Group. The construction
-          // identifies the parameter; the shared schema owns its choices.
-          const parentIndex = statement.enclosing?.statementIndex;
-          const isDirectOrGroup = parentIndex === moduleIndex ||
-            (parentIndex !== undefined && compiled.statements[parentIndex]?.enclosing?.statementIndex === moduleIndex);
+          // This offset choice is available through at most two static Group
+          // hops. Keep the existing admission rules for other parameters.
           const definition = offsetLineSideParameterDefinition;
           const choices: readonly string[] = definition.choiceOptions;
-          return spec.elementType === "offsetLine" && statement.name && isDirectOrGroup &&
+          return spec.elementType === "offsetLine" && statement.name && groupDepth <= 2 &&
             key === definition.key && token.startsWith("@") && choices.includes(token.slice(1))
             ? [{ attribute, choices, prefix: "@" }]
             : [];
