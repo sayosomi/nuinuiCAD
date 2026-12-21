@@ -33340,6 +33340,30 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     if (head < 0 || input < 0) throw Error("Missing fixture slot " + slot);
     return input + prefix.length - "<?>".length;
   };
+  const observeExtractPickRetirement = (panel: TestPanel, registeredBefore: number): Promise<void> => {
+    const registrations = panel.webview.onDidReceiveMessage.mock.results.slice(registeredBefore);
+    expect(registrations).toHaveLength(1);
+    const registration = registrations[0]?.value;
+    if (!registration || typeof registration.dispose !== "function") throw Error("Missing registered Extract Pick listener");
+    // Confirmation queues async graph/Rust proof and then the native edit.
+    // Retirement belongs to this exact request on success, refusal or cancellation.
+    const terminal = new Promise<void>((resolve, reject) => {
+      const dispose = registration.dispose.bind(registration);
+      let ended = false;
+      const observer = vi.spyOn(registration, "dispose").mockImplementation(() => {
+        const result = dispose();
+        ended = true;
+        resolve();
+        return result;
+      });
+      onTestFinished(() => {
+        observer.mockRestore();
+        if (!ended) reject(Error("Test finished before the registered Extract Pick listener retired"));
+      });
+    });
+    void terminal.catch(() => {});
+    return terminal;
+  };
   const startExtractPick = async (rig: ExtractPickRig, slot: ExtractSlot) => {
     const from = extractSlotStart(rig.doc.getText(), slot);
     const to = from + "<?>".length;
@@ -33350,6 +33374,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(native, to))?.documentVersion)
       .toBe(rig.doc.version));
     await rig.acknowledge();
+    const registeredBefore = rig.panel.webview.onDidReceiveMessage.mock.results.length;
     await rig.run();
     const request = await vi.waitFor(() => {
       const message = rig.replies().slice(before).find(item => item.type === "referencePickStartRequest");
@@ -33359,11 +33384,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     expect(request.targetProof).toMatchObject({ range: { from, to }, expectedGeometryInterface: slot === "source" ? "path" : "point" });
     const started = request.graphSnapshot!.result;
     expect(started.candidateReferences).toContainEqual({ base: extractReplacement[slot] });
+    const terminal = observeExtractPickRetirement(rig.panel, registeredBefore);
     await rig.emit(started);
-    const complete = () => rig.emit({
+    const confirm = () => rig.emit({
       ...started, status: "confirmed", resultKind: "geometry", references: [{ base: extractReplacement[slot] }]
     });
-    return { started, complete, from, to };
+    const complete = async () => {
+      await confirm();
+      await terminal;
+    };
+    return { started, confirm, complete, terminal, from, to };
   };
 
   it.each([
@@ -33379,7 +33409,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const first = await startExtractPick(rig, slot);
         if (step === 0) {
           await rig.emit({ ...first.started, status: "canceled" });
-          await first.complete();
+          await first.terminal;
+          await first.confirm();
           expect(rig.patches).toEqual([]);
           expect(rig.doc.getText()).toBe(before);
         }
@@ -33387,7 +33418,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         undoSource = before;
         await complete();
         const replacement = extractReplacement[slot];
-        await vi.waitFor(() => expect(rig.patches).toHaveLength(step + 1));
+        expect(rig.patches).toHaveLength(step + 1);
         expect(rig.patches[step]).toEqual({ from, to, text: replacement });
         expect(rig.doc.getText()).toBe(before.slice(0, from) + replacement + before.slice(to));
         expect(rig.doc.getText().match(/<\?>/g) ?? []).toHaveLength(order.length - step - 1);
@@ -33436,7 +33467,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await setupNative(first, extractSlotStart(first, "source"), "<?>", async rig => {
         original = rig.doc;
         await (await startExtractPick(rig, "source")).complete();
-        await vi.waitFor(() => expect(rig.patches).toHaveLength(1));
+        const from = extractSlotStart(first, "source");
+        expect(rig.patches).toEqual([{ from, to: from + "<?>".length, text: extractReplacement.source }]);
         expect(rig.doc.getText()).toBe(extractProbe("module", ["right"], true));
         await writeFile(join(directory, "root.nui"), rig.doc.getText());
       }, directory, undefined, extractLibrary);
@@ -33445,9 +33477,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(rig.doc).not.toBe(original);
         expect(rig.doc.uri.toString()).toBe(original?.uri.toString());
         await (await startExtractPick(rig, "right")).complete();
-        await vi.waitFor(() => expect(rig.patches).toEqual([{
+        expect(rig.patches).toEqual([{
           from: extractSlotStart(saved, "right"), to: extractSlotStart(saved, "right") + "<?>".length, text: "CutEnd"
-        }]));
+        }]);
         expect(rig.doc.getText()).toBe(extractProbe("module", [], true));
       }, directory, undefined, extractLibrary);
     } finally {
@@ -33459,7 +33491,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it("#2630 confirms the nested saved public point in a #2628 Extract interval", async () => {
     const source = extractProbe("module", ["right"]);
     const from = extractSlotStart(source, "right");
-    await setupNative(source, from, "<?>", async ({ doc, host, run, replies, emit, patches, rust, proof }) => {
+    await setupNative(source, from, "<?>", async ({ doc, host, run, replies, emit, patches, rust, proof, panel }) => {
+      const registeredBefore = panel.webview.onDidReceiveMessage.mock.results.length;
       await run();
       const started = await vi.waitFor(() => {
         const request = replies().findLast(message => message.type === "referencePickStartRequest");
@@ -33469,9 +33502,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
       const chosen = started.candidateReferences.find(reference => sourceReferenceText(reference, true) === "Track.Out");
       expect(chosen).toBeDefined();
+      const terminal = observeExtractPickRetirement(panel, registeredBefore);
       await emit(started);
       await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [chosen!] });
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "Track.Out" }]));
+      await terminal;
+      expect(patches).toEqual([{ ...proof, text: "Track.Out" }]);
       expect(doc.getText()).toBe(extractProbe("module", []));
       const native = doc as unknown as vscode.TextDocument;
       const completed = await vi.waitFor(async () => {
@@ -33535,7 +33570,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       };
       try {
         await complete();
-        await vi.waitFor(() => expect(verified).toBe(false));
+        expect(verified).toBe(false);
         expect(stripped).toBe(true);
         await vi.waitFor(() => expect(rig.replies()).toContainEqual(expect.objectContaining({
           type: "referencePickCancelRequest", requestId: started.requestId
@@ -33565,9 +33600,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       };
       const errorsBefore = mocks.showErrorMessage.mock.calls.length;
       await complete();
-      await vi.waitFor(() => expect(changedSavedDependency &&
-        (rig.patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore ||
-          rig.replies().some(reply => reply.type === "referencePickCancelRequest"))).toBe(true));
+      expect(changedSavedDependency).toBe(true);
+      expect(mocks.showErrorMessage.mock.calls.length > errorsBefore ||
+        rig.replies().some(reply => reply.type === "referencePickCancelRequest")).toBe(true);
       expect(rig.patches).toEqual([]);
       expect(rig.doc.getText()).toBe(source);
     }, undefined, undefined, extractLibrary);
