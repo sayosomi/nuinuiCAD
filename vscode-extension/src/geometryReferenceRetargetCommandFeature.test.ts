@@ -594,6 +594,28 @@ describe("#2198 native catalogue and Canvas handoff", () => {
     } finally { feature.dispose(); }
   });
 
+  it("does not hand off to Canvas when the Source caret moved while the catalogue was open", async () => {
+    const source = sourceWithReplacement();
+    const fixture = createEditor(source, source.indexOf("from: A") + "from: ".length);
+    mocks.activeTextEditor = fixture.editor;
+    const chooseCanvasCandidate = vi.fn(async () => 0);
+    const feature = registerVscodeGeometryReferenceRetargetFeature({
+      languageAnalysisSessionFor: () => createLanguageAnalysisSession(source),
+      chooseCanvasCandidate
+    });
+    mocks.showQuickPick.mockImplementation(async items => {
+      const moved = fixture.document.positionAt(source.lastIndexOf("from: A") + "from: ".length);
+      Object.assign(fixture.editor.selection, { start: moved, end: moved, anchor: moved, active: moved });
+      return items.find((item: {entryType: string}) => item.entryType === "canvas");
+    });
+    try {
+      await mocks.commands.get(VSCODE_GEOMETRY_REFERENCE_RETARGET_COMMAND_ID)!();
+      expect(chooseCanvasCandidate).not.toHaveBeenCalled();
+      expect(fixture.editor.edit).not.toHaveBeenCalled();
+      expect(fixture.source()).toBe(source);
+    } finally { feature.dispose(); }
+  });
+
   it.each(["cancel", "not-in-catalogue", "changed-source", "foreign-editor"] as const)(
     "leaves Source unchanged on %s without reopening native Quick Pick", async scenario => {
       const source = sourceWithReplacement();

@@ -157,8 +157,6 @@ export const registerVscodeGeometryReferenceRetargetFeature = ({
 
     const document = editor.document;
     const documentVersion = document.version;
-    const anchor = document.offsetAt(editor.selection.anchor);
-    const active = document.offsetAt(editor.selection.active);
     const unavailable = () => void vscode.window.showErrorMessage(
       `nuinuiCAD: ${plannerFailureMessage("unavailable-semantics", displayLanguage)}`
     );
@@ -191,7 +189,13 @@ export const registerVscodeGeometryReferenceRetargetFeature = ({
     const items = [...quickPickItemsFor(target.candidates, displayLanguage)];
     const proofs = chooseCanvasCandidate && captured.semantic.compiled
       ? geometryRetargetCanvasCandidateProofs(captured.semantic.compiled, target) : [];
-    if (proofs.length) items.push({
+    // Only the Canvas route needs a selection fence. A refusal or a
+    // name-only catalogue keeps the existing caret-only path untouched.
+    const canvasCaret = proofs.length ? {
+      anchor: document.offsetAt(editor.selection.anchor),
+      active: document.offsetAt(editor.selection.active)
+    } : null;
+    if (canvasCaret) items.push({
       entryType: "canvas",
       label: geometryReferenceRetargetTranslatorFor(displayLanguage)("geometryReferenceRetarget.chooseCanvas")
     });
@@ -202,7 +206,7 @@ export const registerVscodeGeometryReferenceRetargetFeature = ({
     });
     if (!selected) return;
     let candidate = selected.entryType === "name" ? selected.candidate : undefined;
-    if (selected.entryType === "canvas" && chooseCanvasCandidate && proofs.length) {
+    if (selected.entryType === "canvas" && chooseCanvasCandidate && canvasCaret) {
       // Focus may leave the text editor for this Canvas, but not for another
       // Source editor. Latch actual changes even if focus later comes back.
       let interrupted = false;
@@ -211,8 +215,8 @@ export const registerVscodeGeometryReferenceRetargetFeature = ({
         return !interrupted && (!current || current === editor) &&
           editor.document === document && document.version === documentVersion &&
           document.getText() === captured.rawSource &&
-          document.offsetAt(editor.selection.anchor) === anchor &&
-          document.offsetAt(editor.selection.active) === active;
+          document.offsetAt(editor.selection.anchor) === canvasCaret.anchor &&
+          document.offsetAt(editor.selection.active) === canvasCaret.active;
       };
       const focus = vscode.window.onDidChangeActiveTextEditor(next => {
         if (next && next !== editor) interrupted = true;
