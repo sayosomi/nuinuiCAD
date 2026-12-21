@@ -35268,6 +35268,298 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   });
 
+  const sharedAnchorText = () => textProbe("Module", ["anchor"])
+      .replace(" | ${L#length}", "")
+      .replace("point P = coordinate(x:0,y:2)", "point P = coordinate(x:S.x,y:2)")
+      .replace("const Settings: lib::Config = lib::Config(x:23)", [
+        "const Settings: lib::Config = lib::Config(x:23)",
+        "const OtherSettings: lib::Config = lib::Config(x:59)",
+        "point P = coordinate(x:121,y:92)"
+      ].join("\n"))
+      .replace("instance Demo = Ear(S:Settings)", "instance Demo = Ear(S:Settings)\n  instance OtherDemo = Ear(S:OtherSettings)");
+  it.each([
+    { targetX: 23, mode: "first occurrence" },
+    { targetX: 59, mode: "second occurrence" },
+    { targetX: 23, mode: "missing second label" },
+    { targetX: 23, mode: "changed independent point" },
+    { targetX: 23, mode: "changed saved dependency" },
+    { targetX: 23, mode: "forged reference" },
+    { targetX: 23, mode: "canceled" }
+  ] as const)("#2628 exact rendered shared Text anchor: $mode", async ({ targetX, mode }) => {
+    const source = sharedAnchorText();
+    const from = textSlotStart(source, "anchor");
+    const previousApi = vscodeWebviewApi();
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, top: 0, left: 0, width: 500, height: 400, right: 500, bottom: 400, toJSON: () => ({})
+    } as DOMRect);
+    const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+      get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+      set: () => true
+    }) as CanvasRenderingContext2D);
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    await setupNative(source, from, "<?>", async rig => {
+      const panel = mocks.panels.at(-1)!;
+      const baseReceive = messageHandlerFor(panel);
+      const sent: VscodeToExtensionMessage[] = [];
+      const received: ExtensionToVscodeMessage[] = [];
+      const tasks = new Set<Promise<unknown>>();
+      const errors: unknown[] = [];
+      const track = (job: Promise<unknown>) => {
+        const task = job.catch(e => { errors.push(e); });
+        tasks.add(task);
+        void task.then(() => tasks.delete(task));
+      };
+      const deliver = (message: ExtensionToVscodeMessage) => {
+        const data = JSON.parse(JSON.stringify(message));
+        track(Promise.resolve().then(() => act(() => window.dispatchEvent(new MessageEvent("message", { data })))));
+      };
+      panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
+        received.push(message);
+        deliver(message);
+        return Promise.resolve(true);
+      });
+      const api: VscodeWebviewApi = { postMessage: message => {
+        sent.push(message);
+        track(Promise.resolve().then(async () => {
+          await baseReceive(JSON.parse(JSON.stringify(message)));
+          await rig.emit(mode === "forged reference" && message.type === "referencePickResult" &&
+            message.status === "confirmed" && message.resultKind === "geometry"
+            ? { ...message, references: [{ base: "::P" }] } : message);
+        }));
+      } };
+      const flush = async () => {
+        for (let count = 0; count < 30; count++) {
+          await act(async () => { await Promise.all([...tasks]); });
+          if (!tasks.size) return;
+        }
+        throw Error("Webview and Host did not settle");
+      };
+      useCadDocumentStore.setState(initialCadDocumentState());
+      useCadUiStore.setState(initialCadUiState());
+      setVscodeWebviewApi(api);
+      const { VSCodeApp } = await vi.importActual<typeof import("../../src/vscode/VSCodeApp")>(
+        "../../src/vscode/VSCodeApp.tsx?2624-shared-text-anchor"
+      );
+      const mounted = render(createElement(VSCodeApp, { api }));
+      try {
+        const viewport = mounted.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
+        expect(viewport).toBeTruthy();
+        Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+        await flush();
+        const authoritative = await vi.waitFor(async () => {
+          const snapshot = await rig.host.unassignedReferencePickSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument, rig.proof.to);
+          const draft = snapshot?.compiled.unassignedReferenceDraft;
+          if (!snapshot || !draft || !isLastGoodDslDocument(draft.compiled)) throw Error("No saved graph draft");
+          expect(draft.excludedStatementIds.size).toBe(1);
+          expect(snapshot.compiled.document).toBeNull();
+          const graph = snapshot.compiled.moduleRuntimeContext?.graph;
+          const context = draft.compiled.moduleRuntimeContext;
+          expect(context?.graph.rootSource).toBe(graph?.rootSource);
+          expect(context?.graph.dependencyFingerprints).toBe(graph?.dependencyFingerprints);
+          return draft.compiled;
+        });
+        const baseline = evaluationPayloadToResult(await rig.rust.evaluate(authoritative.document.elements,
+          buildEvaluationOptions({ compiledDocument: authoritative, evaluationLimitIndex: undefined })));
+        const authentic = [...baseline.computedGeometry.values()].find(shape =>
+          shape.kind === "point" && shape.name === "P" && shape.x === targetX && shape.y === 2);
+        if (authentic?.kind !== "point") throw Error("No independently evaluated target point");
+        const authored = authoritative.moduleMaterialization!.originByRuntimeElementId.get(authentic.elementId);
+        expect(authored?.kind).toBe("moduleBody");
+        expect(authored?.instancePath).toHaveLength(1);
+        const other = [...baseline.computedGeometry.values()].find(point =>
+          point.kind === "point" && point.name === "P" && point.y === 2 && point.x !== targetX);
+        expect(other?.elementId).toBeDefined();
+        const otherOwner = authoritative.moduleMaterialization!.originByRuntimeElementId.get(other!.elementId);
+        expect(otherOwner?.sourceStatementId).toBe(authored?.sourceStatementId);
+        expect(otherOwner?.instancePath).not.toEqual(authored?.instancePath);
+        await rig.acknowledge();
+        await act(async () => { await rig.run(); });
+        await flush();
+        const request = await vi.waitFor(() => {
+          const request = received.findLast(m => m.type === "referencePickStartRequest");
+          if (!request?.graphSnapshot) throw Error(JSON.stringify({ received: received.map(m => m.type), sent: sent.map(m=>m.type),
+            recentPanel: rig.replies().map(m => m.type), errors: errors.map(String), warning: mocks.showWarningMessage.mock.calls,
+            errorsHost: mocks.showErrorMessage.mock.calls }));
+          return request;
+        }, {timeout: 3000});
+        expect(new Set(request.graphSnapshot!.result.candidateReferences.map(reference => reference.base)))
+          .toEqual(new Set(["P", "Independent"]));
+        expect(new Set(request.graphSnapshot!.session.candidates.filter(candidate =>
+          candidate.options.some(option => option.reference.base === "P")).map(candidate => candidate.elementId)))
+          .toEqual(new Set([authentic.elementId, other!.elementId]));
+        await vi.waitFor(() => expect(sent.some(m => m.type === "referencePickResult" && m.status === "started")).toBe(true));
+        const graphCandidates = request.graphSnapshot!.session.candidates;
+        const accepted = graphCandidates.find(candidate => candidate.elementId === authentic.elementId);
+        expect(accepted?.options).toContainEqual(expect.objectContaining({kind:"point",point:expect.objectContaining({x:targetX,y:2,elementId:authentic.elementId}),reference:{base:"P"}}));
+        const circles = () => [...mounted.container.querySelectorAll<SVGCircleElement>("[data-reference-pick-visuals] circle")];
+        const point = await vi.waitFor(() => {
+          const view = mounted.container.querySelector("[data-reference-pick-visuals]");
+          if (!view) throw Error("No rendered Pick overlay");
+          const [w,h] = view.getAttribute("viewBox")!.split(" ").slice(2).map(Number);
+          const screen = worldToScreen({x:authentic.x,y:authentic.y},{width:w!,height:h!},useCadUiStore.getState().canvasViewport);
+          expect(circles().some(circle => Math.abs(Number(circle.getAttribute("cx")) - screen.x) < 1e-6 &&
+            Math.abs(Number(circle.getAttribute("cy")) - screen.y) < 1e-6)).toBe(true);
+          return screen;
+        });
+        viewport.focus();
+        await act(async () => {
+          fireEvent.pointerMove(viewport, {clientX:point.x,clientY:point.y,pointerId:2624});
+        });
+        await vi.waitFor(() => expect(circles().some(circle => circle.getAttribute("r") === "8" &&
+          Math.abs(Number(circle.getAttribute("cx")) - point.x) < 1e-6 &&
+          Math.abs(Number(circle.getAttribute("cy")) - point.y) < 1e-6)).toBe(true));
+        await act(async () => {
+          fireEvent.pointerDown(viewport, {button:0,buttons:1,clientX:point.x,clientY:point.y,pointerId:2624});
+          fireEvent.pointerUp(viewport, {button:0,buttons:0,clientX:point.x,clientY:point.y,pointerId:2624});
+        });
+        const choiceButton = [...mounted.container.querySelectorAll<HTMLButtonElement>(".reference-pick-candidate-menu button")].find(
+          option => option.textContent?.trim() === "P"
+        );
+        if (choiceButton) await act(async () => { fireEvent.click(choiceButton); });
+        let sawProposedLabels = false;
+        if (mode === "missing second label" || mode === "changed independent point" || mode === "changed saved dependency") {
+          mocks.evaluateRust = async input => {
+            const output = await rig.rust.evaluateInput(input);
+            const labels = output.computedGeometry.filter(shape => shape.kind === "text");
+            if (labels.length !== 2 || sawProposedLabels) return output;
+            sawProposedLabels = true;
+            if (mode === "changed saved dependency") {
+              await writeFile(rig.savedPath, library.replace("31,y:41", "39,y:41"));
+              return output;
+            }
+            if (mode === "missing second label") return { ...output, computedGeometry: output.computedGeometry.filter(
+              shape => shape.elementId !== labels[1]!.elementId) };
+            return { ...output, computedGeometry: output.computedGeometry.map(shape =>
+              shape.kind === "point" && shape.name === "Fixed" ? { ...shape, x: shape.x + 1 } : shape) };
+          };
+        }
+        const errorsBefore = mocks.showErrorMessage.mock.calls.length;
+        await act(async () => { fireEvent.keyDown(viewport,{key:mode === "canceled" ? "Escape" : "Enter"}); });
+        await flush();
+        if (mode === "canceled") {
+          expect(sent.some(m => m.type === "referencePickResult" && m.status === "canceled")).toBe(true);
+          expect(rig.patches).toEqual([]);
+          expect(rig.doc.getText()).toBe(source);
+          return;
+        }
+        const confirmed = sent.findLast(m => m.type === "referencePickResult" && m.status === "confirmed");
+        expect(confirmed).toMatchObject({status:"confirmed",resultKind:"geometry",references:[{base:"P"}]});
+        if (mode !== "first occurrence" && mode !== "second occurrence") {
+          if (mode !== "forged reference") await vi.waitFor(() => expect(sawProposedLabels).toBe(true));
+          await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length > errorsBefore ||
+            received.some(message => message.type === "referencePickCancelRequest")).toBe(true));
+          await flush();
+          expect(rig.patches).toEqual([]);
+          expect(rig.doc.getText()).toBe(source);
+          expect(errors).toEqual([]);
+          return;
+        }
+        await vi.waitFor(() => expect(rig.patches).toEqual([{from,to:from+3,text:"P"}]));
+        expect(rig.doc.getText()).toBe(source.slice(0,from)+"P"+source.slice(from+3));
+        const complete = await vi.waitFor(async () => {
+          const snapshot = await rig.host.languageSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument);
+          if (!snapshot || !isLastGoodDslDocument(snapshot.compiled)) throw Error("Missing committed exact graph");
+          return snapshot.compiled;
+        });
+        const result = evaluationPayloadToResult(await rig.rust.evaluate(complete.document.elements,
+          buildEvaluationOptions({ compiledDocument: complete, evaluationLimitIndex: undefined })));
+        expect(result.errors).toEqual([]);
+        const labels = [...result.computedGeometry.values()].filter(shape => shape.kind === "text");
+        expect(labels.map(label => [label.anchor?.x, label.anchor?.y])).toEqual([[23,2],[59,2]]);
+        expect(labels.find(label => label.anchor?.x === targetX)?.anchor).toMatchObject({elementId:authentic.elementId});
+        const independent = [...result.computedGeometry].filter(([,shape]) => shape.kind !== "text");
+        expect(independent).toHaveLength(10);
+        expect(independent).toEqual([...baseline.computedGeometry]);
+        expect(complete.moduleRuntimeContext?.graph.dependencyFingerprints).toEqual(authoritative.moduleRuntimeContext?.graph.dependencyFingerprints);
+        await act(async () => { await rig.undo(); });
+        expect(rig.doc.getText()).toBe(source);
+        expect(errors).toEqual([]);
+      } finally {
+        mounted.unmount();
+        await flush();
+        setVscodeWebviewApi(previousApi);
+      }
+    }).finally(() => {
+      width.mockRestore(); height.mockRestore(); rect.mockRestore(); ctx.mockRestore(); vi.unstubAllGlobals();
+    });
+  }, 20_000);
+
+  it.each([{ slots: ["length"] }, { slots: ["anchor","length"] }] as const)(
+    "#2628 shared literal Text excludes $slots", async ({ slots }) => {
+      const source = textProbe("Module", slots)
+        .replace("instance Demo = Ear(S:Settings)", "instance Demo = Ear(S:Settings)\n  instance OtherDemo = Ear(S:Settings)");
+      for (const slot of slots) {
+        await setupNative(source, textSlotStart(source, slot), "<?>", async rig => {
+          expect(await rig.host.unassignedReferencePickSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument, rig.proof.to)).toBeNull();
+          await rig.run();
+          expect(rig.replies().some(m => m.type === "referencePickStartRequest")).toBe(false);
+          expect(rig.doc.getText()).toBe(source);
+          expect(rig.patches).toEqual([]);
+        });
+      }
+    });
+  it("#2628 shared literal Text does not offer a point missing from one visible occurrence", async () => {
+    const source = sharedAnchorText().replace("coordinate(x:S.x,y:2)", "coordinate(x:S.x,y:2,visible:S.x < 40)");
+    await setupNative(source, textSlotStart(source, "anchor"), "<?>", async rig => {
+      const native = rig.doc as unknown as vscode.TextDocument;
+      const authority = await rig.host.unassignedReferencePickSemanticSnapshotFor(native, rig.proof.to);
+      const draft = authority?.compiled.unassignedReferenceDraft?.compiled;
+      if (!draft || !isLastGoodDslDocument(draft)) throw Error("Missing saved draft");
+      const output = evaluationPayloadToResult(await rig.rust.evaluate(draft.document.elements,
+        buildEvaluationOptions({ compiledDocument: draft, evaluationLimitIndex: undefined })));
+      const visiblePoints = [...output.computedGeometry.values()].flatMap(shape => shape.kind === "point" && shape.name === "P" &&
+        shape.y === 2 && output.effectiveVisibleElementIds?.has(shape.elementId) ? [shape.x] : []);
+      expect(visiblePoints).toEqual([23]);
+      await rig.run();
+      const request = await vi.waitFor(() => {
+        const request = rig.replies().findLast(msg => msg.type === "referencePickStartRequest");
+        if (!request?.graphSnapshot) throw Error("Missing registered Pick for remaining independent point");
+        return request;
+      });
+      expect(request.graphSnapshot!.result.candidateReferences).toEqual([{ base: "Independent" }]);
+      expect(rig.patches).toEqual([]);
+    });
+  });
+
+  it.each(["third direct", "grouped call", "formal call", "shallower author", "interpolation", "mixed slots"] as const)(
+    "#2628 shared literal Text excludes %s", async mode => {
+      const original = sharedAnchorText();
+      const source = mode === "third direct"
+        ? original.replace("  instance Homonym", "  instance Third = Ear(S:Settings)\n  instance Homonym")
+        : mode === "grouped call" ? original.replace("  instance OtherDemo = Ear(S:OtherSettings)", "  group Calls {\n    instance OtherDemo = Ear(S:OtherSettings)\n  }")
+        : mode === "formal call" ? original + "\ninstance Formal = Ear(S:Settings)"
+        : mode === "shallower author" ? original.replace("    group Inner {\n", "").replace("    }\n  }\n}", "  }\n}")
+        : mode === "interpolation" ? original.replace('literal <?>"','literal <?> | ${L#length}"')
+        : original.replace("line L = segment(start:(0,0),end:(40,0))", "line L = segment(start: <?>,end:(40,0))");
+      const from = textSlotStart(source, "anchor");
+      await setupNative(source, from, "<?>", async rig => {
+        const native = rig.doc as unknown as vscode.TextDocument;
+        const state = await vi.waitFor(() => {
+          const state = rig.host.diagnosticsStateFor(native);
+          if (state.status !== "current" || state.owner !== "multi-document") throw Error("Missing saved Text graph");
+          return state;
+        });
+        expect(await rig.host.unassignedReferencePickSemanticSnapshotFor(native, rig.proof.to)).toBeNull();
+        await rig.run();
+        expect(rig.replies().some(msg => msg.type === "referencePickStartRequest")).toBe(false);
+        expect(rig.patches).toEqual([]);
+        if (mode === "formal call") {
+          const graph = state.snapshot.graph;
+          const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
+          const formal = compileDslDocument(source, {
+            sourcePurpose: "formal-output", preparsed: artifact.parsed, sourceRevision: graph.rootSource.sourceRevision,
+            assignedStatementIds: artifact.statementIdByStatementIndex,
+            moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+          });
+          expect(formal.document).toBeNull();
+          expect(formal.diagnostics.some(row => row.severity === "error")).toBe(true);
+          expect(formal.unassignedReferenceDraft).toBeUndefined();
+        }
+      });
+    });
+
   const moduleCopy = (src: string) => {
     const lines = src.trimEnd().split("\n");
     return [...lines.slice(0,2), "export module Ear(S: lib::Config) {", "  group outer {", "    group ear {",
