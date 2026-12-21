@@ -19,9 +19,12 @@ describe("destination-dependent text contrast", () => {
     expect(autoContrastTextBackground(rgb(118), rgb(255))).toBeNull();
     expect(autoContrastTextBackground(rgb(119), rgb(255))).toBe("#000000");
     expect(autoContrastTextBackground(rgb(117), rgb(100))).toBe("#FFFFFF");
-    const exactChannel = 255 * (1.055 * (0.05 * (4.5 - 1)) ** (1 / 2.4) - 0.055);
-    expect(contrastRatio(rgb(exactChannel), rgb(0))).toBeCloseTo(4.5, 14);
-    expect(autoContrastTextBackground(rgb(exactChannel + 1e-9), rgb(0))).toBeNull();
-    expect(autoContrastTextBackground(rgb(exactChannel - 1e-9), rgb(0))).not.toBeNull();
+    // Fixed double-precision witness for the equality branch. Do not
+    // round either the channels or the computed ratio before the comparison.
+    const exactChannel = 117.37036844336755;
+    expect(contrastRatio(rgb(exactChannel), rgb(3))).toBe(4.5);
+    expect(autoContrastTextBackground(rgb(exactChannel), rgb(3))).toBeNull();
+    expect(autoContrastTextBackground(rgb(exactChannel + 1e-9), rgb(3))).toBeNull();
+    expect(autoContrastTextBackground(rgb(exactChannel - 1e-9), rgb(3))).not.toBeNull();
   });
 });
