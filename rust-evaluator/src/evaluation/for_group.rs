@@ -260,6 +260,12 @@ fn push_collection_iteration_source_error(
     });
 }
 
+pub(super) fn is_root_number_collection_iteration(template: &Value) -> bool {
+    template["parentGroupId"].is_null()
+        && template["iterationSourceValueId"].is_string()
+        && template["iterationElementType"]["kind"] == "number"
+}
+
 /// Materializes only the runtime bindings owned by enclosing/current
 /// forGroup iterations. Element-owned numeric variable declarations are not
 /// part of the persisted or generated element JSON.

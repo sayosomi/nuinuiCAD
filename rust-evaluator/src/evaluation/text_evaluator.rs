@@ -126,10 +126,42 @@ pub(crate) fn normalize_text_expression(expression: &str, state: &EvaluationStat
     output
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct TextIterationNumber<'a> {
+    variable_id: &'a str,
+    variable_name: &'a str,
+    value: f64,
+}
+
+impl<'a> TextIterationNumber<'a> {
+    pub(super) fn from_frame(
+        variable: &'a Value,
+        value: &super::scalars::ScalarEvaluation,
+    ) -> Option<Self> {
+        use super::scalars::{ScalarEvaluation, ScalarType, ScalarValue};
+        let ScalarEvaluation::Ok {
+            r#type: ScalarType::Number,
+            value: ScalarValue::Number(value),
+        } = value
+        else {
+            return None;
+        };
+        if !value.is_finite() {
+            return None;
+        }
+        Some(Self {
+            variable_id: variable["id"].as_str()?,
+            variable_name: variable["name"].as_str()?,
+            value: *value,
+        })
+    }
+}
+
 pub(crate) struct TextTemplateContext<'a> {
     pub(crate) lookup_id: &'a ElementId,
     pub(crate) by_element_id: &'a HashMap<ElementId, ValidatedTextTemplate>,
     pub(crate) scalar_binding_resolver: Option<&'a dyn ScalarDocumentBindingResolver>,
+    pub(super) iteration_number: Option<TextIterationNumber<'a>>,
 }
 
 pub(crate) fn evaluate_text(
@@ -202,13 +234,27 @@ pub(crate) fn evaluate_text(
         .by_element_id
         .get(template_context.lookup_id)
     {
-        Some(template) => resolve_text_template(
-            template,
-            element,
-            local_variables,
-            template_context.scalar_binding_resolver,
-            state,
-        ),
+        Some(template) => {
+            // Only raw numeric template holes use this local map. The text
+            // anchor, angle and size retain their ordinary evaluation context.
+            let hole_locals = template_context.iteration_number.map(|binding| {
+                let mut locals = local_variables.clone();
+                locals
+                    .0
+                    .insert(binding.variable_id.to_owned(), binding.value);
+                locals
+                    .0
+                    .insert(binding.variable_name.to_owned(), binding.value);
+                locals
+            });
+            resolve_text_template(
+                template,
+                element,
+                hole_locals.as_ref().unwrap_or(local_variables),
+                template_context.scalar_binding_resolver,
+                state,
+            )
+        }
         None => Some(
             element
                 .get("text")

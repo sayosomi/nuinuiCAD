@@ -9,9 +9,11 @@
 use super::*;
 use crate::evaluation::for_group::{
     expand_for_group_iteration_from_template, for_group_owned_template_ids,
-    iteration_local_variables, prepare_for_group_iterations, record_for_group_expected_occurrences,
-    IterationScalarBindingResolver, PreparedForGroupIterations,
+    is_root_number_collection_iteration, iteration_local_variables, prepare_for_group_iterations,
+    record_for_group_expected_occurrences, IterationScalarBindingResolver,
+    PreparedForGroupIterations,
 };
+use crate::evaluation::text_evaluator::TextIterationNumber;
 use crate::evaluation::types::element_name;
 
 pub(super) struct GenericForGroupRuntime<'a> {
@@ -297,6 +299,20 @@ impl<'a> GenericForGroupRuntime<'a> {
             let active_resolver = iteration_resolver
                 .as_ref()
                 .map(|resolver| resolver as &dyn ScalarDocumentBindingResolver);
+            let text_iteration_number = if ancestor_occurrence_path.is_empty()
+                && is_root_number_collection_iteration(template_for_group)
+            {
+                child_ancestor_iteration_variables
+                    .last()
+                    .zip(
+                        child_ancestor_iteration_value_overrides
+                            .last()
+                            .and_then(Option::as_ref),
+                    )
+                    .and_then(|(variable, value)| TextIterationNumber::from_frame(variable, value))
+            } else {
+                None
+            };
             for (generated_element, template_id) in generated {
                 if !owned_template_ids.contains(&template_id) {
                     continue;
@@ -313,6 +329,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     &child_ancestor_element_id_map,
                     &occurrence_path,
                     active_resolver,
+                    text_iteration_number,
                     state,
                 );
             }
@@ -400,6 +417,7 @@ impl<'a> GenericForGroupRuntime<'a> {
         ancestor_element_id_map: &HashMap<ElementId, ElementId>,
         occurrence_path: &[types::ForGroupGeneratedOccurrenceStep],
         fallback_iteration_resolver: Option<&dyn ScalarDocumentBindingResolver>,
+        iteration_number: Option<TextIterationNumber<'_>>,
         state: &mut EvaluationState,
     ) {
         let Some(generated_id) = element_id(&generated_element) else {
@@ -715,6 +733,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                                 lookup_id: &template_id,
                                 by_element_id: self.text_templates_by_element_id,
                                 scalar_binding_resolver: active_resolver,
+                                iteration_number,
                             },
                             state,
                         )
@@ -736,6 +755,7 @@ impl<'a> GenericForGroupRuntime<'a> {
                     lookup_id: &template_id,
                     by_element_id: self.text_templates_by_element_id,
                     scalar_binding_resolver: active_resolver,
+                    iteration_number,
                 },
                 (
                     state,
