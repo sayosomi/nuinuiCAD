@@ -4364,6 +4364,7 @@ describe("VS Code production document lifecycle", () => {
           if (!rail || !homonym) throw Error("Missing distinct Rail occurrences");
           const startDraftPick = async () => {
             const before = toHost.filter(m => m.type === "referencePickResult" && m.status === "started").length;
+            const revealsBeforeStart = panel!.reveal.mock.calls.length;
             const from = source.indexOf("<?>"), to = from + 3;
             const start = document.positionAt(from), end = document.positionAt(to);
             Object.assign(editor.selection, { anchor:start,active:end,start,end,isEmpty:false });
@@ -4372,6 +4373,13 @@ describe("VS Code production document lifecycle", () => {
             mocks.activeTabInput = new mocks.TabInputText(document.uri);
             await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
             await vi.waitFor(() => expect(toHost.filter(m => m.type === "referencePickResult" && m.status === "started")).toHaveLength(before + 1), {timeout:3000});
+            if (draftF12Probe === "pick-active" || draftF12Probe === "pick-active-segment") {
+              // Posting the start receipt is not the Host accepting it.
+              // The Host reveals the panel after its saved-graph check and
+              // installs the started-draft fence before revealing it.
+              await vi.waitFor(() => expect(panel!.reveal.mock.calls.slice(revealsBeforeStart))
+                .toContainEqual([vscode.ViewColumn.Beside, false]), { timeout: 3000 });
+            }
             viewport.focus();
           };
           const dismissDraftPick = async (escape: boolean, afterDelivery?: () => void) => {

@@ -4831,8 +4831,11 @@ describe("#2814 conditional named copy values", () => {
   ].join("\n");
   const instances = ["instance Off = Copy()", "instance On = Copy(on: true)"].join("\n");
   const projectedLines = (evaluation: ReturnType<typeof evaluateCompiled>) => [...evaluation.computedGeometry.values()]
-    .flatMap(geometry => (geometry.kind === "line" || geometry.kind === "offsetLine")
-      ? [[geometry.name, geometry.start.x, geometry.start.y, geometry.end.x, geometry.end.y]] : []);
+    .flatMap(geometry => {
+      if (geometry.kind !== "line" && geometry.kind !== "offsetLine") return [];
+      if (!geometry.start || !geometry.end) throw Error(`Expected endpoints for ${geometry.name}`);
+      return [[geometry.name, geometry.start.x, geometry.start.y, geometry.end.x, geometry.end.y]];
+    });
 
   it.each([true, false])("only produces the active instance's copy (inside source: %s)", inside => {
     const currentCompiled = compileDslDocument(["nui 1", body(false, inside), instances].join("\n"), { stagedRootScalarReferenceRoles: true });
