@@ -38929,6 +38929,9 @@ it.each([
   { name: "Group/refactor", scope: "group", dx: "-3", dy: "4", angle: "126.86989764584402", distance: "5", approximate: true },
   { name: "Module Example and same-file public point", scope: "same", dx: "3", dy: "-4", angle: "-53.13010235415598", distance: "5", approximate: true },
   { name: "two simultaneous Module occurrences with different bases", scope: "same-twice", dx: "3", dy: "-4", angle: "-53.13010235415598", distance: "5", approximate: true },
+  { name: "ordered local knots across two Module occurrences", scope: "same-twice", knots: true, dx: "-3", dy: "-4", angle: "-126.86989764584402", distance: "5", approximate: true },
+  { name: "saved public base with local knots, exact", scope: "saved", knots: true, dx: "3", dy: "0", angle: "0", distance: "3" },
+  { name: "saved public base with local knots, dismissal", scope: "saved", knots: true, dx: "-3", dy: "-4", approximate: true, reject: "cancel" },
   { name: "saved imported public point and zero", scope: "saved", dx: "0", dy: "0", angle: "0", distance: "0" },
   { name: "exact palette", scope: "root", dx: "3", dy: "0", angle: "0", distance: "3" },
   { name: "approximation cancelled", scope: "group", dx: "3", dy: "4", approximate: true, reject: "cancel" },
@@ -38945,7 +38948,7 @@ it.each([
   { name: "only one of two Module placements overflows", scope: "same-twice", dx: "1" + "0".repeat(308), dy: "0", reject: "nonfinite-placed" },
   { name: "stale Refactor caret ticket", scope: "same", dx: "3", dy: "4", reject: "stale" },
   { name: "changed saved dependency", scope: "saved", dx: "3", dy: "4", reject: "saved" }
-])("#2640 registered Source direct conversion: $name", async ({ scope, dx, dy, angle, distance, approximate, reject }) => {
+])("#2640 registered Source direct conversion: $name", async ({ scope, dx, dy, angle, distance, approximate, reject, knots }) => {
   const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-polar-")));
   const path = join(folder, "root.nui");
   const library = ["nui 1", "export module Anchors() {", "point Anchor = coordinate(x: 2, y: 7)", "export { Anchor: Anchor }", "}"];
@@ -38959,7 +38962,15 @@ it.each([
     "  dx: " + dx + ", // first delta", "  dy: " + dy + ",", ")"];
   const downstream = reject === "nonfinite-dependent" ? [`point Bad = offset(from: P, dx: ${big}, dy: 0)`] : reject?.startsWith("nonfinite") ? [] : [
     "point End = coordinate(x: 12, y: 15)", "line L = segment(start: P, end: End)",
-    "curve C = bezier(start: P, end: End, startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)",
+    ...(knots ? [
+      "point A = coordinate(x: -9, y: -2)",
+      "point Q = coordinate(x: 5, y: 17)",
+      "curve C = bezier(start: A, end: End, startAngle: 25, startLength: 12, endAngle: 145, endLength: 8,",
+      "  intermediates: [knot(point: P, angle: 25, incoming: 3, outgoing: 4),",
+      "    knot(point: Q, angle: 42, incoming: 6, outgoing: 7)])",
+      "curve Unrelated = bezier(start: A, end: End, startAngle: 0, startLength: 2, endAngle: 90, endLength: 3,",
+      "  intermediates: [knot(point: Q, angle: 90, incoming: 1, outgoing: 2)])"
+    ] : ["curve C = bezier(start: P, end: End, startAngle: 25, startLength: 12, endAngle: 145, endLength: 8)"]),
     ...(reject === "condition" ? ["if (P#x > 0) {", "  point Witness=coordinate(x: 512, y: 47)", "}"] : [])
   ];
   const body = [...(nested ? [`instance I = ${scope === "saved" ? "lib::" : ""}Anchors()`] : []), base, ...point, ...downstream];
@@ -39057,6 +39068,26 @@ it.each([
         text.slice(0, doc.offsetAt(range.start)) + replacement + text.slice(doc.offsetAt(range.end)), source);
       expect(rewritten).toBe(source.replace("P = offset", "P = polar")
         .replace("dx: " + dx, "angle: " + angle).replace("dy: " + dy, "distance: " + distance));
+      if (knots) {
+        const slots = (current: typeof snapshot) => current?.compiled.document?.elements.flatMap(element =>
+          element.type === "bezierCurve" ? [{ id: element.id, name: element.name,
+            ids: element.intermediatePoints.map(knot => knot.id) }] : []);
+        const originalSlots = slots(snapshot);
+        expect(originalSlots?.filter(curve => curve.name === "C").map(curve => curve.ids.length)).toEqual(twoInstances ? [2, 2] : [2]);
+        expect(originalSlots?.filter(curve => curve.name === "Unrelated").map(curve => curve.ids.length)).toEqual(twoInstances ? [1, 1] : [1]);
+        for (const [text, reason] of [[rewritten, undefined], [source, 1]] as const) {
+          doc.setSourceText(text);
+          doc.version++;
+          emitDocumentChange(doc, reason); // Source publication and one native Undo event.
+          await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({
+            status: "current", documentVersion: doc.version
+          }));
+          const published = await host.languageSemanticSnapshotFor(native);
+          expect(published?.compiled.diagnostics).toEqual([]);
+          expect(slots(published)).toEqual(originalSlots);
+        }
+        expect(doc.getText()).toBe(source);
+      }
     }
 
   } finally {

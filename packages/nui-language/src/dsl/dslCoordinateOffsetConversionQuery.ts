@@ -768,6 +768,30 @@ export const canConvertOffsetToCoordinateAt = (
   ));
 };
 
+/** Point rewrites keep the exact graph and the published IDs of provably
+ * untouched authored Bézier knots. The runtime comparison stays strict. */
+const compilePointRewriteCandidate = (
+  source: SourceSnapshot, compiled: LastGoodDslDocument, nextSource: string,
+  edits: readonly CoordinateOffsetEdit[]
+): LastGoodDslDocument | null => {
+  const ids = compiled.statementMap.statementIdByStatementIndex;
+  if (!ids) return null;
+  const graph = compiled.moduleRuntimeContext ? prepareSourceSemanticGraphCandidate(nextSource, compiled, ids) : null;
+  if (compiled.moduleRuntimeContext && !graph?.context.valid) return null;
+  const sourceRevision = graph?.sourceRevision ?? source.sourceRevision + 1;
+  const stagedRootScalarReferenceRoles = referenceRoles(compiled);
+  const preparsed = graph?.parsed ?? parseDslSnapshot({ normalizedSource: nextSource, sourceRevision }, stagedRootScalarReferenceRoles);
+  const next = compileDslDocument(nextSource, {
+    sourceRevision, preparsed, stagedRootScalarReferenceRoles, assignedStatementIds: ids,
+    assignedIntermediateIds: untouchedBezierKnotIdsForCandidate(compiled, nextSource, preparsed.statements, ids, (from, to) =>
+      projectRange(from, to, edits)),
+    ...(graph ? { moduleRuntimeContext: graph.context } : {})
+  });
+  if (!isLastGood(next) || next.statements.length !== compiled.statements.length ||
+      [...ids].some(([i, id]) => next.statementMap.statementIdByStatementIndex?.get(i) !== id)) return null;
+  return next;
+};
+
 export const planCoordinateOffsetConversion = (
   source: SourceSnapshot, compiled: CompiledDslDocument, caret: number, anchor: number, direction: CoordinateOffsetDirection
 ): CoordinateOffsetProposal => {
@@ -808,21 +832,8 @@ export const planCoordinateOffsetConversion = (
   const edits = editsFor(source, compiled, call, match, "axisSpelling" in match ? match.axisSpelling : undefined);
   if (!edits) return reject("proof");
   const nextSource = rewrite(source.normalizedSource, edits);
-  const ids = compiled.statementMap.statementIdByStatementIndex;
-  if (!ids) return reject("proof");
-  const graph = compiled.moduleRuntimeContext ? prepareSourceSemanticGraphCandidate(nextSource, compiled, ids) : null;
-  if (compiled.moduleRuntimeContext && !graph?.context.valid) return reject("proof");
-  const sourceRevision = graph?.sourceRevision ?? source.sourceRevision + 1;
-  const stagedRootScalarReferenceRoles = referenceRoles(compiled);
-  const preparsed = graph?.parsed ?? parseDslSnapshot({ normalizedSource: nextSource, sourceRevision }, stagedRootScalarReferenceRoles);
-  const next = compileDslDocument(nextSource, {
-    sourceRevision, preparsed, stagedRootScalarReferenceRoles, assignedStatementIds: ids,
-    assignedIntermediateIds: untouchedBezierKnotIdsForCandidate(compiled, nextSource, preparsed.statements, ids, (from, to) =>
-      projectRange(from, to, edits)),
-    ...(graph ? { moduleRuntimeContext: graph.context } : {})
-  });
-  if (!isLastGood(next) || next.statements.length !== compiled.statements.length ||
-      [...ids].some(([i, id]) => next.statementMap.statementIdByStatementIndex?.get(i) !== id)) return reject("proof");
+  const next = compilePointRewriteCandidate(source, compiled, nextSource, edits);
+  if (!next) return reject("proof");
   const otherCall = functionCall(next, index);
   const other = otherCall && matchingPoint(otherCall);
   if (!otherCall || otherCall.construction === call.construction || !other || match.base.key !== other.base.key ||
@@ -984,12 +995,8 @@ export const planXyOffsetToPolar = (source: SourceSnapshot, compiled: CompiledDs
   edits.sort((a, b) => a.from - b.from);
   if (edits.some((edit, i) => i > 0 && edits[i - 1]!.to > edit.from)) return reject("proof");
   const text = rewrite(source.normalizedSource, edits);
-  const ids = compiled.statementMap.statementIdByStatementIndex;
-  const next = compiled.moduleRuntimeContext ? compileSourceSemanticRenameCandidate(text, compiled) :
-    compileDslDocument(text, { sourceRevision: source.sourceRevision + 1, assignedStatementIds: ids,
-      stagedRootScalarReferenceRoles: referenceRoles(compiled) });
-  if (!isLastGood(next) || !ids || next.statements.length !== compiled.statements.length ||
-    [...ids].some(([i, id]) => next.statementMap.statementIdByStatementIndex?.get(i) !== id)) return reject("proof");
+  const next = compilePointRewriteCandidate(source, compiled, text, edits);
+  if (!next) return reject("proof");
   const other = functionCall(next, call.index);
   const edges = (doc: LastGoodDslDocument) => doc.typedDependencyGraph && !doc.typedDependencyGraph.cycles.length
     ? comparable(doc.typedDependencyGraph.edges.map(edge => comparable(edge)).sort()) : null;
