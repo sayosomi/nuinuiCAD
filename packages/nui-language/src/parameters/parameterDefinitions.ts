@@ -136,6 +136,13 @@ export const polylineClosedParameterDefinition = {
   kind: "boolean",
 } as const satisfies ParameterDefinition;
 
+export const textAnchorPositionParameterDefinition = {
+  key: "anchorPosition",
+  label: "文字の基準位置",
+  kind: "choice",
+  choiceOptions: TEXT_ANCHOR_POSITIONS,
+} as const satisfies ParameterDefinition;
+
 const parameterDefinitionsForElement = (
   element: CadElement,
 ): ParameterDefinition[] => {
@@ -196,7 +203,7 @@ const parameterDefinitionsForElement = (
           valueType: { kind: "optional", valueType: { kind: "point" } },
         }),
         { key: "fontSize", label: "文字サイズ", kind: "number" },
-        { key: "anchorPosition", label: "文字の基準位置", kind: "choice", choiceOptions: TEXT_ANCHOR_POSITIONS },
+        textAnchorPositionParameterDefinition,
         { key: "angleDeg", label: "角度", kind: "number" },
       ];
     case "freePoint":
