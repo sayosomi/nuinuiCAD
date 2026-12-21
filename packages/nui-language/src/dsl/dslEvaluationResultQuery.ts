@@ -1962,6 +1962,11 @@ export const queryDslMaterializedGeometryOperandEvaluationResult = (
 
 const directConstructionKinds = [
   ["point", "coordinate", "freePoint", "point"],
+  ["point", "offset", "offsetPoint", "point"],
+  ["point", "polar", "polarOffsetPoint", "point"],
+  ["point", "between", "divisionPoint", "point"],
+  ["point", "onLine", "lineDivisionPoint", "point"],
+  ["point", "intersection", "intersectionPoint", "point"],
   ["line", "segment", "line", "line"],
   ["line", "polar", "angleLengthLine", "line"],
   ["arc", "arc", "arcLine", "arcLine"],

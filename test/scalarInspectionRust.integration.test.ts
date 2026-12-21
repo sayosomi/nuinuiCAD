@@ -3843,6 +3843,91 @@ it.each([false, true])("#2367 S4 keeps exact callee results across visibility, f
   } finally { await rust.dispose(); }
 }, 60_000);
 
+it.each([false, true])("#2367 S5 preserves point construction publications and controls (Group=%s)", async grouped => {
+  const shapes = [
+    ["Off", "offset", "offsetPoint", "from: A, dx: 2, dy: 3", [2, 3]],
+    ["Pol", "polar", "polarOffsetPoint", "from: A, angle: 90, distance: 5", [0, 5]],
+    ["BetR", "between", "divisionPoint", "start: A, end: B, ratio: 0.25", [2.5, 0]],
+    ["BetD", "between", "divisionPoint", "start: A, end: B, distance: 7", [7, 0]],
+    ["LineR", "onLine", "lineDivisionPoint", "from: H#start, ratio: 0.4", [4, 0]],
+    ["LineD", "onLine", "lineDivisionPoint", "from: H#end, distance: 3", [7, 0]],
+    ["Meet", "intersection", "intersectionPoint", "line1: H, line2: V", [4, 0]]
+  ] as const;
+  const body = [
+    "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 10, y: 0)",
+    "line H = segment(start: A, end: B)", "line V = segment(start: (4,-5), end: (4,5))",
+    "line Parallel = segment(start: (1,3), end: (11,3))",
+    ...shapes.map(([name, callee, , input]) =>
+      `point ${name} = ${callee}(${input}${name === "Off" ? ", visible: false" : ""})`),
+    "point Bad = intersection(line1: H, line2: Parallel)",
+    "point BadBetween = between(start: A, end: A, distance: 1)",
+    "line Degenerate = segment(start: A, end: A)",
+    "point BadOnLine = onLine(from: Degenerate#start, distance: 1)",
+    "point After = offset(from: B, dx: 2, dy: 3)",
+    "point Disabled = offset(from: A, dx: 5, dy: 6, enabled: false)"
+  ];
+  const lines = ["nui 1", ...(grouped ? ["group 確認 {", ...body.map(line => "  " + line), "}"] : body)];
+  const fixture = fixtureFromSource(lines.join("\r\n"), true);
+  expect(fixture.compiled!.diagnostics).toEqual([]);
+  const doc = fixture.compiled!.doc;
+  const target = (name: string, callee: string) => {
+    const line = lines.findIndex(row => row.includes(`point ${name} =`));
+    const item = queryDslDirectConstructionEvaluationResult(doc, { line, character: lines[line]!.indexOf(callee + "(") });
+    const named = queryDslDrawableEvaluationResult(doc, { line, character: lines[line]!.indexOf(name + " =") });
+    expect(item).toMatchObject({ elementId: named?.elementId, allowedKinds: ["point"] });
+    expect(doc.spans.sourceMap.source.slice(item!.token.from, item!.token.to)).toBe(callee);
+    expect(doc.statementMap!.statementIdByStatementIndex!.get(item!.statementIndex)).toBe(item!.destinationStatementId);
+    return item!;
+  };
+  const admitted = shapes.map(([name, callee, type, , expected]) => {
+    const pick = target(name, callee);
+    expect(fixture.elements.find(element => element.id === pick.elementId)?.type).toBe(type);
+    return { pick, expected };
+  });
+  const failed = target("Bad", "intersection");
+  const failedBetween = target("BadBetween", "between");
+  const failedOnLine = target("BadOnLine", "onLine");
+  const after = target("After", "offset");
+  const disabled = target("Disabled", "offset");
+  const cutoff = fixture.elements.findIndex(element => element.id === failed.elementId);
+  expect(cutoff).toBeGreaterThan(0);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string" || !isAbsolute(binary)) throw new Error("missing immutable Rust binary");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try {
+    for (const limit of [0, cutoff, undefined]) {
+      const options = { ...optionsFor(fixture), evaluationLimitIndex: limit };
+      expect(canUseRustEvaluationForElements(fixture.elements, options)).toBe(true);
+      const wire = buildRustEvaluationInput(fixture.elements, options);
+      expect(wire).not.toHaveProperty("inspectionSelector");
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, options), await rust.evaluateInput(wire)]) {
+        const evaluated = evaluationPayloadToResult(payload);
+        expect(evaluated.errors.map(error => error.elementId)).toEqual(limit === undefined
+          ? [failed.elementId, failedBetween.elementId, failedOnLine.elementId] : []);
+        expect(evaluated.effectiveVisibleElementIds?.has(admitted[0]!.pick.elementId)).toBe(false);
+        for (const { pick, expected: [x, y] } of admitted) {
+          const rows = directConstructionEvaluationResultRows(evaluated, pick);
+          if (limit === 0) {
+            expect(rows).toBeNull();
+            continue;
+          }
+          expect(rows?.map(row => row.field)).toEqual(["coordinates", "x", "y"]);
+          expect(rows?.[0]?.value).toEqual([expect.closeTo(x, 8), expect.closeTo(y, 8)]);
+          expect(rows?.[1]?.value).toBeCloseTo(x, 8);
+          expect(rows?.[2]?.value).toBeCloseTo(y, 8);
+          expect(directConstructionEvaluationResultRows({ ...evaluated, preMutationGeometry: new Map() }, pick)).toBeNull();
+        }
+        for (const point of [failed, failedBetween, failedOnLine]) {
+          expect(directConstructionEvaluationResultRows(evaluated, point)).toBeNull();
+        }
+        expect(directConstructionEvaluationResultRows(evaluated, disabled)).toBeNull();
+        expect(directConstructionEvaluationResultRows(evaluated, after)?.[0]?.value ?? null)
+          .toEqual(limit === undefined ? [12, 3] : null);
+      }
+    }
+  } finally { await rust.dispose(); }
+}, 60_000);
+
 describe("#2417 authored reference names", () => {
   it.each([
     {
