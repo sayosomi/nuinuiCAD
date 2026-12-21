@@ -243,3 +243,64 @@ instance Off = M()
       .toMatchObject([{ status: "error", issueCode: "evaluation-divide-by-zero" }]);
   });
 });
+
+it.each(["root", "group", "example"] as const)("#2833 compares omitted colors in value and statement if (%s)", async owner => {
+  const instances = [
+    "instance Neither = Bang(dx: 0)",
+    'instance BangOnly = Bang(dx: 10, color_bang: "#000000")',
+    'instance RimOnly = Bang(dx: 20, color_rim: "#FFFFFF")',
+    'instance Both = Bang(dx: 30, color_bang: "#000000", color_rim: "#FFFFFF")'
+  ];
+  const placement = owner === "root" ? instances : [
+    owner === "group" ? "group Sheet {" : "example {", ...instances, "}"
+  ];
+  const typed = `nui 1
+module Bang(dx: number, color_bang: string?, color_rim: string?) {
+  const absent: string? = none
+  const preferred: number = if (color_bang != absent) { 1 } else {
+    if (absent == color_rim) { 0 } else { 2 }
+  }
+  point Choice = coordinate(x: dx, y: preferred)
+  if (color_bang != absent || color_rim != absent) {
+    group colored {
+      point Painted = coordinate(x: dx, y: preferred)
+    }
+  }
+}
+${placement.join("\n")}
+`;
+  const direct = typed.replace("  const absent: string? = none\n", "").replaceAll("absent", "(none)");
+  for (const source of [direct, typed]) {
+    await withProductionEvaluation(source, (result, backend) => {
+      expect(result.errors, backend).toEqual([]);
+      expect(result.geometryValueErrors, backend).toEqual([]);
+      const points = (name: string) => [...result.computedGeometry.values()].flatMap(row =>
+        row.kind === "point" && row.name === name ? [[row.x, row.y]] : []);
+      expect(points("Choice"), backend).toEqual([[0, 0], [10, 1], [20, 2], [30, 1]]);
+      expect(points("Painted"), backend).toEqual([[10, 1], [20, 2], [30, 1]]);
+    });
+  }
+});
+
+it("#2833 retains boolean short-circuiting and does not evaluate an inactive Group", async () => {
+  const source = `nui 1
+const Absent: number? = none
+const Present: number? = 4
+point Or = coordinate(x: if (Present != none || 1 / 0 > 0) { 101 } else { 102 }, y: 0)
+point And = coordinate(x: if (none != Absent && 1 / 0 > 0) { 201 } else { 202 }, y: 0)
+if (Absent != none) {
+  group Inactive {
+    point GroupFailure = coordinate(x: 1 / 0, y: 0)
+  }
+}
+`;
+  for (const active of [false, true]) {
+    await withProductionEvaluation(active ? source.replace("Absent != none)", "Present != none)") : source,
+      (result, backend) => {
+        const points = [...result.computedGeometry.values()].flatMap(row =>
+          row.kind === "point" ? [[row.name, row.x]] : []);
+        expect(points, backend).toEqual([["Or", 101], ["And", 202]]);
+        expect(result.errors.map(item => item.elementName), backend).toEqual(active ? ["GroupFailure"] : []);
+      });
+  }
+});

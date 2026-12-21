@@ -911,6 +911,46 @@ describe("typecheckScalarExpression / optional values and coalescing", () => {
     expect(invalid.diagnostics).toEqual([expect.objectContaining({ code: "none-requires-optional-type", span: fullSpan("none") })]);
   });
 
+  it.each([
+    { kind: "number" },
+    { kind: "string" },
+    { kind: "boolean" },
+    choiceType(["left", "right"])
+  ] as const)("uses the other operand’s optional $kind type for equality with none", valueType => {
+    const type = { kind: "optional", valueType } as const;
+    const reference = { kind: "resolvedType", bindingId: "binding:value", type } as const;
+    for (const source of ["value != none", "none == value", "(none) != value", "value == ((none))"]) {
+      const checked = check(source, null, [reference]);
+      expect(checked.diagnostics, source).toEqual([]);
+      expect(checked.type, source).toEqual({ kind: "boolean" });
+      const ast = checked.typed;
+      if (ast.kind !== "binary") throw new Error("Expected equality");
+      let literal = source.startsWith("value") ? ast.right : ast.left;
+      while (literal.kind === "group") literal = literal.expression;
+      expect(literal, source).toMatchObject({ kind: "noneLiteral", type });
+    }
+  });
+
+  it("does not infer an absence type outside a typed optional scalar equality pair", () => {
+    const reference = (type: ScalarExpressionType) => ({ kind: "resolvedType", bindingId: "binding:value", type } as const);
+    for (const [source, refs] of [
+      ["1 != none", []],
+      ["none == none", []],
+      ["value < none", [reference(optionalNumber)]],
+      ["value == none", [reference({ kind: "optional", valueType: { kind: "array", elementType: { kind: "number" } } })]]
+    ] as const) {
+      const checked = check(source, null, refs);
+      expect(checked.type, source).toBeNull();
+      expect(checked.diagnostics, source).toContainEqual(expect.objectContaining({ code: "none-requires-optional-type" }));
+    }
+    const mixed = check("a == b", null, [
+      { kind: "resolvedType", bindingId: "binding:a", type: optionalNumber },
+      { kind: "resolvedType", bindingId: "binding:b", type: { kind: "optional", valueType: { kind: "string" } } }
+    ]);
+    expect(mixed.type).toBeNull();
+    expect(mixed.diagnostics).toContainEqual(expect.objectContaining({ code: "scalar-type-mismatch" }));
+  });
+
   it("widens a present value to an optional declaration type", () => {
     const result = check("10", optionalNumber);
     expect(result.type).toEqual({ kind: "number" });

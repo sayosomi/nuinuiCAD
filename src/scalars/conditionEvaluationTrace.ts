@@ -167,6 +167,7 @@ const NODE_KINDS = new Set<TypedScalarExpression["kind"]>([
   "numberLiteral",
   "stringLiteral",
   "booleanLiteral",
+  "noneLiteral",
   "choiceLiteral",
   "reference",
   "geometryProperty",
