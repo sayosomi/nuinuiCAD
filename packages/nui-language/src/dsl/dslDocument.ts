@@ -94,6 +94,7 @@ import { inlineRecordCollectionMemberId, parseRecordConstructorFields } from "./
 import { buildRootGeometryValueProgram } from "./moduleGeometryValueProgram";
 import { compileModuleScalarRuntime, indexedRecordFieldPaths, lowerExpression, moduleRecordCollectionBinderFieldIdForPath, moduleRecordExportFieldBindingIdFor, moduleScalarBindingIdFor, moduleScalarExportBindingSeeds, type ModuleScalarRuntimeCompilation } from "../scalars/moduleScalarRuntime";
 import {
+  canonicalDirectRecordArrayMember,
   recordDefaultKeyFor,
   recordFieldContentsCollectionValueIdFor,
   recordFieldCollectionValueIdFor,
@@ -3604,7 +3605,7 @@ const compileDslDocumentInternal = (
         ? { kind: "number", value: -ast.operand.value }
         : null;
     };
-    const append = (valueId: string, collectionValue: NonNullable<typeof collectionAnalysis.genericValues[number]["value"]>, sourceStatementId: string, sourceOrder: number): void => {
+    const append = (valueId: string, collectionValue: NonNullable<typeof collectionAnalysis.genericValues[number]["value"]>, sourceStatementId: string, sourceOrder: number, authoredCollection?: GenericArrayValueSemantic): void => {
       if (collectionValue.kind === "coalesce") {
         const leftValueId = `${valueId}:left`;
         const rightValueId = `${valueId}:right`;
@@ -3703,6 +3704,9 @@ const compileDslDocumentInternal = (
         for (const member of collectionValue.members) {
           const recordTarget = member.target;
           if (recordTarget.kind !== "recordValue") return;
+          const authored = sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(recordTarget.statementId);
+          const backing = authoredCollection && sourceLexicalNamespace && authored
+            ? canonicalDirectRecordArrayMember(sourceLexicalNamespace, authoredCollection, authored) : undefined;
           members.push({
             kind: "record",
             typeIdentity: definition.statementId,
@@ -3710,7 +3714,10 @@ const compileDslDocumentInternal = (
               recordStatementId: field.identity.recordStatementId,
               fieldIndex: field.identity.fieldIndex,
               type,
-              bindingId: recordScalarBindingIdForPath(recordTarget.statementId, path),
+              bindingId: recordScalarBindingIdForPath(
+                path.length === 1 && type.kind === "number" ? backing?.statementId ?? recordTarget.statementId : recordTarget.statementId,
+                path
+              ),
               fieldPath: path
             }))
           });
@@ -3764,7 +3771,7 @@ const compileDslDocumentInternal = (
       const collectionValue = value.value;
       if (!collectionValue) continue;
       if (value.valueType.elementType.kind === "record") {
-        append(value.statementId, collectionValue, value.statementId, value.statementIndex);
+        append(value.statementId, collectionValue, value.statementId, value.statementIndex, value);
         continue;
       }
       if (!elementType) continue;

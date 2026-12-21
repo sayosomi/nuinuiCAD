@@ -99,6 +99,7 @@ import { collidingChildRootStage, type TransformationRecipe } from "../dsl/trans
 import { effectiveElementActivityById } from "../model/elementActivity";
 import { readableRecordFields, type RecordFieldIdentity, type RecordSemanticAnalysis, type RecordDefinitionSemantic } from "../dsl/recordSemanticAnalysis";
 import {
+  canonicalDirectRecordArrayMember,
   planRecordScalarLowering,
   recordScalarBindingIdFor,
   recordScalarBindingIdForPath,
@@ -3888,7 +3889,12 @@ export const compileModuleScalarRuntime = ({
             if (member.target.kind !== "recordValue") return null;
             const analysis = sourceNamespace?.recordSemanticAnalysis;
             const resolved = analysis?.valuesByStatementId.get(member.target.statementId);
-            return resolved && resolved.typeIdentity === nominal.identity ? resolved.statementId : null;
+            if (!resolved || resolved.typeIdentity !== nominal.identity) return null;
+            // The runtime verifies each projected slot against the exact
+            // member at its original ordinal. Use the same canonical field
+            // owner as literal lowering, never a scan of matching values.
+            return (sourceNamespace && canonicalDirectRecordArrayMember(sourceNamespace, source, resolved)?.statementId)
+              ?? resolved.statementId;
           });
           if (memberStatementIds.some(id => id === null)) continue;
           requiredModuleRecordCallers.set(value.targetValueId, {
