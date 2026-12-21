@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { coordinateOffsetConversionTitle, polarConversionTicketFor, VSCODE_CONVERT_POINT_TO_COORDINATE_COMMAND_ID } from "./coordinateOffsetConversionCommandFeature";
 import { moveElementToGroupTitle, VSCODE_MOVE_ELEMENT_TO_GROUP_COMMAND_ID } from "./moveElementToGroupCommandFeature";
 import { canExtractModuleSourceTargets, canInlineModuleSourceTargets } from "@nuinuicad/nui-language/document";
-import { authoredFromPointGroupMoveOfferAt, canConvertOffsetToCoordinateAt, canConvertXyOffsetToPolarAt, geometryConstConversionDirectionAt, usesLocalModuleGraphForGeometryConstConversion, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
+import { authoredDrawableGroupMoveOfferAt, canConvertOffsetToCoordinateAt, canConvertXyOffsetToPolarAt, geometryConstConversionDirectionAt, usesLocalModuleGraphForGeometryConstConversion, canRetargetGeometryReferenceAtSource, type CompiledDslDocument, type SourceSnapshot } from "@nuinuicad/nui-language";
 import { normalizedOffsetFromRaw } from "./sourceOffsetAdapter";
 import {
   referenceSpellingCommandId,
@@ -173,7 +173,7 @@ export const createNuiRefactorCodeActionProvider = ({
           ? normalizedOffsetFromRaw(exact.rawSource, document.offsetAt(selection.active)) : -1;
         const moveAuthority = exact.graphCoordinateCompiled ?? local?.compiled;
         if (moveRequested && moveAuthority) {
-          const authoredOffer = authoredFromPointGroupMoveOfferAt(exact.source, moveAuthority, position);
+          const authoredOffer = authoredDrawableGroupMoveOfferAt(exact.source, moveAuthority, position);
           if (authoredOffer !== null) offerMove = authoredOffer && selections.length === 1 && selection.isEmpty;
         }
         if (rewriteRequested) {
