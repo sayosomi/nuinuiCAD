@@ -34656,11 +34656,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, downstreamCopyLibrary);
   });
 
-  it("#2856 preserves rejection when an upstream line reads the copy that consumes it", async () => {
-    const source = downstreamCopySource("line Draft = segment(start: <?>, end: Copy.Span#end)", "A", "Draft");
+  it.each([
+    { name: "line reads the copied part that depends on it", end: "Copy.Span#end", second: "B" },
+    { name: "line reads its own endpoint", end: "Draft#end", second: "B" },
+    { name: "a part of the dependent copy reads itself", end: "B", second: "Copy.Second" }
+  ] as const)("#2856 refuses a dependency cycle when a $name", async ({end, second}) => {
+    const source = downstreamCopySource(`line Draft = segment(start: <?>, end: ${end})`, "A", "Draft")
+      .replace("Second: B", `Second: ${second}`);
     await setupNative(source, "start", "<?>", async rig => {
       const current = await rig.host.unassignedReferencePickSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument, rig.proof.to);
-      expect(current?.compiled.unassignedReferenceDraft).toBeUndefined();
+      expect(Boolean(current?.compiled.unassignedReferenceDraft)).toBe(false);
       await rig.run();
       expect(rig.replies().some(reply => reply.type === "referencePickStartRequest" && reply.graphSnapshot)).toBe(false);
       expect(rig.patches).toEqual([]);

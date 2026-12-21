@@ -19,7 +19,7 @@ import type { ParseDslResult } from "./dslTypes";
 const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
   const root = context.documentFor(context.rootDocumentId);
   if (!root) return [];
-  const result: { consumer: string; producer: string; key: string }[] = [];
+  const result: { consumer: string; producer: string; key: string; readsOwnFinalGeometry: boolean }[] = [];
   const add = (consumer: string, sites: readonly ModuleGeometryReferenceSite[]) => {
     for (const site of sites) {
       if (site.runtimeOnly || !site.reference.target || site.reference.resolution !== "resolved") continue;
@@ -28,8 +28,11 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
       if (target.kind !== "sourceGeometry" || target.identity?.documentId !== context.rootDocumentId ||
           root.statementIdByStatementIndex.get(target.statementIndex) !== target.identity.localIdentity) continue;
       const producer = target.identity.localIdentity;
-      result.push({ consumer, producer, key: JSON.stringify([consumer, producer, site.parameterKey, site.span,
-        target.category, target.stagePath, resolved.pointKey]) });
+      result.push({
+        consumer, producer,
+        key: JSON.stringify([consumer, producer, site.parameterKey, site.span, target.category, target.stagePath, resolved.pointKey]),
+        readsOwnFinalGeometry: consumer === producer && target.stagePath?.length === 1 && target.stagePath[0] === "final"
+      });
     }
   };
   for (const [consumer, sites] of root.moduleSemanticAnalysis.rootGeometryReferencesByStatementId) add(consumer, sites);
@@ -519,7 +522,12 @@ export const projectGraphUnassignedReferenceDraft = (
     }
   }
   if (ordinarySeedDefinitions.size && [...copyOwners].some(([index, copy]) =>
-      !copySeeds.has(index) && excluded.has(copy.id)) && hasDraftDependencyCycle(excluded, consumers)) return;
+      !copySeeds.has(index) && excluded.has(copy.id))) {
+    // A resolved authored read of the statement's own final geometry is a
+    // true self-cycle, unlike internal typed edges between its stages.
+    if (authoredEdges.some(edge => edge.readsOwnFinalGeometry && excluded.has(edge.consumer)) ||
+        hasDraftDependencyCycle(excluded, consumers)) return;
+  }
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
   const indexById = root.statementMap.statementIndexByStatementId;
   if (!indexById) return;
