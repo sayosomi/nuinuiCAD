@@ -17654,7 +17654,8 @@ describe("VS Code production document lifecycle", () => {
         if (publication?.type !== "multiDocumentGraphPublication" ||
             publication.status !== "current" || !publication.graph.valid || !publication.canvasRuntime) return false;
         const ready = incoming.findLast(message => message.type === "webviewReady");
-        return ready?.type === "webviewReady" && incoming.some(message => message.type === "canvasFrameDrawn" &&
+        return ready?.type === "webviewReady" && "incarnationId" in ready &&
+          incoming.some(message => message.type === "canvasFrameDrawn" &&
           message.incarnationId === ready.incarnationId && message.documentVersion === version &&
           message.graphIdentity?.hostDocumentUri === publication.graph.rootDocumentId &&
           message.graphIdentity.graphRevision === publication.graph.revision &&
