@@ -1,6 +1,6 @@
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isUnassignedScalarGeometryName, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
-import { hasInvalidClosedExamplePickArgument, ordinaryExamplePickOwnerForReference, ordinaryExamplePickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
+import { completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryExamplePickOwnerForReference, ordinaryExamplePickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -2152,8 +2152,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
-    if (ordinaryExamplePickSlotFor(compiled, target) &&
-        !ordinaryExamplePickOwnerForReference(compiled, target, edit.replacement)) return false;
+    const ordinaryExample = ordinaryExamplePickSlotFor(compiled, target);
+    const examplePointId = ordinaryExample && ordinaryExamplePickOwnerForReference(compiled, target, edit.replacement);
+    if (ordinaryExample && !examplePointId) return false;
     const beforeDraft = compiled.unassignedReferenceDraft;
     const bindingOwner = beforeDraft.missingScalarGeometryOwnerStatementId;
     if ((beforeDraft.missingScalarGeometryBindingId || beforeDraft.missingScalarGeometryCoordinateId) &&
@@ -2399,10 +2400,15 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       completed.unassignedReferenceDraft?.moduleLengthClosure?.readerBindingId;
     const completingScalarGeometry = pendingScalarGeometry && pendingScalarGeometry !== remainingScalarGeometry
       ? pendingScalarGeometry : undefined;
-    const completingCoordinate = beforeDraft.missingScalarGeometryCoordinateId &&
+    const coordinateReceiver = ordinaryExample?.structuredSlot?.field === "coordinateReceiver";
+    const receiverCoordinate = coordinateReceiver && examplePointId
+      ? completedExampleCoordinateReceiver(execution, target.sourceAnchor.statementId, examplePointId, ordinaryExample.label)
+      : undefined;
+    if (coordinateReceiver && !receiverCoordinate) return false;
+    const completingCoordinate = receiverCoordinate?.receiverId ?? (beforeDraft.missingScalarGeometryCoordinateId &&
       (!bindingOwner || bindingOwner === target.sourceAnchor.statementId) &&
       beforeDraft.missingScalarGeometryCoordinateId !== completed.unassignedReferenceDraft?.missingScalarGeometryCoordinateId
-      ? beforeDraft.missingScalarGeometryCoordinateId : undefined;
+      ? beforeDraft.missingScalarGeometryCoordinateId : undefined);
     if (!completedPartElements.length && !completedTextLabels.length && !releasedDrawables.size &&
         !stagePhase && !moduleStage && !completingScalarGeometry && !completingCoordinate && !releasedNumbers.size) return true;
     const executionContext = execution.moduleRuntimeContext;
@@ -2496,6 +2502,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if (point?.kind !== "point" || !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
             !observed || !enabled || [...releasedElements].some(id => !observed.has(id) ||
               enabled.has(id) && !evaluated.computedGeometry.has(id))) return false;
+        if (receiverCoordinate) {
+          const selected = evaluated.computedGeometry.get(receiverCoordinate.pickedId);
+          const { axis, propertyKey, fixed } = receiverCoordinate;
+          if (selected?.kind !== "point" || !Number.isFinite(selected[propertyKey]) ||
+              point[axis] !== selected[propertyKey] || point[propertyKey] !== fixed) return false;
+        }
       }
       const exact = () => current.isCurrent() && valid();
       return Boolean(enabled && observed &&

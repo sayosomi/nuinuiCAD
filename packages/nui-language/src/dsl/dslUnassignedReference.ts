@@ -1,3 +1,4 @@
+import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { createCadElement } from "../model/elementFactory";
 import { dslValueTypeForParameterDefinition, findParameterDefinition } from "../parameters/parameterDefinitions";
@@ -82,6 +83,29 @@ const structuredOperand = (statement: Extract<DslStatement, { kind: "element" }>
     entries.push({ entry, point: entry });
   }
   return { geometryInterface: valueType.elementType.kind, entries };
+};
+
+/** The caller has proved direct Example ownership. The suffix is syntax,
+ * not part of the edit span, and the other axis is an ordinary finite literal. */
+export const exampleCoordinateReceiverMarkerFor = (
+  statement: Extract<DslStatement, { kind: "element" }>, attr: DslAttribute,
+  project: (span: DslSpan) => DslPhysicalSpan | null
+): DslStructuredReferenceMarker | undefined => {
+  const axis = attr.key;
+  if (axis !== "x" && axis !== "y") return;
+  const opposite = axis === "x" ? "y" : "x";
+  if (!statement.nameSpan || statement.exported || statement.extractPart || !statement.type ||
+      statement.category !== "point" || statement.construction !== "coordinate" ||
+      attr.value !== `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#${opposite}` ||
+      statement.attrs.filter(argument => argument.key === axis).length !== 1 ||
+      statement.attrs.some(argument => argument !== attr && argument.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return;
+  const fixed = statement.attrs.filter(argument => argument.key === opposite);
+  const literal = fixed.length === 1 ? authoredNumericLiteralParts(fixed[0]!.value) : null;
+  if (!literal || !Number.isFinite(Number(literal.raw))) return;
+  const span = { start: attr.valueStart, end: attr.valueStart + UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length };
+  const physicalSpan = project(span);
+  if (!physicalSpan || physicalSpan.segments.length !== 1) return;
+  return { index: 0, field: "coordinateReceiver", geometryInterface: "point", span, physicalSpan };
 };
 
 export const structuredReferenceMarkersFor = (
@@ -283,7 +307,7 @@ export const unassignedReferenceBindingInput = (authored: ParseDslResult) => {
       }
       for (const marker of markers) publish(marker.span, marker.physicalSpan);
       if (statement.kind !== "element") return [];
-      if (markers.some(marker => marker.field === "lengthReceiver")) { removedPayload.add(attr.key); return []; }
+      if (markers.some(marker => marker.field === "lengthReceiver" || marker.field === "coordinateReceiver")) { removedPayload.add(attr.key); return []; }
       const operand = structuredOperand(statement, attr);
       const hidden = new Set(markers.map(marker => marker.index));
       const retained = operand?.entries.filter((_, index) => !hidden.has(index)) ?? [];
