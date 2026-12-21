@@ -16,9 +16,6 @@ type HslColor = {
   lightness: number;
 };
 
-const clamp = (value: number, min: number, max: number) =>
-  Math.min(Math.max(value, min), max);
-
 const oklabCoordinates = (color: RgbaColor) => {
   const linearize = (channel: number) => {
     const normalized = channel / 255;
