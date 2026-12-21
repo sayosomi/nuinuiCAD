@@ -41714,3 +41714,132 @@ it.each(["warning", "clean", "collision", "capture", "source-error"] as const)(
     }
   }
 );
+
+describe("#2852 registered label anchor Step Value", () => {
+  const canonical = ["topLeft","bottomLeft","topRight","bottomRight","topCenter","bottomCenter"];
+  const lib = ["nui 1","export module Ref() {","point Anchor = coordinate(x: 20, y: 10)","export { Anchor }","}",""].join("\n");
+  const cases = [
+    ...canonical.flatMap((position,i) => [1,-1].map(direction=>({position,direction, saved:i%2===0, scope:i%3===0?"direct":i%3===1?"nested":"group",mode:"step"}))),
+    {position:"topRight",direction:1,saved:false,scope:"root",mode:"step"},
+    {position:"topRight",direction:-1,saved:false,scope:"root",mode:"step"},
+    {position:"topRight",direction:1,saved:true,scope:"group",mode:"step multiline"},
+    {position:"topRight",direction:-1,saved:true,scope:"group",mode:"step multiline"},
+    {position:"topRight",direction:1,saved:true,scope:"group",mode:"stale saved"},
+    {position:"topRight",direction:-1,saved:true,scope:"group",mode:"stale source"},
+    {position:"topRight",direction:1,saved:true,scope:"group",mode:"stale selection"},
+    ...["invalid","implicit","comment","partial","duplicate","dynamic","invalid neighbor","nonliteral","wrong construction"].map(mode=>({
+      position:"topRight",direction:1,saved:false,scope:"group",mode
+    }))
+  ];
+  it.each(cases)("$scope $position $direction $saved $mode",async ({position,direction,saved,scope,mode})=>{
+    const dir=realpathSync(await mkdtemp(join(tmpdir(),"nui-2852-")));
+    const path=join(dir,"root.nui"), dep=join(dir,"ref.nui");
+    const registry=createOpenDocumentAnalysisRegistry({stagedRootScalarReferenceRoles:true});
+    const host=createVscodeModuleMultiDocumentHost(registry,true);
+    const positionToken=mode==="invalid"?"@topMiddle":mode==="nonliteral"?"Position":"@"+position;
+    const arg=mode==="implicit"?"":`,${mode==="step multiline"?"\r\n    ":" "}anchorPosition: ${positionToken}${mode==="duplicate"?", anchorPosition: @topLeft":""}`;
+    const ref=saved?"Saved.Anchor":"A";
+    const target=mode==="wrong construction"
+      ? `point Probe = coordinate(x: 0, y: 0, anchorPosition: ${positionToken})`
+      : `text = label(text: "audit", anchor: ${ref}, size: ${mode==="invalid neighbor"?"Bogus":"3.5"}${arg}) // @topRight`;
+    const body=[
+      ...(saved?["instance Saved = lib::Ref()"]:["point A = coordinate(x: 1, y: 2)"]),
+      ...(mode==="nonliteral"?["const Position: choice(topLeft, bottomLeft, topRight, bottomRight, topCenter, bottomCenter) = @topRight"]:[]),
+      ...(mode==="dynamic"?["if (true) {"]:[]),target,...(mode==="dynamic"?["}"]:[])
+    ];
+    const group=scope==="nested"?["group Outer {","group Draft {"]:scope==="group"?["group Draft {"]:[];
+    const source=[
+      "nui 1",...(saved?['import "./ref.nui" as lib']:[]),
+      ...(scope==="root"?body:["module M() {",...group,...body,...group.map(()=>"}"),"}","example {","instance I = M()","}"]),
+      ""
+    ].join("\r\n");
+    const from=mode==="implicit"?source.indexOf("label(")+2:source.indexOf("anchorPosition: ")+16;
+    const selectionOffset=mode==="comment"?source.indexOf("// @topRight")+4
+      : mode==="implicit"?from
+      : direction===1?from+1:from+positionToken.length;
+    const edits:Array<{from:number;to:number;text:string}>=[];
+    let undo:string|undefined;
+    let stale="";
+    try{
+      await writeFile(path,source); if(saved) await writeFile(dep,lib);
+      const doc=documentFor(path,`file://${path}`,source);doc.languageId="nui";
+      const native=doc as unknown as vscode.TextDocument;
+      const editor=editorFor(doc);
+      const setSelection=(start:number,end:number)=>{
+        const anchor=doc.positionAt(start),active=doc.positionAt(end);
+        const selection = { ...editor.selection, start: anchor, end: active, anchor, active, isEmpty: start === end };
+        editor.selection = selection;
+        editor.selections = [selection];
+      };
+      setSelection(mode==="partial"?from+1:selectionOffset,mode==="partial"?from+3:selectionOffset);
+      const publish=(text:string,reason?:number)=>{
+        doc.setSourceText(text);doc.version++;doc.isDirty=true;emitDocumentChange(doc,reason);
+      };
+      editor.edit.mockImplementation(async (callback,opts)=>{
+        expect(opts).toEqual({undoStopBefore:true,undoStopAfter:true});
+        editor.editBuilder.replace.mockClear();
+        callback(editor.editBuilder);
+        expect(editor.editBuilder.replace).toHaveBeenCalledTimes(1);
+        const [range, text] = editor.editBuilder.replace.mock.calls[0]!;
+        const from = doc.offsetAt(range.start), to = doc.offsetAt(range.end);
+        edits.push({from, to, text});
+        undo = doc.getText();
+        publish(undo.slice(0, from) + text + undo.slice(to));
+        return true;
+      });
+      setup(false,editor,[doc],undefined,()=>{registry.start();host.start();},(ctx,focus)=>{
+        ctx.subscriptions.push(registry);activate(ctx,focus,registry);
+      });
+      const getCompiled=async(expected:string)=>vi.waitFor(async()=>{
+        expect(host.diagnosticsStateFor(native).status).toBe("current");
+        const current=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        expect(current?.spans.sourceMap.source).toBe(expected.replaceAll("\r\n","\n"));
+        expect(current?.diagnostics.filter(d=>d.severity==="error")).toEqual([]);
+        if(!current||!isLastGoodDslDocument(current))throw Error("No exact compiled view");
+        return current;
+      });
+      let before;
+      if(mode.startsWith("step")||mode.startsWith("stale")){
+        before=await getCompiled(source);
+        if(saved)expect(before.moduleRuntimeContext?.graph.dependencyFingerprints.size).toBe(1);
+      }
+      if (mode.startsWith("stale")) {
+        const original=host.isSavedGraphSnapshotCurrent.bind(host);
+        vi.spyOn(host,"isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args)=>{
+          stale=mode;
+          if(mode==="stale saved")await writeFile(dep,lib.replace("20, y: 10","21, y: 10"));
+          if(mode==="stale source")publish(source+"// edit\r\n");
+          if(mode==="stale selection")setSelection(0,0);
+          return original(...args);
+        });
+      }
+      const cmd=commandHandlerFor(direction>0?"nuinuiCAD.stepSourceValueForward":"nuinuiCAD.stepSourceValueBackward.keybinding");
+      expect(cmd).toBeDefined();
+      await cmd!();
+      expect(mocks.executeCommand.mock.calls.filter(([c])=>String(c).startsWith("editor.action.inPlaceReplace"))).toEqual([]);
+      if (mode.startsWith("step")) {
+        const next="@"+canonical[(canonical.indexOf(position)+direction+6)%6];
+        expect(edits).toEqual([{from,to:from+positionToken.length,text:next}]);
+        const revised=source.slice(0,from)+next+source.slice(from+positionToken.length);
+        expect(doc.getText()).toBe(revised);
+        expect([doc.offsetAt(editor.selection.start),doc.offsetAt(editor.selection.end)]).toEqual([from,from+next.length]);
+        const current=await getCompiled(revised);
+        const textOf=(c:LastGoodDslDocument)=>c.document.elements.find(e=>e.type==="text"&&e.text==="audit")!;
+        const old=textOf(before!), newLabel=textOf(current);
+        expect(old).toMatchObject({type:"text",anchorPosition:position});
+        expect(newLabel).toEqual({...old,anchorPosition:next.slice(1)});
+        mocks.executeCommand.mockImplementationOnce(async name=>{
+          expect(name).toBe("undo");expect(undo).toBe(source);publish(undo!,1);undo=undefined;
+        });
+        await vscode.commands.executeCommand("undo");
+        expect(doc.getText()).toBe(source);
+        expect(textOf(await getCompiled(source))).toEqual(old);
+      } else {
+        if(mode.startsWith("stale"))expect(stale).toBe(mode);
+        expect(edits).toEqual([]);
+        expect(doc.getText()).toBe(mode==="stale source"?source+"// edit\r\n":source);
+      }
+      expect(await readFile(path,"utf8")).toBe(source);
+    }finally{host.dispose();registry.dispose();await rm(dir,{recursive:true,force:true});}
+  });
+});

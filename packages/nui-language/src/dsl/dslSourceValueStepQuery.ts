@@ -31,7 +31,8 @@ import { parseScalarExpression } from "../scalars/expressionParser";
 import { tokenizeScalarExpression } from "../scalars/expressionTokenizer";
 import { resolveParameterTargetAt } from "./dslParameterSpans";
 import {
-  commonParameterDefinitionFor, findParameterDefinition, offsetLineSideParameterDefinition, polylineClosedParameterDefinition
+  commonParameterDefinitionFor, findParameterDefinition, offsetLineSideParameterDefinition, polylineClosedParameterDefinition,
+  textAnchorPositionParameterDefinition
 } from "../parameters/parameterDefinitions";
 import { commonArgSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { findNumericExpressionLiteralSpanAt } from "../geometry/numericExpressionLiteralSpan";
@@ -694,6 +695,13 @@ export const queryDslSourceValueStepIntent = (
             : key === "enabled" || key === "visible" ? commonParameterDefinitionFor(key) : undefined;
           if (booleanDefinition?.kind === "boolean" && (token === "false" || token === "true")) {
             return [{ attribute, choices: ["false", "true"] as readonly string[], prefix: "" }];
+          }
+
+          const anchorChoices: readonly string[] = textAnchorPositionParameterDefinition.choiceOptions;
+          if (spec.elementType === "text" && spec.construction === "label" &&
+              key === textAnchorPositionParameterDefinition.key && token.startsWith("@") &&
+              anchorChoices.includes(token.slice(1))) {
+            return [{ attribute, choices: anchorChoices, prefix: "@" }];
           }
 
           // Scope this choice admission to ordinary authored offsets in the
