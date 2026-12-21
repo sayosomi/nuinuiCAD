@@ -15,7 +15,9 @@ import { evaluationPayloadToResult, type EvaluationPayload } from "../geometry/e
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { RustEvaluationProcess } from "../node/rustEvaluationProcess";
 import type { EvaluationResult } from "../types/geometry";
-import { PX_TO_MM, buildOutputPlan, type OutputPlan } from "./outputCore";
+import { PX_TO_MM, buildOutputPlan, evaluateOutputPlan, type OutputPlan } from "./outputCore";
+import { projectOutputPlaces } from "./outputPlaceProjection";
+import { beginOutputPreviewPlaceDrag, outputPreviewPlacePreviewSourceFor } from "../vscode/outputPreviewPlaceDrag";
 import { parsePdf } from "../../test/pdfArtifactInspector";
 
 import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
@@ -1151,4 +1153,106 @@ it("#2838 re-evaluates a moved root point without changing an imported public pl
       ]);
     }
   }
+});
+
+it("#2839 resolves sibling origins for Preview, SVG and PDF without selecting outside geometry", async () => {
+  const dependency = [
+    "nui 1", "export module Head(x: number) {", "  layer Ink",
+    "  point Mark = coordinate(x: x, y: 6)",
+    "  line Edge in Ink = segment(start: Mark, end: (x + 10, 6))",
+    "  export { anchor: Mark }", "}"
+  ].join("\n");
+  const declarations = [
+    "nui 1", 'import "./head.nui" as lib', "layer Ink",
+    "point P = coordinate(x: 2, y: 3)",
+    "line Decoy in Ink = segment(start: (1000, 1000), end: (2000, 2000))",
+    "instance A = lib::Head(x: 5)",
+    "group G {", "  point P = coordinate(x: 3, y: 4)", "  instance A = lib::Head(x: 10)", "}",
+    "group Other {", "  point P = coordinate(x: 99, y: 98)", "  instance A = lib::Head(x: 50)", "}"
+  ].join("\n");
+  const rootId = documentIdFromHost("file:///2839/root.nui");
+  const libraryId = documentIdFromHost("file:///2839/head.nui");
+  const compile = async (text: string, sourceRevision: number) => {
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: rootId, normalizedSource: text, sourceRevision },
+      stagedAuthoredEndpoint: true,
+      declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: libraryId, normalizedSource: dependency,
+        savedSourceFingerprint: savedSourceFingerprintFromHost("2839-head-saved")
+      } }) }
+    });
+    expect(graph.diagnostics).toEqual([]);
+    const artifact = graph.nodes.get(rootId)!.artifact;
+    const doc = compileFormalOutputFor(compileDslDocument(text, {
+      preparsed: artifact.parsed, stagedRootScalarReferenceRoles: true, sourceRevision,
+      assignedStatementIds: artifact.statementIdByStatementIndex,
+      moduleRuntimeContext: createModuleRuntimeContext(graph,
+        analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+    }));
+    expect(doc.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(doc)) throw new Error("Expected a saved-import output document");
+    return doc;
+  };
+  const textFor = (decls: string, target: string, origin?: string) => [
+    decls, "layout L {",
+    `  place ${target}(${origin ? `origin: ${origin}, ` : ""}at: (70, 80), angle: 90, mirror: true, scale: 2) // retain`,
+    "}", "svg S(layout: L, layers: [all Ink])", "print Pout(layout: L, layers: [all Ink], paper: a4, overlap: 0)"
+  ].join("\n");
+  const evaluate: NonNullable<Parameters<typeof evaluateOutputPlan>[0]["evaluate"]> = async (elements, options) => {
+    const prepared = prepareRustEvaluation(elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    return evaluationPayloadToResult(await bounded(
+      rust!.request(prepared.input) as Promise<EvaluationPayload>, "#2839 evaluation"
+    ));
+  };
+  for (const [label, decls, target, origin, x, startY, pdfStart] of [
+    ["root", declarations, "A", "P", 64, 74, [181.417, 209.764]],
+    ["nested", declarations, "G::A", "G::P", 66, 66, [187.087, 187.087]],
+    ["root-moved", declarations.replace("x: 2, y: 3", "x: 3, y: 1"), "A", "P", 60, 76, null]
+  ] as const) {
+    const text = textFor(decls, target, origin);
+    const doc = await compile(text, label === "root-moved" ? 2 : 1);
+    for (const output of [doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!]) {
+      const plan = await evaluateOutputPlan({ compiledDocument: doc, output, evaluate });
+      expect(plan.drawables).toMatchObject([
+        { name: "Edge", start: { x, y: startY }, end: { x, y: startY - 20 } }
+      ]);
+      const [projection] = projectOutputPlaces({ compiledDocument: doc, plan });
+      expect(projection?.transformedOrigin).toEqual({ x: 70, y: 80 });
+      const declaration = text.indexOf(label === "nested" ? "point P = coordinate(x: 3, y: 4)" : "point P =") + "point ".length;
+      expect(projection?.authored.origin?.targetRange).toEqual({ from: declaration, to: declaration + 1 });
+      const proof = beginOutputPreviewPlaceDrag({
+        projection: projection!, normalizedSource: text, currentSourceRevision: projection!.sourceRevision,
+        documentVersion: 7, plan
+      });
+      expect(proof).not.toBeNull();
+      expect(outputPreviewPlacePreviewSourceFor(proof!, { x: 70, y: 90 })).toBe(text.replace("at: (70, 80)", "at: (70, 90)"));
+      if (!pdfStart) continue;
+      const path = join(artifactDirectory, `sibling-origin-${label}.${plan.kind === "svg" ? "svg" : "pdf"}`);
+      expect(await bounded(rust!.exportOutput({ path, payload: plan.rustPayload }), "#2839 export")).toEqual({ exported: true });
+      if (plan.kind === "svg") {
+        expect([...readFileSync(path, "utf8").matchAll(/<path d="([^"]+)"/g)].map(match => match[1]))
+          .toEqual(["M 0.132 0.132 L 0.132 20.132"]);
+      } else {
+        const ops = parsePdf(readFileSync(path)).pages[0]!.ops;
+        expect(ops.filter(op => op.op === "m" || op.op === "l")).toEqual(expect.arrayContaining([
+          { op: "m", args: [...pdfStart] },
+          { op: "l", args: [pdfStart[0], Number((pdfStart[1] - 20 * 72 / 25.4).toFixed(3))] }
+        ]));
+      }
+    }
+  }
+
+  const failingPoint = declarations.replace("point P = coordinate(x: 2, y: 3)", [
+    "line H = segment(start: (0, 0), end: (10, 0))",
+    "line Parallel = segment(start: (0, 1), end: (10, 1))",
+    "point P = intersection(line1: H, line2: Parallel)"
+  ].join("\n"));
+  const needed = await compile(textFor(failingPoint, "A", "P"), 1);
+  await expect(evaluateOutputPlan({ compiledDocument: needed, output: needed.document.svgOutputs[0]!, evaluate }))
+    .rejects.toThrow(/Output evaluation failed: P/);
+  const unrelated = await compile(textFor(failingPoint, "A"), 1);
+  const plan = await evaluateOutputPlan({ compiledDocument: unrelated, output: unrelated.document.svgOutputs[0]!, evaluate });
+  expect(plan.drawables.map(drawable => drawable.name)).toEqual(["Edge"]);
 });

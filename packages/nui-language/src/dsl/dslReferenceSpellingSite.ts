@@ -718,6 +718,15 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
       return site ? { ...site, candidateProof: (path: DslReferencePath) =>
         resolveDrawable(useIndex, path, member.name) === pointId } : null;
     };
+    const proveOrdinaryOrigin = () => {
+      if (!origin || placement.origin.kind !== "point") return null;
+      const pointIndex = map.byElementId.get(placement.origin.pointId)?.statementIndex;
+      const pointId = pointIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(pointIndex);
+      const point = pointIndex === undefined ? undefined : compiled.sourceElementsByStatementIndex.get(pointIndex);
+      if (!pointId || reverse.get(pointId) !== pointIndex || !point || !isPointElement(point) ||
+          point.id !== placement.origin.pointId) return null;
+      return prove(origin.raw, origin.range, pointId, "geometry");
+    };
     const instance = compiled.moduleMaterialization?.executionStatements.find(entry =>
       entry.runtimeElementId === placement.groupId && entry.type === "moduleInstance" && entry.instancePath.length === 1);
     if (instance) {
@@ -727,7 +736,7 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
       if (group) return prove(group.raw, group.range, sourceStatementId, "moduleInstance");
       if (!origin) return null;
       if (placement.origin.kind === "localOrigin") return prove(origin.raw, origin.range, sourceStatementId, "moduleInstance");
-      return provePublicOrigin(sourceStatementId);
+      return provePublicOrigin(sourceStatementId) ?? proveOrdinaryOrigin();
     }
     const groupIndex = map.byElementId.get(placement.groupId)?.statementIndex;
     const groupId = groupIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(groupIndex);
@@ -738,12 +747,7 @@ export const outputOrPlacementReferenceSpellingSiteAt = (
     if (placement.origin.kind === "localOrigin") return prove(origin.raw, origin.range, groupId, "group");
     const publicOrigin = provePublicOrigin();
     if (publicOrigin) return publicOrigin;
-    const pointIndex = map.byElementId.get(placement.origin.pointId)?.statementIndex;
-    const pointId = pointIndex === undefined ? undefined : map.statementIdByStatementIndex?.get(pointIndex);
-    const point = pointIndex === undefined ? undefined : compiled.sourceElementsByStatementIndex.get(pointIndex);
-    if (!pointId || reverse.get(pointId) !== pointIndex || !point || !isPointElement(point) ||
-        point.id !== placement.origin.pointId) return null;
-    return prove(origin.raw, origin.range, pointId, "geometry");
+    return proveOrdinaryOrigin();
   }
 
   if (map.byKey.get(`${use.kind}:${id}`)?.statementIndex !== useIndex) return null;

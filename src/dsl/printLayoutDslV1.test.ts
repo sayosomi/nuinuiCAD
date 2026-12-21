@@ -1112,3 +1112,57 @@ describe("#2818 public point origin for a Group placement", () => {
     expect(compile(before.replace("ORIGIN", origin)).diagnostics.filter(d => d.severity === "error").map(d => d.code)).toEqual([code]);
   });
 });
+
+describe("#2839 authored sibling point origins for directly placed instances", () => {
+  const declarations = [
+    "nui 1", "module Ear() {", "  point Tip = coordinate(x: 4, y: 8)",
+    "  export { tip: Tip }", "}", "point P = coordinate(x: 2, y: 3)",
+    "const Value: point = coordinate(x: 8, y: 9)",
+    "line Edge = segment(start: (0, 0), end: (1, 0))",
+    "instance A = Ear()", "instance Other = Ear()",
+    "group G {", "  point P = coordinate(x: 3, y: 4)", "  instance A = Ear()", "}",
+    "group Outside {", "  point P = coordinate(x: 90, y: 90)", "}"
+  ].join("\n");
+  const sourceFor = (target: string, origin: string) =>
+    `${declarations}\nlayout L {\n  place ${target}(origin: ${origin}, at: (70, 80)) // keep\n}`;
+
+  it.each([
+    ["A", "::P", "shorten", "P", "point P = coordinate(x: 2"],
+    ["G::A", "G::P", "expand", "::G::P", "point P = coordinate(x: 3"]
+  ] as const)("proves the exact origin of %s at %s after a spelling edit and reload", (target, origin, action, replacement, declaration) => {
+    const text = sourceFor(target, origin);
+    const from = text.lastIndexOf("origin: ") + "origin: ".length;
+    const doc = compileWithStatementIds(text);
+    expect(doc.diagnostics).toEqual([]);
+    const sourceRevision = doc.spans.sourceMap.sourceRevision;
+    const edits = queryDslReferenceSpellingEdits({ normalizedSource: text, sourceRevision }, doc, from + origin.lastIndexOf("P"));
+    expect(edits[action]).toEqual({ from, to: from + origin.length, expectedText: origin, newText: replacement });
+    for (const saved of [text, text.slice(0, from) + replacement + text.slice(from + origin.length)]) {
+      const compiled = compileWithStatementIds(saved);
+      expect(compiled.diagnostics).toEqual([]);
+      const position = saved.indexOf(declaration) + "point ".length;
+      const originRange = queryDslDefinition({
+        source: { normalizedSource: saved, sourceRevision },
+        semantic: { compiled, sourceRevision },
+        position: from + (saved === text ? origin : replacement).lastIndexOf("P")
+      })?.declarationRange;
+      expect(originRange).toEqual({ from: position, to: position + 1 });
+      const selected = compiled.document?.layouts[0]?.placements[0]?.origin;
+      const point = compiled.document?.elements.find(element => element.id === (selected?.kind === "point" ? selected.pointId : null));
+      expect(point).toMatchObject({ type: "freePoint", x: target === "A" ? 2 : 3 });
+    }
+  });
+
+  it.each([
+    ["G::A", "P", "place-origin-outside-instance-scope"],
+    ["G::A", "Outside::P", "place-origin-outside-instance-scope"],
+    ["A", "G::P", "place-origin-outside-instance-scope"],
+    ["G", "P", "place-origin-outside-target-group"],
+    ["A", "Edge", "place-origin-not-point"],
+    ["A", "Value", "place-origin-not-point"],
+    ["A", "Missing", "place-origin-unresolved"],
+    ["A", "Other.tip", "place-origin-unresolved"]
+  ])("rejects %s origin %s without crossing the declaration boundary", (target, origin, code) => {
+    expect(errors(sourceFor(target, origin)).map(row => row.code)).toEqual([code]);
+  });
+});

@@ -62,6 +62,7 @@ export const diagnosticTranslationCatalog = {
   "diagnostic.place-origin-namespace-unavailable": { en: "Place origin '{reference}' cannot be resolved without the source lexical namespace.", ja: "place origin は source lexical namespace で解決できません: {reference}" },
   "diagnostic.place-origin-unresolved": { en: "Place origin reference '{reference}' could not be resolved.", ja: "origin の参照先を解決できません: {reference}" },
   "diagnostic.place-origin-not-point": { en: "Place origin reference '{reference}' is not a point.", ja: "origin の参照先は点ではありません: {reference}" },
+  "diagnostic.place-origin-outside-instance-scope": { en: "Place origin point '{reference}' must be declared in the same scope as the placed instance.", ja: "origin の点は配置対象インスタンスと同じスコープに宣言されていません: {reference}" },
   "diagnostic.place-origin-outside-target-group": { en: "Place origin point '{reference}' is not inside the placed group.", ja: "origin の点は配置対象グループの内部にありません: {reference}" },
   "diagnostic.invalid-layout-scale": { en: "Layout scale must be a finite positive value.", ja: "layout scale は有限の正の値で指定してください。" },
   "diagnostic.place-position-required": { en: "Place requires `at: (x, y)`.", ja: "place には `at: (x, y)` が必要です。" },

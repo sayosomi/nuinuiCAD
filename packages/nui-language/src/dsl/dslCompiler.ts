@@ -37,7 +37,7 @@ import { isCompilableDslStatement, isInUnloweredModuleSubtree, type DslStatement
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { createNameIndex, resolveAnchor as resolveAnchorFromDsl, resolveId, type NameIndex } from "./dslReferences";
 import { formatDslReferencePath, parseDslReferenceToken, parseDslAuthoredConstructionInputReference, parseDslAuthoredGeometryOperandReference, parseDslAuthoredTransformationTarget, parseDslSourceReference, parseDslSourceReferenceAt, type DslSourceReference } from "./dslReferenceTokens";
-import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
+import { DEFAULT_SOURCE_LAYER_ID, sourceStyleIdentity, sourceStyleIdsForStatement, resolveAuthoredSourceGeometryDeclaration, resolveSourceLexicalDeclaration, resolveSourceLexicalPath, resolveSourceLexicalPathSegments, resolveSourceOutputLayerPath, resolveSourcePublicLayer, resolveSourcePublicStyleColorConst, resolveSourceStylePaletteReceiver, sourcePublicLayerSelectionIdentity, type SourceLexicalDeclaration, type SourceLexicalNamespaceIndex } from "./sourceLexicalNamespaceIndex";
 import type {
   CompileDslContext,
   CompileDslResult,
@@ -1724,7 +1724,7 @@ const resolveLayoutOrigin = ({
   moduleGeometryRuntime?: ReturnType<typeof buildModuleGeometryRuntime>;
   deferInstances: boolean;
   target: CadElement;
-  targetDeclaration: { statementId: string } | null;
+  targetDeclaration: SourceLexicalDeclaration | null;
   sourceNamespace?: SourceLexicalNamespaceIndex;
   elements: readonly CadElement[];
   elementIdByStatementIndex: ReadonlyMap<number, ElementId>;
@@ -1804,6 +1804,22 @@ const resolveLayoutOrigin = ({
       { reference: token }
     ));
     return { kind: "localOrigin" };
+  }
+  if (target.type === "moduleInstance") {
+    // The layout's scope only determines how paths are spelled. The point
+    // and instance must be declared in the same authored root or Group.
+    const scope = sourceNamespace.scopeIndex.scopes.get(originDeclaration.scopeId);
+    if (originDeclaration.scopeId !== targetDeclaration?.scopeId ||
+        (scope?.kind !== "root" && scope?.kind !== "group")) {
+      diagnostics.push(diagnostic(
+        line,
+        `origin の点は配置対象インスタンスと同じスコープに宣言されていません: ${token}`,
+        "place-origin-outside-instance-scope",
+        { reference: token }
+      ));
+      return { kind: "localOrigin" };
+    }
+    return { kind: "point", pointId: point.id };
   }
   const elementsById = new Map(elements.map((element) => [element.id, element]));
   if (!isDescendantOf(point, target.id, elementsById)) {

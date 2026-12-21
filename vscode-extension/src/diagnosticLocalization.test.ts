@@ -269,6 +269,7 @@ const say369DiagnosticOwnerInventory = {
     "place-origin-namespace-unavailable",
     "place-origin-unresolved",
     "place-origin-not-point",
+    "place-origin-outside-instance-scope",
     "place-origin-outside-target-group",
     "invalid-layout-scale",
     "place-position-required",
@@ -1525,6 +1526,16 @@ describe("diagnostic presentation localization", () => {
       fallback: "origin の参照先は点ではありません: H",
       english: "Place origin reference 'H' is not a point.",
       japanese: "origin の参照先は点ではありません: H",
+      diagnostics: automationDiagnosticsFor
+    },
+    {
+      family: "place origin outside instance scope",
+      source: "nui 1\nmodule Part() {\n}\npoint Q = coordinate(x: 1, y: 1)\ngroup G {\n  instance A = Part()\n}\nlayout L {\n  place G::A(origin: Q, at: (0, 0))\n}",
+      code: "place-origin-outside-instance-scope",
+      parameters: { reference: "Q" },
+      fallback: "origin の点は配置対象インスタンスと同じスコープに宣言されていません: Q",
+      english: "Place origin point 'Q' must be declared in the same scope as the placed instance.",
+      japanese: "origin の点は配置対象インスタンスと同じスコープに宣言されていません: Q",
       diagnostics: automationDiagnosticsFor
     },
     {
