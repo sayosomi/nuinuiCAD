@@ -1502,28 +1502,37 @@ export const evaluateElements = (
           invalid(target, "evaluation-collection-index-unavailable");
           return null;
         }
-        const rows = forGroupGeneratedRows.filter((row) => row.templateElementId === target.templateElementId);
-        const expectedOccurrenceCount = forGroupExpectedOccurrenceCountByTemplateId.get(target.templateElementId);
-        const index = target.index
-          ? evaluateTypedExpression(target.index, scalarEnvironmentFor(sourceOrder))
-          : null;
-        if (index && index.status === "error") {
-          invalid(target, index.issueCode);
-          return null;
+        let elementId = target.index === null ? activeForGroupElementIdMap.get(target.templateElementId) : undefined;
+        if (elementId !== undefined) {
+          // The active frame is authoritative even when its drawable failed.
+          if (!computedGeometry.has(elementId)) {
+            invalid(target, "evaluation-collection-index-unavailable");
+            return null;
+          }
+        } else {
+          const rows = forGroupGeneratedRows.filter((row) => row.templateElementId === target.templateElementId);
+          const expectedOccurrenceCount = forGroupExpectedOccurrenceCountByTemplateId.get(target.templateElementId);
+          const index = target.index
+            ? evaluateTypedExpression(target.index, scalarEnvironmentFor(sourceOrder))
+            : null;
+          if (index && index.status === "error") {
+            invalid(target, index.issueCode);
+            return null;
+          }
+          const ordinal = index
+            ? index.value.kind === "number" && Number.isFinite(index.value.value) && Number.isInteger(index.value.value) && index.value.value >= 0
+              ? index.value.value
+              : null
+            : (expectedOccurrenceCount ?? rows.length) === 1 && rows.length === 1 ? 0 : null;
+          if (ordinal === null || ordinal >= rows.length) {
+            invalid(target, target.index ? "evaluation-collection-index-invalid" : "evaluation-collection-index-unavailable");
+            return null;
+          }
+          elementId = rows[ordinal]!.generatedElementId;
         }
-        const ordinal = index
-          ? index.value.kind === "number" && Number.isFinite(index.value.value) && Number.isInteger(index.value.value) && index.value.value >= 0
-            ? index.value.value
-            : null
-          : (expectedOccurrenceCount ?? rows.length) === 1 && rows.length === 1 ? 0 : null;
-        if (ordinal === null || ordinal >= rows.length) {
-          invalid(target, target.index ? "evaluation-collection-index-invalid" : "evaluation-collection-index-unavailable");
-          return null;
-        }
-        const row = rows[ordinal];
         return {
           kind: "drawable",
-          elementId: row!.generatedElementId,
+          elementId,
           geometryType: target.geometryType,
           ...(target.pointKey ? { pointKey: target.pointKey } : {}),
           ...(target.stagePath ? { stagePath: target.stagePath } : {})

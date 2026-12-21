@@ -24,6 +24,9 @@ collection members, and `#` for geometry attributes. For example,
 Module instance inside a Group. Optional member and geometry reads use
 `?.` and `?#` respectively. Generated drawable occurrences use an explicit
 zero-based suffix such as `Mark[1]` or `Mark[i]`.
+Within a range body, `line Copy = from(source: Mark)` can read a line
+already evaluated in that same iteration, directly or through a typed line
+alias. `Mark[0]` still explicitly selects the first occurrence.
 The suffix is an occurrence expression after the resolved source reference, not
 part of a qualified path; bare `Mark` is not allowed to silently choose
 occurrence zero when multiple loop occurrences are available. In `extract`

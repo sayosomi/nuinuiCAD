@@ -2199,45 +2199,53 @@ fn materialize_target(
             let Some(resolver) = resolver else {
                 return Err("evaluation-binding-unavailable".to_owned());
             };
-            let rows = state
-                .for_group_generated_rows
-                .iter()
-                .filter(|row| row.template_element_id == *template_element_id)
-                .collect::<Vec<_>>();
-            let ordinal = if let Some(index) = index.as_deref() {
-                match evaluate_document_typed_expression(
-                    index,
-                    resolver,
-                    state,
-                    current_source_order,
-                ) {
-                    ScalarEvaluation::Ok {
-                        value: ScalarValue::Number(value),
-                        ..
-                    } if value.is_finite() && value.fract() == 0.0 && value >= 0.0 => {
-                        value as usize
-                    }
-                    ScalarEvaluation::Error { issue_code, .. } => return Err(issue_code),
-                    ScalarEvaluation::Ok { .. } => {
-                        return Err("evaluation-collection-index-invalid".to_owned())
-                    }
-                }
-            } else if rows.len() == 1 {
-                0
+            let frame_element_id = if index.is_none() {
+                resolver.current_geometry_element_id(template_element_id)
             } else {
-                return Err("evaluation-collection-index-unavailable".to_owned());
+                None
             };
-            let row = rows
-                .get(ordinal)
-                .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
-            if !state
-                .computed_geometry
-                .contains_key(&row.generated_element_id)
-            {
+            let element_id = if let Some(frame_element_id) = frame_element_id {
+                frame_element_id
+            } else {
+                let rows = state
+                    .for_group_generated_rows
+                    .iter()
+                    .filter(|row| row.template_element_id == *template_element_id)
+                    .collect::<Vec<_>>();
+                let ordinal = if let Some(index) = index.as_deref() {
+                    match evaluate_document_typed_expression(
+                        index,
+                        resolver,
+                        state,
+                        current_source_order,
+                    ) {
+                        ScalarEvaluation::Ok {
+                            value: ScalarValue::Number(value),
+                            ..
+                        } if value.is_finite() && value.fract() == 0.0 && value >= 0.0 => {
+                            value as usize
+                        }
+                        ScalarEvaluation::Error { issue_code, .. } => return Err(issue_code),
+                        ScalarEvaluation::Ok { .. } => {
+                            return Err("evaluation-collection-index-invalid".to_owned())
+                        }
+                    }
+                } else if rows.len() == 1 {
+                    0
+                } else {
+                    return Err("evaluation-collection-index-unavailable".to_owned());
+                };
+                let row = rows
+                    .get(ordinal)
+                    .ok_or_else(|| "evaluation-collection-index-invalid".to_owned())?;
+                row.generated_element_id.clone()
+            };
+            // Do not fall back to a prior iteration if this frame's drawable failed.
+            if !state.computed_geometry.contains_key(&element_id) {
                 return Err("evaluation-collection-index-unavailable".to_owned());
             }
             Ok(vec![GeometryInputTarget::Drawable {
-                element_id: row.generated_element_id.clone(),
+                element_id,
                 geometry_type: geometry_type.clone(),
                 point_key: point_key.clone(),
                 stage_path: stage_path.clone(),
