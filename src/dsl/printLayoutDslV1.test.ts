@@ -405,6 +405,10 @@ describe("SAY-63 output layers DSL v1", () => {
     ["missing", "", "settings-missing-named-argument"],
     ["empty", "layers: []", "output-layers-empty"],
     ["empty entry", "layers: [, default]", "output-layers-entry-empty"],
+    ["whitespace-only list", "layers: [ ]", "output-layers-entry-empty"],
+    ["comma-only list", "layers: [, ]", "output-layers-entry-empty"],
+    ["empty middle entry", "layers: [default, , finished]", "output-layers-entry-empty"],
+    ["consecutive final separators", "layers: [default,, ]", "output-layers-entry-empty"],
     ["marked entry", "layers: [@finished]", "output-layers-entry-malformed"],
     ["indexed entry", "layers: [default[0]]", "output-layers-entry-malformed"],
     ["unresolved entry", "layers: [missing]", "output-layer-reference-undefined"],
@@ -422,6 +426,7 @@ describe("SAY-63 output layers DSL v1", () => {
     ].join("\n"));
     const diagnostics = compiled.diagnostics.filter((diagnostic) => diagnostic.code === code);
     expect(diagnostics).toHaveLength(2);
+    expect(new Set(diagnostics.map(diagnostic => diagnostic.line)).size).toBe(2);
   });
 
   it("retains source spans and declaration identity for output layer references", () => {
@@ -808,6 +813,33 @@ describe("#2257 public Module Layer output selection", () => {
     expect(() => buildOutputPlan({ compiledDocument: doc, output: forged, evaluation }))
       .toThrow("unresolved public ownership");
   });
+
+  it.each([["no final comma", ""], ["tight", ","], ["space", ", "], ["multiline", ",\n  "]] as const)(
+    "#2819 preserves print and SVG layer selection with %s",
+    (_case, ending) => {
+      const selected = "default, Seam, all Draft, Left::A.seam";
+      const compile = (suffix: string) => {
+        const text = source.replaceAll("[Left::A.seam, Right::B.seam]", `[${selected}${suffix}]`);
+        const compiled = compileWithStatementIds(text);
+        expect(compiled.diagnostics.filter(d => d.severity === "error")).toEqual([]);
+        if (!isLastGoodDslDocument(compiled)) throw new Error("expected a valid output-layer fixture");
+        const document = compiled.document;
+        const evaluation = evaluateElementsReference(document.elements, buildEvaluationOptions({
+          compiledDocument: compiled, evaluationLimitIndex: document.evaluationLimitIndex
+        }));
+        expect(evaluation.errors).toEqual([]);
+        return [document.printOutputs[2]!, document.svgOutputs[2]!].map(output => {
+          const references = output.layers.map(layer => text.slice(layer.sourceSpan.start, layer.sourceSpan.end));
+          expect(references).toEqual(["default", "Seam", "all Draft", "Left::A.seam"]);
+          expect(output.layers.at(-1)?.publicLayer).toMatchObject({ slotName: "seam" });
+          const plan = buildOutputPlan({ compiledDocument: compiled, output, evaluation });
+          expect(plan.drawables.map(item => item.name).sort()).toEqual(["Caller", "Helper", "Helper", "Outline", "Outline", "Stitch"]);
+          return { layers: output.layers.map(layer => ({ ...layer, sourceSpan: undefined })), plan };
+        });
+      };
+      expect(compile(ending)).toEqual(compile(""));
+    }
+  );
 
   it("#2310 keeps declared/overridden Canvas visibility out of the formal output plans", () => {
     const result = compileFreshCanonicalText(source.replace("  layer Seam", "  layer Seam(visible: false)")
