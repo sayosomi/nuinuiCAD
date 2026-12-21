@@ -23,6 +23,7 @@ export type { BezierHandleRole };
 
 export type CanvasFitDrawingPresentation = {
   elements: readonly CadElement[];
+  canvasBackground?: string;
   /** Current Canvas layer visibility projected for the same presentation. */
   canvasLayerPresentation?: CanvasLayerPresentation;
   /** False for the retained fallback frame, which keeps its earlier Fit behavior. */

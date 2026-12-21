@@ -188,3 +188,20 @@ it("#2416 requires exact background paint and winner on the inspection wire", ()
     expect(() => evaluationPayloadToResult(malformed)).toThrow(/resolution\.background/);
   }
 });
+
+it("keeps an auto-contrast recipe in the text backdrop slot only", () => {
+  const recipe = { kind: "autoContrast", foreground: "DMC300" } as const;
+  const payload = evaluationResultToPayload(evaluateElements([groupElement()], {
+    drawingModifiers: [{ name: "detail", background: recipe }]
+  }));
+  expect(evaluationPayloadToResult(JSON.parse(JSON.stringify(payload))).effectiveDrawingModifierResolutions?.get("group")?.background)
+    .toEqual({ value: recipe, winner: { ownerElementId: "group", modifierName: "detail" } });
+  const badFill = structuredClone(payload);
+  Object.assign(badFill.effectiveDrawingModifierResolutions![0]!.resolution.fill, { value: recipe });
+  expect(() => evaluationPayloadToResult(badFill)).toThrow(DrawingModifierInspectionDecodeError);
+  const badBackground = structuredClone(payload);
+  Object.assign(badBackground.effectiveDrawingModifierResolutions![0]!.resolution.background, {
+    value: { ...recipe, foreground: null }
+  });
+  expect(() => evaluationPayloadToResult(badBackground)).toThrow(DrawingModifierInspectionDecodeError);
+});

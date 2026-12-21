@@ -12,6 +12,7 @@ import {
 import type {
   CadElement,
   CadElementType,
+  DrawingModifierBackground,
   DrawingModifierFill,
   DrawingModifierDefinition,
   ElementId,
@@ -447,7 +448,7 @@ const serializeDrawingModifierProperties = (
     lineType?: string;
     color?: { kind: "themeRole"; role: string } | { kind: "fixed"; hex: string };
     fill?: DrawingModifierFill;
-    background?: DrawingModifierFill;
+    background?: DrawingModifierBackground;
     fillOpacity?: number;
   }
 ): string[] => {
@@ -468,7 +469,11 @@ const serializeDrawingModifierProperties = (
   };
   appendOptionalPaint("fill", properties.fill);
   if (properties.fillOpacity !== undefined) lines.push(`${DSL_INDENT}fillOpacity: ${properties.fillOpacity},`);
-  appendOptionalPaint("background", properties.background);
+  if (properties.background?.kind === "autoContrast") {
+    lines.push(`${DSL_INDENT}background: autoContrast(${JSON.stringify(properties.background.foreground)}),`);
+  } else {
+    appendOptionalPaint("background", properties.background);
+  }
   return lines;
 };
 

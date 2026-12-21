@@ -1,3 +1,4 @@
+import { resolveTextBackgroundPaint } from "../../src/model/textBackgroundPaint";
 import type { DslFixedColorResult } from "@nuinuicad/nui-language";
 import { canvasThemeColorForRole, type CanvasTheme } from "../../src/components/canvasTheme";
 import {
@@ -43,9 +44,10 @@ export const fixedColorContrastWarningsFor = ({
     const uses = fixedColor.contrastUses ?? [{ kind: "canvas" as const }];
     const lowContrast = uses.find(use => {
       let backdrop = backgroundColor;
-      if (use.kind === "text" && use.background.kind !== "none") {
-        const paint = use.background.kind === "fixed" ? use.background.hex
-          : theme ? canvasThemeColorForRole(theme, use.background.role) : undefined;
+      const effectivePaint = use.kind === "text" ? resolveTextBackgroundPaint(use.background, background) : undefined;
+      if (effectivePaint) {
+        const paint = effectivePaint.kind === "fixed" ? effectivePaint.hex
+          : theme ? canvasThemeColorForRole(theme, effectivePaint.role) : undefined;
         const color = paint ? parseCssColor(paint) : null;
         if (!color) return false;
         backdrop = compositeCssColorOver(color, backgroundColor);

@@ -3,14 +3,14 @@ import { modifierConstReference, parseModifierConstLiteral } from "./dslModifier
 import { resolveSourceLexicalDeclaration, sourceStyleIdentity } from "./sourceLexicalNamespaceIndex";
 import { isContainerElementType } from "../model/containers";
 import { effectiveDrawingModifierResolutionById } from "../model/elementActivity";
-import type { DrawingModifierFill } from "../types/geometry";
+import type { DrawingModifierBackground } from "../types/geometry";
 import { createModifierAuthoringIndex } from "./dslModifierAuthoringIndex";
 import type { CompiledDslDocument } from "./dslDocument";
 import type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";
 
 export type DslFixedColor = { red: number; green: number; blue: number; alpha: 1 };
 export type DslFixedColorRange = { from: number; to: number };
-type DslFixedColorUse = { kind: "canvas" } | { kind: "text"; name: string; background: DrawingModifierFill };
+type DslFixedColorUse = { kind: "canvas" } | { kind: "text"; name: string; background: DrawingModifierBackground };
 export type DslFixedColorResult = {
   color: DslFixedColor; hex: string; range: DslFixedColorRange;
   /** Canonical effective uses for the warning query only, not Source swatches. */

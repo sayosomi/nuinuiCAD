@@ -5,6 +5,7 @@ import { parseLocalLoopInspectionResult, parseModuleLoopInspectionBatchResult } 
 import { parseScalarInspectionResult } from "../scalars/scalarInspection";
 import type { ScalarInspectionResult } from "@nuinuicad/nui-language";
 import type {
+  DrawingModifierBackground,
   DrawingModifierFill,
   ComputedGeometry,
   DependencyError,
@@ -295,6 +296,10 @@ const parseEffectiveDrawingModifierResolutions = (
         `entry at index ${index}.resolution.background`,
         (nested) => {
           const path = `entry at index ${index}.resolution.background`;
+          if (isPlainObject(nested) && nested.kind === "autoContrast" &&
+              Object.keys(nested).length === 2 && typeof nested.foreground === "string") {
+            return { kind: "autoContrast", foreground: nested.foreground } satisfies DrawingModifierBackground;
+          }
           return parseModifierFill(nested, path) ?? failModifierInspection(`${path}.value must be an explicit paint or none`);
         }
       ) as EffectiveDrawingModifierResolution["background"]

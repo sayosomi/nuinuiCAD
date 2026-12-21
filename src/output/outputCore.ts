@@ -1,3 +1,4 @@
+import { resolveTextBackgroundPaint, WHITE_OUTPUT_BACKDROP } from "../model/textBackgroundPaint";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   DEFAULT_SOURCE_LAYER_ID, geometryValueOccurrenceKey, parseDslAuthoredGeometryOperandReference,
@@ -20,6 +21,7 @@ import type {
   ComputedPolyline,
   ComputedPoint,
   DrawingModifierFillColor,
+  DrawingModifierBackground,
   DrawingModifierStroke,
   ElementId,
   EvaluationResult,
@@ -648,7 +650,7 @@ const outputGeometryFor = (
   name: string,
   stroke: OutputStroke,
   fill: OutputFill | undefined,
-  backgroundPaint: DrawingModifierFillColor | undefined,
+  backgroundPaint: DrawingModifierBackground | undefined,
   transform: { origin: OutputPoint; at: OutputPoint; scale: number; angleDeg: number; mirror: boolean }
 ): OutputDrawable[] => {
   const finalStroke = { ...stroke };
@@ -678,7 +680,7 @@ const outputGeometryFor = (
     const authoredFontSizeMm = finitePositive(geometry.fontSize, `font size for ${elementId}`);
     const fontSizeMm = authoredFontSizeMm * transform.scale;
     const textLayout = resolveLogicalTextLayout(geometry.text, fontSizeMm);
-    const paint = backgroundPaint?.kind === "none" ? undefined : backgroundPaint;
+    const paint = resolveTextBackgroundPaint(backgroundPaint, WHITE_OUTPUT_BACKDROP);
     const background = paint ? textBackgroundBounds(textLayout) : undefined;
     const baselineOffset = fontSizeMm * TEXT_LAYOUT_ASCENT_EM;
     const authoredAnchor = pointOf(geometry.anchor);
@@ -1170,7 +1172,7 @@ const resolvedPlacement = (
   }
   orderedItems.sort((left, right) => compareAuthoredDrawingOrder(left.order, right.order));
   const eligibleItems: Array<
-    | { kind: "geometry"; geometry: ComputedGeometry; name: string; stroke: OutputStroke; fill: OutputFill | undefined; background?: DrawingModifierFillColor }
+    | { kind: "geometry"; geometry: ComputedGeometry; name: string; stroke: OutputStroke; fill: OutputFill | undefined; background?: DrawingModifierBackground }
     | { kind: "mirrorCopy"; ownerId: ElementId; name: string; stroke: OutputStroke; fill?: OutputFill; segments: OutputPathSegment[] }
   > = [];
   for (const item of orderedItems) {

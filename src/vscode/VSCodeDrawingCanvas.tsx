@@ -2231,9 +2231,11 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         evaluation: pick ? pickFitEvaluation : commandId === "fitDrawing" ? canvasPresentation.renderEvaluation : evaluation,
         ...(commandId === "fitDrawing" ? {
           getCanvasFitDrawingPresentation: () => pick ? ({
-            elements: pickElements
+            elements: pickElements,
+            canvasBackground: canvasTheme.background
           }) : ({
             elements: canvasPresentation.elements,
+            canvasBackground: canvasTheme.background,
             includeMirrorPreviews: canvasPresentation.hasCoherentSnapshot && !canvasPresentation.isPinned &&
               evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, presentationCompiledDocumentRevision),
             canvasLayerPresentation
@@ -2245,7 +2247,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         focusCanvas: () => canvasFocusRef.current?.focus()
       });
       canvasFocusRef.current?.focus();
-    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, evaluation, presentationCompiledDocumentRevision, referencePickCandidateSnapshot, referencePickLayerPresentation, referencePickSession]);
+    }, [canvasFocusRef, canvasLayerPresentation, canvasPresentation, canvasTheme.background, evaluation, presentationCompiledDocumentRevision, referencePickCandidateSnapshot, referencePickLayerPresentation, referencePickSession]);
 
     const executeRibbonCommand = useCallback((item: CommandRibbonPresentationActionItem) => {
       const currentUiState = useCadUiStore.getState();

@@ -1,5 +1,6 @@
 import type { ScalarExpressionType } from "../scalars/types";
 import type {
+  DrawingModifierBackground,
   DrawingModifierFill,
   DrawingModifierStrokeColor,
   DrawingModifierStrokeStyle,
@@ -38,7 +39,7 @@ export type EffectiveDrawingModifierResolution = {
   color: DrawingModifierPropertyResolution<DrawingModifierStrokeColor>;
   fill: DrawingModifierPropertyResolution<DrawingModifierFill | null>;
   fillOpacity: DrawingModifierPropertyResolution<number>;
-  background: DrawingModifierPropertyResolution<DrawingModifierFill>;
+  background: DrawingModifierPropertyResolution<DrawingModifierBackground>;
 };
 
 /** The authored Style read schema, independent of rendering and paint eligibility. */

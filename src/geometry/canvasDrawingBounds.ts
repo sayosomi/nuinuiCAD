@@ -1,3 +1,5 @@
+import { resolveTextBackgroundPaint } from "../model/textBackgroundPaint";
+import { LEGACY_CANVAS_THEME } from "../components/canvasTheme";
 import { effectiveVisibleElementIds } from "@nuinuicad/nui-language";
 import { isContainerElement } from "@nuinuicad/nui-language";
 import { runtimeOnlyElementTypes } from "../types/geometry";
@@ -293,11 +295,12 @@ export const canvasDrawablePresentationElementIds = (input: CanvasPresentationEl
 /** Normal Canvas Fit includes rendered occurrences without making them selectable. */
 export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibilityInput & {
   showCanvasFills?: boolean;
+  canvasBackground?: string;
   includeMirrorPreviews?: boolean;
 }): CanvasDrawingBounds | null => {
   const { elementById, presentedIds, visibleIds } = resolvedCanvasDrawablePresentation(input);
   let bounds = canvasDrawingBoundsForVisibleIds({
-    evaluation: input.evaluation, visibleIds, elementById, includeTextBackground: true
+    evaluation: input.evaluation, visibleIds, elementById, includeTextBackground: true, canvasBackground: input.canvasBackground
   });
   if (input.includeMirrorPreviews === false) return bounds;
   for (const [id, preview] of input.evaluation.mirrorCopyPreviews ?? []) {
@@ -312,11 +315,13 @@ export const currentCanvasFitDrawingBounds = (input: CanvasPresentationEligibili
 export const visibleCanvasDrawingBounds = ({
   elements,
   evaluation,
-  canvasLayerPresentation
+  canvasLayerPresentation,
+  canvasBackground
 }: {
   elements: readonly CadElement[];
   evaluation: EvaluationResult;
   canvasLayerPresentation?: CanvasLayerPresentation;
+  canvasBackground?: string;
 }): CanvasDrawingBounds | null => {
   const visibleIds = effectiveCanvasVisibleElementIds({
     elements,
@@ -328,7 +333,8 @@ export const visibleCanvasDrawingBounds = ({
     evaluation,
     visibleIds,
     elementById,
-    includeTextBackground: true
+    includeTextBackground: true,
+    canvasBackground
   });
 };
 
@@ -337,13 +343,15 @@ export const canvasDrawingBoundsForVisibleIds = ({
   visibleIds,
   elementById,
   targetElementId,
-  includeTextBackground = false
+  includeTextBackground = false,
+  canvasBackground = LEGACY_CANVAS_THEME.background
 }: {
   evaluation: EvaluationResult;
   visibleIds: ReadonlySet<string>;
   elementById: ReadonlyMap<string, CadElement>;
   targetElementId?: string;
   includeTextBackground?: boolean;
+  canvasBackground?: string;
 }): CanvasDrawingBounds | null => {
   let bounds: MutableBounds = null;
   const styles = includeTextBackground ? effectiveDrawingModifierResolutionsFromResult(evaluation) : undefined;
@@ -385,8 +393,8 @@ export const canvasDrawingBoundsForVisibleIds = ({
         for (const corner of rotatedTextBlockOffsets(extent, angle)) {
           bounds = includePoint(bounds, geometry.anchor.x + corner.x, geometry.anchor.y + corner.y);
         }
-        const background = styles?.get(geometry.elementId)?.background?.value;
-        const rect = background && background.kind !== "none" ? textBackgroundBounds(extent) : undefined;
+        const background = resolveTextBackgroundPaint(styles?.get(geometry.elementId)?.background?.value, canvasBackground);
+        const rect = background ? textBackgroundBounds(extent) : undefined;
         if (rect) {
           for (const x of [rect.minX, rect.maxX]) for (const y of [rect.minY, rect.maxY]) {
             const corner = rotateTextLayoutOffset({ x, y }, angle);

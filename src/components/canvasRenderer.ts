@@ -1,3 +1,4 @@
+import { resolveTextBackgroundPaint } from "../model/textBackgroundPaint";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { CanvasViewport } from "../state/cadUiStore";
 import type {
@@ -580,9 +581,11 @@ export const renderCanvasGeometry = ({
     ctx.textBaseline = "alphabetic";
     ctx.lineWidth = 3;
     ctx.strokeStyle = canvasTheme.background;
-    const background = effectiveDrawingModifierResolutions?.get(text.elementId)?.background?.value;
+    const background = resolveTextBackgroundPaint(
+      effectiveDrawingModifierResolutions?.get(text.elementId)?.background?.value, canvasTheme.background
+    );
     let paintedBackdrop = false;
-    if (background && background.kind !== "none") {
+    if (background) {
       const bounds = textBackgroundBounds(resolveLogicalTextLayout(text.text, fontSizePx));
       if (bounds) {
         ctx.save();

@@ -1323,7 +1323,10 @@ it("#2445 paints an authored foreground line after an earlier polyline even with
   expect(snapshots.map(call => call.strokeStyle)).toEqual(["#0000ff", "#ff0000"]);
 });
 
-it("#2416 paints only the visible ordinary label background in authored order and shares its transform", () => {
+it.each([
+  [{ kind: "fixed", hex: "#333333" }, "#333333"],
+  [{ kind: "autoContrast", foreground: "#F2D8BE" }, "#222222"]
+] as const)("paints only the visible label backdrop %j in authored order and shares its transform", (backdrop, expectedColor) => {
   const { ctx } = strokeContext();
   const events: Array<readonly unknown[]> = [];
   let paint: string | CanvasGradient | CanvasPattern = "";
@@ -1341,7 +1344,6 @@ it("#2416 paints only the visible ordinary label background in authored order an
     screen: { x, y:20 }, fontSizePx:4
   });
   const painted = text("label","AB\n日本",10), empty = text("empty","\n",40), clear = text("clear","C",60);
-  const backdrop = { kind:"fixed" as const, hex:"#333333" };
   const styles = effectiveDrawingModifierResolutionById([
     {id:"label",type:"text",activity:"visible",modifierNames:["Backdrop"]},
     {id:"empty",type:"text",activity:"visible",modifierNames:["Backdrop"]},
@@ -1363,13 +1365,13 @@ it("#2416 paints only the visible ordinary label background in authored order an
   });
   expect(events.filter(event => event[0] === "rect")).toEqual([
     ["rect", LEGACY_CANVAS_THEME.background, 0, 0, 100, 100],
-    ["rect", "#333333", -1, -1, 10, 10.8]
+    ["rect", expectedColor, -1, -1, 10, 10.8]
   ]);
   expect(ctx.strokeText).not.toHaveBeenCalledWith("AB", 0, expect.any(Number));
   expect(ctx.strokeText).not.toHaveBeenCalledWith("日本", 0, expect.any(Number));
   expect(ctx.strokeText).toHaveBeenCalledWith("C", 0, expect.any(Number));
   expect(events.slice(1,7)).toEqual([
-    ["translate",10,20], ["rotate",-Math.PI/2], ["rect","#333333",-1,-1,10,10.8],
+    ["translate",10,20], ["rotate",-Math.PI/2], ["rect",expectedColor,-1,-1,10,10.8],
     ["text",LEGACY_CANVAS_THEME.foreground,"AB",0,3.2],
     ["text",LEGACY_CANVAS_THEME.foreground,"日本",0,8],
     ["line"]
