@@ -36031,14 +36031,23 @@ describe("#2570 S2b2 registered mutation contract", () => {
         await emit({...accepted,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
         await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:fill}]));
         expect(doc.getText()).toBe(full);
-        const result = await vi.waitFor(async ()=>{
-          const compiled = (await host.languageSemanticSnapshotFor(nativeDoc))?.compiled;
-          if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source!==full) throw Error("Expected restored full stage");
-          const evaluated = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
-            buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
-          return {compiled,evaluated};
+        // Poll for publication of the edited Source, not for the duration of
+        // the subsequent native geometry query. A slow query must run once.
+        await vi.waitFor(() => {
+          const current = host.diagnosticsStateFor(nativeDoc);
+          if (current.status !== "current" || current.owner !== "multi-document" ||
+              current.documentVersion !== doc.version || current.snapshot.graph.rootSource.normalizedSource !== full) {
+            throw Error("Expected the exact committed Source to be current");
+          }
         });
-        const {compiled,evaluated: actual}=result;
+        const semantic = await host.languageSemanticSnapshotFor(nativeDoc);
+        const compiled = semantic?.compiled;
+        expect(semantic).toMatchObject({ documentVersion: doc.version, sourceText: full });
+        if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== full) {
+          throw Error("Expected restored full stage");
+        }
+        const actual = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
         expect(actual.errors).toEqual([]);
         const point = (name: string) => actual.computedGeometry.get(compiled.document.elements.find(el=>el.name===name)!.id);
         expect(point("Prior")).toMatchObject({x:12,y:0});
