@@ -11,6 +11,7 @@ import {
   queryDslSelectedLegacyNumericEvaluationResult,
   queryDslTransformationNumericEvaluationResult,
   queryDslEvaluationResult,
+  queryDslGeneratedOuterConstEvaluationResult,
   queryDslLocalRangeInspectionSite,
   queryDslDrawableEvaluationResult,
   queryDslDirectConstructionEvaluationResult,
@@ -34,6 +35,7 @@ import {
 import { directConstructionEvaluationResultRows, drawableEvaluationResultRows, geometryLengthKindFor, immutablePointEvaluationResultRows, ordinaryLineOperandEvaluationResultRows, materializedLinearOperandEvaluationResultRows, materializedPointOperandEvaluationResultRows, segmentPointOperandEvaluationResultRows, type DrawableResultRow, type GeometryLengthKind } from "../../src/geometry/geometryEvaluationResultPresentation";
 import { sameScalarInspectionSelector } from "../../src/scalars/scalarInspection";
 import { nativeCreateQuickPick } from "./nativeQuickInput";
+import { forGroupGeneratedElementId } from "../../src/geometry/forGroupExpansion";
 import { createNuiRuntimeEvaluationService, sameSelectedModuleInstances, type NuiRuntimeEvaluationServiceDependencies,
   type NuiRuntimeEvaluationSnapshot } from "./runtimeEvaluationService";
 import { normalizedSourceFor } from "./sourceOffsetAdapter";
@@ -596,13 +598,16 @@ export const registerVscodeShowEvaluationResultFeature = ({
         propertyBindingOccurrenceKey(requestedGenerated.ownerStatementIndex, key)))
       ? generatedOwner.min + 0 : undefined;
     const generatedSelector = singletonBinder !== undefined ? requestedGenerated : undefined;
+    const generatedOuterConst = higherPriorityTarget || legacy || graph || generatedSelector ? null :
+      queryDslGeneratedOuterConstEvaluationResult(semantic, caret);
     const target = higherPriorityTarget ?? (legacy ? { kind: "drawableLegacyNumeric" as const, value: legacy }
+      : generatedOuterConst ? { kind: "generatedOuterConst" as const, value: generatedOuterConst }
       : generated && generatedSelector ? { kind: "generatedLegacyRange" as const, value: generated } : null);
     if (!target) return setReason(text.unsupported);
     const geometryTarget = target.kind === "namedDrawable" || target.kind === "immutablePoint" || target.kind === "materializedOperand" || target.kind === "directConstruction" || target.kind === "ordinaryOperand";
     const loop = target.kind === "localRange" ? localLoopInspectionSelectorFor(target.value) : undefined;
     const allowRustFallback = !graph && !geometryTarget && target.kind !== "transformationNumeric" &&
-      target.kind !== "drawableLegacyNumeric" && !generatedSelector && !loop && !batch;
+      target.kind !== "drawableLegacyNumeric" && target.kind !== "generatedOuterConst" && !generatedSelector && !loop && !batch;
     const selector = geometryTarget || target.kind === "localRange" || target.kind === "moduleLoopBatch" ||
       target.kind === "generatedLegacyRange" ? undefined : target.value.selector;
     const selectedModuleInstanceIds = target.kind === "declaration" ? target.value.selectedModuleInstanceIds : undefined;
@@ -632,6 +637,19 @@ export const registerVscodeShowEvaluationResultFeature = ({
     const evaluated = await active.result;
     if (!selectionIsCurrent() || !proofIsCurrent(proof)) return close();
     if (!evaluated || !snapshotMatches(proof, evaluated)) return setReason(text.noValue);
+    if (target.kind === "generatedOuterConst") {
+      // The authored occurrence proves a single immutable root binding.
+      // Require a committed generated point too, without enumerating or
+      // selecting an iteration, and read the same evaluation's binding.
+      const occurrence = forGroupGeneratedElementId({
+        forGroupId: target.value.forGroupElementId, templateElementId: target.value.templateElementId, iterationIndex: 0
+      });
+      if (evaluated.evaluation.errors.length || evaluated.evaluation.computedGeometry.get(occurrence)?.kind !== "point") {
+        return setReason(text.noValue);
+      }
+      const value = readDslEvaluationResult(target.value, evaluated.evaluation);
+      return value?.kind === "number" ? setResults([successRowFor(value, { expression: target.value.expression })]) : setReason(text.noValue);
+    }
     if (target.kind === "generatedLegacyRange") {
       const result = evaluated.evaluation.generatedLegacyRangeInspectionResult;
       if (!result || result.status !== "complete" || !sameGeneratedLegacyRangeSelector(generatedSelector, result.selector) ||
