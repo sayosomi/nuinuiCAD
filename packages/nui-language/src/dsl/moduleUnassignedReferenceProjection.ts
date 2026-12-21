@@ -41,6 +41,30 @@ const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
   return result;
 };
 
+/** Projection may hide a real inter-statement cycle by deleting all its
+ * statements. Check the authored graph before deletion, without omission
+ * links and without interpreting same-statement stage edges as recursion. */
+const hasDraftDependencyCycle = (excluded: ReadonlySet<string>, consumers: ReadonlyMap<string, ReadonlySet<string>>) => {
+  const incoming = new Map([...excluded].map(id => [id, 0]));
+  for (const producer of excluded) {
+    for (const consumer of consumers.get(producer) ?? []) {
+      const count = incoming.get(consumer);
+      if (consumer !== producer && count !== undefined) incoming.set(consumer, count + 1);
+    }
+  }
+  const ready = [...excluded].filter(id => incoming.get(id) === 0);
+  for (let index = 0; index < ready.length; index++) {
+    const producer = ready[index]!;
+    for (const consumer of consumers.get(producer) ?? []) {
+      const count = incoming.get(consumer);
+      if (consumer === producer || count === undefined) continue;
+      incoming.set(consumer, count - 1);
+      if (count === 1) ready.push(consumer);
+    }
+  }
+  return ready.length !== excluded.size;
+};
+
 type ScalarClosure = {
   definitionId: string;
   readerId: string;
@@ -375,11 +399,14 @@ export const projectGraphUnassignedReferenceDraft = (
   // A reached copy consumes its authored inputs once and publishes all
   // parts together. If any canonical member enters the closure, omit the
   // head and all its siblings; independent same-named heads have other IDs.
+  const copyOmissions = new Map<string, readonly string[]>();
   for (const { id, members } of copyOwners.values()) {
-    for (const member of members) {
-      link(id, member);
-      link(member, id);
-    }
+    copyOmissions.set(id, members);
+    for (const member of members) copyOmissions.set(member, [id]);
+  }
+  function* downstreamForOmission(producer: string) {
+    yield* consumers.get(producer) ?? [];
+    yield* copyOmissions.get(producer) ?? [];
   }
 
   for (const {id,members} of extractOwners.values()) for (const member of members) link(id,member);
@@ -390,7 +417,7 @@ export const projectGraphUnassignedReferenceDraft = (
     const reach = (seed: string) => {
       const closure = new Set([seed]);
       for (const producer of closure) {
-        for (const consumer of consumers.get(producer) ?? []) closure.add(consumer);
+        for (const consumer of downstreamForOmission(producer)) closure.add(consumer);
       }
       return closure;
     };
@@ -483,7 +510,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const excluded = seeds;
   const queue = [...seeds];
   for (let cursor = 0; cursor < queue.length; cursor += 1) {
-    for (const consumer of consumers.get(queue[cursor]!) ?? []) {
+    for (const consumer of downstreamForOmission(queue[cursor]!)) {
       if (!consumer) return;
       if (!excluded.has(consumer)) {
         excluded.add(consumer);
@@ -491,6 +518,8 @@ export const projectGraphUnassignedReferenceDraft = (
       }
     }
   }
+  if (ordinarySeedDefinitions.size && [...copyOwners].some(([index, copy]) =>
+      !copySeeds.has(index) && excluded.has(copy.id)) && hasDraftDependencyCycle(excluded, consumers)) return;
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
   const indexById = root.statementMap.statementIndexByStatementId;
   if (!indexById) return;

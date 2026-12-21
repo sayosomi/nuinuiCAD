@@ -34553,8 +34553,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     { name: "offset source", seed: "point Draft = offset(from: <?>, dx: 3, dy: 0)",
       pivot: "Draft", line: "Independent", picks: [["from", "A"]], firstX: 9 },
     { name: "segment used as a part", seed: "line Draft = segment(start: <?>, end: B)",
+      pivot: "A", line: "Draft", picks: [["start", "A"]], firstX: 12 },
+    { name: "a valid independent part read by the source of another part",
+      seed: "line Draft = segment(start: <?>, end: Copy.First)",
       pivot: "A", line: "Draft", picks: [["start", "A"]], firstX: 12 }
-  ] as const)("#2856 keeps independent geometry while filling $name", async ({seed, pivot, line, picks, firstX}) => {
+  ] as const)("#2856 keeps independent geometry while filling $name", async ({name, seed, pivot, line, picks, firstX}) => {
     const source = downstreamCopySource(seed, pivot, line);
     const first = source.indexOf(`${picks[0][0]}: <?>`) + picks[0][0].length + 2;
     await setupNative(source, first, "<?>", async rig => {
@@ -34617,7 +34620,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expectIndependent(shapes);
       expect(shapes.get("First")).toMatchObject({ x: firstX, y: 3 });
       expect(shapes.get("Second")).toMatchObject({ x: firstX + 6, y: 3 });
-      expect(shapes.get("Span")).toMatchObject({ start: { x: firstX, y: 3 }, end: { x: firstX + 6, y: 3 } });
+      const spanEnd = name === "a valid independent part read by the source of another part"
+        ? { x: 24, y: 6 } : { x: firstX + 6, y: 3 };
+      expect(shapes.get("Span")).toMatchObject({ start: { x: firstX, y: 3 }, end: spanEnd });
       expect(shapes.get("FromCopy")).toMatchObject({ x: firstX, y: 3 });
       for (const prior of draftInputs.reverse()) {
         await rig.undo();
@@ -34646,6 +34651,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await rig.emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
       }
       await retired;
+      expect(rig.patches).toEqual([]);
+      expect(rig.doc.getText()).toBe(source);
+    }, undefined, undefined, downstreamCopyLibrary);
+  });
+
+  it("#2856 preserves rejection when an upstream line reads the copy that consumes it", async () => {
+    const source = downstreamCopySource("line Draft = segment(start: <?>, end: Copy.Span#end)", "A", "Draft");
+    await setupNative(source, "start", "<?>", async rig => {
+      const current = await rig.host.unassignedReferencePickSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument, rig.proof.to);
+      expect(current?.compiled.unassignedReferenceDraft).toBeUndefined();
+      await rig.run();
+      expect(rig.replies().some(reply => reply.type === "referencePickStartRequest" && reply.graphSnapshot)).toBe(false);
       expect(rig.patches).toEqual([]);
       expect(rig.doc.getText()).toBe(source);
     }, undefined, undefined, downstreamCopyLibrary);
