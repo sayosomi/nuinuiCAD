@@ -1,3 +1,4 @@
+import { projectMixedPolarDrag } from "../model/mixedPolarDrag";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
 import type {
@@ -186,6 +187,7 @@ type PointDragState = DragBase & {
   zoom: number;
   originWorldPoint: CanvasWorldPoint | null;
   dragActivated: boolean;
+  mixedPolar?: CanvasPointDragAction["mixedPolar"];
   retainSelectionOnCommit?: boolean;
   overlapCandidates?: CanvasIdentityCandidate[];
   overlapSelectionBefore?: SelectionSnapshot;
@@ -371,6 +373,10 @@ const projectedPointForDrag = (action: CanvasPointDragAction) => {
   const original = baseEvaluation?.computedGeometry.get(elementId);
   const element = baseElements.find((candidate) => candidate.id === elementId);
   if (original?.kind !== "point" || !element || !baseEvaluation) return null;
+  if (action.mixedPolar) {
+    const projected = projectMixedPolarDrag(action.mixedPolar, dx, dy);
+    return projected ? { ...original, ...projected.point } : original;
+  }
   if (element.type === "divisionPoint") {
     const next = movePointElementByDeltaInElements(baseElements, elementId, action)
       ?.find((candidate) => candidate.id === elementId);
@@ -1633,7 +1639,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       screenDx: drag.lastClientX - drag.startClientX,
       screenDy: drag.lastClientY - drag.startClientY,
       zoom: drag.zoom,
-      shiftKey: shiftKeyRef.current,
+      shiftKey: !drag.mixedPolar && shiftKeyRef.current,
       snapEnabled: canvasGridSettings.snapEnabled,
       spacingMm: canvasGridSettings.spacingMm
     });
@@ -1641,6 +1647,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       elementId: drag.elementId,
       dx: worldDelta.dx,
       dy: worldDelta.dy,
+      mixedPolar: drag.mixedPolar,
       angleLocked: false,
       distanceLocked: false,
       commitMode: "preview",
@@ -1653,7 +1660,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         return;
       }
       setVisualDragAction({ ...action, baseEvaluation: drag.visualBaseEvaluation });
-      if (!cancelHostDragPreview) return;
+      if (drag.mixedPolar || !cancelHostDragPreview) return;
     }
     const result = hostAdapter.movePointElementByDelta(action);
     if (isRejectedDocumentMutation(result)) cancelGeometryDrag(drag.pointerId);
@@ -3015,6 +3022,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const retainSelectionOnCommit = showCanvasDraggableTargets && selectionMode === "replace" &&
       !intent.modifiers.altKey && draggablePointIds?.has(elementId) === true;
     const dragBase = currentDocumentDragBase();
+    const dragElement = dragBase.baseElements.find(element => element.id === elementId);
+    const mixedPolar = dragElement && hostAdapter.mixedPolarDragFor?.(dragElement);
+    if (mixedPolar === null || (mixedPolar && !dragBase.baseEvaluation)) {
+      scheduleEditorFocus(intent.pointerId, intent.pointerReleased);
+      return;
+    }
     const originWorldPoint = pointWorldPositionFor(evaluation, elementId) ??
       pointWorldPositionFor(dragBase.baseEvaluation, elementId);
     if (intent.pointerReleased) {
@@ -3024,7 +3037,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           screenDx: intent.latest.clientX - intent.start.clientX,
           screenDy: intent.latest.clientY - intent.start.clientY,
           zoom: canvasViewport.zoom,
-          shiftKey: intent.modifiers.shiftKey,
+          shiftKey: !mixedPolar && intent.modifiers.shiftKey,
           snapEnabled: canvasGridSettings.snapEnabled,
           spacingMm: canvasGridSettings.spacingMm
         });
@@ -3035,6 +3048,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           elementId,
           dx: worldDelta.dx,
           dy: worldDelta.dy,
+          mixedPolar,
           angleLocked: false,
           distanceLocked: false,
           commitMode: "commit",
@@ -3057,6 +3071,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       zoom: canvasViewport.zoom,
       originWorldPoint,
       dragActivated: false,
+      mixedPolar,
       ...(retainSelectionOnCommit ? { retainSelectionOnCommit: true } : {}),
       ...dragBase,
       ...(identityCandidates.length > 1 && isPointCandidate && overlapSelectionBefore ? {
@@ -3065,7 +3080,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         overlapSelectionMode: selectionMode
       } : {})
     };
-    setPointDragFeedback({
+    setPointDragFeedback(mixedPolar ? null : {
       origin: screen,
       current: screen,
       shiftKey: shiftKeyRef.current
@@ -3344,7 +3359,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       screenDx,
       screenDy,
       zoom: drag.zoom,
-      shiftKey: shiftKeyRef.current,
+      shiftKey: !drag.mixedPolar && shiftKeyRef.current,
       snapEnabled: canvasGridSettings.snapEnabled,
       spacingMm: canvasGridSettings.spacingMm
     });
@@ -3354,6 +3369,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         elementId: drag.elementId,
         dx: worldDelta.dx,
         dy: worldDelta.dy,
+        mixedPolar: drag.mixedPolar,
         angleLocked: false,
         distanceLocked: false,
         commitMode: "commit",

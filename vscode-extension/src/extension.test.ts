@@ -3439,6 +3439,7 @@ describe("VS Code production document lifecycle", () => {
     snapshotMissingCaret?: typeof missingCaretCases[number];
     reuseInactiveDefinitionTab?: boolean;
     f12LayerReceiptProbe?: "unchanged" | "hide";
+    auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance";
     publicExampleCopy?: true;
     publicGeneratedPath?: "segment" | "bezier";
     generatedPathOutsideContract?: "derived source" | "deep instance";
@@ -3468,6 +3469,7 @@ describe("VS Code production document lifecycle", () => {
       publicEndpointProbe: index === 1 ? "end" as const : "start" as const, imported: true, generated: false,
       identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
+    ...(["root-angle","group-angle","root-distance","group-distance","local-root-angle","local-root-distance","local-const-angle","local-const-distance","local-group-angle","local-group-distance","center-distance","stale-angle","stale-dependency-angle", "local-both-literals", "local-tilted-angle", "local-both-bound", "local-snap-angle", "local-coincident-heading", "local-downward-angle", "local-curve-distance"] as const).map(auditPolar=>({name:"#2726 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
       name: `#2701 actual Example tail ${exampleCopyProbe}`, exampleCopyProbe, imported: !exampleCopyProbe.startsWith("local-"),
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
@@ -3545,7 +3547,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, auditPolar, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3581,7 +3583,26 @@ describe("VS Code production document lifecycle", () => {
     ] : [];
     const localExampleCopy = publicExampleLocal || exampleCopyProbe?.startsWith("local-");
     const draftLayerProbe = typeof layerViewProbe === "string" && layerViewProbe.startsWith("draftRetention");
-    const source = layerViewProbe ? [
+    const groupPolar = auditPolar?.includes("group");
+    const literalPolar = auditPolar === "local-both-literals";
+    const tiltedPolar = auditPolar === "local-tilted-angle" || auditPolar === "local-downward-angle";
+    const polarDirection = auditPolar === "local-downward-angle" ? -1 : 1;
+    const heading = tiltedPolar ? `point Heading = coordinate(x:0,y:${40 * polarDirection})`
+      : auditPolar === "local-coincident-heading" ? "point Heading = coordinate(x:0,y:0)" : "point Heading = coordinate(x:40,y:0)";
+    const guide = auditPolar === "local-curve-distance"
+      ? "curve Guide = bezier(start:(-20,20), end:(-10,20), startAngle:0, startLength:2, endAngle:0, endLength:2)"
+      : "line Guide = segment(start:(-20,20),end:(-10,20))";
+    const fullyBoundPolar = auditPolar === "local-both-bound";
+    const constPolar = auditPolar?.includes("const");
+    const boundDistance = auditPolar?.endsWith("distance");
+    const source = auditPolar ? [
+      "nui 1", ...(imported ? ['import "./library.nui" as lib', "instance N = lib::M(y:70)"] : []),
+      ...(groupPolar ? ["group G {"] : []), "point O = coordinate(x:0,y:0)", heading,
+      ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"] : boundDistance ? [guide] : []),
+      fullyBoundPolar ? "point P = polar(from: O, angle: A, distance: D) // fixed bytes" :
+      boundDistance ? `point P = polar(from: O, angle: 0, distance: ${constPolar ? "K" : "Guide#length"}) // fixed bytes`
+      : `point P = polar(from: O, angle: ${literalPolar ? "0" : constPolar ? "K" : "angle(O, Heading)"}, distance: 10) // fixed bytes`,
+      "point Follower = offset(from: P, dx:23, dy:21)", ...(groupPolar ? ["}"] : []), ""].join("\n") : layerViewProbe ? [
       "nui 1", 'import "./library.nui" as lib', "instance A = lib::M(y:0)", "instance B = lib::M(y:20)",
       "layer A.Guide(visible:false)", "point Base = coordinate(x:0,y:40)",
       ...(draftLayerProbe ? [
@@ -3787,6 +3808,7 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(document);
       mocks.evaluateRust = evaluate;
       mocks.writeReferenceClipboard.mockClear();
+      if (auditPolar) mocks.canvasGridSettings = { snapEnabled: auditPolar === "local-snap-angle" };
       copyTestReferenceRoles.staged = true;
       setup(false, editor, [document], undefined,
         () => { registry.start(); graphHost.start(); },
@@ -3795,7 +3817,7 @@ describe("VS Code production document lifecycle", () => {
           activate(context, focus, registry);
         });
       panel = openPanelFor(editor);
-      if (emptyCopyProbe || layerViewProbe === "draftRetentionModule") {
+      if (emptyCopyProbe || auditPolar || layerViewProbe === "draftRetentionModule") {
         const rawText = document.getText;
         document.getText = (range?: vscode.Range) => range
           ? rawText().slice(document.offsetAt(range.start), document.offsetAt(range.end)) : rawText();
@@ -5326,6 +5348,84 @@ describe("VS Code production document lifecycle", () => {
           mocks.historyActiveGroupOverride = previousActiveGroup;
           mocks.tabGroupsForDefinition = previousGroups;
         }
+        return;
+      }
+      if (auditPolar) {
+        type RenderedPoint = Extract<EvaluationPayload["computedGeometry"][number], { kind: "point" }>;
+        const geometry = (name: string, x = 10) => toView.filter(m => m.type === "rustEvaluationResponse")
+          .flatMap(m => (m.payload as EvaluationPayload).computedGeometry)
+          .findLast((g): g is RenderedPoint => g.kind === "point" && g.name === name && Math.abs(g.x - x) < 1e-8);
+        await vi.waitFor(() => expect(geometry("P", tiltedPolar ? 0 : 10)).toBeDefined(), { timeout: 3000 });
+        await vi.waitFor(() => expect(toHost.some(m=>m.type==="canvasFrameDrawn")).toBe(true));
+        const screenFor = (x:number,y:number) => worldToScreen({x,y},{width:500,height:400},useCadUiStore.getState().canvasViewport);
+        const center = auditPolar === "center-distance";
+        const start = tiltedPolar ? screenFor(0, 10 * polarDirection) : screenFor(10, 0);
+        const target = center ? screenFor(0, 0) : screenFor(19, 14 * polarDirection);
+        await act(async () => { fireEvent.pointerDown(viewport,{button:0,buttons:1,clientX:start.x,clientY:start.y,pointerId:2726}); });
+        await act(async () => { fireEvent.pointerMove(viewport,{button:0,buttons:1,clientX:target.x,clientY:target.y,pointerId:2726}); });
+        expect(editor.edit).not.toHaveBeenCalled();
+        if (auditPolar === "local-snap-angle") {
+          await act(async () => { fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:target.x,clientY:target.y,pointerId:2726}); });
+          await settleDeliveredTransport();
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(toHost.some(m => m.type === "canvasCommit")).toBe(false);
+          expect(document.getText()).toBe(source);
+          return;
+        }
+        const x = tiltedPolar ? 0 : center || fullyBoundPolar ? 10 : boundDistance ? 190/Math.hypot(19,14) : 19;
+        const y = tiltedPolar || literalPolar ? 14 * polarDirection :
+          center || fullyBoundPolar ? 0 : boundDistance ? 140 / Math.hypot(19, 14) : 0;
+        const expectedPreview = screenFor(x,y);
+        await vi.waitFor(() => {
+          const marker = mounted!.container.querySelector(".overlay-selected-point-glow");
+          expect(Number(marker?.getAttribute("cx"))).toBeCloseTo(expectedPreview.x, 6);
+          expect(Number(marker?.getAttribute("cy"))).toBeCloseTo(expectedPreview.y, 6);
+        },{timeout:1200});
+        const staleBytes = source + "// newer Source while pointer is down\n";
+        if (auditPolar === "stale-dependency-angle") await writeFile(libraryPath, library + "// changed saved bytes\n");
+        if (auditPolar === "stale-angle") {
+          await act(async () => { document.setSourceText(staleBytes); document.version++; emitDocumentChange(document); });
+          await vi.waitFor(() => expect(useCadDocumentStore.getState().sourceText).toBe(staleBytes));
+        }
+        await act(async () => { fireEvent.pointerUp(viewport,{button:0,buttons:0,clientX:target.x,clientY:target.y,pointerId:2726}); });
+        await settleDeliveredTransport();
+        if (auditPolar === "stale-dependency-angle") {
+          await vi.waitFor(() => expect(document.getText()).toBe(source));
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(toHost.some(m=>m.type==="canvasCommit")).toBe(true);
+          return;
+        }
+        if (center || fullyBoundPolar || auditPolar === "stale-angle") {
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(toHost.some(m=>m.type==="canvasCommit")).toBe(false);
+          expect(document.getText()).toBe(auditPolar === "stale-angle" ? staleBytes : source);
+          return;
+        }
+        await vi.waitFor(() => expect(editor.edit).toHaveBeenCalledTimes(1),{timeout:2500});
+        expect(editor.edit.mock.calls[0]?.[1]).toEqual({undoStopBefore:true,undoStopAfter:true});
+        const angle = Math.atan2(14,19)*180/Math.PI;
+        const actual = document.getText();
+        if (boundDistance) {
+          const token = actual.match(/polar\(from: O, angle: ([-.0-9]+), distance: (?:Guide#length|K)\)/)?.[1];
+          expect(Number(token)).toBeCloseTo(angle,9);
+          expect(actual).toBe(source.replace("angle: 0,", `angle: ${token},`));
+        } else if (literalPolar) {
+          const values = compileFreshCanonicalText(actual, true).doc.document?.elements
+            .find(element => element.name === "P");
+          expect(values?.type).toBe("polarOffsetPoint");
+          if (values?.type !== "polarOffsetPoint") throw new Error("Missing both-literal polar point");
+          expect(values.angleDeg).toBeCloseTo(angle, 9);
+          expect(values.distance).toBeCloseTo(Math.hypot(19, 14), 9);
+        } else {
+          const token = actual.match(/distance: ([-.0-9]+)\)/)?.[1];
+          expect(Number(token)).toBeCloseTo(tiltedPolar ? 14 : 19, 9);
+          expect(actual).toBe(source.replace("distance: 10)", `distance: ${token})`));
+        }
+        await vi.waitFor(() => expect(geometry("P",x)?.y).toBeCloseTo(y,9));
+        await vi.waitFor(() => expect(geometry("Follower",x+23)?.y).toBeCloseTo(y+21,9));
+        await act(async () => { document.setSourceText(source); document.version++; emitDocumentChange(document,1); });
+        await vi.waitFor(() => expect(useCadDocumentStore.getState().sourceText).toBe(source));
+        expect(editor.edit).toHaveBeenCalledTimes(1);
         return;
       }
       const readReadyResponse = () => vi.waitFor(() => {

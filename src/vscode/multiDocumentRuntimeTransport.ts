@@ -1,3 +1,4 @@
+import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
 import { canvasExampleCopyOccurrenceFor, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -179,6 +180,8 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   layerSourceDocuments: readonly CanvasLayerSourceDocument[];
   revealMaterialization?: ModuleMaterialization;
   sourceEditing?: VscodeMultiDocumentCanvasSourceEditingDocument;
+  polarNumericBindings?: readonly NumericBindingRuntimeEntry[];
+  savedDependencyCount?: number;
   generatedReferenceRoots?: ReadonlyMap<ElementId, GeneratedCanvasReferenceRoot>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
   directExternalMirrorNavigationIds?: ReadonlySet<ElementId>;
@@ -841,11 +844,16 @@ export const projectVscodeLocalExampleCopyOccurrences = (
 
 /** Rehydrate only the presentation maps needed by Canvas helpers. */
 export const canvasRuntimePresentationFor = (
-  snapshot: VscodeMultiDocumentCanvasRuntimeSnapshot
+  snapshot: VscodeMultiDocumentCanvasRuntimeSnapshot,
+  savedDependencyCount?: number
 ): VscodeMultiDocumentCanvasRuntimePresentation => {
   const revealMaterialization = snapshot.modulePresentation.revealMaterialization
     ? revealMaterializationFor(snapshot.modulePresentation.revealMaterialization, snapshot.rootDocumentId)
     : undefined;
+  const input = snapshot.preparedRustEvaluation.input;
+  const editablePolarIds = new Set(input.elements.filter(element => element.type === "polarOffsetPoint").map(element => element.id));
+  const polarNumericBindings = input.scalarExpressionPayload?.numericBindings?.filter(entry =>
+    editablePolarIds.has(entry.elementId) && (entry.parameterKey === "angleDeg" || entry.parameterKey === "distance"));
   return {
     ...(snapshot.rootOnly ? { rootOnly: true as const } : {}),
     ...(snapshot.evaluationOnly ? { evaluationOnly: true as const } : {}),
@@ -855,6 +863,8 @@ export const canvasRuntimePresentationFor = (
     rootDocumentId: snapshot.rootDocumentId,
     rootSourceRevision: snapshot.rootSourceRevision,
     elements: snapshot.preparedRustEvaluation.input.elements,
+    ...(!snapshot.evaluationOnly && polarNumericBindings?.length ? { polarNumericBindings } : {}),
+    ...(savedDependencyCount !== undefined ? { savedDependencyCount } : {}),
     evaluationLimitIndex: snapshot.preparedRustEvaluation.input.evaluationLimitIndex,
     layerSourceDocuments: [...snapshot.modulePresentation.layerSourceDocuments],
     moduleMaterialization: {
