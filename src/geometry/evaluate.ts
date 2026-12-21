@@ -3152,7 +3152,18 @@ export const evaluateElements = (
       });
       const rootWholeRecord = !sourceForGroup.parentGroupId && sourceForGroup.id === element.id &&
         !ancestorOccurrencePath.length && !moduleMutationOwner && options.bindingVersions?.rootOptionalRecordIterations?.find(authority => {
-          const sourcePositions = options.scalarProgram?.collectionValues?.find(node => node.valueId === authority.sourceValueId);
+          const collections = options.scalarProgram?.collectionValues ?? [];
+          const sourcePositions = collections.find(node => node.valueId === authority.sourceValueId);
+          const use = forGroupElement.rootOptionalRecordUse;
+          if (!use || use.aliasStatementId !== authority.aliasStatementId ||
+              use.explicitNoneOrdinals.length !== authority.explicitNoneOrdinals.length ||
+              use.explicitNoneOrdinals.some((ordinal, index) => ordinal !== authority.explicitNoneOrdinals[index])) return false;
+          const coalesceUses = new Set(collections.flatMap(node => node.kind === "coalesce" ? [node.leftValueId] : []));
+          const actualUses = collections.flatMap(node =>
+            node.kind === "alias" && node.targetValueId === authority.aliasValueId ? [node.valueId] : []
+          );
+          if (!actualUses.length || actualUses.length !== use.coalesceLeftValueIds.length ||
+              actualUses.some((id, index) => id !== use.coalesceLeftValueIds[index] || !coalesceUses.has(id))) return false;
           return authority.elementId === sourceForGroup.id && authority.ownerId === sourceForGroup.id &&
             authority.aliasScopeId === `for:${sourceForGroup.id}` &&
             authority.iterationBindingId === iterationBindingId && iterationBindingId === `binding:iteration:${sourceForGroup.id}` &&
@@ -3162,9 +3173,6 @@ export const evaluateElements = (
             authority.sourceValueId === forGroupElement.iterationSourceValueId &&
             authority.source === forGroupElement.iterationSource && authority.sourceOrder === forGroupElement.iterationSourceOrder &&
             authority.aliasValueId === rootIterationRecordAliasValueId(authority.ownerId, authority.aliasStatementId) &&
-            options.scalarProgram?.collectionValues?.some(node => node.kind === "coalesce" &&
-              options.scalarProgram?.collectionValues?.some(left => left.valueId === node.leftValueId &&
-                left.kind === "alias" && left.targetValueId === authority.aliasValueId)) &&
             forGroupElement.iterationElementValueType?.kind === "optional" &&
             forGroupElement.iterationElementValueType.valueType.kind === "record" &&
             forGroupElement.iterationElementValueType.valueType.identity === authority.typeIdentity &&

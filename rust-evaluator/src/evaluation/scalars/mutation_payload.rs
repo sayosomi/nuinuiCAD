@@ -609,6 +609,51 @@ fn decode_root_optional_record_iteration(
     {
         return Err(invalid());
     }
+    // The loop's compiler receipt is independent of the declaration runtime
+    // nodes: a redirected Alias or rewritten member cannot authenticate itself.
+    let usage = as_object(
+        element.get("rootOptionalRecordUse").ok_or_else(invalid)?,
+        label,
+    )?;
+    reject_unexpected_fields(
+        usage,
+        &[
+            "aliasStatementId",
+            "coalesceLeftValueIds",
+            "explicitNoneOrdinals",
+        ],
+        label,
+    )?;
+    if usage.get("aliasStatementId").and_then(Value::as_str) != Some(alias)
+        || usage.get("explicitNoneOrdinals") != witness.get("explicitNoneOrdinals")
+    {
+        return Err(invalid());
+    }
+    let left_id = |value: &ValidatedScalarProgramCollection| match &value.value {
+        ValidatedScalarProgramCollectionValue::Coalesce { left_value_id, .. } => {
+            Some(left_value_id.clone())
+        }
+        _ => None,
+    };
+    let coalesce_left_ids: HashSet<_> = collections.iter().filter_map(left_id).collect();
+    let mut actual_uses = collections.iter().filter_map(|value| {
+        matches!(&value.value, ValidatedScalarProgramCollectionValue::Alias(target) if target == alias_value_id)
+            .then_some(value.value_id.as_str())
+    });
+    let expected_uses = usage
+        .get("coalesceLeftValueIds")
+        .and_then(Value::as_array)
+        .filter(|ids| !ids.is_empty())
+        .ok_or_else(invalid)?;
+    for expected in expected_uses {
+        let actual = actual_uses.next().ok_or_else(invalid)?;
+        if expected.as_str() != Some(actual) || !coalesce_left_ids.contains(actual) {
+            return Err(invalid());
+        }
+    }
+    if actual_uses.next().is_some() {
+        return Err(invalid());
+    }
     let mut none_ordinals = HashSet::new();
     let mut previous = None;
     for position in witness

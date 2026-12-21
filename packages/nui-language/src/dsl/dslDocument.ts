@@ -7249,7 +7249,11 @@ const compileDslDocumentInternal = (
           sourceOrder: rootScalarExecutionOrder?.sourceOrderByStatementIndex.get(declaration.statementIndex) ?? declaration.statementIndex,
           typeIdentity: wholeSource.typeIdentity
         });
-        return true;
+        return {
+          aliasStatementId: candidate.aliasStatementId,
+          coalesceLeftValueIds: useIds,
+          explicitNoneOrdinals: candidate.explicitNoneOrdinals
+        };
       })();
       if (iterationRecordProjection?.optionalMemberValueIds) {
         const authority = optionalRootSourceAuthority.get(element.id);
@@ -7274,6 +7278,7 @@ const compileDslDocumentInternal = (
               } }
             : valueType.elementType,
         ...(iterationRecordProjection ? { iterationRecordProjection } : {}),
+        ...(wholeAlias ? { rootOptionalRecordUse: wholeAlias } : {}),
         ...(elementType ? { iterationElementType: elementType } : {})
       };
     });

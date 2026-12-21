@@ -107,7 +107,11 @@ describe("#2518 requires the exact root frame member", () => {
       );
       for (const bindingVersions of [
         { ...bindings, rootOptionalRecordIterations: [{ ...proof!, memberValueIds: [b!, a!, c!] }] },
-        { ...bindings, collectionValues: poisoned }
+        { ...bindings, collectionValues: poisoned },
+        // The source loop's compiler receipt is unchanged in this coordinated
+        // alteration, even though both evaluator nodes and the witness agree.
+        { ...bindings, collectionValues: poisoned,
+          rootOptionalRecordIterations: [{ ...proof!, explicitNoneOrdinals: [0, 1] }] }
       ]) {
         await expect(client.evaluateInput({ ...wire, bindingVersions })).rejects.toThrow(/scalar-payload-invalid-control-owner/);
       }
@@ -125,9 +129,14 @@ describe("#2518 requires the exact root frame member", () => {
       return { ...owner, aliasStatementId: alien.aliasStatementId,
         aliasValueId: rootIterationRecordAliasValueId(owner.ownerId, alien.aliasStatementId) };
     });
-    await expect(client.evaluateInput({ ...wire, bindingVersions: {
-      ...bindings, rootOptionalRecordIterations: forged
-    } })).rejects.toThrow(/scalar-payload-invalid-control-owner/);
+    const redirects = new Map([a!, b!].map((proof, i) => [proof.aliasValueId, forged[i]!.aliasValueId]));
+    const collectionValues = bindings.collectionValues!.map(node => node.kind === "alias" && redirects.has(node.targetValueId)
+      ? { ...node, targetValueId: redirects.get(node.targetValueId)! } : node);
+    for (const nodes of [bindings.collectionValues, collectionValues]) {
+      await expect(client.evaluateInput({ ...wire, bindingVersions: {
+        ...bindings, rootOptionalRecordIterations: forged, collectionValues: nodes
+      } })).rejects.toThrow(/scalar-payload-invalid-control-owner/);
+    }
   });
   it("coalesces explicit none outside a loop without frame authority", async () => {
     const source = [...header, "const typed: Pair? = none", "const selected: Pair = typed ?? fallback",

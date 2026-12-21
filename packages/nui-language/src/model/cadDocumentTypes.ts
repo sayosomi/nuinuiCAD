@@ -610,6 +610,13 @@ export type ForGroupElement = CadElementBase & {
   /** Exact nui1 source-level element type for collection iteration, including
    * geometry and nominal-record members that are not ScalarType values. */
   iterationElementValueType?: DslNonArrayValueType;
+  /** Compiler-only receipt from the root loop's lexical declaration and literal members. */
+  rootOptionalRecordUse?: {
+    aliasStatementId: string;
+    coalesceLeftValueIds: readonly string[];
+    explicitNoneOrdinals: readonly number[];
+  };
+
   /** Canonical readonly scalar leaves of a root nominal-record iteration binder. */
   iterationRecordProjection?: {
     typeIdentity: string;
