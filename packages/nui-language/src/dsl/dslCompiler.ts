@@ -1906,7 +1906,8 @@ const outputLayerReferences = (
     while (start < end && /\s/.test(trimmed[start]!)) start += 1;
     while (end > start && /\s/.test(trimmed[end - 1]!)) end -= 1;
     if (start === end) {
-      const isTrailingComma = itemIndex === ranges.length - 1 && range.end === innerEnd && range.start === innerEnd;
+      // A final whitespace-only fragment after a separator is not a list item.
+      const isTrailingComma = itemIndex > 0 && itemIndex === ranges.length - 1 && range.end === innerEnd;
       if (isTrailingComma) continue;
       report("output-layers-entry-empty", "layers に空の項目は指定できません。", range);
       continue;
