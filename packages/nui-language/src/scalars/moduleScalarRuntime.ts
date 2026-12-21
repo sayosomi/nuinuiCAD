@@ -100,6 +100,7 @@ import { effectiveElementActivityById } from "../model/elementActivity";
 import { readableRecordFields, type RecordFieldIdentity, type RecordSemanticAnalysis, type RecordDefinitionSemantic } from "../dsl/recordSemanticAnalysis";
 import {
   canonicalDirectRecordArrayMember,
+  directNumericRecordIterationValueIdFor,
   planRecordScalarLowering,
   recordScalarBindingIdFor,
   recordScalarBindingIdForPath,
@@ -3817,6 +3818,9 @@ export const compileModuleScalarRuntime = ({
     fields: Map<number, NonNullable<NonNullable<MaterializedForGroupCollectionSource["iterationRecordProjection"]>["fields"]>[number]>;
   }>();
   const requiredModuleRecordCallers = new Map<string, ModuleRequiredRecordCallerAuthority>();
+  const directRecordIterationCallerByParameter = new Map<string, string>();
+  const authoredLiteralIds = new Set(documentScalarProgram?.collectionValues?.flatMap(node =>
+    node.kind === "literal" ? [node.valueId] : []) ?? []);
   const optionalModuleRecordCallers = new Map<string, ModuleOptionalRecordCallerAuthority>();
   const optionalModuleRecordConsumerOwners = new Map<ElementId, ElementId>();
   const moduleRecordSeeds: BindingSeed[] = [];
@@ -3824,6 +3828,15 @@ export const compileModuleScalarRuntime = ({
     if (context.parentKey || !contextIsReachable(context)) continue;
     const sourceDoc = moduleRuntimeContext?.documentFor(context.definitionDocumentId);
     const defStatements = sourceDoc?.statements ?? statements;
+    // Keep a parameter's original collection when this definition could
+    // forward it or use it in a different collection/scheduler lane.
+    const canUseDirectIterationView = !context.definition.exports.some(value => value.kind === "collection") &&
+      !context.definition.bodyStatements.some(body => {
+        const statement = defStatements[body.statementIndex];
+        return !statement || statement.kind === "moduleInstance" ||
+          (statement.kind === "typedDeclaration" && isDslArrayValueType(dslRequiredValueTypeOf(statement.valueType))) ||
+          (statement.kind === "element" && statement.type === "forGroup" && !!statement.forCarries?.length);
+      });
     for (const body of context.definition.bodyStatements) {
       if (body.statementKind !== "element" || !moduleBodyStatementIsReachable(context, body)) continue;
       for (const site of body.scalarExpressions) {
@@ -3884,7 +3897,10 @@ export const compileModuleScalarRuntime = ({
         const runtime = bodyRuntimeEntry(context, loopBody);
         const iteration = context.iterations.get(loopBody.statementId);
         if (!runtime || !iteration) continue;
-        if (!optional && !requiredModuleRecordCallers.has(value.targetValueId)) {
+        const numericIterationValueId = directNumericRecordIterationValueIdFor(value.targetValueId);
+        const useNumericIterationView = !optional && canUseDirectIterationView && authoredLiteralIds.has(numericIterationValueId);
+        const callerSourceValueId = useNumericIterationView ? numericIterationValueId : value.targetValueId;
+        if (!optional && !requiredModuleRecordCallers.has(callerSourceValueId)) {
           const memberStatementIds = source.value.members.map(member => {
             if (member.target.kind !== "recordValue") return null;
             const analysis = sourceNamespace?.recordSemanticAnalysis;
@@ -3893,18 +3909,24 @@ export const compileModuleScalarRuntime = ({
             // The runtime verifies each projected slot against the exact
             // member at its original ordinal. Use the same canonical field
             // owner as literal lowering, never a scan of matching values.
-            return (sourceNamespace && canonicalDirectRecordArrayMember(sourceNamespace, source, resolved)?.statementId)
+            return (useNumericIterationView && sourceNamespace
+              ? canonicalDirectRecordArrayMember(sourceNamespace, source, resolved)?.statementId : undefined)
               ?? resolved.statementId;
           });
           if (memberStatementIds.some(id => id === null)) continue;
-          requiredModuleRecordCallers.set(value.targetValueId, {
-            sourceValueId: value.targetValueId, typeIdentity: nominal.identity,
+          requiredModuleRecordCallers.set(callerSourceValueId, {
+            sourceValueId: callerSourceValueId, typeIdentity: nominal.identity,
             memberStatementIds: memberStatementIds.filter(id => id !== null)
           });
         }
+        if (useNumericIterationView) {
+          const parameterId = moduleCollectionValueIdFor(context.path,
+            `${parameter.definitionStatementId}:parameter:${parameter.parameterIndex}`);
+          directRecordIterationCallerByParameter.set(parameterId, callerSourceValueId);
+        }
         const bindingId = moduleRecordCollectionBinderFieldIdForPath([], iteration.id, [target.field]);
         const admitted = moduleRecordReads.get(runtime.elementId) ?? {
-          callerSourceValueId: value.targetValueId, parameterIndex: parameter.parameterIndex, fields: new Map(), ...(optionalMemberValueIds ? { optionalMemberValueIds } : {})
+          callerSourceValueId, parameterIndex: parameter.parameterIndex, fields: new Map(), ...(optionalMemberValueIds ? { optionalMemberValueIds } : {})
         };
         if (optional) {
           const consumerRuntime = bodyRuntimeEntry(context, body);
@@ -5892,7 +5914,8 @@ export const compileModuleScalarRuntime = ({
         moduleCollectionValues.push({
           valueId,
           kind: "alias",
-          targetValueId: collectionValueIdFor(binding.value.targetValueId, context.parentKey ? contextsByKey.get(context.parentKey) ?? null : null)
+          targetValueId: directRecordIterationCallerByParameter.get(valueId) ??
+            collectionValueIdFor(binding.value.targetValueId, context.parentKey ? contextsByKey.get(context.parentKey) ?? null : null)
         });
       } else if (binding?.value?.kind === "collectionLiteral") {
         const callerContext = context.parentKey ? contextsByKey.get(context.parentKey) ?? null : null;

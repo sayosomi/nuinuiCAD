@@ -95,6 +95,7 @@ import { buildRootGeometryValueProgram } from "./moduleGeometryValueProgram";
 import { compileModuleScalarRuntime, indexedRecordFieldPaths, lowerExpression, moduleRecordCollectionBinderFieldIdForPath, moduleRecordExportFieldBindingIdFor, moduleScalarBindingIdFor, moduleScalarExportBindingSeeds, type ModuleScalarRuntimeCompilation } from "../scalars/moduleScalarRuntime";
 import {
   canonicalDirectRecordArrayMember,
+  directNumericRecordIterationValueIdFor,
   recordDefaultKeyFor,
   recordFieldContentsCollectionValueIdFor,
   recordFieldCollectionValueIdFor,
@@ -3701,28 +3702,42 @@ const compileDslDocumentInternal = (
         });
         const fields = leafFields(definition);
         const members: ScalarProgramCollectionMember[] = [];
+        const iterationMembers: ScalarProgramCollectionMember[] = [];
+        let hasDirectAliases = false;
         for (const member of collectionValue.members) {
           const recordTarget = member.target;
           if (recordTarget.kind !== "recordValue") return;
           const authored = sourceLexicalNamespace?.recordSemanticAnalysis?.valuesByStatementId.get(recordTarget.statementId);
           const backing = authoredCollection && sourceLexicalNamespace && authored
             ? canonicalDirectRecordArrayMember(sourceLexicalNamespace, authoredCollection, authored) : undefined;
-          members.push({
-            kind: "record",
+          const original = {
+            kind: "record" as const,
             typeIdentity: definition.statementId,
             fields: fields.map(({ path, field, type }) => ({
               recordStatementId: field.identity.recordStatementId,
               fieldIndex: field.identity.fieldIndex,
               type,
-              bindingId: recordScalarBindingIdForPath(
-                path.length === 1 && type.kind === "number" ? backing?.statementId ?? recordTarget.statementId : recordTarget.statementId,
-                path
-              ),
+              bindingId: recordScalarBindingIdForPath(recordTarget.statementId, path),
               fieldPath: path
             }))
+          };
+          members.push(original);
+          if (!backing) {
+            iterationMembers.push(original);
+            continue;
+          }
+          hasDirectAliases = true;
+          iterationMembers.push({
+            ...original,
+            fields: original.fields.map(field => field.fieldPath.length === 1 && field.type.kind === "number"
+              ? { ...field, bindingId: recordScalarBindingIdForPath(backing.statementId, field.fieldPath) }
+              : field)
           });
         }
         values.push({ valueId, kind: "literal", members });
+        // Other paths, including ordered carry, retain the original authored
+        // literal and field slots. A proven ordinary loop selects this view.
+        if (hasDirectAliases) values.push({ valueId: directNumericRecordIterationValueIdFor(valueId), kind: "literal", members: iterationMembers });
         return;
       }
       const elementType = scalarExpressionTypeOfDslValueType(collectionValue.valueType.elementType);
@@ -7172,6 +7187,9 @@ const compileDslDocumentInternal = (
         : activeOptionalProjection ?? (element.carries?.length
           ? iterationRecordProjections.get(element.id)
           : hasLiteralRootRecordProjection ? literalRootIterationRecordProjections.get(element.id) : undefined);
+      const numericIterationValueId = directNumericRecordIterationValueIdFor(valueId);
+      const iterationSourceValueId = hasLiteralRootRecordProjection && iterationRecordProjection &&
+        literalCollectionValueIds.has(numericIterationValueId) ? numericIterationValueId : valueId;
       if (iterationRecordProjection?.optionalMemberValueIds) {
         const authority = optionalRootSourceAuthority.get(element.id);
         if (!authority) throw new Error("optional Record iteration lost its lexical Source authority");
@@ -7184,7 +7202,7 @@ const compileDslDocumentInternal = (
       }
       return {
         ...element,
-        iterationSourceValueId: valueId,
+        iterationSourceValueId,
         iterationSourceOrder: rootScalarExecutionOrder?.sourceOrderByStatementIndex.get(declaration.statementIndex) ?? declaration.statementIndex,
         iterationElementValueType: iterationRecordProjection && valueType.elementType.kind === "record"
           ? { ...valueType.elementType, identity: iterationRecordProjection.typeIdentity }

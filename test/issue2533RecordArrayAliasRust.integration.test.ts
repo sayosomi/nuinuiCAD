@@ -78,4 +78,31 @@ describe("#2533 direct numeric fields of aliases in required Record arrays", () 
       expect(payload.errors[0]?.missingDependencyId).toMatch(/^record-field-binding:/);
     }
   });
+  it("keeps ordered carry unchanged alongside ordinary and Module consumers of the same literal", async () => {
+    const f = fixtureFromSource([
+      "nui 1", "record Pair(x: number)", "const A: Pair = Pair(x: 7)",
+      "const B: Pair = Pair(x: 23)", "const Alias: Pair = A", "const Items: Pair[] = [Alias, B]",
+      "for item in Items {", "  point Ordinary = coordinate(x: item.x, y: 90)", "}",
+      "for item in Items carry last: number = 0 {",
+      "  point Ordered = coordinate(x: item.x, y: last)", "  next last = item.x", "}",
+      "point End = coordinate(x: last, y: 42)",
+      "module Scan(items: Pair[]) {", "  for item in items {",
+      "    point ViaModule = coordinate(x: item.x, y: 11)", "  }", "}",
+      "instance Sample = Scan(items: Items)",
+    ].join("\n"), true);
+    expect(f.compiled?.diagnostics).toEqual([]);
+    const options = optionsFor(f);
+    const wire = buildRustEvaluationInput(f.elements, options);
+    const loops = wire.elements.filter(element => element.type === "forGroup" && !element.parentGroupId);
+    const ordered = loops.find(loop => loop.carries?.length)?.iterationSourceValueId;
+    const ordinary = loops.find(loop => !loop.carries?.length)?.iterationSourceValueId;
+    expect(ordered).toEqual(expect.stringMatching(/^statement:typedDeclaration:/));
+    expect(ordinary).toEqual(expect.stringMatching(/^record-iteration-fields:/));
+    expect(wire.bindingVersions?.moduleRequiredRecordCallerAuthority.map(caller => caller.sourceValueId)).toEqual([ordinary]);
+    for (const payload of [evaluateElementsReferencePayload(f.elements, options), await rust.evaluateInput(wire)]) {
+      const points = payload.computedGeometry.filter(point => point.kind === "point");
+      expect(points.map(({ x, y }) => [x, y])).toEqual([[7, 90], [23, 90], [23, 42], [7, 11], [23, 11]]);
+      expect(payload.errors.map(error => error.elementName)).toEqual(["[item=0] Ordered", "[item=1] Ordered"]);
+    }
+  });
 });

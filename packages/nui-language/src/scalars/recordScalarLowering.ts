@@ -508,6 +508,10 @@ const localRecordAliasTarget = (
   return target?.typeIdentity === value.typeIdentity ? target : undefined;
 };
 
+/** Internal field view for the proven ordinary direct-number iteration route. */
+export const directNumericRecordIterationValueIdFor = (sourceValueId: string): string =>
+  `record-iteration-fields:${encodeIdentityTuple([sourceValueId])}`;
+
 /** A required root literal member can borrow an already-resolved constructor's
  * direct number field slots. Only a single ordinary alias is proved here. */
 export const canonicalDirectRecordArrayMember = (
