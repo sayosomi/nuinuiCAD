@@ -499,6 +499,7 @@ interpreted, and where its restrictions matter.
 | `anchor` | point?; coordinates allowed | no | no | — |
 | `size` | number | no | no | — |
 | `angleDeg` | number | no | no | — |
+| `anchorPosition` | choice(topLeft, bottomLeft, topRight, bottomRight, topCenter, bottomCenter) | no | no | — |
 | `enabled` | boolean | no | no | — |
 | `visible` | boolean | no | no | — |
 | `id` | — | no | no | id |
