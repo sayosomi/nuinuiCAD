@@ -40890,24 +40890,29 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
   const lib = "nui 1\nexport module Fixture() {\n line Rail = segment(start: (0,0),end:(20,0))\n export { Out: Rail }\n}\n";
   type StepCase = {
     saved: boolean;
-    scope: "module" | "group" | "deep" | "file" | "example";
+    scope: "module" | "group" | "nestedGroup" | "depthThree" | "file" | "example";
     direction: -1 | 1;
     mode: string;
     startSide?: "@left" | "@right";
   };
   const cases: StepCase[] = [
-    ...[false, true].flatMap(saved => (["module", "group"] as const).flatMap(scope =>
+    ...[false, true].flatMap(saved => (["module", "group", "nestedGroup"] as const).flatMap(scope =>
       ([-1, 1] as const).flatMap(direction => (["@left", "@right"] as const).map(startSide =>
         ({ saved, scope, direction, mode: "choice", startSide }))))),
-    ...["partial", "comment", "nonliteral", "stale saved", "stale selection", "stale Source"].map(mode =>
-      ({ saved: true, scope: "group", direction: 1, mode }) as const),
-    { saved: false, scope: "deep", direction: 1, mode: "outside scope" },
+    ...(["group", "nestedGroup"] as const).flatMap(scope =>
+      ["partial", "comment", "nonliteral", "stale saved", "stale selection", "stale Source"].map(mode =>
+        ({ saved: true, scope, direction: 1, mode }) as const)),
+    { saved: false, scope: "depthThree", direction: 1, mode: "outside scope" },
+    { saved: true, scope: "nestedGroup", direction: 1, mode: "dynamic scope" },
+    { saved: true, scope: "nestedGroup", direction: 1, mode: "other choice" },
     ...(["file", "example"] as const).map(scope =>
       ({ saved: false, scope, direction: 1, mode: "choice" }) as const),
-    ...["boolean", "numeric"].map(mode => ({ saved: true, scope: "group", direction: 1, mode }) as const),
+    ...(["group", "nestedGroup"] as const).flatMap(scope =>
+      ["boolean", "numeric"].map(mode => ({ saved: true, scope, direction: 1, mode }) as const)),
   ];
   it.each(cases)("$scope $saved $direction $mode $startSide", async ({ saved, scope, direction, mode, startSide }) => {
-    const inModule = scope === "module" || scope === "group" || scope === "deep";
+    const inModule = scope !== "file" && scope !== "example";
+    const groupDepth = scope === "depthThree" ? 3 : scope === "nestedGroup" ? 2 : scope === "group" ? 1 : 0;
     const old = startSide ?? (direction === 1 ? "@right" : "@left");
     const value = mode === "nonliteral" ? "Side" : old;
     const expression = `line Target = offset(sources: [${saved ? "In.Out" : "Base"}], distance: 3(step:1), side: ${value}, enabled: true) // @right`;
@@ -40917,15 +40922,19 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
       ...(inModule ? ["module Panel() {"] : scope === "example" ? ["example {"] : []),
       ...(mode === "nonliteral" ? ["const Side: choice(right, left) = @right"] : []),
       ...(saved ? ["instance In = lib::Fixture()"] : ["line Base = segment(start:(0,0),end:(20,0))"]),
-      ...(scope === "deep" ? ["group Outer {", "group Inner {"] : scope === "group" ? ["group Inner {"] : []),
+      ...(mode === "dynamic scope" ? ["if (true) {"] : []),
+      ...Array.from({ length: groupDepth }, (_, index) => `group G${index} {`),
       expression,
-      ...(scope === "deep" ? ["}", "}"] : scope === "group" ? ["}"] : []),
+      ...(mode === "other choice" ? ["arc Guide = arc(center:(0,0),radius:3,start:0,end:90,direction:@clockwise)"] : []),
+      ...Array.from({ length: groupDepth }, () => "}"),
+      ...(mode === "dynamic scope" ? ["}"] : []),
       ...(inModule ? ["}", ...other, "example {", "instance PanelDemo = Panel()", "instance OtherDemo = Other()", "}"] : scope === "example" ? ["}"] : []),
       ""
     ];
     const source = rows.join("\n");
-    const field = mode === "boolean" ? "enabled: true" : mode === "numeric" ? "distance: 3" : `side: ${value}`;
-    const token = mode === "boolean" ? "true" : mode === "numeric" ? "3" : value;
+    const field = mode === "boolean" ? "enabled: true" : mode === "numeric" ? "distance: 3" :
+      mode === "other choice" ? "direction:@clockwise" : `side: ${value}`;
+    const token = mode === "boolean" ? "true" : mode === "numeric" ? "3" : mode === "other choice" ? "@clockwise" : value;
     const from = source.indexOf(field) + field.length - token.length;
     const start = mode === "comment" ? source.indexOf("// @right") + 4 : from;
     const end = mode === "partial" ? from + 2 : mode === "choice" && direction === -1 ? from + token.length : start;
