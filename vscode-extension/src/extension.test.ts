@@ -31976,7 +31976,34 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});
       editor.selections=[editor.selection];
       await acknowledge();
-      await vi.waitFor(async () => expect(await host.unassignedReferencePickSemanticSnapshotFor(native,to)).toBeTruthy());
+      const restoredVersion = doc.version;
+      const restoredUri = native.uri.toString();
+      // The two Undo operations invalidate the saved graph. Observe publication
+      // for the exact restored Source before asking for its Pick proof.
+      let restoreSubscription: vscode.Disposable | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const observe = () => {
+            const state = host.diagnosticsStateFor(native);
+            if (doc.version !== restoredVersion || doc.getText() !== raw) {
+              reject(new Error("Source changed while awaiting the restored mixed Pick graph"));
+            } else if (state.documentVersion === restoredVersion) {
+              if (state.status === "current") resolve();
+              if (state.status === "unavailable") reject(new Error("Restored mixed Pick graph is unavailable"));
+            }
+          };
+          restoreSubscription = host.onDiagnosticsChanged(uri => {
+            if (uri === restoredUri) observe();
+          });
+          onTestFinished(() => restoreSubscription?.dispose());
+          observe();
+        });
+      } finally {
+        restoreSubscription?.dispose();
+      }
+      const restored = await host.unassignedReferencePickSemanticSnapshotFor(native, to);
+      expect(restored?.documentVersion).toBe(restoredVersion);
+      expect(restored?.compiled.unassignedReferenceDraft).toBeTruthy();
       await run();
       const stale = await vi.waitFor(() => {
         const latest = replies().findLast(message=>message.type==="referencePickStartRequest")?.graphSnapshot?.result;
