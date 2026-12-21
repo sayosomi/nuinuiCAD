@@ -338,7 +338,13 @@ impl<'a> IterationScalarBindingResolver<'a> {
         iteration_value_overrides: &[Option<ScalarEvaluation>],
         mut values: HashMap<String, f64>,
     ) -> Self {
-        for (binding_id, variable) in iteration_binding_ids.iter().zip(iteration_variables) {
+        // An ordered ancestor already resolves its canonical binders through
+        // the base resolver. Its raw variables form a prefix for legacy
+        // evaluation; the generic binder IDs correspond to the remaining tail.
+        let typed_variables = &iteration_variables[iteration_variables
+            .len()
+            .saturating_sub(iteration_binding_ids.len())..];
+        for (binding_id, variable) in iteration_binding_ids.iter().zip(typed_variables) {
             if let Some(value) = variable.get("value").and_then(Value::as_f64) {
                 values.insert(binding_id.clone(), value);
             }

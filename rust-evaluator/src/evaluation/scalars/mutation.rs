@@ -668,6 +668,10 @@ impl<'a> ScalarMutationResolver<'a> {
             }
         }
     }
+    pub(crate) fn element_source_orders(&self) -> &HashMap<String, usize> {
+        &self.program.element_source_orders
+    }
+
     pub(crate) fn source_order_for_element(&self, element_id: &str) -> Option<usize> {
         self.program.element_source_orders.get(element_id).copied()
     }

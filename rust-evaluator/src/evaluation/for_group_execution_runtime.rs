@@ -638,6 +638,61 @@ impl<'a> ForGroupExecutionRuntime<'a> {
             };
             let mut child_ancestor_iteration_variables = ancestor_iteration_variables.to_vec();
             child_ancestor_iteration_variables.push(current_iteration_variable.clone());
+            if !resolver.has_for_group_owner(&template_id) {
+                // A read-only frame can expand an ordinary child but cannot
+                // dispatch a deeper ordered owner or retire its versions.
+                let child_template_ids =
+                    for_group_owned_template_ids(self.original_elements, &template_id);
+                let owns_nested_loop = self.original_elements.iter().any(|element| {
+                    element_type(element) == Some("forGroup")
+                        && element_id(element).is_some_and(|id| child_template_ids.contains(&id))
+                });
+                if owns_nested_loop {
+                    state.errors.push(geometry_error(
+                        &generated_element,
+                        format!(
+                            "{}: another nested forGroup inside an ordinary child of an ordered forGroup is not supported",
+                            element_name(&generated_element)
+                        ),
+                    ));
+                    return Ok(ForGroupExecutionRunOutcome::Completed);
+                }
+                // The canonical template is an ordinary loop. Its generated
+                // occurrence reads the current parent frame without running
+                // another ordered owner or committing the parent's environment.
+                let mut runtime = GenericForGroupRuntime::new(
+                    self.dependency_graph,
+                    self.branch_selections,
+                    self.original_elements,
+                    self.transformation_recipes,
+                    self.base_effective_enabled_ids,
+                    self.entries_by_element_id,
+                    self.numeric_entries_by_element_id,
+                    self.condition_by_element_id,
+                    self.text_templates_by_element_id,
+                    resolver.element_source_orders(),
+                    Some(&loop_binding_resolver),
+                    self.effective_visible_element_ids,
+                    self.effective_enabled_ids,
+                    self.effective_enabled_order,
+                    self.conditional_group_states,
+                    self.condition_inactive_ids,
+                    self.visibility_admissions.as_deref_mut(),
+                );
+                runtime.run::<GRAPH_REQUEST>(
+                    &mut None,
+                    template_for_group,
+                    &generated_element,
+                    nested_prepared_iterations,
+                    &child_ancestor_iteration_variables,
+                    &[],
+                    &[],
+                    ancestor_element_id_map,
+                    current_occurrence_path,
+                    state,
+                );
+                return Ok(ForGroupExecutionRunOutcome::Completed);
+            }
             return self.run::<GRAPH_REQUEST>(
                 resolver,
                 environment,
