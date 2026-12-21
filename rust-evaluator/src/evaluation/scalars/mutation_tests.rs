@@ -74,8 +74,41 @@ fn binding_versions(
         for_group_owners_by_element_id: HashMap::new(),
         collection_values,
         generic_record_projections: HashMap::new(),
+        generic_whole_record_aliases: HashMap::new(),
         immutable_for_groups: HashMap::<String, ValidatedImmutableForGroupPlan>::new(),
     }
+}
+
+#[test]
+fn whole_record_iteration_aliases_are_available_only_during_their_own_frame() {
+    use super::super::mutation_payload::ValidatedWholeRecordIteration;
+    let program = binding_versions(Vec::new());
+    let mut resolver = ScalarMutationResolver::new(&program);
+    let first = ValidatedWholeRecordIteration {
+        alias_value_id: "first".into(),
+        member_value_ids: vec!["some-a".into(), "explicit-none".into()],
+    };
+    let second = ValidatedWholeRecordIteration {
+        alias_value_id: "second".into(),
+        member_value_ids: vec!["some-b".into(), "other-none".into()],
+    };
+    let lookup = |resolver: &ScalarMutationResolver<'_>, id: &str| {
+        resolver
+            .collection_carry_context(id, &HashMap::new(), None)
+            .value_id
+    };
+    assert_eq!(lookup(&resolver, "first"), "first");
+    resolver.set_whole_record_iteration(&first, 0, 2);
+    assert_eq!(lookup(&resolver, "first"), "some-a");
+    assert_eq!(lookup(&resolver, "second"), "second");
+    resolver.set_whole_record_iteration(&first, 1, 2);
+    assert_eq!(lookup(&resolver, "first"), "explicit-none");
+    resolver.retire_whole_record_iteration(&first);
+    resolver.set_whole_record_iteration(&second, 0, 2);
+    assert_eq!(lookup(&resolver, "first"), "first");
+    assert_eq!(lookup(&resolver, "second"), "some-b");
+    resolver.set_whole_record_iteration(&second, 0, 1);
+    assert_eq!(lookup(&resolver, "second"), "second");
 }
 
 #[test]
@@ -995,6 +1028,7 @@ fn dependency_scheduled_module_exports_remain_available_through_nested_forwardin
         for_group_owners_by_element_id: HashMap::new(),
         collection_values: Vec::new(),
         generic_record_projections: HashMap::new(),
+        generic_whole_record_aliases: HashMap::new(),
         immutable_for_groups: HashMap::new(),
     };
     let mut state = evaluation_state();
@@ -1165,6 +1199,7 @@ fn mutation_geometry_property_stage_selection_uses_selected_snapshot() {
         for_group_owners_by_element_id: HashMap::new(),
         collection_values: Vec::new(),
         generic_record_projections: HashMap::new(),
+        generic_whole_record_aliases: HashMap::new(),
         immutable_for_groups: HashMap::new(),
     };
     let mut state = evaluation_state();
@@ -1590,6 +1625,7 @@ fn ordered_inspection_requires_executed_selected_version_and_captures_early_only
             for_group_owners_by_element_id: HashMap::new(),
             collection_values: vec![],
             generic_record_projections: HashMap::new(),
+            generic_whole_record_aliases: HashMap::new(),
             immutable_for_groups: HashMap::new(),
         };
         let selector = InspectionSelector::parse(&json!({

@@ -1012,16 +1012,11 @@ impl ScalarMutationResolver<'_> {
             if active_iteration != Some(context.iteration_index) {
                 active_iteration = Some(context.iteration_index);
                 if let Some(alias) = &owner.whole_record_alias {
-                    self.active_whole_record_iteration_aliases
-                        .remove(&alias.alias_value_id);
-                    if alias.member_value_ids.len() == plan.iteration_values.len() {
-                        if let Some(member_value_id) =
-                            alias.member_value_ids.get(context.iteration_index)
-                        {
-                            self.active_whole_record_iteration_aliases
-                                .insert(alias.alias_value_id.clone(), member_value_id.clone());
-                        }
-                    }
+                    self.set_whole_record_iteration(
+                        alias,
+                        context.iteration_index,
+                        plan.iteration_values.len(),
+                    );
                 }
                 if GENERATED {
                     if let Some(request) = state.local_loop_inspection.as_mut().filter(|request| {
@@ -1195,8 +1190,7 @@ impl ScalarMutationResolver<'_> {
             }
         }
         if let Some(alias) = &owner.whole_record_alias {
-            self.active_whole_record_iteration_aliases
-                .remove(&alias.alias_value_id);
+            self.retire_whole_record_iteration(alias);
         }
         self.pop_loop_conditional_results();
         if GRAPH_CARRY {

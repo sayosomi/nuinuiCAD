@@ -820,6 +820,39 @@ impl<'a> ScalarMutationResolver<'a> {
         }
     }
 
+    pub(crate) fn generic_whole_record_alias(
+        &self,
+        owner_id: &str,
+    ) -> Option<super::mutation_payload::ValidatedWholeRecordIteration> {
+        self.program
+            .generic_whole_record_aliases
+            .get(owner_id)
+            .cloned()
+    }
+
+    pub(crate) fn set_whole_record_iteration(
+        &mut self,
+        alias: &super::mutation_payload::ValidatedWholeRecordIteration,
+        index: usize,
+        count: usize,
+    ) {
+        self.retire_whole_record_iteration(alias);
+        if alias.member_value_ids.len() == count {
+            if let Some(member) = alias.member_value_ids.get(index) {
+                self.active_whole_record_iteration_aliases
+                    .insert(alias.alias_value_id.clone(), member.clone());
+            }
+        }
+    }
+
+    pub(crate) fn retire_whole_record_iteration(
+        &mut self,
+        alias: &super::mutation_payload::ValidatedWholeRecordIteration,
+    ) {
+        self.active_whole_record_iteration_aliases
+            .remove(&alias.alias_value_id);
+    }
+
     fn collection_carry_context(
         &self,
         value_id: &str,

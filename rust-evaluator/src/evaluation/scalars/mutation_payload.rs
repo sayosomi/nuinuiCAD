@@ -70,6 +70,7 @@ pub(crate) struct ValidatedBindingVersions {
     pub(crate) collection_values: Vec<ValidatedScalarProgramCollection>,
     pub(crate) immutable_for_groups: HashMap<String, ValidatedImmutableForGroupPlan>,
     pub(crate) generic_record_projections: HashMap<String, ValidatedRecordIterationProjection>,
+    pub(crate) generic_whole_record_aliases: HashMap<String, ValidatedWholeRecordIteration>,
 }
 
 #[derive(Debug)]
@@ -371,11 +372,11 @@ pub(crate) struct ValidatedForGroupOwner {
     pub(crate) iteration_binding_id: String,
     pub(crate) module_execution_owner: bool,
     pub(crate) record_projection: Option<ValidatedRecordIterationProjection>,
-    pub(crate) whole_record_alias: Option<ValidatedModuleLocalOptionalRecordIteration>,
+    pub(crate) whole_record_alias: Option<ValidatedWholeRecordIteration>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ValidatedModuleLocalOptionalRecordIteration {
+pub(crate) struct ValidatedWholeRecordIteration {
     pub(crate) alias_value_id: String,
     pub(crate) member_value_ids: Vec<String>,
 }
@@ -388,7 +389,7 @@ fn decode_module_local_optional_record_iteration(
     iteration_binding_id: &str,
     exit_source_order: usize,
     collections: &[ValidatedScalarProgramCollection],
-) -> Result<ValidatedModuleLocalOptionalRecordIteration, ScalarPayloadIssue> {
+) -> Result<ValidatedWholeRecordIteration, ScalarPayloadIssue> {
     let label = "Module-local whole optional Record iteration";
     let invalid = || {
         issue(Code::InvalidControlOwner, "Module-local whole optional Record authority does not match its compiled owner or members")
@@ -492,6 +493,213 @@ fn decode_module_local_optional_record_iteration(
     {
         return Err(invalid());
     }
+    decode_whole_record_iteration_members(
+        witness
+            .get("memberValueIds")
+            .and_then(Value::as_array)
+            .ok_or_else(invalid)?,
+        collections,
+        source,
+        source_value_id,
+        alias_value_id,
+        nominal,
+        record_value_id,
+        None,
+        invalid,
+    )
+}
+
+fn decode_root_optional_record_iteration(
+    witness: &Value,
+    element: &Value,
+    owner: Option<&ValidatedForGroupOwner>,
+    collections: &[ValidatedScalarProgramCollection],
+) -> Result<ValidatedWholeRecordIteration, ScalarPayloadIssue> {
+    let label = "root whole optional Record iteration";
+    let invalid = || {
+        issue(
+            Code::InvalidControlOwner,
+            "Root whole optional Record authority does not match its compiled owner or members",
+        )
+    };
+    let witness = as_object(witness, label)?;
+    reject_unexpected_fields(
+        witness,
+        &[
+            "elementId",
+            "ownerId",
+            "iterationBindingId",
+            "sourceStatementId",
+            "sourceValueId",
+            "source",
+            "sourceOrder",
+            "aliasStatementId",
+            "aliasValueId",
+            "aliasScopeId",
+            "typeIdentity",
+            "memberValueIds",
+            "explicitNoneOrdinals",
+        ],
+        label,
+    )?;
+    let get = |key| {
+        witness
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(invalid)
+    };
+    let id = get("elementId")?;
+    let source = get("sourceStatementId")?;
+    let alias = get("aliasStatementId")?;
+    let alias_value_id = get("aliasValueId")?;
+    let nominal = get("typeIdentity")?;
+    let scope = get("aliasScopeId")?;
+    let iteration_binding = get("iterationBindingId")?;
+    let order = witness
+        .get("sourceOrder")
+        .and_then(Value::as_f64)
+        .filter(|order| order.is_finite() && *order >= 0.0)
+        .ok_or_else(invalid)?;
+    let record_value_id =
+        |statement: &str| format!("record-value:{}", serde_json::json!([[], statement]));
+    if get("ownerId")? != id
+        || scope != format!("for:{id}")
+        || iteration_binding != format!("binding:iteration:{id}")
+        || element.get("id").and_then(Value::as_str) != Some(id)
+        || element.get("type").and_then(Value::as_str) != Some("forGroup")
+        || element
+            .get("parentGroupId")
+            .is_some_and(|parent| !parent.is_null())
+        || !source.starts_with("statement:typedDeclaration:")
+        || !alias.starts_with("statement:typedDeclaration:")
+        || source == alias
+        || get("sourceValueId")? != source
+        || element
+            .get("iterationSourceValueId")
+            .and_then(Value::as_str)
+            != Some(source)
+        || element.get("iterationSource").and_then(Value::as_str) != Some(get("source")?)
+        || element.get("iterationSourceOrder").and_then(Value::as_f64) != Some(order)
+        || alias_value_id
+            != format!(
+                "root-iteration-record-alias:{}",
+                encode_identity_tuple(&[id.to_owned(), alias.to_owned()])
+            )
+        || element
+            .pointer("/iterationElementValueType/kind")
+            .and_then(Value::as_str)
+            != Some("optional")
+        || element
+            .pointer("/iterationElementValueType/valueType/kind")
+            .and_then(Value::as_str)
+            != Some("record")
+        || element
+            .pointer("/iterationElementValueType/valueType/identity")
+            .and_then(Value::as_str)
+            != Some(nominal)
+        || owner.is_some_and(|owner| {
+            owner.module_execution_owner
+                || owner.scope_id != scope
+                || owner.owner_statement_id != id
+                || owner.iteration_binding_id != iteration_binding
+                || order >= owner.exit_source_order as f64
+                || owner.whole_record_alias.is_some()
+        })
+    {
+        return Err(invalid());
+    }
+    // The loop's compiler receipt is independent of the declaration runtime
+    // nodes: a redirected Alias or rewritten member cannot authenticate itself.
+    let usage = as_object(
+        element.get("rootOptionalRecordUse").ok_or_else(invalid)?,
+        label,
+    )?;
+    reject_unexpected_fields(
+        usage,
+        &["aliasStatementId", "coalesceUses", "explicitNoneOrdinals"],
+        label,
+    )?;
+    if usage.get("aliasStatementId").and_then(Value::as_str) != Some(alias)
+        || usage.get("explicitNoneOrdinals") != witness.get("explicitNoneOrdinals")
+    {
+        return Err(invalid());
+    }
+    let actual_aliases: HashSet<_> = collections.iter().filter_map(|node| {
+        matches!(&node.value, ValidatedScalarProgramCollectionValue::Alias(target) if target == alias_value_id)
+            .then_some(node.value_id.as_str())
+    }).collect();
+    let mut actual_uses = collections.iter().filter_map(|node| match &node.value {
+        ValidatedScalarProgramCollectionValue::Coalesce { left_value_id, .. }
+            if actual_aliases.contains(left_value_id.as_str()) =>
+        {
+            Some((node.value_id.as_str(), left_value_id.as_str()))
+        }
+        _ => None,
+    });
+    let expected_uses = usage
+        .get("coalesceUses")
+        .and_then(Value::as_array)
+        .filter(|ids| !ids.is_empty() && ids.len() == actual_aliases.len())
+        .ok_or_else(invalid)?;
+    for expected in expected_uses {
+        let expected = as_object(expected, label)?;
+        reject_unexpected_fields(expected, &["valueId", "leftValueId"], label)?;
+        let (value_id, left_id) = actual_uses.next().ok_or_else(invalid)?;
+        if left_id != format!("{value_id}:left")
+            || expected.get("valueId").and_then(Value::as_str) != Some(value_id)
+            || expected.get("leftValueId").and_then(Value::as_str) != Some(left_id)
+        {
+            return Err(invalid());
+        }
+    }
+    if actual_uses.next().is_some() {
+        return Err(invalid());
+    }
+    let mut none_ordinals = HashSet::new();
+    let mut previous = None;
+    for position in witness
+        .get("explicitNoneOrdinals")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?
+    {
+        let position = position
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(invalid)?;
+        if previous.is_some_and(|last| position <= last) || !none_ordinals.insert(position) {
+            return Err(invalid());
+        }
+        previous = Some(position);
+    }
+    decode_whole_record_iteration_members(
+        witness
+            .get("memberValueIds")
+            .and_then(Value::as_array)
+            .ok_or_else(invalid)?,
+        collections,
+        source,
+        source,
+        alias_value_id,
+        nominal,
+        record_value_id,
+        Some(&none_ordinals),
+        invalid,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_whole_record_iteration_members(
+    members: &[Value],
+    collections: &[ValidatedScalarProgramCollection],
+    source: &str,
+    source_value_id: &str,
+    alias_value_id: &str,
+    nominal: &str,
+    record_value_id: impl Fn(&str) -> String,
+    explicit_none_ordinals: Option<&HashSet<usize>>,
+    invalid: impl Fn() -> ScalarPayloadIssue + Copy,
+) -> Result<ValidatedWholeRecordIteration, ScalarPayloadIssue> {
     let nodes: HashMap<_, _> = collections
         .iter()
         .map(|node| (node.value_id.as_str(), &node.value))
@@ -501,11 +709,12 @@ fn decode_module_local_optional_record_iteration(
     else {
         return Err(invalid());
     };
-    let members = witness
-        .get("memberValueIds")
-        .and_then(Value::as_array)
-        .filter(|m| m.len() == positions.len())
-        .ok_or_else(invalid)?;
+    if members.len() != positions.len()
+        || explicit_none_ordinals
+            .is_some_and(|none| none.iter().any(|ordinal| *ordinal >= positions.len()))
+    {
+        return Err(invalid());
+    }
     if nodes.contains_key(alias_value_id) || !nodes.values().any(|node| match node {
         ValidatedScalarProgramCollectionValue::Coalesce { left_value_id, .. } =>
             matches!(nodes.get(left_value_id.as_str()), Some(ValidatedScalarProgramCollectionValue::Alias(target)) if target == alias_value_id),
@@ -515,7 +724,7 @@ fn decode_module_local_optional_record_iteration(
     for (ordinal, member) in members.iter().enumerate() {
         let member_statement = format!(
             "record-array-member:{}",
-            encode(&[source, "0", &ordinal.to_string()])
+            encode_identity_tuple(&[source.to_owned(), "0".to_owned(), ordinal.to_string()])
         );
         let id = record_value_id(&member_statement);
         if !matches!(&positions[ordinal], ValidatedScalarProgramCollectionMember::Literal {
@@ -525,10 +734,14 @@ fn decode_module_local_optional_record_iteration(
         {
             return Err(invalid());
         }
-        if matches!(
+        let member_is_none = matches!(
             nodes.get(id.as_str()),
             Some(ValidatedScalarProgramCollectionValue::None)
-        ) {
+        );
+        if explicit_none_ordinals.is_some_and(|none| none.contains(&ordinal) != member_is_none) {
+            return Err(invalid());
+        }
+        if member_is_none {
             if nodes.contains_key(format!("{id}:constructor-seed").as_str()) {
                 return Err(invalid());
             }
@@ -546,7 +759,7 @@ fn decode_module_local_optional_record_iteration(
         }
         member_value_ids.push(id);
     }
-    Ok(ValidatedModuleLocalOptionalRecordIteration {
+    Ok(ValidatedWholeRecordIteration {
         alias_value_id: alias_value_id.to_owned(),
         member_value_ids,
     })
@@ -1747,6 +1960,7 @@ pub(crate) fn validate_binding_versions_payload(
             "optionalRecordIterationAuthority",
             "moduleRecordIterationAuthority",
             "moduleLocalOptionalRecordIterations",
+            "rootOptionalRecordIterations",
             "moduleRequiredRecordCallerAuthority",
             "moduleOptionalRecordCallerAuthority",
         ],
@@ -3142,6 +3356,49 @@ pub(crate) fn validate_binding_versions_payload(
             })?;
         }
     }
+    let mut generic_whole_record_aliases = HashMap::new();
+    if let Some(entries) = object.get("rootOptionalRecordIterations") {
+        let invalid = || {
+            issue(
+                Code::InvalidControlOwner,
+                "Duplicate or unknown root whole optional Record owner or alias",
+            )
+        };
+        let mut seen = HashSet::new();
+        let mut aliases = HashSet::new();
+        for entry in entries.as_array().ok_or_else(invalid)? {
+            let id = entry
+                .get("elementId")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?;
+            let alias = entry
+                .get("aliasValueId")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?;
+            if !seen.insert(id)
+                || !aliases.insert(alias)
+                || module_local_record_aliases.contains(alias)
+            {
+                return Err(invalid());
+            }
+            let element = elements
+                .iter()
+                .find(|element| element.get("id").and_then(Value::as_str) == Some(id))
+                .ok_or_else(invalid)?;
+            let owner = for_group_owners_by_element_id.get_mut(id);
+            let proof = decode_root_optional_record_iteration(
+                entry,
+                element,
+                owner.as_deref(),
+                &collection_values,
+            )?;
+            if let Some(owner) = owner {
+                owner.whole_record_alias = Some(proof);
+            } else {
+                generic_whole_record_aliases.insert(id.to_owned(), proof);
+            }
+        }
+    }
     Ok(ValidatedBindingVersions {
         versions,
         binding_ids,
@@ -3152,5 +3409,6 @@ pub(crate) fn validate_binding_versions_payload(
         collection_values,
         immutable_for_groups,
         generic_record_projections,
+        generic_whole_record_aliases,
     })
 }

@@ -208,7 +208,21 @@ impl<'a> GenericForGroupRuntime<'a> {
             .explicit_none_geometry_binders
             .remove(&iteration_binding_id);
         let ancestor_record_field_count = self.record_fields.len();
+        let whole_record_alias = if ancestor_occurrence_path.is_empty()
+            && loop_id.as_deref() == Some(template_for_group_id.as_str())
+        {
+            mutation_resolver
+                .as_ref()
+                .and_then(|resolver| resolver.generic_whole_record_alias(&template_for_group_id))
+        } else {
+            None
+        };
         for (iteration_index, variable_value) in iteration_values.iter().copied().enumerate() {
+            if let (Some(resolver), Some(alias)) =
+                (mutation_resolver.as_mut(), whole_record_alias.as_ref())
+            {
+                resolver.set_whole_record_iteration(alias, iteration_index, iteration_values.len());
+            }
             if GENERATED && observing == local_loop_inspection::Observation::Selected {
                 if let Some(request) = state.local_loop_inspection.as_mut() {
                     request.begin_generated_frame(
@@ -332,6 +346,11 @@ impl<'a> GenericForGroupRuntime<'a> {
                     text_iteration_number,
                     state,
                 );
+            }
+            if let (Some(resolver), Some(alias)) =
+                (mutation_resolver.as_mut(), whole_record_alias.as_ref())
+            {
+                resolver.retire_whole_record_iteration(alias);
             }
             let active_geometry = state.geometry_value_binders.remove(&iteration_binding_id);
             state

@@ -46,6 +46,7 @@ import { compileConditionalGroupConditions } from "../scalars/conditionalGroupCo
 import {
   buildBindingControlMetadata,
   buildBindingVersionGraph,
+  rootIterationRecordAliasValueId,
   type ImmutableGeometryCarryTargetPlan,
   type BindingVersionGraph
 } from "../scalars/bindingVersions";
@@ -3174,6 +3175,12 @@ const compileDslDocumentInternal = (
   const optionalRootSourceAuthority = new Map<string,
     Omit<OptionalRecordIterationAuthority["owners"][number], "sourceOrder"> & { statementIndex: number }>();
   const optionalRootNominalSchemas = new Map<string, OptionalRecordIterationAuthority["schemas"][number]>();
+  type RootOptionalRecordIteration = NonNullable<BindingVersionGraph["rootOptionalRecordIterations"]>[number];
+  type RootOptionalRecordCandidate = Pick<RootOptionalRecordIteration,
+    "aliasStatementId" | "aliasValueId" | "aliasScopeId" | "memberValueIds" | "explicitNoneOrdinals">;
+  const rootOptionalRecordCandidates = new Map<string, readonly RootOptionalRecordCandidate[]>();
+  const rootOptionalRecordIterations: RootOptionalRecordIteration[] = [];
+  const rootIterationRecordAliasTargets = new Map<string, string>();
   const iterationRecordFieldBindingSeeds: readonly BindingSeed[] = sourceLexicalNamespace && stableStatementIdByIndex
     ? compiled.elements.flatMap((element) => {
         if (element.type !== "forGroup" || !element.iterationSource) return [];
@@ -3224,7 +3231,7 @@ const compileDslDocumentInternal = (
         const literal = sourceId ? rootCollectionAnalysis?.genericValuesByStatementId.get(sourceId) : undefined;
         const literalSource = literal?.value?.kind === "literal";
         if (optional) {
-          if (!fields.length || element.parentGroupId || stableId !== element.id ||
+          if (element.parentGroupId || stableId !== element.id ||
               scopeId !== sourceLexicalNamespace.scopeIndex.rootScopeId ||
               !sourceId || !literal || literal.ownerModuleDefinitionStatementIndex !== null ||
               literal.value?.kind !== "literal" || sourceStatement?.bindingKind !== "const" ||
@@ -3253,10 +3260,34 @@ const compileDslDocumentInternal = (
               requiredNumericFields: definition.fields.flatMap(field => field.type.kind === "number" ? [field.fieldIndex] : [])
             });
           }
-          optionalRootIterationRecordProjections.set(element.id, {
-            typeIdentity: definition.statementId, fields, optionalMemberValueIds: members.map(member => member!.valueId)
+          const memberValueIds = members.map(member => member!.valueId);
+          if (fields.length) optionalRootIterationRecordProjections.set(element.id, {
+            typeIdentity: definition.statementId, fields, optionalMemberValueIds: memberValueIds
           });
-          for (const member of members) if (member?.absent) optionalRootRecordNoneValueIds.add(member.valueId);
+          const aliases = sourceStatement?.enclosing || lookup.declaration.statementIndex >= statementIndex
+            ? [] : [...sourceLexicalNamespace.recordSemanticAnalysis?.valuesByStatementId.values() ?? []].filter(alias =>
+            parsed.statements[alias.statementIndex]?.enclosing?.statementIndex === statementIndex &&
+            alias.reference?.iterationStatementId === stableId &&
+            alias.reference.targetTypeIdentity === definition.statementId &&
+            alias.typeIdentity === definition.statementId &&
+            isDslOptionalValueType(alias.declaredValueType) &&
+            alias.declaredValueType.valueType.kind === "record" &&
+            alias.declaredValueType.valueType.identity === definition.statementId &&
+            alias.constructor === null && alias.valueExpression === null);
+          const candidates = aliases.flatMap(alias => {
+            const aliasScopeId = sourceLexicalNamespace.scopeIndex.scopeOfStatement.get(alias.statementIndex);
+            return aliasScopeId === `for:${stableId}` ? [{
+              aliasStatementId: alias.statementId,
+              aliasValueId: recordValueCollectionIdFor([], alias.statementId),
+              aliasScopeId,
+              memberValueIds,
+              explicitNoneOrdinals: members.flatMap((member, ordinal) => member?.absent ? [ordinal] : [])
+            }] : [];
+          });
+          if (candidates.length) rootOptionalRecordCandidates.set(element.id, candidates);
+          if (fields.length || candidates.length) {
+            for (const member of members) if (member?.absent) optionalRootRecordNoneValueIds.add(member.valueId);
+          }
         } else if (element.carries?.length && literalSource && fields.length) {
           iterationRecordProjections.set(element.id, { typeIdentity: definition.statementId, fields });
         } else if (!element.carries?.length && !element.parentGroupId && literalSource && stableId === element.id &&
@@ -7190,6 +7221,43 @@ const compileDslDocumentInternal = (
       const numericIterationValueId = directNumericRecordIterationValueIdFor(valueId);
       const iterationSourceValueId = hasLiteralRootRecordProjection && iterationRecordProjection &&
         literalCollectionValueIds.has(numericIterationValueId) ? numericIterationValueId : valueId;
+      const wholeCandidates = bindingVersions && rootOptionalRecordCandidates.get(element.id);
+      const wholeSource = wholeCandidates && optionalRootSourceAuthority.get(element.id);
+      const wholeAlias = wholeCandidates && wholeSource && (() => {
+        const collections = scalarProgram?.collectionValues ?? [];
+        const coalesces = collections.flatMap(node =>
+          node.kind === "coalesce" ? [{ valueId: node.valueId, leftValueId: node.leftValueId }] : []
+        );
+        const reached = wholeCandidates.flatMap(candidate => {
+          const lhsIds = new Set(collections.flatMap(node => node.kind === "alias" &&
+            node.targetValueId === candidate.aliasValueId ? [node.valueId] : []));
+          const uses = coalesces.filter(use => lhsIds.has(use.leftValueId));
+          return uses.length ? [{ candidate, uses }] : [];
+        });
+        // The bounded contract borrows one authored alias, regardless of other
+        // declarations that never reach this whole-value consumer.
+        if (reached.length !== 1) return false;
+        const { candidate, uses } = reached[0]!;
+        const aliasValueId = rootIterationRecordAliasValueId(wholeSource.ownerId, candidate.aliasStatementId);
+        for (const use of uses) rootIterationRecordAliasTargets.set(use.leftValueId, aliasValueId);
+        rootOptionalRecordIterations.push({
+          ...candidate,
+          aliasValueId,
+          elementId: element.id,
+          ownerId: wholeSource.ownerId,
+          iterationBindingId: `binding:iteration:${wholeSource.ownerId}`,
+          sourceStatementId: wholeSource.sourceValueId,
+          sourceValueId: wholeSource.sourceValueId,
+          source: wholeSource.source,
+          sourceOrder: rootScalarExecutionOrder?.sourceOrderByStatementIndex.get(declaration.statementIndex) ?? declaration.statementIndex,
+          typeIdentity: wholeSource.typeIdentity
+        });
+        return {
+          aliasStatementId: candidate.aliasStatementId,
+          coalesceUses: uses,
+          explicitNoneOrdinals: candidate.explicitNoneOrdinals
+        };
+      })();
       if (iterationRecordProjection?.optionalMemberValueIds) {
         const authority = optionalRootSourceAuthority.get(element.id);
         if (!authority) throw new Error("optional Record iteration lost its lexical Source authority");
@@ -7206,11 +7274,14 @@ const compileDslDocumentInternal = (
         iterationSourceOrder: rootScalarExecutionOrder?.sourceOrderByStatementIndex.get(declaration.statementIndex) ?? declaration.statementIndex,
         iterationElementValueType: iterationRecordProjection && valueType.elementType.kind === "record"
           ? { ...valueType.elementType, identity: iterationRecordProjection.typeIdentity }
-          : iterationRecordProjection?.optionalMemberValueIds && isDslOptionalValueType(valueType.elementType) &&
+          : (iterationRecordProjection?.optionalMemberValueIds || wholeAlias) && isDslOptionalValueType(valueType.elementType) &&
             valueType.elementType.valueType.kind === "record"
-            ? { ...valueType.elementType, valueType: { ...valueType.elementType.valueType, identity: iterationRecordProjection.typeIdentity } }
+            ? { ...valueType.elementType, valueType: {
+                ...valueType.elementType.valueType, identity: wholeSource?.typeIdentity ?? iterationRecordProjection!.typeIdentity
+              } }
             : valueType.elementType,
         ...(iterationRecordProjection ? { iterationRecordProjection } : {}),
+        ...(wholeAlias ? { rootOptionalRecordUse: wholeAlias } : {}),
         ...(elementType ? { iterationElementType: elementType } : {})
       };
     });
@@ -7220,6 +7291,16 @@ const compileDslDocumentInternal = (
   }
   if (bindingVersions && moduleScalarCompilation?.moduleOptionalRecordCallerAuthority.length) {
     bindingVersions.moduleOptionalRecordCallerAuthority = moduleScalarCompilation.moduleOptionalRecordCallerAuthority;
+  }
+  if (bindingVersions && rootOptionalRecordIterations.length) {
+    bindingVersions.rootOptionalRecordIterations = rootOptionalRecordIterations;
+    if (scalarProgram?.collectionValues) scalarProgram = {
+      ...scalarProgram,
+      collectionValues: scalarProgram.collectionValues.map(node => {
+        const target = rootIterationRecordAliasTargets.get(node.valueId);
+        return node.kind === "alias" && target !== undefined ? { ...node, targetValueId: target } : node;
+      })
+    };
   }
   if (bindingVersions && moduleScalarCompilation?.moduleLocalOptionalRecordIterations.length) {
     bindingVersions.moduleLocalOptionalRecordIterations = moduleScalarCompilation.moduleLocalOptionalRecordIterations;
