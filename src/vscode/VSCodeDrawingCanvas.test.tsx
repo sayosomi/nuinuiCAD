@@ -3540,9 +3540,23 @@ describe("Canvas drag frame continuity", () => {
     expect(useCadDocumentStore.getState().sourceText).toBe(source.replace("endLength: 50", "endLength: 60"));
   });
 
-  it("#2401 admits only live graph-root targets and never acquires a snapshot for the display or hover", async () => {
+  it.each([false, true])("#2401/#2838 commits only a live graph-root drag (public placement origin=%s)", async (publicOrigin) => {
     useRealCanvas();
-    const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true);
+    const fixture = await buildIssue1651ImportedModuleCanvasEditFixture(true, undefined, publicOrigin ? {
+      source: [
+        "nui 1", 'import "./module_test_lib.nui" as lib', "point A = coordinate(x: 0, y: 0)",
+        "group Whole {", "  instance S = lib::Sample()", "}",
+        "layout L {", "  place Whole(origin: Whole::S.anchor, at: (70,70)) // keep exact spelling", "}"
+      ].join("\n"),
+      librarySource: [
+        "nui 1", "export module Sample() {", "  point Imported = coordinate(x: 50, y: 0)",
+        "  export { anchor: Imported }", "}"
+      ].join("\n")
+    } : undefined);
+    expect(fixture.compiled.diagnostics).toEqual([]);
+    if (publicOrigin) {
+      expect(fixture.compiled.document.layouts[0]?.placements[0]?.origin.kind).toBe("point");
+    }
     const graph = fixture.runtimePresentation;
     useCadDocumentStore.getState().replaceTextDocument(fixture.source, { currentFilePath: null, dirtySinceSave: false });
     const evaluation = evaluateElements(graph.elements);
@@ -3576,10 +3590,10 @@ describe("Canvas drag frame continuity", () => {
     view.rerender(<VSCodeDrawingCanvas {...props} />);
     expect(marker(root.id)).toBeInTheDocument();
     fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 250, clientY: 200, pointerId: 1 });
-    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 265, clientY: 200, pointerId: 1 });
-    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 265, clientY: 200, pointerId: 1 });
+    fireEvent.pointerMove(viewport, { buttons: 1, clientX: 250, clientY: 190, pointerId: 1 });
+    fireEvent.pointerUp(viewport, { button: 0, buttons: 0, clientX: 250, clientY: 190, pointerId: 1 });
     expect(post).toHaveBeenCalledTimes(1);
-    expect(post.mock.calls[0]?.[0]).toBe(fixture.source.replace("x: 0", "x: 15"));
+    expect(post.mock.calls[0]?.[0]).toBe(fixture.source.replace("y: 0", "y: 10"));
     expect(patch).toHaveBeenCalledTimes(1);
   });
 

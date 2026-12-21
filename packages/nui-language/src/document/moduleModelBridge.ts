@@ -721,18 +721,28 @@ export const buildModuleModelPatch = (
     if (result.status === "ready") splices.push(result.splice);
   }
 
-  const sourceElements = afterDocument.elements.filter((element) => {
-    const owner = sourceOwnerForRuntimeElementId(compiled, element.id);
-    return owner?.kind === "ordinary";
-  });
-  try {
-    splices.push(...buildTextPatch({ old: compiled,
-      newDocument: { ...afterDocument, elements: sourceElements },
-      skipElements: true
-    }));
-  } catch (error) {
-    if (error instanceof UnappliedTextPatchError) return unapplied(error.message);
-    return unapplied(error instanceof Error ? error.message : String(error));
+  // With element IDs, authored names, and containment unchanged, identical
+  // output collections mean there is no output Source edit. Planning one
+  // would try to serialize a public placement origin using a runtime point ID
+  // that is absent from the ordinary-owner projection.
+  if (
+    compiled.document.layouts !== afterDocument.layouts ||
+    compiled.document.printOutputs !== afterDocument.printOutputs ||
+    compiled.document.svgOutputs !== afterDocument.svgOutputs
+  ) {
+    const sourceElements = afterDocument.elements.filter((element) => {
+      const owner = sourceOwnerForRuntimeElementId(compiled, element.id);
+      return owner?.kind === "ordinary";
+    });
+    try {
+      splices.push(...buildTextPatch({ old: compiled,
+        newDocument: { ...afterDocument, elements: sourceElements },
+        skipElements: true
+      }));
+    } catch (error) {
+      if (error instanceof UnappliedTextPatchError) return unapplied(error.message);
+      return unapplied(error instanceof Error ? error.message : String(error));
+    }
   }
 
   splices.sort((left, right) => left.startLine - right.startLine);

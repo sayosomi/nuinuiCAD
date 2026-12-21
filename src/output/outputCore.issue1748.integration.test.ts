@@ -4,7 +4,9 @@ import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync } fr
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileFormalOutputFor, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import {
+  applyLineSplices, buildModuleModelPatch, compileFormalOutputFor, compileFreshCanonicalText, isLastGoodDslDocument
+} from "@nuinuicad/nui-language/document";
 import { projectCanvasFills, paintCanvasFill } from "../components/canvasFillPresentation";
 import type { CanvasTheme } from "../components/canvasTheme";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -1073,3 +1075,80 @@ it("#2818 places an entire Group using an imported descendant's exact public poi
   expect(outside.diagnostics.filter(row => row.severity === "error").map(row => row.code))
     .toEqual(["place-origin-outside-target-group"]);
 }, 30_000);
+
+it("#2838 re-evaluates a moved root point without changing an imported public placement origin", async () => {
+  const source = [
+    "nui 1", 'import "./head.nui" as lib',
+    "point Base = coordinate(x: 0, y: 10)",
+    "point Dep = offset(from: Base, dx: 2, dy: 3)",
+    "group Whole {", "  instance A = lib::Head()", "}",
+    "layout L {", "  place Whole(origin: Whole::A.anchor, at: (70, 70)) // preserve", "}",
+    "svg S(layout: L, layers: [default])", "print P(layout: L, layers: [default], paper: a4, overlap: 0)"
+  ].join("\n");
+  const dependency = [
+    "nui 1", "export module Head() {", "  point Mark = coordinate(x: 5, y: 6)",
+    "  line Ink = segment(start: Mark, end: (15, 6))", "  export { anchor: Mark }", "}"
+  ].join("\n");
+  const rootId = documentIdFromHost("file:///2838/root.nui");
+  const libraryId = documentIdFromHost("file:///2838/head.nui");
+  const compile = async (text: string, sourceRevision: number) => {
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: rootId, normalizedSource: text, sourceRevision },
+      stagedAuthoredEndpoint: true,
+      declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: libraryId, normalizedSource: dependency,
+        savedSourceFingerprint: savedSourceFingerprintFromHost("2838-head-saved")
+      } }) }
+    });
+    expect(graph.diagnostics).toEqual([]);
+    expect(graph.valid).toBe(true);
+    const artifact = graph.nodes.get(rootId)!.artifact;
+    const doc = compileDslDocument(text, {
+      preparsed: artifact.parsed, stagedRootScalarReferenceRoles: true, sourceRevision,
+      assignedStatementIds: artifact.statementIdByStatementIndex,
+      moduleRuntimeContext: createModuleRuntimeContext(graph,
+        analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+    });
+    expect(doc.diagnostics).toEqual([]);
+    if (!isLastGoodDslDocument(doc)) throw new Error("Expected a valid saved-import document");
+    return doc;
+  };
+  const before = await compile(source, 1);
+  const patch = buildModuleModelPatch({
+    sourceText: source, docText: source, doc: before, diagnostics: [], bindingIssueDiagnostics: []
+  }, {
+    ...before.document,
+    elements: before.document.elements.map(element =>
+      element.type === "freePoint" && element.name === "Base" ? { ...element, y: 20 } : element
+    )
+  });
+  expect(patch.status).toBe("ready");
+  if (patch.status !== "ready") throw new Error("Expected a Base-only patch");
+  expect(patch.splices).toHaveLength(1);
+  const patched = applyLineSplices(source, patch.splices);
+  expect(patched).toBe(source.replace("y: 10)", "y: 20)"));
+
+  const after = await compile(patched, 2);
+  for (const [compiled, y] of [[before, 10], [after, 20]] as const) {
+    const doc = compileFormalOutputFor(compiled);
+    if (!isLastGoodDslDocument(doc)) throw new Error("Expected valid outputs");
+    const options = buildEvaluationOptions({ compiledDocument: doc, evaluationLimitIndex: doc.document.evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(doc.document.elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    const actual = evaluationPayloadToResult(await bounded(
+      rust!.request(prepared.input) as Promise<EvaluationPayload>, "#2838 evaluation"
+    ));
+    expect(actual.errors).toEqual([]);
+    expect(actual.geometryValueErrors ?? []).toEqual([]);
+    expect([...actual.computedGeometry.values()]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "point", name: "Base", x: 0, y }),
+      expect.objectContaining({ kind: "point", name: "Dep", x: 2, y: y + 3 })
+    ]));
+    for (const output of [doc.document.svgOutputs[0]!, doc.document.printOutputs[0]!]) {
+      expect(buildOutputPlan({ compiledDocument: doc, evaluation: actual, output }).drawables).toMatchObject([
+        { name: "Ink", start: { x: 70, y: 70 }, end: { x: 80, y: 70 } }
+      ]);
+    }
+  }
+});

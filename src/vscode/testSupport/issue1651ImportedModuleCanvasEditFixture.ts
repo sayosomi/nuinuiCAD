@@ -67,7 +67,8 @@ export const issue1651LibrarySourceFor = (withGeometry: boolean): string => [
 
 export const buildIssue1651ImportedModuleCanvasEditFixture = async (
   withGeometry = false,
-  rootDocumentUri = issue1651RootDocumentUri
+  rootDocumentUri = issue1651RootDocumentUri,
+  sources?: { source: string; librarySource: string }
 ): Promise<{
   source: string;
   librarySource: string;
@@ -75,8 +76,8 @@ export const buildIssue1651ImportedModuleCanvasEditFixture = async (
   runtimePresentation: NonNullable<ReturnType<typeof canvasRuntimePresentationFor>>;
   compiled: LastGoodDslDocument;
 }> => {
-  const source = issue1651RootSourceFor("D");
-  const librarySource = issue1651LibrarySourceFor(withGeometry);
+  const source = sources?.source ?? issue1651RootSourceFor("D");
+  const librarySource = sources?.librarySource ?? issue1651LibrarySourceFor(withGeometry);
   const rootDocumentId = documentIdFromHost(rootDocumentUri);
   const libraryDocumentId = documentIdFromHost(issue1651LibraryDocumentUri);
   const graph = await buildMultiDocumentImportGraph({
