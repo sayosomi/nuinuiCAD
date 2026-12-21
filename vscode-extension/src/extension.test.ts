@@ -38216,22 +38216,17 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           await Promise.all([...pending]);
         });
       };
-      // Publication of the swapped instances can precede delivery of the
-      // native response. Hold and release that real response inside act so
-      // React has committed its frame before the next real pointer action.
-      const swapVersion = doc.version + 1;
-      heldVersion = swapVersion;
-      const reply = new Promise<NonNullable<typeof heldResponse>>(resolve => { onHeldResponse = resolve; });
-      const swapResponse = await (async () => {
+      // Subscribe before the edit: the graph can be published before the
+      // native response, which shares the fixture's existing frame deadline.
+      const setSourceAndHoldResponse = async (version: number, text: string) => {
+        heldVersion = version;
+        const reply = new Promise<NonNullable<typeof heldResponse>>(resolve => { onHeldResponse = resolve; });
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          await setSource(edited);
-          // Native I/O is not governed by vi.waitFor's one-second
-          // assertion polling budget. Subscribe before the edit and use
-          // the fixture's existing native-frame deadline.
+          await setSource(text);
           return await Promise.race([reply, new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error(
-              `Canvas v${swapVersion} did not receive the swapped-instance response: ${JSON.stringify(canvasFrameTrace(swapVersion))}`
+              `Canvas v${version} did not receive the held Rust response: ${JSON.stringify(canvasFrameTrace(version))}`
             )), Math.max(0, nativeFrameDeadline - performance.now()));
           })]);
         } catch (error) {
@@ -38241,7 +38236,9 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
           clearTimeout(timer);
           onHeldResponse = undefined;
         }
-      })();
+      };
+      const swapVersion = doc.version + 1;
+      const swapResponse = await setSourceAndHoldResponse(swapVersion, edited);
       const pendingSwap = canvasFrameTrace(swapVersion);
       expect(pendingSwap.frame?.documentVersion).toBe(swapVersion - 1);
       expect(pendingSwap.accepted).toBeUndefined();
@@ -38289,19 +38286,17 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         expect(requests()).toHaveLength(before);
         expect(editor.revealRange).not.toHaveBeenCalled();
       };
-      heldVersion = hiddenVersion;
-      await setSource(edited.replace("example {", "layer default(visible: false)\nexample {"));
-      await vi.waitFor(() => {
-        const trace = canvasFrameTrace(doc.version);
-        const reply = trace.replies.find(item => item.held);
-        check(reply && trace.graph && !trace.accepted, "missing matching held Rust response", trace);
-        expect(trace.requests.find(request => request.id === reply?.id)?.graph, JSON.stringify(trace))
-          .toEqual({ ...trace.graph, documentVersion: doc.version });
-        expect(trace.frame, JSON.stringify(trace)).toEqual(priorFrame);
-      });
+      const response = await setSourceAndHoldResponse(
+        hiddenVersion, edited.replace("example {", "layer default(visible: false)\nexample {")
+      );
+      const pendingHide = canvasFrameTrace(hiddenVersion);
+      const reply = pendingHide.replies.find(item => item.id === response.id && item.held);
+      check(reply && pendingHide.graph && !pendingHide.accepted, "missing matching held Rust response", pendingHide);
+      expect(pendingHide.requests.find(request => request.id === reply?.id)?.graph, JSON.stringify(pendingHide))
+        .toEqual({ ...pendingHide.graph, documentVersion: hiddenVersion });
+      expect(pendingHide.frame, JSON.stringify(pendingHide)).toEqual(priorFrame);
       await noOldHit();
-      const response = takeHeldResponse();
-      if (!response) throw Error("Missing held Rust response");
+      expect(takeHeldResponse()).toBe(response);
       await act(async () => { deliverToView(response); });
       await vi.waitFor(() => {
         exactDraw();
