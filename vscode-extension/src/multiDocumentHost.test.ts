@@ -8398,6 +8398,75 @@ export module Helper(x: number) {
     }
   });
 
+  it.each(["rename", "collision", "capture", "source-error"] as const)(
+    "#2826 preserves the unused Style warning and correct rename proof (%s)",
+    async variant => {
+      const rootPath = "/workspace/patterns/2826.nui";
+      const libraryPath = "/workspace/patterns/2826-dependency.nui";
+      const text = [
+        "nui 1",
+        'import "./2826-dependency.nui" as lib',
+        "module Demo() {",
+        "  const old_angle: number = 15",
+        "  style Unused {",
+        "    width: 1px,",
+        "  }",
+        ...(variant === "collision" ? ["  const new_angle: number = 70"] : []),
+        "  line Root = segment(start: (0, 0), end: (10, 0))",
+        "  group Inner {",
+        ...(variant === "capture" ? ["    const new_angle: number = 70"] : []),
+        "    curve Bend = bezier(start: Root#start, end: Root#end, startAngle: old_angle + 5, startLength: 5, endAngle: old_angle, endLength: 5)",
+        ...(variant === "source-error" ? ["    point Invalid = from(source: Missing)"] : []),
+        "  }",
+        "}",
+        "example {",
+        "  instance Example = Demo()",
+        "}"
+      ].join("\n");
+      const root = documentFor(rootPath, text);
+      mocks.files.set(libraryPath, encoder.encode("nui 1\nexport module Unrelated() {\n}\n"));
+      mocks.textDocuments = [root];
+      const host = createVscodeModuleMultiDocumentHost(undefined, true);
+      host.start();
+      try {
+        const target = normalizedPositionAt(text, text.indexOf("const old_angle") + "const ".length + 1);
+        if (variant !== "source-error") {
+          const original = await host.languageSemanticSnapshotFor(root);
+          expect(original?.compiled.diagnostics.map(({ code, severity }) => [code, severity])).toEqual([
+            ["unused-drawing-style", "warning"]
+          ]);
+          const prepared = await host.prepareRename(root, target);
+          if (!prepared.handled) throw new Error("expected graph-aware Rename preparation");
+          expect(prepared.value?.placeholder).toBe("old_angle");
+        }
+        const result = await host.provideRenameEdits(root, target, "new_angle");
+        if (!result.handled) throw new Error("expected graph-aware Rename edits or rejection");
+        if (variant === "rename") {
+          const edits = result.value ? mocks.workspaceEdits.get(result.value) : undefined;
+          const occurrences = [...text.matchAll(/\bold_angle\b/g)];
+          expect(occurrences).toHaveLength(3);
+          expect(edits?.map(({ uri, range, newText }) => [
+            uri.toString(), range.start.line, range.start.character, range.end.line, range.end.character, newText
+          ])).toEqual(occurrences.map(({ index, 0: token }) => {
+            const start = normalizedPositionAt(text, index!);
+            const end = normalizedPositionAt(text, index! + token.length);
+            return [root.uri.toString(), start.line, start.character, end.line, end.character, "new_angle"];
+          }));
+          const renamed = documentFor("/workspace/patterns/2826-renamed.nui", text.replaceAll("old_angle", "new_angle"));
+          mocks.textDocuments = [root, renamed];
+          expect((await host.languageSemanticSnapshotFor(renamed))?.compiled.diagnostics.map(({ code, severity }) => [code, severity]))
+            .toEqual([["unused-drawing-style", "warning"]]);
+        } else {
+          expect(result.value).toBeUndefined();
+          if (variant === "collision") expect(result.rejection).toMatchObject({ reason: "same-scope-collision" });
+          if (variant === "capture") expect(result.rejection).toMatchObject({ reason: "reference-resolution-change", family: "module" });
+        }
+      } finally {
+        host.dispose();
+      }
+    }
+  );
+
   const invalidImportedRenameDependencies = [
     { name: "missing", dependencySource: null, moduleName: "Panel" },
     { name: "invalid", dependencySource: "nui 1\nexport module Panel( {", moduleName: "Panel" },
