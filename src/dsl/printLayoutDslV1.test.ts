@@ -833,7 +833,7 @@ describe("#2257 public Module Layer output selection", () => {
           expect(output.layers.at(-1)?.publicLayer).toMatchObject({ slotName: "seam" });
           const plan = buildOutputPlan({ compiledDocument: compiled, output, evaluation });
           expect(plan.drawables.map(item => item.name).sort()).toEqual(["Caller", "Helper", "Helper", "Outline", "Outline", "Stitch"]);
-          return { layers: output.layers.map(({ sourceSpan: _sourceSpan, ...layer }) => layer), plan };
+          return { layers: output.layers.map(layer => ({ ...layer, sourceSpan: undefined })), plan };
         });
       };
       expect(compile(ending)).toEqual(compile(""));
