@@ -18,6 +18,11 @@ type Member = { entry: DslSpan; leaf: DslSpan; field?: "point" };
  * binding, while only its geometry leaf is editable as an individual hole. */
 export const structuredReferenceSource = (
   statement: ElementStatement, key: string, text: string, value: DslSpan, permitSinglePath = false
+) => readStructuredSource(statement, key, text, value, permitSinglePath ? "single-path" : "members");
+
+const readStructuredSource = (
+  statement: ElementStatement, key: string, text: string, value: DslSpan,
+  mode: "members" | "single-path" | "compiled-aggregate"
 ) => {
   if (!statement.type || statement.extractPart || !isGeometryDeclarationCategory(statement.category)) return null;
   const argument = constructionFor(statement.category, statement.construction)?.args.find(arg => arg.arg === key && !arg.positional);
@@ -39,7 +44,11 @@ export const structuredReferenceSource = (
   const role = geometryReferenceRoleForParameter(findParameterDefinition(template, argument.parameterKey ?? key));
   if (!role || role.multiplicity !== "multiple" || role.optional) return null;
   if (text[span.start] !== "[") {
-    if (!permitSinglePath || role.expectedGeometryInterface !== "path" || span.start >= span.end) return null;
+    if (span.start >= span.end) return null;
+    // Pick replaces the complete expression. Never synthesize a member
+    // from a collection name or decide the referenced value's type here.
+    if (mode === "compiled-aggregate") return { geometryInterface: role.expectedGeometryInterface, entries };
+    if (mode !== "single-path" || role.expectedGeometryInterface !== "path") return null;
     entries.push({ entry: span, leaf: span });
   } else {
     if (text[span.end - 1] !== "]") return null;
@@ -73,7 +82,7 @@ export const occupiedStructuredSource = (
         recorded.segments.length !== physical.segments.length || physical.segments.some(({ from, to }, i) =>
           recorded.segments[i]?.from !== from || recorded.segments[i]?.to !== to)) return null;
   }
-  const operand = structuredReferenceSource(statement, key, logical.logicalText, span, true);
+  const operand = readStructuredSource(statement, key, logical.logicalText, span, "compiled-aggregate");
   return operand && { ...operand, span, physical, keyStart: attr.keyStart };
 };
 
