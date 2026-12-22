@@ -443,13 +443,21 @@ describe("#2570 coordinate direct scalar geometry cells", () => {
     "point B = coordinate(x:40,y:0)", "line L = segment(start:A,end:B)", line].join("\n");
   it.each([
     "point Pending = coordinate(x:angle(<?>,B),y:5)",
-    "point Pending = coordinate(x:5,y:pathDistance(point1:A,path:<?>,point2:B))"
+    "point Pending = coordinate(x:angle(<?>, B)+1, y:5)",
+    "point Pending = coordinate(x:5,y:distance(<?>,B)+3)",
+    "point Pending = coordinate(x:5,y:pathDistance(point1:A,path:<?>,point2:B))",
+    "point Pending = coordinate(x:5,y:pathDistance(point1:A,path:<?>,point2:B)+3)"
   ])("holds the authored point out of formal Output: %s", async line => {
     const { compileFreshCanonicalText } = await import("../document/canonicalDocument");
     const { compileDslDocument } = await import("./dslDocument");
     const text = source(line);
     const current = compileFreshCanonicalText(text,true).currentCompiled;
     expect(current.unassignedReferenceDraft?.compiled.document?.elements.map(element=>element.name)).toEqual(["A","B","L"]);
+    const slots=[...current.graphUnassignedReferenceTargets!.values()].flat();
+    expect(slots).toHaveLength(1);
+    expect(text.slice(slots[0]!.range.from,slots[0]!.range.to)).toBe("<?>");
+    expect(slots[0]!.geometryInterface).toBe(line.includes("path:<?>")?"path":"point");
+    expect(current.document).toBeNull();
     const output = compileDslDocument(text,{sourcePurpose:"formal-output",stagedRootScalarReferenceRoles:true});
     expect(output.document).toBeNull();
     expect(output.unassignedReferenceDraft).toBeUndefined();
@@ -457,7 +465,7 @@ describe("#2570 coordinate direct scalar geometry cells", () => {
 
   it.each([
     "point Pending = coordinate(x:angle(<?>, B), y:angle(A, <?>))",
-    "point Pending = coordinate(x:angle(<?>, B)+1, y:5)",
+    "point Pending = coordinate(x:if (true) { angle(<?>, B) } else { 1 }, y:5)",
     "point Pending = coordinate(x:angle(<?>, Missing), y:5)",
     "point Pending = coordinate(x:angle(<?>, L), y:5)",
     "point Pending = coordinate(x:angle(<?>, Pending), y:5)",

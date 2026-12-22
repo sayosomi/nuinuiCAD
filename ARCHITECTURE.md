@@ -748,9 +748,34 @@ candidate against the exact saved graph, verifies the real Rust lowered
 immutable declaration or versioned binding, every operand's runtime identity
 and stage, expected scalar result, and required retained or legitimately
 released dependency publications before
-applying one Source edit. Other typed expression, collection, dynamic
-occurrence, and unmigrated legacy reader proofs retain their explicit
-admission boundaries.
+applying one Source edit. Numeric parameter expressions project their
+measurement calls from the same scalar AST and builtin slot roles, including
+calls nested in arithmetic. The marker token is recognized by that authoring
+projection only, never by the formal scalar evaluator. The typed runtime proof
+selects the actual lowered numeric binding by receiver occurrence and schema
+parameter key, checks every selected call's operand identities and stages, and
+evaluates the full expression from those actual native values. Direct native
+publication adapters currently verify coordinate x/y and the Bézier handle
+angle fields against both geometry capture and final geometry. The receipt
+materializes all compiled receiver numeric inputs (including dependent
+unselected expressions) and uses the existing direct construction kernels
+with exact retained anchor identities and stages to independently verify both
+publications. Static drawless geometry-value anchors use the ordinary
+anchor converter and exact compiled/native occurrence, without promoting
+the value to a drawable. Agreement between the two native maps, or a selected numeric
+field alone, is not sufficient proof. An incomplete
+parameter uses the existing exact source and occurrence admission, compares
+the retained native frames after a partial edit, and shares the canonical
+required release census at completion. The legacy static root coordinate
+projection and static Module/unique Example Bézier projection use the canonical
+AST slot source, including their supported nested angle, distance or pathDistance
+expressions. Their existing candidate-scope restrictions are independent of
+the completed tuple and publication proof. Saved-graph occupied parameters
+share the measurement tuple candidate and prewrite receipt path. Other
+parameter publications (including transformed receivers and unproved
+geometry-input sidecar remapping), broader partial candidate/occurrence admission,
+collection, dynamic occurrence, and unmigrated legacy reader proofs retain
+explicit admission boundaries.
 The same command enters target-bound Pick for a uniquely proven operand or
 Browse when no operand is proven. Browse uses compiler lexical references and
 materialized export/occurrence metadata from a coherent Canvas snapshot;

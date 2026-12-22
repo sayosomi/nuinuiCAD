@@ -6,7 +6,8 @@ import { BUILTIN_FUNCTION_DEFINITIONS } from "../scalars/builtinFunctions";
 import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, type DslGeometryReferenceRole } from "./dslGeometryReferenceRole";
 import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
-import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
+import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands, geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
+import { parseScalarExpression } from "../scalars/expressionParser";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { queryDslReferencePickTarget, wholeMeasurementSourceOwnerFor } from "./dslReferencePickQuery";
 
@@ -39,7 +40,7 @@ const ordinary = "The ordinary filled and marker type projection is shared; exis
 const structured = "Structured authored selectors need their existing per-leaf owner and occurrence/commit proof; only the type role is common.";
 const stage = "Transformation header and argument roles retain stage/occurrence proof; their admission is not implied by this type classification.";
 const builtin = "The existing builtin signature and source expression role own classification; expression-slot and measurement completion proofs remain separate.";
-const wholeMeasurement = "Whole static numeric const measurements share source slot and evaluated tuple proof; Static file/Example and Module drafts and occupied fields share exact source/occurrence identity, stage, selectors, and native prewrite verification. Document draft closure and actual immutable/versioned scalar publications are separately proved. Nested/coordinate/collection/dynamic owners and unmigrated legacy reader closures are not implied.";
+const wholeMeasurement = "Whole static numeric const measurements share source slot and evaluated tuple proof; Static file/Example and Module drafts and occupied fields share exact source/occurrence identity, stage, selectors, and native prewrite verification. Document draft closure and actual immutable/versioned scalar publications are separately proved. Canonical numeric parameter AST slots now include nested measurement calls; existing root coordinate and static Module/unique Example Bézier drafts and graph-backed occupied parameter fields verify real lowered numeric publications for coordinate x/y and handle angles. Broader partial tuple candidate admission, other parameter publications, collections, dynamic occurrences and remaining legacy reader closures are not implied.";
 
 const ledger: readonly LedgerRow[] = [
   ...rows([
@@ -223,4 +224,39 @@ describe("canonical measurement source slots", () => {
           start: statement.payloadSpans.initializer.start - 1 }, statement.initializer, operand)).toBeNull();
       }
     });
+});
+
+describe("canonical nested numeric measurement Source sites",()=>{
+  it.each(["angle(<?>, B)+15","angle(A, B)+15","(angle(A, <?>)+angle(B, A))"] as const)(
+    "projects Bézier field from actual expression AST: %s",expression=>{
+      const source=["nui 1","module Shape() {","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)",
+        `curve Rail=bezier(start:A,end:B,startAngle:${expression},startLength:3,endAngle:0,endLength:2)`,"}"].join("\n");
+      const parsed=parseDslSnapshot({normalizedSource:source,sourceRevision:42},true);
+      const statement=parsed.statements.find(item=>item.kind==="element"&&item.name==="Rail");
+      if(!statement)throw Error("missing canonical curve");
+      const calls=geometryMeasurementSourcesInStatement(parsed,statement);
+      expect(calls).toHaveLength(expression.includes("+angle")?2:1);
+      for(const call of calls){
+        expect(call.site).toMatchObject({kind:"parameter",parameterKey:"startHandleAngleDeg",label:"startAngle"});
+        expect(call.slots.map(slot=>slot.geometryInterface)).toEqual(["point","point"]);
+        expect(call.slots.map(slot=>source.slice(slot.range.from,slot.range.to))).toEqual(call.slots.map(slot=>slot.source));
+        expect(call.dynamic).toBe(false);
+        expect(call.slots.every(slot=>slot.physicalSpan.sourceRevision===42)).toBe(true);
+      }
+      // The ordinary formal parser never accepts the Source marker.
+      if(expression.includes("<?>"))expect(parseScalarExpression(expression,{start:0,end:expression.length}).ast).toBeNull();
+    });
+  it("keeps named path operands and other nested scalar roles separate",()=>{
+    const source=["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:10,y:0)","line Rail=segment(start:A,end:B)",
+      "point C=coordinate(x:pathDistance(point2:<?>,path:Rail,point1:Rail#start)+distance(A,B),y:2)"].join("\n");
+    const parsed=parseDslSnapshot({normalizedSource:source,sourceRevision:43},true);
+    const statement=parsed.statements.find(item=>item.kind==="element"&&item.name==="C");
+    if(!statement)throw Error("missing coordinate");
+    const calls=geometryMeasurementSourcesInStatement(parsed,statement);
+    expect(calls.map(call=>({builtin:call.builtin,slots:call.slots.map(slot=>[slot.ordinal,slot.source,slot.geometryInterface])}))).toEqual([
+      {builtin:"pathDistance",slots:[[2,"<?>","point"],[0,"Rail","path"],[1,"Rail#start","point"]]},
+      {builtin:"distance",slots:[[0,"A","point"],[1,"B","point"]]}
+    ]);
+    expect(calls.flatMap(call=>call.slots).every(slot=>source.slice(slot.range.from,slot.range.to)===slot.source)).toBe(true);
+  });
 });

@@ -516,7 +516,10 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           elementsById,
           errors,
           localVariableValues,
-          localVariableNames
+          localVariableNames,
+          disabledByGroupId,
+          undefined,
+          computedGeometryValues
         );
         const end = getPointAnchorOrError(
           element,
@@ -526,7 +529,10 @@ export const evaluateLineElement = (element: CadElement, context: ElementEvaluat
           elementsById,
           errors,
           localVariableValues,
-          localVariableNames
+          localVariableNames,
+          disabledByGroupId,
+          undefined,
+          computedGeometryValues
         );
         const intermediatePoints = coordinateObservation
           ? element.intermediatePoints.map((intermediate, index) =>

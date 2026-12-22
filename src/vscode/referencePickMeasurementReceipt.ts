@@ -1,18 +1,25 @@
 import {
   atan2Degrees360, bindingIdForStableStatementId, moduleScalarBindingIdFor,
-  moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, typedDependencyEndpointId, sourceOwnerForRuntimeElementId,
+  moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, measurementCheckedSourceFor,measurementSourceOwnersFor,propertyBindingOccurrenceKey, typedDependencyEndpointId, sourceOwnerForRuntimeElementId,
   type CompiledDslDocument, type DslReferencePickTarget,
-  type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation, type ScalarExpressionType,
+  type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation, type ScalarExpressionType,type TypedScalarExpression,
   effectiveElementActivityById, activityAllowsDrawing, activityAllowsEvaluation, canonicalTransformationStageIdentity,
-  isPointElement, isLineLikeElement, geometryValueOccurrenceKey, transformationStageKey, scalarValueMatchesType, scalarExpressionTypesEqual, dslValueTypesEqual
+  isPointElement, isLineLikeElement, geometryValueOccurrenceKey, transformationStageKey, scalarValueMatchesType, scalarExpressionTypesEqual, dslValueTypesEqual,
+  getParameterDefinitions,getParameterValue,setParameterValue
 } from "@nuinuicad/nui-language";
 import type { EvaluationResult, ComputedGeometry, ComputedGeometryValue } from "../types/geometry";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { pathDistance } from "../geometry/extractPathInterval";
 import { referencePickLocalValueStageAt, referencePickSourceIdentityAtTarget, type ReferencePickCandidate } from "../model/referencePickCandidates";
 import { referencePickReferenceKey, referencePickAuthoredText } from "./referencePickProtocol";
-import { resolveDocumentGeometryTarget } from "../geometry/scalarProgramEvaluation";
+import { resolveDocumentGeometryTarget,resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
+import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
 import { materializePropertyBoundElement } from "../geometry/propertyBindingRuntime";
+import { materializeNumericBindingElement } from "../geometry/numericBindingRuntime";
+import { evaluateNumericValue } from "../geometry/numericExpressionsRuntime";
+import { evaluatePointElement } from "../geometry/pointEvaluators";
+import { evaluateLineElement } from "../geometry/lineEvaluators";
+import { isPointAnchorInput,pointAnchorForGeometryInputTarget } from "../model/pointAnchorsRuntime";
 
 type DrawableTarget = Extract<ScalarExpressionResolvedGeometryTarget, { kind?: "drawable" }>;
 type OperandReceipt = {
@@ -142,6 +149,41 @@ const checkedScalarPublication = (
   actual?.status==="ok"&&equal(actual.type,declaredType)&&scalarValueMatchesType(declaredType,actual.value)&&
   (actual.value.kind!=="number"||Number.isFinite(actual.value.value))?actual:null;
 
+type CheckedMeasurementSource=NonNullable<ReturnType<typeof measurementCheckedSourceFor>>;
+type MeasurementOccurrenceIdentity={sourceInstancePath:readonly string[];runtimeInstancePath:readonly string[]};
+
+/** Both scalar and parameter publications consume the same lowered operand
+ * and source occurrence proof. */
+const measurementOperandsForLoweredCall=(
+  compiled:CompiledDslDocument,checked:CheckedMeasurementSource,occurrence:MeasurementOccurrenceIdentity,
+  lowered:readonly unknown[],prepared:PreparedRustEvaluation
+):OperandReceipt[]|null=>{
+  const {source,documentId,definition,args}=checked;
+  const origins=compiled.moduleMaterialization?.originByRuntimeElementId;
+  const operands: OperandReceipt[] = [];
+  for (const slot of source.slots) {
+      const arg = args.get(slot.ordinal);
+      const authored = arg?.reference.target;
+      const expectedInterface = slot.target.expectedGeometryInterface;
+      const actual = record(lowered[slot.ordinal]);
+      const runtimeTarget = checkedRuntimeTarget(actual?.target);
+      if (authored?.kind !== "sourceGeometry" || (expectedInterface !== "path" && expectedInterface !== "point") ||
+          actual?.kind !== "geometryReference" || actual.expectedGeometryType !== expectedInterface ||
+          !runtimeTarget || !samePath(authored.stagePath, runtimeTarget.stagePath) ||
+          authored.pointKey !== runtimeTarget.pointKey || !prepared.input.elements.some(element => element.id === runtimeTarget.statementId)) return null;
+      if (definition) {
+        const origin = origins?.get(runtimeTarget.statementId);
+        if (origin?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== documentId ||
+            origin.sourceIdentity.localIdentity !== authored.statementId || origin.sourceStatementIndex !== authored.statementIndex ||
+            origin.moduleDefinitionIdentity?.documentId !== documentId || origin.moduleDefinitionIdentity.localIdentity !== definition.statementId ||
+            !samePath(origin.instancePath, occurrence.sourceInstancePath) || !samePath(origin.runtimeInstancePath, occurrence.runtimeInstancePath)) return null;
+      } else if (compiled.sourceElementsByStatementIndex.get(authored.statementIndex)?.id !== runtimeTarget.statementId ||
+          origins?.has(runtimeTarget.statementId)) return null;
+      operands.push({ ordinal: slot.ordinal, documentId, sourceStatementId: authored.statementId, runtimeTarget, expectedInterface });
+    }
+  return operands;
+};
+
 /** Exact checked whole-scalar read receipt. The real Rust lowering, source
  * operand identity, selected stage/accessor, and every executing occurrence
  * must agree. It is not itself authorization to mutate Source. */
@@ -151,7 +193,7 @@ export const measurementExecutionReceiptFor = (
 ): MeasurementExecutionReceipt | null => {
   const checked = wholeMeasurementCheckedSourceFor(compiled, statementIndex);
   if (!checked || !prepared.rustEligible) return null;
-  const { source, context, documentId, definition, args, calls } = checked;
+  const { source, context, documentId, definition, calls } = checked;
   const ownerId = source.sourceAnchor.statementId;
   const occurrences: Omit<MeasurementOccurrenceReceipt, "operands" | "expectedValue" | "sourceOrder">[] = [];
   const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
@@ -185,27 +227,8 @@ export const measurementExecutionReceiptFor = (
     if (version?.declarationId !== occurrence.declarationId || typeof version.sourceOrder !== "number" ||
         version.declaredType.kind!=="number" || initializer?.kind !== "call" || builtin?.kind !== "builtin" || builtin.name !== source.builtin ||
         !Array.isArray(lowered) || lowered.length !== source.slots.length) return null;
-    const operands: OperandReceipt[] = [];
-    for (const slot of source.slots) {
-      const arg = args.get(slot.ordinal);
-      const authored = arg?.reference.target;
-      const expectedInterface = slot.target.expectedGeometryInterface;
-      const actual = record(lowered[slot.ordinal]);
-      const runtimeTarget = checkedRuntimeTarget(actual?.target);
-      if (authored?.kind !== "sourceGeometry" || (expectedInterface !== "path" && expectedInterface !== "point") ||
-          actual?.kind !== "geometryReference" || actual.expectedGeometryType !== expectedInterface ||
-          !runtimeTarget || !samePath(authored.stagePath, runtimeTarget.stagePath) ||
-          authored.pointKey !== runtimeTarget.pointKey || !prepared.input.elements.some(element => element.id === runtimeTarget.statementId)) return null;
-      if (definition) {
-        const origin = origins?.get(runtimeTarget.statementId);
-        if (origin?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== documentId ||
-            origin.sourceIdentity.localIdentity !== authored.statementId || origin.sourceStatementIndex !== authored.statementIndex ||
-            origin.moduleDefinitionIdentity?.documentId !== documentId || origin.moduleDefinitionIdentity.localIdentity !== definition.statementId ||
-            !samePath(origin.instancePath, occurrence.sourceInstancePath) || !samePath(origin.runtimeInstancePath, occurrence.runtimeInstancePath)) return null;
-      } else if (compiled.sourceElementsByStatementIndex.get(authored.statementIndex)?.id !== runtimeTarget.statementId ||
-          origins?.has(runtimeTarget.statementId)) return null;
-      operands.push({ ordinal: slot.ordinal, documentId, sourceStatementId: authored.statementId, runtimeTarget, expectedInterface });
-    }
+    const operands=measurementOperandsForLoweredCall(compiled,checked,occurrence,lowered,prepared);
+    if(!operands)return null;
     const expectedValue = checkedValue(source, operands, prepared, evaluation, version.sourceOrder);
     const actual = checkedScalarPublication(evaluation.computedScalarBindings?.get(occurrence.bindingId),version.declaredType);
     if (expectedValue === null || !actual || actual.value.kind !== "number" ||
@@ -213,6 +236,276 @@ export const measurementExecutionReceiptFor = (
     receipts.push({ ...occurrence, operands, expectedValue, sourceOrder: version.sourceOrder });
   }
   return { source, documentId, ...(definition ? { definitionId: definition.statementId } : {}), occurrences: receipts };
+};
+
+/** Compare the independently constructed receiver to the native publication.
+ * Coordinates have floating point parity tolerance, not identity tolerance.
+ * Every expected construction field, including anchors, other numeric
+ * fields, and Bézier knot controls, is required. Native may attach extra
+ * presentation metadata, which cannot replace a required field. */
+const sameConstructionPublication=(expected:unknown,actual:unknown):boolean=>{
+  if(typeof expected==="number")return typeof actual==="number"&&Number.isFinite(expected)&&Number.isFinite(actual)&&
+    Math.abs(expected-actual)<=Math.max(1e-10,Math.abs(expected)*Number.EPSILON*4);
+  if(Array.isArray(expected))return Array.isArray(actual)&&expected.length===actual.length&&
+    expected.every((item,index)=>sameConstructionPublication(item,actual[index]));
+  const value=record(expected),native=record(actual);
+  if(value)return !!native&&Object.entries(value).every(([key,item])=>Object.hasOwn(native,key)&&sameConstructionPublication(item,native[key]));
+  return expected===actual;
+};
+
+/** A typed numeric parameter publication is a construction receipt, not
+ * two native maps agreeing on a selected value. Reuse the canonical numeric
+ * materializer and ordinary construction kernels against real retained
+ * runtime inputs. The omitted receiver is never used as its own witness.
+ * This direct adapter deliberately excludes transformed receivers and
+ * dynamically remapped geometry-input sidecars. */
+const numericParameterPublication=(compiled:CompiledDslDocument,parameterKey:string,elementId:string,sourceOrder:number,
+  prepared:PreparedRustEvaluation,evaluation:EvaluationResult):number|null=>{
+  const element=prepared.input.elements.find(item=>item.id===elementId);
+  const capture=evaluation.preMutationGeometry?.get(elementId),final=evaluation.computedGeometry.get(elementId);
+  if(!element||!capture||!final||capture.elementId!==elementId||final.elementId!==elementId||
+     !evaluation.effectiveEnabledElementIds?.has(elementId)||!evaluation.evaluatedElementIds?.has(elementId)||
+     compiled.document?.elements.find(item=>item.id===elementId)!==element||
+     compiled.typedDependencyGraph?.transformationPlans.some(plan=>plan.ownerIds.includes(elementId))||
+     JSON.stringify(capture)!==JSON.stringify(final))return null;
+  if(!(element.type==="freePoint"&&capture.kind==="point"&&(parameterKey==="x"||parameterKey==="y")||
+       element.type==="bezierCurve"&&capture.kind==="bezierCurve"&&
+       (parameterKey==="startHandleAngleDeg"||parameterKey==="endHandleAngleDeg")))return null;
+  const authoredIndex=compiled.statementMap?.byElementId.get(elementId)?.statementIndex;
+  const canonicalLocal=authoredIndex!==undefined&&compiled.statementMap?.elementIdByStatementIndex.get(authoredIndex)===elementId
+    ? [...compiled.numericBindings?.entries()??[]].filter(([key,binding])=>
+      key===propertyBindingOccurrenceKey(authoredIndex,binding.parameterKey)).map(([,binding])=>binding):[];
+  const canonical=[...canonicalLocal,...(compiled.materializedNumericBindings??[]).filter(row=>row.elementId===elementId).map(row=>row.binding)];
+  const entries=prepared.input.scalarExpressionPayload?.numericBindings.filter(row=>row.elementId===elementId)??[];
+  if(canonical.length!==entries.length||new Set(entries.map(row=>row.parameterKey)).size!==entries.length||
+     entries.some(entry=>{
+       const matches=canonical.filter(binding=>binding.parameterKey===entry.parameterKey);
+       return matches.length!==1||matches[0]!.expression!==entry.expression||!entry.typedExpression||
+         matches[0]!.typedExpression!==entry.typedExpression;
+     }))return null;
+  const elementsById=new Map(prepared.input.elements.map(item=>[item.id,item]));
+  const retainedGeometry=new Map(evaluation.computedGeometry);retainedGeometry.delete(elementId);
+  const runtime={computedGeometry:retainedGeometry,baseTransformationGeometry:evaluation.preMutationGeometry,
+    transformationStageGeometry:evaluation.transformationStageGeometry,computedGeometryValues:evaluation.computedGeometryValues,
+    elementsById,activities:new Map()};
+  const resolveBinding=(id:string):ScalarEvaluation=>{
+    const plan=measurementBindingPublicationPlan(compiled,prepared,id);
+    return (plan?.linear&&checkedScalarPublication(evaluation.computedScalarBindings?.get(id),plan.declaredType))||
+      {status:"error",type:{kind:"number"},issueCode:"missing-measurement-construction-binding"};
+  };
+  const materialized=materializeNumericBindingElement(element,entries,resolveBinding,
+    reference=>reference.elementId===elementId?
+      {status:"error",type:{kind:"number"},issueCode:"self-measurement-construction-property"}:
+      resolveDocumentGeometryProperty(runtime,reference,sourceOrder),
+    target=>{
+      const checked=checkedRuntimeTarget(target);
+      return checked&&checked.statementId!==elementId&&evaluation.effectiveEnabledElementIds?.has(checked.statementId)?
+        resolveDocumentGeometryTarget(runtime,checked,sourceOrder):undefined;
+    });
+  if(!materialized.ok)return null;
+  let receiver=materialized.element;
+  // Any remaining numeric expression must be independent of runtime names;
+  // typed geometry/binding reads were materialized above. The existing
+  // numeric evaluator handles literal arithmetic without a second resolver.
+  for(const definition of getParameterDefinitions(receiver)){
+    if(definition.kind!=="number")continue;
+    const raw=getParameterValue(receiver,definition.key);
+    if(typeof raw==="number"){if(!Number.isFinite(raw))return null;continue;}
+    if(typeof raw!=="object"||raw===null||!("kind" in raw)||raw.kind!=="expression")return null;
+    const literal=evaluateNumericValue({value:raw as import("../types/geometry").NumericValue,
+      computedGeometry:new Map(),elementsById:new Map()});
+    if(literal.value===undefined||!Number.isFinite(literal.value))return null;
+    receiver=setParameterValue(receiver,definition.key,literal.value);
+  }
+  // Static anchor sidecars use the very same converter as ordinary
+  // evaluation. Accept only exact compiler-owned prepared targets; a
+  // dynamic remapping is not a static owner and cannot fall back to final.
+  const canonicalTargets=compiled.geometryInputTargetsByElementId?.get(elementId);
+  const targetRows=prepared.input.geometryInputTargets?.filter(row=>row.elementId===elementId)??[];
+  const receivedTargets=targetRows[0]?.parameters??[];
+  if(targetRows.length>1||receivedTargets.length!==(canonicalTargets?.size??0)||
+     new Set(receivedTargets.map(row=>row.parameterKey)).size!==receivedTargets.length)return null;
+  for(const {parameterKey,target} of receivedTargets){
+    const canonical=canonicalTargets?.get(parameterKey);
+    if(!canonical||!("kind" in canonical)||!("kind" in target)||
+       (canonical.kind!=="drawable"&&canonical.kind!=="geometryValue"&&canonical.kind!=="coordinate")||
+       !isPointAnchorInput(receiver,parameterKey))return null;
+    const {sourceText: _sourceText,...nativeTarget}=canonical;
+    void _sourceText;
+    if(JSON.stringify(nativeTarget)!==JSON.stringify(target))return null;
+    const anchor=pointAnchorForGeometryInputTarget(canonical,true);
+    if(!anchor)return null;
+    if(canonical.kind==="geometryValue"){
+      receiver=setParameterValue(receiver,parameterKey,anchor);
+    }else{
+      // Direct static targets are already represented by the canonical
+      // element. Ordinary evaluation leaves these inputs in place.
+      const existing=record(getParameterValue(element,parameterKey));
+      if(!existing)return null;
+      // An omitted stage is the evaluator's canonical final-stage spelling,
+      // not identity equivalence between distinct named checkpoints.
+      const explicitFinal=(value:Record<string,unknown>)=>value.mode==="reference"||value.mode==="derived"?
+        {...value,stagePath:value.stagePath??["final"]}:value;
+      const expected=explicitFinal(anchor),actual=explicitFinal(existing);
+      if(JSON.stringify(expected)!==JSON.stringify(actual))return null;
+    }
+  }
+  if(receiver.type==="bezierCurve"){
+    const stages=new Map<string,readonly string[]>();
+    for(const anchor of [receiver.startPoint,...receiver.intermediatePoints.map(point=>point.point),receiver.endPoint]){
+      if(anchor.mode==="geometryValue"){
+        // The immutable value is already materialized in the exact native
+        // program, not a drawable alias guessed from geometry or its name.
+        const key=geometryValueOccurrenceKey(anchor.occurrence);
+        const canonical=compiled.geometryValueProgram?.filter(entry=>geometryValueOccurrenceKey(entry.occurrence)===key)??[];
+        const lowered=prepared.input.geometryValueProgram?.filter(entry=>geometryValueOccurrenceKey(entry.occurrence)===key)??[];
+        const native=evaluation.computedGeometryValues?.get(key);
+        if(canonical.length!==1||lowered.length!==1||canonical[0]!==lowered[0]||canonical[0]!.lazy||
+           !native||geometryValueOccurrenceKey(native.occurrence)!==key||
+           (canonical[0]!.declaredInterfaceType==="point")!==(native.value.kind==="point"))return null;
+        continue;
+      }
+      if(anchor.mode!=="reference"&&anchor.mode!=="derived")continue;
+      const id=anchor.mode==="reference"?anchor.pointId:anchor.elementId;
+      const path=anchor.stagePath??["final"];
+      if(id===elementId||!evaluation.effectiveEnabledElementIds?.has(id)||!elementsById.has(id)||
+         (stages.has(id)&&!samePath(stages.get(id),path)))return null;
+      stages.set(id,path);
+      const statementIndex=compiled.moduleMaterialization?.originByRuntimeElementId.get(id)?.sourceStatementIndex??
+        compiled.statementMap?.byElementId.get(id)?.statementIndex;
+      if(statementIndex===undefined)return null;
+      const actual=resolveDocumentGeometryTarget(runtime,{statementId:id,statementIndex,
+        geometryType:anchor.mode==="reference"?"point":"path",stagePath:path},sourceOrder);
+      if(!actual||actual.kind==="unavailable"||!("elementId" in actual))return null;
+      retainedGeometry.set(id,actual);
+    }
+  }
+  const geometry=new Map(retainedGeometry);
+  const context={computedGeometry:geometry,elementsById,computedGeometryValues:new Map(evaluation.computedGeometryValues),
+    errors:[],warnings:[],disabledByGroupId:new Map(),localVariables:{localVariableValues:new Map(),localVariableNames:new Map()}};
+  if(receiver.type==="freePoint")evaluatePointElement(receiver,context);
+  else if(receiver.type==="bezierCurve")evaluateLineElement(receiver,context);
+  else return null;
+  const expected=geometry.get(elementId);
+  if(context.errors.length||!expected||!sameConstructionPublication(expected,capture)||!sameConstructionPublication(expected,final))return null;
+  const value=record(expected)?.[parameterKey];
+  return typeof value==="number"&&Number.isFinite(value)?value:null;
+};
+const loweredMeasurementCall=(root:TypedScalarExpression,source:WholeMeasurementSourceOwner,shift:number)=>{
+  const found:Extract<TypedScalarExpression,{kind:"call"}>[]=[];
+  const visit=(node:TypedScalarExpression):void=>{
+    switch(node.kind){
+      case "call":
+        if(node.target?.kind==="builtin"&&node.target.name===source.builtin&&
+           node.span.start+shift===source.callSpan.start&&node.span.end+shift===source.callSpan.end)found.push(node);
+        for(const arg of node.args)if(arg.kind==="scalar")visit(arg.expression);break;
+      case "binary":visit(node.left);visit(node.right);break;
+      case "unary":visit(node.operand);break;
+      case "group":visit(node.expression);break;
+      default:break;
+    }
+  };
+  visit(root);return found.length===1?found[0]:undefined;
+};
+
+type ParameterMeasurementOccurrence=MeasurementOccurrenceIdentity&{
+  elementId:string;parameterKey:string;sourceOrder:number;operands:readonly OperandReceipt[];
+  expectedValue:number;expressionValue:number;allCalls:readonly {ordinal:number;operands:readonly OperandReceipt[]}[];
+};
+export type ParameterMeasurementExecutionReceipt={
+  source:WholeMeasurementSourceOwner;documentId:string;definitionId?:string;
+  occurrences:readonly ParameterMeasurementOccurrence[];
+};
+
+/** Numeric-parameter read receipt: resolve each actual static occurrence,
+ * verify the exact compiler-owned native input AST and every geometry operand,
+ * then compare the entire expression result against its native construction
+ * publication. No synthetic scalar declaration is introduced. */
+export const measurementParameterExecutionReceiptFor=(
+  compiled:CompiledDslDocument,source:WholeMeasurementSourceOwner,prepared:PreparedRustEvaluation,evaluation:EvaluationResult
+):ParameterMeasurementExecutionReceipt|null=>{
+  const checked=measurementCheckedSourceFor(compiled,source);
+  if(!checked||checked.source.site.kind!=="parameter"||!compiled.document||!prepared.rustEligible||
+     evaluation.errors.length||evaluation.geometryValueErrors?.length)return null;
+  const {context,definition,documentId,calls}=checked;
+  const key=checked.source.site.parameterKey;
+  const index=checked.source.sourceAnchor.statementIndex,sourceId=checked.source.sourceAnchor.statementId;
+  const sameParameter=measurementSourceOwnersFor(compiled,index).filter(other=>other.site.kind==="parameter"&&other.site.parameterKey===key);
+  const checkedCalls=sameParameter.map(other=>measurementCheckedSourceFor(compiled,other));
+  if(!checkedCalls.length||checkedCalls.some(other=>!other||other.definition?.statementId!==definition?.statementId))return null;
+  const origins=compiled.moduleMaterialization?.originByRuntimeElementId;
+  const runtimeOwners=definition?[...(origins??[])].filter(([,origin])=>origin.kind==="moduleBody"&&
+    origin.sourceIdentity?.documentId===documentId&&origin.sourceIdentity.localIdentity===sourceId&&origin.sourceStatementIndex===index&&
+    origin.moduleDefinitionIdentity?.documentId===documentId&&origin.moduleDefinitionIdentity.localIdentity===definition.statementId):[];
+  if(definition&&runtimeOwners.length!==calls.length)return null;
+  const occurrences:ParameterMeasurementOccurrence[]=[];
+  for(const call of definition?calls:[undefined]){
+    const sourceInstancePath=call?[call.statementId]:[],runtimeInstancePath=call?context.runtimePathForInstance([],call):[];
+    const occurrence={sourceInstancePath,runtimeInstancePath};
+    let elementId:string|undefined;
+    if(definition){
+      const owners=runtimeOwners.filter(([,origin])=>samePath(origin.instancePath,sourceInstancePath)&&samePath(origin.runtimeInstancePath,runtimeInstancePath));
+      if(owners.length!==1)return null;elementId=owners[0]![0];
+    }else{
+      elementId=compiled.sourceElementsByStatementIndex.get(index)?.id;
+      if(!elementId||origins?.has(elementId))return null;
+    }
+    const runtime=prepared.input.scalarExpressionPayload?.numericBindings.filter(entry=>entry.elementId===elementId&&entry.parameterKey===key);
+    // The same canonical runtime entry builder may materialize a saved
+    // root parameter as well as Module body parameters. Select the exact
+    // occurrence key/element ID, never a family guess or matching text.
+    const local=compiled.statementMap?.elementIdByStatementIndex.get(index)===elementId?
+      compiled.numericBindings?.get(propertyBindingOccurrenceKey(index,key)):undefined;
+    const canonical=[...(local?[local]:[]),...(compiled.materializedNumericBindings??[]).filter(row=>
+      row.elementId===elementId&&row.binding.parameterKey===key).map(row=>row.binding)];
+    const entry=runtime?.length===1?runtime[0]:undefined,binding=canonical?.length===1?canonical[0]:undefined;
+    const root=entry?.typedExpression;
+    if(!entry||!binding||!root||entry.expression!==binding.expression||root!==binding.typedExpression||root.type?.kind!=="number")return null;
+    const span=checked.source.expressionSpan;
+    // The canonical lowering owns either a logical statement span (saved
+    // graph and Module lowering) or the exact parameter-local scalar span
+    // (ordinary immutable document). Require the entire expression extent,
+    // not a source name or a matching inner call guessed by offset.
+    const shift=root.span.start===span.start&&root.span.end===span.end?0:
+      root.span.start===0&&root.span.end===span.end-span.start?span.start:null;
+    if(shift===null)return null;
+    const sourceOrder=compiled.scalarExecutionPositionByRuntimeElementId?.get(elementId)??index;
+    const allOperands:OperandReceipt[]=[];
+    const allCalls:{ordinal:number;operands:readonly OperandReceipt[]}[]=[];
+    let selected:{operands:OperandReceipt[];expectedValue:number}|undefined;
+    for(const other of checkedCalls){
+      if(!other)return null;
+      const lowered=loweredMeasurementCall(root,other.source,shift);
+      if(!lowered||lowered.type?.kind!=="number"||lowered.args.length!==other.source.slots.length)return null;
+      const operands=measurementOperandsForLoweredCall(compiled,other,occurrence,lowered.args,prepared);
+      if(!operands)return null;
+      const expectedValue=checkedValue(other.source,operands,prepared,evaluation,sourceOrder);
+      if(expectedValue===null)return null;
+      allOperands.push(...operands);allCalls.push({ordinal:other.source.callOrdinal,operands});
+      if(other.source.callOrdinal===source.callOrdinal)selected={operands,expectedValue};
+    }
+    if(!selected)return null;
+    const resolve=measurementOperandValueResolver(prepared,evaluation);
+    const actual=evaluateTypedExpression(root,{
+      lookupBinding:id=>{
+        const plan=measurementBindingPublicationPlan(compiled,prepared,id);
+        return (plan?.linear&&checkedScalarPublication(evaluation.computedScalarBindings?.get(id),plan.declaredType))||
+          {status:"error",type:{kind:"number"},issueCode:"missing-measurement-parameter-binding"};
+      },
+      lookupGeometryTarget:target=>{
+        const runtime=checkedRuntimeTarget(target);
+        const operand=runtime&&allOperands.find(candidate=>candidate.runtimeTarget.statementId===runtime.statementId&&
+          candidate.runtimeTarget.pointKey===runtime.pointKey&&samePath(candidate.runtimeTarget.stagePath,runtime.stagePath));
+        return operand?resolve(operand,sourceOrder)??undefined:undefined;
+      }
+    });
+    const published=numericParameterPublication(compiled,key,elementId,sourceOrder,prepared,evaluation);
+    if(actual.status!=="ok"||actual.type.kind!=="number"||actual.value.kind!=="number"||!Number.isFinite(actual.value.value)||
+       published===null||Math.abs(published-actual.value.value)>
+       (checked.source.builtin==="distance"?Math.max(1e-10,Math.abs(actual.value.value)*Number.EPSILON*4):1e-10))return null;
+    occurrences.push({...occurrence,elementId,parameterKey:key,sourceOrder,...selected,expressionValue:published,allCalls});
+  }
+  return {source:checked.source,documentId,...(definition?{definitionId:definition.statementId}:{}),occurrences};
 };
 
 export type MeasurementReplacementProposal = {
@@ -225,12 +518,16 @@ export type MeasurementReplacementProposal = {
 /** Reuse ordinary source-anchored candidates. A spelling survives only if
  * every authorized occurrence has one real runtime owner/stage/accessor and
  * the entire proposed tuple is feasible. */
-type Representative = {candidateId:string;operand:OperandReceipt;occurrence:MeasurementTupleOccurrence;replacement:string};
-const measurementCandidateRows = (
-  compiled:CompiledDslDocument,receipt:MeasurementTupleReceipt,target:DslReferencePickTarget,
+type RuntimeMeasurementTuple=MeasurementOccurrenceIdentity&{sourceOrder:number;operands:readonly OperandReceipt[]};
+type RuntimeMeasurementReceipt<T extends RuntimeMeasurementTuple>={
+  source:WholeMeasurementSourceOwner;documentId:string;definitionId?:string;occurrences:readonly T[]
+};
+type Representative<T extends RuntimeMeasurementTuple=MeasurementTupleOccurrence> = {candidateId:string;operand:OperandReceipt;occurrence:T;replacement:string};
+const measurementCandidateRows = <T extends RuntimeMeasurementTuple>(
+  compiled:CompiledDslDocument,receipt:RuntimeMeasurementReceipt<T>,target:DslReferencePickTarget,
   candidates:readonly ReferencePickCandidate[],prepared:PreparedRustEvaluation,evaluation:EvaluationResult
 ) => {
-  const byReference = new Map<string, Representative[]>();
+  const byReference = new Map<string, Representative<T>[]>();
   const slot = receipt.source.slots.find(slot=>slot.target.range.from===target.range.from && slot.target.range.to===target.range.to);
   if (!slot || target.sourceAnchor.statementId!==receipt.source.sourceAnchor.statementId ||
       target.sourceAnchor.sourceRevision!==receipt.source.sourceAnchor.sourceRevision)return byReference;
@@ -281,7 +578,7 @@ const measurementCandidateRows = (
     }
   }
   for(const [key,rows] of byReference) {
-    if(rows.length!==receipt.occurrences.length || new Set(rows.map(row=>row.occurrence.bindingId)).size!==receipt.occurrences.length ||
+    if(rows.length!==receipt.occurrences.length || new Set(rows.map(row=>JSON.stringify([row.occurrence.sourceInstancePath,row.occurrence.runtimeInstancePath]))).size!==receipt.occurrences.length ||
        new Set(rows.map(row=>row.operand.sourceStatementId)).size!==1 || new Set(rows.map(row=>row.replacement)).size!==1) byReference.delete(key);
   }
   return byReference;
@@ -312,31 +609,42 @@ export const measurementReplacementProposals = (
 
 /** An authored replacement changes exactly one slot, and keeps every
  * independent occurrence/binding version and retained operand identity. */
-const measurementReplacementIdentityMatches = (
-  before: MeasurementTupleReceipt,
-  proposal: {replacement:string;ordinal:number;occurrences:readonly MeasurementTupleOccurrence[]},
-  after: MeasurementTupleReceipt
-):boolean => {
-  if (before.documentId!==after.documentId || before.definitionId!==after.definitionId ||
-    before.source.builtin!==after.source.builtin || before.source.sourceAnchor.statementId!==after.source.sourceAnchor.statementId ||
+const sameMeasurementSourceReplacement=(
+  before:RuntimeMeasurementReceipt<RuntimeMeasurementTuple>,proposal:{replacement:string;ordinal:number;occurrences:readonly RuntimeMeasurementTuple[]},
+  after:RuntimeMeasurementReceipt<RuntimeMeasurementTuple>
+):boolean=>!(before.documentId!==after.documentId || before.definitionId!==after.definitionId ||
+    before.source.builtin!==after.source.builtin || before.source.site.kind!==after.source.site.kind ||
+    before.source.callOrdinal!==after.source.callOrdinal || (before.source.site.kind==="parameter"&&
+      (after.source.site.kind!=="parameter"||before.source.site.parameterKey!==after.source.site.parameterKey)) ||
+    before.source.sourceAnchor.statementId!==after.source.sourceAnchor.statementId ||
     before.source.sourceAnchor.scopeId!==after.source.sourceAnchor.scopeId ||
     before.source.slots.length!==after.source.slots.length || proposal.occurrences.length!==after.occurrences.length ||
     !before.source.slots.every(slot=>{
       const next=after.source.slots.find(candidate=>candidate.ordinal===slot.ordinal);
       return next?.source===(slot.ordinal===proposal.ordinal?proposal.replacement:slot.source) &&
         next.target.expectedGeometryInterface===slot.target.expectedGeometryInterface;
-    })) return false;
+    }));
+
+const sameOperandReceipts=(expected:readonly OperandReceipt[],actual:readonly OperandReceipt[])=>expected.length===actual.length&&
+  expected.every(operand=>{
+    const next=actual.find(candidate=>candidate.ordinal===operand.ordinal);
+    return next?.documentId===operand.documentId&&next.sourceStatementId===operand.sourceStatementId&&
+      next.expectedInterface===operand.expectedInterface&&next.runtimeTarget.statementId===operand.runtimeTarget.statementId&&
+      next.runtimeTarget.pointKey===operand.runtimeTarget.pointKey&&samePath(next.runtimeTarget.stagePath,operand.runtimeTarget.stagePath);
+  });
+
+const measurementReplacementIdentityMatches = (
+  before: MeasurementTupleReceipt,
+  proposal: {replacement:string;ordinal:number;occurrences:readonly MeasurementTupleOccurrence[]},
+  after: MeasurementTupleReceipt
+):boolean => {
+  if(!sameMeasurementSourceReplacement(before,proposal,after))return false;
   return proposal.occurrences.every(expected=>{
     const matches=after.occurrences.filter(actual=>actual.bindingId===expected.bindingId);
     const actual=matches[0];
     return matches.length===1 && !!actual && actual.declarationId===expected.declarationId &&
       samePath(actual.sourceInstancePath,expected.sourceInstancePath) && samePath(actual.runtimeInstancePath,expected.runtimeInstancePath) &&
-      actual.operands.length===expected.operands.length && expected.operands.every(operand=>{
-        const next=actual.operands.find(candidate=>candidate.ordinal===operand.ordinal);
-        return next?.documentId===operand.documentId && next.sourceStatementId===operand.sourceStatementId &&
-          next.expectedInterface===operand.expectedInterface && next.runtimeTarget.statementId===operand.runtimeTarget.statementId &&
-          next.runtimeTarget.pointKey===operand.runtimeTarget.pointKey && samePath(next.runtimeTarget.stagePath,operand.runtimeTarget.stagePath);
-      });
+      sameOperandReceipts(expected.operands,actual.operands);
   });
 };
 
@@ -345,6 +653,43 @@ export const measurementReplacementMatches = (
 ):boolean => measurementReplacementIdentityMatches(before,proposal,after) && proposal.occurrences.every(expected=>{
   const actual=after.occurrences.find(actual=>actual.bindingId===expected.bindingId);
   return !!actual && Math.abs(actual.expectedValue-expected.expectedValue)<=1e-10;
+});
+
+export type ParameterMeasurementReplacementProposal={
+  replacement:string;ordinal:number;occurrences:readonly ParameterMeasurementOccurrence[];
+  candidateIds:ReadonlySet<string>;
+};
+export const measurementParameterReplacementProposals=(
+  compiled:CompiledDslDocument,receipt:ParameterMeasurementExecutionReceipt,target:DslReferencePickTarget,
+  prepared:PreparedRustEvaluation,evaluation:EvaluationResult,candidates:readonly ReferencePickCandidate[]
+):ReadonlyMap<string,ParameterMeasurementReplacementProposal>=>{
+  const result=new Map<string,ParameterMeasurementReplacementProposal>();
+  const slot=receipt.source.slots.find(candidate=>candidate.target.range.from===target.range.from&&candidate.target.range.to===target.range.to);
+  if(!slot)return result;
+  for(const [key,rows] of measurementCandidateRows(compiled,receipt,target,candidates,prepared,evaluation)){
+    const occurrences=rows.flatMap(row=>{
+      const operands=row.occurrence.operands.map(operand=>operand.ordinal===slot.ordinal?row.operand:operand);
+      const expectedValue=checkedValue(receipt.source,operands,prepared,evaluation,row.occurrence.sourceOrder);
+      if(expectedValue===null)return [];
+      return [{...row.occurrence,operands,expectedValue,allCalls:row.occurrence.allCalls.map(call=>
+        call.ordinal===receipt.source.callOrdinal?{...call,operands}:call)}];
+    });
+    if(occurrences.length===rows.length)result.set(key,{ordinal:slot.ordinal,replacement:rows[0]!.replacement,
+      occurrences,candidateIds:new Set(rows.map(row=>row.candidateId))});
+  }
+  return result;
+};
+
+export const measurementParameterReplacementMatches=(
+  before:ParameterMeasurementExecutionReceipt,proposal:ParameterMeasurementReplacementProposal,after:ParameterMeasurementExecutionReceipt
+):boolean=>sameMeasurementSourceReplacement(before,proposal,after)&&proposal.occurrences.every(expected=>{
+  const matches=after.occurrences.filter(actual=>actual.elementId===expected.elementId&&actual.parameterKey===expected.parameterKey&&
+    samePath(actual.sourceInstancePath,expected.sourceInstancePath)&&samePath(actual.runtimeInstancePath,expected.runtimeInstancePath));
+  const actual=matches[0];
+  return matches.length===1&&!!actual&&sameOperandReceipts(expected.operands,actual.operands)&&
+    Math.abs(expected.expectedValue-actual.expectedValue)<=1e-10&&expected.allCalls.length===actual.allCalls.length&&
+    expected.allCalls.every(call=>{const next=actual.allCalls.find(candidate=>candidate.ordinal===call.ordinal);
+      return !!next&&sameOperandReceipts(call.operands,next.operands);});
 });
 
 /** Static dependency closure from the canonical runtime graph, not a read
@@ -384,13 +729,11 @@ const measurementAffectedRuntime=(compiled:CompiledDslDocument,receipt:Measureme
 
 /** Only the actual static dependent closure may change after a shared
  * measurement replacement. All unaffected publications remain identical. */
-export const measurementRetainedEvaluationMatches = (
-  beforeCompiled: CompiledDslDocument, beforeReceipt: MeasurementExecutionReceipt, beforePrepared:PreparedRustEvaluation,before: EvaluationResult,
-  afterCompiled: CompiledDslDocument, afterReceipt: MeasurementExecutionReceipt, afterPrepared:PreparedRustEvaluation,after: EvaluationResult,
-  equal: (a: unknown, b: unknown) => boolean
-): boolean => {
-  const a = measurementAffectedRuntime(beforeCompiled, beforeReceipt);
-  const b = measurementAffectedRuntime(afterCompiled, afterReceipt);
+const retainedAffectedRuntimeMatches=(
+  beforeCompiled:CompiledDslDocument,beforePrepared:PreparedRustEvaluation,before:EvaluationResult,
+  afterCompiled:CompiledDslDocument,afterPrepared:PreparedRustEvaluation,after:EvaluationResult,
+  a:ReturnType<typeof affectedRuntimeFromSeeds>,b:ReturnType<typeof affectedRuntimeFromSeeds>,equal:(a:unknown,b:unknown)=>boolean
+):boolean=>{
   if (!a || !b || before.errors.length || after.errors.length || before.geometryValueErrors?.length || after.geometryValueErrors?.length) return false;
   // Affected scalar rows may change value, not their independently
   // declared type or validity. Retained unpublished rows still use the
@@ -419,6 +762,26 @@ export const measurementRetainedEvaluationMatches = (
     equal(before.effectiveEnabledElementIds, after.effectiveEnabledElementIds) &&
     equal(before.effectiveVisibleElementIds, after.effectiveVisibleElementIds);
 };
+
+export const measurementRetainedEvaluationMatches=(
+  beforeCompiled:CompiledDslDocument,beforeReceipt:MeasurementExecutionReceipt,beforePrepared:PreparedRustEvaluation,before:EvaluationResult,
+  afterCompiled:CompiledDslDocument,afterReceipt:MeasurementExecutionReceipt,afterPrepared:PreparedRustEvaluation,after:EvaluationResult,
+  equal:(a:unknown,b:unknown)=>boolean
+)=>retainedAffectedRuntimeMatches(beforeCompiled,beforePrepared,before,afterCompiled,afterPrepared,after,
+  measurementAffectedRuntime(beforeCompiled,beforeReceipt),measurementAffectedRuntime(afterCompiled,afterReceipt),equal);
+
+/** The receiver's complete construction has already been checked against
+ * canonical inputs in both receipts. Other numeric parameters may
+ * legitimately re-evaluate through an authored dependency on the selected
+ * parameter; a raw before/after field equality is neither necessary nor
+ * sufficient proof. Retain all independent runtime publications here. */
+export const measurementParameterRetainedEvaluationMatches=(
+  beforeCompiled:CompiledDslDocument,beforeReceipt:ParameterMeasurementExecutionReceipt,beforePrepared:PreparedRustEvaluation,before:EvaluationResult,
+  afterCompiled:CompiledDslDocument,afterReceipt:ParameterMeasurementExecutionReceipt,afterPrepared:PreparedRustEvaluation,after:EvaluationResult,
+  equal:(a:unknown,b:unknown)=>boolean
+)=>retainedAffectedRuntimeMatches(beforeCompiled,beforePrepared,before,afterCompiled,afterPrepared,after,
+  affectedRuntimeFromSeeds(beforeCompiled,{elements:beforeReceipt.occurrences.map(row=>row.elementId)}),
+  affectedRuntimeFromSeeds(afterCompiled,{elements:afterReceipt.occurrences.map(row=>row.elementId)}),equal);
 
 export type MeasurementDraftReceipt = MeasurementTupleReceipt & {
   excludedStatementIds: ReadonlySet<string>;
@@ -601,7 +964,14 @@ export const measurementDraftTransitionMatches = (
 ):boolean => {
   if(proposal.completion || !equal(before.excludedStatementIds,after.excludedStatementIds) ||
     !measurementReplacementIdentityMatches(before,proposal,after))return false;
-  return !beforeEvaluation.errors.length && !afterEvaluation.errors.length &&
+  return measurementDraftRetainedRuntimeMatches(beforeEvaluation,afterEvaluation,equal);
+};
+
+/** Same private runtime frame when a typed source operand changes but its
+ * owning expression is still withheld. */
+export const measurementDraftRetainedRuntimeMatches=(
+  beforeEvaluation:EvaluationResult,afterEvaluation:EvaluationResult,equal:(a:unknown,b:unknown)=>boolean
+):boolean=>!beforeEvaluation.errors.length && !afterEvaluation.errors.length && !beforeEvaluation.geometryValueErrors?.length && !afterEvaluation.geometryValueErrors?.length &&
     equal(beforeEvaluation.computedGeometry,afterEvaluation.computedGeometry)&&
     equal(beforeEvaluation.preMutationGeometry,afterEvaluation.preMutationGeometry)&&
     equal(beforeEvaluation.transformationStageGeometry,afterEvaluation.transformationStageGeometry)&&
@@ -609,8 +979,8 @@ export const measurementDraftTransitionMatches = (
     equal(beforeEvaluation.computedScalarBindings,afterEvaluation.computedScalarBindings)&&
     equal(beforeEvaluation.effectiveVisibleElementIds,afterEvaluation.effectiveVisibleElementIds)&&
     equal(beforeEvaluation.effectiveEnabledElementIds,afterEvaluation.effectiveEnabledElementIds)&&
-    equal(beforeEvaluation.evaluatedElementIds,afterEvaluation.evaluatedElementIds);
-};
+    equal(beforeEvaluation.evaluatedElementIds,afterEvaluation.evaluatedElementIds)&&
+    equal(beforeEvaluation.conditionInactiveElementIds,afterEvaluation.conditionInactiveElementIds);
 
 /** A release is a required publication, not merely permission for an extra
  * result row. The compiler's completed runtime plan supplies the census;
@@ -788,7 +1158,7 @@ export const measurementDraftCompletionRetentionMatches = (
 /** A different obligation can release its static owner while the exact
  * measurement remains unpublished. Reuse the same required publication and
  * retained-result census from canonical runtime seeds, never native claims. */
-export const measurementContinuingDraftReleaseMatches=(
+export const measurementReleasedDraftPublicationsMatch=(
   beforeCompiled:CompiledDslDocument,beforeExcluded:ReadonlySet<string>,before:EvaluationResult,
   completed:CompiledDslDocument,afterExcluded:ReadonlySet<string>,prepared:PreparedRustEvaluation,after:EvaluationResult,
   equal:(a:unknown,b:unknown)=>boolean

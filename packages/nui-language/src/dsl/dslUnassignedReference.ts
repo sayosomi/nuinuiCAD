@@ -1,5 +1,5 @@
 import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
-import { parseDslSourceReference } from "./dslReferenceTokens";
+import { parseDslSourceReference, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
@@ -13,7 +13,7 @@ import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import type { DslAttribute, DslDiagnostic, DslSpan, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 
-export const UNASSIGNED_GEOMETRY_REFERENCE_TOKEN = "<?>";
+export { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 
 // A private label has separate typed slots for its placement and measurement.
 export const isPrivateTextLabel = (statement: Extract<DslStatement, { kind: "element" }>) =>

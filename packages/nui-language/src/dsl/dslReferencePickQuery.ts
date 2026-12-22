@@ -1,5 +1,5 @@
 import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticTypes";
-import { scalarGeometryCallOperandSlot, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
+import { geometryMeasurementSourcesInStatement, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
 import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
@@ -318,62 +318,98 @@ export type WholeMeasurementSourceSlot = {
 export type WholeMeasurementSourceOwner = {
   builtin: GeometryMeasurementBuiltin;
   sourceAnchor: DslReferencePickSourceAnchor;
+  /** Numeric declaration or schema-owned parameter; call ordinal within
+   * that expression remains stable when one operand spelling changes. */
+  site: {kind:"binding"} | {kind:"parameter";parameterKey:string;label:string};
+  callOrdinal:number;
+  callSpan:DslSpan;
+  expressionSpan:DslSpan;
+  dynamic:boolean;
   slots: readonly WholeMeasurementSourceSlot[];
 };
 
-/** Canonical source owner of a whole numeric measurement. In particular a
- * direct export-table const has its own compiler substatement. This read-only
- * receipt grants no runtime/Canvas/mutation authority, even for a filled slot.
- */
+/** Canonical source owner of every recognised measurement call in one numeric
+ * declaration/parameter. Direct export-table const has its own compiler
+ * substatement. This grants no runtime or mutation authority. */
+export const measurementSourceOwnersFor = (
+  compiled:CompiledDslDocument,statementIndex:number
+):WholeMeasurementSourceOwner[]=>{
+  const statement=compiled.statements[statementIndex];
+  if(!statement)return [];
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const sourceAnchor=logical&&sourceAnchorForLogical(compiled,logical);
+  if(!sourceAnchor||sourceAnchor.statementIndex!==statementIndex)return [];
+  const counts=new Map<string,number>();
+  return geometryMeasurementSourcesInStatement(compiled.spans,statement).map(call=>{
+    const site=call.site.kind==="binding"?{kind:"binding" as const}:{kind:"parameter" as const,parameterKey:call.site.parameterKey,label:call.site.label};
+    const key=site.kind==="binding"?"binding":site.parameterKey;
+    const callOrdinal=counts.get(key)??0;counts.set(key,callOrdinal+1);
+    return {builtin:call.builtin,sourceAnchor,site,callOrdinal,callSpan:call.callSpan,expressionSpan:call.site.span,dynamic:call.dynamic,
+      slots:call.slots.map(sourceSlot=>({
+        ordinal:sourceSlot.ordinal,source:sourceSlot.source,
+        state:sourceSlot.source==="<?>"?"hole" as const:"occupied" as const,logicalSpan:sourceSlot.logicalSpan,
+        target:{sourceAnchor,range:sourceSlot.range,expectedGeometryInterface:sourceSlot.geometryInterface,role:sourceSlot.role,multiplicity:"single" as const}
+      }))};
+  });
+};
+
+/** Compatibility entry for the already-integrated whole numeric binding
+ * transaction. Other source sites must establish their own publication. */
 export const wholeMeasurementSourceOwnerFor = (
-  compiled: CompiledDslDocument, statementIndex: number
-): WholeMeasurementSourceOwner | null => {
-  const statement = compiled.statements[statementIndex];
-  if (statement?.kind !== "typedDeclaration" || statement.valueType?.kind !== "number" || !statement.payloadSpans?.initializer) return null;
-  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  const sourceAnchor = logical && sourceAnchorForLogical(compiled, logical);
-  if (!sourceAnchor || sourceAnchor.statementIndex !== statementIndex) return null;
-  const call = scanWholeGeometryMeasurement(statement.initializer);
-  if (!call) return null;
-  const slots: WholeMeasurementSourceSlot[] = [];
-  for (const operand of call.operands) {
-    const sourceSlot = scalarGeometryCallOperandSlot(compiled.spans, statement, statement.payloadSpans.initializer, statement.initializer, operand);
-    if (!sourceSlot) return null;
-    slots.push({ ordinal: operand.ordinal, source: operand.arg.value,
-      state: operand.arg.value === "<?>" ? "hole" : "occupied", logicalSpan: sourceSlot.logicalSpan,
-      target: { sourceAnchor, range: sourceSlot.range, expectedGeometryInterface: sourceSlot.geometryInterface,
-        role: sourceSlot.role, multiplicity: "single" } });
-  }
-  return { builtin: call.builtin, sourceAnchor, slots };
+  compiled:CompiledDslDocument,statementIndex:number
+):WholeMeasurementSourceOwner|null=>{
+  const calls=measurementSourceOwnersFor(compiled,statementIndex).filter(call=>
+    call.site.kind==="binding"&&!call.dynamic&&call.callSpan.start===call.expressionSpan.start&&call.callSpan.end===call.expressionSpan.end);
+  return calls.length===1?calls[0]!:null;
 };
 
 /** The presently supported static source owner uses the same exact typed
  * occurrence operands for candidate generation and prewrite verification.
  * Other semantic value/collection owners retain their existing proof routes. */
-export const wholeMeasurementCheckedSourceFor = (compiled: CompiledDslDocument, index: number) => {
-  const source = wholeMeasurementSourceOwnerFor(compiled, index);
+export const measurementCheckedSourceFor = (compiled:CompiledDslDocument,requested:WholeMeasurementSourceOwner)=>{
+  const index=requested.sourceAnchor.statementIndex;
+  const sources=measurementSourceOwnersFor(compiled,index).filter(candidate=>
+    candidate.sourceAnchor.statementId===requested.sourceAnchor.statementId&&
+    candidate.sourceAnchor.sourceRevision===requested.sourceAnchor.sourceRevision&&
+    candidate.sourceAnchor.scopeId===requested.sourceAnchor.scopeId&&
+    candidate.site.kind===requested.site.kind&&candidate.builtin===requested.builtin&&
+    candidate.callOrdinal===requested.callOrdinal&&candidate.callSpan.start===requested.callSpan.start&&
+    candidate.callSpan.end===requested.callSpan.end&&
+    (candidate.site.kind==="binding"||requested.site.kind==="parameter"&&candidate.site.parameterKey===requested.site.parameterKey));
+  const source=sources.length===1?sources[0]:undefined;
+  if(!source)return null;
   const context = compiled.moduleRuntimeContext;
   const graph = context?.graph;
   const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
-  if (!source || source.slots.some(slot => slot.state === "hole") || !context || !graph?.valid ||
+  if (source.dynamic||source.slots.some(slot => slot.state === "hole") || !context || !graph?.valid ||
       !analysis || context.analysis.graph !== graph || context.documentFor(context.rootDocumentId)?.moduleSemanticAnalysis !== analysis ||
       !compiled.document || graph.rootSource.sourceRevision !== source.sourceAnchor.sourceRevision ||
       graph.rootSource.normalizedSource !== compiled.spans.sourceMap.source) return null;
   const documentId = context.rootDocumentId;
   const ownerId = source.sourceAnchor.statementId;
-  const definitions = analysis.definitions.filter(definition => definition.localScalars.some(
-    scalar => scalar.statementId === ownerId && scalar.statementIndex === index));
-  if (definitions.length > 1) return null;
-  const definition = definitions[0];
-  const semantic = definition
-    ? definition.localScalars.find(scalar => scalar.statementId === ownerId && scalar.statementIndex === index)?.initializer
-    : analysis.rootScalarExpressionsByStatementId.get(ownerId)?.expression;
-  if (!semantic || semantic.ast.kind !== "call" || semantic.ast.name !== source.builtin || semantic.type?.kind !== "number" ||
-      semantic.geometryBuiltinArguments.length !== source.slots.length ||
-      !isStaticMeasurementSourceOwner(compiled.statements,index,definition?.statementIndex)) return null;
+  const definitions=analysis.definitions.filter(definition=>source.site.kind==="binding"?
+    definition.localScalars.some(scalar=>scalar.statementId===ownerId&&scalar.statementIndex===index):
+    definition.bodyStatements.some(row=>row.statementId===ownerId&&row.statementIndex===index));
+  if(definitions.length>1)return null;
+  const definition=definitions[0];
+  const semantic=source.site.kind==="binding"?
+    (definition?definition.localScalars.find(scalar=>scalar.statementId===ownerId&&scalar.statementIndex===index)?.initializer:
+      analysis.rootScalarExpressionsByStatementId.get(ownerId)?.expression):
+    (()=>{
+      const key=source.site.kind==="parameter"?source.site.parameterKey:undefined;
+      const sites=(definition?definition.bodyStatements.find(row=>row.statementId===ownerId&&row.statementIndex===index)?.scalarExpressions:
+        analysis.rootElementScalarExpressionsByStatementId.get(ownerId))?.filter(site=>site.parameterKey===key&&
+          site.span.start===source.expressionSpan.start&&site.span.end===source.expressionSpan.end);
+      return sites?.length===1?sites[0]?.expression:undefined;
+    })();
+  if(!semantic||semantic.type?.kind!=="number"||
+     (source.site.kind==="binding"&&source.callSpan.start===source.expressionSpan.start&&source.callSpan.end===source.expressionSpan.end&&
+      (semantic.ast.kind!=="call"||semantic.ast.name!==source.builtin||semantic.geometryBuiltinArguments.length!==source.slots.length))||
+     !isStaticMeasurementSourceOwner(compiled.statements,index,definition?.statementIndex))return null;
   const args = new Map<number, ModuleGeometryBuiltinArgumentSemantic>();
   for (const slot of source.slots) {
-    const matches = semantic.geometryBuiltinArguments.filter(arg => arg.argumentIndex === slot.ordinal);
+    const matches = semantic.geometryBuiltinArguments.filter(arg => arg.argumentIndex === slot.ordinal&&arg.builtinName===source.builtin&&
+      arg.span.start===slot.logicalSpan.start&&arg.span.end===slot.logicalSpan.end);
     const arg = matches[0];
     if (matches.length !== 1 || !arg || arg.builtinName !== source.builtin ||
         arg.expectedGeometryType !== slot.target.expectedGeometryInterface || arg.endpointKey || arg.reference.source !== slot.source ||
@@ -391,6 +427,11 @@ export const wholeMeasurementCheckedSourceFor = (compiled: CompiledDslDocument, 
         instance.identity?.documentId !== documentId || instance.identity.localIdentity !== instance.statementId ||
         !isStaticMeasurementSourceOwner(compiled.statements,instance.statementIndex)))) return null;
   return { source, context, documentId, definition, args, calls };
+};
+
+export const wholeMeasurementCheckedSourceFor=(compiled:CompiledDslDocument,index:number)=>{
+  const source=wholeMeasurementSourceOwnerFor(compiled,index);
+  return source?measurementCheckedSourceFor(compiled,source):null;
 };
 
 export const wholeMeasurementCheckedSourceAtTarget = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
@@ -427,6 +468,46 @@ export const wholeMeasurementDraftSourceAtTarget = (compiled:CompiledDslDocument
     draft.source.slots.some(slot=>sameRange(slot.target.range,target.range)&&
       slot.target.expectedGeometryInterface===target.expectedGeometryInterface&&slot.target.role===target.role&&
       slot.target.multiplicity===target.multiplicity)?draft:null;
+};
+
+/** The existing exact Bézier draft is a withheld numeric parameter,
+ * not an independent source-marker grammar. An occupied sibling role uses
+ * the same source call and retains the other authored hole. */
+export const parameterMeasurementDraftSourceFor=(compiled:CompiledDslDocument,index:number)=>{
+  const draft=compiled.unassignedReferenceDraft;
+  const proof=draft?.moduleBezierAngle?.proof;
+  if(!draft||!proof||compiled.document!==null||!draft.excludedStatementIds.has(proof.ownerStatementId))return null;
+  const sources=measurementSourceOwnersFor(compiled,index).filter(source=>source.sourceAnchor.statementId===proof.ownerStatementId&&
+    source.site.kind==="parameter"&&source.site.parameterKey===proof.parameterKey&&source.builtin==="angle"&&!source.dynamic);
+  const source=sources.length===1?sources[0]:undefined;
+  const markers=compiled.graphUnassignedReferenceTargets?.get(index);
+  const holes=source?.slots.filter(slot=>slot.state==="hole");
+  if(!source||!markers||!holes?.length||holes.length!==markers.length||
+     holes.some(slot=>!markers.some(marker=>marker.moduleBezierAngle===proof&&
+       marker.structuredSlot?.index===slot.ordinal&&sameRange(marker.range,slot.target.range))))return null;
+  return {source,proof};
+};
+export const parameterMeasurementDraftSourceAtTarget=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const draft=parameterMeasurementDraftSourceFor(compiled,target.sourceAnchor.statementIndex);
+  return draft&&draft.source.sourceAnchor.statementId===target.sourceAnchor.statementId&&
+    draft.source.sourceAnchor.sourceRevision===target.sourceAnchor.sourceRevision&&
+    draft.source.slots.some(slot=>sameRange(slot.target.range,target.range)&&
+      slot.target.expectedGeometryInterface===target.expectedGeometryInterface&&slot.target.role===target.role&&
+      slot.target.multiplicity===target.multiplicity)?draft:null;
+};
+
+const provenParameterPublication=(source:WholeMeasurementSourceOwner)=>source.site.kind==="parameter"&&
+  ["x","y","startHandleAngleDeg","endHandleAngleDeg"].includes(source.site.parameterKey);
+/** Actual candidate and prewrite layers additionally require native numeric
+ * publication. Sources with a field lacking a publication adapter cannot
+ * enter this route. */
+export const parameterMeasurementCheckedSourceAtTarget=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const sources=measurementSourceOwnersFor(compiled,target.sourceAnchor.statementIndex).filter(source=>
+    provenParameterPublication(source)&&source.sourceAnchor.statementId===target.sourceAnchor.statementId&&
+    source.sourceAnchor.sourceRevision===target.sourceAnchor.sourceRevision&&source.slots.some(slot=>
+      sameRange(slot.target.range,target.range)&&slot.target.expectedGeometryInterface===target.expectedGeometryInterface&&
+      slot.target.role===target.role&&slot.target.multiplicity===target.multiplicity));
+  return sources.length===1?measurementCheckedSourceFor(compiled,sources[0]!):null;
 };
 
 const cachedSourceAnchorFor = (
@@ -835,22 +916,23 @@ const targetForCall = (
   if (expectation !== "number") {
     const range = callValueRange(source, exact, argument, position);
     if (!range) return null;
-    // A whole typed measurement's occupied argument and its explicit marker
-    // use one canonical signature and physical slot projection. Other nested
-    // expression forms retain their existing independent owner proofs.
+    // A numeric expression's typed measurement receiver comes from the
+    // same AST/signature/physical slot whether it is whole, nested in a
+    // numeric parameter, empty or occupied. Runtime admission remains with
+    // the existing checked source/occurrence and draft proof boundaries.
     const statement = compiled.statements[anchor.statementIndex];
-    if (call.kind === "builtin" && statement?.kind === "typedDeclaration" && statement.payloadSpans?.initializer) {
-      const call = scanWholeGeometryMeasurement(statement.initializer);
-      if (call && argument.scanned) {
-        const measurement = wholeMeasurementSourceOwnerFor(compiled, anchor.statementIndex);
-        const matches = measurement?.slots.filter(slot =>
-          slot.logicalSpan.start === argument.scanned!.valueSpan.start &&
-          slot.logicalSpan.end === argument.scanned!.valueSpan.end) ?? [];
-        const slot = matches.length === 1 ? matches[0]?.target : undefined;
-        if (!slot || slot.expectedGeometryInterface !== expectation.expectedGeometryInterface ||
-            slot.role !== expectation.role || expectation.multiplicity !== "single" ||
-            slot.range.from !== range.from || slot.range.to !== range.to) return null;
-        return slot;
+    if (call.kind==="builtin"&&statement&&argument.scanned) {
+      const measurement=geometryMeasurementSourcesInStatement(compiled.spans,statement).filter(candidate=>
+        candidate.builtin===call.callee.name&&candidate.callSpan.start<call.callee.logicalOpenParen&&
+        candidate.callSpan.end>call.callee.logicalOpenParen);
+      const matches=measurement.flatMap(candidate=>candidate.slots.filter(slot=>
+        slot.logicalSpan.start===argument.scanned!.valueSpan.start&&slot.logicalSpan.end===argument.scanned!.valueSpan.end));
+      const whole=statement.kind==="typedDeclaration"&&statement.payloadSpans.initializer&&scanWholeGeometryMeasurement(statement.initializer);
+      if(measurement.length||whole){
+        const slot=matches.length===1?matches[0]:undefined;
+        if(!slot||slot.geometryInterface!==expectation.expectedGeometryInterface||slot.role!==expectation.role||
+           expectation.multiplicity!=="single"||slot.range.from!==range.from||slot.range.to!==range.to)return null;
+        return {sourceAnchor:anchor,range:slot.range,expectedGeometryInterface:slot.geometryInterface,role:slot.role,multiplicity:"single"};
       }
     }
     return targetFromExpectation(anchor, expectation, range);
@@ -1498,8 +1580,9 @@ export const queryDslReferencePickTargetAtOccurrence = (
  * than that envelope; the same authority applies to ordinary body consts. */
 const checkedMeasurementTargetAt = (compiled: CompiledDslDocument, position: number) => {
   const matches = compiled.statements.flatMap((statement,index) =>
-    statement.kind === "typedDeclaration" && position >= statement.documentRange.from && position <= statement.documentRange.to
-      ? (wholeMeasurementCheckedSourceFor(compiled,index) ?? wholeMeasurementDraftSourceFor(compiled,index))?.source.slots.map(slot => slot.target) ?? [] : []);
+    position >= statement.documentRange.from && position <= statement.documentRange.to
+      ? (statement.kind==="typedDeclaration"?(wholeMeasurementCheckedSourceFor(compiled,index)??wholeMeasurementDraftSourceFor(compiled,index)):
+        statement.kind==="element"?parameterMeasurementDraftSourceFor(compiled,index):null)?.source.slots.map(slot=>slot.target)??[]:[]);
   const exact = preferredDslCaretHits(matches, target => target.range, position, compiled.spans.sourceMap.source.length);
   return exact.length === 1 ? exact[0]! : null;
 };

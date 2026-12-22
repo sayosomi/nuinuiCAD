@@ -130,7 +130,7 @@ import {
   type TypedDependencyGraph
 } from "@nuinuicad/nui-language";
 import { computedReferencePathValue, evaluateNumericValue } from "./numericExpressionsRuntime";
-import { resolveDerivedPoint } from "../model/pointAnchorsRuntime";
+import { resolveDerivedPoint,isPointAnchorInput,pointAnchorForGeometryInputTarget } from "../model/pointAnchorsRuntime";
 
 export type EvaluateElementsOptions = {
   evaluationLimitIndex?: number;
@@ -1024,41 +1024,6 @@ export const evaluateElements = (
             "was provided - a typed hole implies a typed declaration, which implies a scalarProgram"
       );
       };
-
-  const isPointAnchorInput = (element: CadElement, parameterKey: string) =>
-    (element.type === "polyline" && /^points:(0|[1-9]\d*)$/.test(parameterKey)) ||
-    (parameterKey === "source" && element.type === "materializedPoint") ||
-    [
-      "points", "start", "end", "startPoint", "endPoint", "from", "fromPoint", "base", "basePoint",
-      "splitPoint", "point", "centerPoint", "point1", "point2", "point3", "axisPoint1", "axisPoint2",
-      "originPoint", "anchor"
-    ].includes(parameterKey) ||
-    (parameterKey.startsWith("intermediate:") && parameterKey.endsWith(":point"));
-
-  const pointAnchorForGeometryInputTarget = (
-    target: GeometryInputTarget,
-    allowLinePathEndpoint = false
-  ): PointAnchor | undefined => {
-    if (target.kind === "coordinate") return target.anchor;
-    const isPointAnchorTarget = (geometryType: "point" | "line" | "path", pointKey?: string) =>
-      geometryType === "point" ||
-      (allowLinePathEndpoint && (geometryType === "line" || geometryType === "path") &&
-        (pointKey === "start" || pointKey === "end"));
-    if (target.kind === "drawable" && isPointAnchorTarget(target.geometryType, target.pointKey)) {
-      return target.pointKey
-        ? { mode: "derived", elementId: target.elementId, pointKey: target.pointKey, ...(target.stagePath ? { stagePath: target.stagePath } : {}) }
-        : { mode: "reference", pointId: target.elementId, ...(target.stagePath ? { stagePath: target.stagePath } : {}) };
-    }
-    if (target.kind === "geometryValue" && isPointAnchorTarget(target.geometryType, target.pointKey)) {
-      return {
-        mode: "geometryValue",
-        occurrence: target.occurrence,
-        ...(target.pointKey ? { pointKey: target.pointKey } : {}),
-        ...(target.stagePath ? { stagePath: target.stagePath } : {})
-      };
-    }
-    return undefined;
-  };
 
   type BoundGeometryMember = Exclude<GeometryInputTarget, { kind: "collectionIndex" | "geometryValueMap" }>;
   const activeGeometryMembersByBinderId = new Map<BindingId, BoundGeometryMember>();

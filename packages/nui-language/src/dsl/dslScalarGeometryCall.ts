@@ -3,6 +3,11 @@ import { BUILTIN_FUNCTIONS } from "../scalars/builtinFunctions";
 import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
+import { parseScalarExpression } from "../scalars/expressionParser";
+import type { ScalarExpressionAst } from "../scalars/expressionAst";
+import { constructionFor } from "./dslConstructions";
+import { createCadElement } from "../model/elementFactory";
+import { findParameterDefinition, scalarTypeForParameterDefinition } from "../parameters/parameterDefinitions";
 
 export const isUnassignedScalarGeometryName = (value: string) => /^[\p{ID_Start}_][\p{ID_Continue}]*$/u.test(value);
 
@@ -70,6 +75,71 @@ export const scalarGeometryCallOperandSlot = (
       physicalSpan.segments.length !== 1 || !range ||
       spans.sourceMap.source.slice(range.from, range.to) !== operand.arg.value) return null;
   return { logicalSpan, physicalSpan, range, geometryInterface: operand.geometryInterface, role: "geometry" as const };
+};
+
+/** One actual numeric source site and its geometry-argument roles. The
+ * parser supplies call boundaries even when a call is part of a larger
+ * expression. The existing signature and physical slot owners do the
+ * remaining work. This projection is never evaluation or edit authorization.
+ */
+export const geometryMeasurementSourcesInStatement = (
+  spans:DiagnosticSpanContext,statement:DslStatement
+)=>{
+  type Site={kind:"binding";span:DslSpan;expression:string} | {
+    kind:"parameter";parameterKey:string;label:string;span:DslSpan;expression:string
+  };
+  const sites:Site[]=[];
+  if(statement.kind==="typedDeclaration"&&statement.valueType?.kind==="number"&&statement.payloadSpans.initializer){
+    sites.push({kind:"binding",span:statement.payloadSpans.initializer,expression:statement.initializer});
+  }else if(statement.kind==="element"&&statement.type&&!statement.extractPart){
+    const construction=constructionFor(statement.category,statement.construction);
+    const template=createCadElement(statement.type,[],{createId:()=>"reference-pick-numeric-site-schema"});
+    for(const attr of statement.attrs){
+      const argument=construction?.args.find(arg=>arg.arg===attr.key&&!arg.positional&&!arg.special);
+      const parameter=argument&&findParameterDefinition(template,argument.parameterKey??argument.arg);
+      if(!parameter||scalarTypeForParameterDefinition(parameter)?.kind!=="number"||
+         statement.attrs.filter(candidate=>candidate.key===attr.key).length!==1)continue;
+      sites.push({kind:"parameter",parameterKey:parameter.key,label:attr.key,
+        span:{start:attr.valueStart,end:attr.valueEnd},expression:attr.value});
+    }
+  }
+  const results=[];
+  for(const site of sites){
+    const parsed=parseScalarExpression(site.expression,{start:0,end:site.expression.length},
+      {rolePostfix:true,referencePickAuthoringMarkers:true});
+    if(!parsed.ast)continue;
+    const calls:{node:Extract<ScalarExpressionAst,{kind:"call"}>;dynamic:boolean}[]=[];
+    const visit=(node:ScalarExpressionAst,dynamic=false):void=>{
+      switch(node.kind){
+        case "call":
+          calls.push({node,dynamic});
+          node.args.forEach(argument=>visit(argument.expression,dynamic));break;
+        case "unary":visit(node.operand,dynamic);break;
+        case "group":visit(node.expression,dynamic);break;
+        case "binary":
+          visit(node.left,dynamic);visit(node.right,dynamic||node.operator==="??"||node.operator==="&&"||node.operator==="||");break;
+        case "valueIf":
+          visit(node.condition,dynamic);visit(node.thenBranch,true);if(node.elseBranch)visit(node.elseBranch,true);break;
+        case "valueMatch":
+          visit(node.scrutinee,dynamic);node.arms.forEach(arm=>visit(arm.expression,true));break;
+        default:break;
+      }
+    };
+    visit(parsed.ast);
+    for(const {node,dynamic} of calls){
+      const expression=site.expression.slice(node.span.start,node.span.end);
+      const call=scanWholeGeometryMeasurement(expression);
+      if(!call||call.builtin!==node.name)continue;
+      const callSpan={start:site.span.start+node.span.start,end:site.span.start+node.span.end};
+      const slots=call.operands.map(operand=>{
+        const slot=scalarGeometryCallOperandSlot(spans,statement,callSpan,expression,operand);
+        return slot?{...slot,ordinal:operand.ordinal,source:operand.arg.value}:null;
+      });
+      if(slots.some(slot=>!slot))continue;
+      results.push({site,builtin:call.builtin,callSpan,dynamic,slots:slots.filter(slot=>slot!==null)});
+    }
+  }
+  return results;
 };
 
 /** Static lexical owner of a measurement or one of its drawable operands.
