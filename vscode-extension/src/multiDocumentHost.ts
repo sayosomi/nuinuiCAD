@@ -28,7 +28,7 @@ import type { DslDiagnostic, DslDiagnosticPresentation } from "@nuinuicad/nui-la
 import {
   elementTypesWithoutOwnDrawableGeometry,
   isContainerElementType,
-  moduleScalarBindingIdFor,
+  moduleScalarBindingIdFor, bindingIdForStableStatementId,
   planDslRenameEditsResult,
   queryDslRenameTarget,
   queryDslReferencePickTarget,
@@ -2569,6 +2569,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const id = compiled.statementMap?.statementIdByStatementIndex?.get(index);
       return id && slots.some(slot => slot.structuredSlot?.field === "lengthReceiver" || slot.textLabelAnchor) ? [id] : [];
     }));
+    const continuingRootClosure=Boolean(beforeDraft.missingScalarGeometryBindingId&&
+      completed.unassignedReferenceDraft?.measurementSource&&!completed.unassignedReferenceDraft.measurementSource.definitionId);
     for (const id of previouslyExcluded) {
       const index = execution.statementMap.statementIndexByStatementId?.get(id);
       if (index === undefined) continue;
@@ -2595,7 +2597,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
       if ((authoredExampleId || openingSlot?.coordinateDistanceFixedPointId || proveReleasedDrawables || releasesModuleMovement || beforeDraft.savedRootAnglePoints ||
-          beforeDraft.moduleAnglePointOwners || lengthClosure || bezierProof) && statement.kind === "element" && statement.type !== null &&
+          beforeDraft.moduleAnglePointOwners || lengthClosure || bezierProof || continuingRootClosure) && statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
         // Within the admitting definition its current Example must occur;
@@ -2740,17 +2742,29 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const beforeSource = typeof beforeIndex === "number" ? wholeMeasurementSourceOwnerFor(compiled, beforeIndex) : null;
       const nextSource = nextIndex === undefined ? null : wholeMeasurementDraftSourceFor(completed, nextIndex);
       const call = nextMeasurement.calls[0];
-      if (!beforeDraft.moduleAnglePointOwners || !bindingOwner || bindingOwner === target.sourceAnchor.statementId ||
+      if (!bindingOwner || bindingOwner === target.sourceAnchor.statementId ||
           !beforeSource || !nextSource || nextMeasurement.scalarId !== bindingOwner ||
-          nextMeasurement.documentId !== next.rootDocumentId || !nextMeasurement.definitionId || nextMeasurement.definitionId !== angleDefinitions?.[0]?.statementId ||
-          nextMeasurement.calls.length !== 1 || !call || !exampleInstances?.has(call.instanceId) ||
+          nextMeasurement.documentId !== next.rootDocumentId ||
           beforeSource.builtin !== nextSource.source.builtin || beforeSource.sourceAnchor.scopeId !== nextSource.source.sourceAnchor.scopeId ||
           beforeSource.slots.length !== nextSource.source.slots.length || beforeSource.slots.some(slot => {
             const nextSlot = nextSource.source.slots.find(candidate => candidate.ordinal === slot.ordinal);
             return nextSlot?.source !== slot.source || nextSlot.state !== slot.state ||
               nextSlot.target.expectedGeometryInterface !== slot.target.expectedGeometryInterface;
           }) || [...completed.unassignedReferenceDraft!.excludedStatementIds].some(id => !previouslyExcluded.has(id))) return false;
-      const binding = moduleScalarBindingIdFor(call.runtimeInstancePath, nextMeasurement.definitionId, nextMeasurement.scalarId);
+      let binding:string;
+      if(nextMeasurement.definitionId){
+        if(!beforeDraft.moduleAnglePointOwners||nextMeasurement.definitionId!==angleDefinitions?.[0]?.statementId||
+           nextMeasurement.calls.length!==1||!call||!exampleInstances?.has(call.instanceId))return false;
+        binding=moduleScalarBindingIdFor(call.runtimeInstancePath,nextMeasurement.definitionId,nextMeasurement.scalarId);
+      }else{
+        // Document legacy mixed angle (ordinary geometry or Text first)
+        // transfers the same immutable declaration, with no Module occurrence.
+        // The new canonical draft must not invent a runtime instance/binding.
+        if(beforeDraft.moduleAnglePointOwners||nextMeasurement.calls.length||
+           beforeDraft.missingScalarGeometryBindingId!==pendingScalarGeometry||beforeSource.builtin!=="angle"||
+           !previouslyExcluded.has(bindingOwner))return false;
+        binding=bindingIdForStableStatementId(bindingOwner);
+      }
       if (binding !== pendingScalarGeometry || remainingScalarGeometry && remainingScalarGeometry !== binding) return false;
       continuingMeasurement = binding;
       remainingScalarGeometry = binding;

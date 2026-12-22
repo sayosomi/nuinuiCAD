@@ -38009,14 +38009,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   ].join("\n");
   const completeReference = (kind: "angle" | "edge") => kind === "angle" ? "A" : "Alt#start";
 
-  it.each([["angle", true], ["angle", false], ["edge", true], ["edge", false]] as const)(
-    "#2627 composes ordinary + %s (special first: %s) through the registered Pick", async (kind, specialFirst) => {
+  it.each([["angle", true,false], ["angle", false,false],["angle",false,true], ["edge", true,false], ["edge", false,false]] as const)(
+    "#2627 composes ordinary + %s (special first: %s, endpoint: %s) through the registered Pick", async (kind, specialFirst,angleEndpoint) => {
       const source = compositionSource(kind);
       const marker = "<?>";
       const position = (text: string, special: boolean) =>
         special ? text.indexOf(marker) : text.lastIndexOf(marker);
       await setupNative(source, position(source, specialFirst), marker, async ({
-        run, replies, doc, editor, emit, patches, host, rust, acknowledge
+        run, replies, doc, editor, emit, patches, host, rust, acknowledge,pickListenerCount,waitForPickRetirement
       }) => {
         const observations: { after: boolean; ordinary: boolean }[] = [];
         let confirming = false;
@@ -38043,7 +38043,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(projectedNames?.includes("Draft")).toBe(step > 0 && !specialFirst);
           expect(compileDslDocument(before, { sourcePurpose: "formal-output",
             assignedStatementIds: draft?.compiled.statementMap?.statementIdByStatementIndex }).document).toBeNull();
-          await run();
+          const idle=pickListenerCount();await run();
           const started = await vi.waitFor(() => {
             const request = replies().findLast(message => message.type === "referencePickStartRequest");
             if (!request?.graphSnapshot || request.requestId === requestId) throw Error("Expected a new exact current composed Pick");
@@ -38052,10 +38052,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             return request.graphSnapshot.result;
           });
           requestId = started.requestId;
-          const selected = special ? kind === "edge" ? { base: "Alt", pointKey: "start" } : { base: "A" } : kind === "angle" ? { base: "Prior", pointKey: "end" } : { base: "C" };
+          const selected = special ? kind === "edge" ? { base: "Alt", pointKey: "start" } : angleEndpoint?{base:"Prior",pointKey:"end"}:{ base: "A" } : kind === "angle" ? { base: "Prior", pointKey: "end" } : { base: "C" };
           expect(started.candidateReferences).toContainEqual(selected);
           if (special && kind === "angle") {
-            expect(started.candidateReferences.some(candidate => candidate.base === "Prior")).toBe(false);
+            if(step===0)expect(started.candidateReferences.some(candidate=>candidate.base==="Prior")).toBe(false);
+            else{
+              // The other authored obligation is now complete. Common typed
+              // operand proof can admit the exact native path endpoints.
+              expect(started.candidateReferences).toContainEqual({base:"Prior",pointKey:"start"});
+              expect(started.candidateReferences).toContainEqual({base:"Prior",pointKey:"end"});
+              expect(started.candidateReferences).not.toContainEqual({base:"Prior"});
+            }
           }
           if (special && kind === "edge") {
             expect(started.candidateReferences.some(candidate => candidate.base === "Seed")).toBe(false);
@@ -38063,9 +38070,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           await emit(started);
           confirming = true;
           const priorObserved = observations.length;
-          await emit({ ...started, status:"confirmed", resultKind:"geometry", references:[selected] });
-          const replacement = special ? completeReference(kind) : kind === "angle" ? "Prior#end" : "C";
-          await vi.waitFor(() => expect(patches[step]).toEqual({from, to, text: replacement}));
+          const retired=waitForPickRetirement(idle);
+          await emit({ ...started, status:"confirmed", resultKind:"geometry", references:[selected] });await retired;
+          const replacement = special ? angleEndpoint?"Prior#end":completeReference(kind) : kind === "angle" ? "Prior#end" : "C";
+          expect(patches[step]).toEqual({from,to,text:replacement});
           confirming = false;
           expect(patches).toHaveLength(step + 1);
           expect(doc.getText()).toBe(before.slice(0,from) + replacement + before.slice(to));
@@ -38086,10 +38094,49 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(result.errors).toEqual([]);
         const byName = (name: string) => result.computedGeometry.get(compiled.document.elements.find(e => e.name === name)!.id);
         expect(byName("Kept")).toMatchObject({kind:"point", x:23, y:31});
-        expect(byName("After")).toMatchObject(kind === "angle" ? {kind:"point",x:0,y:31} : {kind:"point",x:10,y:0});
+        if(angleEndpoint){
+          const after=byName("After");expect(after?.kind).toBe("point");
+          if(after?.kind==="point"){expect(after.x).toBeCloseTo(360+Math.atan2(-5,10)*180/Math.PI,10);expect(after.y).toBe(31);}
+        }else expect(byName("After")).toMatchObject(kind === "angle" ? {kind:"point",x:0,y:31} : {kind:"point",x:10,y:0});
         expect(byName("Draft")).toMatchObject({kind:"line",start:{x:0,y:5},end:{x:30,y:5}});
       });
     });
+
+  it.each(["publishes withheld scalar","omits released ordinary"] as const)("#2627 root mixed transition rejects native %s",async mode=>{
+    const source=compositionSource("angle"),at=source.lastIndexOf("<?>");
+    await setupNative(source,at,"<?>" ,async({doc,run,replies,patches,emit,rust,pickListenerCount,waitForPickRetirement,currentDraftAt})=>{
+      const snapshot=await currentDraftAt(at+1),pending=snapshot.compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId;
+      if(!pending)throw Error("missing old root binding receipt");
+      const complete=source.replace("angle(<?>,B)","angle(A,B)").replace("start: <?>","start: Prior#end");
+      const scratch=compileDslDocument(complete,{assignedStatementIds:snapshot.compiled.statementMap?.statementIdByStatementIndex,stagedRootScalarReferenceRoles:true});
+      if(!isLastGoodDslDocument(scratch))throw Error("missing exact native scalar witness");
+      const actual=await rust.evaluate(scratch.document.elements,buildEvaluationOptions({compiledDocument:scratch,evaluationLimitIndex:undefined}));
+      const scalar=actual.computedScalarBindings?.find(row=>row.bindingId===pending);
+      expect(scalar?.evaluation).toMatchObject({status:"ok",type:{kind:"number"},value:{kind:"number",value:0}});
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+        if(!r?.graphSnapshot)throw Error("missing mixed graph");return r;},{timeout:5000});
+      const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("mixed rejected");
+      const selected={base:"Prior",pointKey:"end"};expect(started.candidateReferences).toContainEqual(selected);
+      await emit(started);const retired=waitForPickRetirement(idle);let intervened=false;
+      mocks.evaluateRust=async input=>{
+        const result=await rust.evaluateInput(input);
+        const released=result.computedGeometry.find(row=>row.name==="Draft");
+        if(released&&!intervened){
+          expect(result.computedGeometry.some(row=>row.name==="After")).toBe(false);
+          expect(result.computedScalarBindings?.some(row=>row.bindingId===pending)??false).toBe(false);
+          expect(result.effectiveEnabledElementIds).toContain(released.elementId);
+          expect(result.evaluatedElementIds).toContain(released.elementId);
+          intervened=true;
+          return mode==="publishes withheld scalar"?{...result,computedScalarBindings:[...(result.computedScalarBindings??[]),scalar!]}:
+            {...result,computedGeometry:result.computedGeometry.filter(row=>row.elementId!==released.elementId)};
+        }
+        return result;
+      };
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected]});await retired;
+      expect(intervened).toBe(true);expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+    });
+  });
 
 
   it.each(["angle", "edge"] as const)("#2627 refuses unproved cross-obligation dependencies for %s", async kind => {
@@ -41808,7 +41855,20 @@ it.each([
       expect(request.targetProof).toMatchObject({expectedGeometryInterface:slot === "path" ? "path" : "point",oldText:"<?>",range:{from,to:from+3}});
       const result = request.graphSnapshot!.result;
       const replacement = replacements[step]!;
-      expect(result.candidateReferences).toContainEqual({base:replacement});
+      const prefiltered=expected===null&&!coordinate;
+      if(prefiltered){
+        expect(result.candidateReferences).not.toContainEqual({base:replacement});
+        expect(result.candidateReferences).toContainEqual(slot==="path"?{base:"L"}:{base:"B"});
+        // Independently prove the forged reference is genuinely invalid in
+        // Rust, without adding it to the Canvas catalog or writing Source.
+        const scratch=compileDslDocument(sourceNow.slice(0,from)+replacement+sourceNow.slice(from+3),{
+          assignedStatementIds:semantic.compiled.statementMap?.statementIdByStatementIndex,stagedRootScalarReferenceRoles:true});
+        if(!isLastGoodDslDocument(scratch))throw Error("Expected evaluatable invalid scalar witness");
+        const invalid=await rust.evaluate(scratch.document.elements,buildEvaluationOptions({compiledDocument:scratch,evaluationLimitIndex:undefined}));
+        expect(invalid.computedScalarBindings?.filter(binding=>binding.evaluation.status==="error")
+          .map(binding=>binding.evaluation.status==="error"?binding.evaluation.issueCode:"")).toContain(replacement==="Off"?
+            "evaluation-path-distance-off-source-point2":"evaluation-path-distance-invalid-source");
+      }else expect(result.candidateReferences).toContainEqual({base:replacement});
       await emit(result);
       const beforeErrorCount = mocks.showErrorMessage.mock.calls.length;
       const invalidIssues: string[] = [];
@@ -41826,8 +41886,7 @@ it.each([
       if (expected === null) {
         await vi.waitFor(() => expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(beforeErrorCount));
         if (coordinate) expect(invalidIssues).toContainEqual(expect.stringMatching(/^Out:.*pathDistance.*point2.*path/));
-        else expect(invalidIssues).toContain(replacement === "Off"
-          ? "evaluation-path-distance-off-source-point2" : "evaluation-path-distance-invalid-source");
+        else expect(invalidIssues).toEqual([]); // rejected before an invalid candidate can execute
         expect(doc.getText()).toBe(sourceNow);
         expect(edits).toEqual([]);
         return;
@@ -44682,21 +44741,36 @@ describe("#2728 registered F2 for a saved Module Group", () => {
       context = setup(false, editor, [doc], undefined, undefined, activateProductionEntry);
       mocks.displayLanguage = "ja";
       const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
-      const ready = async (expected: string) => vi.waitFor(async () => {
-        const state = host.diagnosticsStateFor(native);
-        if (state.status !== "current" || state.owner !== "multi-document" ||
-            state.snapshot.graph.rootSource.normalizedSource !== expected || state.documentVersion !== doc.version) {
-          throw Error("Expected current saved graph for the exact document");
-        }
+      const ready=async(expected:string)=>{
+        const version=doc.version,uri=native.uri.toString();
+        const state=await new Promise<Extract<VscodeMultiDocumentDiagnosticsState,{status:"current";owner:"multi-document"}>>((resolve,reject)=>{
+          let settled=false;
+          const finish=()=>{settled=true;subscription.dispose();};
+          const fail=(message:string)=>{if(!settled){finish();reject(Error(message));}};
+          const observe=()=>{
+            if(settled)return;
+            if(doc.version!==version||doc.getText()!==expected||native.uri.toString()!==uri){fail("Source changed before exact saved graph");return;}
+            const current=host.diagnosticsStateFor(native);
+            if(current.documentVersion!==version)return;
+            if(current.status==="unavailable"){fail("Exact saved graph unavailable");return;}
+            if(current.status!=="current")return;
+            if(current.owner!=="multi-document"||current.snapshot.graph.rootSource.normalizedSource!==expected){fail("Current graph did not own exact Source");return;}
+            finish();resolve(current);
+          };
+          // Subscription before first read: asynchronous graph publication,
+          // not elapsed polling time, owns readiness for the exact version.
+          const subscription=host.onDiagnosticsChanged(changed=>{if(changed===uri)observe();});
+          onTestFinished(()=>fail("Test ended before exact saved graph was published"));
+          observe();
+        });
         expect(state.snapshot.graph.valid).toBe(true);
         expect(state.snapshot.graph.dependencyFingerprints.size).toBe(1);
         expect(state.snapshot.diagnostics).toEqual([]);
-        const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
-        if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== expected) {
+        const compiled=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!compiled||!isLastGoodDslDocument(compiled)||compiled.spans.sourceMap.source!==expected||doc.version!==version)
           throw Error("Expected current executable Source");
-        }
         return compiled;
-      });
+      };
       const provider = mocks.renameRegistrations[0]!.provider as vscode.RenameProvider;
       const declaration = source.indexOf("group draft in placed") + "group ".length;
       const numericPrefix = source.indexOf("draft::Axis#startAngleDeg");
