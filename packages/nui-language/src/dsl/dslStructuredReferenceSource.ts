@@ -1,0 +1,119 @@
+import { createCadElement } from "../model/elementFactory";
+import { findParameterDefinition } from "../parameters/parameterDefinitions";
+import { parseBezierKnots } from "./dslBezierKnots";
+import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
+import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
+import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
+import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
+import type { DslSpan, DslStatement, DslStructuredReferenceMarker } from "./dslTypes";
+import { physicalSpanForLogicalRange, type LogicalStatement, type LogicalStatementSourceMap } from "./logicalStatementSourceMap";
+import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+
+type ElementStatement = Extract<DslStatement, { kind: "element" }>;
+type Member = { entry: DslSpan; leaf: DslSpan; field?: "point" };
+
+/** Spans are in the supplied logical text. The entry is omitted during draft
+ * binding, while only its geometry leaf is editable as an individual hole. */
+export const structuredReferenceSource = (
+  statement: ElementStatement, key: string, text: string, value: DslSpan, permitSinglePath = false
+) => {
+  if (!statement.type || statement.extractPart || !isGeometryDeclarationCategory(statement.category)) return null;
+  const argument = constructionFor(statement.category, statement.construction)?.args.find(arg => arg.arg === key && !arg.positional);
+  if (!argument) return null;
+  const span = trimDslSpan(text, value);
+  const entries: Member[] = [];
+  if (statement.type === "bezierCurve" && argument.special === "intermediates") {
+    const parsed = parseBezierKnots(text, span);
+    if (parsed.diagnostics.length) return null;
+    for (const knot of parsed.knots) {
+      const point = knot.args.find(arg => arg.key === "point");
+      if (!point) return null;
+      entries.push({ entry: knot.span, leaf: point.valueSpan, field: "point" });
+    }
+    return { geometryInterface: "point" as const, entries };
+  }
+  if (argument.special && argument.special !== "points") return null;
+  const template = createCadElement(statement.type, [], { createId: () => "structured-reference-schema" });
+  const role = geometryReferenceRoleForParameter(findParameterDefinition(template, argument.parameterKey ?? key));
+  if (!role || role.multiplicity !== "multiple" || role.optional) return null;
+  if (text[span.start] !== "[") {
+    if (!permitSinglePath || role.expectedGeometryInterface !== "path" || span.start >= span.end) return null;
+    entries.push({ entry: span, leaf: span });
+  } else {
+    if (text[span.end - 1] !== "]") return null;
+    const parts = splitDslTopLevelSpans(text, { start: span.start + 1, end: span.end - 1 }, ",");
+    if (parts.at(-1)?.start === parts.at(-1)?.end) parts.pop();
+    for (const entry of parts) {
+      if (entry.start >= entry.end) return null;
+      entries.push({ entry, leaf: entry });
+    }
+  }
+  return { geometryInterface: role.expectedGeometryInterface, entries };
+};
+
+export const structuredMemberMarkers = (
+  statement: ElementStatement, key: string, text: string, value: DslSpan,
+  project: (span: DslSpan) => DslStructuredReferenceMarker["physicalSpan"] | null
+) => {
+  const operand = structuredReferenceSource(statement, key, text, value);
+  if (!operand) return undefined;
+  const markers: DslStructuredReferenceMarker[] = [];
+  for (const [index, { leaf, field }] of operand.entries.entries()) {
+    if (text.slice(leaf.start, leaf.end) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) continue;
+    const physicalSpan = project(leaf);
+    if (!physicalSpan || physicalSpan.segments.length !== 1) return undefined;
+    markers.push({ index, field, geometryInterface: operand.geometryInterface, span: leaf, physicalSpan });
+  }
+  return markers.length ? markers : undefined;
+};
+
+const samePhysical = (a: DslStructuredReferenceMarker["physicalSpan"], b: DslStructuredReferenceMarker["physicalSpan"]) =>
+  a.sourceRevision === b.sourceRevision && a.segments.length === 1 && b.segments.length === 1 &&
+  a.segments[0]!.from === b.segments[0]!.from && a.segments[0]!.to === b.segments[0]!.to;
+
+/** A graph can contain ordinary arguments alongside array members. Compare
+ * the complete structured subset, including siblings outside the caret. */
+export const structuredMarkersMatch = (
+  statement: ElementStatement, logical: LogicalStatement, map: LogicalStatementSourceMap,
+  graph: readonly GraphUnassignedReferenceTarget[] | undefined
+) => {
+  const expected: { label: string; marker: DslStructuredReferenceMarker }[] = [];
+  for (const attr of statement.attrs) {
+    if (!attr.value.startsWith("[")) continue;
+    if (!attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) {
+      if (attr.structuredReferenceMarkers?.length) return false;
+      continue;
+    }
+    const span = { start: attr.valueStart, end: attr.valueEnd };
+    if (logical.logicalText.slice(span.start, span.end) !== attr.value) return false;
+    const markers = structuredMemberMarkers(statement, attr.key, logical.logicalText, span,
+      leaf => physicalSpanForLogicalRange(map, logical, leaf));
+    if (!markers || statement.attrs.filter(item => item.key === attr.key).length !== 1) return false;
+    const local = attr.structuredReferenceMarkers;
+    if ((!graph && !local) || (local && local.length !== markers.length)) return false;
+    for (const [i, marker] of markers.entries()) {
+      const range = marker.physicalSpan.segments[0]!;
+      if (map.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
+      const actual = local?.[i];
+      if (local && (!actual || actual.index !== marker.index || actual.field !== marker.field ||
+          actual.geometryInterface !== marker.geometryInterface || actual.span.start !== marker.span.start ||
+          actual.span.end !== marker.span.end || !samePhysical(actual.physicalSpan, marker.physicalSpan))) return false;
+      expected.push({ label: attr.key, marker });
+    }
+  }
+  if (!graph) return true;
+  // Only ordinary, separately authored whole arguments may accompany these
+  // members. A renamed duplicate at the same span is still an extra receipt.
+  const members = graph.filter(slot => slot.structuredSlot || !statement.attrs.some(attr =>
+    attr.key === slot.label && attr.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN &&
+    attr.valueStart === slot.logicalSpan.start && attr.valueEnd === slot.logicalSpan.end));
+  return members.length === expected.length && expected.every(({ label, marker }, i) => {
+    const actual = members[i]!;
+    const range = marker.physicalSpan.segments[0]!;
+    return !actual.phase && !actual.parameterMeasurement && actual.label === label && actual.role === "geometry" && actual.geometryInterface === marker.geometryInterface &&
+      actual.structuredSlot?.index === marker.index && actual.structuredSlot.field === marker.field &&
+      actual.structuredSlot.name === undefined && actual.logicalSpan.start === marker.span.start &&
+      actual.logicalSpan.end === marker.span.end && samePhysical(actual.physicalSpan, marker.physicalSpan) &&
+      actual.range.from === range.from && actual.range.to === range.to;
+  });
+};

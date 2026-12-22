@@ -279,7 +279,7 @@ export const resolveExampleModuleUnassignedReferences = (
   let groupedHasStructuredSlot = false;
   const targets = statement.attrs.flatMap((attribute): GraphUnassignedReferenceTarget[] => {
     const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
-    const structured = logical && structuredReferenceMarkersFor(statement, attribute,
+    const structured = logical && structuredReferenceMarkersFor(logical.logicalText, statement, attribute,
       span => physicalSpanForLogicalRange(authored.sourceMap, logical, span));
     if (structured?.length) {
       groupedHasStructuredSlot = grouped;

@@ -8,8 +8,7 @@ import { findParameterDefinition } from "../parameters/parameterDefinitions";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { generatedReferenceRoleDescriptorsFor, generatedReferenceSlotsInHead } from "./dslGeneratedReferenceSource";
-import { parseBezierKnots } from "./dslBezierKnots";
-import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
+import { structuredMemberMarkers, structuredReferenceSource } from "./dslStructuredReferenceSource";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import type { DslAttribute, DslDiagnostic, DslSpan, DslStatement, DslStructuredReferenceMarker, ParseDslResult } from "./dslTypes";
 
@@ -41,40 +40,6 @@ export const unassignedReferenceForOrdinaryArgument = (
   const role = geometryReferenceRoleForParameter(parameter);
   if (!role || role.multiplicity !== "single" || (role.optional && !isTextAnchor(statement, attribute.key))) return undefined;
   return { kind: "unassignedReference", geometryInterface: role.expectedGeometryInterface, role: role.role };
-};
-
-type StructuredEntry = { entry: DslSpan; point: DslSpan; field?: "point" };
-
-const structuredOperand = (statement: Extract<DslStatement, { kind: "element" }>, attr: DslAttribute) => {
-  if (!statement.type || attr.value[0] !== "[" || attr.value.at(-1) !== "]") return null;
-  const argument = ordinaryArgument(statement, attr.key);
-  if (!argument) return null;
-  if (statement.type === "bezierCurve" && argument.special === "intermediates") {
-    const parsed = parseBezierKnots(attr.value, { start: 0, end: attr.value.length });
-    if (parsed.diagnostics.length) return null;
-    const entries: StructuredEntry[] = [];
-    for (const knot of parsed.knots) {
-      const point = knot.args.find(arg => arg.key === "point");
-      if (!point) return null;
-      entries.push({ entry: knot.span, point: point.valueSpan, field: "point" });
-    }
-    return { geometryInterface: "point" as const, entries };
-  }
-  if (argument.special && argument.special !== "points") return null;
-  const template = createCadElement(statement.type, [], { createId: () => "unassigned-reference-parameter-schema" });
-  const parameter = findParameterDefinition(template, argument.parameterKey ?? argument.arg);
-  const role = geometryReferenceRoleForParameter(parameter);
-  if (!role || role.multiplicity !== "multiple" || role.optional) return null;
-  const entries: StructuredEntry[] = [];
-  const spans = splitDslTopLevelSpans(attr.value, { start: 1, end: attr.value.length - 1 }, ",");
-  for (const [index, entry] of spans.entries()) {
-    if (entry.start === entry.end) {
-      if (index === spans.length - 1) continue;
-      return null;
-    }
-    entries.push({ entry, point: entry });
-  }
-  return { geometryInterface: role.expectedGeometryInterface, entries };
 };
 
 /** Whole-axis typed marker. The other axis is an ordinary finite literal.
@@ -122,6 +87,7 @@ export const coordinateDraftMarkerFor = (
 };
 
 export const structuredReferenceMarkersFor = (
+  text: string,
   statement: Extract<DslStatement, { kind: "element" }>, attr: DslAttribute,
   project: (span: DslSpan) => DslPhysicalSpan | null
 ): readonly DslStructuredReferenceMarker[] | undefined => {
@@ -142,17 +108,7 @@ export const structuredReferenceMarkersFor = (
     }
     return markers.length ? markers : undefined;
   }
-  const operand = structuredOperand(statement, attr);
-  if (!operand) return undefined;
-  const markers: DslStructuredReferenceMarker[] = [];
-  for (const [index, entry] of operand.entries.entries()) {
-    if (attr.value.slice(entry.point.start, entry.point.end) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) continue;
-    const span = { start: attr.valueStart + entry.point.start, end: attr.valueStart + entry.point.end };
-    const physicalSpan = project(span);
-    if (!physicalSpan || physicalSpan.segments.length !== 1) return undefined;
-    markers.push({ index, field: entry.field, geometryInterface: operand.geometryInterface, span, physicalSpan });
-  }
-  return markers.length ? markers : undefined;
+  return structuredMemberMarkers(statement, attr.key, text, { start: attr.valueStart, end: attr.valueEnd }, project);
 };
 
 
@@ -304,7 +260,7 @@ export const unassignedReferenceBindingInput = (authored: ParseDslResult) => {
       for (const marker of markers) publish(marker.span, marker.physicalSpan);
       if (statement.kind !== "element") return [];
       if (markers.some(marker => marker.field === "lengthReceiver" || marker.field === "coordinateReceiver" || marker.field === "coordinateAngle" || marker.field === "coordinateDistance")) { removedPayload.add(attr.key); return []; }
-      const operand = structuredOperand(statement, attr);
+      const operand = structuredReferenceSource(statement, attr.key, attr.value, { start: 0, end: attr.value.length });
       const hidden = new Set(markers.map(marker => marker.index));
       const retained = operand?.entries.filter((_, index) => !hidden.has(index)) ?? [];
       if (markers.some(marker => marker.field)) {

@@ -7,14 +7,13 @@ import { isDerivedPointKeyForGeometryCategory, isLineEndpointPointKey, isLineLik
 import { getParameterValue, getPointAnchor } from "../parameters/parameterAccess";
 import { dslValueTypeForParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { constructionFor } from "./dslConstructions";
-import { parseBezierKnots } from "./dslBezierKnots";
+import { structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { classifyDslCaretHit, selectDslCaretTarget } from "./dslCaretTarget";
 import { modifierPublicColorReference, parseModifierConstLiteral } from "./dslModifierAuthoring";
 import { resolveDslPublicLayerVisibilityTarget } from "./dslLayerVisibility";
 import { mirrorCopyGroupDeclarationAt } from "./mirrorCopyGroupReference";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import type { CompiledDslDocument } from "./dslDocument";
-import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import type { SourceSnapshot } from "./logicalStatementSourceMap";
@@ -58,14 +57,6 @@ type Slot =
   | { role: "named"; key: null; expected: "point" | "path"; proofs: ModuleGeometryReferenceSemantic[] };
 type Operand = { span: DslSpan; slot: Slot };
 
-const inlineMembers = (text: string, span: DslSpan, permitSingle: boolean): DslSpan[] | null => {
-  span = trimDslSpan(text, span);
-  if (text[span.start] !== "[") return permitSingle && span.start < span.end ? [span] : null;
-  if (text[span.end - 1] !== "]") return null;
-  const parts = splitDslTopLevelSpans(text, { start: span.start + 1, end: span.end - 1 }, ",");
-  if (parts.at(-1)?.start === parts.at(-1)?.end) parts.pop();
-  return parts.every(part => part.start < part.end) ? parts : null;
-};
 const endpoint = (value: unknown): LineEndpointReference | null =>
   value !== null && typeof value === "object" && "lineId" in value && typeof value.lineId === "string" &&
   "endpointKey" in value && (value.endpointKey === "start" || value.endpointKey === "end")
@@ -86,7 +77,7 @@ const elementOperands = (
       return expected ? [{ span, slot: { role: "materialized", key: "source", expected } }] : [];
     }
     if (arg.special === "points" && element.type === "polyline") {
-      const members = inlineMembers(text, span, false);
+      const members = structuredReferenceSource(statement, arg.arg, text, span)?.entries.map(item => item.leaf);
       if (!members || members.length !== element.points.length) return [];
       const proof = { authored: members.map(member => text.slice(member.start, member.end)), projected: element.points };
       return members.map((member, ordinal) => ({
@@ -95,13 +86,12 @@ const elementOperands = (
       }));
     }
     if (arg.special === "intermediates" && element.type === "bezierCurve") {
-      const parsed = parseBezierKnots(text, span);
-      if (parsed.diagnostics.length || parsed.knots.length !== element.intermediatePoints.length) return [];
-      return parsed.knots.flatMap((knot, ordinal): Operand[] => {
-        const point = knot.args.find(item => item.key === "point");
+      const parsed = structuredReferenceSource(statement, arg.arg, text, span);
+      if (!parsed || parsed.entries.length !== element.intermediatePoints.length) return [];
+      return parsed.entries.flatMap((member, ordinal): Operand[] => {
         const compiledKnot = element.intermediatePoints[ordinal];
-        return point && compiledKnot ? [{
-          span: point.valueSpan,
+        return compiledKnot ? [{
+          span: member.leaf,
           slot: { role: "point", key: `intermediates:${ordinal}:point`, aggregateKey: key, anchor: compiledKnot.point, ordinal, memberKey: `intermediate:${compiledKnot.id}:point` }
         }] : [];
       });
@@ -115,7 +105,7 @@ const elementOperands = (
     if (definition?.kind === "lineReference")
       return [{ span, slot: { role: "path", key, id: getParameterValue(element, key) } }];
     if (definition?.kind === "lineReferenceList" && type?.kind === "array") {
-      const members = inlineMembers(text, span, true);
+      const members = structuredReferenceSource(statement, arg.arg, text, span, true)?.entries.map(item => item.leaf);
       const ids: unknown = getParameterValue(element, key);
       if (!members || !Array.isArray(ids) || members.length !== ids.length) return [];
       const proof = { authored: members.map(member => text.slice(member.start, member.end)), projected: ids };
@@ -804,7 +794,7 @@ export const mirrorCopySpellingSiteAt = (
   const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
   const valueSpan = statement.payloadSpans.baseLines;
   if (!logical || !valueSpan) return null;
-  const members = inlineMembers(logical.logicalText, valueSpan, false);
+  const members = structuredReferenceSource(statement, "baseLines", logical.logicalText, valueSpan)?.entries.map(item => item.leaf);
   if (!members) return null;
   const picks = members.flatMap(span => {
     const physical = exactPhysicalSpan(compiled.spans, statement, span);

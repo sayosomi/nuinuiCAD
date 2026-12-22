@@ -247,6 +247,105 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
+  const structuredCases = [
+    ["polyline", "line Work = polyline(points: [<?>, <?>, B])", "A", "Mid", "point", "polyline"],
+    ["knot", "curve Work = bezier(start:A,end:B,startAngle:0,endAngle:0,startLength:4,endLength:4,intermediates:[knot(point:<?>,angle:0,incoming:3,outgoing:3), knot(angle:15,point:<?>,incoming:4,outgoing:5)])", "Mid", "High", "point", "bezierCurve"],
+    ["join", "line Work = join(paths: [<?>, <?>])", "Seed", "Second", "path", "joinedPath"],
+    ["mirrorCopy", "line Work = mirrorCopy(axis1:A,axis2:Mid,baseLines: [<?>, <?>])", "Seed", "Second", "path", "preview"],
+    ["offset", "line Work = offset(sources: [<?>, <?>],distance:2,side:@left)", "Seed", "Second", "path", "offsetLine"]
+  ] as const;
+  it.each(structuredCases.flatMap(([key, form, first, second, geometry, kind]) =>
+    [false, true].flatMap(saved => [false, true].map(reverse => ({ key, form, first, second, geometry, kind, saved, reverse }))))
+  )("#2916 structured members $key saved=$saved reverse=$reverse", async ({ form, first, second, geometry, kind, saved, reverse }) => {
+    const raw = ["nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
+      "point A=coordinate(x:0,y:0)", "point B=coordinate(x:50,y:0)", "point Mid=coordinate(x:10,y:10)",
+      "point High=coordinate(x:30,y:8)", "line Seed=segment(start:A,end:B)", "line Second=segment(start:B,end:Mid)",
+      form, "point Keep=coordinate(x:17,y:19)"].join("\n");
+    await setupNative(raw, reverse ? raw.lastIndexOf("<?>") : raw.indexOf("<?>"), "<?>", async ({
+      doc, editor, run, replies, emit, patches, pickListenerCount, waitForPickRetirement, currentDraftAt,
+      acknowledge, currentCompleted, rust, undo
+    }) => {
+      const { queryDslReferencePickTarget } = await import("@nuinuicad/nui-language");
+      let text = raw;
+      const history: string[] = [];
+      let previous: number | undefined;
+      const edits: typeof patches = [];
+      for (const replacement of reverse ? [second, first] : [first, second]) {
+        const from = reverse ? text.lastIndexOf("<?>") : text.indexOf("<?>"), to = from + 3;
+        const anchor = doc.positionAt(from), active = doc.positionAt(to);
+        Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
+        editor.selections = [editor.selection];
+        await acknowledge();
+        const { compiled } = await currentDraftAt(from + 1);
+        const source = { normalizedSource: text, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+        const query = (position: number, candidate = compiled) => queryDslReferencePickTarget({
+          source, position, semantic: { compiled: candidate, sourceRevision: source.sourceRevision }
+        });
+        const target = query(from);
+        expect(target).toMatchObject({ range: { from, to }, expectedGeometryInterface: geometry, multiplicity: "single" });
+        expect(query(to)?.range).toEqual({ from, to });
+        const index = target!.sourceAnchor.statementIndex;
+        const slots = compiled.graphUnassignedReferenceTargets!.get(index)!;
+        expect(slots).toHaveLength(2 - edits.length);
+        const slot = slots.find(item => item.range.from === from)!;
+        expect(slot.structuredSlot?.index).toBe(replacement === first ? 0 : 1);
+        const invalid = [
+          { ...slot, structuredSlot: { ...slot.structuredSlot!, index: 99 } },
+          { ...slot, structuredSlot: { index: slot.structuredSlot!.index, field: "source" as const } },
+          { ...slot, geometryInterface: "line" as const },
+          { ...slot, physicalSpan: { ...slot.physicalSpan, segments: [{ from: from + 1, to }] } }
+        ];
+        expect(query(from + 1, { ...compiled, graphUnassignedReferenceTargets: undefined })).toBeNull();
+        for (const changed of [...invalid.map(bad => slots.map(item => item === slot ? bad : item)), [...slots, slot], slots.slice(1)]) {
+          expect(query(from + 1, { ...compiled, graphUnassignedReferenceTargets: new Map([[index, changed]]) })).toBeNull();
+        }
+        const idle = pickListenerCount();
+        await run();
+        const request = await vi.waitFor(() => {
+          const latest = replies().findLast(message => message.type === "referencePickStartRequest");
+          if (!latest?.graphSnapshot || latest.requestId === previous) throw Error("Missing structured member Pick");
+          return latest;
+        });
+        previous = request.requestId;
+        expect(request.targetProof).toMatchObject({ range: { from, to }, oldText: "<?>" });
+        const pick = request.graphSnapshot!.result;
+        if (pick.status !== "started") throw Error("Structured member rejected");
+        const selected = pick.candidateReferences.find(ref => sourceReferenceText(ref, true) === replacement);
+        expect(selected).toBeDefined();
+        const retired = waitForPickRetirement(idle);
+        await emit(pick);
+        await emit({ ...pick, status: "confirmed", resultKind: "geometry", references: [selected!] });
+        await retired;
+        history.push(text);
+        edits.push({ from, to, text: replacement });
+        text = text.slice(0, from) + replacement + text.slice(to);
+        expect(patches).toEqual(edits);
+        expect(doc.getText()).toBe(text);
+      }
+      const completed = await currentCompleted(text);
+      const result = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
+      expect(result.errors).toEqual([]);
+      const work = completed.document.elements.find(item => item.name === "Work")!;
+      const current = { normalizedSource: text, sourceRevision: completed.spans.sourceMap.sourceRevision };
+      const occupied = queryDslReferencePickTarget({ source: current, position: text.lastIndexOf(second) + 1,
+        semantic: { compiled: completed, sourceRevision: current.sourceRevision } });
+      expect(occupied?.multiplicity).toBe(kind === "bezierCurve" ? "single" : "multiple");
+      expect(text.slice(occupied!.range.from, occupied!.range.to)).toBe(kind === "bezierCurve" ? second :
+        geometry === "point" ? "[A, Mid, B]" : "[Seed, Second]");
+      if (kind === "preview") {
+        expect(result.mirrorCopyPreviews?.get(work.id)?.groups.map(group => group.sourceElementId)).toEqual(
+          [first, second].map(name => completed.document.elements.find(item => item.name === name)!.id));
+      }
+      else expect(result.computedGeometry.get(work.id)?.kind).toBe(kind);
+      expect([...result.computedGeometry.values()].find(item => item.name === "Keep")).toMatchObject({ x: 17, y: 19 });
+      await undo();
+      expect(doc.getText()).toBe(history[1]);
+      await undo();
+      expect(doc.getText()).toBe(raw);
+    });
+  });
+
   const sharedMeasurementFixture = (form: "direct" | "alias" | "private") => {
     const measurement = "const Measure:number=pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end)";
     return ["nui 1", 'import "./lib.nui" as lib', "module Shape(base:point,len:number) {",
