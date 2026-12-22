@@ -1,3 +1,4 @@
+import { isStructuredFilePick, verifyStructuredPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
 import { completedStagePointSlotForTarget } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
@@ -2493,6 +2494,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
     if (!isLastGoodDslDocument(execution)) return false;
+    if (isStructuredFilePick(compiled, target)) {
+      if (!evaluateFinalDraft) return false;
+      const exact = () => current.isCurrent() && valid();
+      try {
+        return await verifyStructuredPickCompletion(compiled, completed, target, edit.replacement, evaluateFinalDraft, exact) &&
+          exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
+      } catch {
+        return false;
+      }
+    }
     // Replacing the already-proved fixed operand of an incomplete Module
     // stage must keep its other marker and the exact unpublished stage closure.
     const occupiedStage = occupiedModuleStagePointSlotForTarget(compiled, target);

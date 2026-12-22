@@ -260,7 +260,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const raw = ["nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
       "point A=coordinate(x:0,y:0)", "point B=coordinate(x:50,y:0)", "point Mid=coordinate(x:10,y:10)",
       "point High=coordinate(x:30,y:8)", "line Seed=segment(start:A,end:B)", "line Second=segment(start:B,end:Mid)",
-      form, "point Keep=coordinate(x:17,y:19)"].join("\n");
+      form, ...(kind === "polyline" && saved ? ["point Reader=onLine(from:Work#start,distance:1)"] : []),
+      "point Keep=coordinate(x:17,y:19)"].join("\n");
     await setupNative(raw, reverse ? raw.lastIndexOf("<?>") : raw.indexOf("<?>"), "<?>", async ({
       doc, editor, run, replies, emit, patches, pickListenerCount, waitForPickRetirement, currentDraftAt,
       acknowledge, currentCompleted, rust, undo
@@ -326,6 +327,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const result = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
         buildEvaluationOptions({ compiledDocument: completed, evaluationLimitIndex: undefined })));
       expect(result.errors).toEqual([]);
+      if (kind === "polyline" && saved) {
+        const reader = [...result.computedGeometry.values()].find(item => item.name === "Reader");
+        expect(reader).toMatchObject({ kind: "point", x: expect.closeTo(Math.SQRT1_2), y: expect.closeTo(Math.SQRT1_2) });
+      }
       const work = completed.document.elements.find(item => item.name === "Work")!;
       const current = { normalizedSource: text, sourceRevision: completed.spans.sourceMap.sourceRevision };
       const occupied = queryDslReferencePickTarget({ source: current, position: text.lastIndexOf(second) + 1,
@@ -343,6 +348,84 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(doc.getText()).toBe(history[1]);
       await undo();
       expect(doc.getText()).toBe(raw);
+    });
+  });
+
+  it.each(structuredCases.flatMap(([key, form, first, second]) => [
+    "missing", "forged", ...(key === "polyline"
+      ? ["capture", "retained", "duplicate", "inactive", "partial", "stale saved", "stale source", "reader"] : [])
+  ].map(mode => ({ key, form, first, second, mode })))
+  )("#2916 structured prewrite refuses $key $mode", async ({ form, first, second, mode }) => {
+    const partial = mode === "partial";
+    const raw = ["nui 1", 'import "./lib.nui" as lib',
+      "point A=coordinate(x:0,y:0)", "point B=coordinate(x:50,y:0)", "point Mid=coordinate(x:10,y:10)",
+      "point High=coordinate(x:30,y:8)", "line Seed=segment(start:A,end:B)", "line Second=segment(start:B,end:Mid)",
+      partial ? form : form.replace("<?>", first), "point Keep=coordinate(x:17,y:19)",
+      ...(mode === "reader" ? ["point Reader=onLine(from:Work#start,distance:1)"] : [])].join("\n");
+    await setupNative(raw, raw.indexOf("<?>"), "<?>", async ({
+      doc, run, replies, emit, patches, pickListenerCount, waitForPickRetirement, rust, host, savedPath
+    }) => {
+      const idle = pickListenerCount();
+      await run();
+      const pick = await vi.waitFor(() => {
+        const result = replies().findLast(message => message.type === "referencePickStartRequest")?.graphSnapshot?.result;
+        if (result?.status !== "started") throw Error("Missing structured Pick");
+        return result;
+      });
+      const selected = pick.candidateReferences.find(ref => sourceReferenceText(ref, true) === (partial ? first : second));
+      expect(selected).toBeDefined();
+      const retired = waitForPickRetirement(idle);
+      await emit(pick);
+      const verify = trackMock(vi.spyOn(host, "verifyUnassignedReferencePickCompletion"));
+      const original = mocks.evaluateRust;
+      let calls = 0;
+      let exercised = false;
+      try {
+        mocks.evaluateRust = async input => {
+          const real = await rust.evaluateInput(input);
+          if (++calls !== 2) return real;
+          const work = input.elements.find(element => element.name === "Work");
+          if (Boolean(work) === partial) throw Error("Wrong draft phase");
+          exercised = true;
+          if (mode === "stale saved") await writeFile(savedPath, library + "\n// stale");
+          if (mode === "stale source") {
+            doc.setSourceText(raw + "\n// stale"); doc.version++; emitDocumentChange(doc, 1);
+          }
+          if (mode.startsWith("stale")) return real;
+          if (mode === "duplicate") return { ...real, computedGeometry: [...real.computedGeometry, real.computedGeometry[0]!] };
+          if (mode === "inactive") return { ...real, effectiveEnabledElementIds: real.effectiveEnabledElementIds.filter(id => id !== work!.id) };
+          if (mode === "capture") return { ...real, preMutationGeometry: real.preMutationGeometry?.filter(row => row.name !== "Work") };
+          if (mode === "missing" || mode === "reader") return {
+            ...real, computedGeometry: real.computedGeometry.filter(row => row.name !== (mode === "reader" ? "Reader" : "Work")),
+            mirrorCopyPreviews: real.mirrorCopyPreviews?.filter(row => row.elementId !== work!.id)
+          };
+          if (mode === "forged" && work?.type === "symmetricCopyLine") return {
+            ...real, mirrorCopyPreviews: real.mirrorCopyPreviews?.map(row => ({
+              ...row, preview: { groups: row.preview.groups.slice().reverse() }
+            }))
+          };
+          const change = (g: ComputedGeometry): ComputedGeometry => {
+            if (mode === "partial" || mode === "retained")
+              return g.kind === "point" && g.name === "Keep" ? { ...g, x: g.x + 1e-12 } : g;
+            if (g.name !== "Work") return g;
+            if (g.kind === "polyline") return { ...g, segments: g.segments.slice().reverse() };
+            if (g.kind === "bezierCurve") return { ...g, intermediateSlotIds: g.intermediateSlotIds.slice().reverse() };
+            if (g.kind === "joinedPath") return { ...g, pathIds: g.pathIds.slice().reverse() };
+            if (g.kind === "offsetLine") return { ...g, baseLineIds: g.baseLineIds.slice().reverse() };
+            throw Error("Unexpected receiver");
+          };
+          return { ...real, computedGeometry: real.computedGeometry.map(change), preMutationGeometry: real.preMutationGeometry?.map(change) };
+        };
+        await emit({ ...pick, status: "confirmed", resultKind: "geometry", references: [selected!] });
+        await retired;
+        expect(await verify.mock.results.at(-1)?.value).toBe(false);
+        expect(calls).toBe(2);
+        expect(exercised).toBe(true);
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(mode === "stale source" ? raw + "\n// stale" : raw);
+      } finally {
+        mocks.evaluateRust = original;
+      }
     });
   });
 

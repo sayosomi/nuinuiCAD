@@ -1,3 +1,4 @@
+import { evaluateStructuredPick, isStructuredFilePick } from "../../src/vscode/referencePickStructuredReceipt";
 import { evaluateNumericPublicationWitness } from "../../src/vscode/referencePickNumericPublication";
 import { prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -1342,7 +1343,8 @@ export const registerVscodeReferencePickFeature = ({
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(graphDraftPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         await host.verifyUnassignedReferencePickCompletion(current.editor.document, plan,
-          rustTransport ? prepared => evaluatePreparedRust(prepared, rustTransport) : undefined) && active === current &&
+          rustTransport ? prepared => graphSemantic && freshTarget && isStructuredFilePick(graphSemantic.compiled, freshTarget)
+            ? evaluateStructuredPick(prepared, rustTransport) : evaluatePreparedRust(prepared, rustTransport) : undefined) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(terminalGraph ? { terminalGraphRoot: terminalGraph.evidence } : {}),
       ...(graphSemantic ? {
