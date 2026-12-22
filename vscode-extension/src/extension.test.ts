@@ -194,6 +194,33 @@ type TestStatusBarItem = {
   dispose: ReturnType<typeof vi.fn>;
 };
 
+// Vitest retains every created mock for the file lifetime. Record this
+// fixture's mock instances at their construction sites so cleanup does not
+// repeatedly traverse mocks from all earlier tests. Module/hoisted mocks are
+// reused, so they stay in the fixed set captured before the first test.
+const { trackMock, beginMockScope, resetMockScope } = vi.hoisted(() => {
+  type ResettableMock = { mockReset(): unknown };
+  const created = new Set<ResettableMock>();
+  let persistent: Set<ResettableMock> | undefined;
+  return {
+    trackMock<T extends ResettableMock>(mock: T): T {
+      created.add(mock);
+      return mock;
+    },
+    beginMockScope() {
+      if (!persistent) {
+        persistent = new Set(created);
+        created.clear();
+      }
+    },
+    resetMockScope() {
+      for (const mock of persistent ?? []) mock.mockReset();
+      for (const mock of created) mock.mockReset();
+      created.clear();
+    }
+  };
+});
+
 const testUri = vi.hoisted(() => (value: string, fsPath: string, scheme: string): vscode.Uri => ({
   scheme,
   authority: "",
@@ -207,7 +234,7 @@ const testUri = vi.hoisted(() => (value: string, fsPath: string, scheme: string)
 }));
 
 const mocks = vi.hoisted(() => ({
-  writeReferenceClipboard: vi.fn<(text: string) => Promise<void>>(async () => undefined),
+  writeReferenceClipboard: trackMock(vi.fn<(text: string) => Promise<void>>(async () => undefined)),
   activeTextEditor: null as TestEditor | null,
   displayLanguage: "en",
   windowFocused: true,
@@ -264,48 +291,48 @@ const mocks = vi.hoisted(() => ({
   configurationUpdates: [] as Array<{ section: string; value: unknown; target: unknown }>,
   configurationScopes: [] as Array<{ section?: string; scope?: unknown }>,
   configurationChangeListeners: [] as Array<(event: { affectsConfiguration: (section: string) => boolean }) => void>,
-  showErrorMessage: vi.fn(),
-  showWarningMessage: vi.fn(),
-  showInformationMessage: vi.fn(),
-  showQuickPick: vi.fn(),
-  showInputBox: vi.fn(),
-  showSaveDialog: vi.fn(),
-  createOutputChannel: vi.fn(),
-  showTextDocument: vi.fn(),
-  openTextDocument: vi.fn(),
-  applyEdit: vi.fn(),
+  showErrorMessage: trackMock(vi.fn()),
+  showWarningMessage: trackMock(vi.fn()),
+  showInformationMessage: trackMock(vi.fn()),
+  showQuickPick: trackMock(vi.fn()),
+  showInputBox: trackMock(vi.fn()),
+  showSaveDialog: trackMock(vi.fn()),
+  createOutputChannel: trackMock(vi.fn()),
+  showTextDocument: trackMock(vi.fn()),
+  openTextDocument: trackMock(vi.fn()),
+  applyEdit: trackMock(vi.fn()),
   workspaceEdits: [] as Array<{ replacements: Array<{ uri: unknown; range: unknown; replacement: string }> }>,
-  executeCommand: vi.fn(),
-  createWebviewPanel: vi.fn(),
+  executeCommand: trackMock(vi.fn()),
+  createWebviewPanel: trackMock(vi.fn()),
   createEvaluationResultPicker: undefined as (() => vscode.QuickPick<vscode.QuickPickItem>) | undefined,
-  createStatusBarItem: vi.fn(),
-  createDiagnosticCollection: vi.fn(),
-  registerTextDocumentContentProvider: vi.fn(),
-  registerCompletionItemProvider: vi.fn(),
-  registerSignatureHelpProvider: vi.fn(),
-  registerDefinitionProvider: vi.fn(),
-  registerRenameProvider: vi.fn(),
-  registerReferenceProvider: vi.fn(),
-  registerCodeActionsProvider: vi.fn(),
+  createStatusBarItem: trackMock(vi.fn()),
+  createDiagnosticCollection: trackMock(vi.fn()),
+  registerTextDocumentContentProvider: trackMock(vi.fn()),
+  registerCompletionItemProvider: trackMock(vi.fn()),
+  registerSignatureHelpProvider: trackMock(vi.fn()),
+  registerDefinitionProvider: trackMock(vi.fn()),
+  registerRenameProvider: trackMock(vi.fn()),
+  registerReferenceProvider: trackMock(vi.fn()),
+  registerCodeActionsProvider: trackMock(vi.fn()),
   registerHoverProvider: undefined as ((selector: unknown, provider: vscode.HoverProvider) =>
     { dispose: () => void }) | undefined,
-  registerFoldingRangeProvider: vi.fn(),
-  registerDocumentSymbolProvider: vi.fn(),
-  registerColorProvider: vi.fn(),
-  outlineAnalysisSessionHost: vi.fn(),
-  registerTreeDataProvider: vi.fn(),
-  registerCommand: vi.fn(),
-  onDidChangeActiveTextEditor: vi.fn(),
+  registerFoldingRangeProvider: trackMock(vi.fn()),
+  registerDocumentSymbolProvider: trackMock(vi.fn()),
+  registerColorProvider: trackMock(vi.fn()),
+  outlineAnalysisSessionHost: trackMock(vi.fn()),
+  registerTreeDataProvider: trackMock(vi.fn()),
+  registerCommand: trackMock(vi.fn()),
+  onDidChangeActiveTextEditor: trackMock(vi.fn()),
   sourceActivityTest: undefined as {
     observeRuntime: (runtime: NuiRuntimeEvaluationService, creationSite: string) => void;
     createDecoration: (options: vscode.DecorationRenderOptions) => { dispose: () => void };
     onVisibleEditors: (listener: () => void) => { dispose: () => void };
   } | undefined,
-  onDidChangeTextEditorSelection: vi.fn(),
-  onDidChangeActiveColorTheme: vi.fn(),
-  onDidOpenTextDocument: vi.fn(),
-  onDidChangeTextDocument: vi.fn(),
-  onDidCloseTextDocument: vi.fn(),
+  onDidChangeTextEditorSelection: trackMock(vi.fn()),
+  onDidChangeActiveColorTheme: trackMock(vi.fn()),
+  onDidOpenTextDocument: trackMock(vi.fn()),
+  onDidChangeTextDocument: trackMock(vi.fn()),
+  onDidCloseTextDocument: trackMock(vi.fn()),
   savedFileWatchers: [] as Array<{
     change?: (uri: TestDocument["uri"]) => void;
     create?: (uri: TestDocument["uri"]) => void;
@@ -320,9 +347,9 @@ const mocks = vi.hoisted(() => ({
   TabInputWebview: class {
     constructor(public readonly viewType: string) {}
   },
-  getConfiguration: vi.fn(),
-  onDidChangeConfiguration: vi.fn(),
-  asRelativePath: vi.fn()
+  getConfiguration: trackMock(vi.fn()),
+  onDidChangeConfiguration: trackMock(vi.fn()),
+  asRelativePath: trackMock(vi.fn())
 }));
 
 const copyCompilerTrace = vi.hoisted(() => ({ host: 0, webview: 0 }));
@@ -501,9 +528,9 @@ vi.mock("vscode", () => {
     ) {}
   }
   class EventEmitter {
-    event = vi.fn();
-    fire = vi.fn(() => undefined);
-    dispose = vi.fn();
+    event = trackMock(vi.fn());
+    fire = trackMock(vi.fn(() => undefined));
+    dispose = trackMock(vi.fn());
   }
   return {
     QuickPickItemKind: { Separator: -1, Default: 0 },
@@ -616,11 +643,11 @@ vi.mock("vscode", () => {
       registerColorProvider: mocks.registerColorProvider
     },
     Uri: {
-      joinPath: vi.fn((...parts: unknown[]) => parts.join("/")),
-      file: vi.fn((fsPath: string) => testUri(`file://${fsPath}`, fsPath, "file")),
-      parse: vi.fn((value: string) => testUri(
+      joinPath: trackMock(vi.fn((...parts: unknown[]) => parts.join("/"))),
+      file: trackMock(vi.fn((fsPath: string) => testUri(`file://${fsPath}`, fsPath, "file"))),
+      parse: trackMock(vi.fn((value: string) => testUri(
         value, value.replace(/^file:\/\//, ""), value.split(":", 1)[0] ?? ""
-      ))
+      )))
     },
     ViewColumn: { Beside: 2 },
     ExtensionMode: { Production: 1, Development: 2, Test: 3 },
@@ -713,9 +740,9 @@ vi.mock("./runtimeEvaluationService", async (importOriginal) => {
 
 vi.mock("./rustEvaluationProcess", () => ({
   RustEvaluationProcess: class {
-    readonly request = vi.fn(async (input: EvaluateDocumentInput) => mocks.evaluateRust?.(input) ?? { input });
-    readonly exportOutput = vi.fn(async () => ({ exported: true }));
-    readonly dispose = vi.fn();
+    readonly request = trackMock(vi.fn(async (input: EvaluateDocumentInput) => mocks.evaluateRust?.(input) ?? { input }));
+    readonly exportOutput = trackMock(vi.fn(async () => ({ exported: true })));
+    readonly dispose = trackMock(vi.fn());
 
     constructor() {
       mocks.rustProcesses.push(this);
@@ -767,7 +794,7 @@ import { activate } from "./extension";
 import { activate as activateProductionEntry } from "./extensionEntry";
 import exampleLibrary from "../../test/fixtures/issue-1760/library.nui?raw";
 
-const disposable = () => ({ dispose: vi.fn() });
+const disposable = () => ({ dispose: trackMock(vi.fn()) });
 
 const documentFor = (
   fileName = "/tmp/pattern.nui",
@@ -934,7 +961,7 @@ const h3Source = [
 ].join("\n");
 
 const editorFor = (document = documentFor()): TestEditor => {
-  const editBuilder = { replace: vi.fn<(range: vscode.Range, value: string) => void>(), insert: vi.fn() };
+  const editBuilder = { replace: trackMock(vi.fn<(range: vscode.Range, value: string) => void>()), insert: trackMock(vi.fn()) };
   const editor = {
     document,
     selection: {
@@ -945,11 +972,11 @@ const editorFor = (document = documentFor()): TestEditor => {
     },
     selections: [],
     editBuilder,
-    revealRange: vi.fn(),
-    edit: vi.fn(async (callback: (builder: typeof editBuilder) => void) => {
+    revealRange: trackMock(vi.fn()),
+    edit: trackMock(vi.fn(async (callback: (builder: typeof editBuilder) => void) => {
       callback(editBuilder);
       return true;
-    })
+    }))
   } as TestEditor;
   return editor;
 };
@@ -977,13 +1004,13 @@ const panelFor = (): TestPanel => {
       html: "",
       options: { enableScripts: true },
       asWebviewUri: (uri: unknown) => uri,
-      postMessage: vi.fn(),
-      onDidReceiveMessage: vi.fn()
+      postMessage: trackMock(vi.fn()),
+      onDidReceiveMessage: trackMock(vi.fn())
     },
-    reveal: vi.fn(),
-    dispose: vi.fn(),
-    onDidDispose: vi.fn(),
-    onDidChangeViewState: vi.fn()
+    reveal: trackMock(vi.fn()),
+    dispose: trackMock(vi.fn()),
+    onDidDispose: trackMock(vi.fn()),
+    onDidChangeViewState: trackMock(vi.fn())
   } as TestPanel;
   panel.webview.onDidReceiveMessage.mockImplementation((handler: (message: unknown) => Promise<void>) => {
     (panel as TestPanel & { messageHandler: (message: unknown) => Promise<void> }).messageHandler = handler;
@@ -1008,7 +1035,7 @@ const panelFor = (): TestPanel => {
 // VS Code marks its presentation disposed before invoking onDidDispose.
 const enforceNativePanelLifetime = (panel: TestPanel) => {
   let disposed = false;
-  const accessedAfterDisposal = vi.fn();
+  const accessedAfterDisposal = trackMock(vi.fn());
   const access = (member: string) => {
     if (!disposed) return;
     accessedAfterDisposal(member);
@@ -1228,10 +1255,10 @@ const setup = (
     return panel;
   });
   mocks.createOutputChannel.mockImplementation(() => ({
-    clear: vi.fn(),
-    appendLine: vi.fn(),
-    show: vi.fn(),
-    dispose: vi.fn()
+    clear: trackMock(vi.fn()),
+    appendLine: trackMock(vi.fn()),
+    show: trackMock(vi.fn()),
+    dispose: trackMock(vi.fn())
   }));
   mocks.onDidChangeActiveTextEditor.mockImplementation((listener: (editor?: TestEditor) => void) => {
     mocks.activeEditorListeners.push(listener);
@@ -1252,10 +1279,10 @@ const setup = (
     const collection: TestDiagnosticCollection = {
       name,
       entries,
-      set: vi.fn((uri: { toString: () => string }, diagnostics: readonly unknown[]) => entries.set(uri.toString(), diagnostics)),
-      delete: vi.fn((uri: { toString: () => string }) => entries.delete(uri.toString())),
-      clear: vi.fn(() => entries.clear()),
-      dispose: vi.fn()
+      set: trackMock(vi.fn((uri: { toString: () => string }, diagnostics: readonly unknown[]) => entries.set(uri.toString(), diagnostics))),
+      delete: trackMock(vi.fn((uri: { toString: () => string }) => entries.delete(uri.toString()))),
+      clear: trackMock(vi.fn(() => entries.clear())),
+      dispose: trackMock(vi.fn())
     };
     mocks.diagnosticCollections.push(collection);
     return collection;
@@ -1265,9 +1292,9 @@ const setup = (
       text: "",
       tooltip: undefined,
       visible: false,
-      show: vi.fn(() => { item.visible = true; }),
-      hide: vi.fn(() => { item.visible = false; }),
-      dispose: vi.fn()
+      show: trackMock(vi.fn(() => { item.visible = true; })),
+      hide: trackMock(vi.fn(() => { item.visible = false; })),
+      dispose: trackMock(vi.fn())
     };
     mocks.statusBarItems.push(item);
     return item;
@@ -1435,10 +1462,10 @@ const openPanelFor = (editor = mocks.activeTextEditor!): TestPanel => {
 
 const prepareExactHistoryTab = async (panel: TestPanel, document: TestDocument, editor: TestEditor) => {
   mocks.multiDocumentHost = {
-    diagnosticsStateFor: vi.fn(() => ({
+    diagnosticsStateFor: trackMock(vi.fn(() => ({
       status: "current", owner: "local", rootGeneration: 1, documentVersion: document.version
-    })),
-    onDiagnosticsChanged: vi.fn()
+    }))),
+    onDiagnosticsChanged: trackMock(vi.fn())
   };
   mocks.windowFocused = true;
   const handler = messageHandlerFor(panel);
@@ -1730,15 +1757,19 @@ afterEach(() => {
   observationInstrumentation.languageSessions.length = 0;
 });
 
-// Vitest retains dynamically created mocks for the lifetime of this file.
+// The Language Core test-support module creates this one shared mock outside
+// this file. Treat it as a persistent fixture mock as well.
+trackMock(vi.mocked(buildMultiDocumentSemanticOccurrenceIndex));
+
 // Release transport histories and per-fixture implementations after the
 // assertions and onTestFinished/onTestFailed callbacks read their evidence.
 aroundEach(async (run) => {
+  beginMockScope();
   try {
     await run();
   } finally {
     vi.restoreAllMocks();
-    vi.resetAllMocks();
+    resetMockScope();
   }
 });
 
@@ -2179,9 +2210,9 @@ describe("VS Code production document lifecycle", () => {
       graphRevision: 11
     };
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => null),
-      onDiagnosticsChanged: vi.fn(),
-      canvasOpenMeasurementAuthorityFor: vi.fn(() => authority)
+      diagnosticsStateFor: trackMock(vi.fn(() => null)),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      canvasOpenMeasurementAuthorityFor: trackMock(vi.fn(() => authority))
     };
     setup(false, editorFor(document));
     const panel = openPanelFor();
@@ -2306,9 +2337,9 @@ describe("VS Code production document lifecycle", () => {
       graphRevision: 16
     };
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => null),
-      onDiagnosticsChanged: vi.fn(),
-      canvasOpenMeasurementAuthorityFor: vi.fn(() => authority)
+      diagnosticsStateFor: trackMock(vi.fn(() => null)),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      canvasOpenMeasurementAuthorityFor: trackMock(vi.fn(() => authority))
     };
     setup(false, editorFor(document));
     const panel = openPanelFor();
@@ -2749,12 +2780,12 @@ describe("VS Code production document lifecycle", () => {
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     const previousApi = vscodeWebviewApi();
-    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+    const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+    const rect = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
       x: 0, y: 0, top: 0, left: 0, width: 500, height: 400, right: 500, bottom: 400, toJSON: () => ({})
     } as DOMRect);
-    const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+    const ctx = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({}, {
       get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
       set: () => true
     }) as CanvasRenderingContext2D);
@@ -2765,7 +2796,7 @@ describe("VS Code production document lifecycle", () => {
     const errors: unknown[] = [];
     let panel: TestPanel | undefined;
     let mounted: ReturnType<typeof render> | undefined;
-    const documentFocus = nativeReturn ? vi.spyOn(window.document, "hasFocus").mockReturnValue(false) : undefined;
+    const documentFocus = nativeReturn ? trackMock(vi.spyOn(window.document, "hasFocus")).mockReturnValue(false) : undefined;
     try {
       await writeFile(path, source);
       mocks.evaluateRust = rust.evaluateInput;
@@ -2815,7 +2846,7 @@ describe("VS Code production document lifecycle", () => {
       mounted = render(createElement(VSCodeApp, { api }));
       const viewport = mounted.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
       expect(viewport).toBeTruthy();
-      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
       await vi.waitFor(() => expect(incoming).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: 1 })));
       // VS Code has the original Source editor/caret at the command boundary.
       mocks.activeTabInput = new mocks.TabInputText(doc.uri);
@@ -3184,12 +3215,12 @@ describe("VS Code production document lifecycle", () => {
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
       const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
       const previousApi = vscodeWebviewApi();
-      const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-      const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-      const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+      const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+      const rect = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
         x: 0, y: 0, top: 0, left: 0, width: 500, height: 400, right: 500, bottom: 400, toJSON: () => ({})
       } as DOMRect);
-      const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+      const ctx = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({}, {
         get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
         set: () => true
       }) as CanvasRenderingContext2D);
@@ -3271,7 +3302,7 @@ describe("VS Code production document lifecycle", () => {
         mounted = render(createElement(VSCodeApp, { api }));
         const viewport = mounted.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
         expect(viewport).toBeTruthy();
-        Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+        Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
         await vi.waitFor(() => expect(incoming).toContainEqual(expect.objectContaining({ type: "canvasFrameDrawn", documentVersion: 1 })));
         if (!execution) {
           mocks.activeTabInput = new mocks.TabInputText(doc.uri);
@@ -3725,7 +3756,7 @@ describe("VS Code production document lifecycle", () => {
     const copied = (literal: string) => displayed(literal) + "#start";
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-    const evaluate = vi.fn(rust.evaluateInput);
+    const evaluate = trackMock(vi.fn(rust.evaluateInput));
     const graphTrace: VscodeMultiDocumentGraphPhaseEvent[] = [];
     const graphObserver = observeVscodeMultiDocumentGraphPhases(event => { graphTrace.push(event); });
     // Use the same sequence for real store transitions and wire/query observations.
@@ -3770,24 +3801,24 @@ describe("VS Code production document lifecycle", () => {
     const originalGenerated = referencePickCandidatesModule.referencePickCandidateForSelectedGeneratedOccurrence;
     const originalOrdinary = referencePickCandidatesModule.referencePickCandidateForSelectedElement;
     const selectedQuery = generated
-      ? vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedGeneratedOccurrence")
+      ? trackMock(vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedGeneratedOccurrence"))
         .mockImplementation(observeSelected(originalGenerated))
-      : vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement")
+      : trackMock(vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement"))
         .mockImplementation(observeSelected(originalOrdinary));
     const additionalBatchQuery = multiCopyProbe
-      ? vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement")
+      ? trackMock(vi.spyOn(referencePickCandidatesModule, "referencePickCandidateForSelectedElement"))
         .mockImplementation(observeSelected(originalOrdinary))
       : undefined;
-    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+    const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+    const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
       x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
     } as DOMRect);
     const canvasContext = new Proxy({}, {
       get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
       set: () => true
     }) as CanvasRenderingContext2D;
-    const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(canvasContext);
+    const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(canvasContext);
     const previousResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
     Object.defineProperty(globalThis, "ResizeObserver", {
       configurable: true, writable: true, value: class { observe() {} disconnect() {} }
@@ -4083,9 +4114,9 @@ describe("VS Code production document lifecycle", () => {
       if (emptyCopyProbe || multiCopyProbe) {
         expect(window.document.activeElement).toBe(window.document.body);
         // Real VS Code can give focus to the webview before a child owns it.
-        vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+        trackMock(vi.spyOn(window.document, "hasFocus")).mockReturnValue(true);
       }
-      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
       type Response = Extract<ExtensionToVscodeMessage, { type: "rustEvaluationResponse" }>;
       if (layerViewProbe) {
         const shapes = await vi.waitFor(() => {
@@ -4106,7 +4137,7 @@ describe("VS Code production document lifecycle", () => {
         };
         const control = (label: string) => viewport.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
         if (layerViewProbe === "previewReceipt") {
-          vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+          trackMock(vi.spyOn(window.document, "hasFocus")).mockReturnValue(true);
           const name = () => control("Show all layers named Guide");
           const generation = () => toView.findLast(message => message.type === "canvasUpdateProgress")?.generation;
           const beforeVersion = document.version;
@@ -4182,7 +4213,7 @@ describe("VS Code production document lifecycle", () => {
         if (draftLayerProbe) {
           const moduleBody = layerViewProbe === "draftRetentionModule";
           const shown = layerViewProbe !== "draftRetentionHidden";
-          vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+          trackMock(vi.spyOn(window.document, "hasFocus")).mockReturnValue(true);
           const layerA = () => control("Show all layers named LocalDraft");
           await click(viewport.querySelector('button[aria-label="Individual layers for Guide"]'));
           const aLayer = () => control("Show layer A.Guide") ?? control("Show layer ::A.Guide");
@@ -4363,7 +4394,7 @@ describe("VS Code production document lifecycle", () => {
           return;
         }
         if (layerViewProbe === "consumers" || layerViewProbe === "pick") {
-          vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+          trackMock(vi.spyOn(window.document, "hasFocus")).mockReturnValue(true);
           const pointer = async (y: number, pointerId: number) => {
             const p = worldToScreen({ x: 5, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
             await act(async () => {
@@ -4797,7 +4828,7 @@ describe("VS Code production document lifecycle", () => {
       }
       if (draftF12Probe) {
         const formal = draftF12Probe === "complete";
-        const focus = vi.spyOn(window.document, "hasFocus").mockReturnValue(true);
+        const focus = trackMock(vi.spyOn(window.document, "hasFocus")).mockReturnValue(true);
         const previousGroups = mocks.tabGroupsForDefinition;
         const previousActiveGroup = mocks.historyActiveGroupOverride;
         const canvasInput = new mocks.TabInputWebview("nuinuiCAD.canvas");
@@ -4942,7 +4973,7 @@ describe("VS Code production document lifecycle", () => {
               let releaseStart = () => {};
               const startGate = new Promise<void>(resolve => { releaseStart = resolve; });
               const original = graphHost.unassignedReferencePickSemanticSnapshotFor.bind(graphHost);
-              const startedGate = vi.spyOn(graphHost, "unassignedReferencePickSemanticSnapshotFor").mockImplementation(async (...args) => {
+              const startedGate = trackMock(vi.spyOn(graphHost, "unassignedReferencePickSemanticSnapshotFor")).mockImplementation(async (...args) => {
                 if (!startVerificationEntered && toHost.some(m => m.type === "referencePickResult" && m.status === "started")) {
                   startVerificationEntered = true;
                   await startGate;
@@ -5009,7 +5040,7 @@ describe("VS Code production document lifecycle", () => {
                   const gate = new Promise<void>(resolve => { release = resolve; });
                   onTestFinished(() => release());
                   const readFile = vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
-                  const heldRead = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async uri => {
+                  const heldRead = trackMock(vi.spyOn(vscode.workspace.fs, "readFile")).mockImplementation(async uri => {
                     if (uri.fsPath === libraryPath) {
                       savedReadEntered = true;
                       await gate;
@@ -5311,7 +5342,7 @@ describe("VS Code production document lifecycle", () => {
               let resume = () => {};
               const pending = new Promise<void>(resolve => { resume = resolve; });
               const original = graphHost.verifySavedUnassignedPickGraph.bind(graphHost);
-              const hold = vi.spyOn(graphHost,"verifySavedUnassignedPickGraph").mockImplementationOnce(async (...args) => {
+              const hold = trackMock(vi.spyOn(graphHost,"verifySavedUnassignedPickGraph")).mockImplementationOnce(async (...args) => {
                 entered = true;
                 await pending;
                 return original(...args);
@@ -6426,7 +6457,7 @@ describe("VS Code production document lifecycle", () => {
             viewColumn: 3, preserveFocus: false, preview: false
           });
         };
-        const qualified = vi.spyOn(graphHost, "canvasSourceDefinitionFor");
+        const qualified = trackMock(vi.spyOn(graphHost, "canvasSourceDefinitionFor"));
         if (f12LayerReceiptProbe) {
           const unchanged = f12LayerReceiptProbe === "unchanged";
           const defaultLayer = () => viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]');
@@ -6726,7 +6757,7 @@ describe("VS Code production document lifecycle", () => {
         await handle(heldFocus);
         expect(mocks.showErrorMessage).toHaveBeenCalledTimes(noticeCount);
         // The originating editor tab stays active while focus leaves the embedded webview.
-        const documentFocus = vi.spyOn(window.document, "hasFocus");
+        const documentFocus = trackMock(vi.spyOn(window.document, "hasFocus"));
         try {
           await act(async () => { viewport.focus(); });
           expect(window.document.activeElement).toBe(viewport);
@@ -6891,7 +6922,7 @@ describe("VS Code production document lifecycle", () => {
             await select(subjects[0]!.id);
             expect(checkbox.checked).toBe(true);
             const notices = mocks.showErrorMessage.mock.calls.length;
-            const focus = vi.spyOn(viewport, "focus");
+            const focus = trackMock(vi.spyOn(viewport, "focus"));
             await act(async () => {
               const pointer = { pointerType: "mouse", pointerId: 2138, isPrimary: true, button: 0 };
               fireEvent.pointerDown(checkbox, { ...pointer, buttons: 1 });
@@ -7340,19 +7371,19 @@ describe("VS Code production document lifecycle", () => {
         const phase: string[] = [];
         const originalStillCurrent = realHost.sourceStillCurrent.bind(realHost);
         const originalOpen = realHost.openDocumentFor.bind(realHost);
-        const sourceProof = vi.spyOn(realHost, "sourceStillCurrent").mockImplementation(async (value, reportDirty) => {
+        const sourceProof = trackMock(vi.spyOn(realHost, "sourceStillCurrent")).mockImplementation(async (value, reportDirty) => {
           const current = await originalStillCurrent(value, reportDirty);
           phase.push(`sourceStillCurrent:${value.kind}:${value.documentId === libDocument.uri.toString() ? "library" : "root"}:${current}`);
           return current;
         });
-        const openProof = vi.spyOn(realHost, "openDocumentFor").mockImplementation(id => {
+        const openProof = trackMock(vi.spyOn(realHost, "openDocumentFor")).mockImplementation(id => {
           const result = originalOpen(id);
           if (id === libDocument.uri.toString() && result?.isDirty &&
               new Error().stack?.includes("dependenciesClean")) phase.push("dependenciesClean:library:dirty");
           return result;
         });
-        const qualified = vi.spyOn(graphHost, "canvasSourceDefinitionFor");
-        const graph = vi.spyOn(graphHost, "isCanvasGraphCommitAuthorityCurrent");
+        const qualified = trackMock(vi.spyOn(graphHost, "canvasSourceDefinitionFor"));
+        const graph = trackMock(vi.spyOn(graphHost, "isCanvasGraphCommitAuthorityCurrent"));
         const before = navigationEffects();
         const selectionBefore = useCadUiStore.getState().selectionSubject;
         const beforeNotices = mocks.showErrorMessage.mock.calls.length;
@@ -7401,7 +7432,7 @@ describe("VS Code production document lifecycle", () => {
           const originalNotices = mocks.showErrorMessage.mock.calls.length;
           const before = navigationEffects();
           let release: (() => void) | undefined;
-          const held = vi.spyOn(realHost, "canvasDefinitionDirtyDependencyProof").mockImplementationOnce((...args) => {
+          const held = trackMock(vi.spyOn(realHost, "canvasDefinitionDirtyDependencyProof")).mockImplementationOnce((...args) => {
             const revalidate = proofFor(...args);
             return async () => {
               await new Promise<void>(resolve => { release = resolve; });
@@ -8167,7 +8198,7 @@ describe("VS Code production document lifecycle", () => {
 
           const resolveGraph = graphHost.canvasSourceDefinitionFor.bind(graphHost);
           let releaseGraph: (() => void) | undefined;
-          const blockedGraph = vi.spyOn(graphHost, "canvasSourceDefinitionFor").mockImplementationOnce(async (...args) => {
+          const blockedGraph = trackMock(vi.spyOn(graphHost, "canvasSourceDefinitionFor")).mockImplementationOnce(async (...args) => {
             await new Promise<void>(resolve => { releaseGraph = resolve; });
             return resolveGraph(...args);
           });
@@ -8294,21 +8325,21 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(doc);
     const native = doc as unknown as vscode.TextDocument;
     const host = createVscodeModuleMultiDocumentHost();
-    const resolveDefinition = vi.spyOn(host, "canvasSourceDefinitionFor");
-    const graphPreflight = vi.spyOn(host, "isCanvasGraphCommitAuthorityCurrent");
-    const captureMissing = vi.spyOn(host, "captureCanvasMissingDefinition");
+    const resolveDefinition = trackMock(vi.spyOn(host, "canvasSourceDefinitionFor"));
+    const graphPreflight = trackMock(vi.spyOn(host, "isCanvasGraphCommitAuthorityCurrent"));
+    const captureMissing = trackMock(vi.spyOn(host, "captureCanvasMissingDefinition"));
     const readOwner = host as unknown as { readSavedSnapshot(uri: vscode.Uri): Promise<unknown> };
     const actualRead = readOwner.readSavedSnapshot.bind(readOwner);
-    const savedReads = vi.spyOn(readOwner, "readSavedSnapshot");
+    const savedReads = trackMock(vi.spyOn(readOwner, "readSavedSnapshot"));
     const previousApi = vscodeWebviewApi();
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-    const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+    const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+    const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
       x: 0, y: 0, width: 500, height: 400, top: 0, left: 0, right: 500, bottom: 400, toJSON: () => ({})
     } as DOMRect);
-    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+    const canvas = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({}, {
       get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
       set: () => true
     }) as CanvasRenderingContext2D);
@@ -8352,7 +8383,7 @@ describe("VS Code production document lifecycle", () => {
       mounted = render(createElement(VSCodeApp, { api }));
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
       expect(viewport).toBeTruthy();
-      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
       const command = "nuinuiCAD.goToSourceDefinition";
       const manifest = JSON.parse(await readFile("vscode-extension/package.json", "utf8")) as {
         contributes: {
@@ -8980,7 +9011,7 @@ describe("VS Code production document lifecycle", () => {
       const position = doc.positionAt(from + 1);
       Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
       const edits: { from: number; to: number; text: string }[] = [];
-      mocks.evaluateRust = vi.fn(rust.evaluateInput);
+      mocks.evaluateRust = trackMock(vi.fn(rust.evaluateInput));
       copyTestReferenceRoles.staged = true;
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
@@ -9619,10 +9650,10 @@ describe("VS Code production document lifecycle", () => {
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
-    const evaluate = vi.fn(rust.evaluateInput);
+    const evaluate = trackMock(vi.fn(rust.evaluateInput));
     let panel: TestPanel | undefined;
     const { ReferencePickGraphEvaluationReuse } = await import("./referencePickGraphEvaluationReuse");
-    const joinGraphRequest = vi.spyOn(ReferencePickGraphEvaluationReuse.prototype, "request");
+    const joinGraphRequest = trackMock(vi.spyOn(ReferencePickGraphEvaluationReuse.prototype, "request"));
     try {
       await writeFile(rootPath, source);
       await writeFile(libraryPath, library);
@@ -9742,7 +9773,7 @@ describe("VS Code production document lifecycle", () => {
       const readSaved = observedHost.readSavedSnapshot.bind(observedHost);
       let releaseSaved!: () => void;
       const holdSaved = new Promise<void>(resolve => { releaseSaved = resolve; });
-      const read = vi.spyOn(observedHost, "readSavedSnapshot")
+      const read = trackMock(vi.spyOn(observedHost, "readSavedSnapshot"))
         .mockImplementationOnce(async uri => { await holdSaved; return readSaved(uri); });
       await writeFile(libraryPath, library.replace("(10, 0)", "(15, 0)"));
       const save = observedHost.savedFileChanged(vscode.Uri.file(libraryPath), "change");
@@ -9814,7 +9845,7 @@ describe("VS Code production document lifecycle", () => {
       await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(6));
       let finishSecondSave!: () => void;
       const holdSecondSave = new Promise<void>(resolve => { finishSecondSave = resolve; });
-      const nextRead = vi.spyOn(observedHost, "readSavedSnapshot")
+      const nextRead = trackMock(vi.spyOn(observedHost, "readSavedSnapshot"))
         .mockImplementationOnce(async uri => { await holdSecondSave; return readSaved(uri); });
       await writeFile(libraryPath, library.replace("(10, 0)", "(20, 0)"));
       const secondSave = observedHost.savedFileChanged(vscode.Uri.file(libraryPath), "change");
@@ -9885,7 +9916,7 @@ describe("VS Code production document lifecycle", () => {
     const graphHost = createVscodeModuleMultiDocumentHost(undefined, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-    const evaluate = vi.fn(rust.evaluateInput);
+    const evaluate = trackMock(vi.fn(rust.evaluateInput));
     mocks.writeReferenceClipboard.mockClear();
     let panel: TestPanel | undefined;
     try {
@@ -9896,11 +9927,11 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(document);
       mocks.evaluateRust = evaluate;
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn(candidate => graphHost.diagnosticsStateFor(candidate)),
-        onDiagnosticsChanged: vi.fn(),
-        isCanvasEvaluationOnlyFor: vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate)),
-        isCanvasGraphCommitAuthorityCurrent: vi.fn((candidate, authority) =>
-          graphHost.isCanvasGraphCommitAuthorityCurrent(candidate, authority))
+        diagnosticsStateFor: trackMock(vi.fn(candidate => graphHost.diagnosticsStateFor(candidate))),
+        onDiagnosticsChanged: trackMock(vi.fn()),
+        isCanvasEvaluationOnlyFor: trackMock(vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate))),
+        isCanvasGraphCommitAuthorityCurrent: trackMock(vi.fn((candidate, authority) =>
+          graphHost.isCanvasGraphCommitAuthorityCurrent(candidate, authority)))
       };
       setup(false, editor, [document], undefined, () => graphHost.start());
       panel = openPanelFor(editor);
@@ -10172,12 +10203,12 @@ describe("VS Code production document lifecycle", () => {
     const strokes: { from: TestPoint; to: TestPoint; width: number }[] = [];
     let from: TestPoint | undefined, to: TestPoint | undefined;
     const restore = [
-      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
-      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
-      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500),
+      trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400),
+      trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
         x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
       } as DOMRect),
-      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({ lineWidth: 0 }, {
+      trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({ lineWidth: 0 }, {
         get: (target, key) => {
           switch (key) {
             case "measureText": return (value: string) => ({ width: value.length * 6 });
@@ -10283,7 +10314,7 @@ describe("VS Code production document lifecycle", () => {
       );
       mounted = render(createElement(VSCodeApp, { api }), nativeBoundary ? { container: nativeBoundary } : undefined);
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
-      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
       const changeSource = async (text: string, change?: { rangeOffset: number; rangeLength: number; text: string }, reason?: number) => act(async () => {
         doc.version += 1;
         doc.isDirty = true;
@@ -10810,12 +10841,12 @@ describe("VS Code production document lifecycle", () => {
     const strokes: { from: TestPoint; to: TestPoint; width: number }[] = [];
     let from: TestPoint | undefined, to: TestPoint | undefined;
     const restore = [
-      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
-      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
-      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500),
+      trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400),
+      trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
         x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
       } as DOMRect),
-      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({ lineWidth: 0 }, {
+      trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({ lineWidth: 0 }, {
         get: (target, key) => {
           switch (key) {
             case "measureText": return (value: string) => ({ width: value.length * 6 });
@@ -10878,7 +10909,7 @@ describe("VS Code production document lifecycle", () => {
       );
       mounted = render(createElement(VSCodeApp, { api }));
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
-      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
       const changeSource = async (text: string) => act(async () => {
         doc.version += 1;
         doc.isDirty = true;
@@ -11030,7 +11061,7 @@ describe("VS Code production document lifecycle", () => {
       expect(cue()).toBeNull();
       await click(40, 0);
       await assertSelection(visible, "after making the layer visible again");
-      const visibility = vi.spyOn(globalThis.document, "visibilityState", "get").mockReturnValue("hidden");
+      const visibility = trackMock(vi.spyOn(globalThis.document, "visibilityState", "get")).mockReturnValue("hidden");
       try {
         await act(async () => { globalThis.document.dispatchEvent(new Event("visibilitychange")); });
         expect(cue()).toBeNull();
@@ -11077,7 +11108,7 @@ describe("VS Code production document lifecycle", () => {
     const graphHost = createVscodeModuleMultiDocumentHost(registry, true);
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-    const evaluate = vi.fn(rust.evaluateInput);
+    const evaluate = trackMock(vi.fn(rust.evaluateInput));
     let panel: TestPanel | undefined;
     try {
       await writeFile(rootPath, source);
@@ -11088,11 +11119,11 @@ describe("VS Code production document lifecycle", () => {
       mocks.evaluateRust = evaluate;
       mocks.writeReferenceClipboard.mockClear();
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn(candidate => graphHost.diagnosticsStateFor(candidate)),
-        onDiagnosticsChanged: vi.fn(),
-        isCanvasEvaluationOnlyFor: vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate)),
-        staleCanvasReferenceContinuityFor: vi.fn(candidate => graphHost.staleCanvasReferenceContinuityFor(candidate)),
-        verifySavedPickGraph: vi.fn((candidate, snapshot) => graphHost.verifySavedPickGraph(candidate, snapshot))
+        diagnosticsStateFor: trackMock(vi.fn(candidate => graphHost.diagnosticsStateFor(candidate))),
+        onDiagnosticsChanged: trackMock(vi.fn()),
+        isCanvasEvaluationOnlyFor: trackMock(vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate))),
+        staleCanvasReferenceContinuityFor: trackMock(vi.fn(candidate => graphHost.staleCanvasReferenceContinuityFor(candidate))),
+        verifySavedPickGraph: trackMock(vi.fn((candidate, snapshot) => graphHost.verifySavedPickGraph(candidate, snapshot)))
       };
       setup(false, editor, [document], undefined, () => { registry.start(); graphHost.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
@@ -11353,20 +11384,20 @@ describe("VS Code production document lifecycle", () => {
       moveTo(x: number, y: number) { this.points.push([x, y]); }
       lineTo(x: number, y: number) { this.points.push([x, y]); }
     }
-    const fill = vi.fn();
-    const inside = vi.fn((path: TestPath, x: number, y: number, rule: string) => {
+    const fill = trackMock(vi.fn());
+    const inside = trackMock(vi.fn((path: TestPath, x: number, y: number, rule: string) => {
       const xs = path.points.map(p => p[0]), ys = path.points.map(p => p[1]);
       return rule === "nonzero" && x > Math.min(...xs) && x < Math.max(...xs) && y > Math.min(...ys) && y < Math.max(...ys);
-    });
+    }));
     const restore = [
-      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
-      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
-      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500),
+      trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400),
+      trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockImplementation(function (this: HTMLElement) {
         return (this.classList.contains("canvas-viewport")
           ? { x: 13, y: 9, width: 500, height: 400, top: 9, right: 513, bottom: 409, left: 13 }
           : { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 }) as DOMRect;
       }),
-      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+      trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({}, {
         get: (_target, name) => name === "isPointInPath" ? inside : name === "fill" ? fill :
           name === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
         set: () => true
@@ -11389,7 +11420,7 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(doc);
       const position = doc.positionAt(from + 1);
       Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
-      mocks.evaluateRust = vi.fn(rust.evaluateInput);
+      mocks.evaluateRust = trackMock(vi.fn(rust.evaluateInput));
       copyTestReferenceRoles.staged = true;
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
@@ -11536,12 +11567,12 @@ describe("VS Code production document lifecycle", () => {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
     const restore = [
-      vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500),
-      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400),
-      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500),
+      trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400),
+      trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
         x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
       } as DOMRect),
-      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+      trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({}, {
         get: (_target, name) => name === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
         set: () => true
       }) as CanvasRenderingContext2D)
@@ -11566,7 +11597,7 @@ describe("VS Code production document lifecycle", () => {
         Object.assign(editor.selection, { anchor: position, active: position, start: position, end: position, isEmpty: true });
       };
       selectOperand();
-      mocks.evaluateRust = vi.fn(rust.evaluateInput);
+      mocks.evaluateRust = trackMock(vi.fn(rust.evaluateInput));
       copyTestReferenceRoles.staged = true;
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
@@ -11621,7 +11652,7 @@ describe("VS Code production document lifecycle", () => {
       );
       mounted = render(createElement(VSCodeApp, { api }));
       const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
-      Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+      Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
       const publicationFor = (partial: boolean) => vi.waitFor(() => {
         const p = replies.findLast(m => m.type === "multiDocumentGraphPublication" && m.status === "current" &&
           m.documentVersion === doc.version && m.canvasRuntime && Boolean(m.canvasRuntime.partialEvaluation) === partial);
@@ -11851,11 +11882,11 @@ describe("VS Code production document lifecycle", () => {
       mocks.evaluateRust = rust.evaluateInput;
       mocks.writeReferenceClipboard.mockClear();
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
-        onDiagnosticsChanged: vi.fn(),
-        isCanvasEvaluationOnlyFor: vi.fn(candidate => host.isCanvasEvaluationOnlyFor(candidate)),
-        recordCanvasEvaluationShapes: vi.fn((candidate, revision, payload) => host.recordCanvasEvaluationShapes(candidate, revision, payload)),
-        isCanvasGraphCommitAuthorityCurrent: vi.fn((candidate, authority) => host.isCanvasGraphCommitAuthorityCurrent(candidate, authority))
+        diagnosticsStateFor: trackMock(vi.fn(candidate => host.diagnosticsStateFor(candidate))),
+        onDiagnosticsChanged: trackMock(vi.fn()),
+        isCanvasEvaluationOnlyFor: trackMock(vi.fn(candidate => host.isCanvasEvaluationOnlyFor(candidate))),
+        recordCanvasEvaluationShapes: trackMock(vi.fn((candidate, revision, payload) => host.recordCanvasEvaluationShapes(candidate, revision, payload))),
+        isCanvasGraphCommitAuthorityCurrent: trackMock(vi.fn((candidate, authority) => host.isCanvasGraphCommitAuthorityCurrent(candidate, authority)))
       };
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
@@ -11975,7 +12006,7 @@ describe("VS Code production document lifecycle", () => {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
     const previousApi = vscodeWebviewApi();
-    const canvasContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const canvasContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(null);
     const observerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
     Object.defineProperty(globalThis, "ResizeObserver", {
       configurable: true, writable: true, value: class { observe() {} disconnect() {} }
@@ -12006,8 +12037,8 @@ describe("VS Code production document lifecycle", () => {
         return payload;
       };
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
-        onDiagnosticsChanged: vi.fn()
+        diagnosticsStateFor: trackMock(vi.fn(candidate => host.diagnosticsStateFor(candidate))),
+        onDiagnosticsChanged: trackMock(vi.fn())
       };
       setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
@@ -12171,9 +12202,9 @@ describe("VS Code production document lifecycle", () => {
         const editor = editorFor(document);
         mocks.evaluateRust = rust.evaluateInput;
         mocks.multiDocumentHost = {
-          diagnosticsStateFor: vi.fn(candidate => host.diagnosticsStateFor(candidate)),
-          onDiagnosticsChanged: vi.fn(),
-          recordCanvasEvaluationShapes: vi.fn((candidate, revision, payload) => host.recordCanvasEvaluationShapes(candidate, revision, payload))
+          diagnosticsStateFor: trackMock(vi.fn(candidate => host.diagnosticsStateFor(candidate))),
+          onDiagnosticsChanged: trackMock(vi.fn()),
+          recordCanvasEvaluationShapes: trackMock(vi.fn((candidate, revision, payload) => host.recordCanvasEvaluationShapes(candidate, revision, payload)))
         };
         setup(false, editor, [document], undefined, () => { registry.start(); host.start(); },
           (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
@@ -12360,13 +12391,13 @@ describe("VS Code production document lifecycle", () => {
       await writeFile(dependencyPath, dependencySource(10));
       mocks.evaluateRust = rust.evaluateInput;
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn(candidate => graphHost.diagnosticsStateFor(candidate)),
-        onDiagnosticsChanged: vi.fn(),
-        isCanvasEvaluationOnlyFor: vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate)),
-        isCanvasGraphCommitAuthorityCurrent: vi.fn((candidate, authority) =>
-          graphHost.isCanvasGraphCommitAuthorityCurrent(candidate, authority)),
-        recordCanvasEvaluationShapes: vi.fn((...args: Parameters<typeof graphHost.recordCanvasEvaluationShapes>) =>
-          graphHost.recordCanvasEvaluationShapes(...args))
+        diagnosticsStateFor: trackMock(vi.fn(candidate => graphHost.diagnosticsStateFor(candidate))),
+        onDiagnosticsChanged: trackMock(vi.fn()),
+        isCanvasEvaluationOnlyFor: trackMock(vi.fn(candidate => graphHost.isCanvasEvaluationOnlyFor(candidate))),
+        isCanvasGraphCommitAuthorityCurrent: trackMock(vi.fn((candidate, authority) =>
+          graphHost.isCanvasGraphCommitAuthorityCurrent(candidate, authority))),
+        recordCanvasEvaluationShapes: trackMock(vi.fn((...args: Parameters<typeof graphHost.recordCanvasEvaluationShapes>) =>
+          graphHost.recordCanvasEvaluationShapes(...args)))
       };
       const document = documentFor(rootPath, `file://${rootPath}`, validSource);
       document.languageId = "nui";
@@ -13033,12 +13064,12 @@ describe("VS Code production document lifecycle", () => {
     const a = documentFor("/tmp/activity-a.nui", "file:///tmp/activity-a.nui", source);
     const b = documentFor("/tmp/activity-b.nui", "file:///tmp/activity-b.nui", source);
     a.languageId = b.languageId = "nui";
-    const first = Object.assign(editorFor(a), { setDecorations: vi.fn() });
-    const second = Object.assign(editorFor(b), { setDecorations: vi.fn() });
+    const first = Object.assign(editorFor(a), { setDecorations: trackMock(vi.fn()) });
+    const second = Object.assign(editorFor(b), { setDecorations: trackMock(vi.fn()) });
     const visibleListeners: Array<() => void> = [];
     const registrations: string[] = [];
     const activityRequests: Array<{ documentVersion: number; promise: Promise<unknown> }> = [];
-    const createDecoration = vi.fn<(options: vscode.DecorationRenderOptions) => { dispose: () => void }>(disposable);
+    const createDecoration = trackMock(vi.fn<(options: vscode.DecorationRenderOptions) => { dispose: () => void }>(disposable));
     // Keep the real runtime owner and activation path. Attribute requests only
     // to the decoration service, not to diagnostics, Hover or Canvas.
     mocks.sourceActivityTest = {
@@ -13051,7 +13082,7 @@ describe("VS Code production document lifecycle", () => {
         if (!site.includes("registerNuiSourceActivityDecorationFeature")) return;
         registrations.push(site);
         const evaluate = runtime.evaluateCurrent.bind(runtime);
-        vi.spyOn(runtime, "evaluateCurrent").mockImplementation(request => {
+        trackMock(vi.spyOn(runtime, "evaluateCurrent")).mockImplementation(request => {
           const promise = evaluate(request);
           activityRequests.push({ documentVersion: request.documentVersion, promise });
           return promise;
@@ -13113,7 +13144,7 @@ describe("VS Code production document lifecycle", () => {
     const native = document as unknown as vscode.TextDocument;
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-    const evaluate = vi.fn(rust.evaluateInput);
+    const evaluate = trackMock(vi.fn(rust.evaluateInput));
     mocks.evaluateRust = evaluate;
     const sourceWork = { parse: 0, occurrenceIndex: 0 };
     setSourceHoverWorkObserverForTest(operation => { sourceWork[operation] += 1; });
@@ -13128,7 +13159,7 @@ describe("VS Code production document lifecycle", () => {
       observeRuntime: (service, callsite) => {
         if (!callsite.includes("registerNuiHoverFeature")) return;
         const original = service.evaluateCurrent.bind(service);
-        vi.spyOn(service, "evaluateCurrent").mockImplementation(request => {
+        trackMock(vi.spyOn(service, "evaluateCurrent")).mockImplementation(request => {
           hoverEvaluations += 1;
           return original(request);
         });
@@ -13225,7 +13256,7 @@ describe("VS Code production document lifecycle", () => {
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
-    const restoreCanvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+    const restoreCanvas = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({}, {
       get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
       set: () => true
     }) as CanvasRenderingContext2D);
@@ -13236,12 +13267,12 @@ describe("VS Code production document lifecycle", () => {
     const previousApi = vscodeWebviewApi();
     let releaseFirst = () => {};
     const firstHeld = new Promise<void>(resolve => { releaseFirst = resolve; });
-    const rustRequests = vi.fn(async (input: Parameters<typeof rust.evaluateInput>[0]) => {
+    const rustRequests = trackMock(vi.fn(async (input: Parameters<typeof rust.evaluateInput>[0]) => {
       if (mode === "fallback" || scalarFailure) throw new Error("deliberate ordinary Rust transport failure");
       const result = await rust.evaluateInput(input);
       if (hiddenFirst) await firstHeld;
       return result;
-    });
+    }));
     const outbound: ExtensionToVscodeMessage[] = [];
     const inbound: VscodeToExtensionMessage[] = [];
     const errors: unknown[] = [];
@@ -13398,7 +13429,7 @@ describe("VS Code production document lifecycle", () => {
           let releaseOld = () => {};
           const oldRelease = new Promise<void>(resolve => { releaseOld = resolve; });
           let hold = true;
-          const spy = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async uri => {
+          const spy = trackMock(vi.spyOn(vscode.workspace.fs, "readFile")).mockImplementation(async uri => {
             const bytes = await readFile(uri);
             if (hold && uri.fsPath === libraryPath) {
               hold = false;
@@ -14014,15 +14045,15 @@ describe("VS Code production document lifecycle", () => {
       graphRevision: semantic.graphRevision
     };
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({
+      diagnosticsStateFor: trackMock(vi.fn(() => ({
         status: "current",
         owner: "multi-document",
         documentVersion: semantic.documentVersion,
         rootGeneration: semantic.documentVersion,
         snapshot
-      } satisfies VscodeMultiDocumentDiagnosticsState)),
-      canvasOpenMeasurementAuthorityFor: vi.fn(() => authority),
-      onDiagnosticsChanged: vi.fn()
+      } satisfies VscodeMultiDocumentDiagnosticsState))),
+      canvasOpenMeasurementAuthorityFor: trackMock(vi.fn(() => authority)),
+      onDiagnosticsChanged: trackMock(vi.fn())
     };
     setup(false, editor, [document]);
     const runtime = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled: semantic.compiled, graphRevision: semantic.graphRevision });
@@ -14986,9 +15017,9 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(document);
     const graphHost = createVscodeModuleMultiDocumentHost();
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn((candidate: TestDocument) =>
-        graphHost.diagnosticsStateFor(candidate as unknown as import("vscode").TextDocument)),
-      onDiagnosticsChanged: vi.fn()
+      diagnosticsStateFor: trackMock(vi.fn((candidate: TestDocument) =>
+        graphHost.diagnosticsStateFor(candidate as unknown as import("vscode").TextDocument))),
+      onDiagnosticsChanged: trackMock(vi.fn())
     };
     setup(false, editor, [document], undefined, () => graphHost.start());
 
@@ -15128,14 +15159,14 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(document);
       const graphHost = createVscodeModuleMultiDocumentHost();
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn((candidate: TestDocument) =>
-          graphHost.diagnosticsStateFor(candidate as unknown as import("vscode").TextDocument)),
-        isSavedGraphSnapshotCurrent: vi.fn((candidate: TestDocument, snapshot: unknown) =>
+        diagnosticsStateFor: trackMock(vi.fn((candidate: TestDocument) =>
+          graphHost.diagnosticsStateFor(candidate as unknown as import("vscode").TextDocument))),
+        isSavedGraphSnapshotCurrent: trackMock(vi.fn((candidate: TestDocument, snapshot: unknown) =>
           graphHost.isSavedGraphSnapshotCurrent(
             candidate as unknown as import("vscode").TextDocument,
             snapshot as import("./multiDocumentHost").VscodeMultiDocumentDiagnosticSnapshot
-          )),
-        onDiagnosticsChanged: vi.fn()
+          ))),
+        onDiagnosticsChanged: trackMock(vi.fn())
       };
       setup(false, editor, [document], undefined, () => graphHost.start());
 
@@ -15343,11 +15374,11 @@ describe("VS Code production document lifecycle", () => {
       };
     };
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => diagnosticsState),
-      isSavedGraphSnapshotCurrent: vi.fn(async (_document, snapshot) =>
-        diagnosticsState.status === "current" && "snapshot" in diagnosticsState && diagnosticsState.snapshot === snapshot),
-      languageSemanticSnapshotFor: vi.fn(async () => currentSemantic),
-      onDiagnosticsChanged: vi.fn()
+      diagnosticsStateFor: trackMock(vi.fn(() => diagnosticsState)),
+      isSavedGraphSnapshotCurrent: trackMock(vi.fn(async (_document, snapshot) =>
+        diagnosticsState.status === "current" && "snapshot" in diagnosticsState && diagnosticsState.snapshot === snapshot)),
+      languageSemanticSnapshotFor: trackMock(vi.fn(async () => currentSemantic)),
+      onDiagnosticsChanged: trackMock(vi.fn())
     };
     setup(false, editor, [document]);
     const panel = openOutputPreviewPanelFor(editor);
@@ -15598,9 +15629,9 @@ describe("VS Code production document lifecycle", () => {
     } as const;
     let diagnosticsState: VscodeMultiDocumentDiagnosticsState = current;
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => diagnosticsState),
-      languageSemanticSnapshotFor: vi.fn(async () => semantic),
-      onDiagnosticsChanged: vi.fn()
+      diagnosticsStateFor: trackMock(vi.fn(() => diagnosticsState)),
+      languageSemanticSnapshotFor: trackMock(vi.fn(async () => semantic)),
+      onDiagnosticsChanged: trackMock(vi.fn())
     };
     setup(false, editor, [document]);
     await vi.waitFor(() => {
@@ -15836,10 +15867,10 @@ describe("VS Code production document lifecycle", () => {
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
     mocks.evaluateRust = rust.evaluateInput;
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => diagnosticState),
-      isSavedGraphSnapshotCurrent: vi.fn(async (_document, snapshot) =>
-        diagnosticState.status === "current" && diagnosticState.owner === "multi-document" && diagnosticState.snapshot === snapshot),
-      onDiagnosticsChanged: vi.fn()
+      diagnosticsStateFor: trackMock(vi.fn(() => diagnosticState)),
+      isSavedGraphSnapshotCurrent: trackMock(vi.fn(async (_document, snapshot) =>
+        diagnosticState.status === "current" && diagnosticState.owner === "multi-document" && diagnosticState.snapshot === snapshot)),
+      onDiagnosticsChanged: trackMock(vi.fn())
     };
     try {
       await publishCurrent(1);
@@ -16250,10 +16281,10 @@ describe("VS Code production document lifecycle", () => {
       const documents = scenario === "dirty editor" ? [document, dirty] : [document];
       const editor = editorFor(document);
       const host = createVscodeModuleMultiDocumentHost();
-      const savedFileChanged = vi.spyOn(
+      const savedFileChanged = trackMock(vi.spyOn(
         host as unknown as { savedFileChanged: (uri: TestDocument["uri"], kind: "change") => Promise<void> },
         "savedFileChanged"
-      );
+      ));
       const graphPhases: Array<{ name: string; documentUri: string }> = [];
       const graphPhaseObservation = observeVscodeMultiDocumentGraphPhases(event => graphPhases.push(event));
       const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
@@ -17527,11 +17558,11 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(document);
     const snapshot = await issue1654GraphSnapshotFor(document);
     const diagnostics = imageGraphDiagnosticsFor(snapshot);
-    const authorityCheck = vi.fn(async () => true);
+    const authorityCheck = trackMock(vi.fn(async () => true));
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => diagnostics),
-      onDiagnosticsChanged: vi.fn(),
-      languageSemanticSnapshotFor: vi.fn(async () => snapshot),
+      diagnosticsStateFor: trackMock(vi.fn(() => diagnostics)),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      languageSemanticSnapshotFor: trackMock(vi.fn(async () => snapshot)),
       isSavedGraphSnapshotCurrent: authorityCheck
     };
     setup(false, editor);
@@ -17567,11 +17598,11 @@ describe("VS Code production document lifecycle", () => {
     const editor = editorFor(document);
     let snapshot = await issue1654GraphSnapshotFor(document);
     let diagnostics = imageGraphDiagnosticsFor(snapshot);
-    const authorityCheck = vi.fn(async () => true);
+    const authorityCheck = trackMock(vi.fn(async () => true));
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => diagnostics),
-      onDiagnosticsChanged: vi.fn(),
-      languageSemanticSnapshotFor: vi.fn(async () => snapshot),
+      diagnosticsStateFor: trackMock(vi.fn(() => diagnostics)),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      languageSemanticSnapshotFor: trackMock(vi.fn(async () => snapshot)),
       isSavedGraphSnapshotCurrent: authorityCheck
     };
     setup(false, editor);
@@ -17629,14 +17660,14 @@ describe("VS Code production document lifecycle", () => {
     });
     let currentSnapshot: Awaited<ReturnType<typeof issue1654GraphSnapshotFor>> | null = null;
     let diagnostics = imageGraphDiagnosticsFor(staleSnapshot);
-    const authorityCheck = vi.fn(async () => false);
-    const semanticSnapshotFor = vi.fn()
+    const authorityCheck = trackMock(vi.fn(async () => false));
+    const semanticSnapshotFor = trackMock(vi.fn())
       .mockReturnValueOnce(pendingStale)
       .mockImplementationOnce(async () => currentSnapshot)
       .mockResolvedValueOnce(null);
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => diagnostics),
-      onDiagnosticsChanged: vi.fn(),
+      diagnosticsStateFor: trackMock(vi.fn(() => diagnostics)),
+      onDiagnosticsChanged: trackMock(vi.fn()),
       languageSemanticSnapshotFor: semanticSnapshotFor,
       isSavedGraphSnapshotCurrent: authorityCheck
     };
@@ -17699,11 +17730,11 @@ describe("VS Code production document lifecycle", () => {
     let resolveSnapshot!: (value: typeof snapshot) => void;
     const pendingSnapshot = new Promise<typeof snapshot>((resolve) => { resolveSnapshot = resolve; });
     const diagnostics = imageGraphDiagnosticsFor(snapshot);
-    const authorityCheck = vi.fn(async () => true);
+    const authorityCheck = trackMock(vi.fn(async () => true));
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => diagnostics),
-      onDiagnosticsChanged: vi.fn(),
-      languageSemanticSnapshotFor: vi.fn(async () => pendingSnapshot),
+      diagnosticsStateFor: trackMock(vi.fn(() => diagnostics)),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      languageSemanticSnapshotFor: trackMock(vi.fn(async () => pendingSnapshot)),
       isSavedGraphSnapshotCurrent: authorityCheck
     };
     setup(false, editor);
@@ -17745,8 +17776,8 @@ describe("VS Code production document lifecycle", () => {
   it("attaches the production Canvas Webview to the shared editable-focus owner", () => {
     const attachment = disposable();
     const webviewEditableFocusContext = {
-      attach: vi.fn(() => ({ ...attachment, setHostFocused: vi.fn() })),
-      dispose: vi.fn()
+      attach: trackMock(vi.fn(() => ({ ...attachment, setHostFocused: trackMock(vi.fn()) }))),
+      dispose: trackMock(vi.fn<() => void>())
     } satisfies WebviewEditableFocusContext;
     setup(false, editorFor(), undefined, webviewEditableFocusContext);
     const panel = openPanelFor();
@@ -17901,10 +17932,10 @@ describe("VS Code production document lifecycle", () => {
     mocks.textDocuments = scenario === "reopened" ? [documentFor(a.fileName, a.uri.toString(), moved), b] : [a, b];
     let graphGeneration = 7;
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => scenario === "graph stale"
+      diagnosticsStateFor: trackMock(vi.fn(() => scenario === "graph stale"
         ? { status: "invalidated", documentVersion: 1, rootGeneration: graphGeneration }
-        : { status: "current", owner: "local", documentVersion: 1, rootGeneration: graphGeneration }),
-      onDiagnosticsChanged: vi.fn()
+        : { status: "current", owner: "local", documentVersion: 1, rootGeneration: graphGeneration })),
+      onDiagnosticsChanged: trackMock(vi.fn())
     };
     a.isDirty = startA !== initial;
     b.isDirty = true;
@@ -18380,12 +18411,12 @@ describe("VS Code production document lifecycle", () => {
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
-    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+    const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+    const rect = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
       x: 0, y: 0, width: 500, height: 400, top: 0, left: 0, right: 500, bottom: 400, toJSON: () => ({})
     } as DOMRect);
-    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+    const context = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({}, {
       get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
       set: () => true
     }) as CanvasRenderingContext2D);
@@ -18428,7 +18459,7 @@ describe("VS Code production document lifecycle", () => {
     let stop: (() => void) | undefined;
     const display = {showCanvasGeometryNames: true, showCanvasPoints: false, showCanvasPointNames: false};
     const nativeState = { version: 1, hiddenCanvasLayerIds: [], canvasViewport: { panX: 201, panY: 205, zoom: 1 }, ...display };
-    const setState = vi.fn();
+    const setState = trackMock(vi.fn());
     try {
       await Promise.all([writeFile(rootPath, source), writeFile(libraryPath, library)]);
       mocks.evaluateRust = rust.evaluateInput;
@@ -18529,12 +18560,12 @@ describe("VS Code production document lifecycle", () => {
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
-    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+    const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+    const rect = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
       x: 0, y: 0, width: 500, height: 400, top: 0, left: 0, right: 500, bottom: 400, toJSON: () => ({})
     } as DOMRect);
-    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+    const context = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({}, {
       get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
       set: () => true
     }) as CanvasRenderingContext2D);
@@ -18553,7 +18584,7 @@ describe("VS Code production document lifecycle", () => {
     };
     const viewportStart = { panX: 137, panY: -53, zoom: 2 };
     let nativeState: unknown = { version: 1, hiddenCanvasLayerIds: hidden, canvasViewport: viewportStart, ...display };
-    const setState = vi.fn((saved: unknown) => { nativeState = JSON.parse(JSON.stringify(saved)); });
+    const setState = trackMock(vi.fn((saved: unknown) => { nativeState = JSON.parse(JSON.stringify(saved)); }));
     try {
       await Promise.all([writeFile(rootPath, source), writeFile(libraryPath, library)]);
       mocks.evaluateRust = rust.evaluateInput;
@@ -18744,7 +18775,7 @@ describe("VS Code production document lifecycle", () => {
     };
     let snapshot: unknown;
     const api: VscodeWebviewApi = {
-      postMessage: vi.fn(),
+      postMessage: trackMock(vi.fn<VscodeWebviewApi["postMessage"]>()),
       getState: () => snapshot,
       setState: next => { snapshot = next; }
     };
@@ -18754,7 +18785,7 @@ describe("VS Code production document lifecycle", () => {
     expect(before).toEqual([
       prefix + "showPoints", prefix + "showPointNames", prefix + "showGeometryNames", prefix + "showDirectionArrows", prefix + "showFills"
     ]);
-    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const canvas = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(null);
     const A = () => prepareVscodeWebviewSurface("canvas", api, bootstrap(panelA));
     let prepared = A();
     let component: ReturnType<typeof render> | undefined;
@@ -18974,7 +19005,7 @@ describe("VS Code production document lifecycle", () => {
     let complete!: (payload: EvaluationPayload) => void;
     let fail!: (error: Error) => void;
     const outcome = new Promise<EvaluationPayload>((resolve, reject) => { complete = resolve; fail = reject; });
-    mocks.evaluateRust = vi.fn(() => outcome);
+    mocks.evaluateRust = trackMock(vi.fn(() => outcome));
     const native = enforceNativePanelLifetime(panel);
     const pending = rawMessageHandlerFor(panel)({ type: "rustEvaluationRequest", id: 1, input: { request: "pending" } });
     expect(mocks.evaluateRust).toHaveBeenCalledTimes(1);
@@ -19324,10 +19355,10 @@ describe("VS Code production document lifecycle", () => {
     const panel = openPanelFor(editor);
     const handler = messageHandlerFor(panel);
     await handler({ type: "webviewReady" });
-    const isCanvasEvaluationOnlyFor = vi.fn(async () => true);
+    const isCanvasEvaluationOnlyFor = trackMock(vi.fn(async () => true));
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(),
-      onDiagnosticsChanged: vi.fn(),
+      diagnosticsStateFor: trackMock(vi.fn()),
+      onDiagnosticsChanged: trackMock(vi.fn()),
       isCanvasEvaluationOnlyFor
     };
 
@@ -19350,11 +19381,11 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(document);
       let releaseAuthority!: (evaluationOnly: boolean) => void;
       const pendingAuthority = new Promise<boolean>(resolve => { releaseAuthority = resolve; });
-      const isCanvasEvaluationOnlyFor = vi.fn(() => pendingAuthority);
+      const isCanvasEvaluationOnlyFor = trackMock(vi.fn(() => pendingAuthority));
       setup(false, editor, [document]);
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn(),
-        onDiagnosticsChanged: vi.fn(),
+        diagnosticsStateFor: trackMock(vi.fn()),
+        onDiagnosticsChanged: trackMock(vi.fn()),
         isCanvasEvaluationOnlyFor
       };
       const oldPanel = openPanelFor(editor);
@@ -19423,10 +19454,10 @@ describe("VS Code production document lifecycle", () => {
     const handler = messageHandlerFor(panel);
     await handler({ type: "webviewReady" });
     const authority = { rootDocumentId: String(canonicalVscodeDocumentId(document.uri)), graphRevision: 43 };
-    const authorityCheck = vi.fn(async () => false);
+    const authorityCheck = trackMock(vi.fn(async () => false));
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(),
-      onDiagnosticsChanged: vi.fn(),
+      diagnosticsStateFor: trackMock(vi.fn()),
+      onDiagnosticsChanged: trackMock(vi.fn()),
       isCanvasGraphCommitAuthorityCurrent: authorityCheck
     };
 
@@ -19470,10 +19501,10 @@ describe("VS Code production document lifecycle", () => {
     const handler = messageHandlerFor(panel);
     await handler({ type: "webviewReady" });
     const authority = { rootDocumentId: String(canonicalVscodeDocumentId(document.uri)), graphRevision: 44 };
-    const authorityCheck = vi.fn(async () => true);
+    const authorityCheck = trackMock(vi.fn(async () => true));
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(),
-      onDiagnosticsChanged: vi.fn(),
+      diagnosticsStateFor: trackMock(vi.fn()),
+      onDiagnosticsChanged: trackMock(vi.fn()),
       isCanvasGraphCommitAuthorityCurrent: authorityCheck
     };
     const replacementLines = ["point = coordinate(", "  x: 24,", "  y: 0,", ")"];
@@ -20445,14 +20476,14 @@ describe("VS Code production document lifecycle", () => {
     const graphAuthority = { rootDocumentId: hostDocumentUri, graphRevision: 1664 };
     const racedSource = `${source}// changed while graph authority was checked`;
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(),
-      onDiagnosticsChanged: vi.fn(),
-      isCanvasGraphCommitAuthorityCurrent: vi.fn(async () => {
+      diagnosticsStateFor: trackMock(vi.fn()),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      isCanvasGraphCommitAuthorityCurrent: trackMock(vi.fn(async () => {
         document.version = 2;
         document.setSourceText(racedSource);
         emitDocumentChange(document);
         return true;
-      })
+      }))
     };
     const offset = source.indexOf("point A") + "point A".length;
     const insertedText = "\npoint = coordinate()\n";
@@ -20681,7 +20712,7 @@ describe("VS Code production document lifecycle", () => {
     const rust = createRustStdioParityClient(process.cwd(), {
       prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
     });
-    const native = vi.fn(rust.evaluateInput);
+    const native = trackMock(vi.fn(rust.evaluateInput));
     mocks.evaluateRust = native;
     const context = setup(false, editor, [document]);
     try {
@@ -21232,7 +21263,7 @@ describe("VS Code production document lifecycle", () => {
       buildEvaluationOptions({ compiledDocument: local.doc, evaluationLimitIndex: undefined }));
     let evaluationIsCurrent = phase === "active";
     const writes: Array<Promise<unknown>> = [];
-    const postCanvasCommit = vi.fn((operationId?: number, coordinatePointConversionRequestId?: number) => {
+    const postCanvasCommit = trackMock(vi.fn((operationId?: number, coordinatePointConversionRequestId?: number) => {
       const { sourceText, sourceUpdate } = useCadDocumentStore.getState();
       if (sourceUpdate.kind !== "model-patch") throw new Error("expected the conversion's model patch");
       writes.push(handler({
@@ -21241,7 +21272,7 @@ describe("VS Code production document lifecycle", () => {
         operationId, coordinatePointConversionRequestId, sourceText,
         splices: sourceUpdate.splices
       }));
-    });
+    }));
     const hook = renderHook(() => useVSCodeCoordinatePointConversionSession({
       api: { postMessage: message => { void handler(message); } },
       currentAuthorityFor: () => ({ documentVersion: 1, normalizedSource: source,
@@ -21830,7 +21861,7 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       } else if (condition === "panel") {
         invalidEndpoint = {
           ...endpoint,
-          panel: sourceTestPanel(vi.fn(), vi.fn())
+          panel: sourceTestPanel(trackMock(vi.fn<Parameters<typeof sourceTestPanel>[0]>()), trackMock(vi.fn<NonNullable<Parameters<typeof sourceTestPanel>[1]>>()))
         };
       } else {
         mocks.textDocuments = [];
@@ -21915,9 +21946,9 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       compiled
     };
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-      onDiagnosticsChanged: vi.fn(),
-      languageSemanticSnapshotFor: vi.fn(async () => semanticSnapshot)
+      diagnosticsStateFor: trackMock(vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 }))),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      languageSemanticSnapshotFor: trackMock(vi.fn(async () => semanticSnapshot))
     };
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
@@ -22551,9 +22582,9 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const targetFrom = targetSource.indexOf("Dependency");
 
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-      onDiagnosticsChanged: vi.fn(),
-      canvasSourceDefinitionFor: vi.fn().mockResolvedValue({
+      diagnosticsStateFor: trackMock(vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 }))),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      canvasSourceDefinitionFor: trackMock(vi.fn()).mockResolvedValue({
         handled: true,
         value: {
           targetUri: targetDocument.uri,
@@ -22611,9 +22642,9 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const targetFrom = targetSource.indexOf("Dependency");
 
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-      onDiagnosticsChanged: vi.fn(),
-      canvasSourceDefinitionFor: vi.fn().mockResolvedValue({
+      diagnosticsStateFor: trackMock(vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 }))),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      canvasSourceDefinitionFor: trackMock(vi.fn()).mockResolvedValue({
         handled: true,
         value: {
           targetUri: targetDocument.uri,
@@ -22678,9 +22709,9 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const targetEditor = editorFor(target);
     targetEditor.viewColumn = visible ? 3 : expected;
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-      onDiagnosticsChanged: vi.fn(),
-      canvasSourceDefinitionFor: vi.fn().mockResolvedValue(qualified ? {
+      diagnosticsStateFor: trackMock(vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 }))),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      canvasSourceDefinitionFor: trackMock(vi.fn()).mockResolvedValue(qualified ? {
         handled: true, value: {
           targetUri: target.uri, normalizedSource: source, range,
           sourceIdentity: { kind: "dependency-saved", documentId: target.uri.toString() }
@@ -22789,12 +22820,12 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
       const editor = editorFor(doc);
       editor.viewColumn = 3;
       const completions: (() => void)[] = [];
-      const resolveDefinition = vi.fn(() => new Promise<{ handled: false }>(resolve => {
+      const resolveDefinition = trackMock(vi.fn(() => new Promise<{ handled: false }>(resolve => {
         completions.push(() => resolve({ handled: false }));
-      }));
+      })));
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-        onDiagnosticsChanged: vi.fn(),
+        diagnosticsStateFor: trackMock(vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 }))),
+        onDiagnosticsChanged: trackMock(vi.fn()),
         canvasSourceDefinitionFor: resolveDefinition
       };
       setup(false, editor, [doc]);
@@ -22870,9 +22901,9 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const document = documentFor("/tmp/source-definition-local.nui", "file:///tmp/source-definition-local.nui", source);
     const editor = editorFor(document);
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-      onDiagnosticsChanged: vi.fn(),
-      canvasSourceDefinitionFor: vi.fn().mockResolvedValue({ handled: false })
+      diagnosticsStateFor: trackMock(vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 }))),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      canvasSourceDefinitionFor: trackMock(vi.fn()).mockResolvedValue({ handled: false })
     };
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
@@ -22905,9 +22936,9 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const document = documentFor("/tmp/source-definition-owned-no-target.nui", "file:///tmp/source-definition-owned-no-target.nui", source);
     const editor = editorFor(document);
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-      onDiagnosticsChanged: vi.fn(),
-      canvasSourceDefinitionFor: vi.fn().mockResolvedValue({ handled: true, value: undefined })
+      diagnosticsStateFor: trackMock(vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 }))),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      canvasSourceDefinitionFor: trackMock(vi.fn()).mockResolvedValue({ handled: true, value: undefined })
     };
     setup(false, editor, [document]);
     const panel = openPanelFor(editor);
@@ -22944,9 +22975,9 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const graphRuntimeId = "graph-compiled-runtime-A";
     const definitionFrom = source.indexOf("A =");
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-      onDiagnosticsChanged: vi.fn(),
-      canvasSourceDefinitionFor: vi.fn().mockResolvedValue({
+      diagnosticsStateFor: trackMock(vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 }))),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      canvasSourceDefinitionFor: trackMock(vi.fn()).mockResolvedValue({
         handled: true,
         value: {
           targetUri: document.uri,
@@ -22995,11 +23026,11 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const document = documentFor("/tmp/canvas-caller.nui", "file:///tmp/canvas-caller.nui", source);
     const editor = editorFor(document);
     const from = source.indexOf("Panel");
-    const revalidate = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(state !== "stale dependency");
+    const revalidate = trackMock(vi.fn()).mockResolvedValueOnce(true).mockResolvedValue(state !== "stale dependency");
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 })),
-      onDiagnosticsChanged: vi.fn(),
-      canvasSourceDefinitionFor: vi.fn().mockResolvedValue({
+      diagnosticsStateFor: trackMock(vi.fn(() => ({ status: "current", owner: "local", documentVersion: 1, rootGeneration: 1 }))),
+      onDiagnosticsChanged: trackMock(vi.fn()),
+      canvasSourceDefinitionFor: trackMock(vi.fn()).mockResolvedValue({
         handled: true,
         value: {
           targetUri: document.uri,
@@ -23064,12 +23095,12 @@ describe("VS Code explicit Canvas navigation lifecycle", () => {
     const native = doc as unknown as vscode.TextDocument;
     const host = createVscodeModuleMultiDocumentHost();
     const register = canvasFreePointFeature.registerVscodeCanvasFreePointAtPointerFeature;
-    const authoring = vi.fn();
-    const registerSpy = vi.spyOn(canvasFreePointFeature, "registerVscodeCanvasFreePointAtPointerFeature")
+    const authoring = trackMock(vi.fn());
+    const registerSpy = trackMock(vi.spyOn(canvasFreePointFeature, "registerVscodeCanvasFreePointAtPointerFeature"))
       .mockImplementation((...args) => {
         const feature = register(...args);
         const setPosition = feature.setExplicitSourceAuthoringPosition.bind(feature);
-        vi.spyOn(feature, "setExplicitSourceAuthoringPosition").mockImplementation((...input) => {
+        trackMock(vi.spyOn(feature, "setExplicitSourceAuthoringPosition")).mockImplementation((...input) => {
           authoring(...input);
           return setPosition(...input);
         });
@@ -23489,8 +23520,8 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     ].join("\n");
     const document = documentFor("/tmp/duplicate-typo-diagnostics.nui", "file:///tmp/duplicate-typo-diagnostics.nui", source);
     const host = {
-      diagnosticsStateFor: vi.fn(() => null),
-      onDiagnosticsChanged: vi.fn()
+      diagnosticsStateFor: trackMock(vi.fn(() => null)),
+      onDiagnosticsChanged: trackMock(vi.fn())
     };
     mocks.multiDocumentHost = host;
     setup(false, null, [document]);
@@ -23594,8 +23625,8 @@ describe("VS Code compiler diagnostics lifecycle", () => {
       rootGeneration: 1
     };
     const host = {
-      diagnosticsStateFor: vi.fn((document: TestDocument) => document === root ? diagnosticState : localState),
-      onDiagnosticsChanged: vi.fn()
+      diagnosticsStateFor: trackMock(vi.fn((document: TestDocument) => document === root ? diagnosticState : localState)),
+      onDiagnosticsChanged: trackMock(vi.fn())
     };
     mocks.multiDocumentHost = host;
     setup(false, null, [root, dependency]);
@@ -23639,8 +23670,8 @@ describe("VS Code compiler diagnostics lifecycle", () => {
       mocks.displayLanguage = locale;
       mocks.useRealCanonicalUris = true;
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn((document: TestDocument) => host.diagnosticsStateFor(document as unknown as vscode.TextDocument)),
-        onDiagnosticsChanged: vi.fn()
+        diagnosticsStateFor: trackMock(vi.fn((document: TestDocument) => host.diagnosticsStateFor(document as unknown as vscode.TextDocument))),
+        onDiagnosticsChanged: trackMock(vi.fn())
       };
       context = setup(false, editorFor(root), [root], undefined, () => host.start());
       await vi.waitFor(() => expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "current", owner: "multi-document" }));
@@ -23700,8 +23731,8 @@ describe("VS Code compiler diagnostics lifecycle", () => {
       ]);
       expect(await readFile(openedPath, "utf8")).toBe(source);
       mocks.multiDocumentHost = {
-        diagnosticsStateFor: vi.fn((document: TestDocument) => host.diagnosticsStateFor(document as unknown as vscode.TextDocument)),
-        onDiagnosticsChanged: vi.fn()
+        diagnosticsStateFor: trackMock(vi.fn((document: TestDocument) => host.diagnosticsStateFor(document as unknown as vscode.TextDocument))),
+        onDiagnosticsChanged: trackMock(vi.fn())
       };
       context = setup(false, editor, [root], undefined, () => host.start());
       const byUri = collectionFor().entries;
@@ -23834,8 +23865,8 @@ describe("VS Code compiler diagnostics lifecycle", () => {
     const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn((document: TestDocument) => host.diagnosticsStateFor(document as unknown as import("vscode").TextDocument)),
-      onDiagnosticsChanged: vi.fn()
+      diagnosticsStateFor: trackMock(vi.fn((document: TestDocument) => host.diagnosticsStateFor(document as unknown as import("vscode").TextDocument))),
+      onDiagnosticsChanged: trackMock(vi.fn())
     };
     let context: ReturnType<typeof contextFor> | undefined;
 
@@ -24224,9 +24255,9 @@ describe("VS Code Canvas theme warning lifecycle", () => {
       expect(rootState.snapshot.graph.dependencyFingerprints.get(labelId)).toBe(beforeFingerprint);
       expect(unrelatedState.snapshot.graph.dependencyFingerprints.has(labelId)).toBe(false);
 
-      const changes = vi.spyOn(lifecycle, "savedFileChanged");
-      const retire = vi.spyOn(lifecycle, "retireRootStates");
-      const activateSavedRoot = vi.spyOn(lifecycle, "activateRoot");
+      const changes = trackMock(vi.spyOn(lifecycle, "savedFileChanged"));
+      const retire = trackMock(vi.spyOn(lifecycle, "retireRootStates"));
+      const activateSavedRoot = trackMock(vi.spyOn(lifecycle, "activateRoot"));
       const notify = mocks.savedFileWatchers.at(-1)?.change;
       if (!notify) throw new Error("Expected saved file change watcher");
       const notifyAndGetSettlement = (call: number): Promise<void> => {
@@ -24257,7 +24288,7 @@ describe("VS Code Canvas theme warning lifecycle", () => {
         capturedRead = resolve;
         rejectRead = reject;
       });
-      vi.spyOn(lifecycle, "readSavedSnapshot").mockImplementationOnce(async uri => {
+      trackMock(vi.spyOn(lifecycle, "readSavedSnapshot")).mockImplementationOnce(async uri => {
         try {
           const snapshot = await readSavedSnapshot(uri);
           capturedRead(snapshot);
@@ -24423,7 +24454,7 @@ describe("VS Code native completion lifecycle", () => {
       "file:///tmp/completion.nui",
       "nui 1\nconst value: number = ab"
     );
-    const fromSource = vi.spyOn(AutomationDocument, "fromSource");
+    const fromSource = trackMock(vi.spyOn(AutomationDocument, "fromSource"));
     setup(false, null, [document]);
     const registration = mocks.completionRegistrations[0]!;
     const provider = registration.provider as {
@@ -24473,7 +24504,7 @@ describe("VS Code native structural folding lifecycle", () => {
     const sourceB = "// one\n// two\n";
     const documentA = documentFor("/tmp/folding-a.nui", "file:///tmp/folding-a.nui", sourceA);
     const documentB = documentFor("/tmp/folding-b.nui", "file:///tmp/folding-b.nui", sourceB);
-    const fromSource = vi.spyOn(AutomationDocument, "fromSource");
+    const fromSource = trackMock(vi.spyOn(AutomationDocument, "fromSource"));
     setup(false, null, [documentA, documentB]);
     const provider = mocks.foldingRegistrations[0]!.provider as {
       provideFoldingRanges: (document: TestDocument) => Array<{ start: number; end: number; kind?: unknown }>;
@@ -24521,7 +24552,7 @@ describe("VS Code native document symbol lifecycle", () => {
     const provider = mocks.documentSymbolRegistrations[0]!.provider as {
       invalidateDocument: (document: TestDocument) => void;
     };
-    const invalidateDocument = vi.spyOn(provider, "invalidateDocument");
+    const invalidateDocument = trackMock(vi.spyOn(provider, "invalidateDocument"));
     const document = documentFor("/tmp/closed-symbols.nui", "file:///tmp/closed-symbols.nui", "nui 1\n");
 
     emitDocumentClose(document);
@@ -24781,7 +24812,7 @@ describe("VS Code native definition lifecycle", () => {
       "point B = offset(from: A, dx: 1, dy: 0)"
     ].join("\n");
     const document = documentFor("/tmp/definition.nui", "file:///tmp/definition.nui", source);
-    const fromSource = vi.spyOn(AutomationDocument, "fromSource");
+    const fromSource = trackMock(vi.spyOn(AutomationDocument, "fromSource"));
     setup(false, null, [document]);
     const registration = mocks.definitionRegistrations[0]!;
     const provider = registration.provider as {
@@ -24823,7 +24854,7 @@ describe("VS Code native rename lifecycle", () => {
       "point B = offset(from: A, dx: 1, dy: 0)"
     ].join("\n");
     const document = documentFor("/tmp/rename.nui", "file:///tmp/rename.nui", source);
-    const fromSource = vi.spyOn(AutomationDocument, "fromSource");
+    const fromSource = trackMock(vi.spyOn(AutomationDocument, "fromSource"));
     setup(false, null, [document]);
     const registration = mocks.renameRegistrations[0]!;
     const provider = registration.provider as {
@@ -25044,7 +25075,7 @@ it("#1838 production Source composition: ordinary traffic does not query spellin
   const hostModule = await import("./multiDocumentHost");
   const original = VscodeMultiDocumentHost.prototype.captureReferenceSpellingPublication;
   let spellingPeeks = 0;
-  const hostPeek = vi.spyOn(VscodeMultiDocumentHost.prototype, "captureReferenceSpellingPublication")
+  const hostPeek = trackMock(vi.spyOn(VscodeMultiDocumentHost.prototype, "captureReferenceSpellingPublication"))
     .mockImplementation(function (this: VscodeMultiDocumentHost, candidate, rawSource) {
       spellingPeeks += 1;
       return original.call(this, candidate, rawSource);
@@ -25282,14 +25313,14 @@ const observeReferenceSpellingWork = (host: VscodeMultiDocumentHost) => {
   // Only capture for the exact spelling publication is counted here;
   // the ordinary diagnostics owner remains available to other consumers.
   const capture = host.captureReferenceSpellingPublication.bind(host);
-  const authority = vi.spyOn(host, "captureReferenceSpellingPublication").mockImplementation((document, raw) => {
+  const authority = trackMock(vi.spyOn(host, "captureReferenceSpellingPublication")).mockImplementation((document, raw) => {
     const work = context.getStore();
     if (work) work.authorityReads++;
     return capture(document, raw);
   });
   const originalVerify = host.verifySavedPickGraph.bind(host);
   let afterProof: (() => void) | undefined;
-  const verify = vi.spyOn(host, "verifySavedPickGraph").mockImplementation(async (...args) => {
+  const verify = trackMock(vi.spyOn(host, "verifySavedPickGraph")).mockImplementation(async (...args) => {
     context.getStore()?.proofOrder.push("start");
     try {
       const guarded = await originalVerify(...args);
@@ -25301,13 +25332,13 @@ const observeReferenceSpellingWork = (host: VscodeMultiDocumentHost) => {
     finally { context.getStore()?.proofOrder.push("done"); }
   });
   const read = host.languageSemanticSnapshotFor.bind(host);
-  const semantic = vi.spyOn(host, "languageSemanticSnapshotFor").mockImplementation((...args) => {
+  const semantic = trackMock(vi.spyOn(host, "languageSemanticSnapshotFor")).mockImplementation((...args) => {
     const work = context.getStore();
     if (work) work.semanticReads++;
     return read(...args);
   });
   const evaluate = NuiRuntimeEvaluationService.prototype.evaluateCurrent;
-  const runtime = vi.spyOn(NuiRuntimeEvaluationService.prototype, "evaluateCurrent").mockImplementation(function (
+  const runtime = trackMock(vi.spyOn(NuiRuntimeEvaluationService.prototype, "evaluateCurrent")).mockImplementation(function (
     this: NuiRuntimeEvaluationService, ...args
   ) {
     const work = context.getStore();
@@ -25406,7 +25437,7 @@ it.each([
           expect(host.diagnosticsStateFor(native)).toEqual(current);
           break;
         case "pending observation":
-          externalSpy = vi.spyOn(host, "hasPendingSavedPickGraphObservation").mockReturnValue(true);
+          externalSpy = trackMock(vi.spyOn(host, "hasPendingSavedPickGraphObservation")).mockReturnValue(true);
           break;
         case "caret drift":
           observe.afterProof(() => { editor.selection.active = doc.positionAt(caret + 1); });
@@ -25421,7 +25452,7 @@ it.each([
           // The real guard has already succeeded. An observation becomes
           // pending before the command can use the retained guard.
           observe.afterProof(() => {
-            externalSpy = vi.spyOn(host, "hasPendingSavedPickGraphObservation").mockReturnValue(true);
+            externalSpy = trackMock(vi.spyOn(host, "hasPendingSavedPickGraphObservation")).mockReturnValue(true);
           });
           break;
       }
@@ -25793,7 +25824,7 @@ const observeFindUnusedCommandWork = (host: VscodeMultiDocumentHost) => {
   const graph = observeVscodeMultiDocumentGraphPhases(event => { if (event.name === "graphBuildStarted") count("graph"); });
   const original = host.isSavedGraphSnapshotCurrent.bind(host);
   let failNextSavedProof = false;
-  const saved = vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementation((...args) => {
+  const saved = trackMock(vi.spyOn(host, "isSavedGraphSnapshotCurrent")).mockImplementation((...args) => {
     count("saved");
     if (failNextSavedProof && context.getStore()) {
       failNextSavedProof = false;
@@ -25837,10 +25868,10 @@ it.each([
   const drawingContext = new Proxy({ measureText: (value: string) => ({ width: value.length * 6 }) }, {
     get: (target, key) => Reflect.get(target, key) ?? (() => undefined), set: () => true
   }) as unknown as CanvasRenderingContext2D;
-  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(drawingContext);
-  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+  const context = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(drawingContext);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
     x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
   } as DOMRect);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -26050,7 +26081,7 @@ it.each([
     }
     const { compiled } = current.snapshot;
     const observeCommand = observeFindUnusedCommandWork(host);
-    const diagnostics = vi.spyOn(host, "diagnosticsStateFor");
+    const diagnostics = trackMock(vi.spyOn(host, "diagnosticsStateFor"));
     const expectRefusal = async (reason: string, saved: number, graph = 0) => {
       mocks.showWarningMessage.mockClear();
       resetDslLintCallsForTest();
@@ -26155,7 +26186,7 @@ it.each([
       let injectedFailures = 0;
       // Preserve the exact snapshot and real index. Fault only its traversal
       // of the proven statements, without importing Language Core internals.
-      const traversal = vi.spyOn(compiled.statements, "entries").mockImplementation(() => {
+      const traversal = trackMock(vi.spyOn(compiled.statements, "entries")).mockImplementation(() => {
         if (injectedFailures === 0 && /createDslSemanticOccurrenceIndex/.test(new Error().stack ?? "")) {
           injectedFailures++;
           throw new Error("test: occurrence index traversal unavailable");
@@ -26223,10 +26254,10 @@ it("#2038 settles cold imported bare-Missing Canvas progress and draws on repair
   const drawingContext = new Proxy({ measureText: (value: string) => ({ width: value.length * 6 }) }, {
     get: (target, key) => Reflect.get(target, key) ?? (() => undefined), set: () => true
   }) as unknown as CanvasRenderingContext2D;
-  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(drawingContext);
-  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+  const context = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(drawingContext);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
     x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
   } as DOMRect);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -26581,7 +26612,7 @@ it("#1918 rejects superseded inspections and removes warnings when saved graph a
 
     let finish!: (valid: boolean) => void;
     const gate = new Promise<boolean>(resolve => { finish = resolve; });
-    const savedProof = vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementationOnce(() => gate);
+    const savedProof = trackMock(vi.spyOn(host, "isSavedGraphSnapshotCurrent")).mockImplementationOnce(() => gate);
     const older = inspect();
     expect(savedProof).toHaveBeenCalledTimes(1);
     await inspect();
@@ -26620,7 +26651,7 @@ it("#1918 rejects superseded inspections and removes warnings when saved graph a
       status: "current", owner: "multi-document", snapshot: { diagnostics: [] }
     }));
     const checkSaved = host.isSavedGraphSnapshotCurrent.bind(host);
-    const lateProof = vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args) => {
+    const lateProof = trackMock(vi.spyOn(host, "isSavedGraphSnapshotCurrent")).mockImplementationOnce(async (...args) => {
       const current = await checkSaved(...args);
       expect(current).toBe(true);
       await writeFile(library, dependency.replace("Public", "RenamedAgain"));
@@ -26705,10 +26736,10 @@ it.each(["normal-only", "main-only", "normal-first", "main-first", "two-importer
         readSavedSnapshot(uri: vscode.Uri): Promise<{ normalizedSource: string; savedSourceFingerprint: string }>;
         notifyDiagnosticsChanged(uri: string): void;
       };
-      const activateRoot = vi.spyOn(lifecycle, "activateRoot");
-      const refreshRoots = vi.spyOn(lifecycle, "refreshRootsContaining");
-      const savedFileChanged = vi.spyOn(lifecycle, "savedFileChanged");
-      const readSavedSnapshot = vi.spyOn(lifecycle, "readSavedSnapshot");
+      const activateRoot = trackMock(vi.spyOn(lifecycle, "activateRoot"));
+      const refreshRoots = trackMock(vi.spyOn(lifecycle, "refreshRootsContaining"));
+      const savedFileChanged = trackMock(vi.spyOn(lifecycle, "savedFileChanged"));
+      const readSavedSnapshot = trackMock(vi.spyOn(lifecycle, "readSavedSnapshot"));
       const current = (doc: TestDocument, source: string) => {
         const state = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
         if (state.status !== "current" || state.owner !== "multi-document") {
@@ -26723,7 +26754,7 @@ it.each(["normal-only", "main-only", "normal-first", "main-first", "two-importer
       };
       const publications: Array<{ root: string; snapshot: unknown; keys: string[] }> = [];
       const notify = lifecycle.notifyDiagnosticsChanged.bind(lifecycle);
-      const notifications = vi.spyOn(lifecycle, "notifyDiagnosticsChanged").mockImplementation(uri => {
+      const notifications = trackMock(vi.spyOn(lifecycle, "notifyDiagnosticsChanged")).mockImplementation(uri => {
         const priorWrites = collection.set.mock.calls.length;
         notify(uri);
         const doc = mocks.textDocuments.find(candidate => candidate.uri.toString() === uri);
@@ -26908,7 +26939,7 @@ it.each(["A→B→A", "close/reopen", "another Source", "disposal", "unchanged r
       }
       const proof = host.isSavedGraphSnapshotCurrent.bind(host);
       const gated = new Promise<boolean>(resolve => { release = resolve; });
-      const spy = vi.spyOn(host, "isSavedGraphSnapshotCurrent")
+      const spy = trackMock(vi.spyOn(host, "isSavedGraphSnapshotCurrent"))
         .mockImplementationOnce(proof)
         .mockImplementationOnce(() => gated);
       older = Promise.resolve(inspect());
@@ -27282,7 +27313,7 @@ it.each([
   const editor = editorFor(document);
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-  const evaluation = vi.fn(rust.evaluateInput);
+  const evaluation = trackMock(vi.fn(rust.evaluateInput));
   const commandContext = new AsyncLocalStorage<boolean>();
   // Counts cover the whole production event surface, not just command-origin
   // traffic. Attribute synchronous reads and async transport separately.
@@ -27293,7 +27324,7 @@ it.each([
   observationInstrumentation.evaluationInspection = operation => count(operation, true);
   const graph = observeVscodeMultiDocumentGraphPhases(() => count("graph"));
   const diagnosticsStateFor = VscodeMultiDocumentHost.prototype.diagnosticsStateFor;
-  const stateSpy = vi.spyOn(VscodeMultiDocumentHost.prototype, "diagnosticsStateFor")
+  const stateSpy = trackMock(vi.spyOn(VscodeMultiDocumentHost.prototype, "diagnosticsStateFor"))
     .mockImplementation(function (this: VscodeMultiDocumentHost, candidate) {
       count("Host peek");
       return diagnosticsStateFor.call(this, candidate);
@@ -27309,11 +27340,11 @@ it.each([
       const active = entry as ReturnType<typeof createLanguageAnalysisSession>;
       const snapshot = active.runtimeEvaluationSnapshot.bind(active);
       const replace = active.replaceSource.bind(active);
-      vi.spyOn(active, "runtimeEvaluationSnapshot").mockImplementation(() => {
+      trackMock(vi.spyOn(active, "runtimeEvaluationSnapshot")).mockImplementation(() => {
         count("compiler snapshot");
         return snapshot();
       });
-      vi.spyOn(active, "replaceSource").mockImplementation((text) => {
+      trackMock(vi.spyOn(active, "replaceSource")).mockImplementation((text) => {
         count("compile/update");
         return replace(text);
       });
@@ -27328,9 +27359,9 @@ it.each([
     observeRuntime: (service, site) => {
       const fromFeature = provenance(site);
       count("runtime factory", fromFeature);
-      if (fromFeature) runtimeDisposals.push(vi.spyOn(service, "dispose"));
+      if (fromFeature) runtimeDisposals.push(trackMock(vi.spyOn(service, "dispose")));
       const evaluate = service.evaluateCurrent.bind(service);
-      vi.spyOn(service, "evaluateCurrent").mockImplementation(request => {
+      trackMock(vi.spyOn(service, "evaluateCurrent")).mockImplementation(request => {
         (fromFeature ? runtimeCalls : ambientRuntimeCalls).push(request.documentKey);
         return evaluate(request);
       });
@@ -27345,7 +27376,7 @@ it.each([
     };
     mocks.createEvaluationResultPicker = () => {
       const picker = {
-        items: [] as readonly vscode.QuickPickItem[], show: vi.fn(), hide: vi.fn(), dispose: vi.fn(),
+        items: [] as readonly vscode.QuickPickItem[], show: trackMock(vi.fn()), hide: trackMock(vi.fn()), dispose: trackMock(vi.fn()),
         onDidAccept: disposableListener, onDidHide: disposableListener
       };
       pickers.push(picker);
@@ -27556,7 +27587,7 @@ it("#2167 wires the actual saved graph to the native picker and real Rust; rejec
   const editor = editorFor(document);
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-  const requests = vi.fn(rust.evaluateInput);
+  const requests = trackMock(vi.fn(rust.evaluateInput));
   let corrupt = false;
   let driftWhileEvaluating = false;
   const pickers: Array<{ items: readonly vscode.QuickPickItem[]; selectedItems: readonly vscode.QuickPickItem[];
@@ -27580,7 +27611,7 @@ it("#2167 wires the actual saved graph to the native picker and real Rust; rejec
         items: [] as readonly vscode.QuickPickItem[],
         selectedItems: [] as readonly vscode.QuickPickItem[],
         accept: undefined as (() => unknown) | undefined,
-        show: vi.fn(), hide: vi.fn(), dispose: vi.fn(),
+        show: trackMock(vi.fn()), hide: trackMock(vi.fn()), dispose: trackMock(vi.fn()),
         onDidAccept: (listener: () => unknown) => { picker.accept = listener; return disposable(); },
         onDidHide: () => disposable()
       };
@@ -27674,7 +27705,7 @@ it("#1950 consumes real ordered Rust execution histories and preserves nested sh
   expect(input.rustEligible).toBe(true);
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const client = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-  const transport = vi.fn(client.evaluateInput);
+  const transport = trackMock(vi.fn(client.evaluateInput));
   try {
     const result = await evaluatePreparedRust(input, transport);
     expect(transport).toHaveBeenCalledTimes(1);
@@ -28061,7 +28092,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
   const editor = editorFor(document);
   const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
   const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-  const requests = vi.fn(rust.evaluateInput);
+  const requests = trackMock(vi.fn(rust.evaluateInput));
   let corruption: "duplicate" | "missing" | "null-geometry" | "line-angle" | undefined;
   const pickers: Array<{ items: readonly vscode.QuickPickItem[]; selectedItems: readonly vscode.QuickPickItem[];
     accept?: () => unknown }> = [];
@@ -28090,7 +28121,7 @@ it("#2171 shows only the selected public scalar or authored argument through nat
     };
     mocks.createEvaluationResultPicker = () => {
       const picker = { items: [] as readonly vscode.QuickPickItem[], selectedItems: [] as readonly vscode.QuickPickItem[],
-        accept: undefined as (() => unknown) | undefined, show: vi.fn(), hide: vi.fn(), dispose: vi.fn(),
+        accept: undefined as (() => unknown) | undefined, show: trackMock(vi.fn()), hide: trackMock(vi.fn()), dispose: trackMock(vi.fn()),
         onDidAccept: (listener: () => unknown) => { picker.accept = listener; return disposable(); }, onDidHide: () => disposable() };
       pickers.push(picker);
       return picker as unknown as vscode.QuickPick<vscode.QuickPickItem>;
@@ -28387,7 +28418,7 @@ it.each(["round trip", "pending dependency"] as const)(
   const graphPhases = observeVscodeMultiDocumentGraphPhases(event => {
     if (event.name === "graphBuildStarted") graphBuilds += 1;
   });
-  const readSavedFile = vi.spyOn(vscode.workspace.fs, "readFile");
+  const readSavedFile = trackMock(vi.spyOn(vscode.workspace.fs, "readFile"));
   setDslCompilerEntryObserverForTest(() => { compileCount += 1; });
   try {
     await writeFile(path, source);
@@ -28428,10 +28459,10 @@ it.each(["round trip", "pending dependency"] as const)(
     if (scenario === "pending dependency") {
       const current = host.diagnosticsStateFor(native);
       if (current.status !== "current" || current.owner !== "multi-document") throw new Error("Expected settled graph");
-      const savedFileChanged = vi.spyOn(
+      const savedFileChanged = trackMock(vi.spyOn(
         host as unknown as { savedFileChanged(uri: vscode.Uri, kind: "change"): Promise<void> },
         "savedFileChanged"
-      );
+      ));
       await writeFile(libraryPath, "nui 1\nexport module Marker(Base: point) {\n  point Other = coordinate(x: Base#x, y: Base#y)\n  export { Other: Other }\n}\n");
       let release!: () => void;
       const gate = new Promise<void>(resolve => { release = resolve; });
@@ -28536,7 +28567,7 @@ it.each([
   const graphAuthority = scenario.startsWith("graph ") ? {
     rootDocumentId: String(canonicalVscodeDocumentId(a.uri as vscode.Uri)), graphRevision: 11
   } : undefined;
-  const graphCheck = vi.fn().mockResolvedValue(false);
+  const graphCheck = trackMock(vi.fn()).mockResolvedValue(false);
   if (graphAuthority) {
     if (scenario === "graph stale after reveal") graphCheck.mockResolvedValueOnce(true);
     if (scenario === "graph recheck Source ABA") {
@@ -28551,7 +28582,7 @@ it.each([
       });
     }
     mocks.multiDocumentHost = {
-      diagnosticsStateFor: vi.fn(), onDiagnosticsChanged: vi.fn(), isCanvasGraphCommitAuthorityCurrent: graphCheck
+      diagnosticsStateFor: trackMock(vi.fn()), onDiagnosticsChanged: trackMock(vi.fn()), isCanvasGraphCommitAuthorityCurrent: graphCheck
     };
   }
   mocks.visibleTextEditors = scenario === "already visible" ? [editorA] : [editorB];
@@ -28765,15 +28796,15 @@ it.each((["unchanged", "changed", "superseded", "pending-reopen", "settled-reope
         rebuildRoot(document: vscode.TextDocument, state: unknown, request: unknown): Promise<void>;
         retireRootStates(rootIds: readonly string[]): void;
       };
-      const processObservation = vi.spyOn(lifecycle, "savedFileChanged");
+      const processObservation = trackMock(vi.spyOn(lifecycle, "savedFileChanged"));
       const originalActivate = lifecycle.activateRoot.bind(lifecycle);
-      const activate = vi.spyOn(lifecycle, "activateRoot");
+      const activate = trackMock(vi.spyOn(lifecycle, "activateRoot"));
       const readActual = lifecycle.readSavedSnapshot.bind(lifecycle);
       let heldOnce = false;
       const hold = new Promise<void>(resolve => { release = resolve; });
       let captured!: () => void;
       const bytesObserved = new Promise<void>(resolve => { captured = resolve; });
-      const read = vi.spyOn(lifecycle, "readSavedSnapshot").mockImplementation(async uri => {
+      const read = trackMock(vi.spyOn(lifecycle, "readSavedSnapshot")).mockImplementation(async uri => {
         const snapshot = await readActual(uri);
         if (!heldOnce && uri.toString() === normalUri) {
           heldOnce = true;
@@ -28817,7 +28848,7 @@ it.each((["unchanged", "changed", "superseded", "pending-reopen", "settled-reope
         return Reflect.apply(deleteRows, collection, [uri]);
       });
       const retireOriginal = lifecycle.retireRootStates.bind(lifecycle);
-      const retire = vi.spyOn(lifecycle, "retireRootStates").mockImplementation(ids => {
+      const retire = trackMock(vi.spyOn(lifecycle, "retireRootStates")).mockImplementation(ids => {
         retireOriginal(ids);
         if (ids.includes(doc.uri.toString())) capture("retired");
       });
@@ -28898,7 +28929,7 @@ it.each((["unchanged", "changed", "superseded", "pending-reopen", "settled-reope
         const holdBuild = new Promise<void>(resolve => { releaseBuild = resolve; });
         let entered!: () => void;
         const buildStarted = new Promise<void>(resolve => { entered = resolve; });
-        const rebuild = vi.spyOn(lifecycle, "rebuildRoot").mockImplementation(async (document, state, request) => {
+        const rebuild = trackMock(vi.spyOn(lifecycle, "rebuildRoot")).mockImplementation(async (document, state, request) => {
           if (document === reopenTarget) {
             entered();
             await holdBuild;
@@ -28909,7 +28940,7 @@ it.each((["unchanged", "changed", "superseded", "pending-reopen", "settled-reope
         // their real saved candidate installed through both tested boundaries.
         const refreshActual = lifecycle.refreshRootsContaining.bind(lifecycle);
         const holdRefresh = new Promise<void>(resolve => { releaseRefresh = resolve; });
-        const refresh = vi.spyOn(lifecycle, "refreshRootsContaining").mockImplementation(async (id, exclude) => {
+        const refresh = trackMock(vi.spyOn(lifecycle, "refreshRootsContaining")).mockImplementation(async (id, exclude) => {
           if (id === normalUri && exclude === undefined) await holdRefresh;
           return refreshActual(id, exclude);
         });
@@ -29109,8 +29140,8 @@ it("#2350 Problems authority moves canonical saved rows to the live alias and ne
       activateRoot(document: vscode.TextDocument): Promise<void>;
       refreshRootsContaining(documentId: string, exclude?: string): Promise<void>;
     };
-    const activate = vi.spyOn(lifecycle, "activateRoot");
-    const refresh = vi.spyOn(lifecycle, "refreshRootsContaining");
+    const activate = trackMock(vi.spyOn(lifecycle, "activateRoot"));
+    const refresh = trackMock(vi.spyOn(lifecycle, "refreshRootsContaining"));
     const opened = async (document: TestDocument) => {
       const start = activate.mock.calls.length;
       const rebuild = refresh.mock.calls.length;
@@ -29189,9 +29220,9 @@ it("#2351 publishes an example-only unused alias only while its own document is 
       refreshRootsContaining(documentId: string, exclude?: string): Promise<void>;
       savedFileChanged(uri: vscode.Uri, kind: "change" | "delete"): Promise<void>;
     };
-    const activate = vi.spyOn(lifecycle, "activateRoot");
-    const refresh = vi.spyOn(lifecycle, "refreshRootsContaining");
-    const save = vi.spyOn(lifecycle, "savedFileChanged");
+    const activate = trackMock(vi.spyOn(lifecycle, "activateRoot"));
+    const refresh = trackMock(vi.spyOn(lifecycle, "refreshRootsContaining"));
+    const save = trackMock(vi.spyOn(lifecycle, "savedFileChanged"));
     try {
       mocks.textDocuments = [peer, root];
       emitDocumentOpen(root);
@@ -29335,16 +29366,16 @@ it("#2350 Problems authority preserves ordinary and explicit rows during automat
     const hold = new Promise<void>(resolve => { release = resolve; });
     let captured!: () => void;
     const bytesObserved = new Promise<void>(resolve => { captured = resolve; });
-    const saved = vi.spyOn(lifecycle, "readSavedSnapshot").mockImplementationOnce(async uri => {
+    const saved = trackMock(vi.spyOn(lifecycle, "readSavedSnapshot")).mockImplementationOnce(async uri => {
       const snapshot = await readSaved(uri);
       captured();
       await hold;
       return snapshot;
     });
-    const changes = vi.spyOn(lifecycle, "savedFileChanged");
-    const activate = vi.spyOn(lifecycle, "activateRoot");
-    const expensiveProof = vi.spyOn(host, "isSavedGraphSnapshotCurrent");
-    const ordinaryAuthority = vi.spyOn(host, "diagnosticsStateFor");
+    const changes = trackMock(vi.spyOn(lifecycle, "savedFileChanged"));
+    const activate = trackMock(vi.spyOn(lifecycle, "activateRoot"));
+    const expensiveProof = trackMock(vi.spyOn(host, "isSavedGraphSnapshotCurrent"));
+    const ordinaryAuthority = trackMock(vi.spyOn(host, "diagnosticsStateFor"));
     const fromWrite = collection.set.mock.calls.length;
     const uri = testUri(leafUri, leafPath, "file");
     mocks.savedFileWatchers[0]!.change!(uri);
@@ -30034,7 +30065,7 @@ it.each(["new graph", "silent saved change", "silent saved deletion", "anchor dr
       const doc = documentFor(path, `file://${path}`, source);
       doc.languageId = "nui";
       const read = doc.getText;
-      doc.getText = vi.fn((range?: vscode.Range) => range ? read().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : read());
+      doc.getText = trackMock(vi.fn((range?: vscode.Range) => range ? read().slice(doc.offsetAt(range.start), doc.offsetAt(range.end)) : read()));
       const offset = source.lastIndexOf("::A") + "::A".length;
       const at = doc.positionAt(offset);
       const editor = editorFor(doc);
@@ -30056,7 +30087,7 @@ it.each(["new graph", "silent saved change", "silent saved deletion", "anchor dr
         diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: undefined
       }, {isCancellationRequested: cancelled} as vscode.CancellationToken) as vscode.CodeAction[]).filter(a =>
         a.command?.command === "nuinuiCAD.shortenReference");
-      const io = vi.spyOn(realpathSync, "native");
+      const io = trackMock(vi.spyOn(realpathSync, "native"));
       const observe = observeReferenceSpellingWork(host);
       try {
         expect(listing(true)).toEqual([]);
@@ -30851,7 +30882,7 @@ describe("#2565 registered Move to Another Group", () => {
         }
         const actionMove = expect.objectContaining({ command: expect.objectContaining({ command:"nuinuiCAD.moveElementToGroup" }) });
         const provider = mocks.codeActionRegistrations.find(reg => reg.providedCodeActionKinds.includes("refactor.move"))?.provider as vscode.CodeActionProvider;
-        const compilerEntries = vi.fn();
+        const compilerEntries = trackMock(vi.fn());
         setDslCompilerEntryObserverForTest(compilerEntries);
         const actions = await Promise.resolve().then(() => provider.provideCodeActions(native, undefined as never,
           { diagnostics: [], triggerKind: vscode.CodeActionTriggerKind.Invoke, only: "refactor.move" as unknown as vscode.CodeActionKind },
@@ -30973,7 +31004,7 @@ describe("#2565 registered Move to Another Group", () => {
           { isCancellationRequested: false } as vscode.CancellationToken
         );
         const move = expect.objectContaining({ command: expect.objectContaining({ command: "nuinuiCAD.moveElementToGroup" }) });
-        const compilerEntries = vi.fn();
+        const compilerEntries = trackMock(vi.fn());
         setDslCompilerEntryObserverForTest(compilerEntries);
         try {
           expect(await list()).toContainEqual(move);
@@ -33381,8 +33412,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const foreign = kind === "parts" || kind === "parts-point" ?
         ["OutsideRail", "Deep1::Deep2::Deep3::DeepRail"] :
         ["Outside", "OutsideRail#end", "Deep1::Deep2::Deep3::DeepPoint", ...(saved ? ["External.ExternalPoint"] : [])];
-      const evaluateCandidate = vi.fn((prepared: Parameters<typeof evaluatePreparedRust>[0]) =>
-        evaluatePreparedRust(prepared, rust.evaluateInput));
+      const evaluateCandidate = trackMock(vi.fn((prepared: Parameters<typeof evaluatePreparedRust>[0]) =>
+        evaluatePreparedRust(prepared, rust.evaluateInput)));
       for (const replacement of foreign) {
         expect(await host.verifyUnassignedReferencePickCompletion(native,
           { range: proof, replacement }, evaluateCandidate)).toBe(false);
@@ -34672,7 +34703,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const startProof = block(), focusProof = block();
       let startEntered = false, focusEntered = false;
       const lookup = host.languageSemanticSnapshotFor.bind(host);
-      const holdLookup = vi.spyOn(host, "languageSemanticSnapshotFor").mockImplementationOnce(async current => {
+      const holdLookup = trackMock(vi.spyOn(host, "languageSemanticSnapshotFor")).mockImplementationOnce(async current => {
         startEntered = true;
         await startProof.pending;
         return lookup(current);
@@ -35420,7 +35451,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const terminal = new Promise<void>((resolve, reject) => {
       const dispose = registration.dispose.bind(registration);
       let ended = false;
-      const observer = vi.spyOn(registration, "dispose").mockImplementation(() => {
+      const observer = trackMock(vi.spyOn(registration, "dispose")).mockImplementation(() => {
         const result = dispose();
         ended = true;
         resolve();
@@ -35613,7 +35644,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       let matchingCompletion = false;
       let verified: boolean | undefined;
       const verify = rig.host.verifyUnassignedReferencePickCompletion.bind(rig.host);
-      const proof = vi.spyOn(rig.host, "verifyUnassignedReferencePickCompletion").mockImplementation(async (...args) => {
+      const proof = trackMock(vi.spyOn(rig.host, "verifyUnassignedReferencePickCompletion")).mockImplementation(async (...args) => {
         matchingCompletion = args[1].range.from === from && args[1].range.to === to && args[1].replacement === "CutEnd";
         try {
           const result = await verify(...args);
@@ -35800,7 +35831,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const terminal = new Promise<{ edits: number; finalVersion: number }>((resolve, reject) => {
           const dispose = registration.dispose.bind(registration);
           let ended = false;
-          const observer = vi.spyOn(registration, "dispose").mockImplementation(() => {
+          const observer = trackMock(vi.spyOn(registration, "dispose")).mockImplementation(() => {
             const disposed = dispose();
             ended = true;
             resolve({ edits: patches.length, finalVersion: doc.version });
@@ -35857,7 +35888,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
       const dispose = registration.dispose.bind(registration);
       let ended = false;
-      const observer = vi.spyOn(registration, "dispose").mockImplementation(() => {
+      const observer = trackMock(vi.spyOn(registration, "dispose")).mockImplementation(() => {
         const disposed = dispose();
         ended = true;
         resolve({ requestId, documentUri, documentVersion,
@@ -36038,12 +36069,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const source = sharedAnchorText();
     const from = textSlotStart(source, "anchor");
     const previousApi = vscodeWebviewApi();
-    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+    const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+    const rect = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
       x: 0, y: 0, top: 0, left: 0, width: 500, height: 400, right: 500, bottom: 400, toJSON: () => ({})
     } as DOMRect);
-    const ctx = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(new Proxy({}, {
+    const ctx = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(new Proxy({}, {
       get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
       set: () => true
     }) as CanvasRenderingContext2D);
@@ -36095,7 +36126,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       try {
         const viewport = mounted.container.querySelector<HTMLDivElement>("[data-canvas-viewport='true']")!;
         expect(viewport).toBeTruthy();
-        Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+        Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
         await flush();
         const authoritative = await vi.waitFor(async () => {
           const snapshot = await rig.host.unassignedReferencePickSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument, rig.proof.to);
@@ -37569,7 +37600,7 @@ describe("#2570 S2b1 registered extend authoring contract", () => {
         return message;
       });
       const snapshot = request.graphSnapshot!;
-      const api = {postMessage: vi.fn()};
+      const api = {postMessage: trackMock(vi.fn())};
       let graphRevision = snapshot.graphRevision;
       const mounted = renderHook(() => useVSCodeReferencePickSession({
         api,
@@ -37866,11 +37897,40 @@ describe("#2570 S2b2 registered mutation contract", () => {
         for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
       };
       const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
-      await receive({ type: "webviewReady" });
-      await vi.waitFor(() => {
-        const s = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
-        expect(s.status).toBe("current");
-      });
+      // Observe settlement of this exact Source, including asynchronous saved
+      // dependency reads and formal-output preparation, before acknowledging it.
+      const sourceVersion = doc.version;
+      const sourceUri = doc.uri.toString();
+      const sourceText = doc.getText();
+      let diagnosticsSubscription: vscode.Disposable | undefined;
+      let stopWaiting: (() => void) | undefined;
+      onTestFinished(() => stopWaiting?.());
+      try {
+        const ready = new Promise<void>((resolve, reject) => {
+          stopWaiting = () => {
+            diagnosticsSubscription?.dispose();
+            diagnosticsSubscription = undefined;
+            reject(new Error("Registered mutation fixture finished before diagnostics settled"));
+          };
+          const observe = () => {
+            const state = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
+            if (doc.version !== sourceVersion || doc.uri.toString() !== sourceUri || doc.getText() !== sourceText) {
+              reject(new Error("Registered mutation fixture Source changed before diagnostics settled"));
+            } else if (state.documentVersion === sourceVersion) {
+              if (state.status === "current") resolve();
+              if (state.status === "unavailable") reject(new Error("Registered mutation fixture diagnostics are unavailable"));
+            }
+          };
+          diagnosticsSubscription = host.onDiagnosticsChanged(uri => {
+            if (uri === sourceUri) observe();
+          });
+          observe();
+        });
+        await Promise.all([ready, receive({ type: "webviewReady" })]);
+      } finally {
+        diagnosticsSubscription?.dispose();
+        stopWaiting = undefined;
+      }
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
@@ -37897,7 +37957,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         await writeFile(library, saved);
         await setupNative(raw, "occupied-line2", "Alt", async ({run, replies, patches, proof, doc, host, rust, emit, undo}) => {
           const nativeDoc = doc as unknown as vscode.TextDocument;
-          const verify = vi.spyOn(host, "verifySavedPickGraph");
+          const verify = trackMock(vi.spyOn(host, "verifySavedPickGraph"));
           await run();
           const started = await vi.waitFor(() => {
             const message = replies().findLast(item => item.type === "referencePickStartRequest");
@@ -39984,16 +40044,16 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
   const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
   const graph = createVscodeModuleMultiDocumentHost(registry, true);
   const previousApi = vscodeWebviewApi();
-  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
     x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
   } as DOMRect);
   const context = new Proxy({}, {
     get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
     set: () => true
   }) as CanvasRenderingContext2D;
-  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context);
+  const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(context);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
   let mounted: ReturnType<typeof render> | undefined;
@@ -40008,7 +40068,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     const doc = documentFor(root, `file://${root}`, source);
     const editor = editorFor(doc);
     doc.languageId = "nui";
-    mocks.evaluateRust = vi.fn(native.evaluateInput);
+    mocks.evaluateRust = trackMock(vi.fn(native.evaluateInput));
     copyTestReferenceRoles.staged = true;
     setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
       ctx.subscriptions.push(registry);
@@ -40149,7 +40209,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
     mounted = render(createElement(VSCodeApp, { api }));
     const viewport = mounted.container.querySelector<HTMLElement>("[data-canvas-viewport='true']")!;
     expect(viewport).toBeTruthy();
-    Object.assign(viewport, { setPointerCapture: vi.fn(), hasPointerCapture: () => false, releasePointerCapture: vi.fn() });
+    Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false, releasePointerCapture: trackMock(vi.fn()) });
     const expectCurrentFrame = () => {
       const publication = toView.findLast(message => message.type === "multiDocumentGraphPublication");
       expect(publication).toMatchObject({ status: "current", documentVersion: doc.version, graph: { valid: true } });
@@ -40549,7 +40609,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
       const a = await expectExternal("A", 10);
       expect(await expectExternal("B", 65)).not.toBe(a);
       const externalSelection = useCadUiStore.getState().selectedElementId;
-      const focusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const focusSpy = trackMock(vi.spyOn(document, "hasFocus")).mockReturnValue(true);
       const hostTab = (active: boolean) => {
         panel!.active = active;
         mocks.activeTabInput = active ? new mocks.TabInputWebview("nuinuiCAD.canvas") : new mocks.TabInputText(doc.uri);
@@ -40584,7 +40644,7 @@ it.each(["root", "same-file Module Example", "#2596 root reveal", "#2598 externa
         // VS Code does not dispatch any Canvas F12 when a webview input
         // has focus. That unhandled key cannot take a place in the FIFO.
         const selector = viewport.querySelector<HTMLInputElement>('input[aria-label="Show layer default"]')!;
-        const blur = vi.fn();
+        const blur = trackMock(vi.fn());
         window.addEventListener("blur", blur);
         try {
           await act(async () => {
@@ -41902,10 +41962,10 @@ describe("#2643 registered Source Value Step on authored drawable boolean fields
           expect(current!.compiled.sourceElementsByStatementIndex.has(index)).toBe(false);
         }
       }
-      const lookup = vi.spyOn(host, "languageSemanticSnapshotFor");
+      const lookup = trackMock(vi.spyOn(host, "languageSemanticSnapshotFor"));
       if (stale) {
         const currentSaved = host.isSavedGraphSnapshotCurrent.bind(host);
-        vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args) => {
+        trackMock(vi.spyOn(host, "isSavedGraphSnapshotCurrent")).mockImplementationOnce(async (...args) => {
           if (stale === "saved") await writeFile(library, savedLibrary.replace("x:12", "x:13"));
           else {
             const moved = doc.positionAt(0);
@@ -41997,10 +42057,10 @@ it.each(["saved external", "same file only"] as const)(
     get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
     set: () => true
   }) as CanvasRenderingContext2D;
-  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context);
-  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+  const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(context);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
     x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
   } as DOMRect);
   let mounted: ReturnType<typeof render> | undefined;
@@ -42013,7 +42073,7 @@ it.each(["saved external", "same file only"] as const)(
     const doc = documentFor(root, `file://${root}`, source);
     const editor = editorFor(doc);
     doc.languageId = "nui";
-    mocks.evaluateRust = vi.fn(native.evaluateInput);
+    mocks.evaluateRust = trackMock(vi.fn(native.evaluateInput));
     copyTestReferenceRoles.staged = true;
     setup(false, editor, [doc], undefined, () => { registry.start(); graph.start(); }, (ctx, focus) => {
       ctx.subscriptions.push(registry);
@@ -42181,10 +42241,10 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
   const drawingContext = new Proxy({ measureText: (value: string) => ({ width: value.length * 6 }) }, {
     get: (target, key) => Reflect.get(target, key) ?? (() => undefined), set: () => true
   }) as unknown as CanvasRenderingContext2D;
-  const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(drawingContext);
-  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(500);
-  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+  const context = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(drawingContext);
+  const width = trackMock(vi.spyOn(HTMLElement.prototype, "clientWidth", "get")).mockReturnValue(500);
+  const height = trackMock(vi.spyOn(HTMLElement.prototype, "clientHeight", "get")).mockReturnValue(400);
+  const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
     x: 0, y: 0, width: 500, height: 400, top: 0, left: 0, right: 500, bottom: 400, toJSON: () => ({})
   } as DOMRect);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -42271,7 +42331,7 @@ it.each(["none", "identity-only", "materialized"] as const)("#2647 opens native 
     await act(drainBridge);
     const viewport = mounted!.container.querySelector<HTMLElement>(".canvas-viewport");
     if (!viewport) throw Error("no Canvas viewport");
-    Object.assign(viewport, { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn(), hasPointerCapture: () => false });
+    Object.assign(viewport, { setPointerCapture: trackMock(vi.fn()), releasePointerCapture: trackMock(vi.fn()), hasPointerCapture: () => false });
     const at = (x: number, y: number) =>
       worldToScreen({ x, y }, { width: 500, height: 400 }, useCadUiStore.getState().canvasViewport);
     const select = async (x: number, y: number) => {
@@ -42752,7 +42812,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
           await writeFile(dependency, savedSource + "// new dependency\n");
           const read = vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
           recheckedDependency = new Promise<void>(resolve => {
-            const spy = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async uri => {
+            const spy = trackMock(vi.spyOn(vscode.workspace.fs, "readFile")).mockImplementation(async uri => {
               const bytes = await read(uri);
               if (uri.fsPath === dependency) resolve();
               return bytes;
@@ -42816,7 +42876,7 @@ describe("#2728 registered F2 for a saved Module Group", () => {
         const read = vscode.workspace.fs.readFile.bind(vscode.workspace.fs);
         const newer = source + "\n// Changed during Rename\n";
         let interrupted = false;
-        const spy = vi.spyOn(vscode.workspace.fs, "readFile").mockImplementation(async uri => {
+        const spy = trackMock(vi.spyOn(vscode.workspace.fs, "readFile")).mockImplementation(async uri => {
           if (!interrupted && uri.fsPath === dependency) {
             interrupted = true;
             if (mode === "stale dependency") await writeFile(dependency, savedSource + "\n// Saved change\n");
@@ -43039,7 +43099,7 @@ describe("#2730 registered Source Value Step for authored offset sides", () => {
       let intercepted = false;
       if (mode.startsWith("stale ")) {
         const current = host.isSavedGraphSnapshotCurrent.bind(host);
-        vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args) => {
+        trackMock(vi.spyOn(host, "isSavedGraphSnapshotCurrent")).mockImplementationOnce(async (...args) => {
           intercepted = true;
           if (mode === "stale saved") await writeFile(dep, lib.replace("20,0", "21,0"));
           else if (mode === "stale Source") publish(source + "// different Source\n");
@@ -43212,7 +43272,7 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
       let intercepted = false;
       if (mode.startsWith("stale ")) {
         const current = host.isSavedGraphSnapshotCurrent.bind(host);
-        vi.spyOn(host, "isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args) => {
+        trackMock(vi.spyOn(host, "isSavedGraphSnapshotCurrent")).mockImplementationOnce(async (...args) => {
           intercepted = true;
           if (mode === "stale saved") await writeFile(dep, lib.replace("20,1", "21,1"));
           else if (mode === "stale Source") publish(source + "// different Source\n");
@@ -43904,7 +43964,7 @@ describe("#2852 registered label anchor Step Value", () => {
       }
       if (mode.startsWith("stale")) {
         const original=host.isSavedGraphSnapshotCurrent.bind(host);
-        vi.spyOn(host,"isSavedGraphSnapshotCurrent").mockImplementationOnce(async (...args)=>{
+        trackMock(vi.spyOn(host,"isSavedGraphSnapshotCurrent")).mockImplementationOnce(async (...args)=>{
           stale=mode;
           if(mode==="stale saved")await writeFile(dep,lib.replace("20, y: 10","21, y: 10"));
           if(mode==="stale source")publish(source+"// edit\r\n");
@@ -44041,7 +44101,7 @@ describe("#2860 registered typed instance completion", () => {
       let changedAfterCapture = false;
       if (mode === "stale source") {
         const original = host.completionSemanticSnapshotFor.bind(host);
-        vi.spyOn(host, "completionSemanticSnapshotFor").mockImplementationOnce(async document => {
+        trackMock(vi.spyOn(host, "completionSemanticSnapshotFor")).mockImplementationOnce(async document => {
           const captured = await original(document);
           updateEditorSource(source + "// drift\n");
           changedAfterCapture = true;
