@@ -33025,6 +33025,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           const graph = { rootDocumentId: g.rootDocumentId, graphRevision: g.graphRevision, sourceRevision: g.source.sourceRevision, ready: true };
           expect(referencePickGraphFreshness(req, expected, graph)).toBe("ready");
           expect(referencePickGraphFreshness(req, expected, { ...graph, graphRevision: graph.graphRevision + 1 })).toBe("stale");
+          // Missing the entire private frame is not an ordinary graph Pick.
+          expect(referencePickGraphFreshness({
+            ...req, graphSnapshot: { ...g, stageHeaderFrame: undefined }
+          }, expected, graph)).toBe("stale");
           const bad = { ...req, graphSnapshot: { ...g, stageHeaderFrame: { ...g.stageHeaderFrame!, savedStage: undefined } } };
           expect(referencePickGraphFreshness(bad, expected, graph)).toBe("stale");
           const receipt = g.stageHeaderFrame?.savedStage;
@@ -33038,6 +33042,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
               ...req, graphSnapshot: { ...g, stageHeaderFrame: { ...g.stageHeaderFrame!, savedStage: altered } }
             }, expected, graph)).toBe("stale");
           }
+        } else {
+          const { referencePickGraphFreshness } = await import("../../src/vscode/referencePickGraphSnapshot");
+          const g = req.graphSnapshot!;
+          expect(g.stageHeaderFrame).toBeUndefined();
+          expect(referencePickGraphFreshness(req, expected, {
+            rootDocumentId: g.rootDocumentId, graphRevision: g.graphRevision, sourceRevision: g.source.sourceRevision, ready: true
+          })).toBe("ready");
         }
         expect(result.status).toBe("started");
         expect(req.targetProof).toMatchObject({ range: { from, to }, oldText: "<?>" });
@@ -33058,6 +33069,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(formal?.document?.elements.some(e => e.name === "Decoy")).toBe(true);
       }
       expect([...ev.computedGeometry.values()].find(g => g.name === "After")).toMatchObject(savedStageExpected(op));
+      expect([...ev.computedGeometry.values()].find(g => g.name === "Dep")).toMatchObject({
+        kind: "line", start: savedStageExpected(op), end: { x: 20, y: 0 }
+      });
       expect([...ev.computedGeometry.values()].find(g => g.name === "Prior")).toMatchObject({ x: 12, y: 0 });
       const recipe = (c.runtimeTransformationRecipes ?? c.transformationRecipes ?? []).find(r => r.sourceStatementId === stageId);
       expect(recipe?.construction).toBe(op);
@@ -33152,7 +33166,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   );
 
-  it.each(["file", "module"].flatMap(scope => ["independent", "pre-write receipt"].map(mode => ({ scope, mode }))))(
+  it.each(["file", "module"].flatMap(scope => ["independent", "pre-write receipt", "final target Rail", "final reader After", "final reader Dep", "missing reader capture"].map(mode => ({ scope, mode }))))(
     "#2626 rejects a forged completed stage $scope $mode", async ({ scope, mode }) => {
       const source = savedStageSource(scope, "move").replace("move <?>(from: <?>, to: <?>)", "move Rail(from: A, to: <?>)");
       await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, run, replies, patches, emit, rust, pickListenerCount, waitForPickRetirement }) => {
@@ -33178,6 +33192,26 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           };
           if (mode === "independent") return {
             ...result, computedGeometry: result.computedGeometry.map(g => g.name === "Keep" ? shifted(g) : g)
+          };
+          if (mode === "final target Rail") return {
+            ...result, computedGeometry: result.computedGeometry.map(g => g.elementId === target.ownerId ? shifted(g) : g)
+          };
+          if (mode === "final reader Dep") return {
+            ...result, computedGeometry: result.computedGeometry.map(g => g.name === "Dep" ? shifted(g) : g)
+          };
+          if (mode === "missing reader capture") return {
+            ...result, preMutationGeometry: result.preMutationGeometry?.filter(g => {
+              if (g.name !== "After") return true;
+              reached = true;
+              return false;
+            })
+          };
+          if (mode === "final reader After") return {
+            ...result, computedGeometry: result.computedGeometry.map(g => {
+              if (g.kind !== "point" || g.name !== "After") return g;
+              reached = true;
+              return { ...g, x: g.x + 1 };
+            })
           };
           return {
             ...result,

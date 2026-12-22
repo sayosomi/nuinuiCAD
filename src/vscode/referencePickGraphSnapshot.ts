@@ -120,6 +120,12 @@ export const referencePickGraphFreshness = (
     snapshot.result.sessionMode !== snapshot.session.mode ||
     (request.mode === "browse" ? snapshot.session.target !== null : !snapshot.session.target || !request.targetProof ||
       !referencePickTargetMatchesProof(normalizedSource, snapshot.session.target, request.targetProof))) return "stale";
+  // The marker's request proof identifies an unfinished transformation
+  // header independently of the transport frame. A genuine pending header
+  // cannot fall back to the ordinary graph when its private frame is absent.
+  const pendingHeader = request.mode !== "browse" && request.targetProof?.syntax === "transformationTarget" &&
+    request.targetProof.oldText === "<?>" && request.targetProof.multiplicity === "single";
+  if (pendingHeader && !snapshot.stageHeaderFrame) return "stale";
   if (!graph) return "defer";
   if (graph.rootDocumentId !== snapshot.rootDocumentId || graph.graphRevision > snapshot.graphRevision) return "stale";
   if (graph.graphRevision < snapshot.graphRevision) return "defer";

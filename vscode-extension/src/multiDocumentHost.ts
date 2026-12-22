@@ -2641,6 +2641,77 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           if (owner && savedStageBefore.potential.has(owner.sourceStatementId)) continue;
           if (!isDeepStrictEqual(geometry, evaluated.computedGeometry.get(id))) return false;
         }
+        // The saved-stage closure contains one authored stage and its ordinary
+        // drawable readers. Resolve their runtime IDs in the completed graph,
+        // not by geometry name or by the selected Canvas occurrence alone.
+        const stageGraph = execution.typedDependencyGraph;
+        if (!stageGraph || !evaluated.effectiveEnabledElementIds || !evaluated.evaluatedElementIds) return false;
+        const affectedReaders = new Set<ElementId>();
+        const potentialOwners = new Set<ElementId>();
+        const authoredIds = new Set([...savedStageBefore.affected, ...savedStageBefore.potential]);
+        const runtimeIdsByAuthor = new Map<string, ElementId[]>();
+        for (const element of execution.document.elements) {
+          const owner = sourceOwnerForRuntimeElementId(execution, element.id);
+          if (!owner || !authoredIds.has(owner.sourceStatementId) ||
+              stableIdFor(element.id) !== owner.sourceStatementId ||
+              (savedStageBefore.moduleId ? owner.kind !== "moduleBody" : owner.kind !== "ordinary")) continue;
+          const ids = runtimeIdsByAuthor.get(owner.sourceStatementId) ?? [];
+          ids.push(element.id);
+          runtimeIdsByAuthor.set(owner.sourceStatementId, ids);
+        }
+        for (const id of savedStageBefore.affected) {
+          if (id === stagePhase.ownerStatementId) continue;
+          const ids = runtimeIdsByAuthor.get(id);
+          if (ids?.length !== 1) return false;
+          affectedReaders.add(ids[0]!);
+        }
+        for (const id of savedStageBefore.potential) {
+          const ids = runtimeIdsByAuthor.get(id);
+          if (ids?.length !== 1) return false;
+          potentialOwners.add(ids[0]!);
+        }
+        const actualTargets = new Set(recipe.targets.map(target => target.ownerId));
+        if ([...actualTargets].some(id => !potentialOwners.has(id))) return false;
+        for (const id of potentialOwners) {
+          // Owners only withheld because the target had not yet been selected
+          // must resume their independently proved pre-write geometry.
+          if (!actualTargets.has(id) && !isDeepStrictEqual(
+            beforeHeader.computedGeometry.get(id), evaluated.computedGeometry.get(id)
+          )) return false;
+        }
+
+        // Confirm these are readers of the completed current dependency graph.
+        // Traverse canonical runtime element/stage edges, with the same
+        // authored-owner restriction as the withholding proof.
+        const readersByOwner = new Map<ElementId, Set<ElementId>>();
+        for (const edge of stageGraph.edges) {
+          if (edge.reason) continue;
+          const producer = edge.to.kind === "element" ? edge.to.id
+            : edge.to.kind === "geometry-stage" ? edge.to.ownerId : undefined;
+          const consumer = edge.from.kind === "element" ? edge.from.id
+            : edge.from.kind === "geometry-stage" ? edge.from.ownerId : undefined;
+          if (!producer || !consumer || producer === consumer || !affectedReaders.has(consumer)) continue;
+          const readers = readersByOwner.get(producer) ?? new Set<ElementId>();
+          readers.add(consumer);
+          readersByOwner.set(producer, readers);
+        }
+        const reached = new Set(potentialOwners);
+        for (const id of reached) for (const reader of readersByOwner.get(id) ?? []) reached.add(reader);
+        const ordered = new Set(stageGraph.evaluationOrder);
+        const mutationTargets = new Set(evaluated.geometryMutationExecutions?.flatMap(mutation => mutation.targetElementIds) ?? []);
+        for (const reader of affectedReaders) {
+          if (!reached.has(reader) || !ordered.has(reader) ||
+              !evaluated.evaluatedElementIds.has(reader) || actualTargets.has(reader) || mutationTargets.has(reader)) return false;
+          // Rust captures each ordinary element's geometry when it is
+          // constructed from its compiler-resolved prerequisites. In this
+          // one-stage family a reader is not subsequently a write target, so
+          // its final publication must equal that actual construction capture.
+          const captured = evaluated.preMutationGeometry?.get(reader);
+          const published = evaluated.computedGeometry.get(reader);
+          if (evaluated.effectiveEnabledElementIds.has(reader)
+            ? !captured || !published || !isDeepStrictEqual(captured, published)
+            : captured !== undefined || published !== undefined) return false;
+        }
       }
       if (stagePhase || moduleStage) {
         const hasFinitePosition = (point: {x: number; y: number}) => Number.isFinite(point.x) && Number.isFinite(point.y);
@@ -2659,6 +2730,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             : evaluated.preMutationGeometry?.get(owner.ownerId);
           if (stage?.kind !== "line" || base?.kind !== "line" ||
               ![stage.start, stage.end, base.start, base.end].every(hasFinitePosition)) return false;
+          // In this admitted single-stage saved graph, the verified named
+          // effect is also the final published value of each written owner.
+          if (savedStageBefore && !isDeepStrictEqual(stage, evaluated.computedGeometry.get(owner.ownerId))) return false;
           if (operation?.kind === "edge") {
             const key = owner.endpointKey;
             if (!key || (edgeEndpoint && !same(edgeEndpoint, stage[key])) ||
