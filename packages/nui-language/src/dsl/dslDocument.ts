@@ -115,9 +115,10 @@ import {
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
 import { isSavedRootAngleMarkerOwner, projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
+import { authoredReferenceSlotOwnerFor } from "./dslUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
-import { measurementDraftSourceFor } from "./dslMeasurementDraftSource";
+import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
 import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
@@ -1201,12 +1202,38 @@ const compileDslDocumentInternal = (
   unassignedGraphBindingOnly = false,
   preferLegacyDocumentMeasurement = false
 ): CompiledDslDocument => {
-  options = { ...options, stagedRootScalarReferenceRoles: true };
+  options = { ...options, stagedRootScalarReferenceRoles: true,
+    ...(options.moduleRuntimeContext?.graph.rootPurpose==="formal-output"?{sourcePurpose:"formal-output" as const}:{}) };
   const normalized = source.replace(/\r\n/g, "\n");
   const sourceLines = normalized.split("\n");
   const authored = options.preparsed ?? parseDslSnapshot(
     { normalizedSource: normalized, sourceRevision: options.sourceRevision ?? 0 }, options.stagedRootScalarReferenceRoles
   );
+  // A numeric measurement marker in a live formal Source parameter is
+  // never a construction value. The canonical AST marker/source owner
+  // decides the formal fence, independently of authoring draft admission.
+  // Example-only declarations are not live formal receivers.
+  if(options.sourcePurpose==="formal-output"&&!unassignedGraphBindingOnly&&normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)){
+    const root=options.moduleRuntimeContext?.documentFor(options.moduleRuntimeContext.rootDocumentId);
+    const markers=authored.statements.flatMap((statement,index)=>{
+      if(statement.kind!=="element"||!statement.attrs.some(attr=>attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)))return [];
+      const owner=authoredReferenceSlotOwnerFor(authored.statements,statement);
+      const definitionId=owner?.kind==="module"?root?.statementIdByStatementIndex.get(owner.definitionIndex):undefined;
+      const live=owner?.kind==="file"||!!definitionId&&root?.moduleSemanticAnalysis.instances.some(instance=>
+        instance.callee?.definitionIdentity?.localIdentity===definitionId&&
+        instance.callee.definitionIdentity.documentId===root.documentId&&
+        authoredReferenceSlotOwnerFor(authored.statements,authored.statements[instance.statementIndex]!)?.kind==="file");
+      if(!live)return [];
+      return geometryMeasurementSourcesInStatement(authored,statement).flatMap(call=>call.slots.filter(slot=>
+        slot.source===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN).map(slot=>({index,statement,slot,label:call.site.kind==="parameter"?call.site.label:call.builtin})));
+    });
+    if(markers.length){
+      const analysis=compileDslDocumentInternal(normalized,{...options,preparsed:authored,skipScalarGeometryUnassignedDraft:true},true,true);
+      return {...analysis,document:null,unassignedReferenceDraft:undefined,
+        diagnostics:[...analysis.diagnostics,...markers.map(({index,statement,slot,label})=>rootStageUnassignedDiagnostic(
+          {...slot,label},index,statement.line))]};
+    }
+  }
   const rootStage = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && projectRootStageUnassignedReference(
     authored, options, (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed })
   );
@@ -1266,6 +1293,11 @@ const compileDslDocumentInternal = (
       const proof=measurementDraftSourceFor(authored,options.moduleRuntimeContext!,index);
       return !!proof&&!proof.definitionId;
     });
+  const parameterGraphDraft=!!(!preferLegacyDocumentMeasurement&&!options.skipScalarGeometryUnassignedDraft&&
+    options.sourcePurpose!=="formal-output"&&!unassignedGraphBindingOnly&&options.moduleRuntimeContext&&normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)&&
+    authored.statements.some((statement,index)=>statement.kind==="element"&&
+      statement.attrs.some(attr=>attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))&&
+      parameterMeasurementSourceFor(authored,options.moduleRuntimeContext!,index)));
   // The legacy document carrier is an import-free source/execution
   // projection. On a saved graph, the current graph authority owns numeric
   // parameter admission, including the existing distance route.
@@ -1315,7 +1347,7 @@ const compileDslDocumentInternal = (
     }
     return undefined;
   };
-  if(!wholeDocumentMeasurement){const draft=legacyScalarDraft();if(draft)return draft;}
+  if(!wholeDocumentMeasurement&&!parameterGraphDraft){const draft=legacyScalarDraft();if(draft)return draft;}
   const extractHeadMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? (() => {
     // The draft projection keeps the Extract head and its original ordinals.
     // An omitted generated interval no longer owns a runtime input or
@@ -1341,7 +1373,7 @@ const compileDslDocumentInternal = (
   const graphDraftContext = options.moduleRuntimeContext;
   const graphDraftAllowed = options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext;
   if (graphDraftAllowed &&
-      (!graphDraftContext.valid || wholeDocumentMeasurement || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length ||
+      (!graphDraftContext.valid || wholeDocumentMeasurement || parameterGraphDraft || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length ||
         normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && authored.statements.some(statement =>
           statement.kind === "element" && statement.category === "line" && statement.construction === "segment" &&
           statement.enclosing && statement.attrs.some(attribute => attribute.key === "end" &&
@@ -1357,7 +1389,7 @@ const compileDslDocumentInternal = (
           : statement.kind === "extract" ? !extractHeadOwners.has(index)
             : statement.kind === "typedDeclaration" ? !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
               : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;
-        const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
+        const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index,preferLegacyDocumentMeasurement);
         if (slots.length) targets.set(index, slots);
       }
       const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
@@ -1386,7 +1418,7 @@ const compileDslDocumentInternal = (
             } : statement)
         } : authored;
         const base = compileDslDocumentInternal(normalized, { ...options, preparsed: bindingAuthored,
-          ...(wholeDocumentMeasurement?{skipScalarGeometryUnassignedDraft:true as const}:{}) }, true);
+          ...(wholeDocumentMeasurement||parameterGraphDraft?{skipScalarGeometryUnassignedDraft:true as const}:{}) }, true);
         // Projection omits the unfinished owner. Do not thereby hide a
         // second error authored in one of its already-filled arguments.
         const invalidExactOwner = (exactExampleSlot || exactCoordinateDistance) && [...targets].some(([index, slots]) => {
@@ -1452,7 +1484,7 @@ const compileDslDocumentInternal = (
       }
     }
   }
-  if(wholeDocumentMeasurement){
+  if(wholeDocumentMeasurement||parameterGraphDraft){
     // Unsupported reader/control composition keeps the existing legacy
     // contract. It is never granted generic authority by the fallback.
     return compileDslDocumentInternal(normalized,{...options,preparsed:authored},false,true);

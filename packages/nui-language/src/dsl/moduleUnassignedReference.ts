@@ -1,4 +1,4 @@
-import { measurementDraftSourceFor } from "./dslMeasurementDraftSource";
+import { measurementDraftSourceFor,parameterMeasurementSourceFor } from "./dslMeasurementDraftSource";
 import { geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
 import { moduleAngleMarkerFor, moduleAnglePointOwnerFor } from "./moduleAngleUnassignedReference";
@@ -31,6 +31,8 @@ export type GraphUnassignedReferenceTarget = {
   range: { from: number; to: number };
   phase?: "stageHeader" | "stagePoint";
   stageOrdinal?: number;
+  /** Canonical numeric parameter call owns this incomplete operand. */
+  parameterMeasurement?: true;
   structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver" | "coordinateReceiver" | "coordinateAngle" | "coordinateDistance" | "bezierAngle"; name?: string };
   exampleInstanceIds?: readonly string[];
   /** The Source slot is owned by this top-level Example, not by an instantiated Module body. */
@@ -515,7 +517,7 @@ const coordinateMeasurementFixedPoint = (authored:ParseDslResult,root: ModuleRun
   return resolved.declaration.statementId;
 };
 
-export const resolveGraphUnassignedReferences = (
+const resolveLegacyGraphUnassignedReferences = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
 ): GraphUnassignedReferenceTarget[] => {
   const statement = authored.statements[index];
@@ -612,6 +614,16 @@ export const resolveGraphUnassignedReferences = (
     ...(exampleOnly || coordinateReceiver || coordinateAngle || coordinateDistance ? { ordinaryExampleCandidatesOnly: true as const } : {}),
     ...(coordinateAngleFixedPointId ? { coordinateAngleFixedPointId } : {}),
     ...(coordinateDistanceFixedPointId ? { coordinateDistanceFixedPointId } : {}) }));
+};
+
+/** Canonical static numeric parameter drafts always own their entire
+ * call. A partial fill must not switch into a legacy single-hole route. */
+export const resolveGraphUnassignedReferences=(
+  authored:ParseDslResult,context:ModuleRuntimeContext,index:number,legacyOnly=false
+):GraphUnassignedReferenceTarget[]=>{
+  const proof=!legacyOnly?parameterMeasurementSourceFor(authored,context,index):undefined;
+  return proof?proof.slots.map(slot=>({...slot,parameterMeasurement:true as const})):
+    resolveLegacyGraphUnassignedReferences(authored,context,index);
 };
 
 /** Source-owned fixed inputs include the generated member rows of a copy head. */

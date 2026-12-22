@@ -52,6 +52,16 @@ type ModuleRootCompilation = {
   compiled: ReturnType<typeof compileDslDocument>;
 };
 
+/** Formal graphs may carry exact compiler diagnostics without publishing a
+ * document or an authoring draft. Never use the editor draft as proof of
+ * formal compilation failure. The caller still checks root identity. */
+const isFormalDiagnosticOnly = (
+  graph: Parameters<VscodeMultiDocumentSemanticRootCompiler>[0],
+  compiled: ReturnType<typeof compileDslDocument>
+): boolean => graph.rootPurpose === "formal-output" && compiled.document === null &&
+  !compiled.unassignedReferenceDraft && compiled.diagnostics.some(diagnostic =>
+    diagnostic.severity === "error" && diagnostic.code === "unassigned-geometry-reference");
+
 const moduleRootCompilationFor = (
   graph: Parameters<VscodeMultiDocumentSemanticRootCompiler>[0],
   identityContext?: Parameters<VscodeMultiDocumentSemanticRootCompiler>[1],
@@ -86,7 +96,8 @@ const moduleRootCompilationFor = (
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
     moduleRuntimeContext: context
   });
-  if (!context.valid && !context.isolatedRootTransformCopyDiagnostic && !compiled.unassignedReferenceDraft) return null;
+  if (!context.valid && !context.isolatedRootTransformCopyDiagnostic && !compiled.unassignedReferenceDraft &&
+      !isFormalDiagnosticOnly(graph, compiled)) return null;
   if (!compiled.unassignedReferenceDraft) knots?.retain(compiled);
   return { rootNode, analysis, compiled };
 };
@@ -111,7 +122,7 @@ const exactModuleRootCompile = (stagedRootScalarReferenceRoles?: true): VscodeMu
       !rootAnalysis ||
       (compiled.diagnostics.some((diagnostic) => diagnostic.severity === "error") &&
         !hasIsolatedRootTransformCopyFailure(compiled.moduleRuntimeContext, compiled.diagnostics) &&
-        !compiled.unassignedReferenceDraft) ||
+        !compiled.unassignedReferenceDraft && !isFormalDiagnosticOnly(graph, compiled)) ||
       compiled.spans.sourceMap.source !== graph.rootSource.normalizedSource ||
       compiled.spans.sourceMap.sourceRevision !== graph.rootSource.sourceRevision ||
       compiled.moduleRuntimeContext?.graph !== graph ||

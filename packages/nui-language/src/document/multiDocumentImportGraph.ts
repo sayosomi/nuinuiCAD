@@ -157,6 +157,9 @@ export type MultiDocumentGraphNode<Metadata = unknown> = {
 export type MultiDocumentImportGraph<Metadata = unknown> = {
   rootDocumentId: DocumentId;
   rootSource: RootCurrentSourceSnapshot;
+  /** Formal projection has a distinct authority even when declarations
+   * surviving Example removal still contain editor-only markers. */
+  rootPurpose?: "formal-output";
   nodes: ReadonlyMap<DocumentId, MultiDocumentGraphNode<Metadata>>;
   edges: readonly MultiDocumentImportEdge[];
   diagnostics: readonly MultiDocumentGraphDiagnostic[];
@@ -454,7 +457,7 @@ export const projectAuthoringRootOnSavedGraph = <Metadata>(
   declarationContributors: readonly MultiDocumentDeclarationContributor<Metadata>[]
 ): MultiDocumentImportGraph<Metadata> | null => {
   const root = graph.nodes.get(graph.rootDocumentId);
-  if (!graph.valid || !root?.valid || root.artifact.source !== graph.rootSource ||
+  if (graph.rootPurpose==="formal-output" || !graph.valid || !root?.valid || root.artifact.source !== graph.rootSource ||
       parsed.sourceMap !== root.artifact.parsed.sourceMap || parsed.sourceRevision !== graph.rootSource.sourceRevision) return null;
   const artifact = analyzeParsedMultiDocumentSource(graph.rootSource, parsed, {
     declarationContributors, statementIdByStatementIndex: statementIds
@@ -794,6 +797,7 @@ const buildImportGraph = async <Metadata>(
   return {
     rootDocumentId: input.root.documentId,
     rootSource: input.root,
+    ...(input.rootPurpose==="formal-output"?{rootPurpose:"formal-output" as const}:{}),
     nodes: readonlyNodes,
     edges: finalizedEdges,
     diagnostics,
