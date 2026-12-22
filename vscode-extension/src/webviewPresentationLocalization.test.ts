@@ -70,6 +70,7 @@ describe("Webview presentation localization", () => {
     expect(presentation.strings["canvas.updateUnavailable"]).toBe("現在のCanvas図形は利用できません。");
     expect(presentation.strings["canvas.updateStale"]).toContain("最後に有効だったフレーム");
     expect(presentation.strings["canvas.commandError.staleSourceAnchor"]).toBe("現在のSource位置が古くなっています。現在のSourceでキャレットを再確定してから再試行してください。");
+    expect(presentation.strings["canvas.commandError.lockedBezierLength"]).toBe("角度を保持したままハンドルの長さを変更できませんでした。Sourceは変更していません。");
     expect(presentation.strings["canvas.commandError.pointer"]).toBe("Canvas上にポインターを置いてから実行してください。");
     expect(webviewPresentationTextFor(
       presentation,
@@ -146,6 +147,7 @@ describe("Webview presentation localization", () => {
     expect(english.strings["canvas.display.directionArrows"]).toBe("Direction");
     expect(english.strings["canvas.ribbon.command.toggleCanvasDirectionArrows.label"]).toBe("Direction");
     expect(english.strings["canvas.commandError.staleSourceAnchor"]).toBe("The current Source position is stale. Reconfirm the caret in the current Source and try again.");
+    expect(english.strings["canvas.commandError.lockedBezierLength"]).toBe("The handle length could not be changed while preserving its angle. Source was not changed.");
     expect(english.strings["canvas.commandError.pointer"]).toBe("Place the pointer on the Canvas before running this command.");
     expect(english.strings["canvas.referencePick.menu.otherCandidates"]).toBe("Other candidates / Details");
     expect(english.strings["canvas.coordinateConversion.apply"]).toBe("Apply (Enter)");

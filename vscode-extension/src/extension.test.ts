@@ -3482,7 +3482,7 @@ describe("VS Code production document lifecycle", () => {
     snapshotMissingCaret?: typeof missingCaretCases[number];
     reuseInactiveDefinitionTab?: boolean;
     f12LayerReceiptProbe?: "unchanged" | "hide";
-    lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale";
+    lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale" | "ordinary editable" | "late";
     auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance";
     publicExampleCopy?: true;
     publicGeneratedPath?: "segment" | "bezier";
@@ -3514,7 +3514,7 @@ describe("VS Code production document lifecycle", () => {
       publicEndpointProbe: index === 1 ? "end" as const : "start" as const, imported: true, generated: false,
       identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
-    ...(["normal","shift","cancel","blur","source stale","dependency stale"] as const).map(lockedBezierProbe=>({name:"#2827 "+lockedBezierProbe+" locked Bézier pointer",lockedBezierProbe,imported:true,generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
+    ...(["normal","shift","cancel","blur","source stale","dependency stale","ordinary editable","late"] as const).map(lockedBezierProbe=>({name:"#2827 "+lockedBezierProbe+" locked Bézier pointer",lockedBezierProbe,imported:true,generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
     ...(["root-angle","group-angle","root-distance","group-distance","local-root-angle","local-root-distance","local-const-angle","local-const-distance","local-group-angle","local-group-distance","center-distance","stale-angle","stale-dependency-angle", "local-both-literals", "local-tilted-angle", "local-both-bound", "local-snap-angle", "local-coincident-heading", "local-downward-angle", "local-curve-distance"] as const).map(auditPolar=>({name:"#2726 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
       name: `#2701 actual Example tail ${exampleCopyProbe}`, exampleCopyProbe, imported: !exampleCopyProbe.startsWith("local-"),
@@ -3654,7 +3654,9 @@ describe("VS Code production document lifecycle", () => {
     const source = lockedBezierProbe ? [
       "nui 1", 'import "./library.nui" as lib', "module Shape(X:number) {",
       "point Start=coordinate(x:X,y:0)", "point End=coordinate(x:X+100,y:0)", "const Theta:number=15",
-      "curve Bend=bezier(start:Start,startAngle:Theta*2,startLength:25,end:End,endAngle:0,endLength:.startLength)",
+      lockedBezierProbe === "ordinary editable"
+        ? "curve Bend=bezier(start:Start,startAngle:30,startLength:25,end:End,endAngle:0,endLength:20)"
+        : "curve Bend=bezier(start:Start,startAngle:Theta*2,startLength:25,end:End,endAngle:0,endLength:.startLength)",
       "point Follow=onLine(from:Bend#start,ratio:0.5)", "line Connector=segment(start:Start,end:Follow)",
       'text Caption=label(text: "length=${Bend#length}",anchor:Start,size:3)',
       "}", "example {", "instance A=Shape(X:0)", "instance B=Shape(X:180)", "instance C=lib::M(y:70)", "}", ""
@@ -3893,6 +3895,15 @@ describe("VS Code production document lifecycle", () => {
           activate(context, focus, registry);
         });
       panel = openPanelFor(editor);
+      const lockedUndoStack:string[]=[];
+      if(lockedBezierProbe) mocks.executeCommand.mockImplementation(async command=>{
+        if(command!=="undo")return undefined;
+        expect(mocks.activeTextEditor).toBe(editor);
+        const previous=lockedUndoStack.pop();
+        if(previous===undefined)throw Error("No committed native editor transaction");
+        document.setSourceText(previous);document.version++;emitDocumentChange(document,1);
+        return true;
+      });
       if (emptyCopyProbe || auditPolar || lockedBezierProbe || layerViewProbe === "draftRetentionModule") {
         const rawText = document.getText;
         document.getText = (range?: vscode.Range) => range
@@ -3904,6 +3915,7 @@ describe("VS Code production document lifecycle", () => {
             range, from: document.offsetAt(range.start), to: document.offsetAt(range.end), text
           })).sort((a, b) => b.from - a.from);
           let edited = rawText();
+          if (lockedBezierProbe) lockedUndoStack.push(edited);
           for (const change of changes) edited = edited.slice(0, change.from) + change.text + edited.slice(change.to);
           document.setSourceText(edited);
           document.version += 1;
@@ -4009,8 +4021,13 @@ describe("VS Code production document lifecycle", () => {
       let heldLayerReply: Extract<ExtensionToVscodeMessage, { type: "canvasLayerViewRestore" }> | undefined;
       let holdBatchCollect = false;
       let heldBatchCollect: Extract<ExtensionToVscodeMessage, { type: "canvasReferenceCopyCollectBatch" }> | undefined;
+      let heldLockedBezier: Extract<ExtensionToVscodeMessage, {type:"lockedBezierStartLengthResult"}> | undefined;
+      let holdLockedBezier = lockedBezierProbe === "late";
       panel.webview.postMessage.mockImplementation((message: ExtensionToVscodeMessage) => {
         toView.push(message);
+        if(holdLockedBezier && message.type==="lockedBezierStartLengthResult" && message.status==="candidate"){
+          heldLockedBezier=message;holdLockedBezier=false;return Promise.resolve(true);
+        }
         if (f12LayerReceiptProbe === "unchanged" && message.type === "canvasLayerViewRestore" &&
             message.requestId === undefined && !initialF12LayerReceipt) {
           initialF12LayerReceipt = message;
@@ -5472,15 +5489,46 @@ describe("VS Code production document lifecycle", () => {
         const sx=Number(handle.getAttribute("cx")),sy=Number(handle.getAttribute("cy"));
         const shift=lockedBezierProbe==="shift";
         const pointer={pointerId:2827,button:0,clientX:sx,clientY:sy};
-        const moved={...pointer,clientX:sx+10,clientY:sy-10,shiftKey:shift};
+        let moved={...pointer,clientX:sx+10,clientY:sy-10,shiftKey:shift};
         await act(async()=>{fireEvent.pointerDown(viewport,{...pointer,buttons:1});});
         expect(viewport).toHaveClass("is-bezier-handle-dragging");
         if(shift) await act(async()=>{fireEvent.keyDown(window,{key:"Shift"});});
         paint.length=0;
         const formal=toHost.filter(m=>m.type==="canvasFrameDrawn").length;
         await act(async()=>{fireEvent.pointerMove(viewport,{...moved,buttons:1});});
+        if (lockedBezierProbe === "ordinary editable") {
+          expect(toHost.some(m=>m.type==="lockedBezierStartLengthRequest")).toBe(false);
+          expect(editor.edit).not.toHaveBeenCalled();
+          await act(async()=>{fireEvent.pointerUp(viewport,{...moved,buttons:0});});
+          await settleDeliveredTransport();
+          await vi.waitFor(()=>expect(editor.edit).toHaveBeenCalledTimes(1),{timeout:10000});
+          const edited=document.getText();
+          const match=edited.match(/startAngle:([^,]+),startLength:([^,]+),/);
+          expect(match).not.toBeNull();
+          const zoom=useCadUiStore.getState().canvasViewport.zoom;
+          const x=25*Math.cos(Math.PI/6)+10/zoom,y=25*Math.sin(Math.PI/6)+10/zoom;
+          expect(Number(match![1])).toBeCloseTo(Math.atan2(y,x)*180/Math.PI,9);
+          expect(Number(match![2])).toBeCloseTo(Math.hypot(x,y),9);
+          expect(edited.replace(match![0],"startAngle:30,startLength:25,")).toBe(source);
+          expect(toHost.some(m=>m.type==="lockedBezierStartLengthRequest")).toBe(false);
+          expect(editor.edit.mock.calls[0]?.[1]).toEqual({undoStopBefore:true,undoStopAfter:true});
+          return;
+        }
+        let retiredCandidate: EvaluationPayload | undefined;
+        if(lockedBezierProbe==="late") {
+          await vi.waitFor(()=>expect(heldLockedBezier?.status).toBe("candidate"),{timeout:10000});
+          if(heldLockedBezier?.status!=="candidate") throw Error("Missing held old result");
+          retiredCandidate=heldLockedBezier.payload;
+          moved={...moved,clientX:sx+22,clientY:sy-5};
+          await act(async()=>{fireEvent.pointerMove(viewport,{...moved,buttons:1});});
+          expect(toHost.filter(m=>m.type==="lockedBezierStartLengthRequest")).toHaveLength(1);
+          paint.length=0;
+          postToView(heldLockedBezier);
+          await vi.waitFor(()=>expect(toHost.filter(m=>m.type==="lockedBezierStartLengthRequest")).toHaveLength(2));
+        }
         const candidate=await vi.waitFor(()=>{
-          const last=toView.findLast(m=>m.type==="lockedBezierStartLengthResult"&&m.status==="candidate");
+          const latest=toHost.findLast(m=>m.type==="lockedBezierStartLengthRequest");
+          const last=toView.findLast(m=>m.type==="lockedBezierStartLengthResult"&&m.status==="candidate"&&m.requestId===latest?.requestId);
           if(last?.type!=="lockedBezierStartLengthResult"||last.status!=="candidate") throw Error("No candidate lane reply "+JSON.stringify(toHost.filter(m=>m.type==="lockedBezierStartLengthRequest")));
           return last.payload;
         },{timeout:10000});
@@ -5496,6 +5544,13 @@ describe("VS Code production document lifecycle", () => {
           const seg=g.segments[0]!, p1=pixel(seg.control1),p2=pixel(seg.control2),end=pixel(seg.end);
           expect(paint).toContainEqual({key:"bezierCurveTo",args:[p1.x,p1.y,p2.x,p2.y,end.x,end.y]});
           expect(g).not.toEqual(base.computedGeometry.get(g.elementId));
+        }
+        if(retiredCandidate) {
+          for(const g of retiredCandidate.computedGeometry.filter(g=>g.kind==="bezierCurve"&&g.name==="Bend")) {
+            if(g.kind!=="bezierCurve") throw Error("Not a curve");
+            const s=g.segments[0]!,p1=pixel(s.control1),p2=pixel(s.control2),end=pixel(s.end);
+            expect(paint).not.toContainEqual({key:"bezierCurveTo",args:[p1.x,p1.y,p2.x,p2.y,end.x,end.y]});
+          }
         }
         for(const g of candidate.computedGeometry.filter(g=>g.name==="Connector")){
           if(g.kind!=="line") throw Error("Not a connector");
@@ -5513,6 +5568,7 @@ describe("VS Code production document lifecycle", () => {
             expect(paint.some(p=>p.key==="fillText"&&p.args[0]===label.text)).toBe(true);
           }
         } else if(process.env.NUINUICAD_REQUIRE_LOCAL_LABEL_FONT==="1") throw Error("Expected native local font");
+        paint.length=0;
         if(shift) await act(async()=>{fireEvent.keyUp(window,{key:"Shift"});});
         if(lockedBezierProbe==="cancel") await act(async()=>{fireEvent.pointerCancel(viewport,{pointerId:2827});});
         if(lockedBezierProbe==="blur") await act(async()=>{fireEvent.blur(window);});
@@ -5520,9 +5576,18 @@ describe("VS Code production document lifecycle", () => {
         if(lockedBezierProbe==="dependency stale") await writeFile(libraryPath,library+"// changed\n");
         await act(async()=>{fireEvent.pointerUp(viewport,{...moved,buttons:0,shiftKey:false});});
         await settleDeliveredTransport();
-        if(lockedBezierProbe!=="normal"&&lockedBezierProbe!=="shift") {
+        if(lockedBezierProbe!=="normal"&&lockedBezierProbe!=="shift"&&lockedBezierProbe!=="late") {
           expect(editor.edit).not.toHaveBeenCalled();
           expect(document.getText()).toBe(lockedBezierProbe==="source stale"?source+"// changed\n":source);
+          // Cancel and stale authorities must restore the original geometry,
+          // rather than silently retain the drawing-only candidate.
+          await vi.waitFor(()=>{
+            const framePaint=paint.slice(paint.findLastIndex(p=>p.key==="clearRect"));
+            for(const g of base.computedGeometry.values()) if(g.kind==="bezierCurve"&&g.name==="Bend"){
+              const seg=g.segments[0]!,p1=pixel(seg.control1),p2=pixel(seg.control2),end=pixel(seg.end);
+              expect(framePaint).toContainEqual({key:"bezierCurveTo",args:[p1.x,p1.y,p2.x,p2.y,end.x,end.y]});
+            }
+          },{timeout:10000});
           return;
         }
         await vi.waitFor(()=>expect(editor.edit).toHaveBeenCalledTimes(1),{timeout:10000});
@@ -5536,7 +5601,48 @@ describe("VS Code production document lifecycle", () => {
           if(reply?.type!=="rustEvaluationResponse") throw Error("No formal result");
           expect((reply.payload as EvaluationPayload).computedGeometry).toEqual(candidate.computedGeometry);
         },{timeout:10000});
-        await act(async()=>{document.setSourceText(source);document.version++;emitDocumentChange(document,1);});
+        await vi.waitFor(()=>{
+          expect(toHost.some(m=>m.type==="canvasFrameDrawn"&&m.documentVersion===document.version)).toBe(true);
+          const framePaint=paint.slice(paint.findLastIndex(p=>p.key==="clearRect"));
+          for(const g of candidate.computedGeometry.filter(g=>g.kind==="bezierCurve"&&g.name==="Bend")) {
+            if(g.kind!=="bezierCurve") throw Error("Not a curve");
+            const seg=g.segments[0]!,p1=pixel(seg.control1),p2=pixel(seg.control2),end=pixel(seg.end);
+            expect(framePaint).toContainEqual({key:"bezierCurveTo",args:[p1.x,p1.y,p2.x,p2.y,end.x,end.y]});
+          }
+          if(candidate.labelPresentation?.face) for(const label of labels) {
+            if(label.kind!=="text") throw Error("Missing label");
+            expect(framePaint.some(p=>p.key==="fillText"&&p.args[0]===label.text)).toBe(true);
+          }
+        },{timeout:10000});
+        // The actual Canvas history command must hand off to the exact
+        // existing Source tab. Only the independent native editor Undo stack
+        // is allowed to change the document after the one committed edit.
+        await vi.waitFor(()=>expect(toHost.some(m=>m.type==="webviewAuthoritativeDocumentReady"&&m.documentVersion===document.version)).toBe(true));
+        await settleDeliveredTransport();
+        const canvasInput=mocks.activeTabInput;
+        editor.viewColumn=2;
+        const canvasTab={input:canvasInput,isActive:true};
+        const sourceTab={input:new mocks.TabInputText(document.uri),isPreview:false,isActive:true};
+        const canvasGroup={viewColumn:1,tabs:[canvasTab],activeTab:canvasTab};
+        const sourceGroup={viewColumn:2,tabs:[sourceTab],activeTab:sourceTab};
+        mocks.tabGroupsForDefinition=[canvasGroup,sourceGroup];
+        mocks.historyActiveGroupOverride=canvasGroup;
+        mocks.showTextDocument.mockImplementation(async(target,options)=>{
+          expect(target).toBe(document);
+          expect(options).toMatchObject({viewColumn:2,preserveFocus:false,preview:false});
+          mocks.historyActiveGroupOverride=sourceGroup;
+          mocks.activeTabInput=sourceTab.input;mocks.activeTextEditor=editor;mocks.visibleTextEditors=[editor];
+          panel!.active=false;
+          emitTabsChange();emitActiveEditorChange(editor);emitPanelViewState(panel!);
+          return editor;
+        });
+        await act(async()=>{postToView({type:"canvasCommand",commandId:"undo"});});
+        await settleDeliveredTransport();
+        expect(toHost.filter(m=>m.type==="canvasHistoryRequest")).toEqual([expect.objectContaining({direction:"undo",expectedDocumentVersion:document.version})]);
+        expect(toView.findLast(m=>m.type==="canvasHistoryResult")).toMatchObject({status:"handed-off",direction:"undo"});
+        expect(document.getText()).toBe(actual);
+        await act(async()=>{await vscode.commands.executeCommand("undo");});
+        expect(lockedUndoStack).toEqual([]);
         await vi.waitFor(()=>expect(useCadDocumentStore.getState().sourceText).toBe(source));
         expect(editor.edit).toHaveBeenCalledTimes(1);
         return;
@@ -31796,16 +31902,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
-  it.each(["complete", "cancel", "newest", "source stale", "dependency stale", "ordinary editable", "both fixed", "zero return", "zero initial", "negative initial", "angle depends on length"] as const)("#2827 registered isolated locked Bézier candidate %s", async mode => {
+  it.each(["complete", "cancel", "newest", "source stale", "dependency stale", "ordinary editable", "both fixed", "zero return", "zero initial", "negative initial", "angle depends on length", "hidden source", "hidden source stale", "two instance angles", "CRLF", "commit cancel", "commit stale"] as const)("#2827 registered isolated locked Bézier candidate %s", async mode => {
     const initialLength = mode === "zero initial" ? 0 : mode === "negative initial" ? -25 : 25;
     const source = ["nui 1", 'import "./lib.nui" as lib', "module Shape(X: number) {",
-      "point Start = coordinate(x:X,y:0)", "point End = coordinate(x:X+100,y:0)", "const Theta: number = 15",
+      "point Start = coordinate(x:X,y:0)", "point End = coordinate(x:X+100,y:0)", mode === "two instance angles" ? "const Theta: number = 15+X/18" : "const Theta: number = 15",
       mode === "angle depends on length" ? "curve Bend = bezier(start: Start, startLength: 25, startAngle: .startLength, end: End, endAngle: 0, endLength: .startLength)" :
       `curve Bend = bezier(start: Start, startAngle: ${mode === "ordinary editable" ? "30" : "Theta*2"}, startLength: ${mode === "both fixed" ? "25*1" : initialLength}, end: End, endAngle: 0, endLength: .startLength)`,
       "point Follow = onLine(from:Bend#start, ratio:0.5)", "line Connector = segment(start:Start,end:Follow)",
       'text Caption = label(text: "length=${Bend#length}", anchor: Start, size: 3)',
       "}", "example {", "instance A = Shape(X:0)", "instance B = Shape(X:180)", "instance C = lib::Mark()", "}"
-    ].join("\n");
+    ].join(mode==="CRLF"?"\r\n":"\n");
     await setupNative(source,source.indexOf("startLength: ")+"startLength: ".length,String(initialLength),async({doc,editor,panel,host,replies,rust,patches,savedPath,undo})=>{
       const { RustEvaluationProcess: NativeProcess } = await import("../../src/node/rustEvaluationProcess");
       const nativeProcess = new NativeProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string, { localLabelPresentation:true });
@@ -31840,7 +31946,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(curves).toHaveLength(2);
           for (const g of curves) {
             if (g.kind !== "bezierCurve") throw Error("Not curve");
-            expect(g.startHandleAngleDeg).toBe(30); expect(g.endHandleAngleDeg).toBe(0);
+            expect(g.startHandleAngleDeg).toBe(mode==="two instance angles" && g.segments[0]?.start.x===180 ? 50 : 30); expect(g.endHandleAngleDeg).toBe(0);
             expect(g.startHandleLength).toBeCloseTo(length,10); expect(g.endHandleLength).toBeCloseTo(length,10);
           }
           const dependents = [...evaled.computedGeometry.values()].filter(g=>["Follow","Connector","Caption"].includes(g.name));
@@ -31860,17 +31966,17 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(patches).toEqual([]); expect(doc.getText()).toBe(source); return;
         }
         const expected=initialLength+10*Math.cos(Math.PI/6)+10*Math.sin(Math.PI/6);
-        if (mode === "newest" || mode === "cancel" || mode === "source stale" || mode === "dependency stale") {
+        if (["newest","cancel","source stale","dependency stale","commit cancel","commit stale"].includes(mode)) {
           holdNext=true;
-          const pending=request(1,"preview");
+          const pending=request(1,mode==="commit cancel"||mode==="commit stale"?"commit":"preview");
           await vi.waitFor(()=>expect(started).toBe(true),{timeout:10000});
           if (mode === "newest") {
             await request(2,"preview",20,-5);
             const newResult=result(2).find(msg=>msg.type==="lockedBezierStartLengthResult" && msg.status==="candidate");
             if (newResult?.type!=="lockedBezierStartLengthResult" || newResult.status!=="candidate") throw Error("No newest candidate");
             geometry(newResult.payload,25+20*Math.cos(Math.PI/6)-5*Math.sin(Math.PI/6));
-          } else if(mode==="cancel") await cancel();
-          else if(mode==="source stale") {doc.setSourceText(source+"\n// newer");doc.version++;emitDocumentChange(doc);}
+          } else if(mode==="cancel"||mode==="commit cancel") await cancel();
+          else if(mode==="source stale"||mode==="commit stale") {doc.setSourceText(source+"\n// newer");doc.version++;emitDocumentChange(doc);}
           else await writeFile(savedPath,(await readFile(savedPath,"utf8")).replace("31,y:41","73,y:41"));
           resume(); await pending;
           expect(result(1).some(msg=>msg.type==="lockedBezierStartLengthResult"&&msg.status==="candidate")).toBe(false);
@@ -31896,14 +32002,46 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(result(4)).toEqual([expect.objectContaining({status:"noop"})]);
           expect(patches).toEqual([]); expect(doc.getText()).toBe(source); return;
         }
-        await request(2,"commit");
+        if(mode==="hidden source" || mode==="hidden source stale") {
+          const other=documentFor(join(dirname(savedPath),"other.nui"),"file://"+join(dirname(savedPath),"other.nui"),"nui 1");
+          const otherEditor=editorFor(other);
+          editor.viewColumn=2; otherEditor.viewColumn=2;
+          const canvasInput=mocks.activeTabInput;
+          const canvasTab={input:canvasInput,isActive:true};
+          const sourceTab={input:new mocks.TabInputText(doc.uri),isActive:false,isPreview:false};
+          const otherTab={input:new mocks.TabInputText(other.uri),isActive:true,isPreview:false};
+          const canvasGroup=Object.assign(mockTabGroup(1,true),{tabs:[canvasTab]});
+          const sourceGroup={viewColumn:2,tabs:[sourceTab,otherTab],get activeTab(){return sourceTab.isActive?sourceTab:otherTab;}};
+          mocks.tabGroupsForDefinition=[canvasGroup,sourceGroup];
+          mocks.activeTabColumn=1;
+          mocks.activeTextEditor=otherEditor;
+          mocks.visibleTextEditors=[otherEditor];
+          mocks.textDocuments=[doc,other];
+          mocks.showTextDocument.mockImplementation(async (target, options) => {
+            expect(target).toBe(doc);
+            expect(options).toMatchObject({viewColumn:2,preserveFocus:true,preview:false});
+            sourceTab.isActive=true; otherTab.isActive=false;
+            mocks.visibleTextEditors=[editor];
+            emitTabsChange();
+            if(mode==="hidden source stale") await writeFile(savedPath,(await readFile(savedPath,"utf8")).replace("31,y:41","73,y:41"));
+            return editor;
+          });
+          await request(2,"commit");
+          expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
+          expect(otherEditor.edit).not.toHaveBeenCalled();
+          expect(mocks.activeTabColumn).toBe(1); expect(mocks.activeTabInput).toBe(canvasInput);
+          if(mode==="hidden source stale") {
+            expect(result(2).at(-1)).toMatchObject({status:"rejected"});
+            expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
+          }
+        } else await request(2,"commit");
         expect(result(2)).toEqual([expect.objectContaining({status:"candidate"}),expect.objectContaining({status:"committed"})]);
         expect(patches).toHaveLength(1);
         const changed=doc.getText();
         expect(changed).not.toBe(source);
         expect(changed.replace(/startLength: [^,]+,/,`startLength: ${initialLength},`)).toBe(source);
         const after=await vi.waitFor(async()=>{const d=(await host.languageSemanticSnapshotFor(nativeDoc))?.compiled;
-          if(!d||!isLastGoodDslDocument(d)||d.spans.sourceMap.source!==changed) throw Error("Awaiting current graph");return d;});
+          if(!d||!isLastGoodDslDocument(d)||d.spans.sourceMap.source!==changed.replace(/\r\n/g,"\n")) throw Error("Awaiting current graph");return d;});
         const finalPayload=await rust.evaluateInput(projectVscodeMultiDocumentCanvasRuntime({graph:after.moduleRuntimeContext!.graph,compiled:after,graphRevision:graphRevision+1})!.preparedRustEvaluation.input);
         expect([...evaluationPayloadToResult(finalPayload).preMutationGeometry!.values()].filter(g=>g.name==="Bend")).toEqual(expectedGeometry.slice(0,2));
         expect([...evaluationPayloadToResult(finalPayload).computedGeometry.values()].filter(g=>["Follow","Connector","Caption"].includes(g.name))).toEqual(expectedGeometry.slice(2));

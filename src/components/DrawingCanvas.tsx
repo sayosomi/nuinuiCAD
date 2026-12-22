@@ -1148,7 +1148,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     });
     return { texts, unsupported };
   }, [labelPreview, labelPreviewCurrent, overlayTexts, projectedDrawing, labelFontReady, evaluation.labelPresentation]);
-  const displayOverlayTexts = lockedCandidateEvaluation ? (labelFontReady ? lockedOverlay.overlayTexts : []) : labelProjection.texts;
+  const displayOverlayTexts = useMemo(() => lockedCandidateEvaluation ? (labelFontReady ? lockedOverlay.overlayTexts : []) : labelProjection.texts,
+    [lockedCandidateEvaluation, labelFontReady, lockedOverlay.overlayTexts, labelProjection.texts]);
   const displayBezierHandles = useMemo(() => {
     if (lockedCandidateEvaluation) return lockedOverlay.selectedBezierHandles;
     const curve = projectedDrawing?.authored;
@@ -1809,6 +1810,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         cancelGeometryDrag(bezierHandleDrag.pointerId);
         return;
       }
+      // After pointer-up the dedicated Host commit may still be pending.
+      // Losing window focus retires that gesture as well, not ordinary drags.
+      if (!bezierHandleDrag && hostAdapter.cancelLockedBezierStartLength?.()) return;
       if (shiftWasPressed && bezierHandleDrag) {
         previewBezierHandleDragAtLastPointer(bezierHandleDrag);
       }
@@ -1825,7 +1829,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       window.removeEventListener("keyup", onKeyUp, { capture: true });
       window.removeEventListener("blur", clearDragLockKeys);
     };
-  }, [previewBezierHandleDragAtLastPointer, previewPointDragAtLastPointer, cancelGeometryDrag]);
+  }, [previewBezierHandleDragAtLastPointer, previewPointDragAtLastPointer, cancelGeometryDrag, hostAdapter]);
 
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     if (hostAdapter.canvasReferenceCopyPopupOpen) return;

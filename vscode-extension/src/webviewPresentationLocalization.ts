@@ -149,6 +149,7 @@ export const webviewPresentationTranslationCatalog = {
   "canvas.pending.timeout": { en: "The Canvas operation was canceled because evaluation timed out.", ja: "評価の待機がタイムアウトしたためキャンバス操作を取り消しました。" },
   "canvas.pending.composition": { en: "Canvas operations cannot start while Japanese input is being composed. Finish the input and try again.", ja: "日本語入力の確定中はキャンバス操作を開始できません。入力を確定してから再操作してください。" },
   "canvas.commandError.staleSourceAnchor": { en: "The current Source position is stale. Reconfirm the caret in the current Source and try again.", ja: "現在のSource位置が古くなっています。現在のSourceでキャレットを再確定してから再試行してください。" },
+  "canvas.commandError.lockedBezierLength": { en: "The handle length could not be changed while preserving its angle. Source was not changed.", ja: "角度を保持したままハンドルの長さを変更できませんでした。Sourceは変更していません。" },
   "canvas.commandError.pointer": { en: "Place the pointer on the Canvas before running this command.", ja: "Canvas上にポインターを置いてから実行してください。" },
   "canvas.commandError.sourceInsertion": { en: "This operation cannot be applied to the current DSL text.", ja: "現在のDSLテキストにはこの操作を適用できません。" },
   "canvas.creationAssist.numericCandidates": { en: "Variable candidates", ja: "変数候補" },

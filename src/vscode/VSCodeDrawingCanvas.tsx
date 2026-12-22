@@ -2703,10 +2703,12 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       : null;
 
     const [lockedBezierDrawing, setLockedBezierDrawing] = useState<LockedBezierDrawing | null>(null);
+    const lockedBezierError = canvasPresentationAdapter.text("canvas.commandError.lockedBezierLength",
+      "The handle length could not be changed while preserving its angle. Source was not changed.");
     const lockedBezierClient = useMemo(() => postLockedBezierStartLength
       ? new LockedBezierStartLengthClient(postLockedBezierStartLength, setLockedBezierDrawing,
-          () => useCadUiStore.getState().setCommandErrorMessage("The locked Bézier length edit was rejected. No Source edit was committed."))
-      : null, [postLockedBezierStartLength]);
+          () => useCadUiStore.getState().setCommandErrorMessage(lockedBezierError))
+      : null, [postLockedBezierStartLength, lockedBezierError]);
     const lockedBezierFrame = useMemo<LockedBezierFrame | null>(() => {
       if (!lockedBezierClient || !runtimePresentation?.lockedBezierStartLengthIds?.size || !graphSourceEditingIsCurrent ||
           graphFramePinned || canvasPresentation.isPinned || !canvasPresentation.hasCoherentSnapshot || compilerEditingBlocked ||
@@ -2726,10 +2728,13 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       if (!lockedBezierClient || !lockedBezierFrame || !action.lockedBezierGestureId || action.bezierHandleRole !== "start" ||
           !runtimePresentation?.lockedBezierStartLengthIds?.has(action.elementId) || action.baseEvaluation !== commandEvaluation ||
           canvasSelectionContainsReadOnly(useCadUiStore.getState(),action.elementId)) return { status:"rejected" };
-      return lockedBezierClient.request({ incarnationId:surfaceFeedbackIncarnationId,gestureId:action.lockedBezierGestureId,
-        frame:lockedBezierFrame,elementId:action.elementId,phase:action.commitMode,dx:action.dx,dy:action.dy })
-        ? { status:"pending" } : { status:"rejected" };
-    }, [lockedBezierClient,lockedBezierFrame,runtimePresentation,commandEvaluation,surfaceFeedbackIncarnationId]);
+      const admitted = lockedBezierClient.request({ incarnationId:surfaceFeedbackIncarnationId,gestureId:action.lockedBezierGestureId,
+        frame:lockedBezierFrame,elementId:action.elementId,phase:action.commitMode,dx:action.dx,dy:action.dy });
+      if (admitted && useCadUiStore.getState().commandErrorMessage === lockedBezierError) {
+        useCadUiStore.getState().setCommandErrorMessage(null);
+      }
+      return admitted ? { status:"pending" } : { status:"rejected" };
+    }, [lockedBezierClient,lockedBezierFrame,runtimePresentation,commandEvaluation,surfaceFeedbackIncarnationId,lockedBezierError]);
 
     const hostAdapter = useMemo<CanvasHostAdapter>(() => ({
       compiledDocument: canvasPresentation.compiledDocument,

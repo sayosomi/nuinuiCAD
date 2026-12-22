@@ -67,4 +67,16 @@ describe("locked Bézier candidate drawing client",()=>{
     expect(post).toHaveBeenCalledTimes(2);
     expect(client.request(desired)).toBe(false);
   });
+  it("retires a released commit still awaiting native evaluation on cancellation",()=>{
+    const {client,post,draw,sent,candidate}=setup();
+    client.request({...desired,phase:"commit"});
+    const pending=sent();
+    expect(client.cancel()).toBe(true);
+    expect(post).toHaveBeenLastCalledWith({type:"lockedBezierStartLengthCancel",incarnationId:"view",gestureId:1});
+    candidate(pending);
+    client.receive({type:"lockedBezierStartLengthResult",incarnationId:"view",gestureId:1,requestId:pending.requestId,status:"committed"});
+    expect(draw).toHaveBeenLastCalledWith(null);
+    expect(client.request(desired)).toBe(false);
+  });
+
 });
