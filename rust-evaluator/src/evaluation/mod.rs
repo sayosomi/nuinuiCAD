@@ -3773,6 +3773,13 @@ fn discard_module_instance_geometry(
                 .zip(&occurrence.instance_path)
                 .all(|(left, right)| left == right)
     });
+    state.explicit_none_geometry_values.retain(|occurrence| {
+        occurrence.instance_path.len() < instance_path.len()
+            || !instance_path
+                .iter()
+                .zip(&occurrence.instance_path)
+                .all(|(left, right)| left == right)
+    });
     state.geometry_mutation_executions.retain(|execution| {
         !descendant_ids.contains(&execution.mutation_element_id)
             && !execution
@@ -4296,6 +4303,7 @@ fn evaluate_document_input_with_graph_carry<const GRAPH_REQUEST: bool>(
         completed_transformation_targets: HashMap::new(),
         transformation_dependency_plans,
         computed_geometry_values: HashMap::new(),
+        explicit_none_geometry_values: Default::default(),
         geometry_input_targets,
         geometry_collection_nodes: geometry_collection_nodes
             .into_iter()

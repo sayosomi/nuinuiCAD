@@ -4905,10 +4905,11 @@ describe("VS Code production document lifecycle", () => {
             mocks.activeTabInput = new mocks.TabInputText(document.uri);
             await act(async () => { await commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas")!(); });
             await vi.waitFor(() => expect(toHost.filter(m => m.type === "referencePickResult" && m.status === "started")).toHaveLength(before + 1), {timeout:3000});
-            if (["pick-active", "pick-active-segment", "pick-active-read-focus", "pick-active-read-viewport"].includes(draftF12Probe)) {
-              // Posting the start receipt is not the Host accepting it.
-              // The Host reveals the panel after its saved-graph check and
-              // installs the started-draft fence before revealing it.
+            if (draftF12Probe.startsWith("pick-active") && draftF12Probe !== "pick-active-before-host-start") {
+              // Posting the start receipt is not the Host accepting it. Wait
+              // until the saved-graph check installs the started-draft fence
+              // and reveals the panel, including for the supersession tests.
+              // Only the deliberate before-host-start negative omits this.
               await vi.waitFor(() => expect(panel!.reveal.mock.calls.slice(revealsBeforeStart))
                 .toContainEqual([vscode.ViewColumn.Beside, false]), { timeout: 3000 });
             }
@@ -5057,16 +5058,30 @@ describe("VS Code production document lifecycle", () => {
                   }));
                 }
                 if (draftF12Probe === "pick-active-focus-superseded") {
-                  const oldConfirmation = heldActivePickFocusProof;
-                  expect(oldConfirmation).toMatchObject({ probeId: proof.probeId, current: true });
-                  if (!oldConfirmation) throw Error("Missing old positive viewport proof");
+                  // Require the real positive DOM-focus confirmation for this
+                  // exact probe, not merely transport quiescence while the
+                  // Host is still preparing the confirmation.
+                  const oldConfirmation = await vi.waitFor(() => {
+                    const confirmation = heldActivePickFocusProof;
+                    expect(confirmation).toMatchObject({ probeId: proof.probeId, current: true });
+                    if (!confirmation) throw Error("Missing old positive viewport proof");
+                    expect(toView.slice(priorTo)).toContainEqual({
+                      type: "canvasActivePickDefinitionFocusProbe", probeId: proof.probeId,
+                      confirmationId: confirmation.confirmationId
+                    });
+                    return confirmation;
+                  });
                   await act(async () => handle({ ...oldConfirmation, confirmationId: oldConfirmation.confirmationId - 1 }));
                   await settleDeliveredTransport();
                   expect(mocks.showInformationMessage.mock.calls.length + mocks.showErrorMessage.mock.calls.length +
                     mocks.showWarningMessage.mock.calls.length).toBe(notices);
+                  heldActivePickF12 = undefined;
                   await act(async () => { await nativeF12(); });
+                  await vi.waitFor(() => {
+                    expect(heldActivePickF12).toMatchObject({ activePick: pick });
+                    expect(heldActivePickF12!.probeId).toBeGreaterThan(proof.probeId);
+                  });
                   await settleDeliveredTransport();
-                  expect(heldActivePickF12?.probeId).not.toBe(proof.probeId);
                   await act(async () => handle(oldConfirmation));
                   await settleDeliveredTransport();
                 }
