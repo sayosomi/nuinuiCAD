@@ -1887,7 +1887,11 @@ group Outer {
 
     const command = mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID);
     if (!command) throw new Error("reference pick command was not registered");
+    const idleBeforePick = feature.captureDraftDefinitionIdle();
+    expect(idleBeforePick?.()).toBe(true);
     await command();
+    expect(feature.captureDraftDefinitionIdle()).toBeNull();
+    expect(idleBeforePick?.()).toBe(false);
 
     expect(mocks.showTextDocument).toHaveBeenCalledTimes(1);
     expect(mocks.showTextDocument.mock.calls[0]?.[1]).toMatchObject({
@@ -1905,6 +1909,8 @@ group Outer {
     await flush();
 
     expect(webviewListeners).toHaveLength(0);
+    expect(idleBeforePick?.()).toBe(false);
+    expect(feature.captureDraftDefinitionIdle()?.()).toBe(true);
     expect(mocks.showTextDocument).toHaveBeenCalledTimes(2);
     expect(mocks.showTextDocument.mock.calls[1]).toEqual([
       editor.document,
