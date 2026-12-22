@@ -1,6 +1,7 @@
 import type { StaticSegmentCanvasPair, StaticSegmentDisplayFigure, StaticSegmentDisplayPair, StaticSegmentFormalPair } from "./staticSegmentMoveCommandProof";
 
 type ScopedPair = StaticSegmentDisplayPair & { scopeKey: string; scope: string; condition: string };
+type InstancePresentation = { id: string; label: string };
 type Relationship = {
   scopeKey: string;
   scope: string;
@@ -8,7 +9,7 @@ type Relationship = {
   moved: StaticSegmentDisplayFigure;
   others: StaticSegmentDisplayFigure[];
   direction: "front" | "back";
-  instances: string[];
+  instances: InstancePresentation[];
 };
 
 /** Collapse only rows with the same verified identity, direction and display
@@ -24,7 +25,7 @@ const relationships = (pairs: readonly ScopedPair[]): Relationship[] => {
     let group = occurrenceGroups.get(key);
     if (!group) {
       group = { scopeKey:pair.scopeKey, scope:pair.scope, condition:pair.condition, direction:pair.moved,
-        moved, others:[], instances:relative ? [relative.instanceLabel] : [] };
+        moved, others:[], instances:relative ? [{id:relative.instanceId,label:relative.instanceLabel}] : [] };
       occurrenceGroups.set(key,group);
     }
     if (!group.others.some(figure=>figure.runtimeId===other.runtimeId)) group.others.push(other);
@@ -40,7 +41,9 @@ const relationships = (pairs: readonly ScopedPair[]): Relationship[] => {
     const key=JSON.stringify([relation.scopeKey,relation.direction,relative.ownerKey,relative.label,
       relation.others.map(figure=>JSON.stringify([figure.relative!.ownerKey,figure.relative!.label])).sort()]);
     const prior=equivalents.get(key);
-    if (prior && !prior.instances.includes(relative.instanceLabel)) prior.instances.push(relative.instanceLabel);
+    if (prior && !prior.instances.some(instance=>instance.id===relative.instanceId || instance.label===relative.instanceLabel)) {
+      prior.instances.push({id:relative.instanceId,label:relative.instanceLabel});
+    }
     else { equivalents.set(key,relation); groups.push(relation); }
   }
   return groups;
@@ -76,13 +79,41 @@ export const staticSegmentMoveConfirmation = (canvas: readonly StaticSegmentCanv
     scope:`${pair.kind==="svg"?"SVG":ja?"印刷":"Print"} ${pair.outputName} / ${pair.placement}`,
     condition:ja?"重なった場合":"If they overlap."})));
   const rows=[...canvasRows,...formalRows];
-  const first=rows[0];
-  if (!first) return {message:"",detail:""};
-  const firstText=relationText(first,ja);
-  const multiple=rows.some(row=>relationText(row,ja)!==firstText);
-  const message=ja?`移動すると ${firstText}になります${multiple?"（ほか）":"。"}`
-    :`Moving puts ${firstText}${multiple?" (and other order changes).":"."}`;
-  const detail:string[]=[];
+  if (!rows.length) return {message:"",detail:""};
+  const unchanged = ja ? "確認した図形の形状・位置・寸法は変わりません。"
+    : "The checked figures keep their shapes, positions and dimensions.";
+  const formalKinds = new Set(formal.map(pair=>pair.kind));
+  const outputLabel = formalKinds.size > 1 ? ja ? "SVG・印刷出力" : "SVG and print output"
+    : formalKinds.has("svg") ? ja ? "SVG出力" : "SVG output" : ja ? "印刷出力" : "print output";
+  const changed = canvasRows.length ? ja
+    ? formalRows.length ? "Canvasや正式出力で重なった部分の見た目や、Canvasでクリック時に選ばれる図形が変わることがあります。"
+      : "重なった部分の見た目や、クリック時に選ばれる図形が変わることがあります。"
+    : formalRows.length ? "Overlapping areas in Canvas or formal outputs may look different, or a Canvas click may select a different figure."
+      : "Overlapping areas may look different, or a click may select a different figure."
+    : ja ? `${outputLabel}で重なった部分の見た目が変わることがあります。`
+      : `Overlapping areas in ${outputLabel} may look different.`;
+  const message=ja?unchanged+changed:unchanged+" "+changed;
+  // Only a complete, distinctly labelled set of verified instance IDs can
+  // replace the repeated per-row instance list. Other relations keep their
+  // fully qualified names or exact local instance lists.
+  const affected = new Map<string,string>();
+  const labels = new Map<string,string>();
+  const affectedByRow = rows.map(row => row.instances.length ? row.instances
+    : [row.moved, ...row.others].map(figure => figure.relative
+      ? {id:figure.relative.instanceId,label:figure.relative.instanceLabel} : null));
+  let complete = affectedByRow.every(instances=>instances.length>0 && instances.every(instance=>instance!==null));
+  for(const instances of affectedByRow) for(const instance of instances){
+    if (!instance) continue;
+    const existingId=labels.get(instance.label);
+    const existingLabel=affected.get(instance.id);
+    if((existingId!==undefined&&existingId!==instance.id)||(existingLabel!==undefined&&existingLabel!==instance.label)) complete=false;
+    labels.set(instance.label,instance.id);
+    affected.set(instance.id,instance.label);
+  }
+  const instanceSummary = complete && affected.size>0 ? affected : null;
+  const detail:string[]=instanceSummary ? [
+    `${ja?"影響する実体：":"Affected instances: "}${[...instanceSummary.values()].join(ja?"、":", ")}`, ""
+  ] : [];
   // A condition is written once for its exact group, regardless of how many
   // concrete figures or relations it contains. Separate output/placement
   // groups remain explicit and never inherit Canvas visibility assumptions.
@@ -99,8 +130,10 @@ export const staticSegmentMoveConfirmation = (canvas: readonly StaticSegmentCanv
       firstGroup=false;
       if(!canvasSection) detail.push(section.scope);
       for(const row of same){
-        if(rows.length>1) detail.push(relationText(row,ja));
-        if(row.instances.length) detail.push(`${ja?"対象：":"Instances: "}${row.instances.join(ja?"、":", ")}`);
+        detail.push(relationText(row,ja));
+        const sameAsSummary=instanceSummary && row.instances.length===instanceSummary.size &&
+          row.instances.every(instance=>instanceSummary.get(instance.id)===instance.label);
+        if(row.instances.length && !sameAsSummary) detail.push(`${ja?"対象：":"Instances: "}${row.instances.map(instance=>instance.label).join(ja?"、":", ")}`);
       }
       if(canvasSection) detail.push(section.condition);
     }
@@ -109,8 +142,8 @@ export const staticSegmentMoveConfirmation = (canvas: readonly StaticSegmentCanv
   if(canvasRows.length && formalRows.length) detail.push("");
   append(formalRows,false);
   if(canvasRows.length) detail.push("",ja
-    ?"通常選択も、同じ当たり方で両方が候補になると順序が変わります（縮尺・クリック位置による）。"
-    :"Normal selection order can also change for the same hit category (depends on zoom and click position).");
+    ?"選択への影響は縮尺・クリック位置によります（両方が同じ当たり方の場合）。"
+    :"Selection priority changes only for the same hit category (depends on zoom and click position).");
   detail.push("",ja?"確認済み：このソースの実体・保存依存、Canvas・正式出力。他ファイルからの実体は未確認です。"
     :"Checked: this Source’s instances and saved dependencies, Canvas and formal outputs. Other importing files not checked.");
   return {message,detail:detail.join("\n")};
