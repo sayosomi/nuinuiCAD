@@ -39,7 +39,7 @@ const rows = (
 ): LedgerRow[] => ids.map(id => ({ id, role: type, disposition, reason, structure }));
 
 const ordinary = "The ordinary filled and marker type projection is shared; existing source and runtime guards still govern admission.";
-const structured = "Array members share typed source spans, ordinal and exact marker checks with completed spelling. Occupied list Pick retains whole-list selection and existing runtime proof.";
+const structured = "Array members share typed source spans, ordinal and exact marker checks with completed spelling. File graph holes require native prewrite retention and release checks, including mirror previews. Occupied list Pick keeps whole-list selection.";
 const stage = "Transformation header and named argument roles derive from the same mutation/construction registry and ParameterDefinition as ordinary source slots. Edge/Extend/Move/MirrorMove draft leaves and the previously proved occupied Module point use the same compiler-owned physical slot and statement identity; completed whole header activation and native draft guards remain unchanged. Completed static import-free root and saved file/static Group/Example/unique direct Module named Move/MirrorMove/Extend operands use the same source leaf and actual recipe/plan, native prewrite full publication proof where independent reference/native arithmetic is exact. A non-exact derived terminal line measurement may be independently re-evaluated from exact reference endpoints using a canonical isolated native witness (no numeric observer, exact native result and retained publication); all other non-exact arithmetic still requires separate proof. Reverse has a completed header role only; other completed named-point runtime scopes, multi-instance/nested/external/dynamic stage owners and generated collections are not admitted by this proof.";
 const generatedHead = "Extract and transformCopy use the authored head's typed physical leaf in empty, marker and occupied state; generated member IDs are separately proved by head, ordinal and name. Existing static file/unique Module/verified Example admission and native retained/release proofs remain distinct. A copy source accepts point and path via its existing wire capability; endpoint/dynamic/external/collection extensions and unsupported Example Extract are not implied.";
 const builtin = "The existing builtin signature and source expression role own classification; expression-slot and measurement completion proofs remain separate.";
@@ -68,7 +68,7 @@ const ledger: readonly LedgerRow[] = [
   ...rows(["line.polyline.points"], role("point", "geometry", "multiple"),
     "structured-shared-source", structured, "points"),
   ...rows(["curve.bezier.intermediates"], null,
-    "structured-shared-source", "The nested point shares structured source and marker identity with completed knot spelling. Numeric handles and runtime occurrence checks remain separate.", "intermediates"),
+    "structured-shared-source", "The nested point shares structured source and marker identity with completed knot spelling. File graph holes check native retention and release including knot identities. Numeric handles and Module occurrences remain separate.", "intermediates"),
   ...rows([
     "transformation.extend.to", "transformation.move.from", "transformation.move.to",
     "transformation.mirrorMove.axis1", "transformation.mirrorMove.axis2", "mutation.extend.to",

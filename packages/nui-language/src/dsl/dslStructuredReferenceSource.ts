@@ -5,6 +5,8 @@ import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructio
 import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
 import { splitDslTopLevelSpans, trimDslSpan } from "./dslParameterSpanScanner";
 import { UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
+import type { CompiledDslDocument } from "./dslDocument";
+import type { DslReferencePickTarget } from "./dslReferencePickQuery";
 import type { DslSpan, DslStatement, DslStructuredReferenceMarker } from "./dslTypes";
 import { physicalSpanForLogicalRange, type LogicalStatement, type LogicalStatementSourceMap } from "./logicalStatementSourceMap";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
@@ -116,4 +118,35 @@ export const structuredMarkersMatch = (
       actual.logicalSpan.end === marker.span.end && samePhysical(actual.physicalSpan, marker.physicalSpan) &&
       actual.range.from === range.from && actual.range.to === range.to;
   });
+};
+
+/** Match a rebuilt member by authored statement identity, never by the
+ * receiver name. A replacement must occupy that one leaf in its entirety. */
+export const structuredReplacementMatches = (
+  before: CompiledDslDocument, after: CompiledDslDocument,
+  target: DslReferencePickTarget, replacement: string
+) => {
+  const { statementId, statementIndex } = target.sourceAnchor;
+  const slot = before.graphUnassignedReferenceTargets?.get(statementIndex)?.find(item =>
+    item.range.from === target.range.from && item.range.to === target.range.to);
+  const ordinal = slot?.structuredSlot?.index;
+  const old = before.statements[statementIndex];
+  const index = after.statementMap?.statementIndexByStatementId?.get(statementId);
+  if (index === undefined) return false;
+  const next = after.statements[index];
+  if (!slot || ordinal === undefined || old?.kind !== "element" || next?.kind !== "element" ||
+      old.type !== next.type || old.name !== next.name || old.construction !== next.construction ||
+      after.statementMap?.statementIdByStatementIndex?.get(index) !== statementId) return false;
+  const members = (owner: ElementStatement) => {
+    const attrs = owner.attrs.filter(attr => attr.key === slot.label);
+    const text = attrs[0]?.value;
+    if (attrs.length !== 1 || !text) return null;
+    const source = structuredReferenceSource(owner, slot.label, text, { start: 0, end: text.length });
+    if (source?.geometryInterface !== target.expectedGeometryInterface) return null;
+    return source.entries.map(({ leaf, field }) => ({ field, value: text.slice(leaf.start, leaf.end) }));
+  };
+  const left = members(old), right = members(next);
+  return !!left && !!right && left.length === right.length &&
+    left[ordinal]?.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN && left[ordinal]?.field === slot.structuredSlot?.field &&
+    left.every(({ field, value }, i) => right[i]?.field === field && right[i]?.value === (i === ordinal ? replacement : value));
 };

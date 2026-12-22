@@ -1,4 +1,4 @@
-import { finiteArithmeticPublicationMatches } from "../geometry/runtimeArithmeticPublication";
+import { sameConstructionPublication } from "../geometry/runtimeArithmeticPublication";
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, runtimeBindingPublicationPlan, checkedScalarPublication } from "./referencePickRuntimeRetention";
 import {
   atan2Degrees360, bindingIdForStableStatementId, moduleScalarBindingIdFor,
@@ -197,20 +197,6 @@ export const measurementExecutionReceiptFor = (
     receipts.push({ ...occurrence, operands, expectedValue, sourceOrder: version.sourceOrder });
   }
   return { source, documentId, ...(definition ? { definitionId: definition.statementId } : {}), occurrences: receipts };
-};
-
-/** Compare the independently constructed receiver to the native publication.
- * Coordinates have floating point parity tolerance, not identity tolerance.
- * Every expected construction field, including anchors, other numeric
- * fields, and Bézier knot controls, is required. Native may attach extra
- * presentation metadata, which cannot replace a required field. */
-const sameConstructionPublication=(expected:unknown,actual:unknown):boolean=>{
-  if(typeof expected==="number")return typeof actual==="number"&&finiteArithmeticPublicationMatches(expected,actual);
-  if(Array.isArray(expected))return Array.isArray(actual)&&expected.length===actual.length&&
-    expected.every((item,index)=>sameConstructionPublication(item,actual[index]));
-  const value=record(expected),native=record(actual);
-  if(value)return !!native&&Object.entries(value).every(([key,item])=>Object.hasOwn(native,key)&&sameConstructionPublication(item,native[key]));
-  return expected===actual;
 };
 
 /** A typed numeric parameter publication is a construction receipt, not
@@ -940,7 +926,7 @@ const measurementReleasePublicationsMatch = (
   completed:CompiledDslDocument,prepared:PreparedRustEvaluation,
   affected:NonNullable<ReturnType<typeof measurementAffectedRuntime>>,
   excludedOwner:(id:string)=>boolean,before:EvaluationResult,after:EvaluationResult,
-  equal:(a:unknown,b:unknown)=>boolean
+  equal:(a:unknown,b:unknown)=>boolean, previewId?: string
 ):boolean=>{
   if(!prepared.rustEligible || !completed.document || !after.evaluatedElementIds ||
     !after.effectiveEnabledElementIds || !after.effectiveVisibleElementIds)return false;
@@ -1011,6 +997,10 @@ const measurementReleasePublicationsMatch = (
        after.effectiveEnabledElementIds.has(id)!==enabled ||
        after.effectiveVisibleElementIds.has(id)!==activityAllowsDrawing(activity))return false;
     const geometry=after.computedGeometry.get(id),capture=after.preMutationGeometry?.get(id);
+    if(id===previewId){
+      if(element.type!=="symmetricCopyLine" || geometry || capture || after.mirrorCopyPreviews?.has(id)!==enabled)return false;
+      continue;
+    }
     if(!enabled){if(geometry||capture)return false;continue;}
     if(!geometryMatches(id,geometry)||!geometryMatches(id,capture))return false;
     const plans=completed.typedDependencyGraph?.transformationPlans.filter(plan=>plan.ownerIds.includes(id))??[];
@@ -1048,7 +1038,7 @@ const draftReleaseRetentionMatches=(
   previous:{excludedStatementIds:ReadonlySet<string>;stageIdentity?:ReadonlyMap<string,string>},
   beforeEvaluation:EvaluationResult,completed:CompiledDslDocument,
   affected:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>,prepared:PreparedRustEvaluation,after:EvaluationResult,
-  equal:(a:unknown,b:unknown)=>boolean
+  equal:(a:unknown,b:unknown)=>boolean, previewId?: string
 ):boolean=>{
   if(!completed.statementMap||beforeEvaluation.errors.length||after.errors.length||
      beforeEvaluation.geometryValueErrors?.length||after.geometryValueErrors?.length)return false;
@@ -1085,7 +1075,7 @@ const draftReleaseRetentionMatches=(
     const allowed=new Set([...affected.stages].map(key=>finalIdentity.get(key)).filter((key):key is string=>!!key));
     retainedStages=!!old&&!!next&&retain(old,next,key=>allowed.has(key));
   }else retainedStages=retain(beforeEvaluation.transformationStageGeometry,after.transformationStageGeometry,key=>affected.stages.has(key));
-  return retainedStages&&measurementReleasePublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal)&&
+  return retainedStages&&measurementReleasePublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal,previewId)&&
     retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement)&&
     retain(beforeEvaluation.preMutationGeometry,after.preMutationGeometry,releasedElement)&&
     retain(beforeEvaluation.computedGeometryValues,after.computedGeometryValues,key=>affected.values.has(key))&&
@@ -1112,7 +1102,7 @@ export const measurementDraftCompletionRetentionMatches = (
 export const measurementReleasedDraftPublicationsMatch=(
   beforeCompiled:CompiledDslDocument,beforeExcluded:ReadonlySet<string>,before:EvaluationResult,
   completed:CompiledDslDocument,afterExcluded:ReadonlySet<string>,prepared:PreparedRustEvaluation,after:EvaluationResult,
-  equal:(a:unknown,b:unknown)=>boolean
+  equal:(a:unknown,b:unknown)=>boolean, previewId?: string
 ):boolean=>{
   if(!beforeCompiled.document||!completed.document||!completed.statementMap||
      [...afterExcluded].some(id=>!beforeExcluded.has(id)))return false;
@@ -1149,5 +1139,5 @@ export const measurementReleasedDraftPublicationsMatch=(
   const stageIdentity=completed.moduleMaterialization?undefined:canonicalTransformationStageIdentity(beforeCompiled);
   if(!completed.moduleMaterialization&&!stageIdentity)return false;
   return draftReleaseRetentionMatches({excludedStatementIds:releasedSourceIds,...(stageIdentity?{stageIdentity}:{})},
-    before,completed,affected,prepared,after,equal);
+    before,completed,affected,prepared,after,equal,previewId);
 };
