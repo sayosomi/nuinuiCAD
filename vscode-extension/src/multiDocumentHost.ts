@@ -1,4 +1,4 @@
-import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches } from "../../src/vscode/referencePickMeasurementReceipt";
+import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementContinuingDraftReleaseMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
@@ -2980,7 +2980,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const pending = measurementDraftTupleReceiptFor(completed, prepared, evaluated);
         if (!pending || pending.occurrences.length !== 1 || pending.occurrences[0]?.bindingId !== continuingMeasurement ||
             pending.source.sourceAnchor.statementId !== bindingOwner || evaluated.computedScalarBindings?.has(continuingMeasurement) ||
-            evaluated.errors.length || evaluated.geometryValueErrors?.length) return false;
+            evaluated.errors.length || evaluated.geometryValueErrors?.length||!isLastGoodDslDocument(beforeDraft.compiled)||
+            !completed.unassignedReferenceDraft)return false;
+        const previous=prepareRustEvaluation(beforeDraft.compiled.document.elements,buildEvaluationOptions({
+          compiledDocument:beforeDraft.compiled,evaluationLimitIndex:beforeDraft.compiled.document.evaluationLimitIndex}));
+        if(!previous.rustEligible)return false;
+        const previousEvaluation=await evaluateFinalDraft(previous);
+        if(!measurementContinuingDraftReleaseMatches(beforeDraft.compiled,beforeDraft.excludedStatementIds,previousEvaluation,
+          execution,completed.unassignedReferenceDraft.excludedStatementIds,prepared,evaluated,isDeepStrictEqual))return false;
       }
       if (completingScalarGeometry) {
         const scalar = evaluated.computedScalarBindings?.get(completingScalarGeometry);

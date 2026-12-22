@@ -350,13 +350,14 @@ export const measurementReplacementMatches = (
 /** Static dependency closure from the canonical runtime graph, not a read
  * of source names or a geometry-equality heuristic. Dynamic control closure
  * is outside this static completion proof. */
-const measurementAffectedRuntime = (compiled: CompiledDslDocument, receipt: MeasurementExecutionReceipt) => {
-  const graph = compiled.typedDependencyGraph;
-  if (!graph) return null;
-  const bindings = new Set(receipt.occurrences.map(o => o.bindingId));
-  const versions = new Set(receipt.occurrences.map(o => o.declarationId));
-  const elements = new Set<string>(), stages = new Set<string>(), values = new Set<string>();
-  const queue = [...bindings].map(id => `binding:${id}`).concat([...versions].map(id => `version:${id}`));
+const affectedRuntimeFromSeeds=(compiled:CompiledDslDocument,seeds:{
+  bindings?:readonly string[];versions?:readonly string[];elements?:readonly string[];
+})=>{
+  const graph=compiled.typedDependencyGraph;
+  if(!graph)return null;
+  const bindings=new Set(seeds.bindings),versions=new Set(seeds.versions),elements=new Set(seeds.elements);
+  const stages=new Set<string>(),values=new Set<string>();
+  const queue=[...bindings].map(id=>`binding:${id}`).concat([...versions].map(id=>`version:${id}`),[...elements].map(id=>`element:${id}`));
   const seen = new Set(queue);
   for (let i = 0; i < queue.length; i++) {
     for (const edge of graph.reverseByEndpointId.get(queue[i]!) ?? []) {
@@ -377,6 +378,9 @@ const measurementAffectedRuntime = (compiled: CompiledDslDocument, receipt: Meas
   }
   return { bindings, versions, elements, stages, values };
 };
+
+const measurementAffectedRuntime=(compiled:CompiledDslDocument,receipt:MeasurementExecutionReceipt)=>
+  affectedRuntimeFromSeeds(compiled,{bindings:receipt.occurrences.map(o=>o.bindingId),versions:receipt.occurrences.map(o=>o.declarationId)});
 
 /** Only the actual static dependent closure may change after a shared
  * measurement replacement. All unaffected publications remain identical. */
@@ -658,6 +662,8 @@ const measurementReleasePublicationsMatch = (
     const element=elements.get(id);
     return !!element && !!value && value.elementId===id && value.name===element.name &&
       (isPointElement(element) ? value.kind==="point"&&Number.isFinite(value.x)&&Number.isFinite(value.y) :
+        element.type==="text"?value.kind==="text"&&typeof value.text==="string"&&Number.isFinite(value.fontSize)&&
+          (value.anchor===null||Number.isFinite(value.anchor.x)&&Number.isFinite(value.anchor.y)):
         isLineLikeElement(element)&&value.kind!=="point"&&value.kind!=="text"&&value.kind!=="image"&&Number.isFinite(value.length));
   };
   for(const {id} of released){
@@ -717,17 +723,17 @@ const measurementReleasePublicationsMatch = (
 /** Completing the last hole may release only the authored withheld closure
  * independently reached from the real completed scalar bindings. Retained
  * geometry and values cannot change during that release. */
-export const measurementDraftCompletionRetentionMatches = (
-  before:MeasurementDraftReceipt,beforeEvaluation:EvaluationResult,
-  completed:CompiledDslDocument,receipt:MeasurementExecutionReceipt,prepared:PreparedRustEvaluation,after:EvaluationResult,
+const draftReleaseRetentionMatches=(
+  previous:{excludedStatementIds:ReadonlySet<string>;stageIdentity?:ReadonlyMap<string,string>},
+  beforeEvaluation:EvaluationResult,completed:CompiledDslDocument,
+  affected:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>,prepared:PreparedRustEvaluation,after:EvaluationResult,
   equal:(a:unknown,b:unknown)=>boolean
 ):boolean=>{
-  const affected=measurementAffectedRuntime(completed,receipt);
-  if(!affected||!completed.statementMap||beforeEvaluation.errors.length||after.errors.length||
+  if(!completed.statementMap||beforeEvaluation.errors.length||after.errors.length||
      beforeEvaluation.geometryValueErrors?.length||after.geometryValueErrors?.length)return false;
   const excludedOwner=(id:string)=>{
     const owner=sourceOwnerForRuntimeElementId({...completed,statementMap:completed.statementMap!},id);
-    return !!owner&&before.excludedStatementIds.has(owner.sourceStatementId);
+    return !!owner&&previous.excludedStatementIds.has(owner.sourceStatementId);
   };
   const releasedElement=(id:string)=>affected.elements.has(id)&&excludedOwner(id);
   const retain=<K extends string,V>(old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
@@ -741,7 +747,7 @@ export const measurementDraftCompletionRetentionMatches = (
     return [...old].every(id=>next.has(id))&&[...next].every(id=>old.has(id)||releasedElement(id));
   };
   let retainedStages:boolean;
-  if(before.stageIdentity){
+  if(previous.stageIdentity){
     const finalIdentity=canonicalTransformationStageIdentity(completed);
     if(!finalIdentity)return false;
     const project=(map:EvaluationResult["transformationStageGeometry"],identity:ReadonlyMap<string,string>)=>{
@@ -754,7 +760,7 @@ export const measurementDraftCompletionRetentionMatches = (
       }
       return result;
     };
-    const old=project(beforeEvaluation.transformationStageGeometry,before.stageIdentity),next=project(after.transformationStageGeometry,finalIdentity);
+    const old=project(beforeEvaluation.transformationStageGeometry,previous.stageIdentity),next=project(after.transformationStageGeometry,finalIdentity);
     const allowed=new Set([...affected.stages].map(key=>finalIdentity.get(key)).filter((key):key is string=>!!key));
     retainedStages=!!old&&!!next&&retain(old,next,key=>allowed.has(key));
   }else retainedStages=retain(beforeEvaluation.transformationStageGeometry,after.transformationStageGeometry,key=>affected.stages.has(key));
@@ -767,4 +773,60 @@ export const measurementDraftCompletionRetentionMatches = (
     retainSet(beforeEvaluation.effectiveEnabledElementIds,after.effectiveEnabledElementIds)&&
     retainSet(beforeEvaluation.effectiveVisibleElementIds,after.effectiveVisibleElementIds)&&
     retainSet(beforeEvaluation.conditionInactiveElementIds,after.conditionInactiveElementIds);
+};
+
+
+export const measurementDraftCompletionRetentionMatches = (
+  before:MeasurementDraftReceipt,beforeEvaluation:EvaluationResult,
+  completed:CompiledDslDocument,receipt:MeasurementExecutionReceipt,prepared:PreparedRustEvaluation,after:EvaluationResult,
+  equal:(a:unknown,b:unknown)=>boolean
+):boolean=>{
+  const affected=measurementAffectedRuntime(completed,receipt);
+  return !!affected&&draftReleaseRetentionMatches(before,beforeEvaluation,completed,affected,prepared,after,equal);
+};
+
+/** A different obligation can release its static owner while the exact
+ * measurement remains unpublished. Reuse the same required publication and
+ * retained-result census from canonical runtime seeds, never native claims. */
+export const measurementContinuingDraftReleaseMatches=(
+  beforeCompiled:CompiledDslDocument,beforeExcluded:ReadonlySet<string>,before:EvaluationResult,
+  completed:CompiledDslDocument,afterExcluded:ReadonlySet<string>,prepared:PreparedRustEvaluation,after:EvaluationResult,
+  equal:(a:unknown,b:unknown)=>boolean
+):boolean=>{
+  if(!beforeCompiled.document||!completed.document||!completed.statementMap||
+     [...afterExcluded].some(id=>!beforeExcluded.has(id)))return false;
+  const releasedSourceIds=new Set([...beforeExcluded].filter(id=>!afterExcluded.has(id)));
+  const ownerFor=(id:string)=>sourceOwnerForRuntimeElementId({...completed,statementMap:completed.statementMap!},id);
+  const released=completed.document.elements.filter(element=>{
+    const owner=ownerFor(element.id);
+    return !!owner&&releasedSourceIds.has(owner.sourceStatementId);
+  });
+  if(!released.length||released.some(element=>!prepared.input.elements.some(candidate=>candidate.id===element.id)))return false;
+  const affected=affectedRuntimeFromSeeds(completed,{elements:released.map(element=>element.id)});
+  if(!affected)return false;
+  // Every released authored source owner must be represented by the new
+  // executable graph. A scalar dependent reached through the ordinary
+  // drawable is required independently of native results.
+  for(const id of releasedSourceIds){
+    const index=completed.statementMap.statementIndexByStatementId?.get(id);
+    const statement=index===undefined?undefined:completed.statements[index];
+    if(!statement)return false;
+    if(statement.kind==="element"){
+      if(!released.some(element=>ownerFor(element.id)?.sourceStatementId===id))return false;
+    }else if(statement.kind==="typedDeclaration"&&statement.valueType?.kind==="number"){
+      const definition=completed.moduleSemanticAnalysis?.definitions.find(candidate=>
+        candidate.localScalars.some(scalar=>scalar.statementId===id&&scalar.statementIndex===index));
+      if(definition){
+        const calls=[...(completed.moduleMaterialization?.originByRuntimeElementId.values()??[])].filter(origin=>
+          origin.kind==="moduleInstance"&&origin.moduleDefinitionIdentity?.documentId===completed.moduleRuntimeContext?.rootDocumentId&&
+          origin.moduleDefinitionIdentity?.localIdentity===definition.statementId);
+        if(!calls.length||calls.some(origin=>!origin.runtimeInstancePath||
+           !affected.bindings.has(moduleScalarBindingIdFor(origin.runtimeInstancePath,definition.statementId,id))))return false;
+      }else if(!affected.bindings.has(bindingIdForStableStatementId(id)))return false;
+    }else return false;
+  }
+  const stageIdentity=completed.moduleMaterialization?undefined:canonicalTransformationStageIdentity(beforeCompiled);
+  if(!completed.moduleMaterialization&&!stageIdentity)return false;
+  return draftReleaseRetentionMatches({excludedStatementIds:releasedSourceIds,...(stageIdentity?{stageIdentity}:{})},
+    before,completed,affected,prepared,after,equal);
 };

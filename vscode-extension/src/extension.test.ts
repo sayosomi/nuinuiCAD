@@ -34728,6 +34728,41 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "group Other {", "point SeamStart = coordinate(x:-999,y:76)", "}", "}", ""
   ].join("\n");
 
+  it.each(["hidden","disabled"] as const)("#2627 mixed Module measurement releases intentionally %s ordinary owner",async activity=>{
+    const raw=mixedAngleSource(false).replace("end:SeamEnd)","end:SeamEnd,"+(activity==="hidden"?"visible:false":"enabled:false")+")");
+    const at=raw.indexOf("start:<?>")+"start:".length;
+    await setupNative(raw,at,"<?>" ,async({doc,run,replies,patches,emit,rust,pickListenerCount,waitForPickRetirement,currentDraftAt})=>{
+      const initial=await currentDraftAt(at+1);
+      const before=initial.compiled.unassignedReferenceDraft?.compiled;
+      if(!before||!isLastGoodDslDocument(before))throw Error("missing actual draft");
+      expect(before.document.elements.some(row=>row.name==="Seam")).toBe(false);
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+        if(!r?.graphSnapshot)throw Error("missing mixed graph");return r;},{timeout:5000});
+      const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("mixed rejected");
+      const selected={base:"SeamStart"};expect(started.candidateReferences).toContainEqual(selected);
+      await emit(started);const retired=waitForPickRetirement(idle);let published=false;
+      mocks.evaluateRust=async input=>{
+        const result=await rust.evaluateInput(input);
+        const seam=input.elements.find(row=>row.name==="Seam");
+        if(seam){
+          expect(result.errors).toEqual([]);expect(result.evaluatedElementIds).toContain(seam.id);
+          expect(result.effectiveVisibleElementIds).not.toContain(seam.id);
+          expect(result.effectiveEnabledElementIds.includes(seam.id)).toBe(activity==="hidden");
+          expect(result.computedGeometry.some(row=>row.elementId===seam.id)).toBe(activity==="hidden");
+          expect(result.preMutationGeometry?.some(row=>row.elementId===seam.id)??false).toBe(activity==="hidden");
+          published=true;
+        }
+        return result;
+      };
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected]});await retired;
+      expect(published).toBe(true);expect(patches).toEqual([{from:at,to:at+3,text:"SeamStart"}]);
+      const changed=raw.slice(0,at)+"SeamStart"+raw.slice(at+3);expect(doc.getText()).toBe(changed);
+      const pending=await currentDraftAt(changed.indexOf("<?>")+1);
+      expect(pending.compiled.document).toBeNull();expect(pending.compiled.unassignedReferenceDraft?.measurementSource).toBeDefined();
+    });
+  });
+
   const mixedAngleCases = (["ordinary-first", "angle-first"] as const)
     .flatMap(order => [false, true].map(withLength => ({ order, withLength })));
   it.each(mixedAngleCases)("#2627 mixed Module angle audit ($order, length=$withLength)", async ({ order, withLength }) => {
@@ -38132,7 +38167,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  it.each(["publishes withheld scalar","omits released ordinary"] as const)("#2627 root mixed transition rejects native %s",async mode=>{
+  it.each(["publishes withheld scalar","omits released ordinary","omits ordinary and enabled","forges entirely disabled owner","mutates retained independent","omits construction capture","omits evaluated status","omits visible status","claims conditional inactivity"] as const)("#2627 root mixed transition rejects native %s",async mode=>{
     const source=compositionSource("angle"),at=source.lastIndexOf("<?>");
     await setupNative(source,at,"<?>" ,async({doc,run,replies,patches,emit,rust,pickListenerCount,waitForPickRetirement,currentDraftAt})=>{
       const snapshot=await currentDraftAt(at+1),pending=snapshot.compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId;
@@ -38158,8 +38193,34 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(result.effectiveEnabledElementIds).toContain(released.elementId);
           expect(result.evaluatedElementIds).toContain(released.elementId);
           intervened=true;
-          return mode==="publishes withheld scalar"?{...result,computedScalarBindings:[...(result.computedScalarBindings??[]),scalar!]}:
-            {...result,computedGeometry:result.computedGeometry.filter(row=>row.elementId!==released.elementId)};
+          const id=released.elementId;
+          if(mode==="publishes withheld scalar")return {...result,computedScalarBindings:[...(result.computedScalarBindings??[]),scalar!]};
+          if(mode==="omits released ordinary")return {...result,computedGeometry:result.computedGeometry.filter(row=>row.elementId!==id)};
+          if(mode==="omits ordinary and enabled"){
+            return {...result,computedGeometry:result.computedGeometry.filter(row=>row.elementId!==id),
+              effectiveEnabledElementIds:result.effectiveEnabledElementIds.filter(value=>value!==id)};
+          }
+          if(mode==="forges entirely disabled owner")return {...result,
+            computedGeometry:result.computedGeometry.filter(row=>row.elementId!==id),
+            preMutationGeometry:result.preMutationGeometry?.filter(row=>row.elementId!==id),
+            effectiveEnabledElementIds:result.effectiveEnabledElementIds.filter(value=>value!==id),
+            effectiveVisibleElementIds:result.effectiveVisibleElementIds.filter(value=>value!==id)};
+          if(mode==="mutates retained independent"){
+            const kept=result.computedGeometry.find(row=>row.name==="Kept");
+            if(kept?.kind!=="point")throw Error("missing retained independent geometry");
+            return {...result,computedGeometry:result.computedGeometry.map(row=>row.elementId===kept.elementId?{...kept,x:kept.x+1}:row)};
+          }
+          if(mode==="omits construction capture"){
+            expect(result.preMutationGeometry?.some(row=>row.elementId===id)).toBe(true);
+            return {...result,preMutationGeometry:result.preMutationGeometry?.filter(row=>row.elementId!==id)};
+          }
+          if(mode==="omits evaluated status")return {...result,evaluatedElementIds:result.evaluatedElementIds.filter(value=>value!==id)};
+          if(mode==="omits visible status"){
+            expect(result.effectiveVisibleElementIds).toContain(id);
+            return {...result,effectiveVisibleElementIds:result.effectiveVisibleElementIds.filter(value=>value!==id)};
+          }
+          expect(result.conditionInactiveElementIds).not.toContain(id);
+          return {...result,conditionInactiveElementIds:[...(result.conditionInactiveElementIds??[]),id]};
         }
         return result;
       };
