@@ -32434,6 +32434,328 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, dependency);
   });
 
+  const bezierAngleAuditSource = (side: "start"|"end", raw:string, typed = false, deep = false) => [
+    "nui 1",'import "./lib.nui" as lib',"point RootKeep = coordinate(x: -25,y:4)","module Shape(X: number) {",
+    "group Sibling {","point B = coordinate(x:X+200,y:400)","}",
+    "group Body {", ...(deep?["group Nested {"]:[]), "point Begin = coordinate(x:X,y:0)", "point End = coordinate(x:X+100,y:0)",
+    "point A = coordinate(x:X+10,y:10)", "point B = coordinate(x:X+40,y:50)",
+    "point C = coordinate(x:X+10,y:70)", "line Wrong = segment(start:A,end:B)",
+    ...(typed ? [`const Theta: number = ${raw}`] : []),
+    `curve Bay = bezier(start:Begin,end:End,startAngle:${side==="start"?(typed?"Theta":raw):"0"},endAngle:${side==="end"?(typed?"Theta":raw):"0"},startLength:5,endLength:6)`,
+    "point After = from(source:Bay#end)","point Keep = coordinate(x:X+70,y:12)",
+    ...(deep?["const Measure: number = Bay#length","point Reader = coordinate(x: Measure,y:77)","}"]:[]),
+    "}", "}", "example {", "instance Live = Shape(X:8)", "instance Saved = lib::Mark()", "}", ""
+  ].join("\n");
+  const bezierAuditCases = (["start","end"] as const).flatMap(side =>
+    ([["angle(<?>, B)",0],["angle(A, <?>)",0],["angle(<?>, <?>)",0],["angle(<?>, <?>)",1]] as const)
+    .map(([expr,caret])=>({side,expr,caret})));
+  it.each(bezierAuditCases)("#2823 registered curve $side $expr caret$caret",async ({side,expr,caret})=>{
+    const source = bezierAngleAuditSource(side,expr);
+    const marker = [...source.matchAll(/<\?>/g)][caret]!.index;
+    await setupNative(source,marker,"<?>",async({doc,host,proof,run,replies,patches})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const auth=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
+      expect(auth?.compiled.unassignedReferenceDraft).toBeDefined();
+      await run();
+      {const r=await vi.waitFor(()=>{const req=replies().findLast(m=>m.type==="referencePickStartRequest"); if(req?.mode!=="target-bound"||req.graphSnapshot?.result.status!=="started")throw Error("not started");return req.graphSnapshot.result;}); expect(r.candidateReferences.map(r=>r.base).sort()).toEqual(["A","B","Begin","C","End","Keep"].sort());}
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each(["start","end"] as const)("#2823 registered typed control %s",async side=>{
+    const source=bezierAngleAuditSource(side,"angle(A, <?>)",true);
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,host,proof,run,replies,patches,emit,rust,undo})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      expect((await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to))?.compiled.unassignedReferenceDraft).toBeDefined();
+      await run();
+      const result=await vi.waitFor(()=>{
+        const req=replies().findLast(msg=>msg.type==="referencePickStartRequest");
+        const r=req?.graphSnapshot?.result;
+        if(req?.mode!=="target-bound" || r?.status!=="started") throw Error("Expected exact target");
+        return r;
+      });
+      expect(result.candidateReferences.map(r=>r.base)).toContain("B");
+      await emit(result);
+      await emit({...result,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
+      const complete=source.replace("<?>","B");
+      const compiled=await vi.waitFor(async()=>{
+        const value=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source!==complete) throw Error("not ready");
+        return value;
+      });
+      const evaluated=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluated.errors).toEqual([]);
+      const byName=(name:string)=>[...evaluated.computedGeometry.values()].find(g=>g.name===name);
+      expect(byName("Bay")).toBeDefined(); expect(byName("After")).toBeDefined();
+      await undo();expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each((["start","end"] as const).flatMap(side=>[[0,1],[1,0]].flatMap(order=>[false,true].map(deep=>({side,order,deep})))))("#2823 sequential $side $order deep=$deep",async({side,order,deep})=>{
+    const source=bezierAngleAuditSource(side,"angle(<?>, <?>)",false,deep);
+    const first=[...source.matchAll(/<\?>/g)][order[0]!]!.index;
+    await setupNative(source,first,"<?>",async({doc,editor,host,run,replies,patches,emit,rust,undo,acknowledge})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      function select(from:number,to:number){
+        const a=doc.positionAt(from),b=doc.positionAt(to);
+        Object.assign(editor.selection,{anchor:a,active:b,start:a,end:b,isEmpty:false}); editor.selections=[editor.selection];
+      }
+      const draftAt=async(from:number)=>vi.waitFor(async()=>{
+        const auth=await host.unassignedReferencePickSemanticSnapshotFor(native,from+3);
+        const draft=auth?.compiled.unassignedReferenceDraft;
+        if(!auth || !draft || !isLastGoodDslDocument(draft.compiled)) throw Error("expected exact draft");
+        return {auth,draft,projected:draft.compiled};
+      });
+      const evaluate=async(compiled:LastGoodDslDocument)=>{
+        const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(result.errors).toEqual([]);
+        return result.computedGeometry;
+      };
+      const checkDraft=async(from:number)=>{
+        const {auth,draft,projected}=await draftAt(from);
+        const excluded=[...draft.excludedStatementIds].map(id=>{
+          const index=auth.compiled.statementMap?.statementIndexByStatementId?.get(id);
+          return index===undefined?undefined:auth.compiled.statements[index]?.name;
+        }).sort();
+        expect(excluded).toEqual(deep?["After","Bay","Measure","Reader"]:["After","Bay"]);
+        const formal=host.diagnosticsStateFor(native);
+        expect(formal.status).toBe("current");
+        if(formal.status==="current"&&formal.owner==="multi-document"){
+          const compiled=formal.snapshot.formalOutput?.compiled;
+          expect(compiled?.unassignedReferenceDraft).toBeUndefined();
+          if(compiled&&isLastGoodDslDocument(compiled)){
+            const output=await evaluate(compiled);
+            expect([...output.values()].map(x=>x.name)).not.toContain("Bay");
+            expect([...output.values()].map(x=>x.name)).not.toContain("After");
+            expect([...output.values()].find(x=>x.name==="RootKeep")).toMatchObject({x:-25,y:4});
+          }
+        }
+        const owner=[...(auth.compiled.graphUnassignedReferenceTargets??[])].flatMap(([index,slots])=>slots.map(slot=>({
+          id:auth.compiled.statementMap?.statementIdByStatementIndex?.get(index), range:slot.range,label:slot.label,ordinal:slot.structuredSlot?.index,example:slot.exampleInstanceIds
+        })));
+        return {owner,geometry:[...await evaluate(projected)],ids:auth.compiled.statementMap?.statementIdByStatementIndex};
+      };
+      const initial=await checkDraft(first);
+      expect(initial.owner).toHaveLength(2);
+      let prev:number|undefined;
+      let expectedSource=source;
+      for(const [step,ordinal] of order.entries()){
+        const from=[...doc.getText().matchAll(/<\?>/g)][step===0?ordinal:0]!.index;
+        const current=await checkDraft(from);
+        expect(current.geometry).toEqual(initial.geometry);
+        const match=current.owner.find(slot=>slot.range.from===from);
+        expect(match).toMatchObject({id:initial.owner[ordinal]!.id,label:side+"Angle",ordinal,range:{from,to:from+3},example:initial.owner[ordinal]!.example});
+        select(from,from+3);
+        await acknowledge();
+        const count=replies().length;
+        await run();
+        const session=await vi.waitFor(()=>{
+          const req=replies().slice(count).findLast(msg=>msg.type==="referencePickStartRequest");
+          const r=req?.graphSnapshot?.result;
+          if(req?.mode!=="target-bound"||r?.status!=="started"||r.requestId===prev)throw Error("not started");
+          expect(req.targetProof).toMatchObject({range:{from,to:from+3},oldText:"<?>",expectedGeometryInterface:"point"});
+          return r;
+        });
+        prev=session.requestId;
+        expect(session.candidateReferences.map(r=>r.base).sort()).toEqual(["Begin","End","A","B","C","Keep"].sort());
+        const selected=ordinal===0?"A":"B";
+        await emit(session);
+        await emit({...session,status:"confirmed",resultKind:"geometry",references:[{base:selected}]});
+        expectedSource=expectedSource.slice(0,from)+selected+expectedSource.slice(from+3);
+        await vi.waitFor(()=>expect(patches).toHaveLength(step+1));
+        expect(patches[step]).toEqual({from,to:from+3,text:selected});
+        expect(doc.getText()).toBe(expectedSource);
+        if(step===0){
+          const second=doc.getText().indexOf("<?>");
+          const partial=await checkDraft(second);
+          expect(partial.owner).toEqual([{...initial.owner[1-ordinal]!,range:{from:second,to:second+3}}]);
+          expect(partial.geometry).toEqual(initial.geometry);
+        }
+      }
+      const final=await vi.waitFor(async()=>{
+        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
+        if(!c || !isLastGoodDslDocument(c) || c.spans.sourceMap.source!==expectedSource)throw Error("not complete");
+        return c;
+      });
+      const after=[...await evaluate(final)];
+      expect(after.filter(([,g])=>!["Bay","After","Reader"].includes(g.name))).toEqual(initial.geometry);
+      const bay=after.find(([,g])=>g.name==="Bay"),dep=after.find(([,g])=>g.name==="After");
+      expect(bay).toBeDefined();expect(dep?.[1]).toMatchObject({kind:"point",x:108,y:0});
+      const curve=bay?.[1];
+      expect(curve?.kind).toBe("bezierCurve");
+      if(curve?.kind!=="bezierCurve")throw Error("missing curve");
+      const expected=Math.atan2(40,30)*180/Math.PI;
+      expect(side==="start"?curve.startHandleAngleDeg:curve.endHandleAngleDeg).toBeCloseTo(expected,10);
+      if(side==="start"){expect(curve.segments[0]?.control1.x).toBeCloseTo(11,10);expect(curve.segments[0]?.control1.y).toBeCloseTo(4,10);}
+      else {expect(curve.segments[0]?.control2.x).toBeCloseTo(104.4,10);expect(curve.segments[0]?.control2.y).toBeCloseTo(-4.8,10);}
+      if(deep)expect(after.find(([,g])=>g.name==="Reader")?.[1]).toMatchObject({kind:"point",x:curve.length,y:77});
+      await undo();expect(doc.getText().match(/<\?>/g)).toHaveLength(1);
+      const undoDraft=await checkDraft(doc.getText().indexOf("<?>"));
+      expect(undoDraft.geometry).toEqual(initial.geometry);
+      await undo();expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each([
+    ["wrong fixed name","angle(Missing, <?>)"],
+    ["wrong fixed line","angle(Wrong, <?>)"],
+    ["sibling fixed point","angle(Sibling::B, <?>)"],
+    ["fixed endpoint","angle(Wrong#end, <?>)"],
+    ["compound expression","angle(A, <?>) + 10"],
+    ["duplicate call","angle(A, <?>)"],
+    ["formal call","angle(A, <?>)"],
+    ["no saved import","angle(A, <?>)"],
+    ["group depth three","angle(A, <?>)"],
+    ["module root","angle(A, <?>)"],
+    ["conditional owner","angle(A, <?>)"],
+    ["both angle fields","angle(A, <?>)"],
+    ["mixed geometry marker","angle(A, <?>)"],
+    ["independent marker","angle(A, <?>)"],
+    ["duplicate field","angle(A, <?>)"]
+  ] as const)("#2823 negative admission %s", async (mode,exp)=>{
+    let source=bezierAngleAuditSource("start",exp);
+    if(mode==="duplicate call")source=source.replace("instance Live = Shape(X:8)","instance Live = Shape(X:8)\ninstance Second = Shape(X:80)");
+    if(mode==="formal call")source=source.replace("example {","instance Outside = Shape(X:9)\nexample {");
+    if(mode==="no saved import")source=source.replace('import "./lib.nui" as lib\n',"").replace("instance Saved = lib::Mark()\n","");
+    if(mode==="group depth three")source=source.replace("group Body {","group Body {\ngroup Second {\ngroup Third {").replace("point Keep = coordinate(x:X+70,y:12)","point Keep = coordinate(x:X+70,y:12)\n}\n}");
+    if(mode==="module root")source=source.replace("group Body {\n","").replace("point Keep = coordinate(x:X+70,y:12)\n}","point Keep = coordinate(x:X+70,y:12)");
+    if(mode==="conditional owner")source=source.replace("group Body {","group Body {\nif (X > 0) {").replace("point Keep = coordinate(x:X+70,y:12)","point Keep = coordinate(x:X+70,y:12)\n}");
+    if(mode==="both angle fields")source=source.replace("endAngle:0","endAngle:angle(A, <?>)");
+    if(mode==="mixed geometry marker")source=source.replace("bezier(start:Begin","bezier(start:<?>");
+    if(mode==="independent marker")source=source.replace("segment(start:A,end:B)","segment(start:<?>,end:B)");
+    if(mode==="duplicate field")source=source.replace("endAngle:0","startAngle:0");
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,host,proof,run,replies,patches})=>{
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to)).toBeNull();
+      await run();
+      expect(replies().some(msg=>msg.type==="referencePickStartRequest"&&msg.graphSnapshot)).toBe(false);
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each((["start","end"] as const).flatMap(side=>["forged sibling","forged line","forged endpoint","cancel","stale saved","bad angle"].map(mode=>({side,mode}))))("#2823 negative confirmation $side $mode",async({side,mode})=>{
+    const source=bezierAngleAuditSource(side,"angle(A, <?>)");
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,host,proof,run,replies,patches,emit,rust,savedPath,pickListenerCount,waitForPickRetirement})=>{
+      const native=doc as unknown as vscode.TextDocument;
+      const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
+      expect(before?.compiled.unassignedReferenceDraft).toBeDefined();
+      const idle=pickListenerCount();
+      await run();
+      const session=await vi.waitFor(()=>{
+        const req=replies().findLast(msg=>msg.type==="referencePickStartRequest");
+        const r=req?.graphSnapshot?.result;
+        if(req?.mode!=="target-bound"||r?.status!=="started")throw Error("missing registered draft");
+        return r;
+      });
+      await emit(session);
+      const done=waitForPickRetirement(idle);
+      if(mode==="cancel"){
+        await emit({...session,status:"canceled"});await done;
+      }else{
+        let reference: {base:string; pointKey?:"end"}={base:"B"};
+        if(mode==="forged sibling")reference={base:"Sibling::B"};
+        if(mode==="forged line")reference={base:"Wrong"};
+        if(mode==="forged endpoint")reference={base:"Wrong",pointKey:"end"};
+        if(mode==="stale saved")await writeFile(savedPath,(await readFile(savedPath,"utf8"))+"// Changed\n");
+        let altered=false;
+        if(mode==="bad angle"){
+          mocks.evaluateRust=async input=>{
+            const result=await rust.evaluateInput(input);
+            const receiver=input.elements.find(element=>element.name==="Bay");
+            if(!receiver)return result;
+            altered=true;
+            return {...result,computedGeometry:result.computedGeometry.map(shape=>shape.kind==="bezierCurve"&&shape.elementId===receiver.id?{...shape,[side+"HandleAngleDeg"]:18}:shape)};
+          };
+        }
+        await emit({...session,status:"confirmed",resultKind:"geometry",references:[reference]});
+        await done;
+        if(mode==="bad angle")expect(altered).toBe(true);
+      }
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each((["start","end"] as const).flatMap(side=>[0,1].map(ordinal=>({side,ordinal}))))("#2823 saved reopen $side operand$ordinal",async({side,ordinal})=>{
+    // Reopen the saved partially completed form. The fixed other operand is
+    // qualified, and the caret moves to the exact remaining three characters.
+    const expr=ordinal===0?"angle(<?>, Body::B)":"angle(Body::A, <?>)";
+    const partial=bezierAngleAuditSource(side,expr);
+    const from=partial.indexOf("<?>");
+    const selected=ordinal===0?"A":"B";
+    const dir=realpathSync(await mkdtemp(join(tmpdir(),"audit2823reopen-")));
+    const root=join(dir,"root.nui");
+    try{
+      await setupNative(partial,from,"<?>",async({doc,host,proof,run,replies,patches,emit,rust,undo})=>{
+        const native=doc as unknown as vscode.TextDocument;
+        const initial=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
+        expect(initial?.compiled.unassignedReferenceDraft).toBeDefined();
+        const status=host.diagnosticsStateFor(native);
+        expect(status.status).toBe("current");
+        if(status.status!=="current" || status.owner!=="multi-document") throw Error("no current formal output state");
+        expect(status.snapshot.formalOutput?.compiled?.unassignedReferenceDraft).toBeUndefined();
+        await run();
+        const r=await vi.waitFor(()=>{
+          const req=replies().findLast(m=>m.type==="referencePickStartRequest");
+          const r=req?.graphSnapshot?.result;
+          if(req?.mode!=="target-bound"||r?.status!=="started")throw Error("not target bound");return r;
+        });
+        await emit(r);await emit({...r,status:"confirmed",resultKind:"geometry",references:[{base:selected}]});
+        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:selected}]));
+        const completed=partial.replace("<?>",selected);
+        await writeFile(root,completed);
+        expect(await readFile(root,"utf8")).toBe(completed);
+        const c=await vi.waitFor(async()=>{
+          const current=(await host.languageSemanticSnapshotFor(native))?.compiled;
+          if(!current||!isLastGoodDslDocument(current)||current.spans.sourceMap.source!==completed)throw Error("missing completed");
+          return current;
+        });
+        const result=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
+        expect(result.errors).toEqual([]);
+        const bay=[...result.computedGeometry.values()].find(x=>x.name==="Bay");
+        if(bay?.kind!=="bezierCurve")throw Error("missing completed curve");
+        expect(side==="start"?bay.startHandleAngleDeg:bay.endHandleAngleDeg).toBeCloseTo(Math.atan2(40,30)*180/Math.PI,10);
+        await undo();expect(doc.getText()).toBe(partial);
+      },dir,root);
+    }finally{await rm(dir,{recursive:true,force:true});}
+  });
+  it.each((["start","end"] as const).flatMap(side=>[0,1].map(first=>({side,first}))))("#2823 actual partial save-reopen $side first$first",async ({side,first})=>{
+    const original=bezierAngleAuditSource(side,"angle(<?>, <?>)");
+    const firstFrom=[...original.matchAll(/<\?>/g)][first]!.index;
+    const values=["A","B"];
+    const dir=realpathSync(await mkdtemp(join(tmpdir(),"a2823-persist-"))),root=join(dir,"root.nui");
+    const complete=bezierAngleAuditSource(side,"angle(A, B)");
+    const partial=original.slice(0,firstFrom)+values[first]!+original.slice(firstFrom+3);
+    const pick=async({run,replies,emit,patches,proof,doc}:Parameters<Parameters<typeof setupNative>[3]>[0],name:string,want:string)=>{
+      await run();
+      const r=await vi.waitFor(()=>{
+        const req=replies().findLast(m=>m.type==="referencePickStartRequest"),r=req?.graphSnapshot?.result;
+        if(req?.mode!=="target-bound"||r?.status!=="started")throw Error("not target bound");return r;
+      });
+      await emit(r);await emit({...r,status:"confirmed",resultKind:"geometry",references:[{base:name}]});
+      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:name}]));
+      expect(doc.getText()).toBe(want);
+    };
+    try{
+      await setupNative(original,firstFrom,"<?>",async input=>{
+        await pick(input,values[first]!,partial);
+        const second=input.doc.getText().indexOf("<?>");
+        const state=await vi.waitFor(async()=>{const result=await input.host.unassignedReferencePickSemanticSnapshotFor(input.doc as unknown as vscode.TextDocument,second+3); if(!result?.compiled.unassignedReferenceDraft)throw Error("missing remaining draft");return result;});
+        const remaining=[...(state.compiled.graphUnassignedReferenceTargets??[])].flatMap(([,slots])=>slots);
+        expect(remaining).toHaveLength(1);expect(remaining[0]).toMatchObject({label:side+"Angle",range:{from:second,to:second+3},structuredSlot:{index:1-first}});
+        await writeFile(root,input.doc.getText());
+      },dir,root);
+      expect(await readFile(root,"utf8")).toBe(partial);
+      await setupNative(await readFile(root,"utf8"),partial.indexOf("<?>"),"<?>",async input=>{
+        const native=input.doc as unknown as vscode.TextDocument;
+        expect((await input.host.unassignedReferencePickSemanticSnapshotFor(native,input.proof.to))?.compiled.unassignedReferenceDraft).toBeDefined();
+        await pick(input,values[1-first]!,complete);
+        const compiled=await vi.waitFor(async()=>{const c=(await input.host.languageSemanticSnapshotFor(native))?.compiled;
+          if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==complete)throw Error("not completed");return c;});
+        const result=evaluationPayloadToResult(await input.rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(result.errors).toEqual([]);
+        const curve=[...result.computedGeometry.values()].find(x=>x.name==="Bay");
+        if(curve?.kind!=="bezierCurve")throw Error("missing curve");
+        expect(side==="start"?curve.startHandleAngleDeg:curve.endHandleAngleDeg).toBeCloseTo(Math.atan2(40,30)*180/Math.PI,10);
+        await input.undo();expect(input.doc.getText()).toBe(partial);
+      },dir,root);
+    }finally{await rm(dir,{recursive:true,force:true});}
+  });
   const moduleAngleInput = (depth: number, ordinal: number, calls: readonly string[], fixedOverride?: string) => {
     const fixed = fixedOverride ?? "B";
     const scalarReader = depth === 2 && ordinal === 0;
