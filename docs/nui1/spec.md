@@ -2215,6 +2215,28 @@ Groups owned by the Module. The same declaration cannot be published twice.
 Same-name mapping and a trailing comma are allowed. An absent or empty
 block publishes nothing.
 
+An explicit conditional point entry uses `PublicName?: GroupName::PointName`.
+It publishes an immutable optional `point?`, not a drawable. In this form the
+Group must be an ordinary static Group directly inside the then branch of an
+`if` directly in the Module body; the named point must be directly inside that
+Group. The Group and point must resolve uniquely. This form does not admit an
+else branch, a deeper Group or conditional, a loop, another Module's member,
+or a path or other non-point geometry. It does not change ordinary export or
+general reference visibility.
+
+The public slot is stable in all instances, and the `?` is a marker rather
+than part of its name. A selected branch publishes that instance's point; an
+unselected branch publishes `none` without evaluating its geometry or
+creating another drawable. An invalid reference or a selected point that
+fails to evaluate is an error, not `none`. The caller can use
+`instanceName.PublicName?#x ?? 99` or bind the member to a `point?` const
+and use safe property access on that value. An unguarded property or a
+required point alias is not admitted. Conditional entries use the ordinary
+public-name namespace and duplicate-target rules, and may share a valid
+export block with ordinary entries; a malformed or invalid entry prevents
+partial publication. Source tools preserve the separate public identifier,
+marker, and internal Group and point identities.
+
 An explicit ordinary mapping may also publish an existing geometry operand,
 such as a generated named part, a public member of a nested instance, an
 endpoint, or a selected geometry occurrence. The right side must resolve in

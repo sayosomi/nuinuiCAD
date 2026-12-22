@@ -8,6 +8,7 @@ import {
   type SourceLexicalLookup,
   type SourceLexicalNamespaceIndex
 } from "./sourceLexicalNamespaceIndex";
+import type { ConditionalPointExportReceipt } from "./moduleSemanticTypes";
 import type { DslModuleExportEntry, DslStatement } from "./dslTypes";
 import { moduleExportNameKey } from "./dslExportParser";
 import type { DslReferencePath } from "./dslReferenceTokens";
@@ -164,7 +165,7 @@ export const resolveModuleExportEntryTarget = <T, D>(
 };
 
 type ModuleExportDeclaration = { kind: "declaration"; target: SourceLexicalDeclaration;
-  declarations: readonly SourceLexicalDeclaration[] };
+  declarations: readonly SourceLexicalDeclaration[]; conditionalPoint?: ConditionalPointExportReceipt };
 type ModuleExportOperand<T> = { kind: "operand"; value: T; targetKey: string };
 type ModuleExportRow<T> = { entry: DslModuleExportEntry; entryIndex: number } &
   (ModuleExportDeclaration | ModuleExportOperand<T>);
@@ -196,7 +197,50 @@ export const resolveModuleExportTable = <T, D, O = never>(
     }
     const nameKey = moduleExportNameKey(entry.name, isLayer);
     let bound: ModuleExportDeclaration | ModuleExportOperand<O>;
-    if (entry.referenceOperand) {
+    if (entry.optionalMarkerSpan) {
+      // Only direct Module child then scopes are eligible. Check the first
+      // name before resolving the RHS, so a second same-named Group cannot
+      // become invisible just because its point is misspelled or absent.
+      const namespace = input.sourceNamespace;
+      const groupName = entry.targetSegments[0]?.name;
+      const direct = groupName ? namespace.declarationsByScopeAndName.get(scope)?.get(groupName) ?? [] : [];
+      const branches = namespace.scopeIndex.scopes.get(scope)?.childIds.flatMap(id => {
+        const branch = namespace.scopeIndex.scopes.get(id);
+        return branch?.kind === "then" || branch?.kind === "else" ? [branch] : [];
+      }) ?? [];
+      const candidates = groupName ? branches.flatMap(branch =>
+        (namespace.declarationsByScopeAndName.get(branch.id)?.get(groupName) ?? []).map(declaration => ({ branch, declaration }))) : [];
+      const candidate = candidates.length === 1 ? candidates[0] : undefined;
+      if (entry.targetSegments.length !== 2 || isLayer || entry.shorthand || entry.referenceOperand ||
+          entry.moduleBodyPath || entry.directConstSpan || direct.length || !candidate || candidate.branch.kind !== "then") {
+        invalid = true;
+        reportInvalid?.(block.index, entry, direct.length || candidates.length > 1 ? "ambiguous" : "ineligible", 0);
+        continue;
+      }
+      const guardIndex = candidate.branch.openingStatementIndex;
+      const guardId = guardIndex === null ? undefined : input.stableStatementIdByIndex.get(guardIndex);
+      if (guardIndex === null || !guardId || candidate.declaration.kind !== "group") {
+        invalid = true;
+        reportInvalid?.(block.index, entry, "ineligible", 0);
+        continue;
+      }
+      const lookup = resolveModuleExportEntryTarget(input, block.index, candidate.branch.id,
+        entry.targetSegments.map(segment => segment.name));
+      if (lookup.kind === "invalid") {
+        invalid = true;
+        reportInvalid?.(block.index, entry, lookup.reason, lookup.segmentIndex);
+        continue;
+      }
+      const target = lookup.declarations.at(-1)!;
+      if (lookup.declarations[0]?.statementId !== candidate.declaration.statementId ||
+          target.kind !== "geometry" || target.statement.kind !== "element" || target.statement.category !== "point") {
+        invalid = true;
+        reportInvalid?.(block.index, entry, "ineligible", 1);
+        continue;
+      }
+      bound = { kind: "declaration", target, declarations: lookup.declarations,
+        conditionalPoint: { guardStatementId: guardId, guardStatementIndex: guardIndex, branch: "then" } };
+    } else if (entry.referenceOperand) {
       // A syntax-only consumer cannot prove an operand, so it must not
       // advertise the ordinary rows of an incomplete mixed table either.
       const operand = !isLayer ? bindOperand?.(block.index, entry, entryIndex) : undefined;
@@ -249,7 +293,7 @@ export const moduleExplicitExportTargets = <T, D>(
       ? [{ entries: statement.entries, index }] : []);
   const table = resolveModuleExportTable(input, blocks, `module:${definitionId}`);
   return table && new Map(Array.from(table.entries.values())
-    .filter((slot): slot is typeof slot & ModuleExportDeclaration => slot.kind === "declaration" && slot.entry.layerKeywordSpan === undefined)
+    .filter((slot): slot is typeof slot & ModuleExportDeclaration => slot.kind === "declaration" && slot.entry.layerKeywordSpan === undefined && !slot.conditionalPoint)
     .map(slot => [slot.entry.name, slot]));
 };
 

@@ -2878,6 +2878,37 @@ For a simple unqualified name, `export { Edge }` is shorthand for
 qualified targets still need the explicit mapping. Public names are unique in
 their own namespace; a declaration may appear only once.
 
+A conditional point can be exposed as `PublicName?: GroupName::PointName`
+when the point is directly inside a static Group in the then branch of a
+Module's direct `if`. The slot has type `point?`: each instance receives its
+selected point or `none` when the branch is not selected. It creates no
+drawable. A bad target or a failing selected point is an error. Use a
+guarded geometry property or a typed optional alias.
+
+<!-- dsl-example: compile-success -->
+```nui
+nui 1
+module Piece(enabled: boolean, x: number) {
+  point Always = coordinate(x: x, y: 0)
+  if (enabled) {
+    group colored {
+      point Label = coordinate(x: x, y: 10)
+    }
+  }
+  export { annotation?: colored::Label, regular: Always }
+}
+instance A = Piece(enabled: true, x: 10)
+instance B = Piece(enabled: false, x: 20)
+const OptionalLabel: point? = B.annotation
+point ReadA = coordinate(x: A.annotation?#x ?? 99, y: 0)
+point ReadB = coordinate(x: OptionalLabel?#x ?? 99, y: 0)
+```
+
+The conditional syntax cannot be used for a path, an else branch, a nested
+conditional or Group, or a loop. Ordinary `PublicName: InternalTarget`
+entries keep their original visibility; invalid entries do not publish a
+partial export table.
+
 The right side of an explicit mapping can also be a geometry reference, such
 as `Outline::Cut.top`, `Inner.Edge`, `Seam#start`, or `Stitch[index]#end`.
 It has the same scope, stage, and `point` / `line` / `path` type as an ordinary
