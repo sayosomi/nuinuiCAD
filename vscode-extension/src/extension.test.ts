@@ -36179,7 +36179,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const instantiateLocal = "instantiateLocal" in input && input.instantiateLocal;
     if (instantiateLocal) source = source.replace("instance Saved = lib::Mark()", "instance LocalExample = Unused()\ninstance Saved = lib::Mark()");
     const point = expected && { x: axis === "x" ? expected[selector] : 11, y: axis === "y" ? expected[selector] : 11 };
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, currentCompleted }) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, currentCompleted, pickListenerCount, waitForPickRetirement }) => {
       const native = doc as unknown as vscode.TextDocument;
       const diagnostic = host.diagnosticsStateFor(native);
       if (diagnostic.status !== "current" || diagnostic.owner !== "multi-document") throw Error("Expected current saved graph");
@@ -36209,6 +36209,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(before.find(([, geometry]) => geometry.name === "Fixed")?.[1]).toMatchObject({ x: 31, y: 41 });
       }
 
+      const idle = pickListenerCount();
       await run();
       const session = await vi.waitFor(() => {
         const request = replies().findLast(message => message.type === "referencePickStartRequest");
@@ -36219,6 +36220,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
       expect(session.candidateReferences.map(reference => sourceReferenceText(reference, true)).sort()).toEqual(["A", "B"]);
       await emit(session);
+      const retired = waitForPickRetirement(idle);
 
       const expectedSource = mode === "stale Source" ? source.replace("// untouched", "// newer Source")
         : mode === "receiver overwritten" ? source.replace("<?>", "B") : source;
@@ -36251,21 +36253,25 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           shape.kind === "point" && shape.elementId === receiver.id ? { ...shape, [wrongAxis]: shape[wrongAxis] + 1 } : shape) };
       };
       const errorsBefore = mocks.showErrorMessage.mock.calls.length;
-      if (mode === "cancel") await emit({ ...session, status: "canceled" });
+      if (mode === "cancel") {
+        await emit({ ...session, status: "canceled" });
+        await retired;
+      }
       await emit({ ...session, status: "confirmed", resultKind: "geometry", references: [{
         base: mode === "forged selector replacement" ? selection + suffix : selection
       }] });
 
+      await retired;
       if (!point) {
-        if (interveneDuringRust) await vi.waitFor(() => {
+        if (interveneDuringRust) {
           expect(reachedRust && (patches.length > 0 || mocks.showErrorMessage.mock.calls.length > errorsBefore ||
             replies().some(reply => reply.type === "referencePickCancelRequest"))).toBe(true);
-        });
+        }
         expect(patches).toEqual([]);
         expect(doc.getText()).toBe(expectedSource);
         return;
       }
-      await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: selection }]));
+      expect(patches).toEqual([{ ...proof, text: selection }]);
       const completed = source.replace("<?>", selection);
       expect(doc.getText()).toBe(completed);
       const compiled = await currentCompleted(completed);
@@ -36355,9 +36361,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     try {
       await setupNative(source, source.indexOf("<?>"), "<?>", async rig => {
         original = rig.doc;
+        const idle = rig.pickListenerCount();
         const { pick } = await start(rig);
         await rig.emit(pick);
+        const retired = rig.waitForPickRetirement(idle);
         await rig.emit({ ...pick, status: "canceled" });
+        await retired;
         expect(rig.patches).toEqual([]);
         rig.doc.setSourceText(savedSource);
         rig.doc.version++;
@@ -36371,13 +36380,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await setupNative(reopened, reopened.indexOf("<?>"), "<?>", async rig => {
         expect(rig.doc).not.toBe(original);
         expect(rig.doc.uri.toString()).toBe(original?.uri.toString());
+        const idle = rig.pickListenerCount();
         const { message, pick } = await start(rig);
         expect(message.targetProof).toMatchObject({range:rig.proof,oldText:"<?>",expectedGeometryInterface:"point"});
         expect(pick.candidateReferences.map(reference => reference.base).sort()).toEqual(["A", "B"]);
         const chosen = pick.candidateReferences.find(reference => reference.base === "B")!;
         await rig.emit(pick);
+        const retired = rig.waitForPickRetirement(idle);
         await rig.emit({ ...pick, status: "confirmed", resultKind: "geometry", references: [chosen] });
-        await vi.waitFor(() => expect(rig.patches).toEqual([{ ...rig.proof, text: "B" }]));
+        await retired;
+        expect(rig.patches).toEqual([{ ...rig.proof, text: "B" }]);
         const complete = reopened.replace("<?>", "B");
         expect(rig.doc.getText()).toBe(complete);
         const compiled = await rig.currentCompleted(complete);
@@ -36417,7 +36429,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         `point Measured = coordinate(${coordinate}) // keep`, "point After = offset(from:Measured,dx:2,dy:3)",
         ...Array.from({ length: depth }, () => "}"), "instance Saved = lib::Mark()", "}", ""
       ].join("\n");
-      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, currentCompleted }) => {
+      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, currentCompleted, pickListenerCount, waitForPickRetirement }) => {
         const native = doc as unknown as vscode.TextDocument;
         const semantic = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
         const draft = semantic?.compiled.unassignedReferenceDraft?.compiled;
@@ -36439,6 +36451,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         };
         const formalBefore = await formal();
         expect(formalBefore.map(shape => shape.name)).toEqual(["Independent"]);
+        const idle = pickListenerCount();
         await run();
         const session = await vi.waitFor(() => {
           const request = replies().findLast(message => message.type === "referencePickStartRequest");
@@ -36450,7 +36463,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(session.candidateReferences.map(reference => sourceReferenceText(reference,true)).sort()).toEqual(["A","B","Independent"]);
         const selected = session.candidateReferences.find(reference => reference.base === "B")!;
         await emit(session);
-        if (mode === "cancel") await emit({ ...session, status: "canceled" });
+        const retired = waitForPickRetirement(idle);
+        if (mode === "cancel") {
+          await emit({ ...session, status: "canceled" });
+          await retired;
+        }
         if (mode === "stale import") await writeFile(savedPath, (await readFile(savedPath, "utf8")).replace("31,y:41", "77,y:41"));
         const corrupted = mode === "bad Rust angle" || mode === "bad fixed axis";
         let checked = false;
@@ -36466,15 +36483,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         };
         await emit({ ...session, status: "confirmed", resultKind: "geometry",
           references: mode === "forged point" ? [{ base: "After" }] : [selected] });
+        await retired;
         if (mode !== "successful" && mode !== "qualified fixed") {
-          if (corrupted) await vi.waitFor(() => expect(checked && (patches.length > 0 ||
+          if (corrupted) expect(checked && (patches.length > 0 ||
             mocks.showErrorMessage.mock.calls.length > errors ||
-            replies().some(message => message.type === "referencePickCancelRequest"))).toBe(true));
+            replies().some(message => message.type === "referencePickCancelRequest"))).toBe(true);
           expect(patches).toEqual([]);
           expect(doc.getText()).toBe(source);
           return;
         }
-        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "B" }]));
+        expect(patches).toEqual([{ ...proof, text: "B" }]);
         const complete = source.replace("<?>", "B");
         expect(doc.getText()).toBe(complete);
         const compiled = await currentCompleted(complete);
