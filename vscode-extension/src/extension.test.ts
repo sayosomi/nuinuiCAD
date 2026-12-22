@@ -34628,6 +34628,26 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await run();
         const req = await vi.waitFor(() => { const m = replies().findLast(x => x.type === "referencePickStartRequest"); if (!m?.graphSnapshot || m.requestId === prev) throw Error("No exact registered stage"); return m; }); prev = req.requestId;
         const result = req.graphSnapshot!.result;
+        // The actual registered Host proof must reconstruct the exact
+        // authored leaf before either independent or pre-stage frame is
+        // selected. Range/role alone is not a stage receipt.
+        const targetProof = req.targetProof;
+        if (!targetProof) throw Error("Missing exact registered stage source proof");
+        const { rootStageSlotForPick } = await import("@nuinuicad/nui-language");
+        const { referencePickDraftExecutionFor } = await import("../../src/vscode/referencePickDraftExecution");
+        const selectedSlot = rootStageSlotForPick(cur, targetProof);
+        expect(selectedSlot).toMatchObject({ range: { from, to }, phase: targetProof.syntax === "transformationTarget" ? "stageHeader" : "stagePoint" });
+        expect(referencePickDraftExecutionFor(cur, targetProof)).toBe(targetProof.syntax === "transformationTarget" ? phase.headerCandidate : draft.compiled);
+        for (const forged of [
+          { ...targetProof, expectedGeometryInterface: "line" as const },
+          { ...targetProof, multiplicity: "multiple" as const },
+          { ...targetProof, sourceAnchor: { ...targetProof.sourceAnchor, statementIndex: 0 } },
+          { ...targetProof, sourceAnchor: { ...targetProof.sourceAnchor, statementRange: { ...targetProof.sourceAnchor.statementRange,
+            from: targetProof.sourceAnchor.statementRange.from + 1 } } }
+        ]) {
+          expect(rootStageSlotForPick(cur, forged)).toBeUndefined();
+          expect(referencePickDraftExecutionFor(cur, forged)).toBeUndefined();
+        }
         if (req.targetProof?.syntax === "transformationTarget") {
           const { referencePickGraphFreshness } = await import("../../src/vscode/referencePickGraphSnapshot");
           const g = req.graphSnapshot!;

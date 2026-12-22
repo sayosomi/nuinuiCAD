@@ -8,6 +8,18 @@ import type {
   DocumentSourceIdentity
 } from "../document/multiDocumentPrimitives";
 
+/** Exact current authored identity, including editor drafts without a
+ * runtime element. Conflicting compiler projections have no authority. */
+export const referencePickStatementIdentityAt = (compiled: CompiledDslDocument, statementIndex: number) => {
+  const declaration = compiled.sourceLexicalNamespace?.allDeclarations.find(candidate => candidate.statementIndex === statementIndex);
+  const unique = [...new Set([
+    compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex),
+    declaration?.statementId,
+    compiled.transformationRecipes?.find(recipe => recipe.sourceStatementIndex === statementIndex)?.id
+  ].filter((value): value is string => value !== undefined))];
+  return unique.length === 1 ? unique[0]! : null;
+};
+
 export type SourceOwnerKind = "ordinary" | "moduleInstance" | "moduleBody";
 
 /**

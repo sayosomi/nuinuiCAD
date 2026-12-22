@@ -167,7 +167,9 @@ export const hasInvalidClosedExamplePickArgument = (compiled: CompiledDslDocumen
   });
 };
 
-type PhaseTarget = Pick<DslReferencePickTarget, "range" | "role" | "syntax">;
+type PhaseTarget = Pick<DslReferencePickTarget, "range" | "role" | "syntax" | "expectedGeometryInterface" | "multiplicity"> & {
+  sourceAnchor: Pick<DslReferencePickTarget["sourceAnchor"], "statementIndex" | "statementRange">;
+};
 
 /** A header needs pre-effect geometry, never the published independent Canvas frame. */
 export const referencePickDraftExecutionFor = (compiled: CompiledDslDocument, target: PhaseTarget) => {
