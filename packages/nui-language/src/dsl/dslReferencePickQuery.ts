@@ -2,6 +2,8 @@ import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticType
 import { geometryMeasurementSourcesInStatement, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
 import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
+import { referencePickStatementIdentityAt } from "./sourceOwnership";
+export { referencePickStatementIdentityAt } from "./sourceOwnership";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
 import type { StatementIdentity } from "../document/statementIdentity";
 import { getBuiltinFunctionDefinition, type BuiltinParameterType } from "../scalars/builtinFunctions";
@@ -36,6 +38,8 @@ import {
 } from "../geometry/numericExpressions";
 import { sourceNumericGeometryPropertyFromSelectors } from "../geometry/numericGeometryProperties";
 import { occupiedModuleStagePointSlotAt } from "./moduleStagePointUnassignedReferenceProjection";
+import { stageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
+import { sameStageMarkerSource, stageReferenceSourceForAnchor } from "./dslStageReferenceSource";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
@@ -254,16 +258,6 @@ const oneExactString = (values: readonly (string | undefined)[]): string | null 
   return unique.length === 1 ? unique[0]! : null;
 };
 
-/** Exact compiler-owned identity, including authoring drafts with no runtime
- * statement map. Conflicting projections fail closed; version lines have none. */
-export const referencePickStatementIdentityAt = (compiled: CompiledDslDocument, statementIndex: number) => {
-  const declaration = compiled.sourceLexicalNamespace?.allDeclarations.find(candidate => candidate.statementIndex === statementIndex);
-  return oneExactString([
-    compiled.statementMap?.statementIdByStatementIndex?.get(statementIndex),
-    declaration?.statementId,
-    compiled.transformationRecipes?.find(recipe => recipe.sourceStatementIndex === statementIndex)?.id
-  ]);
-};
 
 const sourceAnchorForLogical = (
   compiled: CompiledDslDocument, logical: LogicalStatement
@@ -973,32 +967,37 @@ const transformationTargetFor = (
 ): DslReferencePickTarget | null => {
   const statement = compiled.statements[anchor.statementIndex];
   if (statement?.kind !== "transformation") return null;
+  const layout = stageReferenceLayoutFor(statement.construction);
+  if (!layout) return null;
   const span = statement.targetSpan;
   if (exact.logicalPosition < span.start || exact.logicalPosition > span.end) return null;
+  const owner = stageReferenceSourceForAnchor(compiled, anchor);
+  const members = owner?.slots.filter(slot => slot.phase === "stageHeader") ?? [];
+  // The existing insertion template has an empty header. Its exact
+  // zero-width Source range is not an occupied member.
+  if (members.length !== statement.targets.length) return null;
   const range = physicalRangeForLogical(exact, span, position);
   if (!range) {
-    if (statement.construction !== "edge" || statement.targets.length !== 2) return null;
-    const matches = statement.targets.filter(target =>
-      exact.logicalPosition >= target.span.start && exact.logicalPosition <= target.span.end);
-    if (matches.length !== 1) return null;
-    const target = matches[0]!;
-    const operand = physicalRangeForLogical(exact, target.span, position);
-    if (!operand || source.normalizedSource.slice(operand.from, operand.to) !== target.source) return null;
+    // The existing multiline Edge operand route authorizes only the selected
+    // physical member, not an edit which bridges discontinuous source.
+    if (layout.headerRole !== "endpoint" || layout.headerArguments.length !== 2 || statement.targets.length !== 2) return null;
+    const matches = members.filter(slot =>
+      exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
+    const slot = matches.length === 1 ? matches[0] : undefined;
+    if (!slot || source.normalizedSource.slice(slot.range.from, slot.range.to) !== slot.source) return null;
     return {
-      sourceAnchor: anchor, expectedGeometryInterface: "point", role: "endpoint", multiplicity: "single",
-      range: operand, syntax: "transformationTarget", selectionCount: { min: 1, max: 1 }
+      sourceAnchor: anchor, expectedGeometryInterface: slot.geometryInterface, role: slot.role, multiplicity: "single",
+      range: slot.range, syntax: "transformationTarget", selectionCount: { min: 1, max: 1 }
     };
   }
-  const endpoint = statement.construction === "edge" || statement.construction === "extend";
   return {
     sourceAnchor: anchor,
-    expectedGeometryInterface: endpoint ? "point" : "path",
-    role: endpoint ? "endpoint" : "geometry",
-    multiplicity: statement.construction === "extend" || statement.construction === "reverse" ? "single" : "multiple",
+    expectedGeometryInterface: layout.headerGeometryInterface,
+    role: layout.headerRole,
+    multiplicity: layout.multiplicity,
     range,
     syntax: "transformationTarget",
-    selectionCount: statement.construction === "edge" ? { min: 2, max: 2 } :
-      statement.construction === "extend" || statement.construction === "reverse" ? { min: 1, max: 1 } : { min: 1 }
+    selectionCount: layout.selectionCount
   };
 };
 
@@ -1216,17 +1215,20 @@ const targetCandidateAt = (
     const range = physicalRangeForLogical(exact, occupiedStagePoint.logicalSpan, position);
     if (range && range.from === occupiedStagePoint.range.from && range.to === occupiedStagePoint.range.to) {
       return { target: targetFromExpectation(anchor, {
-        expectedGeometryInterface: "point", role: "geometry", multiplicity: "single"
+        expectedGeometryInterface: occupiedStagePoint.geometryInterface, role: occupiedStagePoint.role, multiplicity: "single"
       }, range), region: range, exactStructuredMarker: true };
     }
   }
   const rootStagePhase = compiled.unassignedReferenceDraft?.rootStagePhase;
   if (rootStagePhase?.ownerStatementId === anchor.statementId) {
-    const slot = rootStagePhase.slots.find(candidate =>
-      exact.logicalPosition >= candidate.logicalSpan.start && exact.logicalPosition <= candidate.logicalSpan.end);
-    const range = slot && physicalRangeForLogical(exact, slot.logicalSpan, position);
-    if (slot && range && slot.range.from === range.from && slot.range.to === range.to &&
-      slot.physicalSpan.sourceRevision === source.sourceRevision) {
+    const stageSource = stageReferenceSourceForAnchor(compiled, anchor);
+    const slots = stageSource?.statement.construction === rootStagePhase.construction
+      ? stageSource.slots.filter(candidate => candidate.state === "hole" &&
+        exact.logicalPosition >= candidate.logicalSpan.start && exact.logicalPosition <= candidate.logicalSpan.end &&
+        rootStagePhase.slots.filter(marker => sameStageMarkerSource(candidate, marker)).length === 1) : [];
+    const slot = slots.length === 1 ? slots[0] : undefined;
+    const range = slot?.range;
+    if (slot && range && slot.physicalSpan.sourceRevision === source.sourceRevision) {
       const target = targetFromExpectation(anchor, {
         expectedGeometryInterface: slot.geometryInterface, role: slot.role, multiplicity: "single"
       }, range);
@@ -1239,6 +1241,7 @@ const targetCandidateAt = (
     const marker = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex)?.find(slot =>
       exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
     if (marker) {
+      if (marker.phase && !stageReferenceSourceForAnchor(compiled, anchor)?.slots.some(slot => sameStageMarkerSource(slot, marker))) return null;
       const range = physicalRangeForLogical(exact, marker.logicalSpan, position);
       if (range && range.from === marker.range.from && range.to === marker.range.to) {
         const target = targetFromExpectation(anchor, {

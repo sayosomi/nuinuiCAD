@@ -13,6 +13,7 @@ import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import { rootOrdinarySegmentDraftSlot, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { propertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
 import { rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
+import { sameStageMarkerSource, stageReferenceSlotsInStatement, stageReferenceSourceForAnchor, stageSlotMatchesTarget, type StageReferenceTarget } from "./dslStageReferenceSource";
 import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
 import { buildSourceLexicalNamespaceIndex, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
@@ -44,11 +45,15 @@ export type RootStageUnassignedPhase = {
   savedStage?: SavedStageReceipt;
 };
 
-export const rootStageSlotForPick = (compiled: CompiledDslDocument, target: {
-  range: { from: number; to: number }; role: string; syntax?: string;
-}) => compiled.unassignedReferenceDraft?.rootStagePhase?.slots.find(slot =>
-  slot.range.from === target.range.from && slot.range.to === target.range.to &&
-  slot.role === target.role && (slot.phase === "stageHeader") === (target.syntax === "transformationTarget"));
+export const rootStageSlotForPick = (compiled: CompiledDslDocument, target: StageReferenceTarget) => {
+  const phase = compiled.unassignedReferenceDraft?.rootStagePhase;
+  const source = phase && stageReferenceSourceForAnchor(compiled, target.sourceAnchor);
+  if (!phase || !source || source.statementId !== phase.ownerStatementId || source.statement.construction !== phase.construction) return;
+  const slots = source.slots.filter(candidate => candidate.state === "hole" && stageSlotMatchesTarget(candidate, target));
+  const slot = slots.length === 1 ? slots[0] : undefined;
+  const markers = slot ? phase.slots.filter(marker => sameStageMarkerSource(slot, marker)) : [];
+  return markers.length === 1 ? markers[0] : undefined;
+};
 
 type StageStatement = Extract<DslStatement, { kind: "transformation" }>;
 
@@ -64,29 +69,16 @@ export const exactStageUnassignedSlots = (statement: StageStatement, authored: P
     if (statement.targets.length !== 2 || statement.attrs.length !== 1 ||
         index?.key !== "index" || index.value !== "0") return [];
   } else if (statement.attrs.length !== params.length || named.some(matches => matches.length !== 1)) return [];
-  const slots: GraphUnassignedReferenceTarget[] = [];
-  const collect = (value: string, logicalSpan: { start: number; end: number },
-    physicalSpan: GraphUnassignedReferenceTarget["physicalSpan"] | null | undefined,
-    role: GraphUnassignedReferenceTarget["role"], geometryInterface: GraphUnassignedReferenceTarget["geometryInterface"],
-    phase: NonNullable<GraphUnassignedReferenceTarget["phase"]>, label: string, stageOrdinal?: number) => {
-    if (value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return true;
-    const range = physicalSpan?.segments[0];
-    if (!range || physicalSpan?.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
-        authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
-    slots.push({ label, logicalSpan, physicalSpan, range, phase, geometryInterface, role,
-      ...(stageOrdinal !== undefined ? { stageOrdinal } : {}) });
-    return true;
-  };
-  for (const [ordinal, target] of statement.targets.entries()) {
-    if (!collect(target.source, target.span, statement.targetPhysicalSpans?.[ordinal], layout.headerRole,
-      layout.headerGeometryInterface, "stageHeader", "target", ordinal)) return [];
-  }
-  for (const [parameter] of named) {
-    const attr = parameter!;
-    if (!collect(attr.value, { start: attr.valueStart, end: attr.valueEnd }, attr.physicalSpan,
-      "geometry", "point", "stagePoint", attr.key)) return [];
-  }
-  return slots;
+  const leaves = stageReferenceSlotsInStatement(authored, statement);
+  if (leaves.length !== statement.targets.length + named.length) return [];
+  const holes = leaves.filter(slot => slot.state === "hole");
+  const expectedHoles = statement.targets.filter(target => target.source === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN).length +
+    named.filter(([attr]) => attr?.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN).length;
+  if (holes.length !== expectedHoles) return [];
+  return holes.map(({ label, logicalSpan, physicalSpan, range, phase, geometryInterface, role, stageOrdinal }) => ({
+    label, logicalSpan, physicalSpan, range, phase, geometryInterface, role,
+    ...(stageOrdinal !== undefined ? { stageOrdinal } : {})
+  }));
 };
 
 const exactRootStageUnassignedSlots = (statement: StageStatement, authored: ParseDslResult) =>
@@ -183,13 +175,15 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   if (targetOwnerIds.size < (construction === "edge" ? 2 : 1) || [...targetOwnerIds].some(id => b.document!.elements.filter(x => owner(b, x.id) === id && x.type === "line").length !== 1)) return;
   const fixedTargets = new Map<number, SavedStageTarget>();
   const fixedPoints = new Map<string, string>();
-  for (const [ordinal, t] of statement.targets.entries()) {
-    if (t.source === "<?>") continue;
+  const sourceSlots = stageReferenceSlotsInStatement(authored, statement);
+  for (const t of sourceSlots.filter(slot => slot.phase === "stageHeader" && slot.state === "occupied")) {
+    const ordinal = t.ordinal;
     const parsed = parseDslSourceReference(t.source);
-    const ref = construction === "edge" || construction === "extend" ? parseDslAuthoredTransformationTarget(t.source) : parsed.kind === "valid" ? parsed.reference : null;
+    const selectsEndpoint = t.role === "endpoint";
+    const ref = selectsEndpoint ? parseDslAuthoredTransformationTarget(t.source) : parsed.kind === "valid" ? parsed.reference : null;
     if (!ref || ref.path.absolute || ref.path.segments.length !== 1 || ref.occurrenceIndex !== null) return;
-    const endpoint = construction === "edge" || construction === "extend" ? ref.property ?? undefined : undefined;
-    if ((construction === "edge" || construction === "extend") ? (endpoint !== "start" && endpoint !== "end") : ref.property !== null) return;
+    const endpoint = selectsEndpoint ? ref.property ?? undefined : undefined;
+    if (selectsEndpoint ? (endpoint !== "start" && endpoint !== "end") : ref.property !== null) return;
     const r = resolveSourceLexicalPath(namespace, statementIndex, ref.path);
     if (r.kind !== "resolved" || r.declaration.kind !== "geometry" || !targetOwnerIds.has(r.declaration.statementId) || [...fixedTargets.values()].some(f => f.id === r.declaration.statementId)) return;
     fixedTargets.set(ordinal, { id: r.declaration.statementId, ...(endpoint === "start" || endpoint === "end" ? { endpoint } : {}) });
@@ -262,14 +256,12 @@ const projectSavedStageUnassignedReference = (authored: ParseDslResult, options:
   if (internal.length !== hidden.size || internal.some(x => x.visibleFromScalar)) return;
   const independent = { ...ed.b, document: { ...ed.b.document!, elements: ed.b.document!.elements.map(x => internal.includes(x) ? { ...x, visible: false, activity: "hidden" as const } : x) } };
   const pointOwnerIds = new Set(authored.statements.flatMap((x, i) => { const k = stableIds.get(i); return k && i < statementIndex && sameScope(i) && x.kind === "element" && x.category === "point" && !x.exported && !x.extractPart && !affected.has(k) && independent.document.elements.filter(el => owner(independent, el.id) === k).length === 1 ? [k] : [] }));
-  for (const label of rootStageReferenceLayoutFor(construction)!.pointParameters) {
-    const attr = statement.attrs.find(a => a.key === label);
-    if (attr?.value === "<?>") continue;
-    const p = attr && parseDslSourceReference(attr.value);
+  for (const slot of sourceSlots.filter(slot => slot.phase === "stagePoint" && slot.state === "occupied")) {
+    const p = parseDslSourceReference(slot.source);
     if (p?.kind !== "valid" || p.reference.property !== null || p.reference.occurrenceIndex !== null || p.reference.postfix?.length || p.reference.path.absolute || p.reference.path.segments.length !== 1) return;
     const r = resolveSourceLexicalPath(namespace, statementIndex, p.reference.path);
     if (r.kind !== "resolved" || r.declaration.kind !== "geometry" || !pointOwnerIds.has(r.declaration.statementId)) return;
-    fixedPoints.set(label, r.declaration.statementId);
+    fixedPoints.set(slot.label, r.declaration.statementId);
   }
   const sourceElements = new Map<number, CadElement>();
   if (!moduleId) for (const e of hd.b.document!.elements) { const i = originalById.get(owner(hd.b, e.id) ?? ""); if (i !== undefined) sourceElements.set(i, e); }
@@ -424,13 +416,15 @@ export const projectRootStageUnassignedReference = (
   if (targetOwnerIds.size < (construction === "edge" ? 2 : 1)) return;
   const affected = new Set<string>([ownerStatementId]);
   const edgeKnownOwnersByOrdinal = construction === "edge" ? new Map<number, string>() : undefined;
-  const selectsEndpoint = construction === "extend" || construction === "edge";
-  for (const [ordinal, operand] of statement.targets.entries()) {
-    if (slots.some(slot => slot.phase === "stageHeader" && slot.stageOrdinal === ordinal)) {
+  const sourceSlots = stageReferenceSlotsInStatement(authored, statement);
+  for (const operand of sourceSlots.filter(slot => slot.phase === "stageHeader")) {
+    const ordinal = operand.ordinal;
+    if (operand.state === "hole") {
       for (const owner of targetOwnerIds) affected.add(owner);
       continue;
     }
     const ordinary = parseDslSourceReference(operand.source);
+    const selectsEndpoint = operand.role === "endpoint";
     const target = selectsEndpoint ? parseDslAuthoredTransformationTarget(operand.source)
       : ordinary.kind === "valid" ? ordinary.reference : null;
     if (!target || target.path.absolute || target.path.segments.length !== 1 || target.occurrenceIndex !== null ||
@@ -525,9 +519,8 @@ export const projectRootStageUnassignedReference = (
     if (id && inOwnerScope(original) && !affected.has(id) && item?.kind === "element" && item.category === "point") pointOwnerIds.add(id);
   }
   if (!pointOwnerIds.size && construction !== "edge") return;
-  for (const attribute of construction === "edge" ? [] : statement.attrs) {
-    if (slots.some(slot => slot.phase === "stagePoint" && slot.label === attribute.key)) continue;
-    const accepted = parseDslSourceReference(attribute.value);
+  for (const slot of sourceSlots.filter(slot => slot.phase === "stagePoint" && slot.state === "occupied")) {
+    const accepted = parseDslSourceReference(slot.source);
     if (accepted.kind !== "valid" || accepted.reference.path.absolute || accepted.reference.path.segments.length !== 1 ||
         accepted.reference.occurrenceIndex !== null || accepted.reference.property) return;
     const lookup = resolveSourceLexicalPath(namespace, statementIndex, accepted.reference.path);
