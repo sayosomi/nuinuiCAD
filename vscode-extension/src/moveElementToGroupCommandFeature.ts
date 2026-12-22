@@ -1,3 +1,4 @@
+import { staticSegmentMoveConfirmation } from "./staticSegmentMoveConfirmation";
 import * as vscode from "vscode";
 import {
   planMoveElementReferenceProof,
@@ -231,23 +232,9 @@ export const registerVscodeMoveElementToGroupCommandFeature = ({
         if (!orderCurrent() || !await moduleAuthority!.verify() || !orderCurrent()) return stale();
         if (proof.canvas.length || proof.formal.length) {
           const proceed = ja ? "順序の変更を確認して移動" : "Move with these order changes";
-          const lines = [
-            ...proof.canvas.map(({ front, back, layers, fillCanAffectOverlap }) => ja
-              ? `Canvas：${front} が ${back} より手前（両方が表示され、重なった場合。レイヤー：${layers.join("、")}${fillCanAffectOverlap ? "。塗り表示にも依存" : ""}）`
-              : `Canvas: ${front} in front of ${back} if both are visible and overlap. Layers: ${layers.join(", ")}${fillCanAffectOverlap ? "; also depends on fill display" : ""}.`),
-            ...proof.formal.map(({ front, back, kind, outputName, placement }) => ja
-              ? `${kind === "svg" ? "SVG" : "印刷"} ${outputName} / ${placement}：${front} が ${back} より手前（重なった場合）`
-              : `${kind === "svg" ? "SVG" : "Print"} ${outputName} / ${placement}: ${front} in front of ${back} if they overlap.`)
-          ];
-          if (proof.canvas.length) lines.push(ja
-            ? "通常の選択では、同じ種類の当たり方で両方が候補に入る場合に順序が変わります。候補に入るかは縮尺とクリック位置で変わります。"
-            : "For normal selection, priority can change when both are candidates in the same hit category. Candidacy depends on zoom and pointer position.");
-          lines.push(ja
-            ? "確認範囲：このソースの実体とその保存済み依存に基づく Canvas・正式出力。他のファイルからこの Module を読み込む実体は未確認です。"
-            : "Checked scope: instances, saved dependencies, Canvas and formal outputs of this Source. Unchecked: other files that import this Module.");
+          const confirmation = staticSegmentMoveConfirmation(proof.canvas, proof.formal, ja);
           const answer = await vscode.window.showWarningMessage(
-            ja ? "図形が重なった場合の前後が変わります。" : "If these figures overlap, their front-to-back order changes.",
-            { modal: true, detail: lines.join("\n") }, proceed
+            confirmation.message, { modal: true, detail: confirmation.detail }, proceed
           );
           if (answer !== proceed) return;
         }
