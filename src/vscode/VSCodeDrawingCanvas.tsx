@@ -1,3 +1,5 @@
+import { LockedBezierStartLengthClient, sameLockedBezierFrame, type LockedBezierDrawing, type LockedBezierFrame } from "./lockedBezierStartLengthClient";
+import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel, LockedBezierStartLengthResult } from "./lockedBezierStartLengthProtocol";
 import type { CanvasLayerDefinitionSelection, CanvasLayerRow, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { mixedPolarDragConstraintFor } from "./canvasMixedPolarDrag";
 import { projectMixedPolarDrag, sameMixedPolarDragConstraint, type MixedPolarDragConstraint } from "../model/mixedPolarDrag";
@@ -224,6 +226,7 @@ type VSCodeDrawingCanvasProps = {
   hostDocumentEpoch?: number;
   awaitingHostGraph?: boolean;
   webviewPresentation?: VscodeWebviewPresentation | null;
+  postLockedBezierStartLength?: (message: LockedBezierStartLengthRequest | LockedBezierStartLengthCancel) => void;
   postCanvasReferenceCopy?: (message: CanvasReferenceCopyFromWebview) => void;
   generatedLocalGraphIdentityOnly?: boolean;
   publishGeneratedSelection?: (
@@ -257,6 +260,7 @@ const mutationFeedbackMessage = (value: unknown): string | null =>
 
 export type VSCodeDrawingCanvasHandle = DrawingCanvasHandle & {
   hasCurrentCanvasLayerViewFrame?: (frame: VscodeCanvasFrameIdentity) => boolean;
+  receiveLockedBezierStartLength?: (message: LockedBezierStartLengthResult) => void;
   receiveCanvasReferenceCopy?: (message: CanvasReferenceCopyToWebview) => void;
   isReferencePickActive: () => boolean;
   activeEditPickRequestId: () => number | undefined;
@@ -320,6 +324,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
     hostDocumentEpoch = 0,
     awaitingHostGraph = false,
     webviewPresentation = null,
+    postLockedBezierStartLength,
     postCanvasReferenceCopy,
     publishGeneratedSelection,
     generatedLocalGraphIdentityOnly = false,
@@ -2697,6 +2702,35 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         pointAnchorName(conversionDraft.anchor, canvasPresentation.elements)
       : null;
 
+    const [lockedBezierDrawing, setLockedBezierDrawing] = useState<LockedBezierDrawing | null>(null);
+    const lockedBezierClient = useMemo(() => postLockedBezierStartLength
+      ? new LockedBezierStartLengthClient(postLockedBezierStartLength, setLockedBezierDrawing,
+          () => useCadUiStore.getState().setCommandErrorMessage("The locked Bézier length edit was rejected. No Source edit was committed."))
+      : null, [postLockedBezierStartLength]);
+    const lockedBezierFrame = useMemo<LockedBezierFrame | null>(() => {
+      if (!lockedBezierClient || !runtimePresentation?.lockedBezierStartLengthIds?.size || !graphSourceEditingIsCurrent ||
+          graphFramePinned || canvasPresentation.isPinned || !canvasPresentation.hasCoherentSnapshot || compilerEditingBlocked ||
+          canvasModalMode || suppressUnverifiedGeometry || documentVersion === null || canvasReferenceCopyEvaluationRequestId === null ||
+          !evaluationStateIsCurrentFor(canvasPresentation.renderEvaluationState, runtimePresentation.graphRevision)) return null;
+      return { documentVersion, graphRevision:runtimePresentation.graphRevision, sourceRevision:runtimePresentation.rootSourceRevision,
+        evaluationRequestId:canvasReferenceCopyEvaluationRequestId };
+    }, [lockedBezierClient,runtimePresentation,graphSourceEditingIsCurrent,graphFramePinned,canvasPresentation.isPinned,
+      canvasPresentation.hasCoherentSnapshot,canvasPresentation.renderEvaluationState,compilerEditingBlocked,canvasModalMode,
+      suppressUnverifiedGeometry,documentVersion,canvasReferenceCopyEvaluationRequestId]);
+    useLayoutEffect(() => { lockedBezierClient?.invalidateUnless(lockedBezierFrame,surfaceFeedbackIncarnationId); },
+      [lockedBezierClient,lockedBezierFrame,surfaceFeedbackIncarnationId]);
+    useEffect(() => () => { lockedBezierClient?.cancel(); }, [lockedBezierClient]);
+    const lockedBezierDrawingCurrent = lockedBezierDrawing && lockedBezierFrame &&
+      sameLockedBezierFrame(lockedBezierDrawing.frame,lockedBezierFrame) ? lockedBezierDrawing : null;
+    const dispatchLockedBezierStartLength = useCallback((action: Parameters<CanvasHostAdapter["moveBezierHandleByDelta"]>[0]) => {
+      if (!lockedBezierClient || !lockedBezierFrame || !action.lockedBezierGestureId || action.bezierHandleRole !== "start" ||
+          !runtimePresentation?.lockedBezierStartLengthIds?.has(action.elementId) || action.baseEvaluation !== commandEvaluation ||
+          canvasSelectionContainsReadOnly(useCadUiStore.getState(),action.elementId)) return { status:"rejected" };
+      return lockedBezierClient.request({ incarnationId:surfaceFeedbackIncarnationId,gestureId:action.lockedBezierGestureId,
+        frame:lockedBezierFrame,elementId:action.elementId,phase:action.commitMode,dx:action.dx,dy:action.dy })
+        ? { status:"pending" } : { status:"rejected" };
+    }, [lockedBezierClient,lockedBezierFrame,runtimePresentation,commandEvaluation,surfaceFeedbackIncarnationId]);
+
     const hostAdapter = useMemo<CanvasHostAdapter>(() => ({
       compiledDocument: canvasPresentation.compiledDocument,
       elements: canvasPresentation.elements,
@@ -2971,7 +3005,9 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         : !compilerEditingBlocked && !graphFramePinned && canvasModalCanvasOperationAllowed("point-drag", canvasModalMode)
           ? commitGeometryCommand.movePointElementByDelta(action)
           : false,
-      moveBezierHandleByDelta: (action) => action.commitMode === "preview"
+      lockedBezierStartLengthIds: lockedBezierFrame ? runtimePresentation?.lockedBezierStartLengthIds : undefined,
+      cancelLockedBezierStartLength: (gestureId) => lockedBezierClient?.cancel(gestureId) ?? false,
+      moveBezierHandleByDelta: (action) => action.lockedBezierGestureId ? dispatchLockedBezierStartLength(action) : action.commitMode === "preview"
         ? compilerEditingBlocked || graphFramePinned || !canvasModalCanvasOperationAllowed("bezier-drag", canvasModalMode)
           ? false
           : runtimeOnlyElementIds.has(action.elementId) ? false : dragPreviewScheduler.dispatchPreview(action, evaluationState)
@@ -3316,6 +3352,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasTheme, staleCopyStatus, immutableLineReveal,
       canvasGridSettings,
       dragPreviewScheduler,
+      lockedBezierClient, lockedBezierFrame, dispatchLockedBezierStartLength, runtimePresentation,
       evaluationState,
       onFinishCoordinatePointCreation,
       postCoordinatePointCreationClick,
@@ -3409,6 +3446,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       cancelProvisionalOverlap: (menuToken) => drawingCanvasRef.current?.cancelProvisionalOverlap?.(menuToken) ?? false,
       isReferencePickActive: () => referencePickActiveRef.current,
       activeEditPickRequestId: () => activeEditPickRequestId.current,
+      receiveLockedBezierStartLength: message => lockedBezierClient?.receive(message),
       receiveCanvasReferenceCopy: referenceCopy.receive,
       hasCurrentCanvasLayerViewFrame,
       hasCurrentMissingDefinitionDisplay,
@@ -3417,7 +3455,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       hasCurrentMultiDefinitionRefusal,
       hasCurrentPrivateCopyRefusal: referenceCopy.hasCurrentPrivateRefusal,
       fitDrawing: () => dispatchSharedCanvasCommand("fitDrawing")
-    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive]);
+    }), [dispatchSharedCanvasCommand, hasCurrentCanvasLayerViewFrame, hasCurrentMissingDefinitionDisplay, hasCurrentEmptyCopyDisplay, hasCurrentMultiCopyRefusal, hasCurrentMultiDefinitionRefusal, referenceCopy.hasCurrentPrivateRefusal, referenceCopy.receive, lockedBezierClient]);
     useLayoutEffect(() => {
       if (frameIdentity && hasCurrentCanvasLayerViewFrame(frameIdentity)) {
         onCanvasLayerViewFrameEligible?.(frameIdentity, false);
@@ -3443,6 +3481,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           hostAdapter={hostAdapter}
           retainedImageSourceUrl={graphFramePinned ? canvasPresentation.resolveImageSourceUrl : undefined}
           renderDragProjection
+          lockedBezierDrawing={lockedBezierDrawingCurrent}
           canRenderReleasedDrag={canRenderReleasedDrag}
           formalReleasedPoint={formalReleasedPoint}
           onDiscardReleasedDrag={onDiscardReleasedDrag}

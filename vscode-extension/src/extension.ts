@@ -4166,7 +4166,7 @@ export const activate = (
 
     if (
       !canvasSessionAndDocumentAreCurrent() ||
-      (drag !== undefined && (!dragIsCurrent() || typeof message.operationId !== "number" || !Number.isSafeInteger(message.operationId) ||
+      (drag !== undefined && (!dragIsCurrent() || (!candidateIsCurrent && (typeof message.operationId !== "number" || !Number.isSafeInteger(message.operationId))) ||
         message.mutationKind !== "model-patch" || message.hostDocumentUri !== session.hostDocumentUri ||
         message.coordinatePointConversionRequestId !== undefined || !vscode.workspace.textDocuments.includes(document))) ||
       (message.hostDocumentUri !== undefined && message.hostDocumentUri !== session.hostDocumentUri) ||
@@ -4458,6 +4458,8 @@ export const activate = (
       if (!current()) { reject(); return; }
       const applied = await applyCanvasCommit(session, { type: "canvasCommit", sourceText: candidate.sourceText,
         expectedDocumentVersion: frame.documentVersion, hostDocumentUri: session.hostDocumentUri,
+        // Candidate receipt owns the dedicated acknowledgement, not an ordinary Webview edit ID.
+        dragOrigin: { incarnationId: message.incarnationId },
         graphAuthority: { rootDocumentId: publication.graph.rootDocumentId, graphRevision: frame.graphRevision },
         mutationKind: "model-patch", splices: candidate.splices }, current);
       if (latest()) { void reply({ status: applied ? "committed" : "rejected" }); active.retired = true; }

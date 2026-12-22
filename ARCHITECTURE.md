@@ -813,7 +813,13 @@ points, selection and Pick keep their presentation and interaction roles.
 `CanvasOverlay` and related helpers own interactive overlay presentation.
 
 Drag/gesture previews are ephemeral. Canonical source changes occur only at the
-explicit commit boundary.
+explicit commit boundary. For a cross-document Canvas gesture that edits a
+source-owned Bézier length while preserving its evaluated angle, the Extension
+Host owns the hypothetical source/graph compilation and Rust evaluation.
+A separate gesture/request receipt delivers the current drawing candidate to
+the Canvas renderer; it does not replace the formal evaluation, graph, or
+interaction authority. The same source and saved-graph fences govern the
+single native editor transaction.
 
 Theme values are resolved by the host presentation layer and passed through a
 host-neutral Canvas theme contract.

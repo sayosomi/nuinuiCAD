@@ -3482,6 +3482,7 @@ describe("VS Code production document lifecycle", () => {
     snapshotMissingCaret?: typeof missingCaretCases[number];
     reuseInactiveDefinitionTab?: boolean;
     f12LayerReceiptProbe?: "unchanged" | "hide";
+    lockedBezierProbe?: "normal" | "shift" | "cancel" | "blur" | "source stale" | "dependency stale";
     auditPolar?: "root-angle"|"group-angle"|"root-distance"|"group-distance"|"local-root-angle"|"local-root-distance"|"local-const-angle"|"local-const-distance"|"local-group-angle"|"local-group-distance"|"center-distance"|"stale-angle"|"stale-dependency-angle" | "local-both-literals" | "local-tilted-angle" | "local-both-bound" | "local-snap-angle" | "local-coincident-heading" | "local-downward-angle" | "local-curve-distance";
     publicExampleCopy?: true;
     publicGeneratedPath?: "segment" | "bezier";
@@ -3513,6 +3514,7 @@ describe("VS Code production document lifecycle", () => {
       publicEndpointProbe: index === 1 ? "end" as const : "start" as const, imported: true, generated: false,
       identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
+    ...(["normal","shift","cancel","blur","source stale","dependency stale"] as const).map(lockedBezierProbe=>({name:"#2827 "+lockedBezierProbe+" locked Bézier pointer",lockedBezierProbe,imported:true,generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
     ...(["root-angle","group-angle","root-distance","group-distance","local-root-angle","local-root-distance","local-const-angle","local-const-distance","local-group-angle","local-group-distance","center-distance","stale-angle","stale-dependency-angle", "local-both-literals", "local-tilted-angle", "local-both-bound", "local-snap-angle", "local-coincident-heading", "local-downward-angle", "local-curve-distance"] as const).map(auditPolar=>({name:"#2726 "+auditPolar+" mixed polar pointer",auditPolar,imported:!auditPolar.startsWith("local-"),generated:false,identityOnly:false,localModule:false,rootOnly:false,expected:[]})),
     ...(["point", "line", "other-owner", "local-point", "local-line", "stale", "stale-source", "stale-selection", "stale-focus", "cancel"] as const).map(exampleCopyProbe => ({
       name: `#2701 actual Example tail ${exampleCopyProbe}`, exampleCopyProbe, imported: !exampleCopyProbe.startsWith("local-"),
@@ -3601,7 +3603,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, lockedBezierProbe, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -3649,7 +3651,14 @@ describe("VS Code production document lifecycle", () => {
     const fullyBoundPolar = auditPolar === "local-both-bound";
     const constPolar = auditPolar?.includes("const");
     const boundDistance = auditPolar?.endsWith("distance");
-    const source = auditPolar ? [
+    const source = lockedBezierProbe ? [
+      "nui 1", 'import "./library.nui" as lib', "module Shape(X:number) {",
+      "point Start=coordinate(x:X,y:0)", "point End=coordinate(x:X+100,y:0)", "const Theta:number=15",
+      "curve Bend=bezier(start:Start,startAngle:Theta*2,startLength:25,end:End,endAngle:0,endLength:.startLength)",
+      "point Follow=onLine(from:Bend#start,ratio:0.5)", "line Connector=segment(start:Start,end:Follow)",
+      'text Caption=label(text: "length=${Bend#length}",anchor:Start,size:3)',
+      "}", "example {", "instance A=Shape(X:0)", "instance B=Shape(X:180)", "instance C=lib::M(y:70)", "}", ""
+    ].join("\n") : auditPolar ? [
       "nui 1", ...(imported ? ['import "./library.nui" as lib', "instance N = lib::M(y:70)"] : []),
       ...(groupPolar ? ["group G {"] : []), "point O = coordinate(x:0,y:0)", heading,
       ...(fullyBoundPolar ? ["const A: number = 0","const D: number = 10"] : constPolar ? [boundDistance ? "const K: number = 10" : "const K: number = 0"] : boundDistance ? [guide] : []),
@@ -3767,7 +3776,8 @@ describe("VS Code production document lifecycle", () => {
     const copied = (literal: string) => displayed(literal) + "#start";
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
-    const evaluate = trackMock(vi.fn(rust.evaluateInput));
+    const native = lockedBezierProbe ? new (await import("../../src/node/rustEvaluationProcess")).RustEvaluationProcess(binary,{localLabelPresentation:true}) : undefined;
+    const evaluate = trackMock(vi.fn(native ? async input => await native.request(input) as EvaluationPayload : rust.evaluateInput));
     const graphTrace: VscodeMultiDocumentGraphPhaseEvent[] = [];
     const graphObserver = observeVscodeMultiDocumentGraphPhases(event => { graphTrace.push(event); });
     // Use the same sequence for real store transitions and wire/query observations.
@@ -3825,8 +3835,9 @@ describe("VS Code production document lifecycle", () => {
     const bounds = trackMock(vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")).mockReturnValue({
       x: 0, y: 0, width: 500, height: 400, top: 0, right: 500, bottom: 400, left: 0, toJSON: () => ({})
     } as DOMRect);
+    const paint: {key: PropertyKey; args: unknown[]}[] = [];
     const canvasContext = new Proxy({}, {
-      get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : () => undefined,
+      get: (_target, key) => key === "measureText" ? (value: string) => ({ width: value.length * 6 }) : (...args:unknown[]) => { if (lockedBezierProbe && ["clearRect","bezierCurveTo","lineTo","fillText"].includes(String(key))) paint.push({key,args}); },
       set: () => true
     }) as CanvasRenderingContext2D;
     const getContext = trackMock(vi.spyOn(HTMLCanvasElement.prototype, "getContext")).mockReturnValue(canvasContext);
@@ -3834,6 +3845,16 @@ describe("VS Code production document lifecycle", () => {
     Object.defineProperty(globalThis, "ResizeObserver", {
       configurable: true, writable: true, value: class { observe() {} disconnect() {} }
     });
+    const fontDescriptor = Object.getOwnPropertyDescriptor(window.document,"fonts");
+    const previousFontFace = Object.getOwnPropertyDescriptor(globalThis,"FontFace");
+    if (lockedBezierProbe) {
+      class LoadedFontFace {
+        status="unloaded";
+        async load() { this.status="loaded"; return this; }
+      }
+      Object.defineProperty(globalThis,"FontFace",{ configurable:true,value:LoadedFontFace });
+      Object.defineProperty(window.document,"fonts",{ configurable:true,value:{add(){return this;}} });
+    }
     let mounted: ReturnType<typeof render> | undefined;
     let panel: TestPanel | undefined;
     const previousApi = vscodeWebviewApi();
@@ -3862,6 +3883,7 @@ describe("VS Code production document lifecycle", () => {
       const editor = editorFor(document);
       mocks.evaluateRust = evaluate;
       mocks.writeReferenceClipboard.mockClear();
+      if (lockedBezierProbe) mocks.canvasGridSettings = {snapEnabled:false};
       if (auditPolar) mocks.canvasGridSettings = { snapEnabled: auditPolar === "local-snap-angle" };
       copyTestReferenceRoles.staged = true;
       setup(false, editor, [document], undefined,
@@ -3871,7 +3893,7 @@ describe("VS Code production document lifecycle", () => {
           activate(context, focus, registry);
         });
       panel = openPanelFor(editor);
-      if (emptyCopyProbe || auditPolar || layerViewProbe === "draftRetentionModule") {
+      if (emptyCopyProbe || auditPolar || lockedBezierProbe || layerViewProbe === "draftRetentionModule") {
         const rawText = document.getText;
         document.getText = (range?: vscode.Range) => range
           ? rawText().slice(document.offsetAt(range.start), document.offsetAt(range.end)) : rawText();
@@ -5431,6 +5453,92 @@ describe("VS Code production document lifecycle", () => {
           mocks.historyActiveGroupOverride = previousActiveGroup;
           mocks.tabGroupsForDefinition = previousGroups;
         }
+        return;
+      }
+      if (lockedBezierProbe) {
+        const base = await vi.waitFor(()=>{
+          const last=toView.findLast(m=>m.type==="rustEvaluationResponse" && (m.payload as EvaluationPayload).computedGeometry.filter(g=>g.name==="Bend" && useCadUiStore.getState().canvasSelectionEligibleElementIds?.has(g.elementId)).length===2);
+          if(last?.type!=="rustEvaluationResponse" || !toHost.some(m=>m.type==="canvasFrameDrawn"&&m.documentVersion===document.version)) throw Error("No actual current draw");
+          return evaluationPayloadToResult(last.payload as EvaluationPayload);
+        },{timeout:10000});
+        const curve=[...base.preMutationGeometry!.values()].find(g=>g.kind==="bezierCurve" && g.name==="Bend" && g.segments[0]?.start.x===0);
+        if(curve?.kind!=="bezierCurve") throw Error("Missing curve");
+        expect(base.labelPresentation).toBeDefined();
+        const seg=curve.segments[0]!;
+        const point={x:(seg.start.x+9*seg.control1.x+27*seg.control2.x+27*seg.end.x)/64,y:(seg.start.y+9*seg.control1.y+27*seg.control2.y+27*seg.end.y)/64};
+        const screen=worldToScreen(point,{width:500,height:400},useCadUiStore.getState().canvasViewport);
+        await act(async()=>{fireEvent.pointerDown(viewport,{button:0,buttons:1,pointerId:2826,clientX:screen.x,clientY:screen.y});fireEvent.pointerUp(viewport,{button:0,buttons:0,pointerId:2826,clientX:screen.x,clientY:screen.y});});
+        const handle=await vi.waitFor(()=>{const h=viewport.querySelector(".overlay-bezier-handle-point");expect(h,JSON.stringify({selected:useCadUiStore.getState().selectedElementId,subject:useCadUiStore.getState().selectionSubject,curve:curve.elementId,screen})).not.toBeNull();return h!;});
+        const sx=Number(handle.getAttribute("cx")),sy=Number(handle.getAttribute("cy"));
+        const shift=lockedBezierProbe==="shift";
+        const pointer={pointerId:2827,button:0,clientX:sx,clientY:sy};
+        const moved={...pointer,clientX:sx+10,clientY:sy-10,shiftKey:shift};
+        await act(async()=>{fireEvent.pointerDown(viewport,{...pointer,buttons:1});});
+        expect(viewport).toHaveClass("is-bezier-handle-dragging");
+        if(shift) await act(async()=>{fireEvent.keyDown(window,{key:"Shift"});});
+        paint.length=0;
+        const formal=toHost.filter(m=>m.type==="canvasFrameDrawn").length;
+        await act(async()=>{fireEvent.pointerMove(viewport,{...moved,buttons:1});});
+        const candidate=await vi.waitFor(()=>{
+          const last=toView.findLast(m=>m.type==="lockedBezierStartLengthResult"&&m.status==="candidate");
+          if(last?.type!=="lockedBezierStartLengthResult"||last.status!=="candidate") throw Error("No candidate lane reply "+JSON.stringify(toHost.filter(m=>m.type==="lockedBezierStartLengthRequest")));
+          return last.payload;
+        },{timeout:10000});
+        await settleDeliveredTransport();
+        expect(document.getText()).toBe(source);
+        expect(editor.edit).not.toHaveBeenCalled();
+        expect(toHost.filter(m=>m.type==="canvasFrameDrawn")).toHaveLength(formal);
+        const curves=candidate.computedGeometry.filter(g=>g.kind==="bezierCurve"&&g.name==="Bend");
+        expect(curves).toHaveLength(2);
+        const pixel=(p:{x:number;y:number})=>worldToScreen(p,{width:500,height:400},useCadUiStore.getState().canvasViewport);
+        for (const g of curves) {
+          if(g.kind!=="bezierCurve") throw Error("Not a curve");
+          const seg=g.segments[0]!, p1=pixel(seg.control1),p2=pixel(seg.control2),end=pixel(seg.end);
+          expect(paint).toContainEqual({key:"bezierCurveTo",args:[p1.x,p1.y,p2.x,p2.y,end.x,end.y]});
+          expect(g).not.toEqual(base.computedGeometry.get(g.elementId));
+        }
+        for(const g of candidate.computedGeometry.filter(g=>g.name==="Connector")){
+          if(g.kind!=="line") throw Error("Not a connector");
+          const p=pixel(g.end);
+          expect(paint).toContainEqual({key:"lineTo",args:[p.x,p.y]});
+          expect(g).not.toEqual(base.computedGeometry.get(g.elementId));
+        }
+        const labels=candidate.computedGeometry.filter(g=>g.kind==="text"&&g.name==="Caption");
+        expect(labels).toHaveLength(2);
+        expect(candidate.labelPresentation).toBeDefined();
+        if(candidate.labelPresentation?.face) {
+          for(const label of labels) {
+            if(label.kind!=="text") throw Error("Missing label");
+            expect(label).not.toEqual(base.computedGeometry.get(label.elementId));
+            expect(paint.some(p=>p.key==="fillText"&&p.args[0]===label.text)).toBe(true);
+          }
+        } else if(process.env.NUINUICAD_REQUIRE_LOCAL_LABEL_FONT==="1") throw Error("Expected native local font");
+        if(shift) await act(async()=>{fireEvent.keyUp(window,{key:"Shift"});});
+        if(lockedBezierProbe==="cancel") await act(async()=>{fireEvent.pointerCancel(viewport,{pointerId:2827});});
+        if(lockedBezierProbe==="blur") await act(async()=>{fireEvent.blur(window);});
+        if(lockedBezierProbe==="source stale") await act(async()=>{document.setSourceText(source+"// changed\n");document.version++;emitDocumentChange(document);});
+        if(lockedBezierProbe==="dependency stale") await writeFile(libraryPath,library+"// changed\n");
+        await act(async()=>{fireEvent.pointerUp(viewport,{...moved,buttons:0,shiftKey:false});});
+        await settleDeliveredTransport();
+        if(lockedBezierProbe!=="normal"&&lockedBezierProbe!=="shift") {
+          expect(editor.edit).not.toHaveBeenCalled();
+          expect(document.getText()).toBe(lockedBezierProbe==="source stale"?source+"// changed\n":source);
+          return;
+        }
+        await vi.waitFor(()=>expect(editor.edit).toHaveBeenCalledTimes(1),{timeout:10000});
+        const actual=document.getText();
+        const token=actual.match(/startLength:([^,]+),/)?.[1];
+        expect(Number(token)).not.toBe(25);
+        expect(actual.replace("startLength:"+token+",","startLength:25,")).toBe(source);
+        expect(editor.edit.mock.calls[0]?.[1]).toEqual({undoStopBefore:true,undoStopAfter:true});
+        await vi.waitFor(()=>{
+          const reply=toView.findLast(m=>m.type==="rustEvaluationResponse");
+          if(reply?.type!=="rustEvaluationResponse") throw Error("No formal result");
+          expect((reply.payload as EvaluationPayload).computedGeometry).toEqual(candidate.computedGeometry);
+        },{timeout:10000});
+        await act(async()=>{document.setSourceText(source);document.version++;emitDocumentChange(document,1);});
+        await vi.waitFor(()=>expect(useCadDocumentStore.getState().sourceText).toBe(source));
+        expect(editor.edit).toHaveBeenCalledTimes(1);
         return;
       }
       if (auditPolar) {
@@ -8298,6 +8406,11 @@ describe("VS Code production document lifecycle", () => {
       graphObserver.dispose();
       graphHost.dispose();
       registry.dispose();
+      if (native) {
+        await native.dispose();
+        if(fontDescriptor) Object.defineProperty(window.document,"fonts",fontDescriptor); else Reflect.deleteProperty(window.document,"fonts");
+        if(previousFontFace) Object.defineProperty(globalThis,"FontFace",previousFontFace); else Reflect.deleteProperty(globalThis,"FontFace");
+      }
       rust.dispose();
       await rm(folder, { recursive: true, force: true });
     }
@@ -31651,10 +31764,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
-  it.each(["complete", "cancel", "newest", "source stale", "dependency stale", "ordinary editable", "both fixed", "zero return", "zero initial"] as const)("#2827 registered isolated locked Bézier candidate %s", async mode => {
-    const initialLength = mode === "zero initial" ? 0 : 25;
+  it.each(["complete", "cancel", "newest", "source stale", "dependency stale", "ordinary editable", "both fixed", "zero return", "zero initial", "negative initial", "angle depends on length"] as const)("#2827 registered isolated locked Bézier candidate %s", async mode => {
+    const initialLength = mode === "zero initial" ? 0 : mode === "negative initial" ? -25 : 25;
     const source = ["nui 1", 'import "./lib.nui" as lib', "module Shape(X: number) {",
       "point Start = coordinate(x:X,y:0)", "point End = coordinate(x:X+100,y:0)", "const Theta: number = 15",
+      mode === "angle depends on length" ? "curve Bend = bezier(start: Start, startLength: 25, startAngle: .startLength, end: End, endAngle: 0, endLength: .startLength)" :
       `curve Bend = bezier(start: Start, startAngle: ${mode === "ordinary editable" ? "30" : "Theta*2"}, startLength: ${mode === "both fixed" ? "25*1" : initialLength}, end: End, endAngle: 0, endLength: .startLength)`,
       "point Follow = onLine(from:Bend#start, ratio:0.5)", "line Connector = segment(start:Start,end:Follow)",
       'text Caption = label(text: "length=${Bend#length}", anchor: Start, size: 3)',
@@ -31708,7 +31822,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const result = (requestId:number) => replies().filter(msg=>msg.type==="lockedBezierStartLengthResult" && msg.requestId===requestId);
         const cancel = () => handler({type:"lockedBezierStartLengthCancel",incarnationId,gestureId:1});
         const shapeRecord = trackMock(vi.spyOn(host,"recordCanvasEvaluationShapes"));
-        if (mode === "ordinary editable" || mode === "both fixed") {
+        if (mode === "ordinary editable" || mode === "both fixed" || mode === "angle depends on length") {
           await request(1,"preview");
           expect(result(1)).toEqual([expect.objectContaining({status:"rejected"})]);
           expect(patches).toEqual([]); expect(doc.getText()).toBe(source); return;

@@ -7,6 +7,13 @@ import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload"
 import { moveBezierHandleByDeltaInElements } from "../../src/model/elementDragTransforms";
 import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
 
+// JS's decimal reading and Rust's JSON scalar reading can differ by one
+// representable step for the very same authored signed token. Preserve the
+// sign (including the zero boundary); this is not a geometric tolerance.
+const sameNativeSignedLiteral = (left: number, right: number) => left === right ||
+  (Number.isFinite(left) && Number.isFinite(right) && Math.sign(left) === Math.sign(right) && Math.sign(left) !== 0 &&
+   Math.abs(left - right) <= Number.EPSILON * Math.max(Math.abs(left), Math.abs(right)));
+
 /** Host-only candidate against the positively identified current authored
  * length token and the current formal Rust result. It has no publication,
  * diagnostic, copy, pick or source authority. */
@@ -32,7 +39,7 @@ export function prepareLockedBezierStartLengthCandidate(input: {
   const evaluation = evaluationPayloadToResult(formal);
   const geometry = evaluation.preMutationGeometry?.get(elementId);
   if (geometry?.kind !== "bezierCurve" || !Number.isFinite(geometry.startHandleAngleDeg) ||
-      !Number.isFinite(geometry.startHandleLength) || geometry.startHandleLength !== proof.lengthValue ||
+      !Number.isFinite(geometry.startHandleLength) || !sameNativeSignedLiteral(geometry.startHandleLength, proof.lengthValue) ||
       !geometry.segments[0] || evaluation.geometryMutationExecutions?.some(execution => execution.targetElementIds.includes(elementId))) return null;
   const affected = elements.flatMap(item => {
     const owner = lockedBezierStartLengthSourceProof(compiled, item);
@@ -78,6 +85,6 @@ export function lockedBezierStartLengthCandidateMatches(
   return candidate.affected.every(item => {
     const shape = geometry.get(item.elementId);
     return shape?.kind === "bezierCurve" && shape.startHandleAngleDeg === item.angle &&
-      shape.startHandleLength === candidate.expectedLength;
+      sameNativeSignedLiteral(shape.startHandleLength, candidate.expectedLength);
   });
 }
