@@ -2190,7 +2190,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const nextEvaluation = await evaluate(after);
       const receipt = measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,nextEvaluation);
       return !!receipt && measurementReplacementMatches(oldReceipt,proposals[0]!,receipt) &&
-        measurementRetainedEvaluationMatches(compiled,oldReceipt,oldEvaluation,completed,receipt,nextEvaluation,isDeepStrictEqual) &&
+        measurementRetainedEvaluationMatches(compiled,oldReceipt,before,oldEvaluation,completed,receipt,after,nextEvaluation,isDeepStrictEqual) &&
         current.isCurrent() && await this.isSavedGraphSnapshotCurrent(document,state.snapshot) && current.isCurrent();
     } catch { return false; }
   }

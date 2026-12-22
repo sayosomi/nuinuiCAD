@@ -32096,6 +32096,50 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...(owner==="example"?["example {"]:[]),...body,...(withModule?["instance LocalInstance=Local()"]:[]),
       ...(saved?["instance Saved=lib::Mark()"]:[]),...(owner==="example"?["}"]:[])].join("\n");
   };
+  it.each((["file","example","module"] as const).flatMap(owner=>(owner==="module"?["measurement","valid"]:["measurement","dependent","valid"]).map(mode=>({owner,mode}))))("#2916 registered declared scalar publication $owner $mode",async({owner,mode})=>{
+    const source=owner==="module"?sharedMeasurementFixture("direct"):documentMeasurementFixture(owner,"angle",0,true,false).replace("angle(<?>,<?>)","angle(A,C)");
+    const old=owner==="module"?"Parts::Rail#end":"A";
+    const at=source.indexOf(owner==="module"?"point2:"+old:"angle("+old,source.indexOf("const Measure"))+(owner==="module"?"point2:".length:"angle(".length);
+    await setupNative(source,at,old,async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,rust,undo})=>{
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+        if(!r?.graphSnapshot)throw Error("missing occupied graph");return r;},{timeout:5000});
+      const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("occupied rejected");
+      const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="B");expect(selected).toBeDefined();
+      await emit(started);const retired=waitForPickRetirement(idle);
+      let intervened=false;let decoded=false;
+      if(mode!=="valid")mocks.evaluateRust=async input=>{
+        const result=await rust.evaluateInput(input);
+        const measurementIds=input.bindingVersions?.versions.filter(version=>
+          (version.initializer as {target?:{name?:string}}|undefined)?.target?.name===(owner==="module"?"pathDistance":"angle")).map(version=>version.bindingId);
+        const target=result.computedScalarBindings?.filter(row=>(mode==="dependent"?!measurementIds?.includes(row.bindingId):!measurementIds||measurementIds.includes(row.bindingId))&&row.evaluation.status==="ok"&&
+          row.evaluation.value.kind==="number"&&row.evaluation.value.value===(owner==="module"?35:mode==="dependent"?180:90))??[];
+        // Actual completed replacement has Measure=90 (or second Module
+        // occurrence=35), while the prewrite tuple is independently different.
+        if(target.length&&!intervened){
+          expect(target).toHaveLength(1);
+          const selectedRow=target[0]!;expect(selectedRow.evaluation.type).toEqual({kind:"number"});
+          intervened=true;
+          const forged={...result,computedScalarBindings:result.computedScalarBindings?.map(row=>
+            row.bindingId===selectedRow.bindingId&&row.evaluation.status==="ok"?
+              {...row,evaluation:{...row.evaluation,type:{kind:"optional" as const,valueType:{kind:"number" as const}}}}:row)};
+          // This publication is internally well-typed and survives the
+          // existing raw decoder. It is wrong for the authored declaration.
+          expect(evaluationPayloadToResult(forged).computedScalarBindings?.get(selectedRow.bindingId)?.type).toEqual({kind:"optional",valueType:{kind:"number"}});
+          decoded=true;return forged;
+        }
+        return result;
+      };
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+      if(mode!=="valid"){expect(intervened).toBe(true);expect(decoded).toBe(true);expect(patches).toEqual([]);expect(doc.getText()).toBe(source);}
+      else{
+        expect(patches).toEqual([{from:at,to:at+old.length,text:"B"}]);
+        expect(doc.getText()).toBe(source.slice(0,at)+"B"+source.slice(at+old.length));
+        await undo();expect(doc.getText()).toBe(source);
+      }
+    });
+  });
+
   it.each((["file","example"] as const).flatMap(owner=>["angle","distance","pathDistance"].flatMap(builtin=>[0,1,2].flatMap(depth=>
     [true,false].map(saved=>({owner,builtin,depth,saved,withModule:owner==="example"&&depth===2,order:builtin==="pathDistance"?[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]][depth*2+(saved?0:1)]!:(saved?[0,1]:[1,0])}))))))(
     "#2916 registered document $owner whole $builtin depth=$depth saved=$saved order=$order",async({owner,builtin,depth,saved,withModule,order})=>{
@@ -32173,7 +32217,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  it.each((["file","example"] as const).flatMap(owner=>["occupied","forged-scalar","missing-reader","stale-final","offpath","cancel"].map(mode=>({owner,mode}))))(
+  it.each((["file","example"] as const).flatMap(owner=>["occupied","forged-scalar","forged-type","missing-reader","stale-final","offpath","cancel"].map(mode=>({owner,mode}))))(
     "#2916 registered document $owner partial $mode",async({owner,mode})=>{
       const source=documentMeasurementFixture(owner,"pathDistance",1,true,false)
         .replace("path:<?>,point1:<?>,point2:<?>","path:Rail,point1:A,point2:<?>");
@@ -32210,8 +32254,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           await undo();await undo();expect(doc.getText()).toBe(source);return;
         }
         const {started,selected,retired}=await choose("B");
-        const saved=await readFile(savedPath,"utf8");let intervened=false;
-        if(mode==="forged-scalar"||mode==="missing-reader"||mode==="stale-final")mocks.evaluateRust=async input=>{
+        const saved=await readFile(savedPath,"utf8");let intervened=false;let decodedType=false;
+        if(mode==="forged-scalar"||mode==="forged-type"||mode==="missing-reader"||mode==="stale-final")mocks.evaluateRust=async input=>{
           const result=await rust.evaluateInput(input);
           const reader=result.computedGeometry.find(g=>g.name==="Reader");
           if(reader&&!intervened){
@@ -32222,8 +32266,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             else {
               const rows=result.computedScalarBindings?.filter(row=>row.evaluation.status==="ok"&&row.evaluation.value.kind==="number"&&row.evaluation.value.value===12)??[];
               expect(rows).toHaveLength(1);
-              return {...result,computedScalarBindings:result.computedScalarBindings?.map(row=>row.bindingId===rows[0]!.bindingId&&row.evaluation.status==="ok"&&row.evaluation.value.kind==="number"?
-                {...row,evaluation:{...row.evaluation,value:{kind:"number",value:13}}}:row)};
+              const forged={...result,computedScalarBindings:result.computedScalarBindings?.map(row=>row.bindingId===rows[0]!.bindingId&&row.evaluation.status==="ok"&&row.evaluation.value.kind==="number"?
+                {...row,evaluation:mode==="forged-type"?{...row.evaluation,type:{kind:"optional" as const,valueType:{kind:"number" as const}}}:
+                  {...row.evaluation,value:{kind:"number" as const,value:13}}}:row)};
+              if(mode==="forged-type"){
+                expect(evaluationPayloadToResult(forged).computedScalarBindings?.get(rows[0]!.bindingId)?.type).toEqual({kind:"optional",valueType:{kind:"number"}});
+                decodedType=true;
+              }
+              return forged;
             }
           }
           return result;
@@ -32232,7 +32282,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           if(mode==="cancel")await emit({...started,status:"canceled"});
           else await emit({...started,status:"confirmed",resultKind:"geometry",references:[mode==="offpath"?{base:"Outside"}:selected!]});
           await retired;
-          if(mode==="forged-scalar"||mode==="missing-reader"||mode==="stale-final")expect(intervened).toBe(true);
+          if(mode==="forged-scalar"||mode==="forged-type"||mode==="missing-reader"||mode==="stale-final")expect(intervened).toBe(true);
+          if(mode==="forged-type")expect(decodedType).toBe(true);
           expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
         }finally{if(mode==="stale-final")await writeFile(savedPath,saved);}
       });

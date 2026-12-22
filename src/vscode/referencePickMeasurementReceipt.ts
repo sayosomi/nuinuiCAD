@@ -2,9 +2,9 @@ import {
   atan2Degrees360, bindingIdForStableStatementId, moduleScalarBindingIdFor,
   moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, typedDependencyEndpointId, sourceOwnerForRuntimeElementId,
   type CompiledDslDocument, type DslReferencePickTarget,
-  type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation,
+  type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation, type ScalarExpressionType,
   effectiveElementActivityById, activityAllowsDrawing, activityAllowsEvaluation, canonicalTransformationStageIdentity,
-  isPointElement, isLineLikeElement, geometryValueOccurrenceKey, transformationStageKey, scalarValueMatchesType
+  isPointElement, isLineLikeElement, geometryValueOccurrenceKey, transformationStageKey, scalarValueMatchesType, scalarExpressionTypesEqual, dslValueTypesEqual
 } from "@nuinuicad/nui-language";
 import type { EvaluationResult, ComputedGeometry, ComputedGeometryValue } from "../types/geometry";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -114,7 +114,7 @@ const measurementBindingPublicationPlan = (
     if(matches.length!==1||!version||typeof version.versionId!=="string"||typeof version.sourceOrder!=="number")return null;
     const canonical=compiled.bindingVersions?.versionsById.get(version.versionId);
     if(!canonical||canonical.bindingId!==bindingId||canonical.sourceOrder!==version.sourceOrder||
-       canonical.initializer!==version.initializer)return null;
+       canonical.initializer!==version.initializer||canonical.declaredType!==version.declaredType)return null;
     return {declarationId:canonical.id,sourceOrder:canonical.sourceOrder,initializer:canonical.initializer,
       declaredType:canonical.declaredType,linear:canonical.control.kind==="linear"};
   }
@@ -125,10 +125,22 @@ const measurementBindingPublicationPlan = (
   const statement=matches?.[0];
   if(!binding||binding.kind!=="typed"||binding.mutability!=="const"||!declarationId||
      bindingId!==bindingIdForStableStatementId(declarationId)||!statement||matches?.length!==1||
-     program!==compiled.scalarProgram||statement.scopeId!==binding.effectiveScopeId||statement.iterationOwnerBindingId)return null;
+     program!==compiled.scalarProgram||statement.scopeId!==binding.effectiveScopeId||statement.iterationOwnerBindingId||
+     !binding.declaredType||!dslValueTypesEqual(binding.declaredType,statement.declaration.declaredType))return null;
   return {declarationId,sourceOrder:statement.sourceOrder,initializer:statement.declaration.initializer,
     declaredType:statement.declaration.declaredType,linear:true};
 };
+
+/** A native result may be internally valid (for example number? with a
+ * present number) while claiming the wrong authored declaration type. Bind
+ * the status, actual type and value to the independently checked compiler
+ * declaration, not merely to the result's own type tag. */
+const checkedScalarPublication = (
+  actual:ScalarEvaluation|undefined,declaredType:ScalarExpressionType,
+  equal:(a:ScalarExpressionType,b:ScalarExpressionType)=>boolean=scalarExpressionTypesEqual
+):Extract<ScalarEvaluation,{status:"ok"}>|null =>
+  actual?.status==="ok"&&equal(actual.type,declaredType)&&scalarValueMatchesType(declaredType,actual.value)&&
+  (actual.value.kind!=="number"||Number.isFinite(actual.value.value))?actual:null;
 
 /** Exact checked whole-scalar read receipt. The real Rust lowering, source
  * operand identity, selected stage/accessor, and every executing occurrence
@@ -171,7 +183,7 @@ export const measurementExecutionReceiptFor = (
     const builtin = record(initializer?.target);
     const lowered = initializer?.args;
     if (version?.declarationId !== occurrence.declarationId || typeof version.sourceOrder !== "number" ||
-        initializer?.kind !== "call" || builtin?.kind !== "builtin" || builtin.name !== source.builtin ||
+        version.declaredType.kind!=="number" || initializer?.kind !== "call" || builtin?.kind !== "builtin" || builtin.name !== source.builtin ||
         !Array.isArray(lowered) || lowered.length !== source.slots.length) return null;
     const operands: OperandReceipt[] = [];
     for (const slot of source.slots) {
@@ -195,9 +207,9 @@ export const measurementExecutionReceiptFor = (
       operands.push({ ordinal: slot.ordinal, documentId, sourceStatementId: authored.statementId, runtimeTarget, expectedInterface });
     }
     const expectedValue = checkedValue(source, operands, prepared, evaluation, version.sourceOrder);
-    const actual = evaluation.computedScalarBindings?.get(occurrence.bindingId);
-    if (expectedValue === null || actual?.status !== "ok" || actual.value.kind !== "number" ||
-        !Number.isFinite(actual.value.value) || Math.abs(expectedValue - actual.value.value) > 1e-10) return null;
+    const actual = checkedScalarPublication(evaluation.computedScalarBindings?.get(occurrence.bindingId),version.declaredType);
+    if (expectedValue === null || !actual || actual.value.kind !== "number" ||
+        Math.abs(expectedValue - actual.value.value) > 1e-10) return null;
     receipts.push({ ...occurrence, operands, expectedValue, sourceOrder: version.sourceOrder });
   }
   return { source, documentId, ...(definition ? { definitionId: definition.statementId } : {}), occurrences: receipts };
@@ -369,13 +381,24 @@ const measurementAffectedRuntime = (compiled: CompiledDslDocument, receipt: Meas
 /** Only the actual static dependent closure may change after a shared
  * measurement replacement. All unaffected publications remain identical. */
 export const measurementRetainedEvaluationMatches = (
-  beforeCompiled: CompiledDslDocument, beforeReceipt: MeasurementExecutionReceipt, before: EvaluationResult,
-  afterCompiled: CompiledDslDocument, afterReceipt: MeasurementExecutionReceipt, after: EvaluationResult,
+  beforeCompiled: CompiledDslDocument, beforeReceipt: MeasurementExecutionReceipt, beforePrepared:PreparedRustEvaluation,before: EvaluationResult,
+  afterCompiled: CompiledDslDocument, afterReceipt: MeasurementExecutionReceipt, afterPrepared:PreparedRustEvaluation,after: EvaluationResult,
   equal: (a: unknown, b: unknown) => boolean
 ): boolean => {
   const a = measurementAffectedRuntime(beforeCompiled, beforeReceipt);
   const b = measurementAffectedRuntime(afterCompiled, afterReceipt);
   if (!a || !b || before.errors.length || after.errors.length || before.geometryValueErrors?.length || after.geometryValueErrors?.length) return false;
+  // Affected scalar rows may change value, not their independently
+  // declared type or validity. Retained unpublished rows still use the
+  // existing exact key census; no synthetic publication is required.
+  const checkAffected=(compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,evaluation:EvaluationResult,affected:ReadonlySet<string>)=>
+    prepared.rustEligible&&[...evaluation.computedScalarBindings??[]].every(([id,actual])=>{
+      if(!affected.has(id))return true;
+      const plan=measurementBindingPublicationPlan(compiled,prepared,id);
+      return !!plan&&!!checkedScalarPublication(actual,plan.declaredType,equal);
+    });
+  if(!checkAffected(beforeCompiled,beforePrepared,before,a.bindings)||
+     !checkAffected(afterCompiled,afterPrepared,after,b.bindings))return false;
   const retainMap = <K extends string, V>(
     old: ReadonlyMap<K,V> | undefined, next: ReadonlyMap<K,V> | undefined, oldAffected: ReadonlySet<string>, nextAffected: ReadonlySet<string>
   ) => {
@@ -619,10 +642,8 @@ const measurementReleasePublicationsMatch = (
   // deferred/mutable/dynamic binding without a linear version is not proof.
   const resolveBinding=(id:string):ScalarEvaluation=>{
     const binding=measurementBindingPublicationPlan(completed,prepared,id);
-    const actual=after.computedScalarBindings?.get(id);
-    if(binding?.linear && actual?.status==="ok" &&
-       equal(actual.type,binding.declaredType)&&scalarValueMatchesType(actual.type,actual.value)&&
-       (actual.value.kind!=="number"||Number.isFinite(actual.value.value)))return actual;
+    const actual=binding?.linear&&checkedScalarPublication(after.computedScalarBindings?.get(id),binding.declaredType,equal);
+    if(actual)return actual;
     return {status:"error",type:{kind:"boolean"},issueCode:"missing-release-gate-binding"};
   };
   const gated=[];
@@ -672,9 +693,7 @@ const measurementReleasePublicationsMatch = (
     if(before.computedScalarBindings?.has(id))continue;
     const binding=measurementBindingPublicationPlan(completed,prepared,id);
     if(!binding)return false;
-    const actual=after.computedScalarBindings?.get(id);
-    if(actual?.status!=="ok"||!equal(actual.type,binding.declaredType)||!scalarValueMatchesType(actual.type,actual.value)||
-       (actual.value.kind==="number"&&!Number.isFinite(actual.value.value)))return false;
+    if(!checkedScalarPublication(after.computedScalarBindings?.get(id),binding.declaredType,equal))return false;
   }
   for(const id of affected.values){
     const entry=input.geometryValueProgram?.find(entry=>geometryValueOccurrenceKey(entry.occurrence)===id);

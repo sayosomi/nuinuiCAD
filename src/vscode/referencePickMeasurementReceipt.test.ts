@@ -127,14 +127,14 @@ it("filters a complete shared tuple by all real candidate occurrences and matche
   const rebuilt = measurementExecutionReceiptFor(after.compiled, after.ownerIndex, after.prepared, after.evaluation);
   expect(rebuilt?.occurrences.map(o=>o.expectedValue)).toEqual([10,35]);
   expect(rebuilt && measurementReplacementMatches(receipt, proposal, rebuilt)).toBe(true);
-  expect(rebuilt && measurementRetainedEvaluationMatches(before.compiled, receipt, before.evaluation,
-    after.compiled, rebuilt, after.evaluation, isDeepStrictEqual)).toBe(true);
+  expect(rebuilt && measurementRetainedEvaluationMatches(before.compiled, receipt, before.prepared,before.evaluation,
+    after.compiled, rebuilt,after.prepared, after.evaluation, isDeepStrictEqual)).toBe(true);
   const changedOutside = new Map(after.evaluation.computedGeometry);
   const unrelated = [...changedOutside.values()].find(value=>value.name==="Outside" && value.kind==="point");
   if (unrelated?.kind !== "point") throw new Error("missing independent point");
   changedOutside.set(unrelated.elementId, {...unrelated,x:unrelated.x+1});
-  expect(rebuilt && measurementRetainedEvaluationMatches(before.compiled, receipt, before.evaluation,
-    after.compiled, rebuilt, {...after.evaluation,computedGeometry:changedOutside}, isDeepStrictEqual)).toBe(false);
+  expect(rebuilt && measurementRetainedEvaluationMatches(before.compiled, receipt, before.prepared,before.evaluation,
+    after.compiled, rebuilt,after.prepared, {...after.evaluation,computedGeometry:changedOutside}, isDeepStrictEqual)).toBe(false);
   expect([...after.evaluation.computedGeometry.values()].find(value=>value.name==="First")).toMatchObject({x:10,y:1});
   expect([...after.evaluation.computedGeometry.values()].find(value=>value.name==="Second")).toMatchObject({x:35,y:2});
   const one = [...proposal.candidateIds][0];
@@ -533,4 +533,45 @@ it.each(["file","example"] as const)("rekeys only proved retained anonymous stag
     const extra=new Map(after.evaluation.transformationStageGeometry);extra.set(shifted[0]+".unknown",shifted[1]);
     expect(retained({...after.evaluation,transformationStageGeometry:extra})).toBe(false);
   }finally{rust.dispose();}
+});
+
+it.each(["file","example","module"] as const)("rejects actual declared scalar type forgery in %s occupied replacement",async owner=>{
+  const source=owner==="module"?moduleSource("direct","joined"):
+    staticDocumentMeasurement(owner,"angle",0,owner==="example").replace("angle(<?>,<?>)","angle(A,C)");
+  const before=await fixture(source);
+  if(owner==="file")expect(before.prepared.input.bindingVersions).toBeUndefined();
+  else expect(before.prepared.input.bindingVersions).toBeDefined();
+  const prior=measurementExecutionReceiptFor(before.compiled,before.ownerIndex,before.prepared,before.evaluation);
+  if(!prior)throw Error("missing prior exact receipt");
+  const target=prior.source.slots[owner==="module"?2:0]!.target;
+  const candidates=referencePickCandidates({compiled:before.compiled,evaluation:before.evaluation,target,stagedAuthoredMembers:true,excludeCyclicSourceReferences:true});
+  const proposal=[...measurementReplacementProposals(before.compiled,prior,target,before.prepared,before.evaluation,candidates).values()].find(row=>row.replacement==="B");
+  if(!proposal)throw Error("missing B proposal");
+  const after=await fixture(source.slice(0,target.range.from)+proposal.replacement+source.slice(target.range.to),before.compiled.statementMap?.statementIdByStatementIndex,before.cache);
+  const genuine=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
+  if(!genuine)throw Error("missing genuine receipt");
+  expect(measurementReplacementMatches(prior,proposal,genuine)).toBe(true);
+  for(const occurrence of genuine.occurrences){
+    const value=after.evaluation.computedScalarBindings?.get(occurrence.bindingId);
+    if(value?.status!=="ok"||value.value.kind!=="number")throw Error("missing native numeric publication");
+    for(const type of [{kind:"optional",valueType:{kind:"number"}},{kind:"boolean"}] as const){
+      const changed=new Map(after.evaluation.computedScalarBindings);
+      changed.set(occurrence.bindingId,{...value,type});
+      expect(measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,{...after.evaluation,computedScalarBindings:changed})).toBeNull();
+    }
+  }
+  if(owner!=="module"){
+    const dependent=[...after.evaluation.computedScalarBindings??[]].find(([id,row])=>
+      id!==genuine.occurrences[0]!.bindingId&&row.status==="ok"&&row.value.kind==="number"&&row.value.value===180);
+    if(!dependent||dependent[1].status!=="ok")throw Error("missing actual dependent scalar");
+    const altered=new Map(after.evaluation.computedScalarBindings);
+    altered.set(dependent[0],{...dependent[1],type:{kind:"optional",valueType:{kind:"number"}}});
+    const corrupted={...after.evaluation,computedScalarBindings:altered};
+    expect(measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,corrupted)).not.toBeNull();
+    expect(measurementRetainedEvaluationMatches(before.compiled,prior,before.prepared,before.evaluation,
+      after.compiled,genuine,after.prepared,after.evaluation,isDeepStrictEqual)).toBe(true);
+    expect(measurementRetainedEvaluationMatches(before.compiled,prior,before.prepared,before.evaluation,
+      after.compiled,genuine,after.prepared,corrupted,isDeepStrictEqual)).toBe(false);
+  }
+
 });
