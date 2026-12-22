@@ -32105,7 +32105,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
-  it.each(["offpath","wrong-owner","wrong-kind","stale-final","forged-scalar","cancel"] as const)(
+  it.each(["offpath","wrong-owner","wrong-kind","stale-final","forged-scalar","missing-first-release","missing-second-release","cancel"] as const)(
     "#2916 registered partial measurement refuses %s",async mode=>{
       const source=sharedMeasurementFixture("direct").replace("point2:Parts::Rail#end","point2:<?>");
       const at=source.indexOf("point2:<?>",source.indexOf("const Measure"))+"point2:".length;
@@ -32118,15 +32118,21 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(selected).toBeDefined();
         expect(started.candidateReferences.some(ref=>sourceReferenceText(ref,true)==="Outside")).toBe(false);
         await emit(started);const retired=waitForPickRetirement(idle);
-        const saved=await readFile(savedPath,"utf8");let intervened=false;
-        if(mode==="stale-final"||mode==="forged-scalar")mocks.evaluateRust=async input=>{
+        const saved=await readFile(savedPath,"utf8");let intervened=false;let removedRelease=false;
+        if(mode==="stale-final"||mode==="forged-scalar"||mode==="missing-first-release"||mode==="missing-second-release")mocks.evaluateRust=async input=>{
           const result=await rust.evaluateInput(input);
           const measurements=input.bindingVersions?.versions.filter(version=>
             (version.initializer as {target?:{name?:string}}|undefined)?.target?.name==="pathDistance")??[];
           if(measurements.length===2&&!intervened){
             intervened=true;
             if(mode==="stale-final")await writeFile(savedPath,saved+"\n");
-            else{
+            else if(mode==="missing-first-release"||mode==="missing-second-release"){
+              const name=mode==="missing-first-release"?"First":"Second";
+              const removed=result.computedGeometry.filter(row=>row.name===name);
+              removedRelease=removed.length===1&&result.effectiveEnabledElementIds.includes(removed[0]!.elementId)&&
+                result.evaluatedElementIds.includes(removed[0]!.elementId);
+              return {...result,computedGeometry:result.computedGeometry.filter(row=>row.name!==name)};
+            }else{
               const id=measurements[1]!.bindingId;
               return {...result,computedScalarBindings:result.computedScalarBindings?.map(row=>
                 row.bindingId===id&&row.evaluation.status==="ok"&&row.evaluation.value.kind==="number"
@@ -32141,7 +32147,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             mode==="offpath"?{base:"Outside"}:mode==="wrong-owner"?{base:"Sibling::Rail",pointKey:"end"}:
             mode==="wrong-kind"?{base:"Parts::Rail"}:selected!]});
           await retired;
-          if(mode==="stale-final"||mode==="forged-scalar")expect(intervened).toBe(true);
+          if(mode==="stale-final"||mode==="forged-scalar"||mode==="missing-first-release"||mode==="missing-second-release")expect(intervened).toBe(true);
+          if(mode==="missing-first-release"||mode==="missing-second-release")expect(removedRelease).toBe(true);
           expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
         }finally{if(mode==="stale-final")await writeFile(savedPath,saved);}
       });

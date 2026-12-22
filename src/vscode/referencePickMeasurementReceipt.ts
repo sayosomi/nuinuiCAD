@@ -2,7 +2,9 @@ import {
   atan2Degrees360, bindingIdForStableStatementId, moduleScalarBindingIdFor,
   moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, typedDependencyEndpointId, sourceOwnerForRuntimeElementId,
   type CompiledDslDocument, type DslReferencePickTarget,
-  type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner
+  type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation,
+  effectiveElementActivityById, activityAllowsDrawing, activityAllowsEvaluation,
+  isPointElement, isLineLikeElement, geometryValueOccurrenceKey, transformationStageKey, scalarValueMatchesType
 } from "@nuinuicad/nui-language";
 import type { EvaluationResult, ComputedGeometry, ComputedGeometryValue } from "../types/geometry";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -10,6 +12,7 @@ import { pathDistance } from "../geometry/extractPathInterval";
 import { referencePickLocalValueStageAt, referencePickSourceIdentityAtTarget, type ReferencePickCandidate } from "../model/referencePickCandidates";
 import { referencePickReferenceKey, referencePickAuthoredText } from "./referencePickProtocol";
 import { resolveDocumentGeometryTarget } from "../geometry/scalarProgramEvaluation";
+import { materializePropertyBoundElement } from "../geometry/propertyBindingRuntime";
 
 type DrawableTarget = Extract<ScalarExpressionResolvedGeometryTarget, { kind?: "drawable" }>;
 type OperandReceipt = {
@@ -533,22 +536,133 @@ export const measurementDraftTransitionMatches = (
     equal(beforeEvaluation.evaluatedElementIds,afterEvaluation.evaluatedElementIds);
 };
 
+/** A release is a required publication, not merely permission for an extra
+ * result row. The compiler's completed runtime plan supplies the census;
+ * evaluator status/geometry rows must independently agree with that census. */
+const measurementReleasePublicationsMatch = (
+  completed:CompiledDslDocument,prepared:PreparedRustEvaluation,
+  affected:NonNullable<ReturnType<typeof measurementAffectedRuntime>>,
+  excludedOwner:(id:string)=>boolean,before:EvaluationResult,after:EvaluationResult,
+  equal:(a:unknown,b:unknown)=>boolean
+):boolean=>{
+  if(!prepared.rustEligible || !completed.document || !after.evaluatedElementIds ||
+    !after.effectiveEnabledElementIds || !after.effectiveVisibleElementIds)return false;
+  const input=prepared.input;
+  const elements=new Map(input.elements.map(element=>[element.id,element]));
+  const versions=input.bindingVersions?.versions??[];
+  const gates=(input.propertyBindings??[]).filter(entry=>entry.parameterKey==="enabled"||entry.parameterKey==="visible");
+  const released=input.elements.filter(element=>excludedOwner(element.id));
+  if(released.some(element=>!affected.elements.has(element.id)))return false;
+  const relevant=new Set<string>();
+  for(const {id} of released){
+    let element=elements.get(id);
+    if(!element)return false;
+    while(element){
+      if(relevant.has(element.id))break;
+      relevant.add(element.id);
+      if(element.type==="forGroup")return false;
+      if(!element.parentGroupId)break;
+      element=elements.get(element.parentGroupId);
+      if(!element)return false;
+    }
+  }
+  // Gate expressions are evaluated by the existing typed property
+  // materializer using the actual immutable native binding publications. A
+  // deferred/mutable/dynamic binding without a linear version is not proof.
+  const resolveBinding=(id:string):ScalarEvaluation=>{
+    const binding=versions.filter(version=>version.bindingId===id);
+    const actual=after.computedScalarBindings?.get(id);
+    if(binding.length===1 && record(binding[0]!.control)?.kind==="linear" && actual?.status==="ok" &&
+       equal(actual.type,binding[0]!.declaredType)&&scalarValueMatchesType(actual.type,actual.value)&&
+       (actual.value.kind!=="number"||Number.isFinite(actual.value.value)))return actual;
+    return {status:"error",type:{kind:"boolean"},issueCode:"missing-release-gate-binding"};
+  };
+  const gated=[];
+  for(const element of input.elements){
+    const entries=relevant.has(element.id)?gates.filter(gate=>gate.elementId===element.id):[];
+    const materialized=materializePropertyBoundElement(element,entries,resolveBinding);
+    if(!materialized.ok)return false;
+    gated.push(materialized.element);
+  }
+  const activities=effectiveElementActivityById(gated,input.drawingModifiers);
+  const geometryMatches=(id:string,value:ComputedGeometry|undefined)=>{
+    const element=elements.get(id);
+    return !!element && !!value && value.elementId===id && value.name===element.name &&
+      (isPointElement(element) ? value.kind==="point"&&Number.isFinite(value.x)&&Number.isFinite(value.y) :
+        isLineLikeElement(element)&&value.kind!=="point"&&value.kind!=="text"&&value.kind!=="image"&&Number.isFinite(value.length));
+  };
+  for(const {id} of released){
+    const element=elements.get(id),activity=activities.get(id)?.activity;
+    if(!element||!activity)return false;
+    // A retained conditional controller must publish the same proven branch
+    // as the execution-only projection. A newly released controlling branch
+    // requires a separate activation proof. Native visibility and condition
+    // inactivity are independent receipts (inactive children may be visible).
+    let inactive=false;
+    for(let child=element;child.parentGroupId;){
+      const parent=elements.get(child.parentGroupId);
+      if(!parent)return false;
+      if(parent.type==="conditionalGroup"){
+        const prior=before.conditionEvaluationTraces?.get(parent.id);
+        const next=after.conditionEvaluationTraces?.get(parent.id);
+        if(!prior||!next||!equal(prior,next)||prior.finalEvaluation.status!=="ok"||prior.finalEvaluation.value.kind!=="boolean")return false;
+        if((child.conditionalBranch??"then")!==(prior.finalEvaluation.value.value?"then":"else"))inactive=true;
+      }
+      child=parent;
+    }
+    const enabled=activityAllowsEvaluation(activity)&&!inactive;
+    if(!after.evaluatedElementIds.has(id)||!after.conditionInactiveElementIds||after.conditionInactiveElementIds.has(id)!==inactive ||
+       after.effectiveEnabledElementIds.has(id)!==enabled ||
+       after.effectiveVisibleElementIds.has(id)!==activityAllowsDrawing(activity))return false;
+    const geometry=after.computedGeometry.get(id),capture=after.preMutationGeometry?.get(id);
+    if(!enabled){if(geometry||capture)return false;continue;}
+    if(!geometryMatches(id,geometry)||!geometryMatches(id,capture))return false;
+    const plans=completed.typedDependencyGraph?.transformationPlans.filter(plan=>plan.ownerIds.includes(id))??[];
+    if(!plans.length&&!equal(geometry,capture))return false;
+  }
+  for(const id of affected.bindings){
+    if(before.computedScalarBindings?.has(id))continue;
+    const version=versions.filter(version=>version.bindingId===id);
+    if(version.length!==1)return false;
+    const actual=after.computedScalarBindings?.get(id);
+    if(actual?.status!=="ok"||!equal(actual.type,version[0]!.declaredType)||!scalarValueMatchesType(actual.type,actual.value)||
+       (actual.value.kind==="number"&&!Number.isFinite(actual.value.value)))return false;
+  }
+  for(const id of affected.values){
+    const entry=input.geometryValueProgram?.find(entry=>geometryValueOccurrenceKey(entry.occurrence)===id);
+    if(!entry)return false;
+    const key=geometryValueOccurrenceKey(entry.occurrence);
+    if(before.computedGeometryValues?.has(key))continue;
+    const actual=after.computedGeometryValues?.get(key);
+    if(entry.lazy||!actual||!equal(actual.occurrence,entry.occurrence)||
+       (entry.declaredInterfaceType==="point")!==(actual.value.kind==="point"))return false;
+  }
+  for(const plan of completed.typedDependencyGraph?.transformationPlans??[]){
+    for(const stage of plan.outputStages){
+      const key=transformationStageKey(stage.ownerId,stage.occurrenceIndex,stage.stagePath);
+      if(!affected.stages.has(key)||before.transformationStageGeometry?.has(key))continue;
+      if(!geometryMatches(stage.ownerId,after.transformationStageGeometry?.get(key)))return false;
+    }
+  }
+  return true;
+};
+
 /** Completing the last hole may release only the authored withheld closure
  * independently reached from the real completed scalar bindings. Retained
  * geometry and values cannot change during that release. */
 export const measurementDraftCompletionRetentionMatches = (
   before:MeasurementDraftReceipt,beforeEvaluation:EvaluationResult,
-  completed:CompiledDslDocument,receipt:MeasurementExecutionReceipt,after:EvaluationResult,
+  completed:CompiledDslDocument,receipt:MeasurementExecutionReceipt,prepared:PreparedRustEvaluation,after:EvaluationResult,
   equal:(a:unknown,b:unknown)=>boolean
 ):boolean=>{
   const affected=measurementAffectedRuntime(completed,receipt);
   if(!affected||!completed.statementMap||beforeEvaluation.errors.length||after.errors.length||
      beforeEvaluation.geometryValueErrors?.length||after.geometryValueErrors?.length)return false;
-  const releasedElement=(id:string)=>{
-    if(!affected.elements.has(id))return false;
+  const excludedOwner=(id:string)=>{
     const owner=sourceOwnerForRuntimeElementId({...completed,statementMap:completed.statementMap!},id);
     return !!owner&&before.excludedStatementIds.has(owner.sourceStatementId);
   };
+  const releasedElement=(id:string)=>affected.elements.has(id)&&excludedOwner(id);
   const retain=<K extends string,V>(old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
     release:(key:K)=>boolean)=>{
     if(!next)return !old;
@@ -559,12 +673,14 @@ export const measurementDraftCompletionRetentionMatches = (
     if(!old||!next)return old===next;
     return [...old].every(id=>next.has(id))&&[...next].every(id=>old.has(id)||releasedElement(id));
   };
-  return retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement)&&
+  return measurementReleasePublicationsMatch(completed,prepared,affected,excludedOwner,beforeEvaluation,after,equal)&&
+    retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement)&&
     retain(beforeEvaluation.preMutationGeometry,after.preMutationGeometry,releasedElement)&&
     retain(beforeEvaluation.transformationStageGeometry,after.transformationStageGeometry,key=>affected.stages.has(key))&&
     retain(beforeEvaluation.computedGeometryValues,after.computedGeometryValues,key=>affected.values.has(key))&&
     retain(beforeEvaluation.computedScalarBindings,after.computedScalarBindings,key=>affected.bindings.has(key))&&
     retainSet(beforeEvaluation.evaluatedElementIds,after.evaluatedElementIds)&&
     retainSet(beforeEvaluation.effectiveEnabledElementIds,after.effectiveEnabledElementIds)&&
-    retainSet(beforeEvaluation.effectiveVisibleElementIds,after.effectiveVisibleElementIds);
+    retainSet(beforeEvaluation.effectiveVisibleElementIds,after.effectiveVisibleElementIds)&&
+    retainSet(beforeEvaluation.conditionInactiveElementIds,after.conditionInactiveElementIds);
 };

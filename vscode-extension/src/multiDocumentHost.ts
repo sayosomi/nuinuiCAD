@@ -2241,7 +2241,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         const final=await evaluate(after);
         const actual=measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,final);
         accepted=!!actual&&measurementReplacementMatches(receipt,proposal.completion,actual)&&
-          measurementDraftCompletionRetentionMatches(receipt,oldEvaluation,completed,actual,final,isDeepStrictEqual);
+          measurementDraftCompletionRetentionMatches(receipt,oldEvaluation,completed,actual,after,final,isDeepStrictEqual);
       }else{
         const nextExecution=completed.unassignedReferenceDraft?.compiled;
         if(completed.document!==null||!nextExecution||!isLastGoodDslDocument(nextExecution))return false;

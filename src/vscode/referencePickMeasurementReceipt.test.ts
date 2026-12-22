@@ -204,7 +204,25 @@ it.each([[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] as const)(
           const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
           expect(actual?.occurrences.map(o=>o.expectedValue)).toEqual([10,35]);
           expect(actual&&measurementReplacementMatches(receipt,picked.completion,actual)).toBe(true);
-          expect(actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,after.compiled,actual,after.evaluation,isDeepStrictEqual)).toBe(true);
+          expect(actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,after.compiled,actual,after.prepared,after.evaluation,isDeepStrictEqual)).toBe(true);
+          const released=[...after.evaluation.computedGeometry].filter(([id])=>!evaluation.computedGeometry.has(id));
+          expect(released).toHaveLength(2);
+          for(const [id,geometry] of released){
+            const missing=new Map(after.evaluation.computedGeometry);missing.delete(id);
+            const missingCapture=new Map(after.evaluation.preMutationGeometry);missingCapture.delete(id);
+            const missingEnabled=new Set(after.evaluation.effectiveEnabledElementIds);missingEnabled.delete(id);
+            const missingEvaluated=new Set(after.evaluation.evaluatedElementIds);missingEvaluated.delete(id);
+            const missingVisible=new Set(after.evaluation.effectiveVisibleElementIds);missingVisible.delete(id);
+            const forged=new Map(after.evaluation.computedGeometry);forged.set(id,{...geometry,elementId:"other"});
+            if(geometry.kind!=="point")throw Error("expected dependent point");
+            const changed=new Map(after.evaluation.computedGeometry);changed.set(id,{...geometry,x:999});
+            for(const corrupt of [{computedGeometry:missing},{preMutationGeometry:missingCapture},
+              {effectiveEnabledElementIds:missingEnabled},{evaluatedElementIds:missingEvaluated},
+              {effectiveVisibleElementIds:missingVisible},{computedGeometry:forged},{computedGeometry:changed}]){
+              expect(actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,after.compiled,actual,after.prepared,
+                {...after.evaluation,...corrupt},isDeepStrictEqual)).toBe(false);
+            }
+          }
         }else{
           const next=await compileFixture(source,ids,cache);
           const projected=next.compiled.unassignedReferenceDraft?.compiled;
@@ -245,7 +263,7 @@ it.each(["angle","distance"].flatMap(builtin=>[1,2].flatMap(count=>[true,false].
         const after=await fixture(source,ids,cache);const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
         expect(actual?.occurrences).toHaveLength(count);
         expect(actual&&measurementReplacementMatches(receipt,picked.completion,actual)).toBe(true);
-        expect(actual&&measurementDraftCompletionRetentionMatches(receipt,ev,after.compiled,actual,after.evaluation,isDeepStrictEqual)).toBe(true);
+        expect(actual&&measurementDraftCompletionRetentionMatches(receipt,ev,after.compiled,actual,after.prepared,after.evaluation,isDeepStrictEqual)).toBe(true);
       }
     }finally{rust.dispose();}
   }
@@ -274,7 +292,7 @@ it.each(["extract","transformCopy"].flatMap(kind=>[[0,1,2],[0,2,1],[1,0,2],[1,2,
       if(picked.completion){
         const after=await fixture(source,ids,cache);const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
         expect(actual?.occurrences).toHaveLength(2);expect(actual&&measurementReplacementMatches(receipt,picked.completion,actual)).toBe(true);
-        expect(actual&&measurementDraftCompletionRetentionMatches(receipt,ev,after.compiled,actual,after.evaluation,isDeepStrictEqual)).toBe(true);
+        expect(actual&&measurementDraftCompletionRetentionMatches(receipt,ev,after.compiled,actual,after.prepared,after.evaluation,isDeepStrictEqual)).toBe(true);
       }
     }finally{rust.dispose();}
   }
@@ -329,4 +347,66 @@ it("closed whole measurement draft uses the same canonical station membership",a
       }
     }finally{rust.dispose();}
   }
+});
+
+
+it.each(["visible","hidden","disabled","conditional-selected","conditional-inactive","dynamic-hidden","dynamic-disabled"] as const)("completes a real shared dependent scalar and drawable with %s activity",async activity=>{
+  const gate=activity==="hidden"?",visible:false":activity==="disabled"?",enabled:false":activity==="dynamic-hidden"?",visible:Next<0":activity==="dynamic-disabled"?",enabled:Next<0":"";
+  const point=`point First=coordinate(x:Next,y:1${gate})`;
+  const source=moduleSource("direct","joined").replace("point2:Parts::Rail#end","point2:<?>")
+    .replace("point First=coordinate(x:One.Measure,y:1)",`const Next:number=One.Measure*2\n${activity.startsWith("conditional-")?`if (${activity==="conditional-selected"?"true":"false"}) {\n${point}\n}`:point}`);
+  const {compiled,cache}=await compileFixture(source);
+  const draft=compiled.unassignedReferenceDraft?.compiled;
+  if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft");
+  const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const evaluation=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+    const receipt=measurementDraftTupleReceiptFor(compiled,prepared,evaluation);
+    if(!receipt)throw Error("missing draft receipt");
+    const final=await fixture(source.replace("point2:<?>","point2:Parts::Rail#end"),compiled.statementMap?.statementIdByStatementIndex,cache);
+    const actual=measurementExecutionReceiptFor(final.compiled,final.ownerIndex,final.prepared,final.evaluation);
+    const element=final.compiled.document.elements.find(element=>element.name==="First")!;
+    expect(final.evaluation.computedGeometry.has(element.id)).toBe(activity!=="disabled"&&activity!=="dynamic-disabled"&&activity!=="conditional-inactive");
+    expect(final.evaluation.conditionInactiveElementIds?.has(element.id)).toBe(activity==="conditional-inactive");
+    expect(final.evaluation.effectiveVisibleElementIds?.has(element.id)).toBe(!activity.endsWith("hidden")&&!activity.endsWith("disabled"));
+    expect(actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,final.compiled,actual,final.prepared,final.evaluation,isDeepStrictEqual)).toBe(true);
+    const reader=final.prepared.input.bindingVersions?.versions.find(version=>version.versionId===final.compiled.statementMap?.statementIdByStatementIndex?.get(final.compiled.statements.findIndex(statement=>statement.kind==="typedDeclaration"&&statement.name==="Next")));
+    if(!reader||typeof reader.bindingId!=="string")throw Error("missing dependent scalar owner");
+    const omitted=new Map(final.evaluation.computedScalarBindings);expect(omitted.delete(reader.bindingId)).toBe(true);
+    const invalid=new Map(final.evaluation.computedScalarBindings);
+    invalid.set(reader.bindingId,{status:"error",type:{kind:"number"},issueCode:"forged"});
+    const nonfinite=new Map(final.evaluation.computedScalarBindings);
+    nonfinite.set(reader.bindingId,{status:"ok",type:{kind:"number"},value:{kind:"number",value:NaN}});
+    for(const result of [omitted,invalid,nonfinite])expect(actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,final.compiled,actual,final.prepared,{...final.evaluation,computedScalarBindings:result},isDeepStrictEqual)).toBe(false);
+  }finally{rust.dispose();}
+});
+
+
+it("requires each released same-authored drawable occurrence and its construction capture",async()=>{
+  const source=moduleSource("alias","joined").replace("point2:Parts::Rail#end","point2:<?>")
+    .replace("export { Measure }","point Reader=coordinate(x:Measure,y:0)\nline Reading=segment(start:A,end:Reader)\nexport { Measure }");
+  const {compiled,cache}=await compileFixture(source);
+  const draft=compiled.unassignedReferenceDraft?.compiled;
+  if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft");
+  const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const evaluation=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+    const receipt=measurementDraftTupleReceiptFor(compiled,prepared,evaluation);
+    if(!receipt)throw Error("missing draft receipt");
+    const final=await fixture(source.replace("point2:<?>","point2:Parts::Rail#end"),compiled.statementMap?.statementIdByStatementIndex,cache);
+    const actual=measurementExecutionReceiptFor(final.compiled,final.ownerIndex,final.prepared,final.evaluation);
+    const retained=(result:typeof final.evaluation)=>actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,final.compiled,actual,final.prepared,result,isDeepStrictEqual);
+    expect(retained(final.evaluation)).toBe(true);
+    const lines=[...final.evaluation.computedGeometry].filter(([id,geometry])=>!evaluation.computedGeometry.has(id)&&geometry.name.endsWith("Reading"));
+    expect(lines).toHaveLength(2);
+    const [first,second]=lines;
+    for(const [id,value] of lines){
+      const missing=new Map(final.evaluation.computedGeometry);missing.delete(id);
+      expect(retained({...final.evaluation,computedGeometry:missing})).toBe(false);
+      const forged=new Map(final.evaluation.preMutationGeometry);forged.set(id,{...(id===first![0]?second![1]:first![1]),elementId:id,name:value.name});
+      expect(retained({...final.evaluation,preMutationGeometry:forged})).toBe(false);
+    }
+  }finally{rust.dispose();}
 });
