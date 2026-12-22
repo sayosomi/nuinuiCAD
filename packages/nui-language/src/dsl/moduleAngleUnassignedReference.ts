@@ -1,7 +1,6 @@
 import { authoredReferenceSlotOwnerFor, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedReference";
-import { isUnassignedScalarGeometryName, scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
+import { isUnassignedScalarGeometryName, scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { provenRootExampleBoundary } from "./exampleSourceProjection";
-import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntimeContext";
 import { parseDslSourceReference, type DslReferencePath } from "./dslReferenceTokens";
@@ -74,12 +73,11 @@ export const moduleAngleMarkerFor = (authored: ParseDslResult, context: ModuleRu
       root.statementIdByStatementIndex.get(instance.statementIndex) !== instance.statementId ||
       call?.kind !== "moduleInstance" || call.enclosing?.branch !== "then" ||
       call.enclosing.statementIndex !== boundary.openerIndex) return;
-  const operands = scanUnassignedScalarGeometryCall(statement.initializer);
+  const operands = scanMeasurementGeometryOperands(statement.initializer);
   const missing = operands?.filter(({ arg }) => arg.value === marker) ?? [];
   const fixed = operands?.find(({ arg }) => arg.value !== marker);
   const initial = statement.payloadSpans?.initializer;
-  const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  if (!initial || !logical || missing.length !== 1 || !fixed) return;
+  if (!initial || missing.length !== 1 || !fixed) return;
   const fixedReference = parseDslSourceReference(fixed.arg.value);
   if (fixedReference.kind !== "valid" || fixedReference.reference.property !== null ||
       fixedReference.reference.occurrenceIndex !== null) return;
@@ -88,12 +86,8 @@ export const moduleAngleMarkerFor = (authored: ParseDslResult, context: ModuleRu
   if (!fixedPointId || !pointOwners) return;
   const { allowedPointIds } = pointOwners;
   const operand = missing[0]!;
-  const logicalSpan = { start: initial.start + operand.arg.valueSpan.start, end: initial.start + operand.arg.valueSpan.end };
-  const physicalSpan = physicalSpanForLogicalRange(authored.sourceMap, logical, logicalSpan);
-  const range = physicalSpan?.segments[0];
-  if (!physicalSpan || !range || physicalSpan.segments.length !== 1 ||
-      authored.sourceMap.source.slice(range.from, range.to) !== marker) return;
-  const slot: GraphUnassignedReferenceTarget = { label: `angle ${operand.ordinal + 1}`, geometryInterface: "point", role: "geometry",
-    range, logicalSpan, physicalSpan, structuredSlot: { index: operand.ordinal }, exampleInstanceIds: [instance.statementId] };
+  const sourceSlot = scalarGeometryCallOperandSlot(authored, statement, initial, statement.initializer, operand);
+  if (!sourceSlot || sourceSlot.geometryInterface !== "point") return;
+  const slot: GraphUnassignedReferenceTarget = { label: `angle ${operand.ordinal + 1}`, ...sourceSlot, structuredSlot: { index: operand.ordinal }, exampleInstanceIds: [instance.statementId] };
   return { slot, definitionId: definition.statementId, scalarId, fixedPointId, allowedPointIds };
 };

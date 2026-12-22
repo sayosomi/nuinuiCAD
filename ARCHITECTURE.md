@@ -721,6 +721,16 @@ These features share the same architectural shape:
 The interaction surface does not become a second semantic owner.
 
 Reference Pick separates Source target proof from Canvas candidate provenance.
+Language Core projects geometry input roles from the construction parameter
+registry and builtin signatures in `dslGeometryReferenceRole.ts`. Ordinary
+filled operands and markers, Module inputs, and the existing whole-measurement
+routes share that type classification. The role inventory is checked against
+explicit admission and outstanding proof dispositions by
+`dslGeometryReferenceCoverage.test.ts`; a new role cannot silently inherit
+support. Source Pick uses the compiler-owned logical source map and exact
+statement identity. Whole measurement operands use the same
+signature-to-physical-slot projection for a value and a marker; this source
+proof alone is not authorization for a runtime occurrence or a native edit.
 The same command enters target-bound Pick for a uniquely proven operand or
 Browse when no operand is proven. Browse uses compiler lexical references and
 materialized export/occurrence metadata from a coherent Canvas snapshot;

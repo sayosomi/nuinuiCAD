@@ -1,3 +1,5 @@
+import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
+import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
 import type { StatementIdentity } from "../document/statementIdentity";
@@ -12,7 +14,6 @@ import { dslCallAuthoringContextAt, type DslCallAuthoringContext } from "./dslCa
 import { dslCompletionMetadataForType, type DslCompletionParameter } from "./dslCompletionMetadata";
 import type { CompiledDslDocument } from "./dslDocument";
 import {
-  createLogicalStatementSourceMap,
   logicalOffsetToPhysical,
   physicalSpanForLogicalRange,
   physicalToLogicalOffset,
@@ -22,7 +23,6 @@ import {
   type SourceSnapshot
 } from "./logicalStatementSourceMap";
 import {
-  moduleGeometryInterfaceTypeOf,
   type ModuleGeometryInterfaceType
 } from "./moduleGeometryInterfaces";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
@@ -210,7 +210,7 @@ const exactCompiledSemantic = (
 const exactPositionAt = (
   source: SourceSnapshot,
   position: number,
-  map = createLogicalStatementSourceMap(source),
+  map: LogicalStatementSourceMap,
   statementCandidates?: readonly StatementReference[]
 ): ExactPosition | null => {
   const candidateIndex = statementCandidates
@@ -268,6 +268,7 @@ const sourceAnchorFor = (
   compiled: CompiledDslDocument,
   exact: ExactPosition
 ): DslReferencePickSourceAnchor | null => {
+  if (compiled.spans.logicalStatementByRangeFrom.get(exact.statement.range.from) !== exact.statement) return null;
   const statementIndices = compiled.statements.flatMap((statement, statementIndex) =>
     !(statement.kind === "element" && statement.extractPart) &&
     statement.documentRange.from === exact.statement.range.from &&
@@ -354,25 +355,10 @@ const activeCallArgument = (call: DslCallAuthoringContext): ActiveCallArgument |
 const expectationForParameter = (
   parameter: DslCompletionParameter
 ): PickExpectation | "number" | null => {
-  switch (parameter.definition.kind) {
-    case "reference":
-      return { expectedGeometryInterface: "point", role: "geometry", multiplicity: "single" };
-    case "lineEndpointReference":
-      return { expectedGeometryInterface: "point", role: "endpoint", multiplicity: "single" };
-    case "lineReference":
-      // The broad call activation and the exact compiler marker must agree
-      // on the same authored slot, including strict line-only parameters.
-      return { expectedGeometryInterface: parameter.definition.valueType?.kind === "line" ? "line" : "path",
-        role: "geometry", multiplicity: "single" };
-    case "lineReferenceList":
-      return { expectedGeometryInterface: "path", role: "geometry", multiplicity: "multiple" };
-    case "pointReferenceList":
-      return { expectedGeometryInterface: "point", role: "geometry", multiplicity: "multiple" };
-    case "number":
-      return "number";
-    default:
-      return null;
-  }
+  if (parameter.definition.kind === "number") return "number";
+  const role = geometryReferenceRoleForParameter(parameter.definition);
+  return role && { expectedGeometryInterface: role.expectedGeometryInterface, role: role.role,
+    multiplicity: role.multiplicity };
 };
 
 const trimPhysicalCallValueRange = (
@@ -612,14 +598,14 @@ const builtinExpectation = (
 ): PickExpectation | "number" | null => {
   const types = builtinParameterTypes(call, argument);
   if (types.length === 0) return null;
-  if (types.every((type) => typeof type === "string")) {
-    const geometryTypes = [...new Set(types as readonly ModuleGeometryInterfaceType[])];
-    return geometryTypes.length === 1
-      ? { expectedGeometryInterface: geometryTypes[0]!, role: "geometry", multiplicity: "single" }
-      : null;
-  }
-  if (types.every((type) => typeof type !== "string" && type.kind === "geometryEndpoint")) {
-    return { expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" };
+  const roles = types.map(geometryReferenceRoleForBuiltinParameter);
+  const first = roles[0];
+  if (first && roles.every(role => role?.expectedGeometryInterface === first.expectedGeometryInterface &&
+      role.role === first.role && role.multiplicity === first.multiplicity) &&
+      // Endpoint arguments own their selector independently of a plain path.
+      (types.every(type => typeof type === "string") || types.every(type => typeof type !== "string" && type.kind === "geometryEndpoint"))) {
+    return { expectedGeometryInterface: first.expectedGeometryInterface, role: first.role,
+      multiplicity: first.multiplicity };
   }
   return types.every((type) => typeof type !== "string" && type.kind === "number") ? "number" : null;
 };
@@ -648,8 +634,8 @@ const moduleExpectation = (
   argument: ActiveCallArgument
 ): PickExpectation | "number" | null => {
   const type = moduleParameterType(compiled, statementIndex, call, argument);
-  const geometry = moduleGeometryInterfaceTypeOf(type);
-  if (geometry) return { expectedGeometryInterface: geometry, role: "geometry", multiplicity: "single" };
+  const role = geometryReferenceRoleForValueType(type);
+  if (role && role.multiplicity === "single" && !role.optional) return role;
   return type?.kind === "number" ? "number" : null;
 };
 
@@ -722,7 +708,28 @@ const targetForCall = (
 
   if (expectation !== "number") {
     const range = callValueRange(source, exact, argument, position);
-    return range ? targetFromExpectation(anchor, expectation, range) : null;
+    if (!range) return null;
+    // A whole typed measurement's occupied argument and its explicit marker
+    // use one canonical signature and physical slot projection. Other nested
+    // expression forms retain their existing independent owner proofs.
+    const statement = compiled.statements[anchor.statementIndex];
+    if (call.kind === "builtin" && statement?.kind === "typedDeclaration" && statement.payloadSpans?.initializer) {
+      const initializer = statement.payloadSpans.initializer;
+      const expression = statement.initializer;
+      const operands = scanMeasurementGeometryOperands(expression, "distance") ?? scanMeasurementGeometryOperands(expression);
+      if (operands && argument.scanned) {
+        const matches = operands.filter(operand =>
+          initializer.start + operand.arg.valueSpan.start === argument.scanned!.valueSpan.start &&
+          initializer.start + operand.arg.valueSpan.end === argument.scanned!.valueSpan.end);
+        const operand = matches.length === 1 ? matches[0] : undefined;
+        const slot = operand && scalarGeometryCallOperandSlot(compiled.spans, statement, initializer, expression, operand);
+        if (!slot || slot.geometryInterface !== expectation.expectedGeometryInterface ||
+            slot.role !== expectation.role || expectation.multiplicity !== "single" ||
+            slot.range.from !== range.from || slot.range.to !== range.to) return null;
+        return targetFromExpectation(anchor, expectation, slot.range);
+      }
+    }
+    return targetFromExpectation(anchor, expectation, range);
   }
 
   return numericTargetInSpan(exact, position, anchor, argument.valueSpan);
@@ -1046,17 +1053,16 @@ const targetCandidateAt = (
       const bindings = instance.parameterBindings.filter(binding => binding.argumentLabel === argument.label &&
         binding.argumentSpan?.start === argument.valueSpan.start && binding.argumentSpan.end === argument.valueSpan.end);
       const binding = bindings[0];
-      const geometry = moduleGeometryInterfaceTypeOf(binding?.parameterType ?? null);
+      const role = geometryReferenceRoleForValueType(binding?.parameterType);
       const reference = binding?.value?.kind === "geometry" ? binding.value.reference : null;
-      if (bindings.length === 1 && geometry && reference &&
+      if (bindings.length === 1 && role?.multiplicity === "single" && !role.optional && reference &&
           (reference.resolution === "resolved" || reference.resolution === "deferred")) {
         const range = physicalRangeForLogical(exact, argument.valueSpan, position);
         const physical = argument.valuePhysicalSpan;
         if (range && physical?.sourceRevision === source.sourceRevision && physical.segments.length === 1 &&
             physical.segments[0]?.from === range.from && physical.segments[0]?.to === range.to &&
             source.normalizedSource.slice(range.from, range.to) === argument.value) {
-          return { target: targetFromExpectation(anchor, { expectedGeometryInterface: geometry,
-            role: "geometry", multiplicity: "single" }, range), region: range };
+          return { target: targetFromExpectation(anchor, role, range), region: range };
         }
       }
     }
@@ -1357,7 +1363,7 @@ export const queryDslReferencePickTargetAtOccurrence = (
       occurrence.from >= occurrence.to || !containsRange(occurrence, position)) return null;
   const compiled = exactCompiledSemantic(source, semantic);
   if (!compiled) return null;
-  const map = createLogicalStatementSourceMap(source, compiled.stagedRootScalarReferenceRoles);
+  const map = compiled.spans.sourceMap;
   const target = targetCandidateAt(source, position, compiled, map)?.target;
   return target && target.sourceAnchor.statementIndex === statementIndex &&
     target.range.from <= occurrence.from && target.range.to >= occurrence.to ? target : null;
@@ -1393,7 +1399,7 @@ export const queryDslReferencePickTargetResolution = ({
   if (!Number.isInteger(position) || position < 0 || position > source.normalizedSource.length) return { kind: "none" };
   const compiled = exactCompiledSemantic(source, semantic);
   if (!compiled) return { kind: "none" };
-  const map = createLogicalStatementSourceMap(source, compiled.stagedRootScalarReferenceRoles);
+  const map = compiled.spans.sourceMap;
   const line = lineRangeAt(source.normalizedSource, position);
   const statementsOnLine = map.statements.flatMap((statement, statementIndex) =>
     statement.range.from <= line.to && statement.range.to >= line.from
