@@ -1333,6 +1333,21 @@ pub(crate) fn lookup_optional_geometry_property(
 /// the ordinary geometry-builtin validator here: a `path` receiver and a
 /// zero-length line are both valid values for property reads even though they
 /// are not valid arguments for every geometry builtin.
+fn optional_geometry_value_present(
+    state: &EvaluationState,
+    occurrence: &GeometryValueOccurrence,
+) -> Result<bool, GeometryBuiltinRuntimeError> {
+    if state.computed_geometry_values.contains_key(occurrence) {
+        Ok(true)
+    } else if state.explicit_none_geometry_values.contains(occurrence) {
+        Ok(false)
+    } else {
+        Err(GeometryBuiltinRuntimeError::EvaluationIssue(
+            "evaluation-geometry-property-unavailable".to_owned(),
+        ))
+    }
+}
+
 fn optional_geometry_target_present(
     state: &EvaluationState,
     resolver: &dyn ScalarDocumentBindingResolver,
@@ -1355,7 +1370,7 @@ fn optional_geometry_target_present(
             }
             GeometryInputTarget::GeometryValue { occurrence, .. }
             | GeometryInputTarget::GeometryValueMap { occurrence, .. } => {
-                Ok(state.computed_geometry_values.contains_key(occurrence))
+                optional_geometry_value_present(state, occurrence)
             }
             GeometryInputTarget::Coordinate { .. } => Ok(true),
             GeometryInputTarget::ForGroupOccurrence { .. }
@@ -1364,7 +1379,7 @@ fn optional_geometry_target_present(
         };
     }
     if let Some(occurrence) = &target.geometry_value_occurrence {
-        return Ok(state.computed_geometry_values.contains_key(occurrence));
+        return optional_geometry_value_present(state, occurrence);
     }
     if let Some(template_element_id) = target.for_group_template_element_id.as_deref() {
         let generated_id = for_group_occurrence_element_id(

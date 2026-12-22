@@ -1,7 +1,7 @@
 import { buildRecordImport } from "./issue1439Support";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { compileDslDocument, createModuleRuntimeContext, emptyDocument, moduleScalarBindingIdFor, queryDslEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
-import { compileCanonicalText, isLastGoodDslDocument, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
+import { compileCanonicalText, compileFormalOutputFor, isLastGoodDslDocument, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
 import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
@@ -967,5 +967,222 @@ describe("#2525 required Record path-alias endpoints in Module scalar builtins",
     expect(evaluateElementsReferencePayload(fixture.elements, options).computedGeometry.find(g => g.name === "Result"))
       .toBeUndefined();
     await expect(rust.evaluateInput(wire)).rejects.toThrow("scalar-payload-literal-type-mismatch");
+  });
+});
+
+
+describe("#2894 safe property reads retain exact optional geometry alias receipts", () => {
+  const definition = [
+    "module Piece(flag: boolean, n: number) {",
+    "  point Always = coordinate(x: n, y: 4)",
+    "  line Rail = segment(start: (0, 0), end: (n, 0))",
+    "  const Maybe: point? = if (flag) { Always }",
+    "  const MaybePath: path? = if (flag) { Rail }",
+    "  export { tip: Maybe, edge: MaybePath }", "}"
+  ].join("\n");
+  const prepare = async (imported: boolean, flags: readonly [boolean, boolean] = [true, true], nested = false) => {
+    const source = nested ? [
+      "nui 1", imported ? 'import "./provider.nui" as defs' : definition,
+      "module Wrapper(n: number) {",
+      `  instance Child = ${imported ? "defs::" : ""}Piece(flag: true, n: n)`,
+      "  const Picked: point? = Child.tip", "  point Read = coordinate(x: Picked?#x ?? 99, y: n)",
+      "  export { result: Read }", "}",
+      "instance Left = Wrapper(n: 10)", "instance Right = Wrapper(n: 20)"
+    ].join("\n") : [
+      "nui 1", imported ? 'import "./provider.nui" as defs' : definition,
+      `instance A = ${imported ? "defs::" : ""}Piece(flag: ${flags[0]}, n: 10)`,
+      `instance B = ${imported ? "defs::" : ""}Piece(flag: ${flags[1]}, n: 20)`,
+      "const AP: point? = A.tip", "const BP: point? = B.tip", "const Again: point? = A.tip", "const AChain: point? = AP",
+      "const AR: path? = A.edge", "const BR: path? = B.edge",
+      "const Local: point? = coordinate(x: 7, y: 8)",
+      "point ReadA = coordinate(x: AP?#x ?? 99, y: 1)",
+      "point ReadB = coordinate(x: BP?#x ?? 99, y: 2)",
+      "point ReadAAgain = coordinate(x: AP?#x ?? 99, y: 3)",
+      "point ReadAgain = coordinate(x: Again?#x ?? 99, y: 4)",
+      "point ReadAR = coordinate(x: AR?#length ?? 99, y: 5)",
+      "point ReadBR = coordinate(x: BR?#length ?? 99, y: 6)",
+      "point ReadLocal = coordinate(x: Local?#x ?? 99, y: 7)",
+      "point ReadChain = coordinate(x: AChain?#x ?? 99, y: 8)"
+    ].join("\n");
+    const documentId = documentIdFromHost("file:///graph-2894/main.nui");
+    const providerId = documentIdFromHost("file:///graph-2894/provider.nui");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", sourceRevision: 1, normalizedSource: source, documentId },
+      stagedAuthoredEndpoint: true,
+      declarationContributors: [moduleDeclarationContributor],
+      loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+        kind: "dependency-saved", documentId: providerId,
+        savedSourceFingerprint: savedSourceFingerprintFromHost("graph-2894-provider"),
+        normalizedSource: ["nui 1", "export " + definition].join("\n")
+      } }) }
+    });
+    expect(graph.valid).toBe(true);
+    const artifact = graph.nodes.get(documentId)!.artifact;
+    const compiled = compileDslDocument(source, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex,
+      sourceRevision: 1, stagedRootScalarReferenceRoles: true,
+      moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+    });
+    expect(compiled.diagnostics).toEqual([]);
+    const formal = compileFormalOutputFor(compiled);
+    if (!isLastGoodDslDocument(formal)) throw Error("expected exact formal output");
+    const options = buildEvaluationOptions({ compiledDocument: formal, evaluationLimitIndex: formal.document.evaluationLimitIndex });
+    const elements = formal.document.elements;
+    const wire = buildRustEvaluationInput(elements, options);
+    const idFor = (name: string) => {
+      const index = artifact.parsed.statements.findIndex(statement => statement.name === name);
+      return artifact.statementIdByStatementIndex.get(index);
+    };
+    const exportOwner = imported ? providerId : documentId;
+    const exportArtifact = graph.nodes.get(exportOwner)!.artifact;
+    const exportedIdFor = (geometryType: "point" | "path") => exportArtifact.statementIdByStatementIndex.get(
+      exportArtifact.parsed.statements.findIndex(statement => statement.name === (geometryType === "point" ? "Maybe" : "MaybePath"))
+    );
+    return { formal, elements, options, wire, idFor, exportOwner, exportedIdFor, documentId };
+  };
+
+  const rows = [
+    ["ReadA", "AP", "A", "point", 10, 1], ["ReadB", "BP", "B", "point", 20, 2],
+    ["ReadAAgain", "AP", "A", "point", 10, 3], ["ReadAgain", "Again", "A", "point", 10, 4],
+    ["ReadAR", "AR", "A", "path", 10, 5], ["ReadBR", "BR", "B", "path", 20, 6],
+    ["ReadLocal", "Local", null, "point", 7, 7], ["ReadChain", "AChain", "A", "point", 10, 8]
+  ] as const;
+  const aliasesFor = (fixture: Awaited<ReturnType<typeof prepare>>) => {
+    const { wire, formal, idFor, exportOwner, exportedIdFor, documentId } = fixture;
+    return rows.map(([reader, alias, instance, geometryType]) => {
+      const aliasId = idFor(alias);
+      const declared = formal.statements.findIndex(statement => statement.name === alias);
+      const aliasProgram = wire.geometryValueProgram?.find(entry => entry.sourceStatementId === aliasId);
+      if (!aliasId || !aliasProgram || declared < 0) throw Error("missing canonical immutable alias producer");
+      expect(aliasProgram.occurrence).toEqual({ sourceStatementId: aliasId, instancePath: [] });
+      const readerIndex = formal.statements.findIndex(statement => statement.name === reader);
+      const readerId = formal.statementMap.elementIdByStatementIndex.get(readerIndex);
+      const binding = wire.scalarExpressionPayload?.numericBindings.find(entry => entry.elementId === readerId && entry.parameterKey === "x");
+      const expression = binding?.typedExpression;
+      if (expression?.kind !== "binary" || expression.left.kind !== "optionalMember" || expression.left.target?.kind !== "geometryProperty") {
+        throw Error(`missing optional reader binding for ${reader}`);
+      }
+      const target = expression.left.target;
+      if (!("kind" in target.reference) || target.reference.kind !== "geometryValue" || target.receiver.kind !== "geometryValue" || target.receiver.target.kind !== "geometryValue") throw Error("missing typed immutable receiver");
+      expect(target.reference).toMatchObject({ occurrence: aliasProgram.occurrence, targetSourceOrder: aliasProgram.sourceExecutionPosition });
+      expect(target.receiver.target).toMatchObject({ occurrence: aliasProgram.occurrence, statementId: aliasId,
+        statementIndex: aliasProgram.sourceExecutionPosition, geometryType });
+      expect(target.reference.targetSourceOrder).toBeGreaterThanOrEqual(0);
+      if (instance) {
+        const construction = aliasProgram.construction;
+        if (construction.kind !== "reference" || construction.target.kind !== "geometryValue") throw Error("missing export initializer receipt");
+        const exportedId = exportedIdFor(geometryType);
+        if (!exportedId) throw Error("missing author's canonical export identity");
+        expect(construction.target.occurrence).toEqual({ sourceStatementId: exportedId, instancePath: [idFor(instance)] });
+        const capture = alias === "AChain" ? wire.geometryValueProgram?.find(entry => entry.sourceStatementId === idFor("AP")) : aliasProgram;
+        if (!capture) throw Error("missing previous alias capture");
+        expect(construction.target.statementIndex).toBe(capture.sourceExecutionPosition);
+        const instanceId = idFor(instance);
+        if (!instanceId) throw Error("missing exact caller identity");
+        let backing = formal.moduleSemanticAnalysis?.geometryValuesByStatementId.get(aliasId)?.backingTarget;
+        if (alias === "AChain") {
+          expect(backing).toMatchObject({ kind: "geometryValue", statementId: idFor("AP") });
+          if (backing?.kind !== "geometryValue") throw Error("missing exact preceding alias");
+          expect(backing.backingTarget).toMatchObject({ kind: "deferredModuleExport", instanceStatementId: instanceId, exportName: "tip" });
+          // The preceding declaration owns the document-qualified receipt; a
+          // nested copied backing target need not repeat that qualification.
+          backing = formal.moduleSemanticAnalysis?.geometryValuesByStatementId.get(idFor("AP")!)?.backingTarget;
+        }
+        expect(backing).toMatchObject({ kind: "deferredModuleExport", instanceStatementId: instanceId,
+          instanceIdentity: { documentId, localIdentity: instanceId } });
+        const runtime = formal.moduleRuntimeContext;
+        const callee = runtime?.instanceFor({ documentId, localIdentity: instanceId })?.callee?.definitionIdentity;
+        expect(callee?.documentId).toBe(exportOwner);
+        const published = runtime?.definitionFor(callee)?.exports.find(entry => entry.kind === "geometry" && entry.name === (geometryType === "point" ? "tip" : "edge"));
+        expect(published?.exportedStatementId).toBe(exportedId);
+        // Foreign references retain document-qualified export identity. The
+        // same-file route is proved via its canonical resolved definition.
+        if (exportOwner !== documentId) expect(backing).toMatchObject({ exportedIdentity: { documentId: exportOwner, localIdentity: exportedId } });
+      }
+      return { reader, alias, target, aliasProgram };
+    });
+  };
+  it.each([false, true])("evaluates each present instance, repeated and separate alias, and ordinary optional root read (saved import %s)", async imported => {
+    const fixture = await prepare(imported);
+    const aliases = aliasesFor(fixture);
+    expect(aliases[0]?.target.reference).toEqual(aliases[2]?.target.reference);
+    expect(aliases[0]?.aliasProgram.occurrence).not.toEqual(aliases[3]?.aliasProgram.occurrence);
+    expect(aliases[0]?.aliasProgram.sourceExecutionPosition).not.toBe(aliases[3]?.aliasProgram.sourceExecutionPosition);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string") throw Error("missing persistent Rust binary");
+    const rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
+    try {
+      const expected = rows.map(([name,,,,x,y]) => [name,x,y]);
+      for (const payload of [evaluateElementsReferencePayload(fixture.elements, fixture.options), await rust.evaluateInput(fixture.wire)]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload.geometryValueErrors ?? []).toEqual([]);
+        expect(payload.computedGeometry.flatMap(shape => shape.kind === "point" && rows.some(row => row[0] === shape.name) ? [[shape.name,shape.x,shape.y]] : [])).toEqual(expected);
+      }
+      // A malformed source-position receipt remains a protocol rejection;
+      // alias admission must not relax the Rust validator.
+      for (const field of ["statementIndex", "sourceStatementId", "instancePath"] as const) {
+        const forged = structuredClone(fixture.wire);
+        const malformed = forged.scalarExpressionPayload?.numericBindings.find(binding => binding.typedExpression?.kind === "binary" && binding.typedExpression.left.kind === "optionalMember")?.typedExpression;
+        if (malformed?.kind !== "binary" || malformed.left.kind !== "optionalMember" || malformed.left.target?.kind !== "geometryProperty" || malformed.left.target.receiver.kind !== "geometryValue" || malformed.left.target.receiver.target.kind !== "geometryValue") throw Error("missing mutation witness");
+        const target = malformed.left.target.receiver.target;
+        if (field === "statementIndex") target.statementIndex = -1;
+        else if (field === "sourceStatementId") target.occurrence = { ...target.occurrence, sourceStatementId: "" };
+        else target.occurrence = { ...target.occurrence, instancePath: [""] };
+        await expect(rust.evaluateInput(forged)).rejects.toThrow(field);
+      }
+    } finally { await rust.dispose(); }
+  });
+  it.each([false,true])("keeps one authored alias distinct in two caller occurrences (saved import %s)", async imported => {
+    const fixture = await prepare(imported,[true,true],true);
+    const { formal, elements, options, wire, idFor, exportedIdFor } = fixture;
+    const alias = idFor("Picked"), child = idFor("Child");
+    const callers = [idFor("Left"), idFor("Right")];
+    if (!alias || !child || callers.some(id => !id)) throw Error("missing caller or alias source receipt");
+    const aliases = wire.geometryValueProgram?.filter(entry => entry.sourceStatementId === alias) ?? [];
+    expect(aliases).toHaveLength(2);
+    for (const caller of callers) {
+      const entry = aliases.find(value => value.occurrence.instancePath.length === 1 && value.occurrence.instancePath[0] === caller);
+      if (!entry || entry.construction.kind !== "reference" || entry.construction.target.kind !== "geometryValue") throw Error("missing caller-local alias");
+      expect(entry.construction.target.occurrence).toEqual({ sourceStatementId: exportedIdFor("point"), instancePath: [caller, child] });
+      const readers = wire.scalarExpressionPayload?.numericBindings.flatMap(binding => {
+        const expression = binding.typedExpression;
+        if (expression?.kind !== "binary" || expression.left.kind !== "optionalMember" || expression.left.target?.kind !== "geometryProperty") return [];
+        const origin = formal.moduleMaterialization?.originByRuntimeElementId.get(binding.elementId);
+        return origin?.sourceStatementId === idFor("Read") && origin.instancePath.length === 1 && origin.instancePath[0] === caller ? [expression.left.target] : [];
+      }) ?? [];
+      expect(readers).toHaveLength(1);
+      expect(readers[0]).toMatchObject({
+        reference: { occurrence: entry.occurrence, targetSourceOrder: entry.sourceExecutionPosition },
+        receiver: { kind: "geometryValue", target: { occurrence: entry.occurrence, statementId: alias, statementIndex: entry.sourceExecutionPosition } }
+      });
+    }
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string") throw Error("missing persistent Rust binary");
+    const rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
+    try {
+      for (const payload of [evaluateElementsReferencePayload(elements, options), await rust.evaluateInput(wire)]) {
+        expect(payload.errors).toEqual([]);
+        expect(payload.geometryValueErrors ?? []).toEqual([]);
+        expect(payload.computedGeometry.flatMap(g => g.kind === "point" && g.name === "Read" ? [[g.x,g.y]] : [])).toEqual([[10,10],[20,20]]);
+      }
+    } finally { await rust.dispose(); }
+  });
+  it.each([[true,false],[false,true]] as const)("retains exact source receipt and independent absent/present reads when flags are %s/%s", async (a,b) => {
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof binary !== "string") throw Error("missing persistent Rust binary");
+    const rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
+    try {
+      for (const imported of [false,true]) {
+        const fixture = await prepare(imported,[a,b]);
+        aliasesFor(fixture);
+        const expected = rows.map(([name,,instance,,x,y]) =>
+          [name, instance === "A" && !a || instance === "B" && !b ? 99 : x, y]);
+        for (const payload of [evaluateElementsReferencePayload(fixture.elements, fixture.options), await rust.evaluateInput(fixture.wire)]) {
+          expect(payload.errors).toEqual([]);
+          expect(payload.geometryValueErrors ?? []).toEqual([]);
+          expect(payload.computedGeometry.flatMap(shape => shape.kind === "point" && rows.some(row => row[0] === shape.name) ? [[shape.name,shape.x,shape.y]] : [])).toEqual(expected);
+        }
+      }
+    } finally { await rust.dispose(); }
   });
 });

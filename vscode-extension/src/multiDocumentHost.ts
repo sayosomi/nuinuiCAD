@@ -26,6 +26,7 @@ import type { DslDiagnostic, DslDiagnosticPresentation } from "@nuinuicad/nui-la
 import {
   elementTypesWithoutOwnDrawableGeometry,
   isContainerElementType,
+  moduleScalarBindingIdFor,
   planDslRenameEditsResult,
   queryDslRenameTarget,
   queryDslReferencePickTarget,
@@ -2158,6 +2159,24 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const scopedPointId = ordinaryScoped && ordinaryScopedPickOwnerForReference(compiled, target, edit.replacement);
     if (ordinaryScoped && !scopedPointId) return false;
     const beforeDraft = compiled.unassignedReferenceDraft;
+    const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
+      slot.range.from === edit.range.from && slot.range.to === edit.range.to);
+    const bezierDraft = beforeDraft.moduleBezierAngle;
+    const bezierProof = openingSlot?.moduleBezierAngle;
+    let bezierOperands: Partial<Record<number, string>> | undefined;
+    if (bezierDraft || bezierProof) {
+      if (!bezierDraft || !bezierProof || bezierDraft.proof !== bezierProof ||
+          bezierProof.ownerStatementId !== target.sourceAnchor.statementId ||
+          !isUnassignedScalarGeometryName(edit.replacement)) return false;
+      const namespace = compiled.sourceLexicalNamespace;
+      const ordinal = openingSlot?.structuredSlot?.index;
+      if (!namespace || (ordinal !== 0 && ordinal !== 1) || bezierProof.fixedPointIds[ordinal]) return false;
+      const selected = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex,
+        { absolute: false, segments: [edit.replacement] });
+      if (selected.kind !== "resolved" || selected.declaration.kind !== "geometry" ||
+          !bezierDraft.pointOwnerIds.has(selected.declaration.statementId)) return false;
+      bezierOperands = { ...bezierProof.fixedPointIds, [ordinal]: selected.declaration.statementId };
+    }
     const sharedTextSlot = sharedTextAnchorSlotFor(compiled, target);
     const sharedPoint = sharedTextSlot ? sharedTextAnchorPointOwner(compiled, target, edit.replacement) : null;
     if (sharedTextSlot && (!sharedPoint || targets.size !== 1 || beforeDraft.excludedStatementIds.size !== 1 ||
@@ -2201,6 +2220,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           : completed.unassignedReferenceDraft && JSON.stringify(remainingMarkers(completed)) === JSON.stringify(remaining)) ||
         !current.isCurrent() || !valid()) return false;
 
+    if (bezierProof && remaining.length) {
+      const partial = completed.unassignedReferenceDraft?.moduleBezierAngle;
+      if (!partial || partial.proof.ownerStatementId !== bezierProof.ownerStatementId ||
+          partial.proof.definitionId !== bezierProof.definitionId || partial.proof.parameterKey !== bezierProof.parameterKey ||
+          !isDeepStrictEqual(partial.proof.fixedPointIds, bezierOperands) ||
+          !isDeepStrictEqual(partial.pointOwnerIds, bezierDraft?.pointOwnerIds) ||
+          !isDeepStrictEqual(completed.unassignedReferenceDraft?.excludedStatementIds, beforeDraft.excludedStatementIds)) return false;
+    }
     const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
     if (!isLastGoodDslDocument(execution)) return false;
     if (sharedTextSlot && sharedPoint) {
@@ -2256,8 +2283,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       }
     }
     const previouslyExcluded = compiled.unassignedReferenceDraft.excludedStatementIds;
-    const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
-      slot.range.from === edit.range.from && slot.range.to === edit.range.to);
     const authoredExampleId = openingSlot?.authoredExampleStatementId;
     if (authoredExampleId) {
       const finalIndex = execution.statementMap.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
@@ -2289,7 +2314,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const lengthDefinition = lengthClosure && compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(lengthClosure.definitionId);
     if (lengthClosure && !lengthDefinition) return false;
     const scalarBody = angleDefinitions ? new Set(angleDefinitions[0]!.bodyStatementIds) :
-      lengthDefinition ? new Set(lengthDefinition.bodyStatementIds) : undefined;
+      lengthDefinition ? new Set(lengthDefinition.bodyStatementIds) :
+      bezierProof ? new Set(compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(bezierProof.definitionId)?.bodyStatementIds ?? []) : undefined;
     const releasedModuleOwners = new Map<string, { id: ElementId; activeExample: boolean }[]>();
     if (exampleInstances?.size) {
       for (const [id, origin] of execution.moduleMaterialization?.originByRuntimeElementId ?? []) {
@@ -2320,6 +2346,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const statement = execution.statements[index];
       if (!statement) return false;
       releasedIds.add(id);
+      if (bezierProof && scalarBody?.has(id) && statement.kind === "typedDeclaration") {
+        const context = execution.moduleRuntimeContext;
+        const rootDocument = context?.documentFor(next.rootDocumentId);
+        const instanceId = openingSlot?.exampleInstanceIds?.[0];
+        const instance = instanceId && rootDocument?.moduleSemanticAnalysis.instancesByStatementId.get(instanceId);
+        const definition = rootDocument?.moduleSemanticAnalysis.definitionsByStatementId.get(bezierProof.definitionId);
+        // This slice may withhold read-only locals as well as drawables. For
+        // numeric locals, require their actual evaluated binding rather than
+        // inferring their release from a downstream shape.
+        if (!context || !instance || !definition ||
+            !definition.localScalars.some(local => local.statementId === id && local.statementIndex === index)) return false;
+        if (statement.valueType?.kind === "number") {
+          releasedNumbers.add(moduleScalarBindingIdFor(context.runtimePathForInstance([], instance), bezierProof.definitionId, id));
+        }
+      }
       if ((openingSlot?.examplePathDistance || openingSlot?.exampleDistance) && statement.kind === "typedDeclaration") {
         const matches = execution.bindingAnalysis?.catalog.bindings.filter(binding =>
           binding.kind === "typed" && binding.statementIndex === index && binding.name === statement.name &&
@@ -2332,7 +2373,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
       if ((authoredExampleId || openingSlot?.coordinateDistanceFixedPointId || proveReleasedDrawables || releasesModuleMovement || beforeDraft.savedRootAnglePoints ||
-          beforeDraft.moduleAnglePointOwners || lengthClosure) && statement.kind === "element" && statement.type !== null &&
+          beforeDraft.moduleAnglePointOwners || lengthClosure || bezierProof) && statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
         // Within the admitting definition its current Example must occur;
@@ -2476,7 +2517,11 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       beforeDraft.missingScalarGeometryCoordinateId !== completed.unassignedReferenceDraft?.missingScalarGeometryCoordinateId
       ? beforeDraft.missingScalarGeometryCoordinateId : undefined);
     if (!completedPartElements.length && !completedTextLabels.length && !releasedDrawables.size &&
-        !stagePhase && !moduleStage && !completingScalarGeometry && !completingCoordinate && !releasedNumbers.size) return true;
+        !stagePhase && !moduleStage && !completingScalarGeometry && !completingCoordinate && !releasedNumbers.size) {
+      if (!bezierProof) return true;
+      const exact = () => current.isCurrent() && valid();
+      return remaining.length === 1 && exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
+    }
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
     if (!evaluateFinalDraft || !executionContext?.valid || !evaluationGraph?.valid ||
@@ -2593,6 +2638,44 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           ? value === 0 ? 0 : Math.max(Number.MIN_VALUE, Math.abs(value) * Number.EPSILON * 4)
           : 1e-10;
         if (!Number.isFinite(difference) || difference > tolerance) return false;
+      }
+      if (bezierProof && remaining.length === 0) {
+        const definition = execution.moduleSemanticAnalysis?.definitionsByStatementId.get(bezierProof.definitionId);
+        const body = definition?.bodyStatements.find(row => row.statementId === bezierProof.ownerStatementId);
+        if (!body || exampleInstances?.size !== 1 || !bezierOperands || evaluated.errors.length ||
+            evaluated.geometryValueErrors?.length || !enabled || !observed) return false;
+        const sites = body.scalarExpressions.filter(site => site.parameterKey === bezierProof.parameterKey);
+        const expr = sites.length === 1 ? sites[0]?.expression : undefined;
+        if (expr?.ast.kind !== "call" || expr.ast.name !== "angle" || expr.type?.kind !== "number" ||
+            expr.geometryBuiltinArguments.length !== 2) return false;
+        const runtime = (id: string) => {
+          const matches = [...(execution.moduleMaterialization?.originByRuntimeElementId ?? [])].filter(([eid, origin]) =>
+            origin.kind === "moduleBody" && origin.sourceDocumentId === next.rootDocumentId &&
+            origin.sourceStatementId === id && referencePickDraftExampleOccurrenceMatches(execution, eid, exampleInstances));
+          const runtimeId = matches.length === 1 ? matches[0]?.[0] : undefined;
+          return runtimeId && observed.has(runtimeId) && enabled.has(runtimeId) ? runtimeId : undefined;
+        };
+        const points = [0, 1].map(ordinal => {
+          const pointId = bezierOperands?.[ordinal];
+          const arg = expr.geometryBuiltinArguments.find(a => a.argumentIndex === ordinal);
+          const ref = arg?.reference, point = ref?.target;
+          if (!pointId || arg?.builtinName !== "angle" || arg.expectedGeometryType !== "point" || arg.endpointKey ||
+              ref?.resolution !== "resolved" || point?.kind !== "sourceGeometry" || point.category !== "point" ||
+              point.pointKey || point.statementId !== pointId || point.identity?.localIdentity !== pointId ||
+              point.identity.documentId !== next.rootDocumentId ||
+              execution.statementMap.statementIdByStatementIndex?.get(point.statementIndex) !== pointId ||
+              point.stagePath?.length !== 1 || point.stagePath[0] !== "final") return;
+          const elementId = runtime(pointId);
+          return elementId ? evaluated.computedGeometry.get(elementId) : undefined;
+        });
+        const [a, b] = points;
+        const curveId = runtime(bezierProof.ownerStatementId);
+        const curve = curveId ? evaluated.computedGeometry.get(curveId) : undefined;
+        if (a?.kind !== "point" || b?.kind !== "point" || curve?.kind !== "bezierCurve" ||
+            ![a.x, a.y, b.x, b.y].every(Number.isFinite)) return false;
+        const expected = atan2Degrees360(b.y - a.y, b.x - a.x);
+        const difference = Math.abs(curve[bezierProof.parameterKey] - expected);
+        if (!Number.isFinite(difference) || difference > 1e-10) return false;
       }
       const exact = () => current.isCurrent() && valid();
       return Boolean(enabled && observed &&
