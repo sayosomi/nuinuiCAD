@@ -783,7 +783,7 @@ export const measurementParameterRetainedEvaluationMatches=(
   affectedRuntimeFromSeeds(beforeCompiled,{elements:beforeReceipt.occurrences.map(row=>row.elementId)}),
   affectedRuntimeFromSeeds(afterCompiled,{elements:afterReceipt.occurrences.map(row=>row.elementId)}),equal);
 
-export type MeasurementDraftReceipt = MeasurementTupleReceipt & {
+export type MeasurementDraftReceipt<T extends RuntimeMeasurementTuple=MeasurementTupleOccurrence> = RuntimeMeasurementReceipt<T> & {
   excludedStatementIds: ReadonlySet<string>;
   /** Positional native checkpoint keys of the execution-only root. */
   stageIdentity?: ReadonlyMap<string,string>;
@@ -794,31 +794,34 @@ export type MeasurementDraftReceipt = MeasurementTupleReceipt & {
  * or a formal Source document. */
 export const measurementDraftCandidateCompiled = (compiled: CompiledDslDocument): CompiledDslDocument | null => {
   const draft=compiled.unassignedReferenceDraft;
-  if(!draft?.measurementSource || compiled.document!==null || !draft.compiled.document)return null;
+  if(!draft || !(draft.measurementSource||draft.parameterMeasurementSource) || compiled.document!==null || !draft.compiled.document)return null;
   return {...compiled,document:draft.compiled.document,
     moduleMaterialization:draft.compiled.moduleMaterialization,moduleGeometryRuntime:draft.compiled.moduleGeometryRuntime};
 };
 
-export const measurementDraftTupleReceiptFor = (
+const measurementDraftRuntimeTupleFor = (
   compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,evaluation:EvaluationResult
-):MeasurementDraftReceipt|null=>{
+):MeasurementDraftReceipt<RuntimeMeasurementTuple>|null=>{
   const draft=compiled.unassignedReferenceDraft;
-  const proof=draft?.measurementSource;
+  const proof=draft?.measurementSource??draft?.parameterMeasurementSource;
   const execution=draft?.compiled;
   const context=compiled.moduleRuntimeContext;
-  const index=proof && compiled.statementMap?.statementIndexByStatementId?.get(proof.scalarId);
-  const source=index!==undefined && wholeMeasurementSourceOwnerFor(compiled,index);
-  if(!draft||!proof||!execution?.document||!context?.graph.valid||!source||!prepared.rustEligible||
+  const ownerId=proof&&("scalarId" in proof?proof.scalarId:proof.ownerStatementId);
+  const index=ownerId===undefined?undefined:compiled.statementMap?.statementIndexByStatementId?.get(ownerId);
+  const source=index===undefined||!proof?undefined:"scalarId" in proof?wholeMeasurementSourceOwnerFor(compiled,index):
+    measurementSourceOwnersFor(compiled,index).find(candidate=>candidate.site.kind==="parameter"&&
+      candidate.site.parameterKey===proof.parameterKey&&candidate.callOrdinal===proof.callOrdinal);
+  if(!draft||!proof||index===undefined||!execution?.document||!context?.graph.valid||!source||!prepared.rustEligible||
      compiled.document!==null||context.rootDocumentId!==proof.documentId||source.builtin!==proof.builtin||
-     source.sourceAnchor.scopeId!==proof.scopeId||source.sourceAnchor.statementId!==proof.scalarId||
-     !draft.excludedStatementIds.has(proof.scalarId)|| source.slots.filter(slot=>slot.state==="hole").length!==proof.slots.length ||
+     source.sourceAnchor.scopeId!==proof.scopeId||source.sourceAnchor.statementId!==ownerId||
+     ownerId===undefined||!draft.excludedStatementIds.has(ownerId)|| source.slots.filter(slot=>slot.state==="hole").length!==proof.slots.length ||
      source.slots.filter(slot=>slot.state==="occupied").length!==proof.fixedOperands.length||evaluation.errors.length)return null;
   const origins=execution.moduleMaterialization?.originByRuntimeElementId;
   const calls=[...(origins?.values()??[])].filter(origin=>origin.kind==="moduleInstance" &&
     origin.moduleDefinitionIdentity?.documentId===proof.documentId && origin.moduleDefinitionIdentity.localIdentity===proof.definitionId);
   if(proof.definitionId?(calls.length!==proof.calls.length||!proof.calls.length):proof.calls.length!==0)return null;
   const resolve=measurementOperandValueResolver(prepared,evaluation);
-  const occurrences:MeasurementTupleOccurrence[]=[];
+  const occurrences:RuntimeMeasurementTuple[]=[];
   for(const call of proof.definitionId?proof.calls:[undefined]){
     const sourceInstancePath=call?[call.instanceId]:[],runtimeInstancePath=call?.runtimeInstancePath??[];
     if(call){
@@ -827,11 +830,6 @@ export const measurementDraftTupleReceiptFor = (
         samePath(origin.runtimeInstancePath,runtimeInstancePath));
       if(actual.length!==1)return null;
     }
-    const bindingId=proof.definitionId?moduleScalarBindingIdFor(runtimeInstancePath,proof.definitionId,proof.scalarId):bindingIdForStableStatementId(proof.scalarId);
-    const declarationId=proof.definitionId?moduleScalarDeclarationVersionIdFor(runtimeInstancePath,proof.definitionId,proof.scalarId):proof.scalarId;
-    if(prepared.input.bindingVersions?.versions.some(version=>version.bindingId===bindingId) ||
-       prepared.input.scalarProgram?.statements.some(statement=>statement.bindingId===bindingId)||
-       evaluation.computedScalarBindings?.has(bindingId))return null;
     const operands:OperandReceipt[]=[];
     for(const fixed of proof.fixedOperands){
       const authoredIndex=compiled.statementMap?.statementIndexByStatementId?.get(fixed.sourceStatementId);
@@ -862,7 +860,7 @@ export const measurementDraftTupleReceiptFor = (
       if(!resolve(operand,index))return null;
       operands.push(operand);
     }
-    occurrences.push({sourceInstancePath,runtimeInstancePath,bindingId,declarationId,sourceOrder:index,operands});
+    occurrences.push({sourceInstancePath,runtimeInstancePath,sourceOrder:index,operands});
   }
 
   const stageIdentity=proof.definitionId?undefined:canonicalTransformationStageIdentity(execution);
@@ -871,36 +869,80 @@ export const measurementDraftTupleReceiptFor = (
     excludedStatementIds:draft.excludedStatementIds,...(stageIdentity?{stageIdentity}:{})};
 };
 
-export type MeasurementDraftProposal = {
+/** Exact source/runtime occurrence proof is common. Only a scalar owner
+ * acquires its real declaration/binding identity; a withheld parameter has
+ * no synthetic scalar or native drawable receipt. */
+export const measurementDraftTupleReceiptFor=(
+  compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,evaluation:EvaluationResult
+):MeasurementDraftReceipt|null=>{
+  const proof=compiled.unassignedReferenceDraft?.measurementSource;
+  if(!proof)return null;
+  const common=measurementDraftRuntimeTupleFor(compiled,prepared,evaluation);
+  if(!common)return null;
+  const occurrences:MeasurementTupleOccurrence[]=[];
+  for(const row of common.occurrences){
+    const bindingId=proof.definitionId?moduleScalarBindingIdFor(row.runtimeInstancePath,proof.definitionId,proof.scalarId):bindingIdForStableStatementId(proof.scalarId);
+    const declarationId=proof.definitionId?moduleScalarDeclarationVersionIdFor(row.runtimeInstancePath,proof.definitionId,proof.scalarId):proof.scalarId;
+    if(prepared.input.bindingVersions?.versions.some(version=>version.bindingId===bindingId)||
+       prepared.input.scalarProgram?.statements.some(statement=>statement.bindingId===bindingId)||
+       evaluation.computedScalarBindings?.has(bindingId))return null;
+    occurrences.push({...row,bindingId,declarationId});
+  }
+  return {...common,occurrences};
+};
+export const parameterMeasurementDraftTupleReceiptFor=(
+  compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,evaluation:EvaluationResult
+):MeasurementDraftReceipt<RuntimeMeasurementTuple>|null=>{
+  const draft=compiled.unassignedReferenceDraft,proof=draft?.parameterMeasurementSource;
+  if(!draft||!proof||draft.measurementSource)return null;
+  const common=measurementDraftRuntimeTupleFor(compiled,prepared,evaluation);
+  if(!common||draft.compiled.statementMap?.statementIndexByStatementId?.has(proof.ownerStatementId))return null;
+  const origins=draft.compiled.moduleMaterialization?.originByRuntimeElementId;
+  if([...origins?.values()??[]].some(origin=>origin.sourceIdentity?.documentId===proof.documentId&&
+     origin.sourceIdentity.localIdentity===proof.ownerStatementId))return null;
+  const projectedElements=draft.compiled.document?.elements;
+  if(!projectedElements||prepared.input.elements!==projectedElements)return null;
+  return common;
+};
+
+type DraftCompletionProposal<T extends RuntimeMeasurementTuple> = {
+  replacement:string;ordinal:number;occurrences:readonly (T & {expectedValue:number})[];candidateIds:ReadonlySet<string>;
+};
+export type MeasurementDraftProposal<T extends RuntimeMeasurementTuple=MeasurementTupleOccurrence> = {
   replacement:string;
   ordinal:number;
-  occurrences:readonly MeasurementTupleOccurrence[];
+  occurrences:readonly T[];
   candidateIds:ReadonlySet<string>;
-  completion?:MeasurementReplacementProposal;
+  completion?:DraftCompletionProposal<T>;
 };
+/** The authored/runtime instance path pair is the shared tuple identity.
+ * A scalar publication also has a binding/version; a withheld drawable
+ * parameter has no scalar identity at all. Never synthesize one. */
+const measurementOccurrenceKey=(occurrence:MeasurementOccurrenceIdentity)=>
+  JSON.stringify([occurrence.sourceInstancePath,occurrence.runtimeInstancePath]);
 
 /** Evaluate partial-tuple existence by testing the common path/point
  * incidence in every occurrence. Fixed roles are preserved; no independent
  * choice per occurrence and no Cartesian search over both point slots. */
-export const measurementDraftReplacementProposals = (
-  candidateCompiled:CompiledDslDocument,receipt:MeasurementDraftReceipt,target:DslReferencePickTarget,
+export const measurementDraftReplacementProposals = <T extends RuntimeMeasurementTuple>(
+  candidateCompiled:CompiledDslDocument,receipt:MeasurementDraftReceipt<T>,target:DslReferencePickTarget,
   prepared:PreparedRustEvaluation,evaluation:EvaluationResult,catalogs:ReadonlyMap<number,readonly ReferencePickCandidate[]>
-):ReadonlyMap<string,MeasurementDraftProposal>=>{
+):ReadonlyMap<string,MeasurementDraftProposal<T>>=>{
   const selected=receipt.source.slots.find(slot=>slot.target.range.from===target.range.from && slot.target.range.to===target.range.to);
-  const result=new Map<string,MeasurementDraftProposal>();
+  const result=new Map<string,MeasurementDraftProposal<T>>();
   if(!selected)return result;
   const rowsByOrdinal=new Map(receipt.source.slots.map(slot=>[slot.ordinal,
     measurementCandidateRows(candidateCompiled,receipt,slot.target,catalogs.get(slot.ordinal)??[],prepared,evaluation)]));
   const resolve=measurementOperandValueResolver(prepared,evaluation);
   type Choice=ReadonlyMap<string,OperandReceipt>;
   const catalogChoices=new Map([...rowsByOrdinal].map(([ordinal,byKey])=>[ordinal,new Map([...byKey].map(
-    ([key,rows])=>[key,new Map(rows.map(row=>[row.occurrence.bindingId,row.operand])) as Choice]))]));
+    ([key,rows])=>[key,new Map(rows.map(row=>[measurementOccurrenceKey(row.occurrence),row.operand])) as Choice]))]));
   const fixedChoices=new Map<number,Choice>();
   for(const slot of receipt.source.slots){
     if(slot.ordinal===selected.ordinal || slot.state==="hole")continue;
     const entries=receipt.occurrences.flatMap(occurrence=>{
       const operand=occurrence.operands.find(operand=>operand.ordinal===slot.ordinal);
-      return operand?[[occurrence.bindingId,operand] as const]:[];
+      return operand?[[measurementOccurrenceKey(occurrence),operand] as const]:[];
     });
     if(entries.length!==receipt.occurrences.length)return result;
     fixedChoices.set(slot.ordinal,new Map(entries));
@@ -915,7 +957,7 @@ export const measurementDraftReplacementProposals = (
     return valueByOperand.get(operand)??null;
   };
   const available=(choice:Choice,point:boolean)=>receipt.occurrences.every(o=>{
-    const value=valueFor(choice.get(o.bindingId),o.sourceOrder);
+    const value=valueFor(choice.get(measurementOccurrenceKey(o)),o.sourceOrder);
     return !!value && (point?value.kind==="point":value.kind!=="point");
   });
   const membership=new Map<Choice,Map<Choice,boolean>>();
@@ -923,8 +965,8 @@ export const measurementDraftReplacementProposals = (
     const byPoint=membership.get(path)??new Map<Choice,boolean>();
     if(!membership.has(path))membership.set(path,byPoint);
     if(!byPoint.has(point))byPoint.set(point,receipt.occurrences.every(o=>{
-      const geometry=valueFor(path.get(o.bindingId),o.sourceOrder);
-      const position=valueFor(point.get(o.bindingId),o.sourceOrder);
+      const geometry=valueFor(path.get(measurementOccurrenceKey(o)),o.sourceOrder);
+      const position=valueFor(point.get(measurementOccurrenceKey(o)),o.sourceOrder);
       return !!geometry && position?.kind==="point" && pathDistance(geometry,position,position).ok;
     }));
     return byPoint.get(point)===true;
@@ -938,12 +980,12 @@ export const measurementDraftReplacementProposals = (
       : choicesFor(0,selectedChoice).some(point=>available(point,true)) && choicesFor(1,selectedChoice).some(point=>available(point,true));
     if(!feasible)continue;
     const occurrences=receipt.occurrences.map(occurrence=>({...occurrence,operands:[
-      ...occurrence.operands.filter(operand=>operand.ordinal!==selected.ordinal),selectedChoice.get(occurrence.bindingId)!
+      ...occurrence.operands.filter(operand=>operand.ordinal!==selected.ordinal),selectedChoice.get(measurementOccurrenceKey(occurrence))!
     ]}));
     const candidateIds=new Set(rows.map(row=>row.candidateId));
-    let completion:MeasurementReplacementProposal|undefined;
+    let completion:DraftCompletionProposal<T>|undefined;
     if(occurrences.every(occurrence=>occurrence.operands.length===receipt.source.slots.length)){
-      const complete:MeasurementOccurrenceReceipt[]=[];
+      const complete:(T & {expectedValue:number})[]=[];
       for(const occurrence of occurrences){
         const expectedValue=checkedValue(receipt.source,occurrence.operands,prepared,evaluation,occurrence.sourceOrder);
         if(expectedValue!==null)complete.push({...occurrence,expectedValue});
@@ -966,6 +1008,23 @@ export const measurementDraftTransitionMatches = (
     !measurementReplacementIdentityMatches(before,proposal,after))return false;
   return measurementDraftRetainedRuntimeMatches(beforeEvaluation,afterEvaluation,equal);
 };
+
+const parameterDraftOccurrenceMatches=(expected:RuntimeMeasurementTuple,actual:RuntimeMeasurementTuple)=>
+  measurementOccurrenceKey(expected)===measurementOccurrenceKey(actual)&&sameOperandReceipts(expected.operands,actual.operands);
+export const parameterMeasurementDraftTransitionMatches=(
+  before:MeasurementDraftReceipt<RuntimeMeasurementTuple>,proposal:MeasurementDraftProposal<RuntimeMeasurementTuple>,
+  after:MeasurementDraftReceipt<RuntimeMeasurementTuple>,beforeEvaluation:EvaluationResult,afterEvaluation:EvaluationResult,
+  equal:(a:unknown,b:unknown)=>boolean
+):boolean=>!proposal.completion&&equal(before.excludedStatementIds,after.excludedStatementIds)&&
+  sameMeasurementSourceReplacement(before,proposal,after)&&proposal.occurrences.every(expected=>
+    after.occurrences.filter(actual=>parameterDraftOccurrenceMatches(expected,actual)).length===1)&&
+  measurementDraftRetainedRuntimeMatches(beforeEvaluation,afterEvaluation,equal);
+export const parameterMeasurementDraftCompletionMatches=(
+  before:MeasurementDraftReceipt<RuntimeMeasurementTuple>,proposal:DraftCompletionProposal<RuntimeMeasurementTuple>,
+  after:ParameterMeasurementExecutionReceipt
+):boolean=>sameMeasurementSourceReplacement(before,proposal,after)&&proposal.occurrences.every(expected=>
+  after.occurrences.filter(actual=>parameterDraftOccurrenceMatches(expected,actual)&&
+    Math.abs(expected.expectedValue-actual.expectedValue)<=1e-10).length===1);
 
 /** Same private runtime frame when a typed source operand changes but its
  * owning expression is still withheld. */

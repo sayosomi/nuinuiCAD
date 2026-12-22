@@ -225,6 +225,9 @@ describe("multi-document import graph", () => {
     expect(importer.valid).toBe(true);
     expect(authoredRoot.valid).toBe(true);
     expect(formalRoot.valid).toBe(true);
+    expect(formalRoot.rootPurpose).toBe("formal-output");
+    expect(authoredRoot.rootPurpose).toBeUndefined();
+    expect(importer.rootPurpose).toBeUndefined();
     expect(sampleIndex).toBeGreaterThanOrEqual(0);
     expect(savedAuthoredIds.has(sampleIndex)).toBe(true);
     expect(formalArtifact.parsed.statements.some((statement) => statement.kind === "example")).toBe(false);
@@ -234,6 +237,34 @@ describe("multi-document import graph", () => {
     expect(formalHemIndex).toBeGreaterThanOrEqual(0);
     expect(formalArtifact.statementIdByStatementIndex.get(formalMarkerIndex)).toBe(authoredIds.get(markerIndex));
     expect(formalArtifact.statementIdByStatementIndex.get(formalHemIndex)).toBe(authoredIds.get(hemIndex));
+  });
+
+  it.each(["file", "module", "example"] as const)("keeps formal graph authority distinct from authoring drafts for %s numeric parameters", async owner => {
+    const receiver = ["point A = coordinate(x:0,y:0)", "point B = coordinate(x:3,y:4)",
+      "point Out = coordinate(x:distance(A,<?>),y:2)"];
+    const text = ["nui 1", "point Keep = coordinate(x:9,y:8)",
+      ...(owner === "module" ? ["module Shape() {", ...receiver, "}", "instance Sample = Shape()"] :
+        owner === "example" ? ["example {", ...receiver, "}"] : receiver), ""].join("\n");
+    const root = rootSource("formal-parameter", text);
+    const compile = async (rootPurpose: "authoring" | "formal-output") => {
+      const graph = await buildMultiDocumentImportGraph({ root, rootPurpose, loader: loaderFrom(new Map()),
+        declarationContributors: [moduleDeclarationContributor] });
+      const node = graph.nodes.get(graph.rootDocumentId)!;
+      // No sourcePurpose override: the graph's canonical purpose governs this compiler entry.
+      return compileDslDocument(text, {
+        preparsed: node.artifact.parsed, assignedStatementIds: node.artifact.statementIdByStatementIndex,
+        sourceRevision: root.sourceRevision, moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph))
+      });
+    };
+    expect((await compile("authoring")).unassignedReferenceDraft?.parameterMeasurementSource).toBeDefined();
+    const formal = await compile("formal-output");
+    expect(formal.unassignedReferenceDraft).toBeUndefined();
+    if (owner === "example") {
+      expect(formal.document?.elements.map(element => element.name)).toEqual(["Keep"]);
+    } else {
+      expect(formal.document).toBeNull();
+      expect(formal.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    }
   });
 
   it("keeps retained saved identities aligned with a reopened root while preserving exact-cache reuse", async () => {

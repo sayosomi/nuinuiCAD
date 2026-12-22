@@ -470,6 +470,29 @@ export const wholeMeasurementDraftSourceAtTarget = (compiled:CompiledDslDocument
       slot.target.multiplicity===target.multiplicity)?draft:null;
 };
 
+/** Shared static parameter draft with an actual authored receiver and
+ * one canonical measurement call. The drawable remains withheld; only its
+ * physical holes and occupied roles can enter the private tuple proof. */
+export const parameterMeasurementTupleDraftFor=(compiled:CompiledDslDocument,index:number)=>{
+  const draft=compiled.unassignedReferenceDraft,proof=draft?.parameterMeasurementSource;
+  if(!draft||!proof||compiled.document!==null||!draft.excludedStatementIds.has(proof.ownerStatementId))return null;
+  const sources=measurementSourceOwnersFor(compiled,index).filter(source=>source.sourceAnchor.statementId===proof.ownerStatementId&&
+    source.site.kind==="parameter"&&source.site.parameterKey===proof.parameterKey&&source.builtin===proof.builtin&&
+    source.callOrdinal===proof.callOrdinal&&!source.dynamic);
+  const source=sources.length===1?sources[0]:undefined;
+  const markers=compiled.graphUnassignedReferenceTargets?.get(index),holes=source?.slots.filter(slot=>slot.state==="hole");
+  if(!source||!markers||!holes?.length||holes.length!==markers.length||
+    holes.some(slot=>!markers.some(marker=>marker.parameterMeasurement&&marker.structuredSlot?.index===slot.ordinal&&sameRange(marker.range,slot.target.range))))return null;
+  return {source,proof};
+};
+export const parameterMeasurementTupleDraftAtTarget=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const draft=parameterMeasurementTupleDraftFor(compiled,target.sourceAnchor.statementIndex);
+  return draft&&draft.source.sourceAnchor.statementId===target.sourceAnchor.statementId&&
+    draft.source.sourceAnchor.sourceRevision===target.sourceAnchor.sourceRevision&&draft.source.slots.some(slot=>
+      sameRange(slot.target.range,target.range)&&slot.target.expectedGeometryInterface===target.expectedGeometryInterface&&
+      slot.target.role===target.role&&slot.target.multiplicity===target.multiplicity)?draft:null;
+};
+
 /** The existing exact Bézier draft is a withheld numeric parameter,
  * not an independent source-marker grammar. An occupied sibling role uses
  * the same source call and retains the other authored hole. */
@@ -1582,7 +1605,7 @@ const checkedMeasurementTargetAt = (compiled: CompiledDslDocument, position: num
   const matches = compiled.statements.flatMap((statement,index) =>
     position >= statement.documentRange.from && position <= statement.documentRange.to
       ? (statement.kind==="typedDeclaration"?(wholeMeasurementCheckedSourceFor(compiled,index)??wholeMeasurementDraftSourceFor(compiled,index)):
-        statement.kind==="element"?parameterMeasurementDraftSourceFor(compiled,index):null)?.source.slots.map(slot=>slot.target)??[]:[]);
+        statement.kind==="element"?(parameterMeasurementTupleDraftFor(compiled,index)??parameterMeasurementDraftSourceFor(compiled,index)):null)?.source.slots.map(slot=>slot.target)??[]:[]);
   const exact = preferredDslCaretHits(matches, target => target.range, position, compiled.spans.sourceMap.source.length);
   return exact.length === 1 ? exact[0]! : null;
 };

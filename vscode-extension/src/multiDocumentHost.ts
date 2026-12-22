@@ -1,4 +1,4 @@
-import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
+import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
@@ -33,7 +33,7 @@ import {
   queryDslRenameTarget,
   queryDslReferencePickTarget,
   wholeMeasurementCheckedSourceAtTarget,
-  wholeMeasurementDraftSourceAtTarget,
+  wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,
   wholeMeasurementDraftSourceFor,
   wholeMeasurementSourceOwnerFor,measurementSourceOwnersFor,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   sourceOwnerForRuntimeElementId,
@@ -2221,7 +2221,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const target=queryDslReferencePickTarget({source:graph.rootSource,position:edit.range.from,
       semantic:{compiled,sourceRevision:graph.rootSource.sourceRevision}});
     if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to||
-       !wholeMeasurementDraftSourceAtTarget(compiled,target))return false;
+       !(wholeMeasurementDraftSourceAtTarget(compiled,target)||parameterMeasurementTupleDraftAtTarget(compiled,target)))return false;
+    const parameterTuple=parameterMeasurementTupleDraftAtTarget(compiled,target);
     const execution=compiled.unassignedReferenceDraft?.compiled;
     if(!execution||!isLastGoodDslDocument(execution))return false;
     const state=this.diagnosticsStateFor(document);
@@ -2234,17 +2235,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     try{
       const before=prepare(execution);if(!before.rustEligible)return false;
       const oldEvaluation=await evaluate(before);
-      const receipt=measurementDraftTupleReceiptFor(compiled,before,oldEvaluation);
+      const scalarReceipt=!parameterTuple?measurementDraftTupleReceiptFor(compiled,before,oldEvaluation):null;
+      const parameterReceipt=parameterTuple?parameterMeasurementDraftTupleReceiptFor(compiled,before,oldEvaluation):null;
+      const receipt=parameterReceipt??scalarReceipt;
       const candidateCompiled=measurementDraftCandidateCompiled(compiled);
       if(!receipt||!candidateCompiled||!current.isCurrent()||!valid())return false;
       const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,referencePickCandidates({
         compiled:candidateCompiled,evaluation:oldEvaluation,target:slot.target,excludeCyclicSourceReferences:true,
         stagedAuthoredMembers:compiled.stagedRootScalarReferenceRoles
       })]));
-      const proposals=[...measurementDraftReplacementProposals(candidateCompiled,receipt,target,before,oldEvaluation,catalogs).values()]
-        .filter(proposal=>proposal.replacement===edit.replacement);
-      if(proposals.length!==1)return false;
-      const proposal=proposals[0]!;
+      const scalarProposals=scalarReceipt?[...measurementDraftReplacementProposals(candidateCompiled,scalarReceipt,target,before,oldEvaluation,catalogs).values()]
+        .filter(proposal=>proposal.replacement===edit.replacement):[];
+      const parameterProposals=parameterReceipt?[...measurementDraftReplacementProposals(candidateCompiled,parameterReceipt,target,before,oldEvaluation,catalogs).values()]
+        .filter(proposal=>proposal.replacement===edit.replacement):[];
+      if(scalarProposals.length+parameterProposals.length!==1)return false;
+      const proposal=scalarProposals[0]??parameterProposals[0]!;
       const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
       const text=graph.rootSource.normalizedSource;
       const next=await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
@@ -2256,16 +2261,31 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         if(!isLastGoodDslDocument(completed)||completed.diagnostics.some(item=>item.severity==="error"))return false;
         const after=prepare(completed);if(!after.rustEligible)return false;
         const final=await evaluate(after);
-        const actual=measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,final);
-        accepted=!!actual&&measurementReplacementMatches(receipt,proposal.completion,actual)&&
-          measurementDraftCompletionRetentionMatches(receipt,oldEvaluation,completed,actual,after,final,isDeepStrictEqual);
+        if(parameterReceipt&&parameterProposals[0]?.completion&&parameterTuple?.source.site.kind==="parameter"){
+          const site=parameterTuple.source.site;
+          const index=completed.statementMap.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
+          const sources=index===undefined?[]:measurementSourceOwnersFor(completed,index).filter(source=>
+            source.site.kind==="parameter"&&source.site.parameterKey===site.parameterKey&&source.callOrdinal===parameterTuple.source.callOrdinal);
+          const actual=sources.length===1?measurementParameterExecutionReceiptFor(completed,sources[0]!,after,final):null;
+          accepted=!!actual&&parameterMeasurementDraftCompletionMatches(parameterReceipt,parameterProposals[0].completion,actual)&&
+            measurementReleasedDraftPublicationsMatch(execution,parameterReceipt.excludedStatementIds,oldEvaluation,completed,new Set<string>(),after,final,isDeepStrictEqual);
+        }else if(scalarReceipt&&scalarProposals[0]?.completion){
+          const actual=measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,final);
+          accepted=!!actual&&measurementReplacementMatches(scalarReceipt,scalarProposals[0].completion,actual)&&
+            measurementDraftCompletionRetentionMatches(scalarReceipt,oldEvaluation,completed,actual,after,final,isDeepStrictEqual);
+        }
       }else{
         const nextExecution=completed.unassignedReferenceDraft?.compiled;
         if(completed.document!==null||!nextExecution||!isLastGoodDslDocument(nextExecution))return false;
         const after=prepare(nextExecution);if(!after.rustEligible)return false;
         const partial=await evaluate(after);
-        const actual=measurementDraftTupleReceiptFor(completed,after,partial);
-        accepted=!!actual&&measurementDraftTransitionMatches(receipt,proposal,actual,oldEvaluation,partial,isDeepStrictEqual);
+        if(parameterReceipt&&parameterProposals[0]){
+          const actual=parameterMeasurementDraftTupleReceiptFor(completed,after,partial);
+          accepted=!!actual&&parameterMeasurementDraftTransitionMatches(parameterReceipt,parameterProposals[0],actual,oldEvaluation,partial,isDeepStrictEqual);
+        }else if(scalarReceipt&&scalarProposals[0]){
+          const actual=measurementDraftTupleReceiptFor(completed,after,partial);
+          accepted=!!actual&&measurementDraftTransitionMatches(scalarReceipt,scalarProposals[0],actual,oldEvaluation,partial,isDeepStrictEqual);
+        }
       }
       return accepted&&current.isCurrent()&&valid()&&!!(await this.verifySavedUnassignedPickGraph(document,state.snapshot))&&current.isCurrent()&&valid();
     }catch{return false;}
@@ -2286,7 +2306,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
-    if(wholeMeasurementDraftSourceAtTarget(compiled,target))
+    if(wholeMeasurementDraftSourceAtTarget(compiled,target)||parameterMeasurementTupleDraftAtTarget(compiled,target))
       return !!evaluateFinalDraft && this.verifyWholeMeasurementDraftCompletion(document,edit,evaluateFinalDraft);
     const ordinaryScoped = ordinaryScopedPickSlotFor(compiled, target);
     const scopedPointId = ordinaryScoped && ordinaryScopedPickOwnerForReference(compiled, target, edit.replacement);

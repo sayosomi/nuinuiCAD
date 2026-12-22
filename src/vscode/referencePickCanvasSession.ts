@@ -1,4 +1,4 @@
-import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
+import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -14,7 +14,7 @@ import {
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
   wholeMeasurementCheckedSourceAtTarget,
-  wholeMeasurementDraftSourceAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
+  wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   referencePickStatementIdentityAt,
   type DslReferencePickTarget,
   type SourceSnapshot
@@ -766,12 +766,14 @@ export const startVscodeReferencePickCanvasSession = ({
         nestedSavedDraftExportAllowed(compiled, graphDraft, target, exampleInstances, candidate, option));
       return options.length ? [{ ...candidate, options }] : [];
     });
-  const measurementDraft = wholeMeasurementDraftSourceAtTarget(compiled,target);
+  const parameterTuple=parameterMeasurementTupleDraftAtTarget(compiled,target);
+  const measurementDraft = wholeMeasurementDraftSourceAtTarget(compiled,target)??parameterTuple;
   if (measurementDraft) {
     const execution=compiled.unassignedReferenceDraft?.compiled;
     if(!authoringDraft||!execution||!isLastGoodDslDocument(execution))return {session:null,result:rejected("stale")};
     const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined}));
-    const receipt=measurementDraftTupleReceiptFor(compiled,prepared,candidateEvaluation);
+    const receipt=parameterTuple?parameterMeasurementDraftTupleReceiptFor(compiled,prepared,candidateEvaluation):
+      measurementDraftTupleReceiptFor(compiled,prepared,candidateEvaluation);
     if(!receipt)return {session:null,result:rejected("rejected")};
     const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,
       slot.target.range.from===target.range.from&&slot.target.range.to===target.range.to?candidates:referencePickCandidates({
@@ -897,7 +899,7 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = stageSlot || moduleStage || parameterMeasurementDraftSourceAtTarget(compiled,target) || exactMarkedSlot?.ordinaryExampleCandidatesOnly || exactMarkedSlot?.coordinateDistanceFixedPointId ||
+  const browsable = stageSlot || moduleStage || parameterTuple || parameterMeasurementDraftSourceAtTarget(compiled,target) || exactMarkedSlot?.ordinaryExampleCandidatesOnly || exactMarkedSlot?.coordinateDistanceFixedPointId ||
     temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates :
     referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);

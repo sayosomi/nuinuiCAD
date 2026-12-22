@@ -19,6 +19,7 @@ export type UnassignedReferenceDraft = {
   excludedStatementIds: ReadonlySet<string>;
   rootStagePhase?: RootStageUnassignedPhase;
   measurementSource?: import("./dslMeasurementDraftSource").MeasurementDraftSource;
+  parameterMeasurementSource?: import("./dslMeasurementDraftSource").ParameterMeasurementDraftSource;
   moduleStagePoint?: import("./moduleStagePointUnassignedReferenceProjection").ModuleStagePointDraft;
   /** Authored binding retained for analysis only until its direct geometry operands are complete. */
   missingScalarGeometryOwnerStatementId?: string;
