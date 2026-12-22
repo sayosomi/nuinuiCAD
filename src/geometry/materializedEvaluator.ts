@@ -117,6 +117,9 @@ const cloneWithDestinationIdentity = (element: CadElement, source: ComputedGeome
   const clone = structuredClone(source) as ComputedGeometry;
   const sourcePrefix = `${source.elementId}:`;
   const sourceNamePrefix = `${source.name}.`;
+  // structuredClone preserves aliases between endpoints and segments.
+  // Each point object receives the destination prefix exactly once.
+  const remapped = new WeakSet<object>();
   const remap = (value: unknown): void => {
     if (Array.isArray(value)) {
       value.forEach(remap);
@@ -125,6 +128,8 @@ const cloneWithDestinationIdentity = (element: CadElement, source: ComputedGeome
     if (!value || typeof value !== "object") return;
     const object = value as Record<string, unknown>;
     if (object.kind === "point" && typeof object.elementId === "string") {
+      if (remapped.has(object)) return;
+      remapped.add(object);
       const sourcePointId = object.elementId;
       const suffix = sourcePointId.startsWith(sourcePrefix)
         ? sourcePointId.slice(sourcePrefix.length)

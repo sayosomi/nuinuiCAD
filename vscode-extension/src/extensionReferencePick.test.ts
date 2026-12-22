@@ -254,10 +254,19 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["mirrorCopy", "line Work = mirrorCopy(axis1:A,axis2:Mid,baseLines: [<?>, <?>])", "Seed", "Second", "path", "preview"],
     ["offset", "line Work = offset(sources: [<?>, <?>],distance:2,side:@left)", "Seed", "Second", "path", "offsetLine"]
   ] as const;
+  const structuredModuleSource = (form: string, saved: boolean, reader: boolean) =>
+    ["nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
+      "module Part(dx:number) {", "point A=coordinate(x:dx,y:0)", "point B=coordinate(x:dx+50,y:0)",
+      "point Mid=coordinate(x:dx+10,y:10)", "point High=coordinate(x:dx+30,y:8)",
+      "line Seed=segment(start:A,end:B)", "line Second=segment(start:B,end:Mid)",
+      form, ...(reader ? ["point Reader=onLine(from:Work#start,distance:1)"] : []), "point Keep=coordinate(x:17,y:19)", "export { Seed }", "}",
+      "example {", "instance Demo=Part(dx:0)", "instance Sibling=Part(dx:70)", "}",
+      "group Product {", "instance OutputCopy=Part(dx:140)", "}"].join("\n");
+
   it.each(structuredCases.flatMap(([key, form, first, second, geometry, kind]) =>
-    [false, true].flatMap(saved => [false, true].map(reverse => ({ key, form, first, second, geometry, kind, saved, reverse }))))
-  )("#2916 structured members $key saved=$saved reverse=$reverse", async ({ form, first, second, geometry, kind, saved, reverse }) => {
-    const raw = ["nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
+    [false, true].flatMap(inModule => [false, true].flatMap(saved => [false, true].map(reverse => ({ key, form, first, second, geometry, kind, saved, reverse, inModule })))))
+  )("#2916 structured members $key module=$inModule saved=$saved reverse=$reverse", async ({ form, first, second, geometry, kind, saved, reverse, inModule }) => {
+    const raw = inModule ? structuredModuleSource(form, saved, kind === "polyline" && saved) : ["nui 1", ...(saved ? ['import "./lib.nui" as lib'] : []),
       "point A=coordinate(x:0,y:0)", "point B=coordinate(x:50,y:0)", "point Mid=coordinate(x:10,y:10)",
       "point High=coordinate(x:30,y:8)", "line Seed=segment(start:A,end:B)", "line Second=segment(start:B,end:Mid)",
       form, ...(kind === "polyline" && saved ? ["point Reader=onLine(from:Work#start,distance:1)"] : []),
@@ -290,6 +299,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(slots).toHaveLength(2 - edits.length);
         const slot = slots.find(item => item.range.from === from)!;
         expect(slot.structuredSlot?.index).toBe(replacement === first ? 0 : 1);
+        if (inModule) {
+          const { structuredPickScope } = await import("@nuinuicad/nui-language");
+          const calls = slot.exampleInstanceIds!;
+          expect(calls).toHaveLength(2);
+          for (const exampleInstanceIds of [undefined, calls.slice(1), [...calls].reverse(), [calls[0]!, calls[0]!]]) {
+            expect(structuredPickScope(compiled.moduleRuntimeContext!, index, target!.sourceAnchor.statementId,
+              slots.map(item => item === slot ? { ...slot, exampleInstanceIds } : item))).toBeNull();
+          }
+        }
         const invalid = [
           { ...slot, structuredSlot: { ...slot.structuredSlot!, index: 99 } },
           { ...slot, structuredSlot: { index: slot.structuredSlot!.index, field: "source" as const } },
@@ -331,6 +349,23 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const reader = [...result.computedGeometry.values()].find(item => item.name === "Reader");
         expect(reader).toMatchObject({ kind: "point", x: expect.closeTo(Math.SQRT1_2), y: expect.closeTo(Math.SQRT1_2) });
       }
+      if (inModule) {
+        const snapshots = completed.moduleMaterialization!.instanceBaseGeometrySnapshots;
+        expect(snapshots).toHaveLength(3);
+        for (const [index, snapshot] of snapshots.entries()) {
+          const rows = result.instanceBaseGeometry!.get(snapshot.instanceId)!;
+          const dx = index * 70;
+          expect(rows.find(row => row.name === "A")).toMatchObject({ x: dx });
+          if (kind === "polyline" && saved)
+            expect(rows.find(row => row.name === "Reader")).toMatchObject({ x: expect.closeTo(dx + Math.SQRT1_2) });
+          const work = completed.document.elements.filter(item => item.name === "Work" && snapshot.descendantIds.includes(item.id));
+          expect(work).toHaveLength(1);
+          if (kind === "preview") {
+            expect(result.mirrorCopyPreviews?.get(work[0]!.id)?.groups.map(group => group.sourceElementId)).toEqual(
+              [first, second].map(name => rows.find(row => row.name === name)!.elementId));
+          } else expect(rows.find(row => row.elementId === work[0]!.id)?.kind).toBe(kind);
+        }
+      }
       const work = completed.document.elements.find(item => item.name === "Work")!;
       const current = { normalizedSource: text, sourceRevision: completed.spans.sourceMap.sourceRevision };
       const occupied = queryDslReferencePickTarget({ source: current, position: text.lastIndexOf(second) + 1,
@@ -352,12 +387,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
 
   it.each(structuredCases.flatMap(([key, form, first, second]) => [
-    "missing", "forged", ...(key === "polyline"
-      ? ["capture", "retained", "duplicate", "inactive", "partial", "stale saved", "stale source", "reader"] : [])
+    "missing", "forged", "module output", ...(key === "polyline"
+      ? ["capture", "retained", "duplicate", "inactive", "partial", "stale saved", "stale source", "reader",
+        "module duplicate", "module partial", "module drift", "module reader", "module missing base"] : [])
   ].map(mode => ({ key, form, first, second, mode })))
   )("#2916 structured prewrite refuses $key $mode", async ({ form, first, second, mode }) => {
-    const partial = mode === "partial";
-    const raw = ["nui 1", 'import "./lib.nui" as lib',
+    const partial = mode.endsWith("partial");
+    const raw = mode.startsWith("module") ? structuredModuleSource(partial ? form : form.replace("<?>", first),
+      true, mode === "module reader") : ["nui 1", 'import "./lib.nui" as lib',
       "point A=coordinate(x:0,y:0)", "point B=coordinate(x:50,y:0)", "point Mid=coordinate(x:10,y:10)",
       "point High=coordinate(x:30,y:8)", "line Seed=segment(start:A,end:B)", "line Second=segment(start:B,end:Mid)",
       partial ? form : form.replace("<?>", first), "point Keep=coordinate(x:17,y:19)",
@@ -386,6 +423,25 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           if (++calls !== 2) return real;
           const work = input.elements.find(element => element.name === "Work");
           if (Boolean(work) === partial) throw Error("Wrong draft phase");
+          if (mode.startsWith("module")) {
+            const bases = real.instanceBaseGeometry!;
+            const output = bases.find(base => base.geometry.some(row => row.kind === "point" && row.name === "A" && row.x === 140))!;
+            const rows = output.geometry;
+            if (mode === "module output" || mode === "module reader") {
+              const id = rows.find(row => row.name === (mode === "module reader" ? "Reader" : "Work"))?.elementId ??
+                real.mirrorCopyPreviews?.find(row => row.preview.groups[0]?.sourceElementId === rows.find(g => g.name === "Seed")?.elementId)?.elementId;
+              if (!id) throw Error("Missing output receiver");
+              exercised = true;
+              return { ...real, computedGeometry: real.computedGeometry.filter(row => row.elementId !== id),
+                mirrorCopyPreviews: real.mirrorCopyPreviews?.filter(row => row.elementId !== id) };
+            }
+            exercised = true;
+            if (mode === "module duplicate") return { ...real, instanceBaseGeometry: [...bases, output] };
+            if (mode === "module missing base") return { ...real, instanceBaseGeometry: bases.filter(base => base !== output) };
+            return { ...real, instanceBaseGeometry: bases.map(base => base !== output ? base : {
+              ...base, geometry: rows.map(row => row.kind === "point" && row.name === "Keep" ? { ...row, x: row.x + 1e-12 } : row)
+            }) };
+          }
           exercised = true;
           if (mode === "stale saved") await writeFile(savedPath, library + "\n// stale");
           if (mode === "stale source") {

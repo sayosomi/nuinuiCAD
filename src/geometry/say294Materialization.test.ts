@@ -268,3 +268,24 @@ describe("SAY-294 geometry value drawable materialization", () => {
     expect(scalarValue("EndY")).toMatchObject({ status: "ok", value: { kind: "number", value: 15 } });
   });
 });
+
+it("rekeys shared polyline vertices once per materialized drawable", () => {
+  const compiled = compile([
+    "nui 1", "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)",
+    "line Route=polyline(points:[B,A,B])", "path Copy=from(source:Route)", "path Again=from(source:Copy)"
+  ].join("\n"), true);
+  if (!compiled.document) throw Error("Expected a materializable polyline");
+  const result = evaluateElements(compiled.document.elements,
+    buildEvaluationOptions({ compiledDocument: compiled as LastGoodDslDocument, evaluationLimitIndex: undefined }));
+  expect(result.errors).toEqual([]);
+  const [a, b, route, copy, again] = compiled.document.elements;
+  for (const owner of [copy!, again!]) {
+    const path = result.computedGeometry.get(owner.id);
+    if (path?.kind !== "polyline") throw Error("Missing materialized polyline");
+    for (const [actual, original] of [[path.start, b!], [path.segments[0]!.start, b!], [path.segments[0]!.end, a!],
+      [path.segments[1]!.start, a!], [path.segments[1]!.end, b!], [path.end, b!]] as const) {
+      expect(actual).toMatchObject({ elementId: owner.id + ":" + original.id, name: owner.name + "." + original.id });
+    }
+  }
+  expect(result.computedGeometry.get(route!.id)).toMatchObject({ start: { elementId: b!.id }, end: { elementId: b!.id } });
+});
