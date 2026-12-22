@@ -33,6 +33,7 @@ import {
   isNumericComputedGeometryProperty
 } from "../geometry/numericExpressions";
 import { sourceNumericGeometryPropertyFromSelectors } from "../geometry/numericGeometryProperties";
+import { occupiedModuleStagePointSlotAt } from "./moduleStagePointUnassignedReferenceProjection";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
@@ -899,6 +900,16 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  const occupiedStagePoint = occupiedModuleStagePointSlotAt(compiled, anchor);
+  if (occupiedStagePoint && exact.logicalPosition >= occupiedStagePoint.logicalSpan.start &&
+      exact.logicalPosition <= occupiedStagePoint.logicalSpan.end) {
+    const range = physicalRangeForLogical(exact, occupiedStagePoint.logicalSpan, position);
+    if (range && range.from === occupiedStagePoint.range.from && range.to === occupiedStagePoint.range.to) {
+      return { target: targetFromExpectation(anchor, {
+        expectedGeometryInterface: "point", role: "geometry", multiplicity: "single"
+      }, range), region: range, exactStructuredMarker: true };
+    }
+  }
   const rootStagePhase = compiled.unassignedReferenceDraft?.rootStagePhase;
   if (rootStagePhase?.ownerStatementId === anchor.statementId) {
     const slot = rootStagePhase.slots.find(candidate =>
@@ -1163,7 +1174,7 @@ const targetResolutionForCandidates = (
   exactCandidate: ReferencePickTargetCandidate | null,
   candidates: readonly ReferencePickTargetCandidate[]
 ): DslReferencePickTargetResolution => {
-  // The exact indexed marker is a different authored edit from the old
+  // The exact structured operand is a different authored edit from the old
   // whole-list picker. Let it win only while the cursor is on its token.
   if (exactCandidate?.exactStructuredMarker)
     return { kind: "target", target: targetWithActivation(exactCandidate, exactCandidate.region) };
