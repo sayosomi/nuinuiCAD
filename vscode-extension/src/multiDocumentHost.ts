@@ -1,5 +1,5 @@
 import { completedStagePointSlotForTarget } from "@nuinuicad/nui-language";
-import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches } from "../../src/vscode/referencePickStageReceipt";
+import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches, prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
@@ -2168,7 +2168,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
    * actual native prewrite as the other completed typed operand families. */
   async verifyCompletedStagePointReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
-  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>,
+     evaluateWitness: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
     const current = await this.currentRootSemanticStateFor(document);
     if(!current?.isCurrent()||!this.options.semanticRootCompiler)return false;
     const {graph,compiled}=current;
@@ -2198,7 +2199,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if(!before.rustEligible)return false;
       const previous=await evaluate(before);
       if(!current.isCurrent())return false;
-      const receipt=completedStagePointReceiptFor(compiled,target,before,previous);
+      const publicationProof=await prepareCompletedStagePublicationProof(compiled,target,previous,evaluateWitness,()=>current.isCurrent()&&valid());
+      if(!publicationProof)return false;
+      const receipt=completedStagePointReceiptFor(compiled,target,before,previous,publicationProof);
       if(!receipt)return false;
       const candidates=referencePickCandidates({compiled,evaluation:previous,target,excludeCyclicSourceReferences:true,
         stagedAuthoredMembers:compiled.stagedRootScalarReferenceRoles});
@@ -2217,7 +2220,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const after=prepare(completed);
       if(!after.rustEligible)return false;
       const final=await evaluate(after);
-      const actual=completedStagePointReceiptFor(completed,nextTarget,after,final);
+      const nextPublicationProof=await prepareCompletedStagePublicationProof(completed,nextTarget,final,evaluateWitness,()=>current.isCurrent()&&valid());
+      if(!nextPublicationProof)return false;
+      const actual=completedStagePointReceiptFor(completed,nextTarget,after,final,nextPublicationProof);
       return !!actual&&completedStagePointReplacementMatches(receipt,actual,compiled,before,previous,completed,after,final,proposals[0]!.candidateId)&&
         current.isCurrent()&&valid()&&(!savedSnapshot||await this.isSavedGraphSnapshotCurrent(document,savedSnapshot))&&current.isCurrent()&&valid();
     }catch{return false;}

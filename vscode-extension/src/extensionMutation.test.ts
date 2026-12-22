@@ -1448,8 +1448,9 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(await currentDraft()).not.toBeNull();
         const stale = await begin(accepted.requestId);
         await emit(stale);
-        await writeFile(library,"nui 1\nexport module Public() {}\n");
+        // The asynchronous start check can retire Pick during the dependency write.
         const staleRetired=waitForPickRetirement(idleListenerCount!);
+        await writeFile(library,"nui 1\nexport module Public() {}\n");
         await emit({...stale,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});await staleRetired;
         expect(doc.getText()).toBe(raw);
         expect(patches).toHaveLength(1);

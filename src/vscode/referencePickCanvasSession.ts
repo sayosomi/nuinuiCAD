@@ -1,3 +1,4 @@
+import type { NumericRuntimePublicationProof } from "./referencePickNumericPublication";
 import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
@@ -594,6 +595,7 @@ export const startVscodeReferencePickCanvasSession = ({
   evaluation,
   evaluationIsCurrent,
   candidateSnapshot,
+  stagePublicationProof,
   requireCandidates = false,
   browseOnly = false
 }: {
@@ -605,6 +607,7 @@ export const startVscodeReferencePickCanvasSession = ({
   evaluation: EvaluationResult;
   evaluationIsCurrent: boolean;
   candidateSnapshot?: VscodeReferencePickCanvasSnapshot;
+  stagePublicationProof?: NumericRuntimePublicationProof;
   /** Probe a pinned authority before falling back to incomplete-source projection. */
   requireCandidates?: boolean;
   browseOnly?: boolean;
@@ -811,7 +814,7 @@ export const startVscodeReferencePickCanvasSession = ({
   if (completedStagePointSlotForTarget(compiled,target)) {
     if(candidateCompiled!==compiled||!isLastGoodDslDocument(compiled))return {session:null,result:rejected("stale")};
     const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
-    const receipt=completedStagePointReceiptFor(compiled,target,prepared,candidateEvaluation);
+    const receipt=completedStagePointReceiptFor(compiled,target,prepared,candidateEvaluation,stagePublicationProof);
     if(!receipt)return {session:null,result:rejected("rejected")};
     const proposals=completedStagePointProposals(compiled,receipt,candidates,candidateEvaluation);
     candidates=candidates.flatMap(candidate=>{

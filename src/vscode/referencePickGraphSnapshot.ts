@@ -1,3 +1,4 @@
+import type { NumericRuntimePublicationProof } from "./referencePickNumericPublication";
 import { rootStageSlotForPick, referencePickDraftExecutionFor } from "./referencePickDraftExecution";
 import { evaluationResultToPayload, type EvaluationPayload } from "../geometry/evaluationPayload";
 import { serializeSourceEditingDocument, type SerializedSourceEditingDocument, type VscodeMultiDocumentCanvasRuntimeSnapshot } from "./multiDocumentRuntimeTransport";
@@ -39,11 +40,12 @@ export type VscodeReferencePickGraphContext = {
 };
 
 /** Consume the existing graph compile and shared candidate/session owner. */
-export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation, terminal, phaseRuntime }: {
+export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluation, terminal, phaseRuntime, stagePublicationProof }: {
   request: VscodeReferencePickStartRequest;
   semantic: { sourceDocumentUri: string; rootDocumentId: string; documentVersion: number; graphRevision: number; sourceRevision: number; sourceText: string; compiled: CompiledDslDocument };
   evaluation: EvaluationResult;
   phaseRuntime?: VscodeMultiDocumentCanvasRuntimeSnapshot;
+  stagePublicationProof?: NumericRuntimePublicationProof;
   terminal?: {
     candidate: CompiledDslDocument;
     runtime: VscodeMultiDocumentCanvasRuntimeSnapshot;
@@ -71,7 +73,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
   const source = { normalizedSource: semantic.sourceText, sourceRevision: semantic.sourceRevision };
   const started = startVscodeReferencePickCanvasSession({ request, source, compiled: semantic.compiled, evaluation,
     authoritativeDocumentUri: semantic.sourceDocumentUri, authoritativeDocumentVersion: semantic.documentVersion,
-    evaluationIsCurrent: !terminal && !draft,
+    evaluationIsCurrent: !terminal && !draft, stagePublicationProof,
     ...(draft ? { requireCandidates: true, candidateSnapshot: { source, compiled: draft, evaluation } } : {}),
     ...(terminal ? { requireCandidates: true, candidateSnapshot: {
       source: { normalizedSource: terminal.candidate.spans.sourceMap.source, sourceRevision: terminal.runtime.rootSourceRevision },
