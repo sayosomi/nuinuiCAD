@@ -1,4 +1,4 @@
-import { scalarGeometryCallOperandSlot, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
+import { geometryMeasurementSourcesInStatement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
 import { authoredReferenceSlotOwnerFor, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedReference";
 import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, formatDslReferencePath } from "./dslReferenceTokens";
 import { resolveSourceGeneratedPart, resolveSourceLexicalPath, lexicalReferencePathToDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -41,8 +41,10 @@ export const measurementDraftSourceFor = (
       graph.rootSource.normalizedSource !== authored.sourceMap.source || statement?.kind !== "typedDeclaration" ||
       statement.exported || statement.valueType?.kind !== "number" || !statement.payloadSpans?.initializer) return;
   const owner = authoredReferenceSlotOwnerFor(authored.statements,statement);
-  const call = scanWholeGeometryMeasurement(statement.initializer);
-  if (!owner || !call || !call.operands.some(operand=>operand.arg.value===marker)) return;
+  const authoredCalls=geometryMeasurementSourcesInStatement(authored,statement).filter(candidate=>candidate.site.kind==="binding"&&
+    !candidate.dynamic&&candidate.callSpan.start===candidate.site.span.start&&candidate.callSpan.end===candidate.site.span.end);
+  const call=authoredCalls.length===1?authoredCalls[0]:undefined;
+  if (!owner || !call || !call.slots.some(operand=>operand.source===marker)) return;
   const namespace = root.sourceLexicalNamespace;
   const scopeId = namespace.scopeIndex.scopeOfStatement.get(index);
   const scalarId = root.statementIdByStatementIndex.get(index);
@@ -61,16 +63,15 @@ export const measurementDraftSourceFor = (
   const calls=instances.map(instance=>({instanceId:instance.statementId,runtimeInstancePath:context.runtimePathForInstance([],instance)}));
   const slots:GraphUnassignedReferenceTarget[]=[];
   const fixedOperands:MeasurementDraftFixedOperand[]=[];
-  for(const operand of call.operands){
-    const slot=scalarGeometryCallOperandSlot(authored,statement,statement.payloadSpans.initializer,statement.initializer,operand);
-    if(!slot)return;
-    if(operand.arg.value===marker){
-      slots.push({...slot,label:operand.arg.key??`${call.builtin} ${operand.ordinal+1}`,structuredSlot:{index:operand.ordinal},
+  for(const operand of call.slots){
+    const {source,ordinal,...slot}=operand;
+    if(source===marker){
+      slots.push({...slot,label:call.builtin==="pathDistance"?["path","point1","point2"][ordinal]!:`${call.builtin} ${ordinal+1}`,structuredSlot:{index:ordinal},
         ...(definitionId?{exampleInstanceIds:calls.map(call=>call.instanceId)}:{})});
       continue;
     }
-    const plain=parseDslSourceReference(operand.arg.value);
-    const reference=parseDslAuthoredGeometryOperandReference(operand.arg.value) ??
+    const plain=parseDslSourceReference(operand.source);
+    const reference=parseDslAuthoredGeometryOperandReference(operand.source) ??
       (plain.kind==="valid" && plain.reference.property===null && plain.reference.occurrenceIndex===null ? plain.reference : null);
     if(!reference || reference.occurrenceIndex!==null || reference.postfix?.some(part=>part.kind==="index" || part.optional))return;
     const receiver=resolveSourceLexicalPath(namespace,index,reference.path);
@@ -90,7 +91,7 @@ export const measurementDraftSourceFor = (
     const stagePath=namespace.geometryArraySemanticAnalysis?.resolveGeometryStageSelection?.({
       statementId:declaration.statementId,statementIndex:declaration.statementIndex,useStatementIndex:index,members:[]
     }).stagePath;
-    fixedOperands.push({ordinal:operand.ordinal,source:operand.arg.value,sourceStatementId:declaration.statementId,
+    fixedOperands.push({ordinal:operand.ordinal,source:operand.source,sourceStatementId:declaration.statementId,
       ...(stagePath?{stagePath}:{}),geometryInterface:operand.geometryInterface,...(pointKey?{pointKey}:{})});
   }
   return {documentId:rootDocumentId,...(definitionId?{definitionId}:{}),scalarId,scopeId,builtin:call.builtin,slots,fixedOperands,calls};

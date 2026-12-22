@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { expect, it, inject } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, measurementSourceOwnersFor } from "@nuinuicad/nui-language";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, documentIdFromHost,
   savedSourceFingerprintFromHost, moduleDeclarationContributor, SavedDocumentArtifactCache } from "@nuinuicad/nui-language/workspace";
@@ -9,7 +9,7 @@ import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { referencePickCandidates } from "../model/referencePickCandidates";
-import { measurementExecutionReceiptFor, measurementReplacementMatches, measurementReplacementProposals, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches } from "./referencePickMeasurementReceipt";
+import { measurementParameterExecutionReceiptFor,measurementExecutionReceiptFor, measurementReplacementMatches, measurementReplacementProposals, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches } from "./referencePickMeasurementReceipt";
 
 const compileFixture = async (source: string, ids?: ReadonlyMap<number, string>, cache = new SavedDocumentArtifactCache()) => {
   const documentId = documentIdFromHost("file:///measurement-receipt/root.nui");
@@ -574,4 +574,82 @@ it.each(["file","example","module"] as const)("rejects actual declared scalar ty
       after.compiled,genuine,after.prepared,corrupted,isDeepStrictEqual)).toBe(false);
   }
 
+});
+
+const expressionParameterFixture=(owner:"file"|"example"|"module",field:"startAngle"|"endAngle"|"x"|"y",builtin:"angle"|"distance"|"pathDistance")=>{
+  const origin=owner==="module"?"X":"0",width=owner==="module"?"Width":"12";
+  const call=builtin==="pathDistance"?"pathDistance(path:Rail,point1:Rail#start,point2:Rail#end)":`${builtin}(A,C)`;
+  const value=call+"+3";
+  const body=[`point A=coordinate(x:${origin},y:0)`,`point B=coordinate(x:${origin}+${width},y:0)`,
+    `point C=coordinate(x:${origin}+${width},y:5)`,"line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)",
+    "line Rail=join(paths:[AB,BC],closed:false)",
+    ...(field==="x"||field==="y"?[`point Target=coordinate(x:${field==="x"?value:"2"},y:${field==="y"?value:"2"})`]:
+      [`curve Target=bezier(start:A,end:B,startAngle:${field==="startAngle"?value:"0"},endAngle:${field==="endAngle"?value:"0"},startLength:2,endLength:3)`])];
+  return ["nui 1",...(owner==="module"?['import "./lib.nui" as lib',"module Shape(X:number,Width:number) {","group G {"]:
+    owner==="example"?["example {","group G {"]:[]),...body,
+    ...(owner==="module"?["}","}","example {","instance One=Shape(X:0,Width:12)","instance Two=Shape(X:30,Width:35)","instance Saved=lib::Mark()","}"]:
+      owner==="example"?["}","}"]:[])].join("\n");
+};
+
+it.each((["file","example","module"] as const).flatMap(owner=> (["startAngle","endAngle","x","y"] as const).map((field,i)=>
+  ({owner,field,builtin:(["angle","angle","distance","pathDistance"] as const)[i]!}))))(
+  "checks typed field publication and complete numeric expression $owner $field $builtin",async({owner,field,builtin})=>{
+    const raw=expressionParameterFixture(owner,field,builtin);
+    const {compiled}=await compileFixture(raw);
+    if(!isLastGoodDslDocument(compiled))throw Error(JSON.stringify(compiled.diagnostics));
+    const index=compiled.statements.findIndex(statement=>statement.kind==="element"&&statement.name==="Target");
+    const sources=measurementSourceOwnersFor(compiled,index);
+    expect(sources).toHaveLength(1);
+    const source=sources[0]!;
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const native=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+      expect(native.errors).toEqual([]);
+      const receipt=measurementParameterExecutionReceiptFor(compiled,source,prepared,native);
+      if(!receipt)throw Error("missing parameter runtime receipt");
+      expect(receipt.occurrences).toHaveLength(owner==="module"?2:1);
+      for(const [i,row] of receipt.occurrences.entries()){
+        const width=i===0?12:35;
+        const expected=builtin==="angle"?Math.atan2(5,width)*180/Math.PI:builtin==="distance"?Math.hypot(width,5):width+5;
+        expect(row.expectedValue).toBeCloseTo(expected,10);expect(row.expressionValue).toBeCloseTo(expected+3,10);
+        const capture=native.preMutationGeometry?.get(row.elementId),final=native.computedGeometry.get(row.elementId);
+        if(!capture||!final)throw Error("missing actual native capture and final");
+        for(const key of ["preMutationGeometry","computedGeometry"] as const){
+          const publications=new Map(native[key]);publications.set(row.elementId,{...publications.get(row.elementId)!,[row.parameterKey]:row.expressionValue+1});
+          expect(measurementParameterExecutionReceiptFor(compiled,source,prepared,{...native,[key]:publications})).toBeNull();
+        }
+      }
+      const entries=prepared.input.scalarExpressionPayload!.numericBindings;
+      const bad={...prepared,input:{...prepared.input,scalarExpressionPayload:{...prepared.input.scalarExpressionPayload!,
+        numericBindings:entries.filter(row=>row.elementId!==receipt.occurrences[0]!.elementId||row.parameterKey!==receipt.occurrences[0]!.parameterKey)}}};
+      expect(measurementParameterExecutionReceiptFor(compiled,source,bad,native)).toBeNull();
+    }finally{rust.dispose();}
+  });
+
+
+it("refuses an actual transformed receiver without a transformation publication proof",async()=>{
+  const raw=expressionParameterFixture("file","startAngle","angle")+"\nmove Target(from:A,to:B)";
+  const {compiled}=await compileFixture(raw);
+  if(!isLastGoodDslDocument(compiled))throw Error(JSON.stringify(compiled.diagnostics));
+  const index=compiled.statements.findIndex(statement=>statement.kind==="element"&&statement.name==="Target");
+  const source=measurementSourceOwnersFor(compiled,index)[0]!;
+  const target=compiled.sourceElementsByStatementIndex.get(index)!;
+  expect(compiled.typedDependencyGraph?.transformationPlans.some(plan=>plan.ownerIds.includes(target.id))).toBe(true);
+  const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const native=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+    expect(native.errors).toEqual([]);
+    const original=native.preMutationGeometry?.get(target.id),final=native.computedGeometry.get(target.id);
+    expect(original?.kind).toBe("bezierCurve");expect(final?.kind).toBe("bezierCurve");
+    if(original?.kind!=="bezierCurve"||final?.kind!=="bezierCurve")throw Error("missing actual transformed curve");
+    expect(original.startHandleAngleDeg).toBeCloseTo(Math.atan2(5,12)*180/Math.PI+3,10);
+    expect(original.segments[0]!.start.x).toBe(0);
+    expect(final.segments[0]!.start.x).toBe(12);
+    expect(measurementParameterExecutionReceiptFor(compiled,source,prepared,native)).toBeNull();
+    const capture=native.preMutationGeometry!.get(target.id)!;
+    const forged=new Map(native.computedGeometry);forged.set(target.id,capture);
+    expect(measurementParameterExecutionReceiptFor(compiled,source,prepared,{...native,computedGeometry:forged})).toBeNull();
+  }finally{rust.dispose();}
 });

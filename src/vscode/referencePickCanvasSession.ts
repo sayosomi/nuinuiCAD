@@ -1,4 +1,4 @@
-import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled } from "./referencePickMeasurementReceipt";
+import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
@@ -14,7 +14,7 @@ import {
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
   wholeMeasurementCheckedSourceAtTarget,
-  wholeMeasurementDraftSourceAtTarget,
+  wholeMeasurementDraftSourceAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   referencePickStatementIdentityAt,
   type DslReferencePickTarget,
   type SourceSnapshot
@@ -784,7 +784,8 @@ export const startVscodeReferencePickCanvasSession = ({
     });
     if(!candidates.length)return {session:null,result:rejected("rejected")};
   }
-  if (wholeMeasurementCheckedSourceAtTarget(compiled, target)) {
+  const parameterMeasurement=parameterMeasurementCheckedSourceAtTarget(compiled,target);
+  if (parameterMeasurement||wholeMeasurementCheckedSourceAtTarget(compiled, target)) {
     // Graph-backed exact measurements use the same actual stage/occurrence
     // tuple proof at presentation and at native prewrite. No seed-only bypass.
     if (candidateCompiled !== compiled || !isLastGoodDslDocument(compiled))
@@ -792,9 +793,11 @@ export const startVscodeReferencePickCanvasSession = ({
     const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
       compiledDocument: compiled, evaluationLimitIndex: undefined
     }));
-    const receipt = measurementExecutionReceiptFor(compiled, target.sourceAnchor.statementIndex, prepared, candidateEvaluation);
-    if (!receipt) return { session: null, result: rejected("rejected") };
-    const proposals = measurementReplacementProposals(compiled, receipt, target, prepared, candidateEvaluation, candidates);
+    const parameter=parameterMeasurement&&measurementParameterExecutionReceiptFor(compiled,parameterMeasurement.source,prepared,candidateEvaluation);
+    const scalar=!parameterMeasurement&&measurementExecutionReceiptFor(compiled,target.sourceAnchor.statementIndex,prepared,candidateEvaluation);
+    if(!parameter&&!scalar)return {session:null,result:rejected("rejected")};
+    const proposals=parameter?measurementParameterReplacementProposals(compiled,parameter,target,prepared,candidateEvaluation,candidates):
+      scalar?measurementReplacementProposals(compiled,scalar,target,prepared,candidateEvaluation,candidates):new Map();
     candidates = candidates.flatMap(candidate => {
       const options = candidate.options.filter(option => proposals.get(referencePickReferenceKey(option.reference))?.candidateIds.has(candidate.elementId));
       return options.length ? [{ ...candidate, options }] : [];
@@ -894,7 +897,7 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = stageSlot || moduleStage || exactMarkedSlot?.moduleBezierAngle || exactMarkedSlot?.ordinaryExampleCandidatesOnly || exactMarkedSlot?.coordinateDistanceFixedPointId ||
+  const browsable = stageSlot || moduleStage || parameterMeasurementDraftSourceAtTarget(compiled,target) || exactMarkedSlot?.ordinaryExampleCandidatesOnly || exactMarkedSlot?.coordinateDistanceFixedPointId ||
     temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates :
     referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);

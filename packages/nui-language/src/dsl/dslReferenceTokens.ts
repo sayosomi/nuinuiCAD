@@ -1,5 +1,8 @@
 import { isDslSymbolicOperatorChar, unquoteDslString } from "./dslTokens";
 
+/** An editor-only unassigned reference marker, never a formal value. */
+export const UNASSIGNED_GEOMETRY_REFERENCE_TOKEN = "<?>";
+
 export type DslReferencePath = {
   absolute: boolean;
   /** Explicit lexical Module-body root. Its first segment is syntax, not a declaration. */

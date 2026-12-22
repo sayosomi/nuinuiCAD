@@ -1,6 +1,6 @@
 import { measurementDraftSourceFor } from "./dslMeasurementDraftSource";
 import { geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
-import { scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
+import { geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
 import { moduleAngleMarkerFor, moduleAnglePointOwnerFor } from "./moduleAngleUnassignedReference";
 import { scalarTypesEqual } from "../scalars/types";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
@@ -174,8 +174,9 @@ const sharedTextAnchorExampleIds = (
   return hasLiteralTextAnchorMarker(statement) ? directIds : null;
 };
 
-/** A whole angle call in a private Bézier field, in one exact static Group
- * occurrence. This is deliberately not a general scalar-expression marker. */
+/** A typed angle call in a private numeric parameter, within the existing
+ * exact static Group occurrence authority. Its expression AST owns the call
+ * and every marker; the shared native parameter receipt owns publication. */
 const moduleBezierAngleTargets = (
   authored: ParseDslResult, context: ModuleRuntimeContext, root: ModuleRuntimeDocument,
   statement: Extract<DslStatement, { kind: "element" }>, index: number, directIds: readonly string[]
@@ -184,7 +185,7 @@ const moduleBezierAngleTargets = (
   const fields = statement.attrs.filter(a => (a.key === "startAngle" || a.key === "endAngle") && a.value.includes(marker));
   const field = fields[0];
   if (statement.category !== "curve" || statement.construction !== "bezier" || statement.extractPart ||
-      !statement.nameSpan || fields.length !== 1 || !field || !/^angle\s*\(/u.test(field.value) ||
+      !statement.nameSpan || fields.length !== 1 || !field ||
       statement.attrs.filter(a => a.key === field.key).length !== 1 ||
       statement.attrs.some(a => a !== field && a.value.includes(marker)) ||
       directIds.length !== 1) return [];
@@ -213,17 +214,18 @@ const moduleBezierAngleTargets = (
       call.identity.localIdentity !== call.statementId || root.statementIdByStatementIndex.get(call.statementIndex) !== call.statementId ||
       instance?.kind !== "moduleInstance" || instance.enclosing?.branch !== "then" ||
       instance.enclosing.statementIndex !== boundary.openerIndex) return [];
-  const operands = scanMeasurementGeometryOperands(field.value);
-  if (!operands || operands.length !== 2 || operands.some(o => o.geometryInterface !== "point")) return [];
+  const measured=geometryMeasurementSourcesInStatement(authored,statement).filter(call=>call.site.kind==="parameter"&&
+    call.site.label===field.key&&!call.dynamic&&call.builtin==="angle");
+  const operands=measured.length===1?measured[0]!.slots:undefined;
+  if (!operands || operands.length !== 2 || operands.some(o => o.geometryInterface !== "point")||
+      field.value.split(marker).length-1!==operands.filter(o=>o.source===marker).length) return [];
   const pointOwners = moduleAnglePointOwnerFor(authored, root, index, definition.bodyStatementIds, true);
   if (!pointOwners) return [];
   const fixedPointIds: Partial<Record<number, string>> = {};
   const markers: DslStructuredReferenceMarker[] = [];
-  const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  if (!logical) return [];
-  for (const { arg, ordinal } of operands) {
-    if (arg.value !== marker) {
-      const parsed = parseDslSourceReference(arg.value);
+  for (const { source, ordinal,logicalSpan,physicalSpan } of operands) {
+    if (source !== marker) {
+      const parsed = parseDslSourceReference(source);
       if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
           parsed.reference.postfix?.length) return [];
       const id = pointOwners.exactPoint(parsed.reference.path);
@@ -231,10 +233,7 @@ const moduleBezierAngleTargets = (
       fixedPointIds[ordinal] = id;
       continue;
     }
-    const span = { start: field.valueStart + arg.valueSpan.start, end: field.valueStart + arg.valueSpan.end };
-    const physicalSpan = physicalSpanForLogicalRange(authored.sourceMap, logical, span);
-    if (!physicalSpan) return [];
-    markers.push({ field: "bezierAngle", index: ordinal, geometryInterface: "point", span, physicalSpan });
+    markers.push({ field: "bezierAngle", index: ordinal, geometryInterface: "point", span:logicalSpan, physicalSpan });
   }
   if (!markers.length) return [];
   const { allowedPointIds } = pointOwners;
@@ -498,13 +497,14 @@ const resolveExampleSegmentEnd = (
 
 /** One fixed ordinary point in exactly the authored owner's innermost static
  * Group (or root/Example itself). The marker already proved the call shape. */
-const coordinateMeasurementFixedPoint = (root: ModuleRuntimeDocument, index: number,
+const coordinateMeasurementFixedPoint = (authored:ParseDslResult,root: ModuleRuntimeDocument, index: number,
   statement: Extract<DslStatement, { kind: "element" }>, slot: GraphUnassignedReferenceTarget,
   builtin?: "distance"): string | undefined => {
-  const axis = statement.attrs.find(attr => attr.key === slot.label);
-  const operands = axis && scanMeasurementGeometryOperands(axis.value, builtin);
-  const fixed = operands && operands.find(operand => operand.ordinal !== slot.structuredSlot?.index);
-  const parsed = fixed && parseDslSourceReference(fixed.arg.value);
+  const calls=geometryMeasurementSourcesInStatement(authored,statement).filter(call=>call.site.kind==="parameter"&&
+    call.site.label===slot.label&&call.builtin===(builtin??"angle")&&!call.dynamic&&
+    call.callSpan.start===call.site.span.start&&call.callSpan.end===call.site.span.end);
+  const fixed=calls.length===1?calls[0]!.slots.find(operand=>operand.ordinal!==slot.structuredSlot?.index):undefined;
+  const parsed = fixed && parseDslSourceReference(fixed.source);
   const resolved = parsed?.kind === "valid" && resolveSourceLexicalPath(root.sourceLexicalNamespace, index, parsed.reference.path);
   if (!resolved || resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry") return;
   const point = resolved.declaration.statement;
@@ -540,7 +540,7 @@ export const resolveGraphUnassignedReferences = (
   if (coordinateDistance) {
     if (!root || !context.graph.dependencyFingerprints.size || slots.length !== 1 || statement.kind !== "element" ||
         (owner?.kind !== "file" && owner?.kind !== "example")) return [];
-    coordinateDistanceFixedPointId = coordinateMeasurementFixedPoint(root, index, statement, slots[0]!, "distance");
+    coordinateDistanceFixedPointId = coordinateMeasurementFixedPoint(authored,root, index, statement, slots[0]!, "distance");
     if (!coordinateDistanceFixedPointId) return [];
     if (owner.kind === "file") {
       let parent = statement.enclosing;
@@ -563,7 +563,7 @@ export const resolveGraphUnassignedReferences = (
   let coordinateAngleFixedPointId: string | undefined;
   if (coordinateAngle) {
     if (exampleOnly || !context.graph.dependencyFingerprints.size || statement.kind !== "element") return [];
-    coordinateAngleFixedPointId = coordinateMeasurementFixedPoint(root, index, statement, slots[0]!);
+    coordinateAngleFixedPointId = coordinateMeasurementFixedPoint(authored,root, index, statement, slots[0]!);
     if (!coordinateAngleFixedPointId) return [];
   }
   if (coordinateDistance && exampleOnly) return [];

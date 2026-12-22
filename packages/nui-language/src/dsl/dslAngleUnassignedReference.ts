@@ -3,7 +3,7 @@ import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } fro
 import { analyzeTypedDeclarations } from "../scalars/typedDeclarationAnalysis";
 import { compileNumericBindings } from "../scalars/numericBindingCompiler";
 import { parsePropertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
-import { isUnassignedScalarGeometryName, scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
+import { geometryMeasurementSourcesInStatement, isUnassignedScalarGeometryName, scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 export { isUnassignedScalarGeometryName } from "./dslScalarGeometryCall";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
 import type { DslStatement, ParseDslResult } from "./dslTypes";
@@ -53,8 +53,15 @@ export const projectScalarGeometryUnassignedReference = (
   if (declarations.length !== 1) return;
   const { index, expression, span: initial, coordinate } = declarations[0]!;
   const item = authored.statements[index]!;
-  const operands = scanMeasurementGeometryOperands(expression);
-  if (!initial || !operands) return;
+  // Keep the existing lexical/closure restrictions, but obtain numeric
+  // parameter roles from the canonical expression AST. A nested call is
+  // the same typed call site as a whole parameter expression.
+  const parameterCalls=coordinate?geometryMeasurementSourcesInStatement(authored,item).filter(call=>
+    call.site.kind==="parameter"&&call.site.span.start===initial?.start&&call.site.span.end===initial?.end&&
+    !call.dynamic&&call.slots.some(slot=>slot.source===marker)):[];
+  const parameterCall=parameterCalls.length===1?parameterCalls[0]:undefined;
+  const operands = coordinate?undefined:scanMeasurementGeometryOperands(expression);
+  if (!initial || (coordinate?!parameterCall||parameterCall.slots.filter(slot=>slot.source===marker).length!==expression.split(marker).length-1:!operands)) return;
   if (savedImports && (!context || !root || !isSavedRootAngleMarkerOwner(item))) return;
   if (coordinate && (item.kind !== "element" || item.category !== "point" || item.exported ||
       item.extractPart || item.attrs.length !== 2 || new Set(item.attrs.map(attr => attr.key)).size !== 2 ||
@@ -62,11 +69,16 @@ export const projectScalarGeometryUnassignedReference = (
         !/^[-+]?\d+(?:\.\d+)?$/u.test(attr.value)))) return;
   const slots: GraphUnassignedReferenceTarget[] = [];
   const retainedOperands = new Set<number>();
-  for (const operand of operands) {
-    const { arg, ordinal, geometryInterface } = operand;
-    if (arg.value !== marker) {
-      if (!isUnassignedScalarGeometryName(arg.value)) return;
-      const reference = parseDslSourceReference(arg.value);
+  const authoredSlots=parameterCall?parameterCall.slots.map(slot=>({
+    source:slot.source,ordinal:slot.ordinal,geometryInterface:slot.geometryInterface,sourceSlot:slot,
+    label:parameterCall.builtin==="pathDistance"?["path","point1","point2"][slot.ordinal]!:`${parameterCall.builtin} ${slot.ordinal+1}`
+  })):(operands??[]).map(operand=>({source:operand.arg.value,ordinal:operand.ordinal,geometryInterface:operand.geometryInterface,
+    sourceSlot:scalarGeometryCallOperandSlot(authored,item,initial,expression,operand),label:operand.arg.key??`angle ${operand.ordinal+1}`}));
+  for (const operand of authoredSlots) {
+    const { source, ordinal, geometryInterface,sourceSlot,label } = operand;
+    if (source !== marker) {
+      if (!isUnassignedScalarGeometryName(source)) return;
+      const reference = parseDslSourceReference(source);
       if (reference.kind !== "valid") return;
       const resolution = resolveSourceLexicalPath(namespace, index, reference.reference.path);
       if (resolution.kind !== "resolved" || resolution.declaration.statement.kind !== "element" ||
@@ -76,9 +88,8 @@ export const projectScalarGeometryUnassignedReference = (
       retainedOperands.add(resolution.declaration.statementIndex);
       continue;
     }
-    const sourceSlot = scalarGeometryCallOperandSlot(authored, item, initial, expression, operand);
     if (!sourceSlot) return;
-    slots.push({ label: arg.key ?? `angle ${ordinal + 1}`, ...sourceSlot, structuredSlot: { index: ordinal } });
+    slots.push({ label, ...sourceSlot, structuredSlot: { index: ordinal } });
   }
   if (!slots.length || (savedImports && (slots.length !== 1 || authored.unassignedReferenceStatementIndexes?.length))) return;
   const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>([[index, slots]]);

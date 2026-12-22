@@ -173,6 +173,8 @@ export type ScalarExpressionParserOptions = {
   readonly allowPointOffsetPair?: boolean;
   readonly allowLocalArgumentReference?: boolean;
   readonly rolePostfix?: boolean;
+  /** Only a non-evaluated Source authoring query may accept explicit Pick markers. */
+  readonly referencePickAuthoringMarkers?: boolean;
 };
 
 class Parser {
@@ -800,7 +802,7 @@ export const parseScalarExpression = (
   span: ScalarSpan,
   options: ScalarExpressionParserOptions = {}
 ): ScalarExpressionParseResult => {
-  const tokenized = tokenizeScalarExpression(source, span, { rolePostfix: options.rolePostfix });
+  const tokenized = tokenizeScalarExpression(source, span, { rolePostfix: options.rolePostfix,referencePickAuthoringMarkers:options.referencePickAuthoringMarkers });
   if (tokenized.error) {
     const { code, span: errorSpan, message } = tokenized.error;
     return { ast: null, diagnostics: [{ code, span: errorSpan, message }] };

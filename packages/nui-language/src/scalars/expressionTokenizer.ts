@@ -14,6 +14,7 @@ import {
   isDslReferencePropertyBoundary,
   parseDslSourceReferenceAt,
   readDslReferenceRolePostfix,
+  UNASSIGNED_GEOMETRY_REFERENCE_TOKEN,
   type DslReferencePostfix,
   type DslSourceReference
 } from "../dsl/dslReferenceTokens";
@@ -166,7 +167,7 @@ const isNonCallableValueTail = (token: ScalarExpressionToken | undefined): boole
 export const tokenizeScalarExpression = (
   source: string,
   span: ScalarSpan,
-  options: { rolePostfix?: boolean } = {}
+  options: { rolePostfix?: boolean; referencePickAuthoringMarkers?: boolean } = {}
 ): ScalarExpressionTokenizeResult => {
   const tokens: ScalarExpressionToken[] = [];
   const end = Math.min(span.end, source.length);
@@ -177,6 +178,17 @@ export const tokenizeScalarExpression = (
     const char = source[index];
     if (isWhitespace(char)) {
       index += 1;
+      continue;
+    }
+
+    // Only the Source authoring-slot query opts into this token. Keep the
+    // exact marker as its own reference spelling; no fake identifier or
+    // different source offsets enter the formal parser or evaluator.
+    const pickMarker=UNASSIGNED_GEOMETRY_REFERENCE_TOKEN;
+    if(options.referencePickAuthoringMarkers&&index+pickMarker.length<=end&&source.startsWith(pickMarker,index)){
+      const span={start:index,end:index+pickMarker.length};
+      tokens.push({kind:"reference",name:pickMarker,nameSpan:span,span});
+      index=span.end;
       continue;
     }
 

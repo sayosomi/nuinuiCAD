@@ -1,9 +1,9 @@
-import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementContinuingDraftReleaseMatches } from "../../src/vscode/referencePickMeasurementReceipt";
+import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
 import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable, sharedTextAnchorSlotFor } from "../../src/vscode/referencePickSharedTextAnchor";
-import { atan2Degrees360, isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
+import { isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
 import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
@@ -35,7 +35,7 @@ import {
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,
   wholeMeasurementDraftSourceFor,
-  wholeMeasurementSourceOwnerFor,
+  wholeMeasurementSourceOwnerFor,measurementSourceOwnersFor,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   sourceOwnerForRuntimeElementId,
   transformationStageKey,
   type DslRenameRejection,
@@ -2158,8 +2158,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!compiled || !isLastGoodDslDocument(compiled) || artifact?.source !== graph.rootSource || !edit.replacement) return false;
     const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
       semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
-    if (!target || target.range.from !== edit.range.from || target.range.to !== edit.range.to ||
-        !wholeMeasurementCheckedSourceAtTarget(compiled,target)) return false;
+    if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to)return false;
+    const parameterSource=parameterMeasurementCheckedSourceAtTarget(compiled,target);
+    if(!parameterSource&&!wholeMeasurementCheckedSourceAtTarget(compiled,target))return false;
     const state = this.diagnosticsStateFor(document);
     if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
         !await this.isSavedGraphSnapshotCurrent(document,state.snapshot) || !current.isCurrent()) return false;
@@ -2171,13 +2172,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     try {
       const oldEvaluation = await evaluate(before);
       if (!current.isCurrent()) return false;
-      const oldReceipt = measurementExecutionReceiptFor(compiled,target.sourceAnchor.statementIndex,before,oldEvaluation);
-      if (!oldReceipt) return false;
-      const candidates = referencePickCandidates({ compiled, evaluation: oldEvaluation, target,
-        excludeCyclicSourceReferences: true, stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles });
-      const proposals = [...measurementReplacementProposals(compiled,oldReceipt,target,before,oldEvaluation,candidates).values()]
-        .filter(proposal => proposal.replacement === edit.replacement);
-      if (proposals.length !== 1) return false;
+      const candidates=referencePickCandidates({compiled,evaluation:oldEvaluation,target,
+        excludeCyclicSourceReferences:true,stagedAuthoredMembers:compiled.stagedRootScalarReferenceRoles});
+      const parameter=parameterSource&&measurementParameterExecutionReceiptFor(compiled,parameterSource.source,before,oldEvaluation);
+      const scalar=!parameterSource&&measurementExecutionReceiptFor(compiled,target.sourceAnchor.statementIndex,before,oldEvaluation);
+      if(!parameter&&!scalar)return false;
+      const parameterProposals=parameter?[...measurementParameterReplacementProposals(compiled,parameter,target,before,oldEvaluation,candidates).values()]
+        .filter(proposal=>proposal.replacement===edit.replacement):[];
+      const scalarProposals=scalar?[...measurementReplacementProposals(compiled,scalar,target,before,oldEvaluation,candidates).values()]
+        .filter(proposal=>proposal.replacement===edit.replacement):[];
+      if(parameterProposals.length+scalarProposals.length!==1)return false;
       const rebuild = savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
       const text = graph.rootSource.normalizedSource;
       const next = await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
@@ -2188,10 +2192,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const after = prepare(completed);
       if (!after.rustEligible) return false;
       const nextEvaluation = await evaluate(after);
-      const receipt = measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,nextEvaluation);
-      return !!receipt && measurementReplacementMatches(oldReceipt,proposals[0]!,receipt) &&
-        measurementRetainedEvaluationMatches(compiled,oldReceipt,before,oldEvaluation,completed,receipt,after,nextEvaluation,isDeepStrictEqual) &&
-        current.isCurrent() && await this.isSavedGraphSnapshotCurrent(document,state.snapshot) && current.isCurrent();
+      let accepted=false;
+      if(parameter&&parameter.source.site.kind==="parameter"){
+        const parameterKey=parameter.source.site.parameterKey;
+        const index=completed.statementMap.statementIndexByStatementId?.get(parameter.source.sourceAnchor.statementId);
+        const sources=index===undefined?[]:measurementSourceOwnersFor(completed,index).filter(source=>
+          source.site.kind==="parameter"&&source.site.parameterKey===parameterKey&&source.callOrdinal===parameter.source.callOrdinal);
+        const receipt=sources.length===1?measurementParameterExecutionReceiptFor(completed,sources[0]!,after,nextEvaluation):null;
+        accepted=!!receipt&&measurementParameterReplacementMatches(parameter,parameterProposals[0]!,receipt)&&
+          measurementParameterRetainedEvaluationMatches(compiled,parameter,before,oldEvaluation,completed,receipt,after,nextEvaluation,isDeepStrictEqual);
+      }else if(scalar){
+        const receipt=measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,nextEvaluation);
+        accepted=!!receipt&&measurementReplacementMatches(scalar,scalarProposals[0]!,receipt)&&
+          measurementRetainedEvaluationMatches(compiled,scalar,before,oldEvaluation,completed,receipt,after,nextEvaluation,isDeepStrictEqual);
+      }
+      return accepted&&current.isCurrent()&&await this.isSavedGraphSnapshotCurrent(document,state.snapshot)&&current.isCurrent();
     } catch { return false; }
   }
 
@@ -2280,15 +2295,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const openingSlot = targets.get(target.sourceAnchor.statementIndex)?.find(slot =>
       slot.range.from === edit.range.from && slot.range.to === edit.range.to);
     const bezierDraft = beforeDraft.moduleBezierAngle;
-    const bezierProof = openingSlot?.moduleBezierAngle;
+    const parameterDraft=parameterMeasurementDraftSourceAtTarget(compiled,target);
+    const bezierProof=parameterDraft?.proof;
     let bezierOperands: Partial<Record<number, string>> | undefined;
     if (bezierDraft || bezierProof) {
       if (!bezierDraft || !bezierProof || bezierDraft.proof !== bezierProof ||
           bezierProof.ownerStatementId !== target.sourceAnchor.statementId ||
           !isUnassignedScalarGeometryName(edit.replacement)) return false;
       const namespace = compiled.sourceLexicalNamespace;
-      const ordinal = openingSlot?.structuredSlot?.index;
-      if (!namespace || (ordinal !== 0 && ordinal !== 1) || bezierProof.fixedPointIds[ordinal]) return false;
+      const selectedSlot=parameterDraft?.source.slots.find(slot=>slot.target.range.from===target.range.from&&slot.target.range.to===target.range.to);
+      const ordinal=selectedSlot?.ordinal;
+      if(!namespace||(ordinal!==0&&ordinal!==1)||
+         (selectedSlot?.state==="hole"?!!bezierProof.fixedPointIds[ordinal]:!bezierProof.fixedPointIds[ordinal]))return false;
       const selected = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex,
         { absolute: false, segments: [edit.replacement] });
       if (selected.kind !== "resolved" || selected.declaration.kind !== "geometry" ||
@@ -2299,6 +2317,16 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const sharedPoint = sharedTextSlot ? sharedTextAnchorPointOwner(compiled, target, edit.replacement) : null;
     if (sharedTextSlot && (!sharedPoint || targets.size !== 1 || beforeDraft.excludedStatementIds.size !== 1 ||
         !beforeDraft.excludedStatementIds.has(target.sourceAnchor.statementId))) return false;
+    // The legacy root coordinate projection still omits its receiver. Its
+    // canonical parameter call, not the historical finite-point admission,
+    // must own the selected physical slot and eventual native publication.
+    const legacyParameterDraft = beforeDraft.missingScalarGeometryCoordinateId
+      ? measurementSourceOwnersFor(compiled,target.sourceAnchor.statementIndex).filter(source=>
+          source.site.kind==="parameter"&&source.slots.some(slot=>slot.state==="hole"&&
+            slot.target.range.from===target.range.from&&slot.target.range.to===target.range.to))
+      : [];
+    if(beforeDraft.missingScalarGeometryCoordinateId&&legacyParameterDraft.length!==1)return false;
+    const coordinateDraftSource=legacyParameterDraft[0];
     const bindingOwner = beforeDraft.missingScalarGeometryOwnerStatementId;
     if ((beforeDraft.missingScalarGeometryBindingId || beforeDraft.missingScalarGeometryCoordinateId) &&
         (!bindingOwner || bindingOwner === target.sourceAnchor.statementId) &&
@@ -2345,6 +2373,21 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           !isDeepStrictEqual(partial.proof.fixedPointIds, bezierOperands) ||
           !isDeepStrictEqual(partial.pointOwnerIds, bezierDraft?.pointOwnerIds) ||
           !isDeepStrictEqual(completed.unassignedReferenceDraft?.excludedStatementIds, beforeDraft.excludedStatementIds)) return false;
+    }
+    if(coordinateDraftSource && remaining.length){
+      const nextDraft=completed.unassignedReferenceDraft;
+      const nextIndex=completed.statementMap?.statementIndexByStatementId?.get(target.sourceAnchor.statementId);
+      const selected=coordinateDraftSource.slots.find(slot=>
+        slot.target.range.from===target.range.from&&slot.target.range.to===target.range.to);
+      const nextSources=nextIndex===undefined?[]:measurementSourceOwnersFor(completed,nextIndex).filter(source=>
+        source.site.kind==="parameter"&&coordinateDraftSource.site.kind==="parameter"&&
+        source.site.parameterKey===coordinateDraftSource.site.parameterKey&&source.builtin===coordinateDraftSource.builtin&&
+        source.callOrdinal===coordinateDraftSource.callOrdinal);
+      const nextSource=nextSources[0];
+      if(!selected||!nextDraft||nextDraft.missingScalarGeometryCoordinateId!==beforeDraft.missingScalarGeometryCoordinateId||
+         !isDeepStrictEqual(nextDraft.excludedStatementIds,beforeDraft.excludedStatementIds)||nextSources.length!==1||
+         coordinateDraftSource.slots.some(slot=>nextSource?.slots.find(next=>next.ordinal===slot.ordinal)?.source!==
+           (slot===selected?edit.replacement:slot.source)))return false;
     }
     const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
     if (!isLastGoodDslDocument(execution)) return false;
@@ -2522,7 +2565,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (!enclosing || execution.statements[enclosing.statementIndex]?.kind !== "example" ||
           execution.statementMap.statementIdByStatementIndex?.get(enclosing.statementIndex) !== authoredExampleId) return false;
     }
-    const exampleInstances = openingSlot?.exampleInstanceIds ? new Set(openingSlot.exampleInstanceIds) : undefined;
+    const occurrenceSlot=openingSlot??(parameterDraft?targets.get(target.sourceAnchor.statementIndex)?.[0]:undefined);
+    const exampleInstances=occurrenceSlot?.exampleInstanceIds?new Set(occurrenceSlot.exampleInstanceIds):undefined;
     const admittedModuleStage = beforeDraft.moduleStagePoint;
     const moduleStage = admittedModuleStage?.ownerStatementId === target.sourceAnchor.statementId ? admittedModuleStage : undefined;
     const releasesModuleMovement = moduleStage && moduleStage.operation.kind !== "extend";
@@ -2580,7 +2624,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (bezierProof && scalarBody?.has(id) && statement.kind === "typedDeclaration") {
         const context = execution.moduleRuntimeContext;
         const rootDocument = context?.documentFor(next.rootDocumentId);
-        const instanceId = openingSlot?.exampleInstanceIds?.[0];
+        const instanceId = occurrenceSlot?.exampleInstanceIds?.[0];
         const instance = instanceId && rootDocument?.moduleSemanticAnalysis.instancesByStatementId.get(instanceId);
         const definition = rootDocument?.moduleSemanticAnalysis.definitionsByStatementId.get(bezierProof.definitionId);
         // This slice may withhold read-only locals as well as drawables. For
@@ -2790,9 +2834,10 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       ? beforeDraft.missingScalarGeometryCoordinateId : undefined);
     if (!completedPartElements.length && !completedTextLabels.length && !releasedDrawables.size &&
         !stagePhase && !moduleStage && !completingScalarGeometry && !continuingMeasurement && !completingCoordinate && !releasedNumbers.size) {
-      if (!bezierProof) return true;
-      const exact = () => current.isCurrent() && valid();
-      return remaining.length === 1 && exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
+      if (!bezierProof&&!coordinateDraftSource) return true;
+      // A partially filled parameter is still withheld. Do not accept the
+      // changed source operand until both exact private native frames agree.
+      if(!remaining.length)return false;
     }
     const executionContext = execution.moduleRuntimeContext;
     const evaluationGraph = executionContext?.graph;
@@ -2813,6 +2858,23 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!prepared.rustEligible) return false;
     try {
       const evaluated = await evaluateFinalDraft(prepared);
+      const previousEvaluationForRelease=async()=>{
+        if(!isLastGoodDslDocument(beforeDraft.compiled))return null;
+        const initial=prepareRustEvaluation(beforeDraft.compiled.document.elements,buildEvaluationOptions({
+          compiledDocument:beforeDraft.compiled,evaluationLimitIndex:beforeDraft.compiled.document.evaluationLimitIndex}));
+        return initial.rustEligible?await evaluateFinalDraft(initial):null;
+      };
+      if((bezierProof||coordinateDraftSource)&&remaining.length){
+        const previous=await previousEvaluationForRelease();
+        const exact=()=>current.isCurrent()&&valid();
+        return !!previous&&measurementDraftRetainedRuntimeMatches(previous,evaluated,isDeepStrictEqual)&&
+          exact()&&await this.savedGraphSourcesCurrent(graph,exact)&&exact();
+      }
+      if(bezierProof||measuredCoordinate||coordinateDraftSource){
+        const previous=await previousEvaluationForRelease();
+        if(!previous||!measurementReleasedDraftPublicationsMatch(beforeDraft.compiled,beforeDraft.excludedStatementIds,previous,
+          execution,completed.unassignedReferenceDraft?.excludedStatementIds??new Set<string>(),prepared,evaluated,isDeepStrictEqual))return false;
+      }
       if (savedStageBefore && stagePhase) {
         const header = stagePhase.headerCandidate;
         const preview = beforeDraft.compiled;
@@ -2986,7 +3048,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           compiledDocument:beforeDraft.compiled,evaluationLimitIndex:beforeDraft.compiled.document.evaluationLimitIndex}));
         if(!previous.rustEligible)return false;
         const previousEvaluation=await evaluateFinalDraft(previous);
-        if(!measurementContinuingDraftReleaseMatches(beforeDraft.compiled,beforeDraft.excludedStatementIds,previousEvaluation,
+        if(!measurementReleasedDraftPublicationsMatch(beforeDraft.compiled,beforeDraft.excludedStatementIds,previousEvaluation,
           execution,completed.unassignedReferenceDraft.excludedStatementIds,prepared,evaluated,isDeepStrictEqual))return false;
       }
       if (completingScalarGeometry) {
@@ -3012,62 +3074,40 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
               point[axis] !== selected[propertyKey] || point[fixedAxis] !== fixed) return false;
         }
       }
-      if (measuredCoordinate) {
-        const from = evaluated.computedGeometry.get(measuredCoordinate.fromId);
-        const to = evaluated.computedGeometry.get(measuredCoordinate.toId);
-        const point = evaluated.computedGeometry.get(measuredCoordinate.receiverId);
-        if (from?.kind !== "point" || to?.kind !== "point" || point?.kind !== "point" ||
-            ![from.x, from.y, to.x, to.y].every(Number.isFinite) ||
-            point[measuredCoordinate.fixedAxis] !== measuredCoordinate.fixed) return false;
-        const value = coordinateBuiltin === "distance" ? Math.hypot(to.x - from.x, to.y - from.y) :
-          atan2Degrees360(to.y - from.y, to.x - from.x);
-        const difference = Math.abs(point[measuredCoordinate.axis] - value);
-        // The Rust and JavaScript hypot implementations can differ by a few
-        // representable steps. A fixed decimal bound would reject a correct
-        // large distance while permitting much larger relative errors at small
-        // scales. Retain the established absolute bound for angle.
-        const tolerance = coordinateBuiltin === "distance"
-          ? value === 0 ? 0 : Math.max(Number.MIN_VALUE, Math.abs(value) * Number.EPSILON * 4)
-          : 1e-10;
-        if (!Number.isFinite(difference) || difference > tolerance) return false;
-      }
-      if (bezierProof && remaining.length === 0) {
-        const definition = execution.moduleSemanticAnalysis?.definitionsByStatementId.get(bezierProof.definitionId);
-        const body = definition?.bodyStatements.find(row => row.statementId === bezierProof.ownerStatementId);
-        if (!body || exampleInstances?.size !== 1 || !bezierOperands || evaluated.errors.length ||
-            evaluated.geometryValueErrors?.length || !enabled || !observed) return false;
-        const sites = body.scalarExpressions.filter(site => site.parameterKey === bezierProof.parameterKey);
-        const expr = sites.length === 1 ? sites[0]?.expression : undefined;
-        if (expr?.ast.kind !== "call" || expr.ast.name !== "angle" || expr.type?.kind !== "number" ||
-            expr.geometryBuiltinArguments.length !== 2) return false;
-        const runtime = (id: string) => {
-          const matches = [...(execution.moduleMaterialization?.originByRuntimeElementId ?? [])].filter(([eid, origin]) =>
-            origin.kind === "moduleBody" && origin.sourceDocumentId === next.rootDocumentId &&
-            origin.sourceStatementId === id && referencePickDraftExampleOccurrenceMatches(execution, eid, exampleInstances));
-          const runtimeId = matches.length === 1 ? matches[0]?.[0] : undefined;
-          return runtimeId && observed.has(runtimeId) && enabled.has(runtimeId) ? runtimeId : undefined;
-        };
-        const points = [0, 1].map(ordinal => {
-          const pointId = bezierOperands?.[ordinal];
-          const arg = expr.geometryBuiltinArguments.find(a => a.argumentIndex === ordinal);
-          const ref = arg?.reference, point = ref?.target;
-          if (!pointId || arg?.builtinName !== "angle" || arg.expectedGeometryType !== "point" || arg.endpointKey ||
-              ref?.resolution !== "resolved" || point?.kind !== "sourceGeometry" || point.category !== "point" ||
-              point.pointKey || point.statementId !== pointId || point.identity?.localIdentity !== pointId ||
-              point.identity.documentId !== next.rootDocumentId ||
-              execution.statementMap.statementIdByStatementIndex?.get(point.statementIndex) !== pointId ||
-              point.stagePath?.length !== 1 || point.stagePath[0] !== "final") return;
-          const elementId = runtime(pointId);
-          return elementId ? evaluated.computedGeometry.get(elementId) : undefined;
-        });
-        const [a, b] = points;
-        const curveId = runtime(bezierProof.ownerStatementId);
-        const curve = curveId ? evaluated.computedGeometry.get(curveId) : undefined;
-        if (a?.kind !== "point" || b?.kind !== "point" || curve?.kind !== "bezierCurve" ||
-            ![a.x, a.y, b.x, b.y].every(Number.isFinite)) return false;
-        const expected = atan2Degrees360(b.y - a.y, b.x - a.x);
-        const difference = Math.abs(curve[bezierProof.parameterKey] - expected);
-        if (!Number.isFinite(difference) || difference > 1e-10) return false;
+      if (measuredCoordinate || bezierProof || coordinateDraftSource) {
+        const ownerId=bezierProof?.ownerStatementId??target.sourceAnchor.statementId;
+        const index=execution.statementMap.statementIndexByStatementId?.get(ownerId);
+        if(index===undefined||!enabled||!observed)return false;
+        const parameterKey=bezierProof?.parameterKey??measuredCoordinate?.axis??
+          (coordinateDraftSource?.site.kind==="parameter"?coordinateDraftSource.site.parameterKey:undefined);
+        const builtin=bezierProof?"angle":coordinateBuiltin??coordinateDraftSource?.builtin;
+        const sources=measurementSourceOwnersFor(execution,index).filter(source=>
+          source.site.kind==="parameter"&&source.site.parameterKey===parameterKey&&source.builtin===builtin&&
+          (coordinateDraftSource||parameterDraft?source.callOrdinal===(coordinateDraftSource??parameterDraft?.source)?.callOrdinal:
+            source.callSpan.start===source.expressionSpan.start&&source.callSpan.end===source.expressionSpan.end));
+        if(sources.length!==1)return false;
+        const receipt=measurementParameterExecutionReceiptFor(execution,sources[0]!,prepared,evaluated);
+        if(!receipt||receipt.occurrences.length!==1)return false;
+        const row=receipt.occurrences[0]!;
+        if(bezierProof){
+          if(exampleInstances?.size!==1||!bezierOperands||receipt.definitionId!==bezierProof.definitionId||
+             row.sourceInstancePath.length!==1||!exampleInstances.has(row.sourceInstancePath[0]!)||
+             row.operands.some(operand=>operand.sourceStatementId!==bezierOperands?.[operand.ordinal]||
+               operand.runtimeTarget.pointKey!==undefined||operand.runtimeTarget.stagePath?.length!==1||
+               operand.runtimeTarget.stagePath[0]!=="final"))return false;
+        }else if(coordinateDraftSource){
+          const beforeSlot=coordinateDraftSource.slots.find(slot=>
+            slot.target.range.from===target.range.from&&slot.target.range.to===target.range.to);
+          const nextSlot=sources[0]!.slots.find(slot=>slot.ordinal===beforeSlot?.ordinal);
+          if(receipt.definitionId||row.elementId!==beforeDraft.missingScalarGeometryCoordinateId||
+             nextSlot?.source!==edit.replacement||coordinateDraftSource.slots.some(slot=>
+               slot!==beforeSlot&&sources[0]!.slots.find(next=>next.ordinal===slot.ordinal)?.source!==slot.source))return false;
+        }else if(measuredCoordinate){
+          const point=evaluated.computedGeometry.get(measuredCoordinate.receiverId);
+          if(receipt.definitionId||row.elementId!==measuredCoordinate.receiverId||point?.kind!=="point"||
+             point[measuredCoordinate.fixedAxis]!==measuredCoordinate.fixed||
+             row.operands.some(operand=>operand.runtimeTarget.statementId!==(operand.ordinal===0?measuredCoordinate.fromId:measuredCoordinate.toId)))return false;
+        }
       }
       const exact = () => current.isCurrent() && valid();
       return Boolean(enabled && observed &&

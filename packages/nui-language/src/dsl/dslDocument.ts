@@ -114,6 +114,7 @@ import {
 } from "./dslUnassignedReferenceProjection";
 import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenceProjection";
 import { isSavedRootAngleMarkerOwner, projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
+import { geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
 import { measurementDraftSourceFor } from "./dslMeasurementDraftSource";
@@ -1266,9 +1267,11 @@ const compileDslDocumentInternal = (
       return !!proof&&!proof.definitionId;
     });
   const markedCoordinate = authored.statements.findIndex(item => {
-    if (item.kind !== "element" || item.construction !== "coordinate" || !item.attrs.some(attr =>
-      (attr.key === "x" || attr.key === "y") && /^(?:angle|pathDistance)\s*\(/u.test(attr.value) &&
-      attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return false;
+    if (item.kind !== "element" || item.construction !== "coordinate" ||
+      !item.attrs.some(attr=>attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))||
+      !geometryMeasurementSourcesInStatement(authored,item).some(call=>call.site.kind==="parameter"&&
+        (call.site.parameterKey==="x"||call.site.parameterKey==="y")&&!call.dynamic&&
+        call.slots.some(slot=>slot.source===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return false;
     for (let parent = item.enclosing; parent;) {
       const owner = authored.statements[parent.statementIndex];
       if (parent.branch !== "then" || owner?.kind !== "group") return false;

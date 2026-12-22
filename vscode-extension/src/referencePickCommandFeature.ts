@@ -30,7 +30,7 @@ import {
 import {
   isCompletedSavedExternalPointArgumentPickTarget,
   wholeMeasurementCheckedSourceAtTarget,
-  wholeMeasurementDraftSourceAtTarget,
+  wholeMeasurementDraftSourceAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   queryDslReferencePickTarget,
   queryDslReferencePickTargetResolution,
   type DslReferencePickTarget,
@@ -1301,9 +1301,9 @@ export const registerVscodeReferencePickFeature = ({
     const completedSavedGraphPick = !!(graphSemantic && freshTarget && expected &&
       isCompletedSavedExternalPointArgumentPickTarget(graphSemantic.compiled, freshTarget));
     const measurementPick = !!(graphSemantic && freshTarget && expected &&
-      wholeMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget));
+      (wholeMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)||parameterMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget)));
     const measurementDraftPick = !!(graphSemantic && freshTarget && expected &&
-      wholeMeasurementDraftSourceAtTarget(graphSemantic.compiled,freshTarget));
+      (wholeMeasurementDraftSourceAtTarget(graphSemantic.compiled,freshTarget)||parameterMeasurementDraftSourceAtTarget(graphSemantic.compiled,freshTarget)));
     let hasSavedForwardedPointCandidate = false;
     if ((partialRepair || graphDraftPick || completedSavedGraphPick || measurementPick) && !current.endpoint.verifyPreparedGraph) {
       clearActive(false);
