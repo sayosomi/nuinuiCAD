@@ -98,8 +98,12 @@ export const staticSegmentMoveConfirmation = (canvas: readonly StaticSegmentCanv
   // fully qualified names or exact local instance lists.
   const affected = new Map<string,string>();
   const labels = new Map<string,string>();
-  let complete = rows.every(row=>row.instances.length>0);
-  for(const row of rows) for(const instance of row.instances){
+  const affectedByRow = rows.map(row => row.instances.length ? row.instances
+    : [row.moved, ...row.others].map(figure => figure.relative
+      ? {id:figure.relative.instanceId,label:figure.relative.instanceLabel} : null));
+  let complete = affectedByRow.every(instances=>instances.length>0 && instances.every(instance=>instance!==null));
+  for(const instances of affectedByRow) for(const instance of instances){
+    if (!instance) continue;
     const existingId=labels.get(instance.label);
     const existingLabel=affected.get(instance.id);
     if((existingId!==undefined&&existingId!==instance.id)||(existingLabel!==undefined&&existingLabel!==instance.label)) complete=false;

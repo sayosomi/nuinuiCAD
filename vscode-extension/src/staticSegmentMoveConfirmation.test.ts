@@ -62,6 +62,7 @@ describe("static segment order confirmation presentation",()=>{
     const pair={...row("One"),front:figure("Two","Rail")};
     const result=staticSegmentMoveConfirmation([pair],[],false);
     expect(result.message).toContain("The checked figures keep their shapes, positions and dimensions.");
+    expect(result.detail.startsWith("Affected instances: One, Two")).toBe(true);
     expect(result.detail).toContain("One › Travel behind Two › Rail");
     expect(result.detail).not.toContain("Instances:");
   });
