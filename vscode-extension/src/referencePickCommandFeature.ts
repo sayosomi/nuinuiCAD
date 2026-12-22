@@ -1047,6 +1047,7 @@ export const registerVscodeReferencePickFeature = ({
   isActiveFor: (document: vscode.TextDocument) => boolean;
   currentDraftDefinitionPickRequestFor: (document: vscode.TextDocument, panel: vscode.WebviewPanel) => number | undefined;
   currentDraftEscapeFor: (document: vscode.TextDocument) => (() => boolean) | null;
+  captureDraftDefinitionIdle: () => (() => boolean) | null;
 } => {
   // Temporary, read-only authority: the same genuinely started Pick, scope,
   // source and Canvas frame. Reopening any Pick retires the earlier receipt.
@@ -1732,6 +1733,13 @@ export const registerVscodeReferencePickFeature = ({
     currentDraftDefinitionPickRequestFor: (document, panel) => active?.editor.document === document &&
       active.endpoint.panel === panel && active.documentVersion === document.version &&
       !active.confirmClaimed && active.startedDraftCanvasFence?.() === true ? active.requestId : undefined,
+    captureDraftDefinitionIdle: () => {
+      // A real Pick allocates a monotonically increasing request ID. A new
+      // start followed by cancellation must not revive an old idle F12.
+      if (active !== null) return null;
+      const epoch = nextRequestId;
+      return () => active === null && nextRequestId === epoch;
+    },
     currentDraftEscapeFor: document => {
       const receipt = draftEscapeByDocument.get(document);
       return receipt?.() ? receipt : null;

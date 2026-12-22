@@ -3447,7 +3447,8 @@ describe("VS Code production document lifecycle", () => {
     publicExampleLocal?: true;
     exampleCopyProbe?: "private" | "point" | "line" | "other-owner" | "local-point" | "local-line" | "stale" | "stale-source" | "stale-selection" | "stale-focus" | "cancel";
     draftCopyProbe?: true;
-    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "private" | "chooser-cancel" | "pick-active" | "pick-active-segment" | "pick-active-stale" | "pick-active-saved" | "pick-active-read-focus" | "pick-active-read-viewport" | "pick-active-focus-superseded" | "pick-active-focus" | "pick-active-forged" | "pick-active-old-frame" | "pick-active-before-host-start" | "pick-active-retired" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "different-hole" | "cycle";
+    draftF12Probe?: "fresh" | "complete" | "saved" | "source" | "old-eval" | "forged" | "fresh-two" | "fresh-early-escape" | "private" | "chooser-cancel" | "pick-active" | "pick-active-segment" | "pick-active-stale" | "pick-active-saved" | "pick-active-read-focus" | "pick-active-read-viewport" | "pick-active-focus-superseded" | "pick-active-focus" | "pick-active-forged" | "pick-active-old-frame" | "pick-active-before-host-start" | "pick-active-retired" | "never-started" | "cancel-button" | "restart" | "stale-selection" | "hidden" | "focus" | "interposed" | "different-hole" | "cycle";
+    draftIdlePhase?: "never" | "cancel" | "restart-cancel";
   };
   const registeredCanvasCases: RegisteredCanvasCase[] = [
     ...(["segment", "bezier"] as const).flatMap(publicGeneratedPath => ([
@@ -3490,6 +3491,16 @@ describe("VS Code production document lifecycle", () => {
     })),
     ...(["fresh", "complete", "saved", "source", "old-eval", "forged", "fresh-two", "fresh-early-escape", "pick-active", "pick-active-segment", "pick-active-stale", "pick-active-saved", "pick-active-read-focus", "pick-active-read-viewport", "pick-active-focus-superseded", "pick-active-focus", "pick-active-forged", "pick-active-old-frame", "pick-active-before-host-start", "pick-active-retired", "never-started", "cancel-button", "restart", "stale-selection", "hidden", "focus", "different-hole", "cycle"] as const).map(draftF12Probe => ({
       name: `#2699 actual draft Rail ${draftF12Probe}`, draftF12Probe, imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
+    ...(["never", "cancel", "restart-cancel"] as const).map(draftIdlePhase => ({
+      name: `#2699 second Rail ${draftIdlePhase}`,
+      draftF12Probe: "fresh-two" as const, draftIdlePhase, imported: true,
+      generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
+    })),
+    ...(["saved", "source", "old-eval", "forged", "stale-selection", "hidden", "private", "focus", "interposed", "different-hole", "cycle"] as const).map(draftF12Probe => ({
+      name: `#2699 idle rejects ${draftF12Probe}`,
+      draftF12Probe, draftIdlePhase: "never" as const, imported: true,
       generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: []
     })),
     { name: "#1761 imported", publicMultiCopyProbe: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] },
@@ -3547,7 +3558,7 @@ describe("VS Code production document lifecycle", () => {
     { name: "#1843 generated exact alias F12", aliasRoot: true, imported: true, generated: true, identityOnly: false, localModule: false, rootOnly: false, expected: ["Mark[0]", "Mark[1]", "Mark[2]"] },
     { name: "#1843 ordinary exact alias F12", aliasRoot: true, imported: true, generated: false, identityOnly: false, localModule: false, rootOnly: false, expected: ["Root::Out", "G1::I::Out", "G2::I::Out"] }
   ];
-  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, auditPolar, expected }) => {
+  it.each(registeredCanvasCases)("real Canvas and registered Host copy: $name", async ({ imported, generated, identityOnly, rustBeforeGraph, localModule, rootOnly, overlapProbe, dirtyProbe, disposeProbe, graphReplacementProbe, aliasRoot, emptyCopyProbe, layerViewProbe, multiCopyProbe, publicMultiCopyProbe, snapshotProbe, snapshotMissingCaret, reuseInactiveDefinitionTab, f12LayerReceiptProbe, exampleCopyProbe, publicExampleCopy, publicEndpointProbe, publicGeneratedPath, generatedPathOutsideContract, publicExampleLocal, draftF12Probe, draftCopyProbe, draftIdlePhase, auditPolar, expected }) => {
     const folder = realpathSync(await mkdtemp(join(tmpdir(), "nui-1761-host-webview-")));
     const canonicalRootPath = join(folder, "root.nui");
     const aliasDirectory = join(folder, "opened-alias");
@@ -4923,7 +4934,7 @@ describe("VS Code production document lifecycle", () => {
             await vi.waitFor(() => expect(mocks.showTextDocument.mock.calls.length).toBeGreaterThan(focusRestorations));
             await settleDeliveredTransport();
           };
-          if (!formal && draftF12Probe !== "never-started") {
+          if (!formal && draftF12Probe !== "never-started" && draftIdlePhase !== "never") {
             if (draftF12Probe === "fresh-early-escape") {
               let startVerificationEntered = false;
               let releaseStart = () => {};
@@ -5130,8 +5141,8 @@ describe("VS Code production document lifecycle", () => {
               await dismissDraftPick(true);
               return;
             }
-            if (draftF12Probe !== "fresh-early-escape") await dismissDraftPick(draftF12Probe !== "cancel-button");
-            if (draftF12Probe === "restart") {
+            if (draftF12Probe !== "fresh-early-escape") await dismissDraftPick(draftF12Probe !== "cancel-button" && draftIdlePhase !== "cancel");
+            if (draftF12Probe === "restart" || draftIdlePhase === "restart-cancel") {
               await startDraftPick();
               await dismissDraftPick(false);
             }
@@ -5244,14 +5255,16 @@ describe("VS Code production document lifecycle", () => {
             expect(document.getText()).toBe(draftF12Probe === "source" ? changedSource : source);
             return;
           }
-          holdOrdinaryDefinitionResponse = !formal && !draftF12Probe.startsWith("fresh");
+          holdOrdinaryDefinitionResponse = !formal && !draftF12Probe.startsWith("fresh") &&
+            !["never-started", "cancel-button", "restart", "different-hole", "private"].includes(draftF12Probe);
           await vi.waitFor(() => expect(latestContextValueFor("nuinuiCAD.canvasHasSelection")).toBe(true));
+          const priorEvaluationRequests = toHost.filter(m => m.type === "rustEvaluationRequest").length;
+          const priorPickResults = toHost.filter(m => m.type === "referencePickResult").length;
           await act(async () => { expect(await nativeF12()).toBe("nuinuiCAD.goToSourceDefinition"); });
-          if (draftF12Probe === "never-started" || draftF12Probe === "cancel-button" ||
-              draftF12Probe === "restart" || draftF12Probe === "different-hole") {
+          if (draftF12Probe === "different-hole" || draftF12Probe === "private") {
             await settleDeliveredTransport();
             expect(toHost.some(m => m.type === "canvasSourceDefinitionShortcutProof")).toBe(true);
-            expect(toView.some(m => m.type === "canvasSourceDefinitionRequest")).toBe(false);
+            expect(toView.some(m => m.type === "canvasSourceDefinitionRequest")).toBe(true);
             expect(mocks.showTextDocument).not.toHaveBeenCalled();
             expect(editor.revealRange).not.toHaveBeenCalled();
             expect(editor.edit).not.toHaveBeenCalled();
@@ -5279,7 +5292,7 @@ describe("VS Code production document lifecycle", () => {
               sourceRevision: semantic.snapshot.graph.rootSource.sourceRevision,
               evaluationRequestId: expect.any(Number)
             });
-            if (draftF12Probe === "saved" || draftF12Probe === "focus") {
+            if (draftF12Probe === "saved" || draftF12Probe === "focus" || draftF12Probe === "interposed") {
               let entered = false;
               let resume = () => {};
               const pending = new Promise<void>(resolve => { resume = resolve; });
@@ -5293,6 +5306,15 @@ describe("VS Code production document lifecycle", () => {
                 const delivering = handle(response);
                 await vi.waitFor(() => expect(entered).toBe(true));
                 if (draftF12Probe === "saved") await writeFile(libraryPath, library + "// intervening saved bytes\n");
+                else if (draftF12Probe === "interposed") {
+                  await act(async () => { focusSource(); });
+                  await startDraftPick();
+                  await dismissDraftPick(false);
+                  await act(async () => { focusCanvas(); });
+                  await settleDeliveredTransport();
+                  mocks.showTextDocument.mockClear();
+                  editor.revealRange.mockClear();
+                }
                 else {
                   await act(async () => { focusSource(); focusCanvas(); });
                   await settleDeliveredTransport();
@@ -5339,6 +5361,9 @@ describe("VS Code production document lifecycle", () => {
               expect.objectContaining({start:document.positionAt(from),end:document.positionAt(from+4)}), expect.anything()
             ), {timeout:3000});
             expect(mocks.showTextDocument.mock.calls.map(([doc]) => doc)).toEqual([document]);
+            await settleDeliveredTransport();
+            expect(toHost.filter(m => m.type === "rustEvaluationRequest")).toHaveLength(priorEvaluationRequests);
+            expect(toHost.filter(m => m.type === "referencePickResult")).toHaveLength(priorPickResults);
           }
           expect(editor.edit).not.toHaveBeenCalled();
           expect(document.getText()).toBe(draftF12Probe === "source" ? source+"\n// intervening Source edit" : source);
