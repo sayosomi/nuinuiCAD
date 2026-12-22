@@ -712,7 +712,12 @@ export const startVscodeReferencePickCanvasSession = ({
       }
       if (phaseOwners) {
         const index = compiled.statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
-        const statementId = index === undefined ? undefined : compiled.statementMap?.statementIdByStatementIndex?.get(index);
+        const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+        const statementId = origin?.kind === "moduleBody"
+          ? (origin.sourceDocumentId === compiled.moduleRuntimeContext?.rootDocumentId && exampleInstances &&
+            referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances)
+            ? origin.sourceStatementId : undefined)
+          : index === undefined ? undefined : compiled.statementMap?.statementIdByStatementIndex?.get(index);
         if (!statementId || !phaseOwners.has(statementId) || statementId === siblingOwner) return [];
       }
       if (savedRootAnglePoints) {

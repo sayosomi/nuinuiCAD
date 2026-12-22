@@ -30910,18 +30910,24 @@ describe("#2565 registered Move to Another Group", () => {
     }, text);
   });
 
-  it.each(["confirm", "cancel", "dependency drift", "tab departed", "caret departed", "formal outputs", "formal-only point changed", "same Canvas order"] as const)(
+  it.each(["confirm", "cancel", "dependency drift", "tab departed", "caret departed", "formal outputs", "formal-only point changed", "same Canvas order", "Japanese confirm", "mixed layer conditions", "same named owners"] as const)(
     "#2761 registered sibling segment with an overlap-order change: %s", async action => {
       const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
       const formal = action === "formal outputs" || action === "formal-only point changed";
       const sameOrder = action === "same Canvas order";
+      const japanese = action === "Japanese confirm";
+      const mixed = action === "mixed layer conditions";
+      const sameNamed = action === "same named owners";
       const text = [
         "nui 1", 'import "./lib.nui" as lib',
-        "module Pattern(X: number) {",
+        "module Pattern(X: number) {", ...(mixed ? ["  layer Guide", "  layer Ink", "  style Paint {", "    fill: #aabbcc,", "  }"] : []),
         "  group Destination {", "    point Mark = coordinate(x: X, y: 4)", "  }",
         "  group Between {", ...(sameOrder ? ["    point Guide = coordinate(x: X, y: 4)"] :
-          ["    line Rail = segment(start: (0, 0), end: (12, 0))",
-            "    extract Pieces(source: Rail, parts: [Whole: start..end])"]), "  }",
+          [mixed ? "    line Rail in Guide = segment(start: (0, 0), end: (12, 0))" : "    line Rail = segment(start: (0, 0), end: (12, 0))",
+            "    extract Pieces(source: Rail, parts: [Whole: start..end])",
+            ...(mixed ? ["    line InkLine in Ink = segment(start: (0, 0), end: (12, 0))",
+              "    line Panel [Paint] = polyline(points: [(0,-1),(12,-1),(12,1),(0,1)], closed:true)"] : [])]), "  }",
+        ...(sameNamed ? ["  group BetweenOther {", "    line Rail = segment(start: (0, 0), end: (12, 0))", "  }"] : []),
         "  group Origin {", moving, "  }",
         "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)", "}",
         ...(formal ? ["group G1 {", "  instance One = Pattern(X: 1)", "}", "group G2 {",
@@ -30937,6 +30943,7 @@ describe("#2565 registered Move to Another Group", () => {
           prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
         });
         const previous = mocks.evaluateRust;
+        if(japanese) mocks.displayLanguage = "ja";
         let forcedFormalChange = false;
         mocks.evaluateRust = async input => {
           const result = await rust.evaluateInput(input);
@@ -30986,18 +30993,43 @@ describe("#2565 registered Move to Another Group", () => {
           }
           if (sameOrder) expect(mocks.showWarningMessage).not.toHaveBeenCalled();
           else {
-            expect(mocks.showWarningMessage).toHaveBeenCalledWith(
-              "If these figures overlap, their front-to-back order changes.",
-              expect.objectContaining({ modal: true, detail: expect.stringMatching(/One.+Rail.+Travel[\s\S]+Two.+Rail.+Travel/) }),
-              "Move with these order changes"
-            );
-            const detail = (mocks.showWarningMessage.mock.calls[0]?.[1] as { detail?: string } | undefined)?.detail;
-            expect(detail).toMatch(/One.*Pieces\.Whole.*Travel/);
-            if (formal) {
-              expect(detail).toMatch(/SVG SOut \/ G1.*Rail.*Travel/);
-              expect(detail).toMatch(/Print POut \/ G2.*Rail.*Travel/);
+            const [message, options, choice] = mocks.showWarningMessage.mock.calls[0]!;
+            const detail = (options as {detail:string;modal:boolean}).detail;
+            expect(options).toMatchObject({modal:true});
+            expect(choice).toBe(japanese ? "順序の変更を確認して移動" : "Move with these order changes");
+            if (japanese) {
+              expect(message).toBe("移動すると Travel が Rail・Pieces.Whole より奥になります。");
+              expect(detail).toMatch(/対象：One、Two/);
+              expect((detail.match(/レイヤー：default/g) ?? [])).toHaveLength(1);
+              expect(detail).toContain("縮尺・クリック位置");
+              expect(detail).toContain("他ファイルからの実体は未確認");
+            } else if(mixed) {
+              expect(message).toContain("Moving puts Travel behind");
+              expect(detail).toContain("InkLine");
+              expect(detail).toMatch(/Rail/);
+              expect(detail).toMatch(/Layers:.*Guide/);
+              expect(detail).toMatch(/Layers:.*Ink/);
+              expect(detail).toContain("Panel");
+              expect(detail).toContain("also depends on fill display");
+              expect(detail).toContain("Instances: One");
+              expect(detail).toContain("Instances: Two");
+            } else if(sameNamed) {
+              expect(message).toContain("Between › Rail");
+              expect(message).toContain("BetweenOther › Rail");
+              expect(detail).toContain("Instances: One, Two");
+            } else {
+              expect(message).toBe("Moving puts Travel behind Rail and Pieces.Whole.");
+              expect(detail).toMatch(/Instances:.*One.*Two/);
+              expect((detail.match(/Layers: default/g) ?? [])).toHaveLength(1);
+              expect(detail).toContain("zoom and click position");
+              expect(detail).toContain("Other importing files not checked");
             }
-            if (action !== "confirm" && !formal) {
+            if (formal) {
+              expect(detail).toMatch(/SVG SOut \/ G1 \(1\)\nTravel behind Rail and Pieces\.Whole/);
+              expect(detail).toMatch(/Print POut \/ G2 \(2\)\nTravel behind Rail and Pieces\.Whole/);
+              expect((detail.match(/Formal outputs \(if overlapping\)/g)??[])).toHaveLength(1);
+            }
+            if (action !== "confirm" && !formal && !japanese && !mixed && !sameNamed) {
               expect(editor.edit).not.toHaveBeenCalled();
               expect(doc.getText()).toBe(text);
               return;
@@ -33179,6 +33211,286 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },dir,root);
     }finally{await rm(dir,{recursive:true,force:true});}
   });
+  const savedStageSource = (scope: string, op: string) => {
+    const form = op === "move" ? "move <?>(from: <?>, to: <?>)" : op === "mirrorMove" ? "mirrorMove <?>(axis1: <?>, axis2: <?>)" : op === "extend" ? "extend <?>(to: <?>)" : "edge [<?>, <?>](index:0)";
+    const body = [
+      "point A=coordinate(x:0,y:0)", "point B=coordinate(x:12,y:0)", "point C=coordinate(x:12,y:8)", "point D=coordinate(x:0,y:8)", "point E=coordinate(x:20,y:0)",
+      "line Rail=segment(start:A,end:B)", "line Next=segment(start:(8,-2),end:(8,8))", "point Prior=from(source: Rail#end)",
+      form, "point After=from(source: Rail#end)", "point Other=from(source: Next#end)", "line Dep=segment(start:After,end:E)", "line Keep=segment(start:(0,40),end:(12,40))"];
+    const depth = scope === "module" ? 1 : Number(scope.slice(-1));
+    const groups = Array.from({ length: Number.isInteger(depth) ? depth : 0 }, (_, i) => "group G" + i + " {"), ends = groups.map(() => "}");
+    return ["nui 1", 'import "./lib.nui" as lib', ...(scope.startsWith("example") ? ["example {", ...groups, ...body, ...ends, "}"] : scope.startsWith("group") ? [...groups, ...body, ...ends] : scope === "file" ? body : ["module Piece() {", ...groups, ...body, ...ends, "}", "example {", "instance P=Piece()", "}"]),
+      "group Decoy {", "point A=coordinate(x:90,y:92)", "line Rail=segment(start:(90,90),end:(92,90))", "}", "instance Saved=lib::Mark()", ""].join("\n");
+  };
+  const savedStageValues = (op: string) => op === "move" || op === "mirrorMove" ? ["Rail", "A", "D"] : op === "extend" ? ["Rail#end", "E"] : ["Rail#end", "Next#start"];
+  const savedStageExpected = (op: string) => op === "move" ? { x: 12, y: 8 } : op === "mirrorMove" ? { x: -12, y: 0 } : op === "extend" ? { x: 20, y: 0 } : { x: 8, y: 0 };
+  it.each(["file", "group1", "group2", "module0", "module", "module2", "example0", "example1", "example2"].flatMap(scope => ["move", "extend", "mirrorMove", "edge"].flatMap(op => (op === "move" || op === "mirrorMove" ? [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] : [[0, 1], [1, 0]]).map(order => ({ scope, op, order })))))(" #2626 permutation $scope $op $order", async ({ scope, op, order }) => {
+    const src = savedStageSource(scope, op), values = savedStageValues(op);
+
+    const start = [...src.matchAll(/<\?>/g)][order[0]!]!.index!;
+    await setupNative(src, start, "<?>", async ({ doc, editor, host, rust, run, replies, emit, patches, undo, acknowledge }) => {
+      let expected = src, prev: number | undefined, stageId: string | undefined, ownerIds: Map<number, string> | undefined;
+      const undos = [src], edits = [] as Array<{ from: number; to: number; text: string }>;
+      const native = doc as unknown as vscode.TextDocument;
+      const evalDraft = async (c: LastGoodDslDocument) => evaluationPayloadToResult(await rust.evaluate(c.document.elements, buildEvaluationOptions({ compiledDocument: c, evaluationLimitIndex: undefined })));
+      for (const [step, ordinal] of order.entries()) {
+        const rem = order.slice(step).sort((a, b) => a - b), from = [...expected.matchAll(/<\?>/g)][rem.indexOf(ordinal)]!.index!, to = from + 3;
+        const anchor = doc.positionAt(from), active = doc.positionAt(to);
+        Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false }); editor.selections = [editor.selection]; await acknowledge();
+        const cur = await vi.waitFor(async () => { const s = await host.unassignedReferencePickSemanticSnapshotFor(native, to); if (!s?.compiled.unassignedReferenceDraft?.rootStagePhase) throw Error("No proved saved stage"); return s.compiled; });
+        const draft = cur.unassignedReferenceDraft!, phase = draft.rootStagePhase!;
+        expect(cur.spans.sourceMap.source).toBe(expected);
+        if (stageId) expect(phase.ownerStatementId).toBe(stageId); else stageId = phase.ownerStatementId;
+        if (ownerIds) expect(cur.statementMap?.statementIdByStatementIndex).toEqual(ownerIds); else ownerIds = cur.statementMap?.statementIdByStatementIndex;
+        expect(phase.slots.length).toBe(values.length - step);
+        if (!isLastGoodDslDocument(draft.compiled) || !isLastGoodDslDocument(phase.headerCandidate)) throw Error("no valid projections");
+        const ev = await evalDraft(draft.compiled); expect(ev.errors).toEqual([]);
+        const header = await evalDraft(phase.headerCandidate); expect(header.errors).toEqual([]);
+        const rail = [...header.computedGeometry.values()].find(g => g.kind === "line" && g.name === "Rail" && g.start.x === 0 && g.end.x === 12);
+        const next = [...header.computedGeometry.values()].find(g => g.kind === "line" && g.name === "Next");
+        expect(rail).toBeDefined(); expect(next).toBeDefined();
+        expect(header.effectiveVisibleElementIds?.has(rail!.elementId)).toBe(true);
+        expect(header.effectiveVisibleElementIds?.has(next!.elementId)).toBe(true);
+        expect(draft.compiled.document.elements.find(e => e.id === rail!.elementId)).toMatchObject({ visible: false, activity: "hidden" });
+        expect(ev.effectiveVisibleElementIds?.has(rail!.elementId)).toBe(false);
+        const bothPotential = op === "edge" || phase.slots.some(s => s.phase === "stageHeader");
+        if (bothPotential) {
+          expect(ev.computedGeometry.has(next!.elementId)).toBe(false);
+          expect([...ev.computedGeometry.values()].some(g => g.name === "Other")).toBe(false);
+        } else {
+          expect(ev.effectiveVisibleElementIds?.has(next!.elementId)).toBe(true);
+          expect([...ev.computedGeometry.values()].find(g => g.name === "Other")).toMatchObject({ x: 8, y: 8 });
+        }
+
+        expect([...ev.computedGeometry.values()].find(g => g.name === "Prior")).toMatchObject({ x: 12, y: 0 });
+        expect([...ev.computedGeometry.values()].find(g => g.name === "Keep")).toMatchObject({ kind: "line", start: { x: 0, y: 40 }, end: { x: 12, y: 40 } });
+        expect([...ev.computedGeometry.values()].some(g => g.name === "After" || g.name === "Dep")).toBe(false);
+        const state = host.diagnosticsStateFor(native); expect(state.status).toBe("current");
+        if (state.status === "current" && state.owner === "multi-document") {
+          expect(state.snapshot.formalOutput?.compiled?.unassignedReferenceDraft).toBeUndefined();
+          if (scope.startsWith("example")) {
+            const formal = state.snapshot.formalOutput?.compiled;
+            expect(formal?.document).not.toBeNull();
+            expect(formal?.document?.elements.some(e => ["Keep", "Prior", "After", "Next", "Dep"].includes(e.name)) ?? false).toBe(false);
+            expect(formal?.document?.elements.some(e => e.name === "Decoy")).toBe(true);
+            expect(formal?.document?.elements.some(e => e.name === "Saved")).toBe(true);
+          } else expect(state.snapshot.formalOutput?.compiled?.document ?? null).toBeNull();
+          expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(state.snapshot.graph.dependencyFingerprints);
+        }
+        await run();
+        const req = await vi.waitFor(() => { const m = replies().findLast(x => x.type === "referencePickStartRequest"); if (!m?.graphSnapshot || m.requestId === prev) throw Error("No exact registered stage"); return m; }); prev = req.requestId;
+        const result = req.graphSnapshot!.result;
+        if (req.targetProof?.syntax === "transformationTarget") {
+          const { referencePickGraphFreshness } = await import("../../src/vscode/referencePickGraphSnapshot");
+          const g = req.graphSnapshot!;
+          const graph = { rootDocumentId: g.rootDocumentId, graphRevision: g.graphRevision, sourceRevision: g.source.sourceRevision, ready: true };
+          expect(referencePickGraphFreshness(req, expected, graph)).toBe("ready");
+          expect(referencePickGraphFreshness(req, expected, { ...graph, graphRevision: graph.graphRevision + 1 })).toBe("stale");
+          // Missing the entire private frame is not an ordinary graph Pick.
+          expect(referencePickGraphFreshness({
+            ...req, graphSnapshot: { ...g, stageHeaderFrame: undefined }
+          }, expected, graph)).toBe("stale");
+          const bad = { ...req, graphSnapshot: { ...g, stageHeaderFrame: { ...g.stageHeaderFrame!, savedStage: undefined } } };
+          expect(referencePickGraphFreshness(bad, expected, graph)).toBe("stale");
+          const receipt = g.stageHeaderFrame?.savedStage;
+          expect(receipt).toBeDefined();
+          for (const altered of [
+            { ...receipt!, ownerStatementId: "incorrect" },
+            { ...receipt!, scopeId: "incorrect" },
+            { ...receipt!, exampleInstanceId: receipt!.exampleInstanceId ? undefined : "incorrect" }
+          ]) {
+            expect(referencePickGraphFreshness({
+              ...req, graphSnapshot: { ...g, stageHeaderFrame: { ...g.stageHeaderFrame!, savedStage: altered } }
+            }, expected, graph)).toBe("stale");
+          }
+        } else {
+          const { referencePickGraphFreshness } = await import("../../src/vscode/referencePickGraphSnapshot");
+          const g = req.graphSnapshot!;
+          expect(g.stageHeaderFrame).toBeUndefined();
+          expect(referencePickGraphFreshness(req, expected, {
+            rootDocumentId: g.rootDocumentId, graphRevision: g.graphRevision, sourceRevision: g.source.sourceRevision, ready: true
+          })).toBe("ready");
+        }
+        expect(result.status).toBe("started");
+        expect(req.targetProof).toMatchObject({ range: { from, to }, oldText: "<?>" });
+        const [base, pointKey] = values[ordinal]!.split("#");
+        expect(result.candidateReferences).toContainEqual({ base, ...(pointKey ? { pointKey } : {}) });
+        expect(result.candidateReferences.some(r => r.base.includes("Decoy") || r.base === "After" || r.base === "Dep")).toBe(false);
+        await emit(result); await emit({ ...result, status: "confirmed", resultKind: "geometry", references: [{ base, ...(pointKey ? { pointKey } : {}) }] });
+        edits.push({ from, to, text: values[ordinal]! }); await vi.waitFor(() => expect(patches).toEqual(edits));
+        expected = expected.slice(0, from) + values[ordinal] + expected.slice(to); expect(doc.getText()).toBe(expected); if (step < order.length - 1) undos.push(expected);
+      }
+      const c = await vi.waitFor(async () => { const s = await host.languageSemanticSnapshotFor(native); if (!s?.compiled || !isLastGoodDslDocument(s.compiled) || s.compiled.spans.sourceMap.source !== expected) throw Error("no complete stage"); return s.compiled; });
+      const ev = await evalDraft(c); expect(ev.errors).toEqual([]);
+      if (scope.startsWith("example")) {
+        const state = host.diagnosticsStateFor(native);
+        if (state.status !== "current" || state.owner !== "multi-document") throw Error("missing formal snapshot");
+        const formal = state.snapshot.formalOutput?.compiled;
+        expect(formal?.document?.elements.some(e => ["Keep", "Prior", "After", "Next", "Dep"].includes(e.name)) ?? false).toBe(false);
+        expect(formal?.document?.elements.some(e => e.name === "Decoy")).toBe(true);
+      }
+      expect([...ev.computedGeometry.values()].find(g => g.name === "After")).toMatchObject(savedStageExpected(op));
+      expect([...ev.computedGeometry.values()].find(g => g.name === "Dep")).toMatchObject({
+        kind: "line", start: savedStageExpected(op), end: { x: 20, y: 0 }
+      });
+      expect([...ev.computedGeometry.values()].find(g => g.name === "Prior")).toMatchObject({ x: 12, y: 0 });
+      const recipe = (c.runtimeTransformationRecipes ?? c.transformationRecipes ?? []).find(r => r.sourceStatementId === stageId);
+      expect(recipe?.construction).toBe(op);
+      for (const before of undos.reverse()) { await undo(); expect(doc.getText()).toBe(before); }
+    });
+  });
+  it.each(["file", "module", "group1", "group2", "example0", "example1", "example2"].flatMap(scope => ["wrong target type", "wrong point type", "sibling target", "cancel", "stale saved", "edge sibling owner"].map(mode => ({ scope, mode }))))(" #2626 stage refuses $scope $mode", async ({ scope, mode }) => {
+    let source = savedStageSource(scope, mode === "edge sibling owner" ? "edge" : "move");
+    if (mode === "edge sibling owner") source = source.replace("edge [<?>,", "edge [Rail#end,");
+    const holes = [...source.matchAll(/<\?>/g)].map(m => m.index!);
+    const offset = holes[mode === "wrong point type" ? 1 : 0]!;
+    await setupNative(source, offset, "<?>", async ({ doc, run, replies, patches, emit, savedPath, pickListenerCount, waitForPickRetirement }) => {
+      const before = pickListenerCount(); await run();
+      const req = await vi.waitFor(() => { const r = replies().findLast(m => m.type === "referencePickStartRequest")?.graphSnapshot?.result; if (!r || r.status !== "started") throw Error("no exact stage start"); return r; });
+      await emit(req); const retired = waitForPickRetirement(before);
+      const ref = mode === "wrong target type" ? { base: "A" } : mode === "wrong point type" ? { base: "Rail" } : mode === "sibling target" ? { base: "Decoy::Rail" } : mode === "edge sibling owner" ? { base: "Rail", pointKey: "start" } : { base: "Rail" };
+      if (mode === "edge sibling owner") expect(req.candidateReferences.some(x => x.base === "Rail")).toBe(false);
+      if (mode === "stale saved") await writeFile(savedPath, (await readFile(savedPath, "utf8")) + "\n// changed");
+      if (mode === "cancel") await emit({ ...req, status: "canceled" });
+      else await emit({ ...req, status: "confirmed", resultKind: "geometry", references: [ref] });
+      await retired; expect(patches).toEqual([]); expect(doc.getText()).toBe(source);
+    });
+  });
+  it.each(["file", "module", "group1", "group2", "example0", "example1", "example2"])(" #2626 stage save/reopen %s", async (scope) => {
+    const source = savedStageSource(scope, "extend");
+    const dir = realpathSync(await mkdtemp(join(tmpdir(), "a2626-stage-persist-"))), root = join(dir, "root.nui");
+    let expected = source;
+    const first = source.lastIndexOf("<?>");
+    const pick = async (input: Parameters<Parameters<typeof setupNative>[3]>[0], reference: { base: string; pointKey?: string }, text: string) => {
+      await input.run(); const r = await vi.waitFor(() => { const m = input.replies().findLast(x => x.type === "referencePickStartRequest")?.graphSnapshot?.result; if (!m || m.status !== "started") throw Error("no saved reopened stage"); return m; });
+      await input.emit(r); await input.emit({ ...r, status: "confirmed", resultKind: "geometry", references: [reference] }); await vi.waitFor(() => expect(input.patches).toEqual([{ ...input.proof, text }]));
+      const { from, to } = input.proof; expected = expected.slice(0, from) + text + expected.slice(to); expect(input.doc.getText()).toBe(expected);
+    };
+    try {
+      await setupNative(source, first, "<?>", async input => { await pick(input, { base: "E" }, "E"); await writeFile(root, input.doc.getText()); }, dir, root);
+      const partial = await readFile(root, "utf8"); expect(partial).toBe(expected);
+      await setupNative(partial, partial.indexOf("<?>"), "<?>", async input => {
+        await pick(input, { base: "Rail", pointKey: "end" }, "Rail#end");
+        const c = await vi.waitFor(async () => { const v = (await input.host.languageSemanticSnapshotFor(input.doc as unknown as vscode.TextDocument))?.compiled; if (!v || !isLastGoodDslDocument(v)) throw Error("no final reopened stage"); return v; });
+        const ev = evaluationPayloadToResult(await input.rust.evaluate(c.document.elements, buildEvaluationOptions({ compiledDocument: c, evaluationLimitIndex: undefined })));
+        expect(ev.errors).toEqual([]); expect([...ev.computedGeometry.values()].find(g => g.name === "After")).toMatchObject({ x: 20, y: 0 });
+        await input.undo(); expect(input.doc.getText()).toBe(partial);
+      }, dir, root);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }); it.each(["file", "module", "group1", "group2", "example0", "example1", "example2"].flatMap(scope => ["move", "edge"].map(op => ({ scope, op }))))(" #2626 stage forged finite result $scope $op", async ({ scope, op }) => {
+    const source = savedStageSource(scope, op).replace(op === "edge" ? "edge [<?>, <?>]" : "move <?>(from: <?>, to: <?>)", op === "edge" ? "edge [Rail#end, <?>]" : "move Rail(from: A, to: <?>)");
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, run, replies, patches, emit, rust, pickListenerCount, waitForPickRetirement }) => {
+      const before = pickListenerCount(); await run();
+      const req = await vi.waitFor(() => { const r = replies().findLast(m => m.type === "referencePickStartRequest")?.graphSnapshot?.result; if (!r || r.status !== "started") throw Error("no final stage start"); return r; });
+      await emit(req); let reached = false;
+      mocks.evaluateRust = async input => {
+        const result = await rust.evaluateInput(input);
+        const inputRecipes = input.transformationRecipes && ("recipes" in input.transformationRecipes ? input.transformationRecipes.recipes : input.transformationRecipes);
+        const recipe = inputRecipes?.find(r => r.construction === op);
+        if (!recipe) return result;
+        const byId = new Map(recipe.targets.map(t => [t.ownerId, t]));
+        const stage = result.transformationStageGeometry?.map(row => {
+          const target = byId.get(row.geometry.elementId);
+          if (!target || row.geometry.kind !== "line" || !row.key.endsWith(recipe.stageName ?? "")) return row;
+          reached = true; const g = row.geometry;
+          if (op === "move") return { ...row, geometry: { ...g, start: { ...g.start, y: g.start.y + 1 }, end: { ...g.end, y: g.end.y + 1 } } };
+          const key = target.endpointKey; if (!key) return row;
+          return { ...row, geometry: { ...g, [key]: { ...g[key], x: 9, y: 1 } } };
+        });
+        return { ...result, transformationStageGeometry: stage };
+      };
+      const retired = waitForPickRetirement(before);
+      await emit({ ...req, status: "confirmed", resultKind: "geometry", references: [op === "edge" ? { base: "Next", pointKey: "start" } : { base: "D" }] });
+      await retired; expect(reached).toBe(true); expect(patches).toEqual([]); expect(doc.getText()).toBe(source);
+    });
+  });
+
+  it.each(["extra formal", "two direct calls", "grouped instance", "deep module", "deep file", "two stages", "mixed ordinary"] as const)(
+    "#2626 refuses unproved stage scope %s", async mode => {
+      let source = savedStageSource("module", "move");
+      if (mode === "extra formal") source = source.replace("example {", "instance Extra=Piece()\nexample {");
+      if (mode === "two direct calls") source = source.replace("instance P=Piece()", "instance P=Piece()\ninstance Other=Piece()");
+      if (mode === "grouped instance") source = source.replace("instance P=Piece()", "group Preview {\ninstance P=Piece()\n}");
+      if (mode === "deep module") source = savedStageSource("module3", "move");
+      if (mode === "deep file") source = savedStageSource("group3", "move");
+      if (mode === "two stages") source = source.replace("move <?>", "move Rail(from:A,to:D)\nmove <?>");
+      if (mode === "mixed ordinary") source = source.replace("move <?>", "line Unfinished=segment(start: <?>,end:E)\nmove <?>");
+      const offset = source.indexOf("move <?>") + "move ".length;
+      await setupNative(source, offset, "<?>", async ({ doc, host, proof, run, replies, patches }) => {
+        const snapshot = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to);
+        expect(snapshot?.compiled.unassignedReferenceDraft?.rootStagePhase?.savedStage).toBeUndefined();
+        await run();
+        expect(replies().every(message => message.type !== "referencePickStartRequest" || !message.graphSnapshot)).toBe(true);
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(source);
+      });
+    }
+  );
+
+  it.each(["file", "module"].flatMap(scope => ["independent", "pre-write receipt", "final target Rail", "final reader After", "final reader Dep", "missing reader capture"].map(mode => ({ scope, mode }))))(
+    "#2626 rejects a forged completed stage $scope $mode", async ({ scope, mode }) => {
+      const source = savedStageSource(scope, "move").replace("move <?>(from: <?>, to: <?>)", "move Rail(from: A, to: <?>)");
+      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, run, replies, patches, emit, rust, pickListenerCount, waitForPickRetirement }) => {
+        const idle = pickListenerCount();
+        await run();
+        const started = await vi.waitFor(() => {
+          const result = replies().findLast(m => m.type === "referencePickStartRequest")?.graphSnapshot?.result;
+          if (result?.status !== "started") throw Error("No completed stage Pick");
+          return result;
+        });
+        await emit(started);
+        let reached = false;
+        mocks.evaluateRust = async input => {
+          const result = await rust.evaluateInput(input);
+          const recipes = input.transformationRecipes && ("recipes" in input.transformationRecipes ? input.transformationRecipes.recipes : input.transformationRecipes);
+          const recipe = recipes?.find(r => r.construction === "move");
+          const target = recipe?.targets[0];
+          if (!recipe || !target) return result;
+          const shifted = (geometry: import("../../src/types/geometry").ComputedGeometry) => {
+            if (geometry.kind !== "line") return geometry;
+            reached = true;
+            return { ...geometry, start: { ...geometry.start, x: geometry.start.x + 1 }, end: { ...geometry.end, x: geometry.end.x + 1 } };
+          };
+          if (mode === "independent") return {
+            ...result, computedGeometry: result.computedGeometry.map(g => g.name === "Keep" ? shifted(g) : g)
+          };
+          if (mode === "final target Rail") return {
+            ...result, computedGeometry: result.computedGeometry.map(g => g.elementId === target.ownerId ? shifted(g) : g)
+          };
+          if (mode === "final reader Dep") return {
+            ...result, computedGeometry: result.computedGeometry.map(g => g.name === "Dep" ? shifted(g) : g)
+          };
+          if (mode === "missing reader capture") return {
+            ...result, preMutationGeometry: result.preMutationGeometry?.filter(g => {
+              if (g.name !== "After") return true;
+              reached = true;
+              return false;
+            })
+          };
+          if (mode === "final reader After") return {
+            ...result, computedGeometry: result.computedGeometry.map(g => {
+              if (g.kind !== "point" || g.name !== "After") return g;
+              reached = true;
+              return { ...g, x: g.x + 1 };
+            })
+          };
+          return {
+            ...result,
+            preMutationGeometry: result.preMutationGeometry?.map(g => g.elementId === target.ownerId ? shifted(g) : g),
+            transformationStageGeometry: result.transformationStageGeometry?.map(row =>
+              row.geometry.elementId === target.ownerId && row.key.endsWith(recipe.stageName ?? "") ? { ...row, geometry: shifted(row.geometry) } : row)
+          };
+        };
+        const retired = waitForPickRetirement(idle);
+        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "D" }] });
+        await retired;
+        expect(reached).toBe(true);
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(source);
+      });
+    }
+  );
+
   const moduleAngleInput = (depth: number, ordinal: number, calls: readonly string[], fixedOverride?: string) => {
     const fixed = fixedOverride ?? "B";
     const scalarReader = depth === 2 && ordinal === 0;
