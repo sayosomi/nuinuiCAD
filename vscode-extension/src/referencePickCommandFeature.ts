@@ -1,3 +1,5 @@
+import { evaluateNumericPublicationWitness } from "../../src/vscode/referencePickNumericPublication";
+import { prepareCompletedStagePublicationProof } from "../../src/vscode/referencePickStageReceipt";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { shadowedModuleLinePickScope } from "../../src/model/sourceAnchoredModuleSemanticCandidate";
@@ -1332,7 +1334,7 @@ export const registerVscodeReferencePickFeature = ({
       ...((completedSavedGraphPick || measurementPick || completedStagePick || measurementDraftPick) ? { preserveUnchangedSource: true as const } : {}),
       ...(completedStagePick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyCompletedStagePointReferencePickCompletion(current.editor.document,plan,
-          prepared=>evaluatePreparedRust(prepared,rustTransport)) && active === current &&
+          prepared=>evaluatePreparedRust(prepared,rustTransport),prepared=>evaluateNumericPublicationWitness(prepared,rustTransport)) && active === current &&
           current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(measurementPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         !!rustTransport && await host.verifyWholeMeasurementReferencePickCompletion(current.editor.document,plan,
@@ -1432,7 +1434,17 @@ export const registerVscodeReferencePickFeature = ({
           if (verify && (!graphStillCurrent?.() || current.editor.document.getText() !== capturedSource)) {
             throw new Error("Saved graph changed during Pick evaluation");
           }
+          const stagePublicationProof=completedStagePick&&freshTarget&&isLastGoodDslDocument(graphSemantic.compiled)
+            ? await prepareCompletedStagePublicationProof(graphSemantic.compiled,freshTarget,evaluation,
+                witness=>evaluateNumericPublicationWitness(witness,rustTransport),
+                ()=>active===current&&current.editor.document.getText()===capturedSource&&(!verify||!!graphStillCurrent?.())) : undefined;
+          if(completedStagePick&&!stagePublicationProof)throw new Error("Unproved stage numeric publication");
+          if(stagePublicationProof?.usedWitness&&verify){
+            const verified=await verify(graphSemantic);
+            if(!verified?.()||active!==current||current.editor.document.getText()!==capturedSource)throw new Error("Stale numeric publication witness");
+          }
           const graphSnapshot = projectReferencePickGraphSnapshot({ request: message, semantic: graphSemantic, evaluation,
+            ...(stagePublicationProof?{stagePublicationProof}:{}),
             ...(runtime && execution && draft?.rootStagePhase?.headerCandidate === execution ? { phaseRuntime: runtime } : {}) });
           if (!graphSnapshot) throw new Error("Graph Pick projection unavailable");
           if (savedRootOffsetFrom && freshTarget && graphSnapshot.result.status === "started" &&

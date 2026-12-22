@@ -1,3 +1,4 @@
+import { finiteArithmeticPublicationMatches } from "../geometry/runtimeArithmeticPublication";
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, runtimeBindingPublicationPlan, checkedScalarPublication } from "./referencePickRuntimeRetention";
 import {
   atan2Degrees360, bindingIdForStableStatementId, moduleScalarBindingIdFor,
@@ -204,8 +205,7 @@ export const measurementExecutionReceiptFor = (
  * fields, and Bézier knot controls, is required. Native may attach extra
  * presentation metadata, which cannot replace a required field. */
 const sameConstructionPublication=(expected:unknown,actual:unknown):boolean=>{
-  if(typeof expected==="number")return typeof actual==="number"&&Number.isFinite(expected)&&Number.isFinite(actual)&&
-    Math.abs(expected-actual)<=Math.max(1e-10,Math.abs(expected)*Number.EPSILON*4);
+  if(typeof expected==="number")return typeof actual==="number"&&finiteArithmeticPublicationMatches(expected,actual);
   if(Array.isArray(expected))return Array.isArray(actual)&&expected.length===actual.length&&
     expected.every((item,index)=>sameConstructionPublication(item,actual[index]));
   const value=record(expected),native=record(actual);

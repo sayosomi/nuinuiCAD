@@ -1,8 +1,7 @@
+import { exactNumericRuntimePublicationsMatch, numericRuntimePublicationProofMatches, prepareNumericRuntimePublicationProof, type NumericRuntimePublicationProof } from "./referencePickNumericPublication";
 import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches } from "./referencePickRuntimeRetention";
 import { completedStagePointIdForReference, completedStagePointSlotForTarget, transformationStageKey, sourceOwnerForRuntimeElementId, type DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { evaluateElements } from "../geometry/evaluate";
-import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { equalFinite } from "../geometry/staticSegmentMoveEvidence";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import type { ReferencePickCandidate } from "../model/referencePickCandidates";
@@ -11,38 +10,23 @@ import { referencePickAuthoredText, referencePickReferenceKey } from "./referenc
 
 type StageSource = NonNullable<ReturnType<typeof completedStagePointSlotForTarget>>;
 
-const actualStagePublicationsMatch = (
-  compiled: LastGoodDslDocument, prepared: PreparedRustEvaluation, native: EvaluationResult
-) => {
-  if (!prepared.rustEligible || native.errors.length || native.geometryValueErrors?.length) return false;
-  // This deliberately small static family has independent reference evaluation
-  // over the same canonical lowered graph. Compare actual Rust publications,
-  // including all capture/stage/reader and activity key censuses; do not
-  // accept a mutually consistent pair of forged native output fields.
-  const expected = evaluateElements(compiled.document.elements, buildEvaluationOptions({
-    compiledDocument: compiled, evaluationLimitIndex: undefined
-  }));
-  return !expected.errors.length && !expected.geometryValueErrors?.length &&
-    equalFinite(expected.computedGeometry, native.computedGeometry) &&
-    equalFinite(expected.preMutationGeometry, native.preMutationGeometry) &&
-    equalFinite(expected.transformationStageGeometry, native.transformationStageGeometry) &&
-    equalFinite(expected.computedGeometryValues, native.computedGeometryValues) &&
-    equalFinite(expected.computedScalarBindings, native.computedScalarBindings) &&
-    equalFinite(expected.evaluatedElementIds, native.evaluatedElementIds) &&
-    equalFinite(expected.effectiveEnabledElementIds, native.effectiveEnabledElementIds) &&
-    equalFinite(expected.effectiveVisibleElementIds, native.effectiveVisibleElementIds) &&
-    equalFinite(expected.conditionInactiveElementIds, native.conditionInactiveElementIds) &&
-    equalFinite(expected.mirrorCopyPreviews, native.mirrorCopyPreviews) &&
-    equalFinite(expected.instanceBaseGeometry,native.instanceBaseGeometry) &&
-    equalFinite(expected.moduleParameterOccurrences,native.moduleParameterOccurrences);
+export const prepareCompletedStagePublicationProof=async(
+  compiled:LastGoodDslDocument,target:DslReferencePickTarget,evaluation:EvaluationResult,
+  evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,isCurrent:()=>boolean
+)=>{
+  const proof=completedStagePointSlotForTarget(compiled,target);
+  if(!proof)return null;
+  return prepareNumericRuntimePublicationProof(compiled,evaluation,proof.source.plan.ownerIds,evaluate,isCurrent);
 };
 
 export const completedStagePointReceiptFor = (
   compiled: LastGoodDslDocument, target: DslReferencePickTarget,
-  prepared: PreparedRustEvaluation, evaluation: EvaluationResult
+  prepared: PreparedRustEvaluation, evaluation: EvaluationResult, publicationProof?:NumericRuntimePublicationProof
 ): StageSource | null => {
   const proof = completedStagePointSlotForTarget(compiled, target);
-  if (!proof || !actualStagePublicationsMatch(compiled, prepared, evaluation)) return null;
+  if (!proof || !prepared.rustEligible ||
+      !(publicationProof?numericRuntimePublicationProofMatches(publicationProof,compiled,evaluation,proof.source.plan.ownerIds):
+        exactNumericRuntimePublicationsMatch(compiled,evaluation))) return null;
   const payload = prepared.input.transformationRecipes;
   if (!payload || Array.isArray(payload) || !("recipes" in payload) ||
       !equalFinite(payload.recipes[proof.source.plan.recipeIndex], proof.source.recipe) ||

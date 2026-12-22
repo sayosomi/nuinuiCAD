@@ -2849,17 +2849,22 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   ] as const;
   it.each(["file","group1","group2","example0","example1","example2","module0","module","module2"].flatMap(scope=>
     completedSavedStageRows.flatMap((row,index)=>["positive",...(index===0&&["file","example2","module2"].includes(scope)?
-      ["stale-saved","stale-saved-final","stale-source","cancel","wrong-owner","wrong-kind","forged-final","missing-reader","forged-reader","noop","parity"]:[]),...(index===2&&["file","example2","module2"].includes(scope)?["parity"]:[]),...(index===0&&scope==="module2"?["forged-instance-base"]:[])].map(mode=>({scope,row,mode}))))
+      ["stale-saved","stale-saved-final","stale-source","cancel","wrong-owner","wrong-kind","forged-final","missing-reader","forged-reader","noop","parity"]:[]),...(index===2&&["file","example2","module2"].includes(scope)?["parity"]:[]),...(index===0&&scope==="module2"?["forged-instance-base"]:[]),
+      ...(index===0&&["file","module2"].includes(scope)?["parity-reopen","parity-batch","observer-divergent","observer-equal"]:[]),
+      ...(index===0&&scope==="file"?["witness-forged","witness-missing","witness-duplicate","witness-stale-source","witness-stale-saved","forged-roundoff","forged-roundoff-capture","witness-wrong-identity"]:[])].map(mode=>({scope,row,mode}))))
   )("#2916 completed saved stage $scope $row.op $row.key $mode",async({scope,row,mode})=>{
     let raw=savedStageSource(scope,row.op);
     for(const value of savedStageValues(row.op))raw=raw.replace("<?>",value);
-    // Keep the original diagonal-reader fixture as an explicit exact-parity
-    // negative. The other rows choose a dependent endpoint with independently
-    // equal native & reference publications; no geometric tolerance is added.
-    if(mode!=="parity")raw=raw.replace("line Dep=segment(start:After,end:E)","line Dep=segment(start:After,end:"+row.depEnd+")");
+    const numericCase=mode.startsWith("parity")||mode.startsWith("witness")||mode.startsWith("observer")||mode.startsWith("forged-roundoff");
+    const positive=mode==="positive"||mode.startsWith("parity");
+    // Preserve the six actual old diagonal-reader refusals. The new witness
+    // derives their exact native measurements, not a relaxed edit comparison.
+    if(!numericCase)raw=raw.replace("line Dep=segment(start:After,end:E)","line Dep=segment(start:After,end:"+row.depEnd+")");
+    if(mode==="parity-batch")raw=raw.replace("line Dep=segment(start:After,end:E)","line Dep=segment(start:After,end:E)\nline Dep2=segment(start:After,end:E)");
+    if(mode.startsWith("observer"))raw=raw.replace("line Dep=segment(start:After,end:E)","line Dep=segment(start:After,end:E)\npoint Observe=coordinate(x: if (Dep#length > "+(mode==="observer-divergent"?"21.540659228538015":"100")+") { 1 } else { 2 }, y:0)");
     const opText=raw.split("\n").find(line=>line.startsWith(row.op+" "))!;
     const from=raw.indexOf(opText)+opText.indexOf(row.key+": "+row.old)+row.key.length+2,to=from+row.old.length;
-    await setupNative(raw,from,row.old,async({doc,editor,host,rust,run,replies,patches,emit,undo,pickListenerCount,waitForPickRetirement,currentCompleted,savedPath})=>{
+    await setupNative(raw,from,row.old,async({doc,editor,host,rust,run,replies,patches,emit,undo,pickListenerCount,waitForPickRetirement,currentCompleted,savedPath,acknowledge})=>{
       const cursor=doc.positionAt(from);Object.assign(editor.selection,{anchor:cursor,active:cursor,start:cursor,end:cursor,isEmpty:true});editor.selections=[editor.selection];
       const c=await currentCompleted(raw),context=c.moduleRuntimeContext!;
       const lang=await import("@nuinuicad/nui-language");
@@ -2903,7 +2908,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const replacement=mode==="noop"?row.old:mode==="wrong-kind"?"Rail":mode==="wrong-owner"?"Decoy::A":row.next;
       let confirmation:VscodeReferencePickConfirmedResult|undefined;
       const oldEvaluation=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
-      if(mode==="positive"){
+      if(positive){
         const ctx={source:frame.source,compiled:c,evaluation:oldEvaluation,evaluationIsCurrent:true,
           graph:{rootDocumentId:frame.rootDocumentId,sourceRevision:frame.source.sourceRevision,graphRevision:frame.graphRevision,ready:true}};
         const api={postMessage:trackMock(vi.fn())};
@@ -2922,16 +2927,33 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(confirmation).toMatchObject({resultKind:"geometry",references:[{base:replacement}]});
         }finally{mounted.unmount();}
       }
-      const original=mocks.evaluateRust;let forged=false,parityObserved=false,changedSaved=false;
-      if(mode.startsWith("forged")||mode==="missing-reader"||mode==="parity"||mode==="stale-saved-final")mocks.evaluateRust=async input=>{
+      const original=mocks.evaluateRust;let forged=false,parityObserved=false,changedSaved=false,observerObserved=false,witnessRequests=0;
+      mocks.evaluateRust=async input=>{
         const real=await rust.evaluateInput(input);
+        if(input.elements.length&&input.elements.every(e=>e.name.startsWith("NumericPublicationWitness"))){
+          witnessRequests++;
+          expect(input.elements).toHaveLength(mode==="parity-batch"?2:1);
+          const measured=real.computedGeometry[0];
+          expect(measured).toMatchObject({kind:"line",start:{x:row.x,y:row.y},end:{x:20,y:0}});
+          if(mode==="witness-stale-source"){doc.setSourceText(raw+"\n// changed during witness");doc.version++;emitDocumentChange(doc,1);return real;}
+          if(mode==="witness-stale-saved"){await writeFile(join(dirname(savedPath),"lib.nui"),library+"\n// changed during witness");return real;}
+          if(mode==="witness-missing")return {...real,preMutationGeometry:[]};
+          if(mode==="witness-duplicate")return {...real,computedGeometry:[...real.computedGeometry,real.computedGeometry[0]!]};
+          if(mode==="witness-wrong-identity")return {...real,computedGeometry:real.computedGeometry.map(g=>({...g,elementId:"forged-witness"}))};
+          if(mode==="witness-forged"){
+            const changed=(g:typeof measured)=>g?.kind==="line"?{...g,length:g.length+g.length*Number.EPSILON}:g!;
+            return {...real,computedGeometry:real.computedGeometry.map(changed),preMutationGeometry:real.preMutationGeometry?.map(changed)};
+          }
+          return real;
+        }
         const recipes=input.transformationRecipes;
         if(recipes&&!Array.isArray(recipes)&&"recipes" in recipes&&recipes.recipes.some(r=>{
           const operation=r.operation;
           const point=operation.kind==="move"?operation.startPoint:operation.kind==="mirrorMove"?operation.axisPoint1:undefined;
           return point?.mode==="reference"&&input.elements.find(e=>e.id===point.pointId)?.name===row.next;
         })){
-          if(mode==="parity"){
+          if(numericCase){
+
             const dependent=real.computedGeometry.find(g=>g.name==="Dep");
             if(dependent?.kind!=="line")throw Error("missing actual diagonal dependent");
             expect(dependent).toMatchObject({start:{x:row.x,y:row.y},end:{x:20,y:0}});
@@ -2939,8 +2961,20 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             const {lineTangentAngles}=await import("../../src/geometry/lineMeasurements");
             const angles=lineTangentAngles(dependent.start,dependent.end);
             parityObserved=dependent.length!==Math.hypot(dx,dy)||dependent.endAngleDeg!==angles.endAngleDeg;
+            if(mode.startsWith("observer")){
+              const observe=real.computedGeometry.find(g=>g.name==="Observe");
+              expect(observe).toMatchObject({kind:"point",x:2,y:0});observerObserved=true;
+            }
+            if(mode.startsWith("forged-roundoff")){
+              forged=true;
+              const changed=(g:(typeof real.computedGeometry)[number])=>g.kind==="line"&&g.name==="Dep"?{...g,length:g.length+g.length*Number.EPSILON}:g;
+              return {...real,computedGeometry:real.computedGeometry.map(changed),
+                preMutationGeometry:mode==="forged-roundoff-capture"?real.preMutationGeometry:real.preMutationGeometry?.map(changed),
+                instanceBaseGeometry:real.instanceBaseGeometry?.map(row=>({...row,geometry:row.geometry.map(changed)}))};
+            }
             return real;
           }
+          if(mode==="positive"||mode==="noop")return real;
           if(mode==="stale-saved-final"){
             changedSaved=true;await writeFile(join(dirname(savedPath),"lib.nui"),library+"\n// changed during native proof");return real;
           }
@@ -2964,25 +2998,46 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const validate=trackMock(vi.spyOn(host,"verifyCompletedStagePointReferencePickCompletion"));
         await emit(confirmation??{...frame.result,status:"confirmed",resultKind:"geometry",references:[{base:replacement}]});
         await retired;
-        if(mode!=="positive"){
-          expect(patches).toEqual([]);expect(doc.getText()).toBe(raw);
+        if(!positive){
+          expect(patches).toEqual([]);expect(doc.getText()).toBe(mode==="witness-stale-source"?raw+"\n// changed during witness":raw);
           if(mode.startsWith("forged")||mode==="missing-reader"){expect(forged).toBe(true);expect(await validate.mock.results.at(-1)?.value).toBe(false);}
-          if(mode==="parity"){expect(parityObserved).toBe(true);expect(await validate.mock.results.at(-1)?.value).toBe(false);}
+          if(numericCase){
+            expect(parityObserved).toBe(true);
+            expect(witnessRequests).toBe(mode.startsWith("observer")||mode==="forged-roundoff-capture"?0:1);
+            if(mode.startsWith("observer"))expect(observerObserved).toBe(true);
+            expect(await validate.mock.results.at(-1)?.value).toBe(false);
+          }
           if(mode==="stale-saved-final"){expect(changedSaved).toBe(true);expect(await validate.mock.results.at(-1)?.value).toBe(false);}
           return;
         }
         expect(await validate.mock.results.at(-1)?.value).toBe(true);expect(patches).toEqual([{from,to,text:replacement}]);
+        if(numericCase){expect(parityObserved).toBe(true);expect(witnessRequests).toBe(1);}
+        else expect(witnessRequests).toBe(0);
         const updated=raw.slice(0,from)+replacement+raw.slice(to);expect(doc.getText()).toBe(updated);
         const completed=await currentCompleted(updated);
         const ev=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
         expect(ev.errors).toEqual([]);
         const geometry=(name:string)=>[...ev.computedGeometry.values()].find(g=>g.name===name);
-        expect(geometry("After")).toMatchObject({x:row.x,y:row.y});expect(geometry("Dep")).toMatchObject({kind:"line",start:{x:row.x,y:row.y},end:{x:row.depX,y:row.depY}});
+        expect(geometry("After")).toMatchObject({x:row.x,y:row.y});expect(geometry("Dep")).toMatchObject({kind:"line",start:{x:row.x,y:row.y},end:{x:numericCase?20:row.depX,y:numericCase?0:row.depY}});
+        if(mode==="parity-batch")expect(geometry("Dep2")).toMatchObject({kind:"line",start:{x:row.x,y:row.y},end:{x:20,y:0}});
         for(const label of ["Prior","Keep","Fixed"])expect(geometry(label)).toEqual([...oldEvaluation.computedGeometry.values()].find(g=>g.name===label));
         if(scope.startsWith("example")){
           const state=host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
           if(state.status!=="current"||state.owner!=="multi-document")throw Error("missing formal state");
           expect(state.snapshot.formalOutput?.compiled?.document?.elements.some(e=>["Keep","Prior","After","Next","Dep"].includes(e.name))??false).toBe(false);
+        }
+        if(mode==="parity-reopen"){
+          await acknowledge();
+          const reopenedCursor=doc.positionAt(from);
+          Object.assign(editor.selection,{anchor:reopenedCursor,active:reopenedCursor,start:reopenedCursor,end:reopenedCursor,isEmpty:true});editor.selections=[editor.selection];
+          const reopenedIdle=pickListenerCount();await run();
+          const reopened=await vi.waitFor(()=>{const m=replies().findLast(item=>item.type==="referencePickStartRequest");
+            if(!m?.graphSnapshot||m.requestId===request.requestId)throw Error("missing reopened numerical witness");return m;});
+          expect(reopened.targetProof?.oldText).toBe(replacement);expect(reopened.graphSnapshot!.session.draft.draftReferences).toEqual([{base:replacement}]);
+          expect(witnessRequests).toBe(2);
+          const reopenedRetired=waitForPickRetirement(reopenedIdle);
+          await emit(reopened.graphSnapshot!.result);await emit({...reopened.graphSnapshot!.result,status:"canceled"});
+          await reopenedRetired;expect(patches).toEqual([{from,to,text:replacement}]);
         }
         await undo();expect(doc.getText()).toBe(raw);
       }finally{mocks.evaluateRust=original;}
