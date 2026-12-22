@@ -53,6 +53,30 @@ export const structuredReferenceSource = (
   return { geometryInterface: role.expectedGeometryInterface, entries };
 };
 
+/** A complete direct argument has one compiler-owned value, even when a
+ * whole-list edit bridges comments or continuation lines. Keep the logical
+ * members and the physical projection together for caret queries. */
+export const occupiedStructuredSource = (
+  statement: ElementStatement, key: string, logical: LogicalStatement, map: LogicalStatementSourceMap
+) => {
+  const attrs = statement.attrs.filter(attr => attr.key === key);
+  const attr = attrs.length === 1 ? attrs[0] : undefined;
+  const span = statement.payloadSpans[key];
+  if (!attr?.physicalSpan || !span || statement.sourceRevision !== map.sourceRevision ||
+      logical.logicalText.slice(attr.keyStart, attr.keyStart + key.length) !== key || attr.valueStart !== span.start || attr.valueEnd !== span.end ||
+      logical.logicalText.slice(span.start, span.end) !== attr.value || attr.structuredReferenceMarkers?.length ||
+      attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return null;
+  const physical = physicalSpanForLogicalRange(map, logical, span);
+  if (!physical) return null;
+  for (const recorded of [attr.physicalSpan, statement.payloadPhysicalSpans?.[key]]) {
+    if (!recorded || recorded.sourceRevision !== physical.sourceRevision ||
+        recorded.segments.length !== physical.segments.length || physical.segments.some(({ from, to }, i) =>
+          recorded.segments[i]?.from !== from || recorded.segments[i]?.to !== to)) return null;
+  }
+  const operand = structuredReferenceSource(statement, key, logical.logicalText, span, true);
+  return operand && { ...operand, span, physical, keyStart: attr.keyStart };
+};
+
 export const structuredMemberMarkers = (
   statement: ElementStatement, key: string, text: string, value: DslSpan,
   project: (span: DslSpan) => DslStructuredReferenceMarker["physicalSpan"] | null

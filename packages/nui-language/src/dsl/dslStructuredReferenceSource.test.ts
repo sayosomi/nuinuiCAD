@@ -41,6 +41,48 @@ describe("structured geometry member ownership", () => {
     }
   });
 
+  it.each([
+    ["polyline(points: [A,\n B, C])", "points", "B", "point"],
+    ["join(paths: [L, R])", "paths", "R", "path"],
+    ["mirrorCopy(axis1:A,axis2:C,baseLines: [L, R])", "baseLines", "R", "path"],
+    ["offset(sources: [L, R],distance:2,side:@left)", "sources", "R", "path"],
+    ["offset(sources: R,distance:2,side:@left)", "sources", "R", "path"],
+    ["bezier(start:A,end:C,startAngle:0,endAngle:0,startLength:2,endLength:2,intermediates:[\n" +
+      " knot(angle:15, point: B, incoming:2, outgoing:3)])", "intermediates", "B", "point"]
+  ] as const)("requires the occupied %s owner to agree with the physical argument", (call, key, selected, geometry) => {
+    const knot = key === "intermediates";
+    const text = ["nui 1", "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)",
+      "point C=coordinate(x:20,y:10)", "line L=segment(start:A,end:B)", "line R=segment(start:B,end:C)",
+      (knot ? "curve" : "line") + " W=" + call].join("\n");
+    const source = { normalizedSource: text, sourceRevision: 7 };
+    const parsed = parseDslSnapshot(source, true);
+    const compiled = compileDslDocument(text, { preparsed: parsed, sourceRevision: 7,
+      assignedStatementIds: new Map(parsed.statements.map((_, i) => [i, "occupied-" + i])) });
+    expect(compiled.document).not.toBeNull();
+    const owner = compiled.statements.find(item => item.name === "W");
+    if (owner?.kind !== "element") throw Error("Missing owner");
+    const attr = owner.attrs.find(item => item.key === key)!;
+    const position = text.lastIndexOf(selected);
+    const query = (statement = owner) => queryDslReferencePickTarget({
+      source, position, semantic: { compiled: { ...compiled,
+        statements: compiled.statements.map(item => item === owner ? statement : item) }, sourceRevision: 7 }
+    });
+    expect(query()).toMatchObject({ expectedGeometryInterface: geometry, multiplicity: knot ? "single" : "multiple",
+      range: knot || !call.includes("[") ? { from: position, to: position + 1 } : { from: text.indexOf("["), to: text.indexOf("]") + 1 } });
+    expect(attr.physicalSpan).toBeDefined();
+    for (const changed of [{ ...attr, keyStart: attr.keyStart + 1 },
+      { ...attr, value: attr.value.replace(selected, "A") }, { ...attr, valueStart: attr.valueStart + 1 },
+      { ...attr, physicalSpan: { ...attr.physicalSpan!, sourceRevision: 8 } },
+      { ...attr, physicalSpan: { ...attr.physicalSpan!, segments: [{ from: position - 1, to: position }] } }]) {
+      expect(query({ ...owner, attrs: owner.attrs.map(item => item === attr ? changed : item) })).toBeNull();
+    }
+    expect(query({ ...owner, attrs: [...owner.attrs, attr] })).toBeNull();
+    expect(query({ ...owner, payloadPhysicalSpans: { ...owner.payloadPhysicalSpans, [key]: null } })).toBeNull();
+    const payloadSpans = { ...owner.payloadSpans };
+    delete payloadSpans[key];
+    expect(query({ ...owner, payloadSpans })).toBeNull();
+  });
+
   it("keeps the single path spelling exception separate from marker arrays", () => {
     const parsed = parseDslSnapshot({ normalizedSource: "nui 1\nline W=join(paths:L)", sourceRevision: 1 }, true);
     const statement = parsed.statements.find(item => item.name === "W");
