@@ -1,3 +1,4 @@
+import { completedStagePointReceiptFor, completedStagePointProposals } from "./referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled,measurementParameterExecutionReceiptFor,measurementParameterReplacementProposals } from "./referencePickMeasurementReceipt";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -13,6 +14,7 @@ import {
   isUnassignedScalarGeometryName,
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
+  completedRootStagePointSlotForTarget,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   referencePickStatementIdentityAt,
@@ -805,6 +807,19 @@ export const startVscodeReferencePickCanvasSession = ({
       return options.length ? [{ ...candidate, options }] : [];
     });
     if (!candidates.length) return { session: null, result: rejected("rejected") };
+  }
+  if (completedRootStagePointSlotForTarget(compiled,target)) {
+    if(candidateCompiled!==compiled||!isLastGoodDslDocument(compiled))return {session:null,result:rejected("stale")};
+    const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
+    const receipt=completedStagePointReceiptFor(compiled,target,prepared,candidateEvaluation);
+    if(!receipt)return {session:null,result:rejected("rejected")};
+    const proposals=completedStagePointProposals(compiled,receipt,candidates,candidateEvaluation);
+    candidates=candidates.flatMap(candidate=>{
+      const options=candidate.options.filter(option=>proposals.get(referencePickReferenceKey(option.reference))?.candidateId===candidate.elementId);
+      return options.length?[{...candidate,options}]:[];
+    });
+    if(!candidates.length || ![...proposals.values()].some(proposal=>proposal.candidateId===receipt.source.pointIds[receipt.slot.ordinal]))
+      return {session:null,result:rejected("rejected")};
   }
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   if (candidateSnapshot && !candidateSnapshot.terminalGraphRoot && proveTerminalTangentLineHole(source, compiled, target)) {

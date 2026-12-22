@@ -6543,8 +6543,13 @@ export const activate = (
           const host = activeVscodeMultiDocumentHost();
           if (doc !== document || sessions.get(key, "canvas") !== matchingSession || !vscode.workspace.textDocuments.includes(doc)) return null;
           const state = host?.diagnosticsStateFor(doc);
-          if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
-              state.snapshot.compiled !== semantic.compiled || state.snapshot.graphRevision !== semantic.graphRevision) return null;
+          if (!host || state?.status !== "current") return null;
+          if(state.owner==="local"){
+            const valid=await host.verifyLocalCompletedPickGraph(doc,semantic);
+            return valid ? () => sessions.get(key,"canvas")===matchingSession&&vscode.workspace.textDocuments.includes(doc)&&
+              activeVscodeMultiDocumentHost()===host&&valid() : null;
+          }
+          if (state.snapshot.compiled !== semantic.compiled || state.snapshot.graphRevision !== semantic.graphRevision) return null;
           const isSavedGraphCurrent = semantic.compiled.graphUnassignedReferenceTargets
             ? await host.verifySavedUnassignedPickGraph(doc, state.snapshot)
             : await host.verifySavedPickGraph(doc, state.snapshot);
