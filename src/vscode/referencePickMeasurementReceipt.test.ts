@@ -7,6 +7,7 @@ import { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, doc
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { evaluateElements } from "../geometry/evaluate";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { referencePickCandidates } from "../model/referencePickCandidates";
 import { measurementParameterExecutionReceiptFor,measurementExecutionReceiptFor, measurementReplacementMatches, measurementReplacementProposals, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches } from "./referencePickMeasurementReceipt";
@@ -611,6 +612,11 @@ it.each((["file","example","module"] as const).flatMap(owner=> (["startAngle","e
       const receipt=measurementParameterExecutionReceiptFor(compiled,source,prepared,native);
       if(!receipt)throw Error("missing parameter runtime receipt");
       expect(receipt.occurrences).toHaveLength(owner==="module"?2:1);
+      // The same anchor converter and Bézier kernel are used by the normal
+      // TS evaluator, not a bespoke Pick-only geometry path.
+      const reference=drawlessAnchor?evaluateElements(compiled.document.elements,buildEvaluationOptions({
+        compiledDocument:compiled,evaluationLimitIndex:undefined})):undefined;
+      if(reference)expect(reference.errors).toEqual([]);
       for(const [i,row] of receipt.occurrences.entries()){
         const width=i===0?12:35;
         const expected=builtin==="angle"?Math.atan2(5,width)*180/Math.PI:builtin==="distance"?Math.hypot(width,5):width+5;
@@ -623,6 +629,15 @@ it.each((["file","example","module"] as const).flatMap(owner=> (["startAngle","e
         }
         if(drawlessAnchor){
           if(capture.kind!=="bezierCurve"||final.kind!=="bezierCurve")throw Error("missing actual drawless-anchor curve");
+          const referenceCurve=reference?.computedGeometry.get(row.elementId);
+          if(referenceCurve?.kind!=="bezierCurve")throw Error("missing ordinary TS receiver");
+          expect(referenceCurve.segments.map(segment=>[segment.start,segment.end])).toEqual(final.segments.map(segment=>[segment.start,segment.end]));
+          for(const [index,segment] of referenceCurve.segments.entries()){
+            expect(segment.control1.x).toBeCloseTo(final.segments[index]!.control1.x,10);
+            expect(segment.control1.y).toBeCloseTo(final.segments[index]!.control1.y,10);
+            expect(segment.control2.x).toBeCloseTo(final.segments[index]!.control2.x,10);
+            expect(segment.control2.y).toBeCloseTo(final.segments[index]!.control2.y,10);
+          }
           const target=prepared.input.geometryInputTargets?.find(entry=>entry.elementId===row.elementId)?.parameters.find(item=>item.parameterKey==="startPoint")?.target;
           if(owner==="module")expect(target).toBeUndefined();
           else {
