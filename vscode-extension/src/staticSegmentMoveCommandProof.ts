@@ -13,18 +13,38 @@ export type StaticSegmentFormalAuthority = {
   candidate: () => Promise<LastGoodDslDocument | null>;
 };
 
-type DisplayPair = { front: string; back: string };
-type CanvasPair = DisplayPair & { layers: readonly [string, string]; fillCanAffectOverlap: boolean };
-type FormalPair = DisplayPair & { outputName: string; kind: "svg" | "print"; placement: string };
+export type StaticSegmentDisplayFigure = {
+  runtimeId: ElementId;
+  label: string;
+  /** Used only for presentation grouping, never as move authority. The
+   * concrete module instance and authored declaration are proven separately. */
+  relative?: { instanceId: ElementId; instanceLabel: string; ownerKey: string; label: string };
+};
+export type StaticSegmentDisplayPair = {
+  front: StaticSegmentDisplayFigure;
+  back: StaticSegmentDisplayFigure;
+  moved: "front" | "back";
+};
+export type StaticSegmentCanvasPair = StaticSegmentDisplayPair & {
+  layers: readonly [{ id: string; label: string }, { id: string; label: string }];
+  fillEligible: readonly [boolean, boolean];
+};
+export type StaticSegmentFormalPair = StaticSegmentDisplayPair & {
+  outputName: string; kind: "svg" | "print"; outputIndex: number;
+  placement: string; placementIndex: number; groupId: ElementId;
+};
 
 type Proof =
   | { kind: "rejected"; stage: "stale" | "runtime" | "canvas" | "output"; detail?: string }
-  | { kind: "verified"; canvas: CanvasPair[]; formal: FormalPair[] };
+  | { kind: "verified"; canvas: StaticSegmentCanvasPair[]; formal: StaticSegmentFormalPair[] };
 
-const qualifiedLabels = (document: LastGoodDslDocument, evaluation: EvaluationResult) => {
+const qualifiedFigures = (document: LastGoodDslDocument, evaluation: EvaluationResult) => {
   const byId = new Map(document.document.elements.map(element => [element.id, element]));
-  const labels = new Map<ElementId, string>();
+  const figures = new Map<ElementId, StaticSegmentDisplayFigure>();
   const counts = new Map<string, number>();
+  const leafCounts = new Map<string, number>();
+  const instanceIdsByLabel = new Map<string, Set<ElementId>>();
+  const leaves = new Map<ElementId, string>();
   for (const [id, geometry] of evaluation.computedGeometry) {
     let name = byId.get(id)?.name ?? ("name" in geometry ? geometry.name : undefined);
     const owner = sourceOwnerForRuntimeElementId(document, id);
@@ -42,21 +62,55 @@ const qualifiedLabels = (document: LastGoodDslDocument, evaluation: EvaluationRe
       name = `${declaration.name}.${statement.name}`;
     }
     if (!name) continue;
-    const path = [name];
+    const path = [{ id, name }];
     const visited = new Set([id]);
     for (let parent = byId.get(id)?.parentGroupId; parent; parent = byId.get(parent)?.parentGroupId) {
       if (visited.has(parent)) break;
       visited.add(parent);
-      const owner = byId.get(parent);
-      if (owner?.name) path.unshift(owner.name);
+      const element = byId.get(parent);
+      if (element?.name) path.unshift({ id: parent, name: element.name });
     }
-    const label = path.join(" › ");
-    labels.set(id, label);
+    const label = path.map(item => item.name).join(" › ");
+    const figure: StaticSegmentDisplayFigure = { runtimeId:id, label };
+    const instanceIndex = path.findLastIndex(item => byId.get(item.id)?.type === "moduleInstance");
+    const instance = path[instanceIndex];
+    const instanceOrigin = instance && document.moduleMaterialization?.originByRuntimeElementId.get(instance.id);
+    const instanceLabel = instance && instanceIndex < path.length-1 ? path.slice(0, instanceIndex+1).map(item => item.name).join(" › ") : undefined;
+    if (instance && instanceLabel) {
+      // Even a non-groupable occurrence can make a leaf name ambiguous.
+      const key=JSON.stringify([instance.id,name]);
+      leafCounts.set(key,(leafCounts.get(key) ?? 0)+1);
+      leaves.set(id,name);
+      const instances=instanceIdsByLabel.get(instanceLabel) ?? new Set<ElementId>();
+      instances.add(instance.id); instanceIdsByLabel.set(instanceLabel,instances);
+    }
+    // Only collapse occurrences that the compiler proves belong to the exact
+    // same authored statement in a concrete instance. Textual names alone
+    // cannot establish the relationship (including extract parts).
+    const provenPath = owner?.origin?.runtimeInstancePath;
+    const runtimeIdentity = document.moduleMaterialization?.runtimeIdentityByElementId.get(id);
+    const instanceIdentity = instance && document.moduleMaterialization?.runtimeIdentityByElementId.get(instance.id);
+    if (instance && instanceLabel && owner?.kind === "moduleBody" &&
+        owner.sourceDocumentId && owner.sourceIdentity?.localIdentity === owner.sourceStatementId &&
+        instanceOrigin?.kind === "moduleInstance" && provenPath?.length && instanceOrigin.runtimeInstancePath &&
+        runtimeIdentity?.kind === "moduleBody" && instanceIdentity?.kind === "moduleInstance" &&
+        JSON.stringify(provenPath) === JSON.stringify(instanceOrigin.runtimeInstancePath) &&
+        JSON.stringify(instanceIdentity.path) === JSON.stringify(provenPath) &&
+        JSON.stringify(runtimeIdentity.path) === JSON.stringify([...provenPath, owner.sourceStatementId])) {
+      figure.relative = { instanceId:instance.id,instanceLabel,
+        ownerKey:JSON.stringify([owner.sourceDocumentId,owner.sourceStatementId,part?.declarationIndex,part?.partIndex]),
+        label:path.slice(instanceIndex+1).map(item=>item.name).join(" › ") };
+    }
+    figures.set(id,figure);
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   return (id: ElementId) => {
-    const name = labels.get(id);
-    return name && counts.get(name) === 1 ? name : undefined;
+    const figure = figures.get(id);
+    if (!figure || counts.get(figure.label) !== 1) return undefined;
+    const relative=figure.relative;
+    if (!relative || instanceIdsByLabel.get(relative.instanceLabel)?.size !== 1) return {runtimeId:id,label:figure.label};
+    const leaf=leaves.get(id)!;
+    return {...figure,relative:{...relative,label:leafCounts.get(JSON.stringify([relative.instanceId,leaf]))===1?leaf:relative.label}};
   };
 };
 
@@ -75,17 +129,18 @@ export const verifyStaticSegmentMove = async (
     { elements: after.document.elements, evaluation: evidence.runtime.after, layers: evidence.layers.after }, moved
   );
   if (!rank) return { kind: "rejected", stage: "canvas" };
-  const name = qualifiedLabels(before, evidence.runtime.before);
+  const name = qualifiedFigures(before, evidence.runtime.before);
   const layerLabels = new Map(evidence.layers.before.layers.map(row => [row.id, row.label]));
-  const canvas: CanvasPair[] = [];
+  const canvas: StaticSegmentCanvasPair[] = [];
   for (const pair of rank.reversals) {
     const front = name(pair.behindBefore), back = name(pair.inFrontBefore);
     const [a, b] = pair.layers.map(id => layerLabels.get(id));
     if (!front || !back || !a || !b) return { kind: "rejected", stage: "canvas" };
-    canvas.push({ front, back, layers: [a, b], fillCanAffectOverlap: pair.fillEligible.some(Boolean) });
+    canvas.push({ front, back, moved: moved.has(pair.behindBefore) ? "front" : "back",
+      layers: [{id:pair.layers[0],label:a},{id:pair.layers[1],label:b}], fillEligible:pair.fillEligible });
   }
 
-  const formal: FormalPair[] = [];
+  const formal: StaticSegmentFormalPair[] = [];
   const original = formalAuthority.before;
   // Compile the actual formal root even if there are no outputs. The
   // authoring projection is not a substitute for its dependency closure.
@@ -116,15 +171,16 @@ export const verifyStaticSegmentMove = async (
         new Set(correspondence.moved)
       );
       if (!orders) return { kind: "rejected", stage: "output" };
-      const formalName = qualifiedLabels(original, a);
-      for (const output of orders) for (const pair of output.reversals) {
+      const formalName = qualifiedFigures(original, a);
+      const formalMoved=new Set(correspondence.moved);
+      for (const [outputIndex,output] of orders.entries()) for (const pair of output.reversals) {
         const front = formalName(pair.behindBefore), back = formalName(pair.inFrontBefore);
         if (!front || !back) return { kind: "rejected", stage: "output" };
         const group = original.document.elements.find(item => item.id === pair.groupId)?.name;
         if (!group) return { kind: "rejected", stage: "output" };
         formal.push({
-          front, back, outputName: output.outputName, kind: output.outputKind,
-          placement: `${group} (${pair.placementIndex + 1})`
+          front, back, moved:formalMoved.has(pair.behindBefore)?"front":"back", outputName: output.outputName, kind: output.outputKind, outputIndex,
+          placement: `${group} (${pair.placementIndex + 1})`,placementIndex:pair.placementIndex,groupId:pair.groupId
         });
       }
     } catch {
