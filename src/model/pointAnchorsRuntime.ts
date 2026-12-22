@@ -1,11 +1,46 @@
 import type {
   CadElement,
   ComputedGeometry,
-  ComputedPoint
+  ComputedPoint, GeometryInputTarget
 } from "../types/geometry";
 import type { ComputedGeometryValue, ComputedGeometryValuePoint } from "../geometry/evaluationTypes";
 import type { ElementId, PointAnchor } from "@nuinuicad/nui-language";
 import { derivedAnchor, referenceAnchor } from "@nuinuicad/nui-language";
+
+export const isPointAnchorInput = (element: CadElement, parameterKey: string) =>
+  (element.type === "polyline" && /^points:(0|[1-9]\d*)$/.test(parameterKey)) ||
+  (parameterKey === "source" && element.type === "materializedPoint") ||
+  [
+    "points", "start", "end", "startPoint", "endPoint", "from", "fromPoint", "base", "basePoint",
+    "splitPoint", "point", "centerPoint", "point1", "point2", "point3", "axisPoint1", "axisPoint2",
+    "originPoint", "anchor"
+  ].includes(parameterKey) ||
+  (parameterKey.startsWith("intermediate:") && parameterKey.endsWith(":point"));
+
+export const pointAnchorForGeometryInputTarget = (
+  target: GeometryInputTarget,
+  allowLinePathEndpoint = false
+): PointAnchor | undefined => {
+  if (target.kind === "coordinate") return target.anchor;
+  const isPointAnchorTarget = (geometryType: "point" | "line" | "path", pointKey?: string) =>
+    geometryType === "point" ||
+    (allowLinePathEndpoint && (geometryType === "line" || geometryType === "path") &&
+      (pointKey === "start" || pointKey === "end"));
+  if (target.kind === "drawable" && isPointAnchorTarget(target.geometryType, target.pointKey)) {
+    return target.pointKey
+      ? { mode: "derived", elementId: target.elementId, pointKey: target.pointKey, ...(target.stagePath ? { stagePath: target.stagePath } : {}) }
+      : { mode: "reference", pointId: target.elementId, ...(target.stagePath ? { stagePath: target.stagePath } : {}) };
+  }
+  if (target.kind === "geometryValue" && isPointAnchorTarget(target.geometryType, target.pointKey)) {
+    return {
+      mode: "geometryValue",
+      occurrence: target.occurrence,
+      ...(target.pointKey ? { pointKey: target.pointKey } : {}),
+      ...(target.stagePath ? { stagePath: target.stagePath } : {})
+    };
+  }
+  return undefined;
+};
 
 export type SelectablePoint = {
   anchor: PointAnchor;

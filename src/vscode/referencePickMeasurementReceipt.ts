@@ -19,6 +19,7 @@ import { materializeNumericBindingElement } from "../geometry/numericBindingRunt
 import { evaluateNumericValue } from "../geometry/numericExpressionsRuntime";
 import { evaluatePointElement } from "../geometry/pointEvaluators";
 import { evaluateLineElement } from "../geometry/lineEvaluators";
+import { isPointAnchorInput,pointAnchorForGeometryInputTarget } from "../model/pointAnchorsRuntime";
 
 type DrawableTarget = Extract<ScalarExpressionResolvedGeometryTarget, { kind?: "drawable" }>;
 type OperandReceipt = {
@@ -257,7 +258,7 @@ const sameConstructionPublication=(expected:unknown,actual:unknown):boolean=>{
  * materializer and ordinary construction kernels against real retained
  * runtime inputs. The omitted receiver is never used as its own witness.
  * This direct adapter deliberately excludes transformed receivers and
- * geometry-input sidecars that are not already the exact static anchor. */
+ * dynamically remapped geometry-input sidecars. */
 const numericParameterPublication=(compiled:CompiledDslDocument,parameterKey:string,elementId:string,sourceOrder:number,
   prepared:PreparedRustEvaluation,evaluation:EvaluationResult):number|null=>{
   const element=prepared.input.elements.find(item=>item.id===elementId);
@@ -316,14 +317,54 @@ const numericParameterPublication=(compiled:CompiledDslDocument,parameterKey:str
     if(literal.value===undefined||!Number.isFinite(literal.value))return null;
     receiver=setParameterValue(receiver,definition.key,literal.value);
   }
-  // The static anchor modes already encode the resolved drawable/accessor
-  // and stage. A second independently remapped sidecar needs a separate
-  // materialization proof; do not silently fall back to its final drawable.
-  if(compiled.geometryInputTargetsByElementId?.get(elementId)?.size||
-     prepared.input.geometryInputTargets?.some(row=>row.elementId===elementId&&row.parameters.length))return null;
+  // Static anchor sidecars use the very same converter as ordinary
+  // evaluation. Accept only exact compiler-owned prepared targets; a
+  // dynamic remapping is not a static owner and cannot fall back to final.
+  const canonicalTargets=compiled.geometryInputTargetsByElementId?.get(elementId);
+  const targetRows=prepared.input.geometryInputTargets?.filter(row=>row.elementId===elementId)??[];
+  const receivedTargets=targetRows[0]?.parameters??[];
+  if(targetRows.length>1||receivedTargets.length!==(canonicalTargets?.size??0)||
+     new Set(receivedTargets.map(row=>row.parameterKey)).size!==receivedTargets.length)return null;
+  for(const {parameterKey,target} of receivedTargets){
+    const canonical=canonicalTargets?.get(parameterKey);
+    if(!canonical||!("kind" in canonical)||!("kind" in target)||
+       (canonical.kind!=="drawable"&&canonical.kind!=="geometryValue"&&canonical.kind!=="coordinate")||
+       !isPointAnchorInput(receiver,parameterKey))return null;
+    const {sourceText: _sourceText,...nativeTarget}=canonical;
+    void _sourceText;
+    if(JSON.stringify(nativeTarget)!==JSON.stringify(target))return null;
+    const anchor=pointAnchorForGeometryInputTarget(canonical,true);
+    if(!anchor)return null;
+    if(canonical.kind==="geometryValue"){
+      receiver=setParameterValue(receiver,parameterKey,anchor);
+    }else{
+      // Direct static targets are already represented by the canonical
+      // element. Ordinary evaluation leaves these inputs in place.
+      const existing=record(getParameterValue(element,parameterKey));
+      if(!existing)return null;
+      // An omitted stage is the evaluator's canonical final-stage spelling,
+      // not identity equivalence between distinct named checkpoints.
+      const explicitFinal=(value:Record<string,unknown>)=>value.mode==="reference"||value.mode==="derived"?
+        {...value,stagePath:value.stagePath??["final"]}:value;
+      const expected=explicitFinal(anchor),actual=explicitFinal(existing);
+      if(JSON.stringify(expected)!==JSON.stringify(actual))return null;
+    }
+  }
   if(receiver.type==="bezierCurve"){
     const stages=new Map<string,readonly string[]>();
     for(const anchor of [receiver.startPoint,...receiver.intermediatePoints.map(point=>point.point),receiver.endPoint]){
+      if(anchor.mode==="geometryValue"){
+        // The immutable value is already materialized in the exact native
+        // program, not a drawable alias guessed from geometry or its name.
+        const key=geometryValueOccurrenceKey(anchor.occurrence);
+        const canonical=compiled.geometryValueProgram?.filter(entry=>geometryValueOccurrenceKey(entry.occurrence)===key)??[];
+        const lowered=prepared.input.geometryValueProgram?.filter(entry=>geometryValueOccurrenceKey(entry.occurrence)===key)??[];
+        const native=evaluation.computedGeometryValues?.get(key);
+        if(canonical.length!==1||lowered.length!==1||canonical[0]!==lowered[0]||canonical[0]!.lazy||
+           !native||geometryValueOccurrenceKey(native.occurrence)!==key||
+           (canonical[0]!.declaredInterfaceType==="point")!==(native.value.kind==="point"))return null;
+        continue;
+      }
       if(anchor.mode!=="reference"&&anchor.mode!=="derived")continue;
       const id=anchor.mode==="reference"?anchor.pointId:anchor.elementId;
       const path=anchor.stagePath??["final"];

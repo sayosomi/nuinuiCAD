@@ -591,10 +591,12 @@ const expressionParameterFixture=(owner:"file"|"example"|"module",field:"startAn
       owner==="example"?["}","}"]:[])].join("\n");
 };
 
-it.each((["file","example","module"] as const).flatMap(owner=> (["startAngle","endAngle","x","y"] as const).map((field,i)=>
-  ({owner,field,builtin:(["angle","angle","distance","pathDistance"] as const)[i]!}))))(
-  "checks typed field publication and complete numeric expression $owner $field $builtin",async({owner,field,builtin})=>{
-    const raw=expressionParameterFixture(owner,field,builtin);
+it.each((["file","example","module"] as const).flatMap(owner=> (["startAngle","endAngle","x","y"] as const).flatMap((field,i)=>
+  (field==="startAngle"||field==="endAngle"?[false,true]:[false]).map(drawlessAnchor=>
+    ({owner,field,drawlessAnchor,builtin:(["angle","angle","distance","pathDistance"] as const)[i]!})))))(
+  "checks typed field publication and complete numeric expression $owner $field $builtin drawlessAnchor=$drawlessAnchor",async({owner,field,builtin,drawlessAnchor})=>{
+    const ordinary=expressionParameterFixture(owner,field,builtin);
+    const raw=drawlessAnchor?ordinary.replace("curve Target=bezier(start:A,","const Anchor:point=from(source:A)\ncurve Target=bezier(start:Anchor,"):ordinary;
     const {compiled}=await compileFixture(raw);
     if(!isLastGoodDslDocument(compiled))throw Error(JSON.stringify(compiled.diagnostics));
     const index=compiled.statements.findIndex(statement=>statement.kind==="element"&&statement.name==="Target");
@@ -618,6 +620,28 @@ it.each((["file","example","module"] as const).flatMap(owner=> (["startAngle","e
         for(const key of ["preMutationGeometry","computedGeometry"] as const){
           const publications=new Map(native[key]);publications.set(row.elementId,{...publications.get(row.elementId)!,[row.parameterKey]:row.expressionValue+1});
           expect(measurementParameterExecutionReceiptFor(compiled,source,prepared,{...native,[key]:publications})).toBeNull();
+        }
+        if(drawlessAnchor){
+          if(capture.kind!=="bezierCurve"||final.kind!=="bezierCurve")throw Error("missing actual drawless-anchor curve");
+          const target=prepared.input.geometryInputTargets?.find(entry=>entry.elementId===row.elementId)?.parameters.find(item=>item.parameterKey==="startPoint")?.target;
+          if(owner==="module")expect(target).toBeUndefined();
+          else {
+            expect(target).toMatchObject({kind:"geometryValue",geometryType:"point"});
+            expect(capture.startPointId).toBeNull();expect(capture.segments[0]!.start.elementId).toBe(row.elementId+":start");
+          }
+          // Native capture and final cannot jointly manufacture a distinct
+          // static anchor, even with the selected handle angle unchanged.
+          const forge=(curve:typeof capture)=>({...curve,segments:curve.segments.map((segment,i)=>i===0?
+            {...segment,start:{...segment.start,x:segment.start.x+1}}:segment)});
+          const captures=new Map(native.preMutationGeometry);captures.set(row.elementId,forge(capture));
+          const finals=new Map(native.computedGeometry);finals.set(row.elementId,forge(final));
+          expect(measurementParameterExecutionReceiptFor(compiled,source,prepared,{...native,preMutationGeometry:captures,computedGeometry:finals})).toBeNull();
+          if(target&&"kind" in target&&target.kind==="geometryValue"){
+            const badTargets=prepared.input.geometryInputTargets?.map(input=>input.elementId===row.elementId?
+              {...input,parameters:input.parameters.map(parameter=>parameter.parameterKey==="startPoint"?
+                {...parameter,target:{...target,occurrence:{...target.occurrence,sourceStatementId:"wrong-owner"}}}:parameter)}:input);
+            expect(measurementParameterExecutionReceiptFor(compiled,source,{...prepared,input:{...prepared.input,geometryInputTargets:badTargets}},native)).toBeNull();
+          }
         }
       }
       const entries=prepared.input.scalarExpressionPayload!.numericBindings;

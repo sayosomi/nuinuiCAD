@@ -760,7 +760,9 @@ angle fields against both geometry capture and final geometry. The receipt
 materializes all compiled receiver numeric inputs (including dependent
 unselected expressions) and uses the existing direct construction kernels
 with exact retained anchor identities and stages to independently verify both
-publications. Agreement between the two native maps, or a selected numeric
+publications. Static drawless geometry-value anchors use the ordinary
+anchor converter and exact compiled/native occurrence, without promoting
+the value to a drawable. Agreement between the two native maps, or a selected numeric
 field alone, is not sufficient proof. An incomplete
 parameter uses the existing exact source and occurrence admission, compares
 the retained native frames after a partial edit, and shares the canonical

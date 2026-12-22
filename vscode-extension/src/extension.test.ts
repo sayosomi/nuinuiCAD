@@ -33899,6 +33899,58 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
+  it.each((["file","example"] as const).flatMap(owner=>[false,true].map(forge=>({owner,forge}))))(
+    "#2916 registered drawless receiver anchor $owner forge=$forge",async({owner,forge})=>{
+      const source=documentMeasurementFixture(owner,"angle",0,true,false)
+        .replace("const Measure:number=angle(<?>,<?>)","const Measure:number=angle(A,C)")
+        .replace("point Reader=coordinate(x:Twice,y:1)",[
+          "const Anchor:point=from(source:A)",
+          "curve Reader=bezier(start:Anchor,end:B,startAngle:angle(A,C)+15,startLength:5,endAngle:0,endLength:6)"
+        ].join("\n"));
+      const at=source.indexOf("angle(A,C)",source.indexOf("curve Reader"))+"angle(".length;
+      await setupNative(source,at,"A",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        const compiled=await currentCompleted(source);
+        const before=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(before.errors).toEqual([]);
+        const prior=[...before.computedGeometry.values()].find(g=>g.name==="Reader");
+        if(prior?.kind!=="bezierCurve")throw Error("missing actual drawless receiver");
+        expect(prior.segments[0]?.start).toMatchObject({x:0,y:0});
+        expect([...before.computedGeometry.values()].some(g=>g.name==="Anchor")).toBe(false);
+        const idle=pickListenerCount();await run();
+        const request=await vi.waitFor(()=>{const latest=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(latest?.graphSnapshot?.result.status!=="started")throw Error("missing drawless receiver Pick");return latest;},{timeout:5000});
+        expect(request.targetProof).toMatchObject({range:{from:at,to:at+1},oldText:"A"});
+        const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("drawless receiver rejected");
+        const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="B");expect(selected).toBeDefined();
+        await emit(started);const retired=waitForPickRetirement(idle);
+        let editedNative=false;
+        if(forge)mocks.evaluateRust=async input=>{
+          const actual=await rust.evaluateInput(input);
+          const target=actual.computedGeometry.find(g=>g.name==="Reader");
+          if(target?.kind==="bezierCurve"&&!editedNative&&Math.abs(target.startHandleAngleDeg-105)<1e-10){
+            editedNative=true;
+            const rewrite=(g:typeof target):typeof target=>g.elementId===target.elementId&&g.kind==="bezierCurve"?
+              {...g,segments:g.segments.map((segment,i)=>i===0?{...segment,start:{...segment.start,x:1}}:segment)}:g;
+            return {...actual,computedGeometry:actual.computedGeometry.map(g=>g.kind==="bezierCurve"?rewrite(g):g),
+              preMutationGeometry:actual.preMutationGeometry?.map(g=>g.kind==="bezierCurve"?rewrite(g):g)};
+          }return actual;
+        };
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        if(forge){expect(editedNative).toBe(true);expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;}
+        const final=source.slice(0,at)+"B"+source.slice(at+1);
+        expect(patches).toEqual([{from:at,to:at+1,text:"B"}]);expect(doc.getText()).toBe(final);
+        const completed=await currentCompleted(final);
+        const after=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(after.errors).toEqual([]);
+        const receiver=[...after.computedGeometry.values()].find(g=>g.name==="Reader");
+        expect(receiver?.kind).toBe("bezierCurve");
+        if(receiver?.kind==="bezierCurve"){
+          expect(receiver.startHandleAngleDeg).toBe(105);expect(receiver.segments[0]?.start).toEqual(prior.segments[0]?.start);
+        }
+        await undo();expect(doc.getText()).toBe(source);
+      });
+    });
+
   it("#2916 registered occupied numeric parameter refuses unproved transformed receiver",async()=>{
     const source=bezierAngleAuditSource("start","angle(A, B)+15",false,true,true)
       .replace("point After = from(source:Bay#end)","move Bay(from:A,to:B)\npoint After = from(source:Bay#end)");
