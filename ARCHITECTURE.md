@@ -485,13 +485,24 @@ active preview UI state.
 Rust owns final SVG/PDF payload validation and encoding. The Rust encoder does
 not parse source or resolve source names.
 
-`geometry/textLayout.ts` owns logical label baselines, approximate Canvas
-selection and fitting bounds, and the deterministic advances retained for PDF.
-Canvas, Module Preview, Output Preview, and the SVG encoder position one row
-at a time and let the existing renderer and font shape the intact line.
-SVG output planning unions a local size-based safety margin for natural glyphs
-before applying the authored margin; this does not change the PDF plan or
-Canvas selection geometry.
+`geometry/textLayout.ts` owns logical label baselines, selection and fitting
+bounds. The native output font owner resolves a licensed installed fixed-cell
+face and shapes labels into a presentation-only text/cluster receipt
+independent of the evaluator's geometry. The VS Code host attaches that
+receipt to native evaluation results; Canvas and Output Preview use the exact
+local face and resolved cluster advances. When a proven Bezier drag changes
+only a decimal run, the native independent-cell certificate permits local
+projection while retaining the existing nonnumeric clusters and anchor. An
+unproved projection is explicitly unavailable. A current Canvas draw awaits
+its visible supported label face or an explicit load failure before settling
+update feedback. Missing or unprovable fonts,
+ambiguous regular-family identities, and clusters do not grant label
+presentation or affected output. SVG encodes
+editable text with the explicit family and no font bytes. PDF verifies the
+same face identity and advances before embedding a used-glyph subset with
+CID-to-glyph and source Unicode mapping. Output planning preserves the authored
+anchor, baseline, rotation and page geometry, applying the existing local
+label protection padding to the verified cell width.
 
 Output Preview presents a physical output plan. For a standalone document, the
 Webview builds the plan from its compiled Source mirror. For a document with

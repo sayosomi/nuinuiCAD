@@ -260,6 +260,8 @@ export const webviewPresentationTranslationCatalog = {
     en: "Re-evaluating — display is provisional (not current)",
     ja: "再評価中 — 表示は暫定で最新ではありません"
   },
+  "canvas.labelFontUnavailable": { en: "Local label font unavailable or unsupported; affected labels are not displayed.", ja: "利用できる等幅のラベル書体がないか、文字に対応していません。該当ラベルは表示されません。" },
+  "output.labelFontUnavailable": { en: "The selected installed label font could not be loaded in Output Preview.", ja: "選択した現地のラベル書体を出力プレビューで読み込めませんでした。" },
   "output.unavailable": { en: "Output Preview unavailable", ja: "出力プレビューを利用できません" },
   "output.goToSource": { en: "Go to Source", ja: "Sourceへ移動" },
   "output.noOutputs": { en: "No print or SVG outputs", ja: "印刷またはSVGの出力がありません" },

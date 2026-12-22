@@ -112,7 +112,9 @@ const normalizeEvaluationPayloadForComparison = (value: unknown): unknown => {
 };
 
 const payloadForComparison = (result: EvaluationResult) =>
-  JSON.stringify(normalizeEvaluationPayloadForComparison(evaluationResultToPayload(result)));
+  JSON.stringify(normalizeEvaluationPayloadForComparison({
+    ...evaluationResultToPayload(result), labelPresentation: undefined
+  }));
 
 export const evaluationResultsMatch = (
   left: EvaluationResult,

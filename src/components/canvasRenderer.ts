@@ -570,14 +570,14 @@ export const renderCanvasGeometry = ({
     }
   };
 
-  const drawText = ({ text, screen, fontSizePx }: CanvasOverlayText) => {
+  const drawText = ({ text, screen, fontSizePx, labelReceipt }: CanvasOverlayText) => {
     if (!visibleElementIds.has(text.elementId) || fontSizePx <= 0) return;
     const stroke = effectiveDrawingModifierStrokes?.get(text.elementId);
     ctx.save();
     ctx.translate(screen.x, screen.y);
     if (text.angleDeg) ctx.rotate(-((text.angleDeg % 360) * Math.PI / 180));
     const positioned = text.anchorPosition && text.anchorPosition !== "topLeft";
-    const layout = positioned ? resolveLogicalTextLayout(text.text, fontSizePx) : undefined;
+    const layout = positioned ? resolveLogicalTextLayout(text.text, fontSizePx, labelReceipt) : undefined;
     if (layout) {
       const aligned = textAnchorInBlock(layout, text.anchorPosition);
       ctx.translate(-aligned.x, aligned.y);
@@ -592,7 +592,7 @@ export const renderCanvasGeometry = ({
     );
     let paintedBackdrop = false;
     if (background) {
-      const bounds = textBackgroundBounds(layout ?? resolveLogicalTextLayout(text.text, fontSizePx));
+      const bounds = textBackgroundBounds(layout ?? resolveLogicalTextLayout(text.text, fontSizePx, labelReceipt), labelReceipt !== undefined);
       if (bounds) {
         ctx.save();
         ctx.globalAlpha = 1;

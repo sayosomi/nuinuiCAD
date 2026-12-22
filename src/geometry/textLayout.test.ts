@@ -13,6 +13,32 @@ import {
 afterEach(() => clearTextLayoutCacheForTests());
 
 describe("shared logical text layout", () => {
+  it("#2795 uses the verified native cell widths for every anchor without altering the vertical baseline", () => {
+    const text = "Aｶﾞ漢\ne\u0301";
+    const receipt = { text, lines: [[
+      {text:"A",advancesEm:[0.5]},
+      {text:"ｶﾞ",advancesEm:[0.5,0.5]},
+      {text:"漢",advancesEm:[1]}
+    ], [{text:"e\u0301",advancesEm:[0.5,0]}]] };
+    const layout = resolveLogicalTextLayout(text,4,receipt);
+    expect(layout.width).toBe(10);
+    expect(layout.lines.map(l=>l.width)).toEqual([10,2]);
+    expect(layout.lines.map(l=>l.baselineY)).toEqual([-3.2,-8]);
+    expect(layout.lines[0]?.graphemeRuns.map(r=>[r.text,r.startX,r.advance])).toEqual([["A",0,2],["ｶﾞ",2,4],["漢",6,4]]);
+    expect(textBackgroundBounds(layout,true)).toEqual({minX:-1,minY:-9.8,maxX:11,maxY:1});
+    for (const [position,x,y] of [
+      ["topLeft",0,0],["bottomLeft",0,-8.8],["topRight",10,0],
+      ["bottomRight",10,-8.8],["topCenter",5,0],["bottomCenter",5,-8.8]
+    ] as const) {
+      expect(textAnchorInBlock(layout,position)).toEqual({x,y});
+      const baseline=positionTextLayoutOffset({x:0,y:-3.2},{x,y},90);
+      expect(baseline.x).toBeCloseTo(3.2+y);
+      expect(baseline.y).toBeCloseTo(-x);
+    }
+    expect(()=>resolveLogicalTextLayout("changed",4,receipt)).toThrow(/receipt/);
+    expect(()=>resolveLogicalTextLayout(text,4,{...receipt,lines:[] })).toThrow(/receipt/);
+  });
+
   it("resolves the fixed physical widths, baselines, bounds, and codepoint starts", () => {
     const layout = resolveLogicalTextLayout("AB\n日本", 4);
     expect(layout.sourceText).toBe("AB\n日本");

@@ -11,6 +11,7 @@ export type RustEvaluationProcessDependencies = {
   spawnProcess?: typeof spawn;
   reportDiagnostic?: (message: string) => void;
   onTerminated?: () => void;
+  localLabelPresentation?: boolean;
 };
 
 export class RustEvaluationProcess {
@@ -18,6 +19,7 @@ export class RustEvaluationProcess {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly lines: Interface;
   private readonly onTerminated: () => void;
+  private readonly localLabelPresentation: boolean;
   private killed = false;
   private nextRequestId = 1;
   private disposed = false;
@@ -27,6 +29,7 @@ export class RustEvaluationProcess {
     const spawnProcess = dependencies.spawnProcess ?? spawn;
     const reportDiagnostic = dependencies.reportDiagnostic ?? ((message) => console.error(message));
     this.onTerminated = dependencies.onTerminated ?? (() => undefined);
+    this.localLabelPresentation = dependencies.localLabelPresentation === true;
     this.child = spawnProcess(binaryPath, [], { stdio: ["pipe", "pipe", "pipe"] });
     this.lines = createInterface({ input: this.child.stdout });
     const fail = (error: Error) => this.terminate(error);
@@ -53,14 +56,19 @@ export class RustEvaluationProcess {
   }
 
   request(input: unknown): Promise<unknown> {
-    return this.requestEnvelope({ input });
+    return this.requestEnvelope({ input, ...(this.localLabelPresentation ? { localLabelPresentation: true as const } : {}) })
+      .then(payload => {
+        if (this.localLabelPresentation && (typeof payload !== "object" || payload === null ||
+            !("labelPresentation" in payload))) throw new Error("Native evaluator did not provide the required local label presentation receipt.");
+        return payload;
+      });
   }
 
   exportOutput(exportOutput: unknown): Promise<unknown> {
-    return this.requestEnvelope({ exportOutput });
+    return this.requestEnvelope({ exportOutput, ...(this.localLabelPresentation ? { requireLocalLabelFont: true as const } : {}) });
   }
 
-  private requestEnvelope(envelope: { input: unknown } | { exportOutput: unknown }): Promise<unknown> {
+  private requestEnvelope(envelope: { input: unknown; localLabelPresentation?: true } | { exportOutput: unknown; requireLocalLabelFont?: true }): Promise<unknown> {
     if (this.disposed || this.terminated) {
       return Promise.reject(new Error("evaluation_stdio is not available"));
     }

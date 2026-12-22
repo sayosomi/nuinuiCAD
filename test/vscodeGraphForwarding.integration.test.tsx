@@ -5863,7 +5863,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
   }, 30000);
 
 
-  it.each(["original", "reduced", "ordinary"] as const)("#2061 settles update feedback only after a real current Canvas draw (%s)", async kind => {
+  it.each(["original", "original-unavailable", "original-load-failure", "reduced", "ordinary"] as const)("#2061 settles update feedback only after a real current Canvas draw (%s)", async kind => {
     vi.stubEnv("VITE_EVALUATION_ENGINE", "rust");
     useCadDocumentStore.setState(initialCadDocumentState());
     useCadUiStore.setState(initialCadUiState());
@@ -5879,7 +5879,9 @@ line Joined = join(paths: ${paths}, closed: false)`;
     canvas.readProductionFrameText = () => [...textPaint];
     const original = "nui 1\nexport module NaturalLabel() {\n  line Baseline = segment(start: (4, 10), end: (18, 10))\n  text Caption = label(text: \"iiii llll 1111 mmmm wwww\\n日本語の型紙 ABC123\\n縫い代 10mm\\nWWWWWWWWWW\\n\\n  A  B & < \\r\\né が\\r  end  \", anchor: (20, 52), size: 5)\n  text Second = label(text: \" l1 \", anchor: (8, 20), size: 5)\n}\nexample {\n  instance Trial = NaturalLabel()\n}\n";
     const line = "line Baseline = segment(start: (4, 10), end: (18, 10))";
-    const initial = kind === "original" ? original : kind === "reduced"
+    const hasOriginalLabels = kind === "original" || kind === "original-unavailable" || kind === "original-load-failure";
+    const admittedFace = kind === "original" || kind === "original-load-failure";
+    const initial = hasOriginalLabels ? original : kind === "reduced"
       ? ["nui 1", "export module NaturalLabel() {", "  " + line, "}", "example {", "  instance Trial = NaturalLabel()", "}", ""].join("\n")
       : ["nui 1", "group G {", "  " + line, "}", ""].join("\n");
     let sourceText = initial;
@@ -5906,6 +5908,25 @@ line Joined = join(paths: ${paths}, closed: false)`;
     const rustRequests: number[] = [];
     const heldResponses: Array<() => void> = [];
     let holdRust = false;
+    // This graph-feedback harness normally consumes parity-only native
+    // geometry (no presentation receipt). Supply a deterministic *test-only*
+    // qualified presentation for the positive label draw case; CI need not
+    // own a licensed installed font. Actual face/shape/output is independently
+    // covered by #2795 native integration. Keep a real unavailable control.
+    let fontLoadStarted = false;
+    let fontAdded = false;
+    let releaseFont!: () => void;
+    let rejectFont!: () => void;
+    const fontLoaded = new Promise<void>((resolve,reject) => { releaseFont = resolve; rejectFont = () => reject(new Error("Fixture local face unavailable")); });
+    const fingerprint = (kind === "original-load-failure" ? "3" : "2").repeat(64);
+    const fontsDescriptor = Object.getOwnPropertyDescriptor(globalThis.document, "fonts");
+    if (admittedFace) {
+      vi.stubGlobal("FontFace", class {
+        constructor(_family: string, source: string) { expect(source).toBe('local("Fixture-Regular")'); }
+        async load() { fontLoadStarted = true; await fontLoaded; return this; }
+      });
+      Object.defineProperty(globalThis.document, "fonts", { configurable:true, value:{add() { fontAdded = true; return this; }} });
+    }
     const api = { postMessage: vi.fn((message: VscodeToExtensionMessage) => {
       if (message.type === "webviewReady" && "incarnationId" in message && typeof message.incarnationId === "string") {
         const challengeId = feedback.beginIncarnationChallenge(session);
@@ -5920,7 +5941,14 @@ line Joined = join(paths: ${paths}, closed: false)`;
         rustRequests.push(message.id);
         void rust.evaluateInput(message.input).then(
           payload => {
-            const deliver = () => act(() => send({ type: "rustEvaluationResponse", id: message.id, payload }));
+            const texts = payload.computedGeometry.filter(geometry => geometry.kind === "text").map(geometry => geometry.text);
+            const labelPresentation = admittedFace ? {
+              face:{family:"Fixture Family", postScriptName:"Fixture-Regular",fingerprint}, error:null, unsupported:[],
+              texts:texts.map(text => ({text, lines:text.replace(/\r\n?/g,"\n").split("\n").map(line =>
+                (line.match(/e\u0301|か\u3099|./gu) ?? []).map(cluster => ({ text:cluster,
+                  advancesEm:[...cluster].map((char,index) => index > 0 ? 0 : char.charCodeAt(0) > 127 ? 1 : 0.5) })))}))
+            } : kind === "original-unavailable" ? {face:null, error:"No installed licensed font", unsupported:texts,texts:[]} : undefined;
+            const deliver = () => act(() => send({ type: "rustEvaluationResponse", id: message.id, payload:{...payload,labelPresentation} }));
             if (holdRust) heldResponses.push(deliver);
             else deliver();
           },
@@ -5958,7 +5986,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         const next = feedback.beginCanvasUpdate(session, { documentVersion: version, message: "Updating Canvas…" });
         if (!next) throw new Error("Missing Canvas generation");
         update = next;
-        holdRust = (kind === "original" || kind === "ordinary") && version === 2;
+        holdRust = (hasOriginalLabels || kind === "ordinary") && version === 2;
         if (holdRust) {
           const prior = accepted.find(entry => entry.accepted && entry.message.type === "canvasFrameDrawn")?.message;
           if (prior?.type !== "canvasFrameDrawn") throw new Error("Missing actual prior draw");
@@ -5988,6 +6016,18 @@ line Joined = join(paths: ${paths}, closed: false)`;
           holdRust = false;
           heldResponses.shift()!();
         }
+        if (admittedFace && version === 1) {
+          await waitFor(() => expect(fontLoadStarted).toBe(true));
+          await waitFor(() => expect(canvas.productionFrames.slice(startFrame).some(frame =>
+            frame.documentVersion === version && !frame.evaluationIsStale && !frame.isCurrentDraw &&
+            frame.geometry.some(primitive => primitive.name === "Baseline" && primitive.end?.x === endX))).toBe(true));
+          expect(fontAdded).toBe(false);
+          expect(accepted.some(item => item.message.type === "canvasFrameDrawn" && item.message.documentVersion === version && item.accepted)).toBe(false);
+          expect(feedback.currentCanvasUpdate(session)).toMatchObject(next);
+          expect(statusItem.visible).toBe(true);
+          expect(progressExists()).toBe(true);
+          await act(async () => kind === "original-load-failure" ? rejectFont() : releaseFont());
+        }
         const settledFrame = await waitFor(() => {
           const frame = canvas.productionFrames.slice(startFrame).filter(frame =>
             frame.documentVersion === version && frame.hostRootDocumentId === uri.toString() &&
@@ -6003,7 +6043,7 @@ line Joined = join(paths: ${paths}, closed: false)`;
         expect(drawCalls.slice(startDrawCount)).toContain("stroke");
         expect(canvas.evaluation?.errors).toEqual([]);
         const activeState = canvas.props?.evaluationState as Record<string, unknown> | undefined;
-        if (kind === "original") {
+        if (hasOriginalLabels) {
           expect(activeState).toMatchObject({ status: "ready", source: "rust", rustEligible: true, isStale: false });
           expect(canvas.evaluation?.computedGeometry.size).toBe(3);
           expect([...canvas.evaluation!.computedGeometry.values()]).toEqual(expect.arrayContaining([
@@ -6012,9 +6052,16 @@ line Joined = join(paths: ${paths}, closed: false)`;
           ]));
           // Read only the glyph draws latched by this completed production
           // frame, not calls pooled from stale or projected draws.
-          expect(settledFrame?.paintedText).toEqual(expect.arrayContaining([
-            "日本語の型紙 ABC123", "  A  B & < ", "é が", "  end  ", " l1 "
-          ]));
+          if (kind === "original") {
+            expect(fontAdded).toBe(true);
+            expect(settledFrame?.paintedText).toEqual(expect.arrayContaining([
+              "日本語の型紙 ABC123", "  A  B & < ", "é が", "  end  ", " l1 "
+            ]));
+          } else {
+            expect(fontAdded).toBe(false);
+            expect(settledFrame?.paintedText).toEqual([]);
+            expect(app.getByText(/local label font unavailable or unsupported/i)).toBeVisible();
+          }
         } else if (kind === "ordinary") {
           expect(activeState).toMatchObject({ status: "ready", source: "rust", rustEligible: true, isStale: false });
         }
@@ -6045,6 +6092,9 @@ line Joined = join(paths: ${paths}, closed: false)`;
       registry.clear();
       feedback.dispose();
       canvas.readProductionFrameText = null;
+      releaseFont();
+      if (fontsDescriptor) Object.defineProperty(globalThis.document, "fonts", fontsDescriptor);
+      else Reflect.deleteProperty(globalThis.document, "fonts");
       restore();
     }
   }, 30000);

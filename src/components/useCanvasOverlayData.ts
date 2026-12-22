@@ -1,3 +1,4 @@
+import { labelReceiptForText } from "../geometry/labelFontPresentation";
 import { useMemo } from "react";
 import { elementDragParameterChoicesFor, type ElementDragProofTarget } from "../model/elementDragTransforms";
 import { extractEditingSourceFor } from "../model/extractEditingSource";
@@ -355,13 +356,15 @@ export const useCanvasOverlayData = ({
   const overlayTexts = useMemo(
     () =>
       texts
-        .filter((text) => visibleElementIds.has(text.elementId) && text.anchor)
+        .filter((text) => visibleElementIds.has(text.elementId) && text.anchor &&
+          (evaluation.labelPresentation ? labelReceiptForText(evaluation.labelPresentation, text.text) : import.meta.env.VITE_EVALUATION_ENGINE !== "rust"))
         .map((text) => ({
           text,
+          labelReceipt: labelReceiptForText(evaluation.labelPresentation, text.text),
           screen: worldToScreen(text.anchor!, viewportSize, canvasViewport),
           fontSizePx: text.fontSize * canvasViewport.zoom
         })),
-    [canvasViewport, texts, viewportSize, visibleElementIds]
+    [canvasViewport, evaluation.labelPresentation, texts, viewportSize, visibleElementIds]
   );
   const overlayIdentityCandidates = useMemo<CanvasIdentityCandidate[]>(
     () => [
@@ -407,8 +410,8 @@ export const useCanvasOverlayData = ({
         kind: "polyline" as const,
         representativeScreen: screenSpaceCumulativeLengthMidpoint(points, points[0])
       })),
-      ...overlayTexts.map(({ text, screen, fontSizePx }) => {
-        const [first, , opposite] = textHitCorners({ text: text.text, screen, fontSizePx, angleDeg: text.angleDeg, anchorPosition: text.anchorPosition });
+      ...overlayTexts.map(({ text, screen, fontSizePx, labelReceipt }) => {
+        const [first, , opposite] = textHitCorners({ text: text.text, screen, fontSizePx, labelReceipt, angleDeg: text.angleDeg, anchorPosition: text.anchorPosition });
         return {
           elementId: text.elementId,
           name: normalizedIdentityName(text.name),

@@ -964,8 +964,10 @@ line Mirror = mirrorCopy(axis1: A, axis2: D, baseLines: [HalfPattern])
 **Description:** `label` creates a text element. Its `text` may be a literal
 or a template using `${...}` holes. `anchor` has the optional `point?` type, so
 it may be an available point or the ordinary absence value `none`; `size` is
-the font size used for drawing. Canvas, previews, and SVG draw each line with
-natural glyph shapes and spacing at its authored baseline. A text Style can set a
+the font size used for drawing. Canvas, Output Preview, SVG, and PDF use a
+common eligible installed fixed-cell face and shaped advances at authored
+baselines. Unsupported clusters are reported; SVG retains editable text, and
+PDF embeds only a licensed used-glyph subset with Unicode mapping. A text Style can set a
 [background](modifiers.md#text-backgrounds) behind the full label block without
 changing its anchor or selection.
 

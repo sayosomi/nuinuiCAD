@@ -1,13 +1,19 @@
+use nuinuicad_rust_evaluator::output::{
+    export_output_with_label_font, label_presentation_for_texts,
+};
 use nuinuicad_rust_evaluator::{
-    evaluate_document, export_output, EvaluationInput, EvaluationPayload, ExportOutputInput,
+    evaluate_document, EvaluationInput, EvaluationPayload, ExportOutputInput,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct EvaluationRequest {
     id: u64,
     input: EvaluationInput,
+    #[serde(default)]
+    local_label_presentation: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -15,6 +21,8 @@ struct EvaluationRequest {
 struct OutputExportRequest {
     id: u64,
     export_output: ExportOutputInput,
+    #[serde(default)]
+    require_local_label_font: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,16 +59,35 @@ fn process_request_line(line: &str) -> Result<String, serde_json::Error> {
     let request: NativeRequest = serde_json::from_str(line)?;
     let response = match request {
         NativeRequest::Evaluation(request) => match evaluate_document(request.input) {
-            Ok(payload) => EvaluationResponse::Success {
-                id: request.id,
-                payload: Box::new(payload),
-            },
+            Ok(payload) => {
+                if request.local_label_presentation {
+                    let mut value = serde_json::to_value(&payload)?;
+                    let texts = value["computedGeometry"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|g| g["kind"] == "text")
+                        .filter_map(|g| g["text"].as_str().map(str::to_owned));
+                    let receipt = label_presentation_for_texts(texts);
+                    value["labelPresentation"] = serde_json::to_value(receipt)?;
+                    return serde_json::to_string(
+                        &serde_json::json!({"id":request.id,"payload":value}),
+                    );
+                }
+                EvaluationResponse::Success {
+                    id: request.id,
+                    payload: Box::new(payload),
+                }
+            }
             Err(error) => EvaluationResponse::Error {
                 id: request.id,
                 error: error.to_string(),
             },
         },
-        NativeRequest::OutputExport(request) => match export_output(request.export_output) {
+        NativeRequest::OutputExport(request) => match export_output_with_label_font(
+            request.export_output,
+            request.require_local_label_font,
+        ) {
             Ok(()) => EvaluationResponse::OutputExportSuccess {
                 id: request.id,
                 payload: OutputExportPayload { exported: true },
