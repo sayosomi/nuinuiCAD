@@ -1266,7 +1266,11 @@ const compileDslDocumentInternal = (
       const proof=measurementDraftSourceFor(authored,options.moduleRuntimeContext!,index);
       return !!proof&&!proof.definitionId;
     });
-  const markedCoordinate = authored.statements.findIndex(item => {
+  // The legacy document carrier is an import-free source/execution
+  // projection. On a saved graph, the current graph authority owns numeric
+  // parameter admission, including the existing distance route.
+  const markedCoordinate = options.moduleRuntimeContext && options.moduleRuntimeContext.graph.nodes.size>1
+    ? -1 : authored.statements.findIndex(item => {
     if (item.kind !== "element" || item.construction !== "coordinate" ||
       !item.attrs.some(attr=>attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))||
       !geometryMeasurementSourcesInStatement(authored,item).some(call=>call.site.kind==="parameter"&&

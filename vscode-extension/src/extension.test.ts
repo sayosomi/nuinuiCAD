@@ -36250,7 +36250,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ].map(mode => ({ example, mode }))),
     { example: true, mode: "without local Module" },
     { example: false, mode: "Module body" }
-  ])("#2628 rejects a coordinate distance in example=$example ($mode)", async ({ example, mode }) => {
+  ])("#2628 checks coordinate distance admission in example=$example ($mode)", async ({ example, mode }) => {
     const expression = mode === "both operands" ? "distance(<?>, <?>)" :
       mode === "composite" ? "distance(<?>, A) + 1" :
         `distance(<?>, ${mode === "unknown point" ? "Missing" : mode === "foreign point" ? "Other::Foreign" :
@@ -36271,7 +36271,28 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...Array.from({ length: depth + Number(mode === "condition") }, () => "}"),
       ...(example || mode === "Module body" ? ["}"] : []), ...(mode === "Module body" ? ["example {", "instance Trial = Owner()", "}"] : []), ""
     ].join("\n");
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, emit, pickListenerCount, waitForPickRetirement, currentCompleted, rust, undo }) => {
+      if(!example&&mode==="without saved import"){
+        const draft=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
+        expect(draft?.compiled.document).toBeNull();
+        expect(draft?.compiled.unassignedReferenceDraft?.compiled.document?.elements.some(item=>item.name==="Measured"||item.name==="After")).toBe(false);
+        const idle=pickListenerCount();await run();
+        const request=await vi.waitFor(()=>{const latest=replies().findLast(item=>item.type==="referencePickStartRequest");
+          if(latest?.graphSnapshot?.result.status!=="started")throw Error("missing root distance slot");return latest;},{timeout:5000});
+        expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>"});
+        const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("root distance rejected");
+        const selected=started.candidateReferences.find(reference=>reference.base==="B");expect(selected).toBeDefined();
+        await emit(started);const retired=waitForPickRetirement(idle);
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        const final=source.replace("<?>","B");
+        expect(patches).toEqual([{...proof,text:"B"}]);expect(doc.getText()).toBe(final);
+        const complete=await currentCompleted(final);
+        const native=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+        expect(native.errors).toEqual([]);
+        expect([...native.computedGeometry.values()].find(g=>g.name==="Measured")).toMatchObject({kind:"point",x:5,y:11});
+        expect([...native.computedGeometry.values()].find(g=>g.name==="After")).toMatchObject({kind:"point",x:7,y:14});
+        await undo();expect(doc.getText()).toBe(source);return;
+      }
       expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
       await run();
       expect(replies().some(message => message.type === "referencePickStartRequest" && message.graphSnapshot)).toBe(false);
