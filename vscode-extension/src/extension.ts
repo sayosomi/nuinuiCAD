@@ -346,6 +346,7 @@ type DocumentSession = VscodeWebviewSessionBase & {
     noticeIsCurrent?: (runtimeElementId: string, documentVersion: number) => boolean;
     ordinaryNoticeGraph?: VscodeMultiDocumentDiagnosticSnapshot["graph"];
     draftShortcut?: true;
+    draftIdle?: () => boolean;
     draftFocus?: ReturnType<typeof generatedDefinitionFocusFor>;
     ordinarySelectionIsCurrent?: () => boolean;
     received?: true;
@@ -928,6 +929,7 @@ export const activate = (
     documentVersion: number;
     selection?: { runtimeElementId: string; selectionGeneration: number };
     activePickAtInvocation?: { requestId: number; graphRequest: CanvasGraphDiagnosticRequest };
+    draftIdle?: () => boolean;
     verifyingActivePick?: true;
     activePickFocusConfirmation?: { id: number; isCurrent: () => boolean };
   } | null = null;
@@ -3833,12 +3835,11 @@ export const activate = (
       let dirtyDependency: CanvasDefinitionDirtyDependencyProof | undefined;
       const resolveDraft = async (): Promise<VscodeCanvasSourceDefinitionTarget | undefined> => {
         const stamp = message.partialGraph;
-        const escaped = referencePickFeature.currentDraftEscapeFor(session.document);
-        if (!pending.draftShortcut || !stamp || !escaped ||
+        if (!pending.draftShortcut || !stamp || pending.draftIdle?.() !== true ||
             ordinaryDefinitionObservation(session)?.selectedElementIds[0] !== runtimeElementId) return;
         const current = () => {
           if (!sourceDefinitionRequestIsCurrent() || activeVscodeMultiDocumentHost() !== activeHost ||
-              !escaped() || referencePickFeature.isActiveFor(session.document) || pending.draftFocus?.observe() !== true ||
+              pending.draftIdle?.() !== true || referencePickFeature.isActiveFor(session.document) || pending.draftFocus?.observe() !== true ||
               ordinaryDefinitionObservation(session)?.selectedElementIds[0] !== runtimeElementId) return null;
           const state = activeHost.diagnosticsStateFor(session.document);
           if (state?.status !== "current" || state.owner !== "multi-document") return null;
@@ -7116,7 +7117,7 @@ export const activate = (
     executeCanvasCommandForSession(session, "duplicateAsSnapshot");
   };
 
-  const goToSourceDefinition = (context?: unknown, shortcutProbeId?: number): void => {
+  const goToSourceDefinition = (context?: unknown, shortcutProbeId?: number, draftIdle?: () => boolean): void => {
     pendingDefinitionShortcut = null;
     const session = canvasSessionForCommand();
     if (
@@ -7134,7 +7135,7 @@ export const activate = (
     // enablement or a refusal that becomes ineligible while its proof is checked.
     const publication = latestVscodeMultiDocumentGraphPublicationFor(session.documentUri);
     if (publication?.status === "current" && publication.canvasRuntime?.unassignedReferenceDraft &&
-        !referencePickFeature.currentDraftEscapeFor(session.document)) return;
+        (shortcutProbeId === undefined || draftIdle?.() !== true)) return;
     if (publication?.status === "current" && !publication.graph.valid &&
         publication.graph.edges.some(edge => edge.status === "failed" && edge.failureReason === "missing")) {
       if (context === undefined) requestCanvasRefusal(session, "source-definition", "missing-dependency");
@@ -7235,7 +7236,7 @@ export const activate = (
     session.pendingSourceDefinitionRequest = {
       requestId, generated, focus, noticeIsCurrent, ordinaryNoticeGraph: ordinaryNoticeGraph?.graph, ordinarySelectionIsCurrent,
       ...(!generated && shortcutProbeId !== undefined && publication?.status === "current" &&
-        publication.canvasRuntime?.unassignedReferenceDraft ? { draftShortcut: true as const, draftFocus: noticeFocus } : {})
+        publication.canvasRuntime?.unassignedReferenceDraft ? { draftShortcut: true as const, draftFocus: noticeFocus, draftIdle } : {})
     };
     void session.panel.webview.postMessage({
       type: "canvasSourceDefinitionRequest", requestId,
@@ -7265,7 +7266,7 @@ export const activate = (
       pendingDefinitionShortcut = null;
       return;
     }
-    goToSourceDefinition(undefined, ticket.probeId);
+    goToSourceDefinition(undefined, ticket.probeId, ticket.draftIdle);
   };
 
   const canvasDefinitionShortcutSession = (): DocumentSession | undefined => {
@@ -7310,7 +7311,7 @@ export const activate = (
     const documentVersion = session.document.version;
     const graphRequest = session.graphDiagnosticRequest;
     pendingDefinitionShortcut = {
-      session, probeId, documentVersion,
+      session, probeId, documentVersion, draftIdle: referencePickFeature.captureDraftDefinitionIdle() ?? undefined,
       ...(activePickRequestId !== undefined && graphRequest?.copyResult &&
           graphRequest.publication.canvasRuntime?.unassignedReferenceDraft
         ? { activePickAtInvocation: { requestId: activePickRequestId, graphRequest } } : {})
