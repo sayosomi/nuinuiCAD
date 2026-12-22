@@ -1,0 +1,570 @@
+import {
+  atan2Degrees360, bindingIdForStableStatementId, moduleScalarBindingIdFor,
+  moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, typedDependencyEndpointId, sourceOwnerForRuntimeElementId,
+  type CompiledDslDocument, type DslReferencePickTarget,
+  type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner
+} from "@nuinuicad/nui-language";
+import type { EvaluationResult, ComputedGeometry, ComputedGeometryValue } from "../types/geometry";
+import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
+import { pathDistance } from "../geometry/extractPathInterval";
+import { referencePickLocalValueStageAt, referencePickSourceIdentityAtTarget, type ReferencePickCandidate } from "../model/referencePickCandidates";
+import { referencePickReferenceKey, referencePickAuthoredText } from "./referencePickProtocol";
+import { resolveDocumentGeometryTarget } from "../geometry/scalarProgramEvaluation";
+
+type DrawableTarget = Extract<ScalarExpressionResolvedGeometryTarget, { kind?: "drawable" }>;
+type OperandReceipt = {
+  ordinal: number;
+  documentId: string;
+  sourceStatementId: string;
+  runtimeTarget: DrawableTarget;
+  expectedInterface: "point" | "path";
+};
+type MeasurementTupleOccurrence = {
+  sourceInstancePath: readonly string[];
+  runtimeInstancePath: readonly string[];
+  bindingId: string;
+  versionId: string;
+  sourceOrder: number;
+  operands: readonly OperandReceipt[];
+};
+export type MeasurementOccurrenceReceipt = MeasurementTupleOccurrence & { expectedValue: number };
+type MeasurementTupleReceipt = {
+  source: WholeMeasurementSourceOwner;
+  documentId: string;
+  definitionId?: string;
+  occurrences: readonly MeasurementTupleOccurrence[];
+};
+export type MeasurementExecutionReceipt = Omit<MeasurementTupleReceipt, "occurrences"> & { occurrences: readonly MeasurementOccurrenceReceipt[] };
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+const samePath = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
+  a !== undefined && b !== undefined && a.length === b.length && a.every((part, index) => part === b[index]);
+const isPath = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every(part => typeof part === "string");
+
+const checkedRuntimeTarget = (value: unknown): DrawableTarget | null => {
+  const target = record(value);
+  if (!target || (target.kind !== undefined && target.kind !== "drawable") ||
+      typeof target.statementId !== "string" || !Number.isInteger(target.statementIndex) ||
+      (target.geometryType !== "point" && target.geometryType !== "line" && target.geometryType !== "path") ||
+      (target.pointKey !== undefined && typeof target.pointKey !== "string") || !isPath(target.stagePath)) return null;
+  return { ...(target.kind === "drawable" ? { kind: "drawable" as const } : {}), statementId: target.statementId,
+    statementIndex: target.statementIndex as number, geometryType: target.geometryType,
+    ...(typeof target.pointKey === "string" ? { pointKey: target.pointKey } : {}), stagePath: target.stagePath };
+};
+
+const measurementOperandValueResolver = (prepared: PreparedRustEvaluation,evaluation: EvaluationResult) => {
+  const runtime = {
+    computedGeometry: evaluation.computedGeometry, baseTransformationGeometry: evaluation.preMutationGeometry,
+    transformationStageGeometry: evaluation.transformationStageGeometry,
+    elementsById: new Map(prepared.input.elements.map(element => [element.id, element])),
+    activities: new Map()
+  };
+  return (operand: OperandReceipt,sourceOrder:number): ComputedGeometry | ComputedGeometryValue | null => {
+    const target = operand.runtimeTarget;
+    if (!evaluation.effectiveEnabledElementIds?.has(target.statementId)) return null;
+    const value = resolveDocumentGeometryTarget(runtime,target,sourceOrder);
+    if (!value || value.kind==="unavailable" ||
+        (operand.expectedInterface==="point" ? value.kind!=="point" : value.kind==="point"))return null;
+    return value as ComputedGeometry | ComputedGeometryValue;
+  };
+};
+
+const checkedValue = (
+  source: WholeMeasurementSourceOwner,
+  operands: readonly OperandReceipt[],
+  prepared: PreparedRustEvaluation,
+  evaluation: EvaluationResult,
+  sourceOrder: number
+): number | null => {
+  const resolve = measurementOperandValueResolver(prepared,evaluation);
+  const values = new Map<number, ComputedGeometry | ComputedGeometryValue>();
+  for (const operand of operands) {
+    const value = resolve(operand,sourceOrder);
+    if (!value) return null;
+    values.set(operand.ordinal,value);
+  }
+  const first = values.get(source.builtin === "pathDistance" ? 1 : 0);
+  const second = values.get(source.builtin === "pathDistance" ? 2 : 1);
+  if (first?.kind !== "point" || second?.kind !== "point") return null;
+  if (source.builtin === "pathDistance") {
+    const path = values.get(0);
+    const result = path && pathDistance(path, first, second);
+    return result?.ok && Number.isFinite(result.distance) ? result.distance : null;
+  }
+  const result = source.builtin === "angle" ? atan2Degrees360(second.y-first.y, second.x-first.x)
+    : Math.hypot(second.x-first.x, second.y-first.y);
+  return Number.isFinite(result) ? result : null;
+};
+
+/** Exact checked whole-scalar read receipt. The real Rust lowering, source
+ * operand identity, selected stage/accessor, and every executing occurrence
+ * must agree. It is not itself authorization to mutate Source. */
+export const measurementExecutionReceiptFor = (
+  compiled: CompiledDslDocument, statementIndex: number,
+  prepared: PreparedRustEvaluation, evaluation: EvaluationResult
+): MeasurementExecutionReceipt | null => {
+  const checked = wholeMeasurementCheckedSourceFor(compiled, statementIndex);
+  if (!checked || !prepared.rustEligible) return null;
+  const { source, context, documentId, definition, args, calls } = checked;
+  const ownerId = source.sourceAnchor.statementId;
+  const occurrences: Omit<MeasurementOccurrenceReceipt, "operands" | "expectedValue" | "sourceOrder">[] = [];
+  const origins = compiled.moduleMaterialization?.originByRuntimeElementId;
+  if (definition) {
+    if (!origins) return null;
+    const materializedCalls = [...origins.values()].filter(origin => origin.kind === "moduleInstance" &&
+      origin.moduleDefinitionIdentity?.documentId === documentId &&
+      origin.moduleDefinitionIdentity.localIdentity === definition.statementId);
+    if (!calls.length || materializedCalls.length !== calls.length) return null;
+    for (const instance of calls) {
+      const runtimeInstancePath = context.runtimePathForInstance([], instance);
+      const sourceInstancePath = [instance.statementId];
+      const actual = materializedCalls.filter(origin => origin.sourceIdentity?.documentId === documentId &&
+        origin.sourceIdentity.localIdentity === instance.statementId &&
+        samePath(origin.instancePath, sourceInstancePath) && samePath(origin.runtimeInstancePath, runtimeInstancePath));
+      if (actual.length !== 1) return null;
+      occurrences.push({ sourceInstancePath, runtimeInstancePath,
+        bindingId: moduleScalarBindingIdFor(runtimeInstancePath, definition.statementId, ownerId),
+        versionId: moduleScalarDeclarationVersionIdFor(runtimeInstancePath, definition.statementId, ownerId) });
+    }
+  } else {
+    occurrences.push({ sourceInstancePath: [], runtimeInstancePath: [],
+      bindingId: bindingIdForStableStatementId(ownerId), versionId: ownerId });
+  }
+  const receipts: MeasurementOccurrenceReceipt[] = [];
+  for (const occurrence of occurrences) {
+    const versions = prepared.input.bindingVersions?.versions.filter(v => v.bindingId === occurrence.bindingId);
+    const version = versions?.length === 1 ? versions[0] : undefined;
+    const initializer = record(version?.initializer);
+    const builtin = record(initializer?.target);
+    const lowered = initializer?.args;
+    if (version?.versionId !== occurrence.versionId || typeof version.sourceOrder !== "number" ||
+        initializer?.kind !== "call" || builtin?.kind !== "builtin" || builtin.name !== source.builtin ||
+        !Array.isArray(lowered) || lowered.length !== source.slots.length) return null;
+    const operands: OperandReceipt[] = [];
+    for (const slot of source.slots) {
+      const arg = args.get(slot.ordinal);
+      const authored = arg?.reference.target;
+      const expectedInterface = slot.target.expectedGeometryInterface;
+      const actual = record(lowered[slot.ordinal]);
+      const runtimeTarget = checkedRuntimeTarget(actual?.target);
+      if (authored?.kind !== "sourceGeometry" || (expectedInterface !== "path" && expectedInterface !== "point") ||
+          actual?.kind !== "geometryReference" || actual.expectedGeometryType !== expectedInterface ||
+          !runtimeTarget || !samePath(authored.stagePath, runtimeTarget.stagePath) ||
+          authored.pointKey !== runtimeTarget.pointKey || !prepared.input.elements.some(element => element.id === runtimeTarget.statementId)) return null;
+      if (definition) {
+        const origin = origins?.get(runtimeTarget.statementId);
+        if (origin?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== documentId ||
+            origin.sourceIdentity.localIdentity !== authored.statementId || origin.sourceStatementIndex !== authored.statementIndex ||
+            origin.moduleDefinitionIdentity?.documentId !== documentId || origin.moduleDefinitionIdentity.localIdentity !== definition.statementId ||
+            !samePath(origin.instancePath, occurrence.sourceInstancePath) || !samePath(origin.runtimeInstancePath, occurrence.runtimeInstancePath)) return null;
+      } else if (compiled.sourceElementsByStatementIndex.get(authored.statementIndex)?.id !== runtimeTarget.statementId ||
+          origins?.has(runtimeTarget.statementId)) return null;
+      operands.push({ ordinal: slot.ordinal, documentId, sourceStatementId: authored.statementId, runtimeTarget, expectedInterface });
+    }
+    const expectedValue = checkedValue(source, operands, prepared, evaluation, version.sourceOrder);
+    const actual = evaluation.computedScalarBindings?.get(occurrence.bindingId);
+    if (expectedValue === null || actual?.status !== "ok" || actual.value.kind !== "number" ||
+        !Number.isFinite(actual.value.value) || Math.abs(expectedValue - actual.value.value) > 1e-10) return null;
+    receipts.push({ ...occurrence, operands, expectedValue, sourceOrder: version.sourceOrder });
+  }
+  return { source, documentId, ...(definition ? { definitionId: definition.statementId } : {}), occurrences: receipts };
+};
+
+export type MeasurementReplacementProposal = {
+  replacement: string;
+  ordinal: number;
+  occurrences: readonly MeasurementOccurrenceReceipt[];
+  candidateIds: ReadonlySet<string>;
+};
+
+/** Reuse ordinary source-anchored candidates. A spelling survives only if
+ * every authorized occurrence has one real runtime owner/stage/accessor and
+ * the entire proposed tuple is feasible. */
+type Representative = {candidateId:string;operand:OperandReceipt;occurrence:MeasurementTupleOccurrence;replacement:string};
+const measurementCandidateRows = (
+  compiled:CompiledDslDocument,receipt:MeasurementTupleReceipt,target:DslReferencePickTarget,
+  candidates:readonly ReferencePickCandidate[],prepared:PreparedRustEvaluation,evaluation:EvaluationResult
+) => {
+  const byReference = new Map<string, Representative[]>();
+  const slot = receipt.source.slots.find(slot=>slot.target.range.from===target.range.from && slot.target.range.to===target.range.to);
+  if (!slot || target.sourceAnchor.statementId!==receipt.source.sourceAnchor.statementId ||
+      target.sourceAnchor.sourceRevision!==receipt.source.sourceAnchor.sourceRevision)return byReference;
+  const resolve=measurementOperandValueResolver(prepared,evaluation);
+  for (const candidate of candidates) {
+    const origin = compiled.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
+    const mapOwner = compiled.statementMap?.byElementId.get(candidate.elementId);
+    const sourceId = receipt.definitionId ? origin?.sourceStatementId :
+      mapOwner === undefined ? undefined : compiled.statementMap?.statementIdByStatementIndex?.get(mapOwner.statementIndex);
+    const sourceIndex = sourceId === undefined ? undefined : compiled.statementMap?.statementIndexByStatementId?.get(sourceId);
+    if (sourceIndex === undefined || !sourceId) continue;
+    if (receipt.definitionId ? origin?.kind !== "moduleBody" || origin.sourceIdentity?.documentId !== receipt.documentId ||
+        origin.sourceIdentity.localIdentity !== sourceId || origin.moduleDefinitionIdentity?.documentId !== receipt.documentId ||
+        origin.moduleDefinitionIdentity.localIdentity !== receipt.definitionId :
+      origin || compiled.sourceElementsByStatementIndex.get(sourceIndex)?.id !== candidate.elementId) continue;
+    const occurrence = receipt.occurrences.filter(o => receipt.definitionId
+      ? samePath(o.sourceInstancePath, origin?.instancePath) && samePath(o.runtimeInstancePath, origin?.runtimeInstancePath)
+      : o.sourceInstancePath.length === 0);
+    if (occurrence.length !== 1) continue;
+    const stagePath = referencePickLocalValueStageAt(compiled, target, sourceId, sourceIndex);
+    if (!stagePath) continue;
+    for (const option of candidate.options) {
+      if ((slot.target.expectedGeometryInterface === "point" ? option.kind !== "point" : option.kind !== "geometry") ||
+          option.reference.occurrenceIndex !== undefined) continue;
+      const expectedInterface = slot.target.expectedGeometryInterface;
+      if (expectedInterface !== "point" && expectedInterface !== "path") continue;
+      const identity = referencePickSourceIdentityAtTarget(compiled, target, option.reference);
+      if (identity?.declarationStatementId !== sourceId || identity.moduleInstanceStatementIds.length ||
+          (identity.declarationDocumentId !== undefined && identity.declarationDocumentId !== receipt.documentId)) continue;
+      const key = referencePickReferenceKey(option.reference);
+      const replacement = referencePickAuthoredText(option.reference, undefined, compiled.stagedRootScalarReferenceRoles);
+      const operand: OperandReceipt = { ordinal: slot.ordinal, documentId: receipt.documentId, sourceStatementId: sourceId,
+        runtimeTarget: { statementId: candidate.elementId, statementIndex: sourceIndex, geometryType:
+          candidate.actualGeometryInterface === "point" ? "point" : "line", stagePath,
+          ...(option.reference.pointKey === undefined ? {} : { pointKey: option.reference.pointKey }) }, expectedInterface };
+      const value=resolve(operand,occurrence[0]!.sourceOrder);
+      const bodyTarget:DrawableTarget={statementId:operand.runtimeTarget.statementId,statementIndex:operand.runtimeTarget.statementIndex,
+        geometryType:operand.runtimeTarget.geometryType,stagePath:operand.runtimeTarget.stagePath};
+      const body=resolve({...operand,runtimeTarget:bodyTarget,expectedInterface:
+        candidate.actualGeometryInterface==="point"?"point":"path"},occurrence[0]!.sourceOrder);
+      // The actual evaluated frame must also be the one presented by the
+      // existing candidate generator, not a similarly shaped final stage.
+      if(!value || body!==candidate.geometry || (option.kind==="point" &&
+        (value.kind!=="point" || value.x!==option.point.x || value.y!==option.point.y)))continue;
+      const rows = byReference.get(key) ?? [];
+      rows.push({ candidateId: candidate.elementId, operand, occurrence: occurrence[0]!, replacement });
+      byReference.set(key, rows);
+    }
+  }
+  for(const [key,rows] of byReference) {
+    if(rows.length!==receipt.occurrences.length || new Set(rows.map(row=>row.occurrence.bindingId)).size!==receipt.occurrences.length ||
+       new Set(rows.map(row=>row.operand.sourceStatementId)).size!==1 || new Set(rows.map(row=>row.replacement)).size!==1) byReference.delete(key);
+  }
+  return byReference;
+};
+
+export const measurementReplacementProposals = (
+  compiled: CompiledDslDocument, receipt: MeasurementExecutionReceipt, target: DslReferencePickTarget,
+  prepared: PreparedRustEvaluation, evaluation: EvaluationResult, candidates: readonly ReferencePickCandidate[]
+): ReadonlyMap<string, MeasurementReplacementProposal> => {
+  const slot = receipt.source.slots.find(slot => slot.target.range.from === target.range.from && slot.target.range.to === target.range.to);
+  const result = new Map<string, MeasurementReplacementProposal>();
+  if (!slot || target.sourceAnchor.statementId !== receipt.source.sourceAnchor.statementId ||
+      target.sourceAnchor.sourceRevision !== receipt.source.sourceAnchor.sourceRevision) return result;
+  for (const [key, rows] of measurementCandidateRows(compiled,receipt,target,candidates,prepared,evaluation)) {
+    const occurrences: MeasurementOccurrenceReceipt[] = [];
+    for (const row of rows) {
+      const operands = row.occurrence.operands.map(operand => operand.ordinal === slot.ordinal ? row.operand : operand);
+      const expectedValue = checkedValue(receipt.source, operands, prepared, evaluation, row.occurrence.sourceOrder);
+      if (expectedValue !== null) occurrences.push({ ...row.occurrence, operands, expectedValue });
+    }
+    if (occurrences.length === rows.length) result.set(key, {
+      replacement: rows[0]!.replacement, ordinal: slot.ordinal, occurrences,
+      candidateIds: new Set(rows.map(row => row.candidateId))
+    });
+  }
+  return result;
+};
+
+/** An authored replacement changes exactly one slot, and keeps every
+ * independent occurrence/binding version and retained operand identity. */
+const measurementReplacementIdentityMatches = (
+  before: MeasurementTupleReceipt,
+  proposal: {replacement:string;ordinal:number;occurrences:readonly MeasurementTupleOccurrence[]},
+  after: MeasurementTupleReceipt
+):boolean => {
+  if (before.documentId!==after.documentId || before.definitionId!==after.definitionId ||
+    before.source.builtin!==after.source.builtin || before.source.sourceAnchor.statementId!==after.source.sourceAnchor.statementId ||
+    before.source.sourceAnchor.scopeId!==after.source.sourceAnchor.scopeId ||
+    before.source.slots.length!==after.source.slots.length || proposal.occurrences.length!==after.occurrences.length ||
+    !before.source.slots.every(slot=>{
+      const next=after.source.slots.find(candidate=>candidate.ordinal===slot.ordinal);
+      return next?.source===(slot.ordinal===proposal.ordinal?proposal.replacement:slot.source) &&
+        next.target.expectedGeometryInterface===slot.target.expectedGeometryInterface;
+    })) return false;
+  return proposal.occurrences.every(expected=>{
+    const matches=after.occurrences.filter(actual=>actual.bindingId===expected.bindingId);
+    const actual=matches[0];
+    return matches.length===1 && !!actual && actual.versionId===expected.versionId &&
+      samePath(actual.sourceInstancePath,expected.sourceInstancePath) && samePath(actual.runtimeInstancePath,expected.runtimeInstancePath) &&
+      actual.operands.length===expected.operands.length && expected.operands.every(operand=>{
+        const next=actual.operands.find(candidate=>candidate.ordinal===operand.ordinal);
+        return next?.documentId===operand.documentId && next.sourceStatementId===operand.sourceStatementId &&
+          next.expectedInterface===operand.expectedInterface && next.runtimeTarget.statementId===operand.runtimeTarget.statementId &&
+          next.runtimeTarget.pointKey===operand.runtimeTarget.pointKey && samePath(next.runtimeTarget.stagePath,operand.runtimeTarget.stagePath);
+      });
+  });
+};
+
+export const measurementReplacementMatches = (
+  before: MeasurementTupleReceipt, proposal: MeasurementReplacementProposal, after: MeasurementExecutionReceipt
+):boolean => measurementReplacementIdentityMatches(before,proposal,after) && proposal.occurrences.every(expected=>{
+  const actual=after.occurrences.find(actual=>actual.bindingId===expected.bindingId);
+  return !!actual && Math.abs(actual.expectedValue-expected.expectedValue)<=1e-10;
+});
+
+/** Static dependency closure from the canonical runtime graph, not a read
+ * of source names or a geometry-equality heuristic. Dynamic control closure
+ * is outside this static completion proof. */
+const measurementAffectedRuntime = (compiled: CompiledDslDocument, receipt: MeasurementExecutionReceipt) => {
+  const graph = compiled.typedDependencyGraph;
+  if (!graph) return null;
+  const bindings = new Set(receipt.occurrences.map(o => o.bindingId));
+  const versions = new Set(receipt.occurrences.map(o => o.versionId));
+  const elements = new Set<string>(), stages = new Set<string>(), values = new Set<string>();
+  const queue = [...bindings].map(id => `binding:${id}`).concat([...versions].map(id => `version:${id}`));
+  const seen = new Set(queue);
+  for (let i = 0; i < queue.length; i++) {
+    for (const edge of graph.reverseByEndpointId.get(queue[i]!) ?? []) {
+      if (edge.reason) return null;
+      if (edge.requiredness === "conditional") {
+        if (edge.activation?.guards.some(guard => guard.staticSelection === "unselected")) continue;
+        if (!edge.activation?.guards.every(guard => guard.staticSelection === "selected")) return null;
+      }
+      const key = typedDependencyEndpointId(edge.from);
+      if (seen.has(key)) continue;
+      seen.add(key); queue.push(key);
+      if (edge.from.kind === "binding") bindings.add(edge.from.id);
+      else if (edge.from.kind === "version") { versions.add(edge.from.id); bindings.add(edge.from.bindingId); }
+      else if (edge.from.kind === "element") elements.add(edge.from.id);
+      else if (edge.from.kind === "geometry-stage") { elements.add(edge.from.ownerId); stages.add(edge.from.id); }
+      else if (edge.from.kind === "geometry-value") values.add(edge.from.id);
+    }
+  }
+  return { bindings, versions, elements, stages, values };
+};
+
+/** Only the actual static dependent closure may change after a shared
+ * measurement replacement. All unaffected publications remain identical. */
+export const measurementRetainedEvaluationMatches = (
+  beforeCompiled: CompiledDslDocument, beforeReceipt: MeasurementExecutionReceipt, before: EvaluationResult,
+  afterCompiled: CompiledDslDocument, afterReceipt: MeasurementExecutionReceipt, after: EvaluationResult,
+  equal: (a: unknown, b: unknown) => boolean
+): boolean => {
+  const a = measurementAffectedRuntime(beforeCompiled, beforeReceipt);
+  const b = measurementAffectedRuntime(afterCompiled, afterReceipt);
+  if (!a || !b || before.errors.length || after.errors.length || before.geometryValueErrors?.length || after.geometryValueErrors?.length) return false;
+  const retainMap = <K extends string, V>(
+    old: ReadonlyMap<K,V> | undefined, next: ReadonlyMap<K,V> | undefined, oldAffected: ReadonlySet<string>, nextAffected: ReadonlySet<string>
+  ) => {
+    if (!old || !next) return old === next;
+    if (old.size !== next.size || [...old.keys()].some(key => !next.has(key))) return false;
+    return [...old].every(([key,value]) => oldAffected.has(key) && nextAffected.has(key) || equal(value,next.get(key)));
+  };
+  return retainMap(before.computedGeometry, after.computedGeometry, a.elements, b.elements) &&
+    retainMap(before.preMutationGeometry, after.preMutationGeometry, a.elements, b.elements) &&
+    retainMap(before.transformationStageGeometry, after.transformationStageGeometry, a.stages, b.stages) &&
+    retainMap(before.computedGeometryValues, after.computedGeometryValues, a.values, b.values) &&
+    retainMap(before.computedScalarBindings, after.computedScalarBindings, a.bindings, b.bindings) &&
+    equal(before.evaluatedElementIds, after.evaluatedElementIds) &&
+    equal(before.effectiveEnabledElementIds, after.effectiveEnabledElementIds) &&
+    equal(before.effectiveVisibleElementIds, after.effectiveVisibleElementIds);
+};
+
+export type MeasurementDraftReceipt = MeasurementTupleReceipt & {
+  excludedStatementIds: ReadonlySet<string>;
+};
+
+/** Use the original authored lexical/index facts and only the projected
+ * current execution geometry. The omitted scalar never becomes a drawable
+ * or a formal Source document. */
+export const measurementDraftCandidateCompiled = (compiled: CompiledDslDocument): CompiledDslDocument | null => {
+  const draft=compiled.unassignedReferenceDraft;
+  if(!draft?.measurementSource || compiled.document!==null || !draft.compiled.document)return null;
+  return {...compiled,document:draft.compiled.document,
+    moduleMaterialization:draft.compiled.moduleMaterialization,moduleGeometryRuntime:draft.compiled.moduleGeometryRuntime};
+};
+
+export const measurementDraftTupleReceiptFor = (
+  compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,evaluation:EvaluationResult
+):MeasurementDraftReceipt|null=>{
+  const draft=compiled.unassignedReferenceDraft;
+  const proof=draft?.measurementSource;
+  const execution=draft?.compiled;
+  const context=compiled.moduleRuntimeContext;
+  const index=proof && compiled.statementMap?.statementIndexByStatementId?.get(proof.scalarId);
+  const source=index!==undefined && wholeMeasurementSourceOwnerFor(compiled,index);
+  if(!draft||!proof||!execution?.document||!context?.graph.valid||!source||!prepared.rustEligible||
+     compiled.document!==null||context.rootDocumentId!==proof.documentId||source.builtin!==proof.builtin||
+     source.sourceAnchor.scopeId!==proof.scopeId||source.sourceAnchor.statementId!==proof.scalarId||
+     !draft.excludedStatementIds.has(proof.scalarId)|| source.slots.filter(slot=>slot.state==="hole").length!==proof.slots.length ||
+     source.slots.filter(slot=>slot.state==="occupied").length!==proof.fixedOperands.length||evaluation.errors.length)return null;
+  const origins=execution.moduleMaterialization?.originByRuntimeElementId;
+  const calls=[...(origins?.values()??[])].filter(origin=>origin.kind==="moduleInstance" &&
+    origin.moduleDefinitionIdentity?.documentId===proof.documentId && origin.moduleDefinitionIdentity.localIdentity===proof.definitionId);
+  if(calls.length!==proof.calls.length||!proof.calls.length)return null;
+  const resolve=measurementOperandValueResolver(prepared,evaluation);
+  const occurrences:MeasurementTupleOccurrence[]=[];
+  for(const call of proof.calls){
+    const sourceInstancePath=[call.instanceId],runtimeInstancePath=call.runtimeInstancePath;
+    const actual=calls.filter(origin=>origin.sourceIdentity?.documentId===proof.documentId &&
+      origin.sourceIdentity.localIdentity===call.instanceId && samePath(origin.instancePath,sourceInstancePath) &&
+      samePath(origin.runtimeInstancePath,runtimeInstancePath));
+    if(actual.length!==1)return null;
+    const bindingId=moduleScalarBindingIdFor(runtimeInstancePath,proof.definitionId,proof.scalarId);
+    const versionId=moduleScalarDeclarationVersionIdFor(runtimeInstancePath,proof.definitionId,proof.scalarId);
+    if(prepared.input.bindingVersions?.versions.some(version=>version.bindingId===bindingId) ||
+       evaluation.computedScalarBindings?.has(bindingId))return null;
+    const operands:OperandReceipt[]=[];
+    for(const fixed of proof.fixedOperands){
+      const hits=[...(origins??[])].filter(([,origin])=>origin.kind==="moduleBody" &&
+        origin.sourceIdentity?.documentId===proof.documentId && origin.sourceIdentity.localIdentity===fixed.sourceStatementId &&
+        origin.moduleDefinitionIdentity?.documentId===proof.documentId && origin.moduleDefinitionIdentity.localIdentity===proof.definitionId &&
+        samePath(origin.instancePath,sourceInstancePath) && samePath(origin.runtimeInstancePath,runtimeInstancePath));
+      const row=hits[0];
+      const slot=source.slots.find(slot=>slot.ordinal===fixed.ordinal);
+      if(hits.length!==1||!row||!fixed.stagePath||slot?.state!=="occupied"||slot.source!==fixed.source||
+         slot.target.expectedGeometryInterface!==fixed.geometryInterface||
+         !prepared.input.elements.some(element=>element.id===row[0]))return null;
+      const operand:OperandReceipt={ordinal:fixed.ordinal,documentId:proof.documentId,sourceStatementId:fixed.sourceStatementId,
+        runtimeTarget:{statementId:row[0],statementIndex:row[1].sourceStatementIndex,geometryType:
+          fixed.geometryInterface==="point"&&!fixed.pointKey?"point":"line",stagePath:fixed.stagePath,
+          ...(fixed.pointKey?{pointKey:fixed.pointKey}:{})},expectedInterface:fixed.geometryInterface};
+      if(!resolve(operand,index))return null;
+      operands.push(operand);
+    }
+    occurrences.push({sourceInstancePath,runtimeInstancePath,bindingId,versionId,sourceOrder:index,operands});
+  }
+  return {source,documentId:proof.documentId,definitionId:proof.definitionId,occurrences,excludedStatementIds:draft.excludedStatementIds};
+};
+
+export type MeasurementDraftProposal = {
+  replacement:string;
+  ordinal:number;
+  occurrences:readonly MeasurementTupleOccurrence[];
+  candidateIds:ReadonlySet<string>;
+  completion?:MeasurementReplacementProposal;
+};
+
+/** Evaluate partial-tuple existence by testing the common path/point
+ * incidence in every occurrence. Fixed roles are preserved; no independent
+ * choice per occurrence and no Cartesian search over both point slots. */
+export const measurementDraftReplacementProposals = (
+  candidateCompiled:CompiledDslDocument,receipt:MeasurementDraftReceipt,target:DslReferencePickTarget,
+  prepared:PreparedRustEvaluation,evaluation:EvaluationResult,catalogs:ReadonlyMap<number,readonly ReferencePickCandidate[]>
+):ReadonlyMap<string,MeasurementDraftProposal>=>{
+  const selected=receipt.source.slots.find(slot=>slot.target.range.from===target.range.from && slot.target.range.to===target.range.to);
+  const result=new Map<string,MeasurementDraftProposal>();
+  if(!selected)return result;
+  const rowsByOrdinal=new Map(receipt.source.slots.map(slot=>[slot.ordinal,
+    measurementCandidateRows(candidateCompiled,receipt,slot.target,catalogs.get(slot.ordinal)??[],prepared,evaluation)]));
+  const resolve=measurementOperandValueResolver(prepared,evaluation);
+  type Choice=ReadonlyMap<string,OperandReceipt>;
+  const catalogChoices=new Map([...rowsByOrdinal].map(([ordinal,byKey])=>[ordinal,new Map([...byKey].map(
+    ([key,rows])=>[key,new Map(rows.map(row=>[row.occurrence.bindingId,row.operand])) as Choice]))]));
+  const fixedChoices=new Map<number,Choice>();
+  for(const slot of receipt.source.slots){
+    if(slot.ordinal===selected.ordinal || slot.state==="hole")continue;
+    const entries=receipt.occurrences.flatMap(occurrence=>{
+      const operand=occurrence.operands.find(operand=>operand.ordinal===slot.ordinal);
+      return operand?[[occurrence.bindingId,operand] as const]:[];
+    });
+    if(entries.length!==receipt.occurrences.length)return result;
+    fixedChoices.set(slot.ordinal,new Map(entries));
+  }
+  const choicesFor=(ordinal:number,selectedChoice:Choice):readonly Choice[]=>
+    ordinal===selected.ordinal?[selectedChoice]:fixedChoices.has(ordinal)?[fixedChoices.get(ordinal)!]:
+      [...catalogChoices.get(ordinal)?.values()??[]];
+  const valueByOperand=new Map<OperandReceipt,ComputedGeometry | ComputedGeometryValue | null>();
+  const valueFor=(operand:OperandReceipt|undefined,sourceOrder:number)=>{
+    if(!operand)return null;
+    if(!valueByOperand.has(operand))valueByOperand.set(operand,resolve(operand,sourceOrder));
+    return valueByOperand.get(operand)??null;
+  };
+  const available=(choice:Choice,point:boolean)=>receipt.occurrences.every(o=>{
+    const value=valueFor(choice.get(o.bindingId),o.sourceOrder);
+    return !!value && (point?value.kind==="point":value.kind!=="point");
+  });
+  const membership=new Map<Choice,Map<Choice,boolean>>();
+  const onPath=(path:Choice,point:Choice)=>{
+    const byPoint=membership.get(path)??new Map<Choice,boolean>();
+    if(!membership.has(path))membership.set(path,byPoint);
+    if(!byPoint.has(point))byPoint.set(point,receipt.occurrences.every(o=>{
+      const geometry=valueFor(path.get(o.bindingId),o.sourceOrder);
+      const position=valueFor(point.get(o.bindingId),o.sourceOrder);
+      return !!geometry && position?.kind==="point" && pathDistance(geometry,position,position).ok;
+    }));
+    return byPoint.get(point)===true;
+  };
+  for(const [key,rows] of rowsByOrdinal.get(selected.ordinal)??[]){
+    const selectedChoice=catalogChoices.get(selected.ordinal)?.get(key);
+    if(!selectedChoice)continue;
+    const feasible=receipt.source.builtin==="pathDistance"
+      ? choicesFor(0,selectedChoice).some(path=>choicesFor(1,selectedChoice).some(point=>onPath(path,point)) &&
+          choicesFor(2,selectedChoice).some(point=>onPath(path,point)))
+      : choicesFor(0,selectedChoice).some(point=>available(point,true)) && choicesFor(1,selectedChoice).some(point=>available(point,true));
+    if(!feasible)continue;
+    const occurrences=receipt.occurrences.map(occurrence=>({...occurrence,operands:[
+      ...occurrence.operands.filter(operand=>operand.ordinal!==selected.ordinal),selectedChoice.get(occurrence.bindingId)!
+    ]}));
+    const candidateIds=new Set(rows.map(row=>row.candidateId));
+    let completion:MeasurementReplacementProposal|undefined;
+    if(occurrences.every(occurrence=>occurrence.operands.length===receipt.source.slots.length)){
+      const complete:MeasurementOccurrenceReceipt[]=[];
+      for(const occurrence of occurrences){
+        const expectedValue=checkedValue(receipt.source,occurrence.operands,prepared,evaluation,occurrence.sourceOrder);
+        if(expectedValue!==null)complete.push({...occurrence,expectedValue});
+      }
+      if(complete.length!==occurrences.length)continue;
+      completion={replacement:rows[0]!.replacement,ordinal:selected.ordinal,occurrences:complete,candidateIds};
+    }
+    result.set(key,{replacement:rows[0]!.replacement,ordinal:selected.ordinal,occurrences,candidateIds,...(completion?{completion}:{})});
+  }
+  return result;
+};
+
+/** Check that a second partial projection changed only the selected authored
+ * operand, retained every fixed identity and withheld the same closure. */
+export const measurementDraftTransitionMatches = (
+  before:MeasurementDraftReceipt,proposal:MeasurementDraftProposal,after:MeasurementDraftReceipt,
+  beforeEvaluation:EvaluationResult,afterEvaluation:EvaluationResult,equal:(a:unknown,b:unknown)=>boolean
+):boolean => {
+  if(proposal.completion || !equal(before.excludedStatementIds,after.excludedStatementIds) ||
+    !measurementReplacementIdentityMatches(before,proposal,after))return false;
+  return !beforeEvaluation.errors.length && !afterEvaluation.errors.length &&
+    equal(beforeEvaluation.computedGeometry,afterEvaluation.computedGeometry)&&
+    equal(beforeEvaluation.preMutationGeometry,afterEvaluation.preMutationGeometry)&&
+    equal(beforeEvaluation.transformationStageGeometry,afterEvaluation.transformationStageGeometry)&&
+    equal(beforeEvaluation.computedGeometryValues,afterEvaluation.computedGeometryValues)&&
+    equal(beforeEvaluation.computedScalarBindings,afterEvaluation.computedScalarBindings)&&
+    equal(beforeEvaluation.effectiveVisibleElementIds,afterEvaluation.effectiveVisibleElementIds)&&
+    equal(beforeEvaluation.effectiveEnabledElementIds,afterEvaluation.effectiveEnabledElementIds)&&
+    equal(beforeEvaluation.evaluatedElementIds,afterEvaluation.evaluatedElementIds);
+};
+
+/** Completing the last hole may release only the authored withheld closure
+ * independently reached from the real completed scalar bindings. Retained
+ * geometry and values cannot change during that release. */
+export const measurementDraftCompletionRetentionMatches = (
+  before:MeasurementDraftReceipt,beforeEvaluation:EvaluationResult,
+  completed:CompiledDslDocument,receipt:MeasurementExecutionReceipt,after:EvaluationResult,
+  equal:(a:unknown,b:unknown)=>boolean
+):boolean=>{
+  const affected=measurementAffectedRuntime(completed,receipt);
+  if(!affected||!completed.statementMap||beforeEvaluation.errors.length||after.errors.length||
+     beforeEvaluation.geometryValueErrors?.length||after.geometryValueErrors?.length)return false;
+  const releasedElement=(id:string)=>{
+    if(!affected.elements.has(id))return false;
+    const owner=sourceOwnerForRuntimeElementId({...completed,statementMap:completed.statementMap!},id);
+    return !!owner&&before.excludedStatementIds.has(owner.sourceStatementId);
+  };
+  const retain=<K extends string,V>(old:ReadonlyMap<K,V>|undefined,next:ReadonlyMap<K,V>|undefined,
+    release:(key:K)=>boolean)=>{
+    if(!next)return !old;
+    return [...old??[]].every(([key,value])=>next.has(key)&&equal(value,next.get(key)))&&
+      [...next.keys()].every(key=>!!old?.has(key)||release(key));
+  };
+  const retainSet=(old:ReadonlySet<string>|undefined,next:ReadonlySet<string>|undefined)=>{
+    if(!old||!next)return old===next;
+    return [...old].every(id=>next.has(id))&&[...next].every(id=>old.has(id)||releasedElement(id));
+  };
+  return retain(beforeEvaluation.computedGeometry,after.computedGeometry,releasedElement)&&
+    retain(beforeEvaluation.preMutationGeometry,after.preMutationGeometry,releasedElement)&&
+    retain(beforeEvaluation.transformationStageGeometry,after.transformationStageGeometry,key=>affected.stages.has(key))&&
+    retain(beforeEvaluation.computedGeometryValues,after.computedGeometryValues,key=>affected.values.has(key))&&
+    retain(beforeEvaluation.computedScalarBindings,after.computedScalarBindings,key=>affected.bindings.has(key))&&
+    retainSet(beforeEvaluation.evaluatedElementIds,after.evaluatedElementIds)&&
+    retainSet(beforeEvaluation.effectiveEnabledElementIds,after.effectiveEnabledElementIds)&&
+    retainSet(beforeEvaluation.effectiveVisibleElementIds,after.effectiveVisibleElementIds);
+};

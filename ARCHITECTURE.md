@@ -731,6 +731,20 @@ support. Source Pick uses the compiler-owned logical source map and exact
 statement identity. Whole measurement operands use the same
 signature-to-physical-slot projection for a value and a marker; this source
 proof alone is not authorization for a runtime occurrence or a native edit.
+For a whole static scalar measurement, a complete operand and a marker share
+the canonical Source slot owner. The incomplete statement and its typed
+reader closure use an execution-only graph projection; the formal Source
+document remains unavailable until completion. The regular source-anchored
+candidate generator supplies typed candidates and precise value-position
+stages. The measurement receipt intersects the feasible tuple over every
+authorized runtime occurrence, including derived point selectors, without
+using the shape's name or a finite value as identity. The Host rebuilds the
+candidate against the exact saved graph, verifies the real Rust lowered
+binding/version, every operand's runtime identity and stage, expected scalar
+result, and retained or legitimately released dependency closure before
+applying one Source edit. Other typed expression, collection, dynamic
+occurrence, and unmigrated legacy reader proofs retain their explicit
+admission boundaries.
 The same command enters target-bound Pick for a uniquely proven operand or
 Browse when no operand is proven. Browse uses compiler lexical references and
 materialized export/occurrence metadata from a coherent Canvas snapshot;

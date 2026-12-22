@@ -1,6 +1,6 @@
 import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { knotIdsForRevision } from "@nuinuicad/nui-language/document";
-import { compileDslDocument } from "@nuinuicad/nui-language";
+import { compileDslDocument, scanWholeGeometryMeasurement } from "@nuinuicad/nui-language";
 import { createModuleRuntimeContext, hasIsolatedRootTransformCopyFailure } from "@nuinuicad/nui-language";
 import {
   projectMultiDocumentModuleSemanticDocumentView,
@@ -74,7 +74,7 @@ const moduleRootCompilationFor = (
           ? statement.attrs.some(attribute => attribute.value === "<?>") || statement.parts.some(part => part.kind === "source" ? part.source === "<?>" : part.left === "<?>" || part.right === "<?>")
           : statement.kind === "transformation" && (statement.construction === "edge" || statement.construction === "extend" || statement.construction === "move" || statement.construction === "mirrorMove")
             ? statement.targets.some(target => target.source === "<?>") || statement.attrs.some(attr => attr.value === "<?>")
-            : statement.kind === "typedDeclaration" ? /^(?:angle|pathDistance)\s*\(/u.test(statement.initializer) && statement.initializer.includes("<?>")
+            : statement.kind === "typedDeclaration" ? scanWholeGeometryMeasurement(statement.initializer)?.operands.some(operand => operand.arg.value === "<?>")
               : statement.kind === "element" && statement.attrs.some(attribute => attribute.value.includes("<?>")))) return null;
 
   const knots = identityContext?.previous ? knotIdsForRevision(identityContext.previous, graph.rootSource.normalizedSource, rootNode.artifact.parsed.statements, rootNode.artifact.statementIdByStatementIndex, identityContext.restoreKnotHistory) : null;

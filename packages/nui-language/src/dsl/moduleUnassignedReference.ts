@@ -1,3 +1,4 @@
+import { moduleMeasurementDraftSourceFor } from "./dslMeasurementDraftSource";
 import { geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { authoredRecordImportsForAnalysis, documentRecordTypeIdentity } from "./recordSemanticAnalysis";
 import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
@@ -676,7 +677,7 @@ export const resolveGraphUnassignedReferences = (
   if (!statement) return [];
   if (statement.kind === "typedDeclaration") {
     const angle = moduleAngleMarkerFor(authored, context, index);
-    return angle ? [angle.slot] : [];
+    return angle ? [angle.slot] : [...moduleMeasurementDraftSourceFor(authored, context, index)?.slots ?? []];
   }
   if (statement.kind === "moduleInstance") return resolveModuleUnassignedArguments(authored, context, index);
   const slots = statement.kind === "extract" ? resolveExtractHeadUnassignedReferences(authored, context, index)

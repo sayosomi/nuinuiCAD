@@ -528,11 +528,18 @@ const stageForValueUse = (
   if (entry.origin?.kind === "moduleBody" && entry.origin.moduleDefinitionStatementId !== targetModule) {
     return ["final"];
   }
-  const select = context.namespace.geometryArraySemanticAnalysis?.resolveGeometryStageSelection;
-  if (!select) return undefined;
-  return select({ statementId: entry.sourceStatementId, statementIndex: entry.sourceStatementIndex,
-    useStatementIndex: target.sourceAnchor.statementIndex, members: [] }).stagePath;
+  return referencePickLocalValueStageAt(context.compiled, target, entry.sourceStatementId, entry.sourceStatementIndex);
 };
+
+/** The canonical same-owner Source-stage selection, shared by drawable and
+ * typed measurement candidates. Cross-module publication remains separate. */
+export const referencePickLocalValueStageAt = (
+  compiled: CompiledDslDocument, target: DslReferencePickTarget, sourceStatementId: string, sourceStatementIndex: number
+): readonly string[] | undefined =>
+  compiled.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.resolveGeometryStageSelection?.({
+    statementId: sourceStatementId, statementIndex: sourceStatementIndex,
+    useStatementIndex: target.sourceAnchor.statementIndex, members: []
+  }).stagePath;
 
 const geometryForValueUse = (
   candidate: PickCandidateGeometry,

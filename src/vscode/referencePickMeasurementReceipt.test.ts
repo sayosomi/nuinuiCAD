@@ -1,0 +1,332 @@
+import { isDeepStrictEqual } from "node:util";
+import { expect, it, inject } from "vitest";
+import { compileDslDocument, createModuleRuntimeContext } from "@nuinuicad/nui-language";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { buildMultiDocumentImportGraph, analyzeMultiDocumentModuleSemantics, documentIdFromHost,
+  savedSourceFingerprintFromHost, moduleDeclarationContributor, SavedDocumentArtifactCache } from "@nuinuicad/nui-language/workspace";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
+import { evaluationPayloadToResult } from "../geometry/evaluationPayload";
+import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
+import { referencePickCandidates } from "../model/referencePickCandidates";
+import { measurementExecutionReceiptFor, measurementReplacementMatches, measurementReplacementProposals, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches } from "./referencePickMeasurementReceipt";
+
+const compileFixture = async (source: string, ids?: ReadonlyMap<number, string>, cache = new SavedDocumentArtifactCache()) => {
+  const documentId = documentIdFromHost("file:///measurement-receipt/root.nui");
+  const graph = await buildMultiDocumentImportGraph({
+    root: { kind: "root-current", sourceRevision: ids ? 2 : 1, normalizedSource: source, documentId },
+    ...(ids ? { rootStatementIdByStatementIndex: ids } : {}),
+    cache, stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+    loader: { loadSavedDependency: async () => ({ status: "loaded", snapshot: {
+      kind: "dependency-saved", documentId: documentIdFromHost("file:///measurement-receipt/lib.nui"),
+      savedSourceFingerprint: savedSourceFingerprintFromHost("lib1"),
+      normalizedSource: "nui 1\nexport module Mark() {\npoint Outside=coordinate(x:99,y:99)\n}"
+    } }) }
+  });
+  const artifact = graph.nodes.get(documentId)!.artifact;
+  const compiled = compileDslDocument(source, { preparsed: artifact.parsed, sourceRevision: ids ? 2 : 1,
+    assignedStatementIds: artifact.statementIdByStatementIndex, stagedRootScalarReferenceRoles: true,
+    moduleRuntimeContext: createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }))
+  });
+  return {compiled,cache};
+};
+const fixture = async (source: string, ids?: ReadonlyMap<number,string>, cache?: SavedDocumentArtifactCache) => {
+  const {compiled,cache:usedCache}=await compileFixture(source,ids,cache);
+  expect(compiled.diagnostics.filter(diagnostic => diagnostic.severity === "error")).toEqual([]);
+  if (!isLastGoodDslDocument(compiled)) throw new Error("missing exact fixture");
+  const ownerIndex = compiled.statements.findIndex(statement => statement.kind === "typedDeclaration" && statement.name === "Measure");
+  expect(ownerIndex).toBeGreaterThan(0);
+  const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined }));
+  expect(prepared.rustEligible).toBe(true);
+  const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
+  if (typeof binary !== "string") throw new Error("need actual Rust stdio");
+  const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: binary });
+  try { return { compiled, prepared, ownerIndex, cache: usedCache, evaluation: evaluationPayloadToResult(await rust.evaluateInput(prepared.input)) }; }
+  finally { rust.dispose(); }
+};
+
+const moduleSource = (form: "direct" | "alias" | "private", path: "joined" | "bezier", offPath = false) => {
+  const measurement = `const Measure:number=pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:${offPath ? "Outside" : "Parts::Rail#end"})`;
+  return ["nui 1", 'import "./lib.nui" as lib', "module Shape(base:point,len:number) {",
+    "point A=from(source:base)", "point B=offset(from:A,dx:len,dy:0)", "point C=offset(from:B,dx:0,dy:5)",
+    "point Outside=offset(from:A,dx:2,dy:-8)", "group Parts {",
+    ...(path === "joined" ? ["line AB=segment(start:A,end:B)", "line BC=segment(start:B,end:C)", "line Rail=join(paths:[AB,BC],closed:false)"] :
+      ["curve Rail=bezier(start:A,end:B,startAngle:20,startLength:3,endAngle:0,endLength:3)"]), "}",
+    ...(form === "direct" ? [`export { ${measurement} }`] : [measurement, ...(form === "alias" ? ["export { Measure }"] : [])]), "}",
+    "example {", "instance One=Shape(base:(0,0),len:10)", "instance Two=Shape(base:(30,40),len:35)",
+    ...(form === "private" ? [] : ["point First=coordinate(x:One.Measure,y:1)", "point Second=coordinate(x:Two.Measure,y:2)"]),
+    "instance Saved=lib::Mark()", "}"].join("\n");
+};
+
+it.each(["direct","alias","private"] as const)("checks actual independent joined path receipts for %s", async form => {
+  const { compiled, prepared, ownerIndex, evaluation } = await fixture(moduleSource(form, "joined"));
+  expect(evaluation.errors).toEqual([]);
+  const receipt = measurementExecutionReceiptFor(compiled, ownerIndex, prepared, evaluation);
+  expect(receipt?.occurrences.map(occurrence => occurrence.expectedValue)).toEqual([15,40]);
+  expect(receipt?.occurrences.map(occurrence => occurrence.operands.map(operand => operand.runtimeTarget.pointKey))).toEqual([
+    [undefined,"start","end"],[undefined,"start","end"]
+  ]);
+  expect(new Set(receipt?.occurrences.map(occurrence => occurrence.operands[0]?.runtimeTarget.statementId)).size).toBe(2);
+  if (!receipt) throw new Error("missing exact receipt");
+  const changed = new Map(evaluation.computedScalarBindings);
+  const binding = receipt.occurrences[1]!.bindingId;
+  const value = changed.get(binding)!;
+  if (value.status !== "ok" || value.value.kind !== "number") throw new Error("missing scalar");
+  changed.set(binding, { ...value, value: { kind: "number", value: value.value.value + 1 } });
+  expect(measurementExecutionReceiptFor(compiled, ownerIndex, prepared, { ...evaluation, computedScalarBindings: changed })).toBeNull();
+  const versions = prepared.input.bindingVersions!;
+  const badPrepared = { ...prepared, input: { ...prepared.input, bindingVersions: { ...versions,
+    versions: versions.versions.map(version => version.bindingId === binding ? { ...version, versionId: "forged" } : version) } } };
+  expect(measurementExecutionReceiptFor(compiled, ownerIndex, badPrepared, evaluation)).toBeNull();
+});
+
+it("accepts actual Bezier shape and endpoint reads, not a geometry-only off-path result", async () => {
+  const good = await fixture(moduleSource("direct", "bezier"));
+  const receipt = measurementExecutionReceiptFor(good.compiled, good.ownerIndex, good.prepared, good.evaluation);
+  expect(receipt?.occurrences).toHaveLength(2);
+  expect(receipt?.occurrences[0]?.expectedValue).toBeGreaterThan(10);
+  expect(receipt?.occurrences[1]?.expectedValue).toBeGreaterThan(35);
+  const bad = await fixture(moduleSource("private", "bezier", true));
+  expect(bad.evaluation.errors).toEqual([]);
+  expect(measurementExecutionReceiptFor(bad.compiled, bad.ownerIndex, bad.prepared, bad.evaluation)).toBeNull();
+  const dependent = await fixture(moduleSource("direct", "bezier", true));
+  expect(dependent.evaluation.errors.length).toBeGreaterThan(0);
+  expect(measurementExecutionReceiptFor(dependent.compiled, dependent.ownerIndex, dependent.prepared, dependent.evaluation)).toBeNull();
+});
+
+it("checks an exact nonfinal path stage in a file-root measurement, not the final stage", async () => {
+  const source = ["nui 1", 'import "./lib.nui" as lib',
+    "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)",
+    "line Rail=segment(start:A,end:B)",
+    "const Measure:number=pathDistance(path:Rail,point1:Rail#start,point2:Rail#end)",
+    "reverse Rail()", "instance Saved=lib::Mark()"].join("\n");
+  const { compiled, prepared, ownerIndex, evaluation } = await fixture(source);
+  const receipt = measurementExecutionReceiptFor(compiled, ownerIndex, prepared, evaluation);
+  expect(receipt?.occurrences.map(occurrence => occurrence.expectedValue)).toEqual([10]);
+  expect(receipt?.occurrences[0]?.operands[0]?.runtimeTarget.stagePath).not.toEqual(["final"]);
+  expect(receipt?.occurrences[0]?.operands[1]?.runtimeTarget.pointKey).toBe("start");
+});
+
+
+it("filters a complete shared tuple by all real candidate occurrences and matches rebuilt exact lowering", async () => {
+  const source = moduleSource("direct", "joined");
+  const before = await fixture(source);
+  const receipt = measurementExecutionReceiptFor(before.compiled, before.ownerIndex, before.prepared, before.evaluation);
+  if (!receipt) throw new Error("missing initial measurement receipt");
+  const target = receipt.source.slots.find(slot => slot.ordinal === 2)!.target;
+  const candidates = referencePickCandidates({ compiled: before.compiled, evaluation: before.evaluation, target,
+    excludeCyclicSourceReferences: true, stagedAuthoredMembers: true });
+  const proposals = measurementReplacementProposals(before.compiled, receipt, target, before.prepared, before.evaluation, candidates);
+  const proposal = [...proposals.values()].find(value => value.replacement === "B");
+  expect(proposal?.candidateIds.size).toBe(2);
+  expect(proposal?.occurrences.map(row => row.expectedValue).sort((a,b)=>a-b)).toEqual([10,35]);
+  expect([...proposals.values()].some(row => row.replacement === "Outside")).toBe(false);
+  if (!proposal) throw new Error("missing B proposal");
+  const edited = source.slice(0,target.range.from)+proposal.replacement+source.slice(target.range.to);
+  const after = await fixture(edited, before.compiled.statementMap?.statementIdByStatementIndex, before.cache);
+  const rebuilt = measurementExecutionReceiptFor(after.compiled, after.ownerIndex, after.prepared, after.evaluation);
+  expect(rebuilt?.occurrences.map(o=>o.expectedValue)).toEqual([10,35]);
+  expect(rebuilt && measurementReplacementMatches(receipt, proposal, rebuilt)).toBe(true);
+  expect(rebuilt && measurementRetainedEvaluationMatches(before.compiled, receipt, before.evaluation,
+    after.compiled, rebuilt, after.evaluation, isDeepStrictEqual)).toBe(true);
+  const changedOutside = new Map(after.evaluation.computedGeometry);
+  const unrelated = [...changedOutside.values()].find(value=>value.name==="Outside" && value.kind==="point");
+  if (unrelated?.kind !== "point") throw new Error("missing independent point");
+  changedOutside.set(unrelated.elementId, {...unrelated,x:unrelated.x+1});
+  expect(rebuilt && measurementRetainedEvaluationMatches(before.compiled, receipt, before.evaluation,
+    after.compiled, rebuilt, {...after.evaluation,computedGeometry:changedOutside}, isDeepStrictEqual)).toBe(false);
+  expect([...after.evaluation.computedGeometry.values()].find(value=>value.name==="First")).toMatchObject({x:10,y:1});
+  expect([...after.evaluation.computedGeometry.values()].find(value=>value.name==="Second")).toMatchObject({x:35,y:2});
+  const one = [...proposal.candidateIds][0];
+  const missing = candidates.filter(candidate => candidate.elementId !== one);
+  expect([...measurementReplacementProposals(before.compiled,receipt,target,before.prepared,before.evaluation,missing).values()]
+    .some(row=>row.replacement==="B")).toBe(false);
+});
+
+it.each(["direct","alias","private"] as const)("projects the exact retained shared measurement closure for %s markers",async form=>{
+  const complete=moduleSource(form,"joined");
+  const all=complete.replace("path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end",
+    "path:<?>,point1:<?>,point2:<?>");
+  const partial=all.replace("path:<?>","path:Parts::Rail").replace("point1:<?>","point1:Parts::Rail#start");
+  for(const [source,count] of [[all,3],[partial,1]] as const){
+    const {compiled}=await compileFixture(source);
+    expect(compiled.document).toBeNull();
+    const draft=compiled.unassignedReferenceDraft;
+    expect(draft?.measurementSource?.slots).toHaveLength(count);
+    expect(draft?.measurementSource?.fixedOperands).toHaveLength(3-count);
+    expect(draft?.measurementSource?.calls).toHaveLength(2);
+    const execution=draft?.compiled;
+    if(!execution || !isLastGoodDslDocument(execution))throw Error("missing exact execution-only projection");
+    const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined}));
+    expect(prepared.rustEligible).toBe(true);
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const evaluated=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+      expect(evaluated.errors).toEqual([]);
+      expect([...evaluated.computedGeometry.values()].some(value=>value.name==="First"||value.name==="Second")).toBe(false);
+      expect([...evaluated.computedGeometry.values()].filter(value=>value.name?.endsWith("Outside"))).toHaveLength(3);
+    }finally{rust.dispose();}
+    const formal=compileDslDocument(source,{sourcePurpose:"formal-output",sourceRevision:compiled.spans.sourceMap.sourceRevision,
+      preparsed:compiled.moduleRuntimeContext!.graph.nodes.get(compiled.moduleRuntimeContext!.rootDocumentId)!.artifact.parsed,
+      moduleRuntimeContext:compiled.moduleRuntimeContext,stagedRootScalarReferenceRoles:true});
+    expect(formal.document).toBeNull();expect(formal.unassignedReferenceDraft).toBeUndefined();
+  }
+});
+
+
+it.each([[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] as const)(
+  "shared draft tuple is feasible in both occurrences for order %d %d %d",async(...order)=>{
+    let source=moduleSource("direct","joined").replace("path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end","path:<?>,point1:<?>,point2:<?>");
+    const picks=["Parts::Rail","Parts::Rail#start","B"];
+    let ids:ReadonlyMap<number,string>|undefined,cache:SavedDocumentArtifactCache|undefined;
+    for(const ordinal of order){
+      const current=await compileFixture(source,ids,cache);const {compiled}=current;cache=current.cache;
+      ids=compiled.statementMap?.statementIdByStatementIndex;
+      const draft=compiled.unassignedReferenceDraft?.compiled;
+      if(!draft || !isLastGoodDslDocument(draft))throw Error("missing draft");
+      const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+      try{
+        const evaluation=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+        const receipt=measurementDraftTupleReceiptFor(compiled,prepared,evaluation);
+        const candidateCompiled=measurementDraftCandidateCompiled(compiled);
+        if(!receipt||!candidateCompiled)throw Error("missing draft tuple receipt");
+        const target=receipt.source.slots.find(slot=>slot.ordinal===ordinal)!.target;
+        const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,referencePickCandidates({compiled:candidateCompiled,evaluation,target:slot.target,
+          stagedAuthoredMembers:true,excludeCyclicSourceReferences:true})]));
+        const proposals=measurementDraftReplacementProposals(candidateCompiled,receipt,target,prepared,evaluation,catalogs);
+        const picked=[...proposals.values()].find(value=>value.replacement===picks[ordinal]);
+        expect(picked?.candidateIds.size).toBe(2);
+        if(!picked)throw Error("missing shared legal candidate");
+        source=source.slice(0,target.range.from)+picked.replacement+source.slice(target.range.to);
+        if(picked.completion){
+          const after=await fixture(source,ids,cache);
+          const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
+          expect(actual?.occurrences.map(o=>o.expectedValue)).toEqual([10,35]);
+          expect(actual&&measurementReplacementMatches(receipt,picked.completion,actual)).toBe(true);
+          expect(actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,after.compiled,actual,after.evaluation,isDeepStrictEqual)).toBe(true);
+        }else{
+          const next=await compileFixture(source,ids,cache);
+          const projected=next.compiled.unassignedReferenceDraft?.compiled;
+          if(!projected||!isLastGoodDslDocument(projected))throw Error("partial projection unavailable");
+          const nextPrepared=prepareRustEvaluation(projected.document.elements,buildEvaluationOptions({compiledDocument:projected,evaluationLimitIndex:undefined}));
+          const nextEvaluation=evaluationPayloadToResult(await rust.evaluateInput(nextPrepared.input));
+          const after=measurementDraftTupleReceiptFor(next.compiled,nextPrepared,nextEvaluation);
+          expect(after&&measurementDraftTransitionMatches(receipt,picked,after,evaluation,nextEvaluation,isDeepStrictEqual)).toBe(true);
+        }
+      }finally{rust.dispose();}
+    }
+  }
+);
+
+it.each(["angle","distance"].flatMap(builtin=>[1,2].flatMap(count=>[true,false].flatMap(saved=>[[0,1],[1,0]].map(order=>({builtin,count,saved,order}))))))(
+ "whole $builtin $count occurrence(s), saved=$saved, order=$order",async({builtin,count,saved,order})=>{
+  let source=moduleSource("direct","joined").replace("pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end)",builtin+"(<?>,<?>)");
+  if(count===1)source=source.replace("instance Two=Shape(base:(30,40),len:35)\n","").replace("point Second=coordinate(x:Two.Measure,y:2)\n","");
+  if(!saved)source=source.replace('import "./lib.nui" as lib\n',"").replace("instance Saved=lib::Mark()\n","");
+  const picks=["A","C"];let ids:ReadonlyMap<number,string>|undefined,cache:SavedDocumentArtifactCache|undefined;
+  for(const ordinal of order){
+    const current=await compileFixture(source,ids,cache),{compiled}=current;cache=current.cache;
+    ids=compiled.statementMap?.statementIdByStatementIndex;
+    const draft=compiled.unassignedReferenceDraft?.compiled;if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft");
+    const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const ev=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+      const receipt=measurementDraftTupleReceiptFor(compiled,prepared,ev),candidateCompiled=measurementDraftCandidateCompiled(compiled);
+      if(!receipt||!candidateCompiled)throw Error("missing shared draft receipt");
+      const target=receipt.source.slots.find(slot=>slot.ordinal===ordinal)!.target;
+      const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,referencePickCandidates({compiled:candidateCompiled,evaluation:ev,target:slot.target,stagedAuthoredMembers:true,excludeCyclicSourceReferences:true})]));
+      const proposals=measurementDraftReplacementProposals(candidateCompiled,receipt,target,prepared,ev,catalogs);
+      const picked=[...proposals.values()].find(value=>value.replacement===picks[ordinal]);
+      if(!picked)throw Error("missing selected "+picks[ordinal]);
+      source=source.slice(0,target.range.from)+picked.replacement+source.slice(target.range.to);
+      if(picked.completion){
+        const after=await fixture(source,ids,cache);const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
+        expect(actual?.occurrences).toHaveLength(count);
+        expect(actual&&measurementReplacementMatches(receipt,picked.completion,actual)).toBe(true);
+        expect(actual&&measurementDraftCompletionRetentionMatches(receipt,ev,after.compiled,actual,after.evaluation,isDeepStrictEqual)).toBe(true);
+      }
+    }finally{rust.dispose();}
+  }
+});
+
+it.each(["extract","transformCopy"].flatMap(kind=>[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]].map(order=>({kind,order}))))("whole generated retained path $kind $order",async({kind,order})=>{
+  let source=moduleSource("direct","joined").replace("line Rail=join(paths:[AB,BC],closed:false)",
+    "line Rail=join(paths:[AB,BC],closed:false)\n"+(kind==="extract"?"extract Gen(source:Rail,parts:[Whole:start..end])":"transformCopy Gen(startPoint:A,endPoint:C,parts:[Whole:Rail])"))
+    .replace("path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end","path:<?>,point1:<?>,point2:<?>");
+  const picks=["Parts::Gen.Whole","Parts::Gen.Whole#start","Parts::Gen.Whole#end"];let ids:ReadonlyMap<number,string>|undefined,cache:SavedDocumentArtifactCache|undefined;
+  for(const ordinal of order){
+    const current=await compileFixture(source,ids,cache),{compiled}=current;cache=current.cache;ids=compiled.statementMap?.statementIdByStatementIndex;
+    const draft=compiled.unassignedReferenceDraft?.compiled;if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft "+JSON.stringify(compiled.diagnostics));
+    const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const ev=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+      const receipt=measurementDraftTupleReceiptFor(compiled,prepared,ev),candidateCompiled=measurementDraftCandidateCompiled(compiled);
+      if(!receipt||!candidateCompiled)throw Error("missing generated draft receipt");
+      const target=receipt.source.slots.find(slot=>slot.ordinal===ordinal)!.target;
+      const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,referencePickCandidates({compiled:candidateCompiled,evaluation:ev,target:slot.target,stagedAuthoredMembers:true,excludeCyclicSourceReferences:true})]));
+      const proposals=measurementDraftReplacementProposals(candidateCompiled,receipt,target,prepared,ev,catalogs);
+      const picked=[...proposals.values()].find(value=>value.replacement===picks[ordinal]);
+      if(!picked)throw Error("missing generated "+picks[ordinal]+" from "+[...proposals.values()].map(p=>p.replacement));
+      source=source.slice(0,target.range.from)+picked.replacement+source.slice(target.range.to);
+      if(picked.completion){
+        const after=await fixture(source,ids,cache);const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
+        expect(actual?.occurrences).toHaveLength(2);expect(actual&&measurementReplacementMatches(receipt,picked.completion,actual)).toBe(true);
+        expect(actual&&measurementDraftCompletionRetentionMatches(receipt,ev,after.compiled,actual,after.evaluation,isDeepStrictEqual)).toBe(true);
+      }
+    }finally{rust.dispose();}
+  }
+});
+
+it("closed measurement preserves existing canonical valid scalar and candidate feasibility",async()=>{
+ const source=moduleSource("direct","joined").replace("line Rail=join(paths:[AB,BC],closed:false)",
+ "line CA=segment(start:C,end:A)\nline Rail=join(paths:[AB,BC,CA],closed:true)")
+ .replace("point1:Parts::Rail#start,point2:Parts::Rail#end","point1:A,point2:B");
+ const before=await fixture(source);
+ const receipt=measurementExecutionReceiptFor(before.compiled,before.ownerIndex,before.prepared,before.evaluation);
+ expect(receipt?.occurrences.map(o=>o.expectedValue)).toEqual([10,35]);
+ if(!receipt)throw Error("closed canonical measurement not admitted");
+ const target=receipt.source.slots.find(slot=>slot.ordinal===2)!.target;
+ const candidates=referencePickCandidates({compiled:before.compiled,evaluation:before.evaluation,target,stagedAuthoredMembers:true,excludeCyclicSourceReferences:true});
+ const proposals=measurementReplacementProposals(before.compiled,receipt,target,before.prepared,before.evaluation,candidates);
+ const picked=[...proposals.values()].find(p=>p.replacement==="C");
+ expect(picked?.occurrences[0]?.expectedValue).toBeCloseTo(Math.hypot(10,5),10);
+ expect([...proposals.values()].some(p=>p.replacement==="Outside")).toBe(false);
+ if(!picked)throw Error("closed valid C missing");
+ const after=await fixture(source.slice(0,target.range.from)+picked.replacement+source.slice(target.range.to),before.compiled.statementMap?.statementIdByStatementIndex,before.cache);
+ const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
+ expect(actual&&measurementReplacementMatches(receipt,picked,actual)).toBe(true);
+});
+
+it("closed whole measurement draft uses the same canonical station membership",async()=>{
+  let source=moduleSource("direct","joined").replace("line Rail=join(paths:[AB,BC],closed:false)",
+    "line CA=segment(start:C,end:A)\nline Rail=join(paths:[AB,BC,CA],closed:true)")
+    .replace("path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end","path:<?>,point1:<?>,point2:<?>");
+  const picks=["Parts::Rail","A","C"];let ids:ReadonlyMap<number,string>|undefined,cache:SavedDocumentArtifactCache|undefined;
+  for(const ordinal of [2,0,1]){
+    const current=await compileFixture(source,ids,cache),{compiled}=current;cache=current.cache;ids=compiled.statementMap?.statementIdByStatementIndex;
+    const draft=compiled.unassignedReferenceDraft?.compiled;if(!draft||!isLastGoodDslDocument(draft))throw Error("missing draft");
+    const prepared=prepareRustEvaluation(draft.document.elements,buildEvaluationOptions({compiledDocument:draft,evaluationLimitIndex:undefined}));
+    const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+    try{
+      const ev=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+      const receipt=measurementDraftTupleReceiptFor(compiled,prepared,ev),candidateCompiled=measurementDraftCandidateCompiled(compiled);
+      if(!receipt||!candidateCompiled)throw Error("missing closed draft receipt");
+      const target=receipt.source.slots.find(slot=>slot.ordinal===ordinal)!.target;
+      const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,referencePickCandidates({compiled:candidateCompiled,evaluation:ev,target:slot.target,stagedAuthoredMembers:true,excludeCyclicSourceReferences:true})]));
+      const proposals=measurementDraftReplacementProposals(candidateCompiled,receipt,target,prepared,ev,catalogs);
+      const selected=[...proposals.values()].find(value=>value.replacement===picks[ordinal]);
+      expect(selected?.candidateIds.size).toBe(2);expect([...proposals.values()].some(value=>value.replacement==="Outside")).toBe(false);
+      if(!selected)throw Error("missing closed tuple");
+      source=source.slice(0,target.range.from)+selected.replacement+source.slice(target.range.to);
+      if(selected.completion){
+        const after=await fixture(source,ids,cache);
+        const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
+        expect(actual?.occurrences[0]?.expectedValue).toBeCloseTo(Math.hypot(10,5),10);
+        expect(actual&&measurementReplacementMatches(receipt,selected.completion,actual)).toBe(true);
+      }
+    }finally{rust.dispose();}
+  }
+});

@@ -8,7 +8,7 @@ import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
 import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
-import { queryDslReferencePickTarget } from "./dslReferencePickQuery";
+import { queryDslReferencePickTarget, wholeMeasurementSourceOwnerFor } from "./dslReferencePickQuery";
 
 type InventoryRole = {
   id: string;
@@ -16,7 +16,7 @@ type InventoryRole = {
   structure: string | null;
 };
 type Disposition = "ordinary-shared-type" | "structured-existing-proof" | "stage-existing-proof" |
-  "builtin-existing-proof" | "builtin-endpoint-selector" | "non-geometry-identity";
+  "builtin-existing-proof" | "builtin-static-measurement" | "builtin-endpoint-selector" | "non-geometry-identity";
 
 type LedgerRow = InventoryRole & { disposition: Disposition; reason: string };
 
@@ -39,6 +39,7 @@ const ordinary = "The ordinary filled and marker type projection is shared; exis
 const structured = "Structured authored selectors need their existing per-leaf owner and occurrence/commit proof; only the type role is common.";
 const stage = "Transformation header and argument roles retain stage/occurrence proof; their admission is not implied by this type classification.";
 const builtin = "The existing builtin signature and source expression role own classification; expression-slot and measurement completion proofs remain separate.";
+const wholeMeasurement = "Whole static numeric const measurements share source slot and evaluated tuple proof; Module drafts and occupied fields share exact occurrence identity, stage, selectors, and native prewrite verification. Nested/coordinate/collection/dynamic owners and unmigrated legacy reader closures are not implied.";
 
 const ledger: readonly LedgerRow[] = [
   ...rows([
@@ -76,10 +77,11 @@ const ledger: readonly LedgerRow[] = [
   ...rows(["mutation.reverse.target"], role("path"), "stage-existing-proof", stage),
   ...rows([
     "builtin.distance.0.0", "builtin.distance.0.1", "builtin.angle.0.0", "builtin.angle.0.1",
-    "builtin.pathDistance.0.1", "builtin.pathDistance.0.2", "builtin.tangentAngle.0.1", "builtin.lineDistance.0.0"
-  ], role("point"), "builtin-existing-proof", builtin),
-  ...rows(["builtin.pathDistance.0.0", "builtin.tangentAngle.0.0"],
-    role("path"), "builtin-existing-proof", builtin),
+    "builtin.pathDistance.0.1", "builtin.pathDistance.0.2"
+  ], role("point"), "builtin-static-measurement", wholeMeasurement),
+  ...rows(["builtin.pathDistance.0.0"], role("path"), "builtin-static-measurement", wholeMeasurement),
+  ...rows(["builtin.tangentAngle.0.1", "builtin.lineDistance.0.0"],role("point"),"builtin-existing-proof",builtin),
+  ...rows(["builtin.tangentAngle.0.0"], role("path"), "builtin-existing-proof", builtin),
   ...rows(["builtin.lineDistance.0.1"], role("line"), "builtin-existing-proof", builtin),
   ...rows(["builtin.lineAngle.0.0", "builtin.lineAngle.0.1"], role("path"),
     "builtin-endpoint-selector", "Existing Pick receiver is path; the builtin separately owns the endpoint selector.", "geometryEndpoint"),
@@ -200,6 +202,15 @@ describe("canonical measurement source slots", () => {
       expect(Boolean(statement.directModuleExportConst)).toBe(form === "direct");
       const operands = scanMeasurementGeometryOperands(statement.initializer);
       expect(operands).toHaveLength(values.length);
+      const ids = new Map(parsed.statements.map((_, index) => [index, `measurement-source:${index}`]));
+      const compiled = compileDslDocument(source, { preparsed: parsed, assignedStatementIds: ids, stagedRootScalarReferenceRoles: true });
+      const ownerIndex = parsed.statements.indexOf(statement);
+      const receipt = wholeMeasurementSourceOwnerFor(compiled, ownerIndex);
+      expect(receipt?.sourceAnchor).toMatchObject({ statementIndex: ownerIndex, statementId: ids.get(ownerIndex),
+        sourceRevision: 24, statementRange: { from: statement.documentRange.from, to: statement.documentRange.to } });
+      expect(receipt?.slots.map(slot => ({ source: slot.source, role: slot.target.expectedGeometryInterface, state: slot.state }))).toEqual(
+        values.map((value, ordinal) => ({ source: value, role: types[ordinal], state: value === "<?>" ? "hole" : "occupied" })));
+      for (const slot of receipt!.slots) expect(source.slice(slot.target.range.from, slot.target.range.to)).toBe(slot.source);
       for (const operand of operands!) {
         const slot = scalarGeometryCallOperandSlot(parsed, statement, statement.payloadSpans.initializer, statement.initializer, operand);
         expect(slot?.geometryInterface).toBe(types[operand.ordinal]);
