@@ -37665,15 +37665,48 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     void terminal.catch(() => {});
     return terminal;
   };
+  const generatedMarkerOwner = async (compiled: CompiledDslDocument, from: number, to: number) => {
+    const lang = await import("@nuinuicad/nui-language");
+    const source = { normalizedSource: compiled.spans.sourceMap.source, sourceRevision: compiled.spans.sourceMap.sourceRevision };
+    const query = (candidate: CompiledDslDocument) => lang.queryDslReferencePickTarget({
+      source, position: from + 1, semantic: { compiled: candidate, sourceRevision: source.sourceRevision }
+    });
+    const target = query(compiled);
+    expect(target?.range).toEqual({ from, to });
+    if (!target) throw Error("Missing actual authored generated target");
+    const index = target.sourceAnchor.statementIndex;
+    const head = compiled.statements[index];
+    if (head?.kind !== "extract") throw Error("Pick must edit the authored head, not a generated member");
+    const markers = compiled.graphUnassignedReferenceTargets?.get(index);
+    const selected = markers?.find(marker => marker.range.from === from && marker.range.to === to);
+    if (markers?.length && selected) {
+      // Runtime candidate and write authority must never move to a sibling
+      // ordinal or a different field by reusing the original physical range.
+      const forged = { ...selected, ...(selected.structuredSlot ? {
+        structuredSlot: { ...selected.structuredSlot, index: selected.structuredSlot.index + 1 }
+      } : { label: "incorrect" }) };
+      const altered = new Map(compiled.graphUnassignedReferenceTargets);
+      altered.set(index, markers.map(marker => marker === selected ? forged : marker));
+      expect(query({ ...compiled, graphUnassignedReferenceTargets: altered })).toBeNull();
+    }
+    const ids = compiled.statementMap?.statementIdByStatementIndex;
+    const members = compiled.statements.flatMap((statement, i) =>
+      statement.kind === "element" && statement.extractPart?.declarationIndex === index
+        ? [{ id: ids?.get(i), name: statement.name, ordinal: statement.extractPart.partIndex }] : []);
+    expect(members).toHaveLength(head.parts.length);
+    expect(members.every(member => !!member.id && head.parts[member.ordinal]?.name === member.name)).toBe(true);
+    expect(new Set([target.sourceAnchor.statementId, ...members.map(member => member.id)]).size).toBe(members.length + 1);
+    return { id: target.sourceAnchor.statementId, members };
+  };
   const startExtractPick = async (rig: ExtractPickRig, slot: ExtractSlot) => {
     const from = extractSlotStart(rig.doc.getText(), slot);
     const to = from + "<?>".length;
     const anchor = rig.doc.positionAt(from), active = rig.doc.positionAt(to);
     Object.assign(rig.editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
     const before = rig.replies().length;
-    const native = rig.doc as unknown as vscode.TextDocument;
-    await vi.waitFor(async () => expect((await rig.host.unassignedReferencePickSemanticSnapshotFor(native, to))?.documentVersion)
-      .toBe(rig.doc.version));
+    const current = await rig.currentDraftAt(to);
+    expect(current.documentVersion).toBe(rig.doc.version);
+    const owner = await generatedMarkerOwner(current.compiled, from, to);
     await rig.acknowledge();
     const registeredBefore = rig.panel.webview.onDidReceiveMessage.mock.results.length;
     await rig.run();
@@ -37694,20 +37727,27 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await confirm();
       await terminal;
     };
-    return { started, confirm, complete, terminal, from, to };
+    return { started, confirm, complete, terminal, from, to, owner };
   };
 
   it.each([
     { label: "source first", order: ["source", "right", "left"] },
     { label: "bounds first", order: ["left", "right", "source"] },
+    { label: "source-left-right", order: ["source", "left", "right"] },
+    { label: "left-source-right", order: ["left", "source", "right"] },
+    { label: "right-source-left", order: ["right", "source", "left"] },
+    { label: "right-left-source", order: ["right", "left", "source"] },
   ] as const)("#2628 Extract commits exact slots in arbitrary Module order: $label", async ({ order }) => {
     const source = extractProbe("module", order, true);
     const initial = extractSlotStart(source, order[0]);
     await setupNative(source, initial, "<?>", async rig => {
       let undoSource = source;
+      let previousOwner: Awaited<ReturnType<typeof generatedMarkerOwner>> | undefined;
       for (const [step, slot] of order.entries()) {
         const before = rig.doc.getText();
         const first = await startExtractPick(rig, slot);
+        if (previousOwner) expect(first.owner).toEqual(previousOwner);
+        else previousOwner = first.owner;
         if (step === 0) {
           await rig.emit({ ...first.started, status: "canceled" });
           await first.terminal;
@@ -38592,6 +38632,52 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "A" }] });
       expect(patches).toEqual([]);
       expect(doc.getText()).toBe(source);
+    });
+  });
+
+  it.each(["withheld sibling", "stale ordinal"] as const)("#2916 generated head rejects wrong member authority: %s",async mode=>{
+    const source=moduleCopy(holes);
+    await setupNative(source,"Top","<?>",async({run,replies,doc,editor,emit,patches,acknowledge,currentDraftAt,pickListenerCount,waitForPickRetirement,undo})=>{
+      let previous:number|undefined;
+      const begin=async(key:"Top"|"Bottom")=>{
+        const from=doc.getText().indexOf(`${key}: <?>`)+key.length+2,to=from+3;
+        const anchor=doc.positionAt(from),active=doc.positionAt(to);
+        Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
+        const current=await currentDraftAt(to);await generatedMarkerOwner(current.compiled,from,to);
+        await acknowledge();
+        const idle=pickListenerCount();await run();
+        const request=await vi.waitFor(()=>{
+          const latest=replies().findLast(reply=>reply.type==="referencePickStartRequest");
+          if(!latest?.graphSnapshot||latest.requestId===previous)throw Error("Missing current generated member Pick");
+          return latest;
+        });
+        previous=request.requestId;
+        const started=request.graphSnapshot!.result;
+        if(started.status!=="started")throw Error("Generated member Pick rejected");
+        expect(request.targetProof).toMatchObject({range:{from,to},oldText:"<?>",copySource:true});
+        await emit(started);
+        return {started,from,to,retired:waitForPickRetirement(idle)};
+      };
+      const top=await begin("Top");
+      if(mode==="withheld sibling"){
+        expect(top.started.candidateReferences.some(ref=>ref.base.startsWith("Copy"))).toBe(false);
+        await emit({...top.started,status:"confirmed",resultKind:"geometry",references:[{base:"Copy.Bottom"}]});
+        await top.retired;
+      }else{
+        await emit({...top.started,status:"canceled"});await top.retired;
+      }
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+      const bottom=await begin("Bottom");
+      // The Top receipt may not confirm a different member, even when A
+      // would otherwise be an eligible path in the current scope.
+      await emit({...top.started,status:"confirmed",resultKind:"geometry",references:[{base:"A"}]});
+      expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+      expect(bottom.started.candidateReferences).toContainEqual({base:"B"});
+      await emit({...bottom.started,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
+      await bottom.retired;
+      expect(patches).toEqual([{from:bottom.from,to:bottom.to,text:"B"}]);
+      expect(doc.getText()).toBe(source.slice(0,bottom.from)+"B"+source.slice(bottom.to));
+      await undo();expect(doc.getText()).toBe(source);
     });
   });
 
@@ -39522,34 +39608,56 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  type CopySlot = "startPoint" | "endPoint" | "Top" | "Bottom";
+  const copyOrders = (values: readonly CopySlot[]): CopySlot[][] => values.length === 0 ? [[]] :
+    values.flatMap((value, i) => copyOrders(values.filter((_, j) => i !== j)).map(rest => [value, ...rest]));
+  const allCopyOrders = copyOrders(["startPoint", "endPoint", "Top", "Bottom"]);
+  type GeneratedOwnerReceipt = Awaited<ReturnType<typeof generatedMarkerOwner>>;
+  const expectCopyOwnerTransition = (previous: GeneratedOwnerReceipt, owner: GeneratedOwnerReceipt, pointTypeResolved: boolean) => {
+    // A formerly untyped copy part is provisionally a path. Selecting
+    // an actual point may change exactly that member's materialized element
+    // identity; its head/name/ordinal and every sibling remain.
+    if (pointTypeResolved) {
+      expect(owner.id).toBe(previous.id);
+      expect(owner.members.filter(member=>member.name!=="Top")).toEqual(previous.members.filter(member=>member.name!=="Top"));
+      const top=owner.members.find(member=>member.name==="Top");
+      const priorTop=previous.members.find(member=>member.name==="Top");
+      expect(top).toMatchObject({name:"Top",ordinal:priorTop!.ordinal});
+      expect(top?.id).not.toBe(priorTop?.id);
+    } else expect(owner).toEqual(previous);
+  };
   it.each([
-    { title: "saved dependency, parts before points", module: false, imported: true, order: ["Bottom", "Top", "endPoint", "startPoint"] },
-    { title: "ordinary file, points before parts", module: false, imported: false, order: ["startPoint", "endPoint", "Top", "Bottom"] },
-    { title: "#2623 Module / saved dependency, parts before points", module: true, imported: true, order: ["Bottom", "Top", "endPoint", "startPoint"] },
-    { title: "#2623 Module / saved dependency, points before parts", module: true, imported: true, order: ["startPoint", "endPoint", "Top", "Bottom"] }
-  ] as const)("fills every slot independently: $title", async ({module, imported, order}) => {
+    ...([{ label: "saved dependency", module: false, imported: true },
+      { label: "ordinary file", module: false, imported: false },
+      { label: "#2623 Module / saved dependency", module: true, imported: true }] as const).flatMap(scope =>
+      allCopyOrders.map(order => ({ ...scope, title: scope.label + " " + order.join("/"), order, pointPart: false }))),
+    ...([["Top", "Bottom", "startPoint", "endPoint"], ["startPoint", "endPoint", "Bottom", "Top"]] as CopySlot[][])
+      .map(order => ({ title: "#2623 mixed point/path member " + order.join("/"), module: true, imported: true, order, pointPart: true }))
+  ])("fills every slot independently: $title", async ({module, imported, order, pointPart}) => {
     const raw = module ? moduleCopy(holes) : holes;
-    const initial = imported ? raw : raw.replace('import "./lib.nui" as lib\n', "").replace("instance Neighbor = lib::Mark()\n", "");
-    const selections = { startPoint: "From", endPoint: "To", Top: "A", Bottom: "B" };
-    await setupNative(initial, order[0], "<?>", async ({run, replies, doc, editor, emit, patches, host, rust, acknowledge}) => {
+    let initial = imported ? raw : raw.replace('import "./lib.nui" as lib\n', "").replace("instance Neighbor = lib::Mark()\n", "");
+    if (pointPart) initial = initial.replace("point AfterCopy = offset(from: Copy.Top#end, dx:0, dy:0)", "point AfterCopy = offset(from: Copy.Bottom#end, dx:0, dy:0)");
+    const selections = { startPoint: "From", endPoint: "To", Top: pointPart ? "From" : "A", Bottom: "B" };
+    await setupNative(initial, order[0], "<?>", async ({run, replies, doc, editor, emit, patches, rust, acknowledge, currentDraftAt, currentCompleted, pickListenerCount, waitForPickRetirement, undo}) => {
       let authored = initial;
       let lastRequestId: number | undefined;
+      let previousOwner: Awaited<ReturnType<typeof generatedMarkerOwner>> | undefined;
       for (const [index, key] of order.entries()) {
         const from = doc.getText().indexOf(`${key}: <?>`) + key.length + 2;
         const to = from + 3;
         const anchor = doc.positionAt(from), active = doc.positionAt(to);
         Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false });
-        const snapshot = await vi.waitFor(async () => {
-          const current = await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, to);
-          if (!current) throw new Error(`No current projection for ${key}`);
-          return current;
-        });
+        const snapshot = await currentDraftAt(to);
+        const owner = await generatedMarkerOwner(snapshot.compiled, from, to);
+        if (previousOwner) expectCopyOwnerTransition(previousOwner, owner, pointPart && order[index - 1] === "Top");
+        previousOwner = owner;
         const projected = snapshot.compiled.unassignedReferenceDraft?.compiled;
         expect(projected?.document?.elements.map(element => element.name)).toContain("Kept");
         for (const omitted of ["Top", "Bottom", "AfterCopy"]) {
           expect(projected?.document?.elements.some(element => element.name === omitted)).toBe(false);
         }
         await acknowledge();
+        const idle = pickListenerCount();
         await run();
         const request = await vi.waitFor(() => {
           const message = replies().findLast(reply => reply.type === "referencePickStartRequest");
@@ -39564,23 +39672,32 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(started.candidateReferences).toContainEqual({ base: selected });
         if (module) expect(started.candidateReferences.every(ref => !ref.base.includes("Fixed") && !ref.base.includes("Neighbor"))).toBe(true);
         await emit(started);
+        const retired = waitForPickRetirement(idle);
         await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: selected }] });
-        await vi.waitFor(() => expect(patches[index]).toEqual({ from, to, text: selected }));
+        await retired;
+        expect(patches[index]).toEqual({ from, to, text: selected });
         authored = authored.slice(0, from) + selected + authored.slice(to);
         expect(doc.getText()).toBe(authored);
         expect(doc.getText().match(/<\?>/g)?.length ?? 0).toBe(order.length - index - 1);
       }
-      const done = await vi.waitFor(async () => {
-        const compiled = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
-        if (!compiled || !isLastGoodDslDocument(compiled)) throw new Error("No current completed copy");
-        return compiled;
-      });
+      const done = await currentCompleted(authored);
+      const topFrom = authored.indexOf(`Top: ${selections.Top}`) + "Top: ".length;
+      const finalOwner = await generatedMarkerOwner(done, topFrom, topFrom + selections.Top.length);
+      if (!previousOwner) throw Error("Missing previous authored member census");
+      expectCopyOwnerTransition(previousOwner, finalOwner, pointPart && order.at(-1) === "Top");
       const result = evaluationPayloadToResult(await rust.evaluate(done.document.elements,
         buildEvaluationOptions({ compiledDocument: done, evaluationLimitIndex: undefined })));
       expect(result.errors).toEqual([]);
       const after = done.document.elements.find(element => element.name === "AfterCopy");
       expect(after?.id).toBeDefined();
-      expect(result.computedGeometry.get(after!.id)).toMatchObject({ kind: "point", x: 25, y: 0 });
+      expect(result.computedGeometry.get(after!.id)).toMatchObject({ kind: "point", x: 25, y: pointPart ? 10 : 0 });
+      const top = done.document.elements.find(element => element.name === "Top");
+      const bottom = done.document.elements.find(element => element.name === "Bottom");
+      expect(top?.id).toBeDefined(); expect(bottom?.id).toBeDefined(); expect(top?.id).not.toBe(bottom?.id);
+      expect(result.computedGeometry.get(top!.id)).toMatchObject(pointPart ? { kind: "point", x: 15, y: 0 } : { kind: "offsetLine", start: { x: 15, y: 0 }, end: { x: 25, y: 0 } });
+      expect(result.computedGeometry.get(bottom!.id)).toMatchObject({ kind: "offsetLine", start: { x: 25, y: -10 }, end: { x: 25, y: 10 } });
+      for (let i = 0; i < order.length; i++) await undo();
+      expect(doc.getText()).toBe(initial);
     });
   });
 

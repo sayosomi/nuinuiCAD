@@ -2,6 +2,7 @@ import { canonicalTransformationStageIdentity } from "./moduleSegmentMoveProof";
 import { measurementDraftSourceFor,parameterMeasurementSourceFor, documentMeasurementCompletionWitness } from "./dslMeasurementDraftSource";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, transformCopyHeadFor } from "./dslUnassignedReference";
+import { generatedMemberCensus, generatedReferenceSlotsInHead, generatedMarkerSetMatches, sameGeneratedMarkerSource } from "./dslGeneratedReferenceSource";
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
@@ -296,6 +297,7 @@ export const projectGraphUnassignedReferenceDraft = (
       if (markers.some(marker => marker.authoredExampleStatementId)) authoredExampleSlots.add(index);
       const id = oldIds.get(index);
       if (!id) return;
+      if (statement.kind === "extract" && !generatedMarkerSetMatches(generatedReferenceSlotsInHead(authored, statement), markers)) return;
       if (statement.kind === "extract" && statement.declaration === "extract") {
         const exact = extractUnassignedSlotsFor(authored, index);
         if (!exact.length || exact.length !== markers.length) return;
@@ -320,33 +322,17 @@ export const projectGraphUnassignedReferenceDraft = (
   // drawable. Index its exact head/parts before building the closure, even
   // when the copy itself contributes no marker.
   if (copySeeds.size || ordinarySeedDefinitions.size) {
-    const publishedMembers = new Map<number, { id: string; ordinal: number; name: string }[]>();
     for (const [index, statement] of authored.statements.entries()) {
-      if (statement.kind !== "element" || statement.extractPart?.declaration !== "transformCopy") continue;
-      const id = oldIds.get(index);
-      if (!id) continue;
-      const { declarationIndex, partIndex } = statement.extractPart;
-      const head = authored.statements[declarationIndex];
-      if (head?.kind !== "extract" || head.declaration !== "transformCopy" ||
-          statement.enclosing?.statementIndex !== declarationIndex || statement.enclosing.branch !== "then" ||
-          statement.sourceRevision !== head.sourceRevision || statement.documentRange.from !== head.documentRange.from ||
-          statement.documentRange.to !== head.documentRange.to) continue;
-      const entries = publishedMembers.get(declarationIndex) ?? [];
-      entries.push({ id, ordinal: partIndex, name: statement.name });
-      publishedMembers.set(declarationIndex, entries);
-    }
-    for (const [index, members] of publishedMembers) {
+      if (statement.kind !== "extract" || statement.declaration !== "transformCopy") continue;
       const owner = transformCopyHeadFor(authored, index);
-      const id = oldIds.get(index);
-      if (!id || !owner || members.length !== owner.parts.length ||
-          new Set(members.map(member => member.ordinal)).size !== members.length ||
-          new Set(members.map(member => member.id)).size !== members.length ||
-          members.some(member => owner.parts[member.ordinal]?.name !== member.name || copyMembers.has(member.id))) continue;
+      const census = owner && generatedMemberCensus(authored.statements, oldIds, index);
+      if (!owner || !census || [...census.members.values()].some(member => copyMembers.has(member.id))) continue;
+      const { id, members } = census;
       if (!copySeeds.size) {
         const scope = authoredReferenceSlotOwnerFor(authored.statements, owner);
         if (scope?.kind !== "module" || !ordinarySeedDefinitions.has(scope.definitionIndex)) continue;
       }
-      const ids = members.map(member => member.id);
+      const ids = [...members.values()].map(member => member.id);
       ids.forEach(member => copyMembers.add(member));
       copyOwners.set(index, { id, members: ids });
     }
@@ -355,37 +341,21 @@ export const projectGraphUnassignedReferenceDraft = (
   const extractMembers = new Set<string>();
   const extractOwners = new Map<number, {id: string; members: readonly string[]}>();
   if (extractSeeds.size) {
-    const publishedMembersByOwner = new Map<number, Map<number, { id: string; name: string }>>();
-    for (const [index, statement] of authored.statements.entries()) {
-      if (statement.kind !== "element" || statement.extractPart?.declaration !== "extract") continue;
-      const {declarationIndex,partIndex} = statement.extractPart;
-      if (!extractSeeds.has(declarationIndex)) continue;
-      const head = authored.statements[declarationIndex];
-      const id = oldIds.get(index);
-      if (!id || extractMembers.has(id) || head?.kind !== "extract" || head.declaration !== "extract" ||
-          statement.enclosing?.statementIndex !== declarationIndex || statement.enclosing.branch !== "then" ||
-          statement.sourceRevision !== head.sourceRevision || statement.documentRange.from !== head.documentRange.from ||
-          statement.documentRange.to !== head.documentRange.to) return;
-      const members = publishedMembersByOwner.get(declarationIndex) ?? new Map<number, { id: string; name: string }>();
-      if (members.has(partIndex)) return;
-      members.set(partIndex, {id,name:statement.name});
-      publishedMembersByOwner.set(declarationIndex, members);
-      extractMembers.add(id);
-    }
     for (const [index, markers] of extractSeeds) {
       const head = authored.statements[index];
-      const members = publishedMembersByOwner.get(index);
-      const id = oldIds.get(index);
-      if (head?.kind !== "extract" || head.declaration !== "extract" || !id ||
-          !members || members.size !== head.parts.length) return;
-      for (const [ordinal, part] of head.parts.entries()) if (members.get(ordinal)?.name !== part.name) return;
+      const census = generatedMemberCensus(authored.statements, oldIds, index);
+      if (head?.kind !== "extract" || head.declaration !== "extract" || !census ||
+          [...census.members.values()].some(member => extractMembers.has(member.id))) return;
+      const leaves = generatedReferenceSlotsInHead(authored, head);
       for (const marker of markers) {
+        if (leaves.filter(leaf => sameGeneratedMarkerSource(leaf, marker)).length !== 1) return;
         if (!marker.structuredSlot) continue;
-        const member = members.get(marker.structuredSlot.index);
+        const member = census.members.get(marker.structuredSlot.index);
         if (!member || member.name !== marker.structuredSlot.name) return;
         seeds.add(member.id);
       }
-      extractOwners.set(index, { id, members: [...members.values()].map(member => member.id) });
+      for (const member of census.members.values()) extractMembers.add(member.id);
+      extractOwners.set(index, { id: census.id, members: [...census.members.values()].map(member => member.id) });
     }
   }
   const ordinaryMarker = moduleAngle && solePointMarker;

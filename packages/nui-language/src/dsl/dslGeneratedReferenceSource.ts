@@ -1,0 +1,145 @@
+import type { CompiledDslDocument } from "./dslDocument";
+import { exactAuthoredValueSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
+import { extractDeclarationArgumentsFor } from "./dslExtractDeclarationSchema";
+import { geometryReferenceRoleForValueType, type DslGeometryReferenceRole } from "./dslGeometryReferenceRole";
+import type { DslSpan, DslStatement } from "./dslTypes";
+import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
+import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { referencePickSourceOwnerForAnchor, type ReferencePickCurrentSourceAnchor } from "./sourceOwnership";
+
+type GeneratedHead = Extract<DslStatement, { kind: "extract" }>;
+type PartIdentity = { index: number; name: string; field: "source" | "left" | "right" };
+export type GeneratedReferenceSourceSlot = Omit<GraphUnassignedReferenceTarget, "structuredSlot"> & {
+  structuredSlot?: PartIdentity;
+  source: string;
+  state: "empty" | "hole" | "occupied";
+  activationSpan: DslSpan;
+  copySource?: true;
+  /** Copy parts accept an actual point or path. The existing Pick wire
+   * spelling is path + copySource, not a hint to fix the output member type. */
+  interfaces: readonly ("point" | "path")[];
+};
+
+type GeneratedReferenceRoleDescriptor = {
+  label: string;
+  field?: PartIdentity["field"];
+  role: DslGeometryReferenceRole;
+  interfaces: readonly ("point" | "path")[];
+  copySource?: true;
+};
+
+/** Declaration registry and the discriminated parser part schema are the
+ * sole type authority for these head leaves, independent of current values. */
+export const generatedReferenceRoleDescriptorsFor = (declaration: GeneratedHead["declaration"]): GeneratedReferenceRoleDescriptor[] =>
+  extractDeclarationArgumentsFor(declaration).flatMap((argument): GeneratedReferenceRoleDescriptor[] => {
+    const type = "geometryReference" in argument ? argument.geometryReference :
+      "type" in argument && argument.type === "point" ? argument.type : undefined;
+    if (type) {
+      const role = geometryReferenceRoleForValueType({ kind: type });
+      return role ? [{ label: argument.name, role: { ...role, optional: argument.optional }, interfaces: [type] }] : [];
+    }
+    if (!("geometryPartFields" in argument)) return [];
+    if (argument.geometryPartFields === "source") {
+      const role = geometryReferenceRoleForValueType({ kind: "path" })!;
+      return [{ label: argument.name, field: "source", role, interfaces: ["point", "path"], copySource: true }];
+    }
+    const role = geometryReferenceRoleForValueType({ kind: "point" })!;
+    return (["left", "right"] as const).map(field => ({ label: argument.name, field, role, interfaces: ["point"] }));
+  });
+
+/** Project actual declared head inputs and parser-owned structured leaves.
+ * Recognition is independent of draft/complete admission and member runtime
+ * proof. Each part belongs to the head (not a generated element's fake range). */
+export const generatedReferenceSlotsInHead = (
+  spans: DiagnosticSpanContext, head: GeneratedHead
+): GeneratedReferenceSourceSlot[] => {
+  const descriptors = generatedReferenceRoleDescriptorsFor(head.declaration);
+  const slots: GeneratedReferenceSourceSlot[] = [];
+  const collect = (label: string, source: string, logicalSpan: DslSpan, parsedPhysical: DslPhysicalSpan | null | undefined,
+    descriptor: GeneratedReferenceRoleDescriptor, activationSpan = logicalSpan, part?: PartIdentity) => {
+    const proof = exactAuthoredValueSpan(spans, head, logicalSpan, source, parsedPhysical ?? null);
+    if (!proof) return;
+    slots.push({ ...proof, label, source, activationSpan,
+      state: source === "" ? "empty" : source === "<?>" ? "hole" : "occupied",
+      geometryInterface: descriptor.role.expectedGeometryInterface, role: descriptor.role.role, ...(part ? { structuredSlot: part } : {}),
+      ...(descriptor.copySource ? { copySource: descriptor.copySource } : {}), interfaces: descriptor.interfaces });
+  };
+  for (const descriptor of descriptors.filter(descriptor => !descriptor.field)) {
+    const matches = head.attrs.filter(attr => attr.key === descriptor.label);
+    const attr = matches.length === 1 ? matches[0] : undefined;
+    if (!attr) continue;
+    const span = { start: attr.valueStart, end: attr.valueEnd };
+    collect(attr.key, attr.value, span, attr.physicalSpan, descriptor,
+      attr.key === "source" ? { start: attr.keyStart, end: span.end } : span);
+  }
+  for (const [index, part] of head.parts.entries()) {
+    const source = descriptors.find(descriptor => descriptor.field === "source");
+    const left = descriptors.find(descriptor => descriptor.field === "left");
+    const right = descriptors.find(descriptor => descriptor.field === "right");
+    if (part.kind === "source" && source) {
+      collect(source.label, part.source, part.sourceSpan, part.sourcePhysicalSpan, source,
+        { start: part.colonSpan.end, end: part.sourceSpan.end }, { index, name: part.name, field: "source" });
+    } else if (part.kind === "interval" && left && right) {
+      collect(left.label, part.left, part.leftSpan, part.leftPhysicalSpan, left,
+        { start: part.colonSpan.end, end: part.leftSpan.end }, { index, name: part.name, field: "left" });
+      collect(right.label, part.right, part.rightSpan, part.rightPhysicalSpan, right,
+        part.rightSpan, { index, name: part.name, field: "right" });
+    }
+  }
+  return slots;
+};
+
+/** Resolve exact local/current protocol owner. The source statement ID stays
+ * compiler-local; protocol ranges do not import a foreign ID. */
+export const generatedReferenceSourceForAnchor = (compiled: CompiledDslDocument, anchor: ReferencePickCurrentSourceAnchor) => {
+  const owner = referencePickSourceOwnerForAnchor(compiled, anchor);
+  if (owner?.statement.kind !== "extract") return null;
+  return { head: owner.statement, statementId: owner.statementId,
+    slots: generatedReferenceSlotsInHead(compiled.spans, owner.statement) };
+};
+
+export const sameGeneratedMarkerSource = (slot: GeneratedReferenceSourceSlot, marker: GraphUnassignedReferenceTarget) =>
+  slot.state === "hole" && slot.label === marker.label && slot.role === marker.role &&
+  slot.geometryInterface === marker.geometryInterface &&
+  slot.structuredSlot?.index === marker.structuredSlot?.index && slot.structuredSlot?.name === marker.structuredSlot?.name &&
+  slot.structuredSlot?.field === marker.structuredSlot?.field &&
+  slot.logicalSpan.start === marker.logicalSpan.start && slot.logicalSpan.end === marker.logicalSpan.end &&
+  slot.range.from === marker.range.from && slot.range.to === marker.range.to &&
+  marker.physicalSpan.sourceRevision === slot.physicalSpan.sourceRevision && marker.physicalSpan.segments.length === 1 &&
+  marker.physicalSpan.segments[0]?.from === slot.range.from && marker.physicalSpan.segments[0]?.to === slot.range.to;
+
+export const generatedMarkerSetMatches = (leaves: readonly GeneratedReferenceSourceSlot[], markers: readonly GraphUnassignedReferenceTarget[]) => {
+  const holes = leaves.filter(leaf => leaf.state === "hole");
+  return holes.length === markers.length && holes.every(leaf =>
+    markers.filter(marker => sameGeneratedMarkerSource(leaf, marker)).length === 1);
+};
+
+/** Member publication identity is derived from the same parsed head and
+ * generated member sequence; no runtime ID is synthesized here. All parts
+ * must have one distinct real pre-projection source ID, ordinal and name. */
+export const generatedMemberCensus = (
+  statements: readonly DslStatement[], statementIds: ReadonlyMap<number, string>, headIndex: number
+) => {
+  const head = statements[headIndex];
+  const id = statementIds.get(headIndex);
+  if (head?.kind !== "extract" || !id || !head.parts.length || new Set(head.parts.map(part => part.name)).size !== head.parts.length) return null;
+  const members = new Map<number, { id: string; name: string; index: number }>();
+  const usedIds = new Set([id]);
+  for (const [index, statement] of statements.entries()) {
+    if (statement.kind !== "element" || statement.extractPart?.declarationIndex !== headIndex) continue;
+    const { declaration, partIndex } = statement.extractPart;
+    const memberId = statementIds.get(index);
+    if (declaration !== head.declaration || !memberId || usedIds.has(memberId) || members.has(partIndex) ||
+        head.parts[partIndex]?.name !== statement.name || statement.enclosing?.statementIndex !== headIndex ||
+        statement.enclosing.branch !== "then" || statement.sourceRevision !== head.sourceRevision ||
+        statement.documentRange.from !== head.documentRange.from || statement.documentRange.to !== head.documentRange.to) return null;
+    usedIds.add(memberId);
+    members.set(partIndex, { id: memberId, name: statement.name, index });
+  }
+  // A distinct part ID cannot be a second occurrence of any unrelated
+  // authored statement in this same compiler authority either.
+  const counts = new Map<string, number>();
+  for (const candidate of statementIds.values()) if (usedIds.has(candidate)) counts.set(candidate, (counts.get(candidate) ?? 0) + 1);
+  return members.size === head.parts.length && head.parts.every((part, ordinal) => members.get(ordinal)?.name === part.name) &&
+    [...usedIds].every(candidate => counts.get(candidate) === 1) ? { id, members } : null;
+};

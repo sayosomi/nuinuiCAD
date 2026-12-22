@@ -1,6 +1,6 @@
 import { geometryReferenceRoleForBuiltinParameter } from "./dslGeometryReferenceRole";
 import { BUILTIN_FUNCTIONS } from "../scalars/builtinFunctions";
-import { exactPhysicalSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
+import { exactAuthoredValueSpan, type DiagnosticSpanContext } from "./dslDiagnosticSpan";
 import type { DslSpan, DslStatement } from "./dslTypes";
 import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
 import { parseScalarExpression } from "../scalars/expressionParser";
@@ -69,12 +69,9 @@ export const scalarGeometryCallOperandSlot = (
       logical.logicalText.slice(initializer.start, initializer.end) !== expression ||
       operand.arg.valueSpan.start < 0 || operand.arg.valueSpan.end > expression.length) return null;
   const logicalSpan = { start: initializer.start + operand.arg.valueSpan.start, end: initializer.start + operand.arg.valueSpan.end };
-  const physicalSpan = exactPhysicalSpan(spans, statement, logicalSpan);
-  const range = physicalSpan?.segments[0];
-  if (!physicalSpan || physicalSpan.sourceRevision !== spans.sourceMap.sourceRevision ||
-      physicalSpan.segments.length !== 1 || !range ||
-      spans.sourceMap.source.slice(range.from, range.to) !== operand.arg.value) return null;
-  return { logicalSpan, physicalSpan, range, geometryInterface: operand.geometryInterface, role: "geometry" as const };
+  const proof = exactAuthoredValueSpan(spans, statement, logicalSpan, operand.arg.value);
+  if (!proof || !operand.arg.value) return null;
+  return { ...proof, geometryInterface: operand.geometryInterface, role: "geometry" as const };
 };
 
 /** One actual numeric source site and its geometry-argument roles. The

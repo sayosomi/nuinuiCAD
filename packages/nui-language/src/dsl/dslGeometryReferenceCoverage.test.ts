@@ -4,6 +4,8 @@ import { createCadElement } from "../model/elementFactory";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { BUILTIN_FUNCTION_DEFINITIONS } from "../scalars/builtinFunctions";
 import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, type DslGeometryReferenceRole } from "./dslGeometryReferenceRole";
+import { generatedReferenceRoleDescriptorsFor } from "./dslGeneratedReferenceSource";
+import { generatedDeclarationKinds } from "./dslExtractDeclarationSchema";
 import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
 import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands, geometryMeasurementSourcesInStatement } from "./dslScalarGeometryCall";
@@ -16,7 +18,7 @@ type InventoryRole = {
   role: DslGeometryReferenceRole | null;
   structure: string | null;
 };
-type Disposition = "ordinary-shared-type" | "structured-existing-proof" | "stage-existing-proof" |
+type Disposition = "ordinary-shared-type" | "structured-existing-proof" | "stage-existing-proof" | "generated-head-shared-proof" |
   "builtin-existing-proof" | "builtin-static-measurement" | "builtin-endpoint-selector" | "non-geometry-identity";
 
 type LedgerRow = InventoryRole & { disposition: Disposition; reason: string };
@@ -39,6 +41,7 @@ const rows = (
 const ordinary = "The ordinary filled and marker type projection is shared; existing source and runtime guards still govern admission.";
 const structured = "Structured authored selectors need their existing per-leaf owner and occurrence/commit proof; only the type role is common.";
 const stage = "Transformation header and named argument roles derive from the same mutation/construction registry and ParameterDefinition as ordinary source slots. Edge/Extend/Move/MirrorMove draft leaves and the previously proved occupied Module point use the same compiler-owned physical slot and statement identity; completed whole header activation and native stage/occurrence/capture/final guards remain unchanged. Reverse has a completed header role only; completed named-point replacement, external/dynamic stage owners and generated collections are not admitted by this source proof.";
+const generatedHead = "Extract and transformCopy use the authored head's typed physical leaf in empty, marker and occupied state; generated member IDs are separately proved by head, ordinal and name. Existing static file/unique Module/verified Example admission and native retained/release proofs remain distinct. A copy source accepts point and path via its existing wire capability; endpoint/dynamic/external/collection extensions and unsupported Example Extract are not implied.";
 const builtin = "The existing builtin signature and source expression role own classification; expression-slot and measurement completion proofs remain separate.";
 const wholeMeasurement = "Static numeric const and parameter measurements share canonical AST slots, exact source/occurrence and stage/selector identity, actual tuple feasibility and native prewrite verification. Scalar bindings/versioned declarations and lowered numeric receiver publications retain their distinct real runtime witnesses. Saved file/Example and direct same-file Module parameter drafts support all operand orders for angle/distance/pathDistance (including joined path endpoints), partial occupied re-Pick, shared occurrence agreement, formal isolation and required release publication; whole receiver construction independently proves unselected fields. Existing graph-backed occupied coordinate x/y and Bézier angle receivers remain proved. Other parameter publications, concurrent call markers, collections, external/nested or dynamic occurrences and remaining Text/structured/mixed legacy reader closures are not implied.";
 
@@ -76,6 +79,11 @@ const ledger: readonly LedgerRow[] = [
   ...rows(["mutation.move.targets", "mutation.mirrorMove.targets"],
     role("path", "geometry", "multiple"), "stage-existing-proof", stage),
   ...rows(["mutation.reverse.target"], role("path"), "stage-existing-proof", stage),
+  ...rows(["generated.extract.source"], role("path"), "generated-head-shared-proof", generatedHead),
+  ...rows(["generated.extract.parts.left","generated.extract.parts.right"], role("point"), "generated-head-shared-proof", generatedHead, "interval"),
+  ...rows(["generated.transformCopy.startPoint"], role("point"), "generated-head-shared-proof", generatedHead),
+  ...rows(["generated.transformCopy.endPoint"], role("point", "geometry", "single", true), "generated-head-shared-proof", generatedHead),
+  ...rows(["generated.transformCopy.parts.source"], role("path"), "generated-head-shared-proof", generatedHead, "copySource:point|path"),
   ...rows([
     "builtin.distance.0.0", "builtin.distance.0.1", "builtin.angle.0.0", "builtin.angle.0.1",
     "builtin.pathDistance.0.1", "builtin.pathDistance.0.2"
@@ -100,6 +108,12 @@ const registryInventory = (): InventoryRole[] => [
       }] : [];
     });
   }),
+  ...generatedDeclarationKinds.flatMap(declaration =>
+    generatedReferenceRoleDescriptorsFor(declaration).map(descriptor => ({
+      id: ["generated", declaration, descriptor.label, ...(descriptor.field ? [descriptor.field] : [])].join("."),
+      role: descriptor.role,
+      structure: descriptor.copySource ? `copySource:${descriptor.interfaces.join("|")}` : descriptor.field ? "interval" : null
+    }))),
   ...BUILTIN_FUNCTION_DEFINITIONS.flatMap(fn => fn.signatures.flatMap((signature, signatureIndex) =>
     signature.parameters.flatMap((parameter, ordinal) => {
       const type = geometryReferenceRoleForBuiltinParameter(parameter.type);
