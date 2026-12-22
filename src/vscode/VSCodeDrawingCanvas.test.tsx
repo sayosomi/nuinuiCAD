@@ -2719,6 +2719,17 @@ describe("Canvas drag frame continuity", () => {
       }));
       if (scenario === "old draw") view.rerender(viewWithFrame(true));
       const point = worldToScreen({ x: 20, y: scenario === "stroke" || scenario === "stroke Fill off" ? 0 : 20 }, { width: 500, height: 400 }, viewportConfig);
+      if (scenario === "stroke") {
+        // #2901: this is the production DrawingCanvas composition, not a
+        // detached Status fixture. Pointer hover must reach its actual header.
+        fireEvent.pointerMove(canvasFocusRef.current!, { clientX: point.x + 33, clientY: point.y + 21 });
+        expect(screen.getByLabelText("現在の候補")).toHaveTextContent("候補: Box");
+        expect(screen.queryByLabelText("選択した参照")).toBeNull();
+        expect(confirmed()).toHaveLength(0);
+        fireEvent.pointerLeave(canvasFocusRef.current!);
+        expect(screen.queryByLabelText("現在の候補")).toBeNull();
+        expect(screen.queryByLabelText("選択した参照")).toBeNull();
+      }
       fireEvent.pointerDown(canvasFocusRef.current!, {
         button: 0, buttons: 1, clientX: point.x + 33, clientY: point.y + 21, pointerId: 23
       });

@@ -1890,6 +1890,14 @@ textarea {
   font-size: 11px;
 }
 
+.canvas-mode-status-current-candidate {
+  border: 1px solid var(--canvas-muted);
+  border-radius: 4px;
+  color: var(--canvas-foreground);
+  padding: 1px 5px;
+  font-size: 12px;
+}
+
 .canvas-mode-status-current-reference {
   border-radius: 4px;
   background: color-mix(in srgb, var(--canvas-accent) 12%, var(--canvas-background));

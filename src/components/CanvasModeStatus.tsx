@@ -9,6 +9,7 @@ export type CanvasModeStatusModel = {
   title: string;
   instruction: string;
   targetLabel?: string | null;
+  currentCandidate?: string | null;
   currentSelection?: string | null;
   currentValue?: string | null;
   orderedDraft?: {
@@ -174,6 +175,9 @@ export const CanvasModeStatus = ({ model }: { model: CanvasModeStatusModel }) =>
       <div className="canvas-mode-status-copy">
         {model.targetLabel ? <strong>{model.targetLabel}</strong> : <strong>{model.instruction}</strong>}
         {model.targetLabel ? <small>{model.instruction}</small> : null}
+        {model.compactReferencePick && model.currentCandidate ? (
+          <span className="canvas-mode-status-current-candidate" aria-label="現在の候補">候補: <b>{model.currentCandidate}</b></span>
+        ) : null}
         {model.compactReferencePick && model.currentSelection !== null && model.currentSelection !== undefined ? (
           <span className="canvas-mode-status-current-reference" aria-label="選択した参照">{model.currentSelection}</span>
         ) : model.compactReferencePick && model.currentValue !== null && model.currentValue !== undefined ? (

@@ -1,3 +1,4 @@
+import type { ReferencePickCandidatePreview } from "./referencePickCanvasSession";
 import type { CanvasLayerDefinitionSelection, CanvasLayerRow, CanvasLayerViewOverride } from "../model/canvasLayerPresentation";
 import { mixedPolarDragConstraintFor } from "./canvasMixedPolarDrag";
 import { projectMixedPolarDrag, sameMixedPolarDragConstraint, type MixedPolarDragConstraint } from "../model/mixedPolarDrag";
@@ -1440,6 +1441,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         canvas?.finalizeCanvasInteraction();
       }
     });
+    const [referencePickCandidatePreview, setReferencePickCandidatePreview] = useState<ReferencePickCandidatePreview | null>(null);
     const overlayPickSession = referencePickSession ?? retarget.session;
     referencePickActiveRef.current = overlayPickSession !== null;
     activeEditPickRequestId.current = referencePickSession?.request.mode === "browse" ? undefined : referencePickSession?.request.requestId;
@@ -3076,6 +3078,8 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
         <VSCodeReferencePickModeStatus
           session={referencePickSession}
           context={referencePickPresentationContext}
+          candidatePreview={referencePickCandidatePreview}
+          documentVersion={documentVersion}
           onFinish={confirmReferencePick}
           onBrowse={browseReferencePick}
           onCopy={copyReferencePick}
@@ -3126,6 +3130,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
           session={overlayPickSession}
           rankPointHits={referencePickSession ? rankReferencePickPointHits : undefined}
           showCanvasGeometryNames={showCanvasGeometryNames}
+          onCandidatePreview={referencePickSession ? setReferencePickCandidatePreview : undefined}
           onHover={retarget.session ? retarget.setHover : setReferencePickHover}
           onSelect={retarget.session ? retarget.select : selectReferencePick}
           onSelectNumericProperty={retarget.session ? undefined : selectReferencePickNumericProperty}
@@ -3351,6 +3356,7 @@ export const VSCodeDrawingCanvas = forwardRef<VSCodeDrawingCanvasHandle, VSCodeD
       canvasFocusRef,
       creationCommandContext,
       referencePickPresentationContext,
+      referencePickCandidatePreview,
       referencePickSession,
       overlayPickSession, retarget,
       rankReferencePickPointHits,

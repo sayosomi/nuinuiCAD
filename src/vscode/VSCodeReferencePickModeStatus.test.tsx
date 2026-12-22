@@ -81,6 +81,29 @@ describe("VSCodeReferencePickModeStatus", () => {
     expect(onFinish).toHaveBeenCalledTimes(1);
   });
 
+  it("#2901 renders the exact qualified selector separately from the provisional draft", () => {
+    const session=sessionFor({stagedAuthoredMembers:true, candidates:[
+      {elementId:"scoped",actualGeometryInterface:"line",options:[{kind:"point",label:"start",reference:{base:"G::Rail",pointKey:"start"},anchor:{mode:"derived",elementId:"scoped",pointKey:"start"},point:{kind:"point",elementId:"scoped",name:"start",x:0,y:0}}]},
+      {elementId:"other",actualGeometryInterface:"line",options:[{kind:"geometry",label:"Rail",reference:{base:"Other::Rail"}}]}
+    ]});
+    const receipt={request:session.request,candidate:session.candidates[0]!,option:session.candidates[0]!.options[0]!};
+    const context={source:{normalizedSource:source,sourceRevision},compiled};
+    const view=render(<VSCodeReferencePickModeStatus session={session} context={context} candidatePreview={receipt} onFinish={vi.fn()}/>);
+    expect(screen.getByLabelText("現在の候補")).toHaveTextContent("候補: G::Rail#start");
+    expect(screen.getByLabelText("選択した参照")).toHaveTextContent("AB");
+    const lookalike={...receipt.candidate,elementId:"different-owner"};
+    view.rerender(<VSCodeReferencePickModeStatus session={{...session,candidates:[lookalike,...session.candidates]}} context={context} candidatePreview={receipt} onFinish={vi.fn()}/>);
+    expect(screen.queryByLabelText("現在の候補")).toBeNull();
+    view.rerender(<VSCodeReferencePickModeStatus session={session} context={context} candidatePreview={{...receipt,candidate:lookalike}} onFinish={vi.fn()}/>);
+    expect(screen.queryByLabelText("現在の候補")).toBeNull();
+    view.rerender(<VSCodeReferencePickModeStatus session={{...session,request:{...session.request,requestId:2}}} context={context} candidatePreview={receipt} onFinish={vi.fn()}/>);
+    expect(screen.queryByLabelText("現在の候補")).toBeNull();
+    view.rerender(<VSCodeReferencePickModeStatus session={{...session,candidates:[session.candidates[1]!]}} context={context} candidatePreview={receipt} onFinish={vi.fn()}/>);
+    expect(screen.queryByLabelText("現在の候補")).toBeNull();
+    view.rerender(<VSCodeReferencePickModeStatus session={{...session,draft:{...session.draft,multiplicity:"multiple"}}} context={context} candidatePreview={receipt} onFinish={vi.fn()}/>);
+    expect(screen.queryByLabelText("現在の候補")).toBeNull();
+  });
+
   it.each([
     ["point", "Canvasで点を選択"],
     ["line", "Canvasで線を選択"]

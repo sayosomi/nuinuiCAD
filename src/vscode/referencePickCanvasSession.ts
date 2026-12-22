@@ -162,6 +162,29 @@ export type VscodeReferencePickCanvasSessionLike = {
   snapshot?: VscodeReferencePickSnapshotProvenance;
 };
 
+/** Drawing-only receipt from the current Canvas hit or exact menu preview.
+ * It cannot admit a draft, and loses authority when the option is replaced. */
+export type ReferencePickCandidatePreview = {
+  request: VscodeReferencePickCanvasSessionLike["request"];
+  candidate: ReferencePickCandidate;
+  option: ReferencePickCandidateOption;
+};
+export const visibleReferencePickCandidatePreviewLabel = (
+  session: VscodeReferencePickCanvasSessionLike, preview: ReferencePickCandidatePreview | null | undefined
+): string | null => {
+  if (!preview || session.request !== preview.request || session.draft.status !== "active" ||
+      !session.target || session.draft.multiplicity !== "single" || session.target.role === "numericPropertyBase" ||
+      preview.option.kind === "numericProperty" || !session.candidates.includes(preview.candidate) ||
+      !preview.candidate.options.includes(preview.option)) return null;
+  // The menu's primary name is the authored reference, including its
+  // qualifier or selector. If that name identifies several drawn owners,
+  // leave the header neutral rather than hide the menu's disambiguation.
+  const label = referencePickAuthoredText(preview.option.reference, undefined, session.stagedAuthoredMembers);
+  if (session.candidates.some(candidate => candidate !== preview.candidate && candidate.options.some(option =>
+      option.kind !== "numericProperty" && referencePickAuthoredText(option.reference, undefined, session.stagedAuthoredMembers) === label))) return null;
+  return label;
+};
+
 /** Rendering, hit testing and Fit share the compiler-selected value geometry.
  * Header Pick instead retains drawable geometry and exposes its occurrences. */
 export const referencePickCanvasEvaluationFor = (

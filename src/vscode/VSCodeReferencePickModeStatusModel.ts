@@ -6,7 +6,7 @@ import {
   referencePickReferenceKey,
   referencePickAuthoredText
 } from "./referencePickProtocol";
-import { referencePickSelectedText, referencePickDraftIsConfirmed } from "./referencePickCanvasSession";
+import { referencePickSelectedText, referencePickDraftIsConfirmed, visibleReferencePickCandidatePreviewLabel, type ReferencePickCandidatePreview } from "./referencePickCanvasSession";
 import type { VscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
 
 export type VSCodeReferencePickModeStatusContext = {
@@ -84,6 +84,7 @@ const instructionFor = (session: VscodeReferencePickCanvasSession): string => {
 export const referencePickModeStatusModelFor = ({
   session,
   context,
+  candidatePreview,
   onFinish,
   onMoveDraftEntry,
   onRemoveDraftEntry,
@@ -94,6 +95,7 @@ export const referencePickModeStatusModelFor = ({
 }: {
   session: VscodeReferencePickCanvasSession;
   context: VSCodeReferencePickModeStatusContext;
+  candidatePreview?: ReferencePickCandidatePreview | null;
   onFinish: () => void;
   onMoveDraftEntry: (key: string, toIndex: number) => void;
   onRemoveDraftEntry: (key: string) => void;
@@ -141,6 +143,7 @@ export const referencePickModeStatusModelFor = ({
     targetLabel: referencePickTargetLabelFor({ session, context }),
     instruction: option?.authority?.status && option.authority.status !== "confirmed"
       ? `${instructionFor(session)} ${option.authority.status === "incompatible" ? "不適合" : "未検証"}: ${option.authority.reason}` : instructionFor(session),
+    currentCandidate: visibleReferencePickCandidatePreviewLabel(session, candidatePreview),
     currentSelection: numericDraft || orderedDraft
       ? null
       : references.length > 0 ? references.join(", ") : null,
