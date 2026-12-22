@@ -22,6 +22,7 @@ export type PickModeStatusOrderedDraftEntry = {
 export type PickModeStatusModel = {
   targetLabel: string;
   instruction: string;
+  currentCandidate?: string | null;
   currentSelection?: string | null;
   currentValue?: string | null;
   orderedDraft?: {
@@ -43,6 +44,7 @@ export const PickModeStatusView = ({ model }: { model: PickModeStatusModel }) =>
     title: "PICK MODE",
     targetLabel: model.targetLabel,
     instruction: model.instruction,
+    currentCandidate: model.currentCandidate,
     currentSelection: model.currentSelection,
     currentValue: model.currentValue,
     orderedDraft: model.orderedDraft,
