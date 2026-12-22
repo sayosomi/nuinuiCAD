@@ -32434,8 +32434,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }, undefined, undefined, dependency);
   });
 
-  const bezierAngleAuditSource = (side: "start"|"end", raw:string, typed = false, deep = false) => [
-    "nui 1",'import "./lib.nui" as lib',"point RootKeep = coordinate(x: -25,y:4)","module Shape(X: number) {",
+  const bezierAngleAuditSource = (side: "start"|"end", raw:string, typed = false, deep = false, saved = true) => [
+    "nui 1",...(saved?['import "./lib.nui" as lib']:[]),"point RootKeep = coordinate(x: -25,y:4)","module Shape(X: number) {",
     "group Sibling {","point B = coordinate(x:X+200,y:400)","}",
     "group Body {", ...(deep?["group Nested {"]:[]), "point Begin = coordinate(x:X,y:0)", "point End = coordinate(x:X+100,y:0)",
     "point A = coordinate(x:X+10,y:10)", "point B = coordinate(x:X+40,y:50)",
@@ -32444,13 +32444,13 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     `curve Bay = bezier(start:Begin,end:End,startAngle:${side==="start"?(typed?"Theta":raw):"0"},endAngle:${side==="end"?(typed?"Theta":raw):"0"},startLength:5,endLength:6)`,
     "point After = from(source:Bay#end)","point Keep = coordinate(x:X+70,y:12)",
     ...(deep?["const Measure: number = Bay#length","point Reader = coordinate(x: Measure,y:77)","}"]:[]),
-    "}", "}", "example {", "instance Live = Shape(X:8)", "instance Saved = lib::Mark()", "}", ""
+    "}", "}", "example {", "instance Live = Shape(X:8)", ...(saved?["instance Saved = lib::Mark()"]:[]), "}", ""
   ].join("\n");
   const bezierAuditCases = (["start","end"] as const).flatMap(side =>
     ([["angle(<?>, B)",0],["angle(A, <?>)",0],["angle(<?>, <?>)",0],["angle(<?>, <?>)",1]] as const)
-    .map(([expr,caret])=>({side,expr,caret})));
-  it.each(bezierAuditCases)("#2823 registered curve $side $expr caret$caret",async ({side,expr,caret})=>{
-    const source = bezierAngleAuditSource(side,expr);
+    .flatMap(([expr,caret])=>[true,false].map(saved=>({side,expr,caret,saved}))));
+  it.each(bezierAuditCases)("#2823 registered curve $side $expr caret$caret saved=$saved",async ({side,expr,caret,saved})=>{
+    const source = bezierAngleAuditSource(side,expr,false,false,saved);
     const marker = [...source.matchAll(/<\?>/g)][caret]!.index;
     await setupNative(source,marker,"<?>",async({doc,host,proof,run,replies,patches})=>{
       const native=doc as unknown as vscode.TextDocument;
@@ -32491,8 +32491,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await undo();expect(doc.getText()).toBe(source);
     });
   });
-  it.each((["start","end"] as const).flatMap(side=>[[0,1],[1,0]].flatMap(order=>[false,true].map(deep=>({side,order,deep})))))("#2823 sequential $side $order deep=$deep",async({side,order,deep})=>{
-    const source=bezierAngleAuditSource(side,"angle(<?>, <?>)",false,deep);
+  it.each((["start","end"] as const).flatMap(side=>[[0,1],[1,0]].flatMap(order=>[false,true].flatMap(deep=>[true,false].map(saved=>({side,order,deep,saved}))))))("#2823 sequential $side $order deep=$deep saved=$saved",async({side,order,deep,saved})=>{
+    const source=bezierAngleAuditSource(side,"angle(<?>, <?>)",false,deep,saved);
     const first=[...source.matchAll(/<\?>/g)][order[0]!]!.index;
     await setupNative(source,first,"<?>",async({doc,editor,host,run,replies,patches,emit,rust,undo,acknowledge})=>{
       const native=doc as unknown as vscode.TextDocument;
@@ -32595,7 +32595,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await undo();expect(doc.getText()).toBe(source);
     });
   });
-  it.each([
+  it.each(([
     ["wrong fixed name","angle(Missing, <?>)"],
     ["wrong fixed line","angle(Wrong, <?>)"],
     ["sibling fixed point","angle(Sibling::B, <?>)"],
@@ -32603,7 +32603,6 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["compound expression","angle(A, <?>) + 10"],
     ["duplicate call","angle(A, <?>)"],
     ["formal call","angle(A, <?>)"],
-    ["no saved import","angle(A, <?>)"],
     ["group depth three","angle(A, <?>)"],
     ["module root","angle(A, <?>)"],
     ["conditional owner","angle(A, <?>)"],
@@ -32611,11 +32610,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["mixed geometry marker","angle(A, <?>)"],
     ["independent marker","angle(A, <?>)"],
     ["duplicate field","angle(A, <?>)"]
-  ] as const)("#2823 negative admission %s", async (mode,exp)=>{
-    let source=bezierAngleAuditSource("start",exp);
+  ] as const).flatMap(([mode,exp]) => [true,false].map(saved=>({mode,exp,saved}))))("#2823 negative admission $mode saved=$saved", async ({mode,exp,saved})=>{
+    let source=bezierAngleAuditSource("start",exp,false,false,saved);
     if(mode==="duplicate call")source=source.replace("instance Live = Shape(X:8)","instance Live = Shape(X:8)\ninstance Second = Shape(X:80)");
     if(mode==="formal call")source=source.replace("example {","instance Outside = Shape(X:9)\nexample {");
-    if(mode==="no saved import")source=source.replace('import "./lib.nui" as lib\n',"").replace("instance Saved = lib::Mark()\n","");
     if(mode==="group depth three")source=source.replace("group Body {","group Body {\ngroup Second {\ngroup Third {").replace("point Keep = coordinate(x:X+70,y:12)","point Keep = coordinate(x:X+70,y:12)\n}\n}");
     if(mode==="module root")source=source.replace("group Body {\n","").replace("point Keep = coordinate(x:X+70,y:12)\n}","point Keep = coordinate(x:X+70,y:12)");
     if(mode==="conditional owner")source=source.replace("group Body {","group Body {\nif (X > 0) {").replace("point Keep = coordinate(x:X+70,y:12)","point Keep = coordinate(x:X+70,y:12)\n}");
@@ -32630,8 +32628,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
     });
   });
-  it.each((["start","end"] as const).flatMap(side=>["forged sibling","forged line","forged endpoint","cancel","stale saved","bad angle"].map(mode=>({side,mode}))))("#2823 negative confirmation $side $mode",async({side,mode})=>{
-    const source=bezierAngleAuditSource(side,"angle(A, <?>)");
+  it.each((["start","end"] as const).flatMap(side=>["forged sibling","forged line","forged endpoint","cancel","stale saved","bad angle"].flatMap(mode=>[true,false].filter(saved=>saved||mode!=="stale saved").map(saved=>({side,mode,saved})))) )("#2823 negative confirmation $side $mode saved=$saved",async({side,mode,saved})=>{
+    const source=bezierAngleAuditSource(side,"angle(A, <?>)",false,false,saved);
     await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,host,proof,run,replies,patches,emit,rust,savedPath,pickListenerCount,waitForPickRetirement})=>{
       const native=doc as unknown as vscode.TextDocument;
       const before=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
@@ -32671,11 +32669,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
     });
   });
-  it.each((["start","end"] as const).flatMap(side=>[0,1].map(ordinal=>({side,ordinal}))))("#2823 saved reopen $side operand$ordinal",async({side,ordinal})=>{
+  it.each((["start","end"] as const).flatMap(side=>[0,1].flatMap(ordinal=>[true,false].map(saved=>({side,ordinal,saved})))) )("#2823 saved reopen $side operand$ordinal saved=$saved",async({side,ordinal,saved})=>{
     // Reopen the saved partially completed form. The fixed other operand is
     // qualified, and the caret moves to the exact remaining three characters.
     const expr=ordinal===0?"angle(<?>, Body::B)":"angle(Body::A, <?>)";
-    const partial=bezierAngleAuditSource(side,expr);
+    const partial=bezierAngleAuditSource(side,expr,false,false,saved);
     const from=partial.indexOf("<?>");
     const selected=ordinal===0?"A":"B";
     const dir=realpathSync(await mkdtemp(join(tmpdir(),"audit2823reopen-")));
@@ -32714,12 +32712,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       },dir,root);
     }finally{await rm(dir,{recursive:true,force:true});}
   });
-  it.each((["start","end"] as const).flatMap(side=>[0,1].map(first=>({side,first}))))("#2823 actual partial save-reopen $side first$first",async ({side,first})=>{
-    const original=bezierAngleAuditSource(side,"angle(<?>, <?>)");
+  it.each((["start","end"] as const).flatMap(side=>[0,1].flatMap(first=>[true,false].map(saved=>({side,first,saved})))) )("#2823 actual partial save-reopen $side first$first saved=$saved",async ({side,first,saved})=>{
+    const original=bezierAngleAuditSource(side,"angle(<?>, <?>)",false,false,saved);
     const firstFrom=[...original.matchAll(/<\?>/g)][first]!.index;
     const values=["A","B"];
     const dir=realpathSync(await mkdtemp(join(tmpdir(),"a2823-persist-"))),root=join(dir,"root.nui");
-    const complete=bezierAngleAuditSource(side,"angle(A, B)");
+    const complete=bezierAngleAuditSource(side,"angle(A, B)",false,false,saved);
     const partial=original.slice(0,firstFrom)+values[first]!+original.slice(firstFrom+3);
     const pick=async({run,replies,emit,patches,proof,doc}:Parameters<Parameters<typeof setupNative>[3]>[0],name:string,want:string)=>{
       await run();

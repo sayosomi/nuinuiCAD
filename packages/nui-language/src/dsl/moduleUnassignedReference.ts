@@ -195,7 +195,7 @@ const moduleBezierAngleTargets = (
       !statement.nameSpan || fields.length !== 1 || !field || !/^angle\s*\(/u.test(field.value) ||
       statement.attrs.filter(a => a.key === field.key).length !== 1 ||
       statement.attrs.some(a => a !== field && a.value.includes(marker)) ||
-      !context.graph.dependencyFingerprints.size || directIds.length !== 1) return [];
+      directIds.length !== 1) return [];
   const owner = authoredReferenceSlotOwnerFor(authored.statements, statement);
   if (owner?.kind !== "module") return [];
   let enclosing = statement.enclosing;
