@@ -33789,9 +33789,11 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
 
   it.each([
-    { axis: "x", selector: "x", coordinate: "x: <?>#x, y: 11", expected: {x: 8, y: 11} },
-    { axis: "y", selector: "y", coordinate: "x: 11, y: <?>#y", expected: {x: 11, y: 9} }
-  ])("#2628 resumes the saved static Example coordinate receiver on $axis with #$selector", async ({ coordinate, expected }) => {
+    { axis: "x", selector: "#x", coordinate: "x: <?>#x, y: 11", expected: {x: 8, y: 11} },
+    { axis: "y", selector: "#y", coordinate: "x: 11, y: <?>#y", expected: {x: 11, y: 9} },
+    { axis: "x", selector: "angle operand 1", coordinate: "x: angle(<?>, A), y: 11", expected: {x: 225, y: 11} },
+    { axis: "y", selector: "angle operand 2", coordinate: "x: 11, y: angle(A, <?>)", expected: {x: 11, y: 45} }
+  ])("#2628 resumes the saved static Example coordinate receiver on $axis with $selector", async ({ coordinate, expected }) => {
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2628-coordinate-reopen-")));
     const root = join(directory, "root.nui");
     const source = [
@@ -33859,6 +33861,125 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await rm(directory, { recursive: true, force: true });
     }
   }, 15_000);
+
+  const exampleCoordinateAngleCases = [0, 1, 2].flatMap(depth => (["x", "y"] as const).flatMap(axis =>
+    ([0, 1] as const).map(operand => ({ depth, axis, operand, mode: "successful" }))
+  ));
+  it.each([
+    ...exampleCoordinateAngleCases,
+    ...exampleCoordinateAngleCases.filter(({ depth }) => depth > 0).map(entry => ({ ...entry, mode: "qualified fixed" })),
+    ...["bad Rust angle", "bad fixed axis", "stale import", "cancel", "forged point"].map(mode =>
+      ({ depth: 2, axis: "x" as const, operand: 1, mode }))
+  ])("#2628 picks the static Example coordinate angle in Group depth $depth on $axis operand $operand ($mode)", async ({ depth, axis, operand, mode }) => {
+      const fixed = mode === "qualified fixed" ? (depth === 2 ? "Work::Detail::A" : "Work::A") : "A";
+      const expression = operand === 0 ? `angle(<?>, ${fixed})` : `angle(${fixed}, <?>)`;
+      const coordinate = axis === "x" ? `x: ${expression}, y: 11` : `x: 11, y: ${expression}`;
+      const angle = operand === 0 ? 270 : 90;
+      const point = axis === "x" ? { x: angle, y: 11 } : { x: 11, y: angle };
+      const source = [
+        "nui 1", 'import "./lib.nui" as lib', "point Independent = coordinate(x:42,y:14)",
+        "module Unused() {", "point Local = coordinate(x:64,y:19)", "}",
+        "example {", ...(depth ? ["group Work {"] : []), ...(depth === 2 ? ["group Detail {"] : []),
+        "point A = coordinate(x:3,y:4)", "point B = coordinate(x:3,y:9)",
+        `point Measured = coordinate(${coordinate}) // keep`, "point After = offset(from:Measured,dx:2,dy:3)",
+        ...Array.from({ length: depth }, () => "}"), "instance Saved = lib::Mark()", "}", ""
+      ].join("\n");
+      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath }) => {
+        const native = doc as unknown as vscode.TextDocument;
+        const semantic = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
+        const draft = semantic?.compiled.unassignedReferenceDraft?.compiled;
+        if (!draft || !isLastGoodDslDocument(draft)) throw Error("Expected the typed Example coordinate angle draft");
+        const evaluate = async (compiled: LastGoodDslDocument) => {
+          const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+            buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+          expect(result.errors).toEqual([]);
+          return [...result.computedGeometry.values()];
+        };
+        const before = await evaluate(draft);
+        expect(before.map(shape => shape.name).sort()).toEqual(["A", "B", "Fixed", "Independent"]);
+        const formal = async () => {
+          const state = host.diagnosticsStateFor(native);
+          if (state.status !== "current" || state.owner !== "multi-document") throw Error("Expected current Example graph");
+          const compiled = state.snapshot.formalOutput?.compiled;
+          if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("Expected independent formal output");
+          return evaluate(compiled);
+        };
+        const formalBefore = await formal();
+        expect(formalBefore.map(shape => shape.name)).toEqual(["Independent"]);
+        await run();
+        const session = await vi.waitFor(() => {
+          const request = replies().findLast(message => message.type === "referencePickStartRequest");
+          const result = request?.graphSnapshot?.result;
+          if (request?.mode !== "target-bound" || result?.status !== "started") throw Error("Expected registered coordinate angle Pick");
+          expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: "point" });
+          return result;
+        });
+        expect(session.candidateReferences.map(reference => reference.base).sort()).toEqual(["A", "B"]);
+        const selected = session.candidateReferences.find(reference => reference.base === "B")!;
+        await emit(session);
+        if (mode === "cancel") await emit({ ...session, status: "canceled" });
+        if (mode === "stale import") await writeFile(savedPath, (await readFile(savedPath, "utf8")).replace("31,y:41", "77,y:41"));
+        const corrupted = mode === "bad Rust angle" || mode === "bad fixed axis";
+        let checked = false;
+        const errors = mocks.showErrorMessage.mock.calls.length;
+        if (corrupted) mocks.evaluateRust = async input => {
+          const result = await rust.evaluateInput(input);
+          const receiver = input.elements.find(element => element.name === "Measured");
+          if (!receiver) return result;
+          checked = true;
+          const key = mode === "bad Rust angle" ? axis : axis === "x" ? "y" : "x";
+          return { ...result, computedGeometry: result.computedGeometry.map(shape =>
+            shape.kind === "point" && shape.elementId === receiver.id ? { ...shape, [key]: shape[key] + 1 } : shape) };
+        };
+        await emit({ ...session, status: "confirmed", resultKind: "geometry",
+          references: mode === "forged point" ? [{ base: "After" }] : [selected] });
+        if (mode !== "successful" && mode !== "qualified fixed") {
+          if (corrupted) await vi.waitFor(() => expect(checked && (patches.length > 0 ||
+            mocks.showErrorMessage.mock.calls.length > errors ||
+            replies().some(message => message.type === "referencePickCancelRequest"))).toBe(true));
+          expect(patches).toEqual([]);
+          expect(doc.getText()).toBe(source);
+          return;
+        }
+        await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "B" }]));
+        const complete = source.replace("<?>", "B");
+        expect(doc.getText()).toBe(complete);
+        const compiled = await vi.waitFor(async () => {
+          const value = (await host.languageSemanticSnapshotFor(native))?.compiled;
+          if (!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source !== complete)
+            throw Error("Expected current completed coordinate angle");
+          return value;
+        });
+        const after = await evaluate(compiled);
+        expect(await formal()).toEqual(formalBefore);
+        expect(after.find(shape => shape.name === "Measured")).toMatchObject(point);
+        expect(after.find(shape => shape.name === "After")).toMatchObject({ x: point.x + 2, y: point.y + 3 });
+        expect(after.filter(shape => shape.name !== "Measured" && shape.name !== "After")).toEqual(before);
+        await undo();
+        expect(doc.getText()).toBe(source);
+      });
+    });
+
+  it.each([
+    ["two operands missing", "angle(<?>, <?>)", { localModule: true }],
+    ["compound axis", "2 + angle(<?>, A)", { localModule: true }],
+    ["unresolved fixed point", "angle(<?>, Missing)", { localModule: true }],
+    ["root fixed point", "angle(<?>, RootOnly)", { localModule: true }],
+    ["qualified sibling fixed point", "angle(<?>, Other::NestedOnly)", { localModule: true }],
+    ["qualified property instead of a point", "angle(<?>, Other::NestedOnly#x)", { localModule: true }],
+    ["no local Module", "angle(<?>, A)", {}],
+    ["without saved imports", "angle(<?>, A)", { localModule: true, saved: false }],
+    ["second marker", "angle(<?>, A)", { localModule: true, secondMarker: true }]
+  ] as const)("#2628 rejects a static Example coordinate angle for %s", async (_reason, expression, options) => {
+    const source = exampleCoordinateReceiverSource(`point Measured = coordinate(x: ${expression}, y: 11)`, options);
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      await run();
+      expect(replies().some(message => message.type === "referencePickStartRequest" && message.graphSnapshot)).toBe(false);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    });
+  });
 
   const directPublicCases = [false, true].flatMap(saved => [
     ...(["copy", "extract"] as const).flatMap(form => [false, true].map(seed => ({ saved, form, seed, example: seed, depth: 1 }))),

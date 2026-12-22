@@ -20,7 +20,7 @@ export const ordinaryExamplePickOwnerForReference = (
   const resolved = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, parsed.reference.path,
     { authoredRolePath: true });
   if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry") return null;
-  const coordinateReceiver = slot.structuredSlot?.field === "coordinateReceiver";
+  const coordinateReceiver = slot.structuredSlot?.field === "coordinateReceiver" || slot.structuredSlot?.field === "coordinateAngle";
   if (coordinateReceiver && (parsed.reference.path.absolute || parsed.reference.path.moduleBody ||
       parsed.reference.path.segments.length !== 1 || parsed.reference.postfix?.length)) return null;
   const id = resolved.declaration.statementId;
@@ -89,6 +89,42 @@ export const completedExampleCoordinateReceiver = (
   const fixed = receiver?.type === "freePoint" ? receiver[fixedAxis] : undefined;
   return receiverId && pickedId && typeof fixed === "number" && Number.isFinite(fixed)
     ? { receiverId, pickedId, axis: parameterKey, propertyKey, fixedAxis, fixed } : undefined;
+};
+
+/** Confirm both ordered operands against the exact completed coordinate axis. */
+export const completedExampleCoordinateAngle = (
+  execution: CompiledDslDocument, statementId: string, selectedPointId: string, parameterKey: string,
+  operand: number, fixedPointId: string
+): { receiverId: ElementId; fromId: ElementId; toId: ElementId; axis: "x" | "y"; fixedAxis: "x" | "y"; fixed: number } | undefined => {
+  if ((parameterKey !== "x" && parameterKey !== "y") || (operand !== 0 && operand !== 1)) return;
+  const fixedAxis = parameterKey === "x" ? "y" : "x";
+  const map = execution.statementMap;
+  const index = map?.statementIndexByStatementId?.get(statementId);
+  const analysis = execution.moduleSemanticAnalysis;
+  const sites = analysis?.rootElementScalarExpressionsByStatementId.get(statementId)?.filter(site => site.parameterKey === parameterKey);
+  const expression = sites?.length === 1 ? sites[0]?.expression : undefined;
+  if (index === undefined || expression?.type?.kind !== "number" ||
+      expression.ast.kind !== "call" || expression.ast.name !== "angle" ||
+      expression.geometryBuiltinArguments.length !== 2) return;
+  const points = [0, 1].map(ordinal => {
+    const argument = expression.geometryBuiltinArguments.find(candidate => candidate.argumentIndex === ordinal);
+    const reference = argument?.reference;
+    const point = reference?.target;
+    const expected = operand === ordinal ? selectedPointId : fixedPointId;
+    if (argument?.builtinName !== "angle" || argument.expectedGeometryType !== "point" || argument.endpointKey ||
+        reference?.resolution !== "resolved" || point?.kind !== "sourceGeometry" ||
+        point.statementId !== expected || point.identity?.localIdentity !== expected ||
+        point.identity.documentId !== analysis?.documentId ||
+        map?.statementIdByStatementIndex?.get(point.statementIndex) !== expected ||
+        point.stagePath?.length !== 1 || point.stagePath[0] !== "final") return;
+    return map?.elementIdByStatementIndex.get(point.statementIndex);
+  });
+  const [fromId, toId] = points;
+  const receiverId = map?.elementIdByStatementIndex.get(index);
+  const receiver = execution.document?.elements.find(element => element.id === receiverId);
+  const fixed = receiver?.type === "freePoint" ? receiver[fixedAxis] : undefined;
+  return receiverId && fromId && toId && typeof fixed === "number" && Number.isFinite(fixed)
+    ? { receiverId, fromId, toId, axis: parameterKey, fixedAxis, fixed } : undefined;
 };
 
 /** An Example draft omits its unfinished drawable, so its independent fixed

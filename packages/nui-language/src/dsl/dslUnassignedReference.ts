@@ -1,3 +1,5 @@
+import { parseDslSourceReference } from "./dslReferenceTokens";
+import { scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { createCadElement } from "../model/elementFactory";
@@ -87,7 +89,7 @@ const structuredOperand = (statement: Extract<DslStatement, { kind: "element" }>
 
 /** The caller has identified Example ownership. The suffix is syntax,
  * not part of the edit span, and the other axis is an ordinary finite literal. */
-export const exampleCoordinateReceiverMarkerFor = (
+export const exampleCoordinateMarkerFor = (
   statement: Extract<DslStatement, { kind: "element" }>, attr: DslAttribute,
   project: (span: DslSpan) => DslPhysicalSpan | null
 ): DslStructuredReferenceMarker | undefined => {
@@ -98,16 +100,30 @@ export const exampleCoordinateReceiverMarkerFor = (
     attr.value === `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#y` ? "y" : undefined;
   if (!statement.nameSpan || statement.exported || statement.extractPart || !statement.type ||
       statement.category !== "point" || statement.construction !== "coordinate" ||
-      !coordinateReceiverProperty ||
       statement.attrs.filter(argument => argument.key === axis).length !== 1 ||
       statement.attrs.some(argument => argument !== attr && argument.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return;
   const fixed = statement.attrs.filter(argument => argument.key === opposite);
   const literal = fixed.length === 1 ? authoredNumericLiteralParts(fixed[0]!.value) : null;
   if (!literal || !Number.isFinite(Number(literal.raw))) return;
-  const span = { start: attr.valueStart, end: attr.valueStart + UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length };
+  const operands = !coordinateReceiverProperty && /^angle\s*\(/u.test(attr.value)
+    ? scanUnassignedScalarGeometryCall(attr.value) : null;
+  const holes = operands?.filter(operand => operand.arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
+  const angleHole = holes?.length === 1 && operands?.every(operand => {
+    if (operand.geometryInterface !== "point") return false;
+    if (operand === holes[0]) return true;
+    // Qualification is spelling only. The saved graph must still prove the
+    // ordinary point and its exact innermost Example owner before admission.
+    const parsed = parseDslSourceReference(operand.arg.value);
+    return parsed.kind === "valid" && !parsed.reference.path.moduleBody && parsed.reference.property === null &&
+      parsed.reference.occurrenceIndex === null && !parsed.reference.postfix?.length;
+  }) ? holes[0] : undefined;
+  if (!coordinateReceiverProperty && !angleHole) return;
+  const start = attr.valueStart + (angleHole?.arg.valueSpan.start ?? 0);
+  const span = { start, end: start + UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length };
   const physicalSpan = project(span);
   if (!physicalSpan || physicalSpan.segments.length !== 1) return;
-  return { index: 0, field: "coordinateReceiver", coordinateReceiverProperty, geometryInterface: "point", span, physicalSpan };
+  return angleHole ? { index: angleHole.ordinal, field: "coordinateAngle", geometryInterface: "point", span, physicalSpan } :
+    { index: 0, field: "coordinateReceiver", coordinateReceiverProperty, geometryInterface: "point", span, physicalSpan };
 };
 
 export const structuredReferenceMarkersFor = (
@@ -309,7 +325,7 @@ export const unassignedReferenceBindingInput = (authored: ParseDslResult) => {
       }
       for (const marker of markers) publish(marker.span, marker.physicalSpan);
       if (statement.kind !== "element") return [];
-      if (markers.some(marker => marker.field === "lengthReceiver" || marker.field === "coordinateReceiver")) { removedPayload.add(attr.key); return []; }
+      if (markers.some(marker => marker.field === "lengthReceiver" || marker.field === "coordinateReceiver" || marker.field === "coordinateAngle")) { removedPayload.add(attr.key); return []; }
       const operand = structuredOperand(statement, attr);
       const hidden = new Set(markers.map(marker => marker.index));
       const retained = operand?.entries.filter((_, index) => !hidden.has(index)) ?? [];
