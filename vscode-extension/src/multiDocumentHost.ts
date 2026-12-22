@@ -34,6 +34,8 @@ import {
   queryDslReferencePickTarget,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,
+  wholeMeasurementDraftSourceFor,
+  wholeMeasurementSourceOwnerFor,
   sourceOwnerForRuntimeElementId,
   transformationStageKey,
   type DslRenameRejection,
@@ -2730,8 +2732,36 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
     const pendingScalarGeometry = beforeDraft.missingScalarGeometryBindingId ?? lengthClosure?.readerBindingId;
-    const remainingScalarGeometry = completed.unassignedReferenceDraft?.missingScalarGeometryBindingId ??
+    let remainingScalarGeometry = completed.unassignedReferenceDraft?.missingScalarGeometryBindingId ??
       completed.unassignedReferenceDraft?.moduleLengthClosure?.readerBindingId;
+    // A legacy mixed draft can release its disjoint ordinary slot first.
+    // The remaining whole measurement then acquires the common tuple owner,
+    // rather than the legacy single-binding marker metadata. This is still a
+    // withheld scalar, not a completed result. Join the old and new source
+    // owners and exact occurrence binding before accepting that transition.
+    let continuingMeasurement: string | undefined;
+    const nextMeasurement = completed.unassignedReferenceDraft?.measurementSource;
+    if (pendingScalarGeometry && nextMeasurement) {
+      const beforeIndex = bindingOwner && compiled.statementMap?.statementIndexByStatementId?.get(bindingOwner);
+      const nextIndex = completed.statementMap?.statementIndexByStatementId?.get(nextMeasurement.scalarId);
+      const beforeSource = typeof beforeIndex === "number" ? wholeMeasurementSourceOwnerFor(compiled, beforeIndex) : null;
+      const nextSource = nextIndex === undefined ? null : wholeMeasurementDraftSourceFor(completed, nextIndex);
+      const call = nextMeasurement.calls[0];
+      if (!beforeDraft.moduleAnglePointOwners || !bindingOwner || bindingOwner === target.sourceAnchor.statementId ||
+          !beforeSource || !nextSource || nextMeasurement.scalarId !== bindingOwner ||
+          nextMeasurement.documentId !== next.rootDocumentId || nextMeasurement.definitionId !== angleDefinitions?.[0]?.statementId ||
+          nextMeasurement.calls.length !== 1 || !call || !exampleInstances?.has(call.instanceId) ||
+          beforeSource.builtin !== nextSource.source.builtin || beforeSource.sourceAnchor.scopeId !== nextSource.source.sourceAnchor.scopeId ||
+          beforeSource.slots.length !== nextSource.source.slots.length || beforeSource.slots.some(slot => {
+            const nextSlot = nextSource.source.slots.find(candidate => candidate.ordinal === slot.ordinal);
+            return nextSlot?.source !== slot.source || nextSlot.state !== slot.state ||
+              nextSlot.target.expectedGeometryInterface !== slot.target.expectedGeometryInterface;
+          }) || [...completed.unassignedReferenceDraft!.excludedStatementIds].some(id => !previouslyExcluded.has(id))) return false;
+      const binding = moduleScalarBindingIdFor(call.runtimeInstancePath, nextMeasurement.definitionId, nextMeasurement.scalarId);
+      if (binding !== pendingScalarGeometry || remainingScalarGeometry && remainingScalarGeometry !== binding) return false;
+      continuingMeasurement = binding;
+      remainingScalarGeometry = binding;
+    }
     const completingScalarGeometry = pendingScalarGeometry && pendingScalarGeometry !== remainingScalarGeometry
       ? pendingScalarGeometry : undefined;
     const coordinateReceiver = ordinaryScoped?.structuredSlot?.field === "coordinateReceiver";
@@ -2752,7 +2782,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       beforeDraft.missingScalarGeometryCoordinateId !== completed.unassignedReferenceDraft?.missingScalarGeometryCoordinateId
       ? beforeDraft.missingScalarGeometryCoordinateId : undefined);
     if (!completedPartElements.length && !completedTextLabels.length && !releasedDrawables.size &&
-        !stagePhase && !moduleStage && !completingScalarGeometry && !completingCoordinate && !releasedNumbers.size) {
+        !stagePhase && !moduleStage && !completingScalarGeometry && !continuingMeasurement && !completingCoordinate && !releasedNumbers.size) {
       if (!bezierProof) return true;
       const exact = () => current.isCurrent() && valid();
       return remaining.length === 1 && exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
@@ -2938,6 +2968,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             if (!same(stage[key], point) || !same(stage[other], base[other])) return false;
           }
         }
+      }
+      if (continuingMeasurement) {
+        const pending = measurementDraftTupleReceiptFor(completed, prepared, evaluated);
+        if (!pending || pending.occurrences.length !== 1 || pending.occurrences[0]?.bindingId !== continuingMeasurement ||
+            pending.source.sourceAnchor.statementId !== bindingOwner || evaluated.computedScalarBindings?.has(continuingMeasurement) ||
+            evaluated.errors.length || evaluated.geometryValueErrors?.length) return false;
       }
       if (completingScalarGeometry) {
         const scalar = evaluated.computedScalarBindings?.get(completingScalarGeometry);

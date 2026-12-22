@@ -34451,10 +34451,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  const mixedAngleCases = (["ordinary-first", "angle-first"] as const)
-    .flatMap(order => [false, true].map(withLength => ({ order, withLength })));
-  it.each(mixedAngleCases)("#2627 mixed Module angle audit ($order, length=$withLength)", async ({ order, withLength }) => {
-    const raw = [
+  const mixedAngleSource=(withLength:boolean)=>[
       "nui 1", 'import "./lib.nui" as lib',
       "module Pattern() {", "group Outer {", "group Inner {",
       "point SeamStart = coordinate(x:7,y:0)", "point SeamEnd = coordinate(x:17,y:0)",
@@ -34465,7 +34462,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point Kept = coordinate(x:36,y:39)", "}", "}", "}",
       "example {", "instance Current = Pattern()", "instance Neighbor = lib::Mark()",
       "group Other {", "point SeamStart = coordinate(x:-999,y:76)", "}", "}", ""
-    ].join("\n");
+  ].join("\n");
+
+  const mixedAngleCases = (["ordinary-first", "angle-first"] as const)
+    .flatMap(order => [false, true].map(withLength => ({ order, withLength })));
+  it.each(mixedAngleCases)("#2627 mixed Module angle audit ($order, length=$withLength)", async ({ order, withLength }) => {
+    const raw=mixedAngleSource(withLength);
     const controls = async (compiled: LastGoodDslDocument, rust: ReturnType<typeof createRustStdioParityClient>) => {
       const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
         buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
@@ -34588,6 +34590,36 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(doc.getText()).toBe(raw);
     });
   });
+  it.each(["pending-scalar","missing-released-drawable"] as const)("#2627 mixed Module angle transition refuses $mode",async mode=>{
+    const source=mixedAngleSource(true),at=source.indexOf("start:<?>")+6;
+    await setupNative(source,at,"<?>",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,rust})=>{
+      const draft=await currentDraftAt(at+1);
+      const pending=draft.compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId;
+      expect(pending).toBeDefined();
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const latest=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(latest?.graphSnapshot?.result.status!=="started")throw Error("missing mixed ordinary Pick");return latest;});
+      const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("mixed rejected");
+      const choice=started.candidateReferences.find(ref=>ref.base==="SeamStart");expect(choice).toBeDefined();
+      await emit(started);const retired=waitForPickRetirement(idle);
+      let tampered=false;
+      mocks.evaluateRust=async input=>{
+        const result=await rust.evaluateInput(input);
+        const seam=result.computedGeometry.find(row=>row.name==="Seam");
+        if(seam?.elementId&&result.effectiveEnabledElementIds.includes(seam.elementId)&&result.evaluatedElementIds.includes(seam.elementId)&&
+          pending&&!result.computedScalarBindings?.some(row=>row.bindingId===pending)){
+          tampered=true;
+          return mode==="pending-scalar"?{...result,computedScalarBindings:[...result.computedScalarBindings??[],{
+            bindingId:pending,evaluation:{status:"ok",type:{kind:"number"},value:{kind:"number",value:90}}
+          }]}:{...result,computedGeometry:result.computedGeometry.filter(row=>row.elementId!==seam.elementId)};
+        }
+        return result;
+      };
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[choice!]});await retired;
+      expect(tampered).toBe(true);expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+    });
+  });
+
   const unsupportedMixedAngleCases = (["start:<?>", "angle(<?>"] as const)
     .flatMap(at => (["shared", "unsupported-scalar", "unsupported-standalone-tail"] as const).map(reason => ({ at, reason })));
   it.each(unsupportedMixedAngleCases)("#2627 mixed Module angle audit rejects $reason ($at)", async ({ at, reason }) => {
