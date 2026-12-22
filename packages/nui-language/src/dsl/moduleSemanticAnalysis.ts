@@ -6589,9 +6589,18 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             ...(value.identity ? { identity: value.identity } : {})
           }
         : null;
-      const propertyTarget = valueTarget
+      const backingPropertyTarget = valueTarget
         ? geometryPropertyTargetForSourceTarget(valueTarget, resolvedProperty, resolvedPointKey)
         : null;
+      // A guarded read of an optional alias to an ordinary Module export
+      // observes the alias's own immutable geometry value. Unwrapping to the
+      // public backing target loses the exact local declaration and execution
+      // boundary, including an alias chain or multiple aliases of one instance.
+      const propertyTarget = valueTarget && reference.allowOptionalTraversal &&
+        isDslOptionalValueType(lookup.declaration.statement.valueType) &&
+        backingPropertyTarget?.kind === "deferredModuleExportProperty"
+        ? geometryPropertyTargetForSourceTarget({ ...valueTarget, backingTarget: null }, resolvedProperty, resolvedPointKey)
+        : backingPropertyTarget;
       const type = pointPath
         ? { kind: "number" as const }
           : numericGeometryPropertySupportedByStaticTarget(
