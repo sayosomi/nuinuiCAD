@@ -31,7 +31,7 @@ import {
 } from "@nuinuicad/nui-language";
 import {
   isCompletedSavedExternalPointArgumentPickTarget,
-  completedRootStagePointSlotForTarget,
+  completedStagePointSlotForTarget,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   queryDslReferencePickTarget,
@@ -1303,7 +1303,7 @@ export const registerVscodeReferencePickFeature = ({
     // Keep this separate from draft authorization and independent of UI text.
     const completedSavedGraphPick = !!(graphSemantic && freshTarget && expected &&
       isCompletedSavedExternalPointArgumentPickTarget(graphSemantic.compiled, freshTarget));
-    const completedStageTarget=!!(semantic?.compiled&&freshTarget&&completedRootStagePointSlotForTarget(semantic.compiled,freshTarget));
+    const completedStageTarget=!!(semantic?.compiled&&freshTarget&&completedStagePointSlotForTarget(semantic.compiled,freshTarget));
     if(completedStageTarget&&(!graphSemantic||!expected||!host||!rustTransport)){clearActive(false);return;}
     const completedStagePick=completedStageTarget;
     const measurementPick = !!(graphSemantic && freshTarget && expected &&

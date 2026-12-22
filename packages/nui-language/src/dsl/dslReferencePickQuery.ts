@@ -39,7 +39,7 @@ import {
 import { sourceNumericGeometryPropertyFromSelectors } from "../geometry/numericGeometryProperties";
 import { occupiedModuleStagePointSlotAt } from "./moduleStagePointUnassignedReferenceProjection";
 import { stageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
-import { sameStageMarkerSource, stageReferenceSourceForAnchor, completedRootStagePointSourceForAnchor } from "./dslStageReferenceSource";
+import { sameStageMarkerSource, stageReferenceSourceForAnchor, completedStagePointSourceForAnchor } from "./dslStageReferenceSource";
 import { generatedReferenceSourceForAnchor, generatedMarkerSetMatches, sameGeneratedMarkerSource } from "./dslGeneratedReferenceSource";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
@@ -1220,7 +1220,7 @@ const targetCandidateAt = (
     }
   }
   const occupiedStagePoint = occupiedModuleStagePointSlotAt(compiled, anchor) ??
-    completedRootStagePointSourceForAnchor(compiled, anchor)?.slots.find(slot =>
+    completedStagePointSourceForAnchor(compiled, anchor)?.slots.find(slot =>
       exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
   if (occupiedStagePoint && exact.logicalPosition >= occupiedStagePoint.logicalSpan.start &&
       exact.logicalPosition <= occupiedStagePoint.logicalSpan.end) {

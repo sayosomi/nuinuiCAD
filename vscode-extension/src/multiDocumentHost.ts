@@ -1,4 +1,4 @@
-import { completedRootStagePointSlotForTarget } from "@nuinuicad/nui-language";
+import { completedStagePointSlotForTarget } from "@nuinuicad/nui-language";
 import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
@@ -2177,12 +2177,18 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const target=queryDslReferencePickTarget({source:graph.rootSource,position:edit.range.from,
       semantic:{compiled,sourceRevision:graph.rootSource.sourceRevision}});
     if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to||
-       !completedRootStagePointSlotForTarget(compiled,target))return false;
-    const valid=await this.verifyLocalCompletedPickGraph(document,{
-      compiled,documentVersion:current.documentVersion,sourceDocumentUri:current.documentUri,
-      rootDocumentId:String(graph.rootDocumentId),graphRevision:current.graphRevision,
-      sourceRevision:graph.rootSource.sourceRevision,sourceText:graph.rootSource.normalizedSource
-    });
+       !completedStagePointSlotForTarget(compiled,target))return false;
+    const state=this.diagnosticsStateFor(document);
+    const saved=graph.dependencyFingerprints.size>0;
+    const savedSnapshot=saved&&state.status==="current"&&state.owner==="multi-document"&&state.snapshot.compiled===compiled
+      ?state.snapshot:undefined;
+    if(saved&&!savedSnapshot)return false;
+    const valid=savedSnapshot?await this.verifySavedPickGraph(document,savedSnapshot):
+      await this.verifyLocalCompletedPickGraph(document,{
+        compiled,documentVersion:current.documentVersion,sourceDocumentUri:current.documentUri,
+        rootDocumentId:String(graph.rootDocumentId),graphRevision:current.graphRevision,
+        sourceRevision:graph.rootSource.sourceRevision,sourceText:graph.rootSource.normalizedSource
+      });
     if(!valid?.()||!current.isCurrent())return false;
     const prepare=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({
       compiledDocument:value,evaluationLimitIndex:undefined
@@ -2213,7 +2219,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const final=await evaluate(after);
       const actual=completedStagePointReceiptFor(completed,nextTarget,after,final);
       return !!actual&&completedStagePointReplacementMatches(receipt,actual,compiled,before,previous,completed,after,final,proposals[0]!.candidateId)&&
-        current.isCurrent()&&valid();
+        current.isCurrent()&&valid()&&(!savedSnapshot||await this.isSavedGraphSnapshotCurrent(document,savedSnapshot))&&current.isCurrent()&&valid();
     }catch{return false;}
   }
 

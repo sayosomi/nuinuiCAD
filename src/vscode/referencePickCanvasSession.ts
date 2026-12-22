@@ -14,7 +14,7 @@ import {
   isUnassignedScalarGeometryName,
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
-  completedRootStagePointSlotForTarget,
+  completedStagePointSlotForTarget,
   wholeMeasurementCheckedSourceAtTarget,
   wholeMeasurementDraftSourceAtTarget,parameterMeasurementTupleDraftAtTarget,parameterMeasurementDraftSourceAtTarget,parameterMeasurementCheckedSourceAtTarget,
   referencePickStatementIdentityAt,
@@ -808,7 +808,7 @@ export const startVscodeReferencePickCanvasSession = ({
     });
     if (!candidates.length) return { session: null, result: rejected("rejected") };
   }
-  if (completedRootStagePointSlotForTarget(compiled,target)) {
+  if (completedStagePointSlotForTarget(compiled,target)) {
     if(candidateCompiled!==compiled||!isLastGoodDslDocument(compiled))return {session:null,result:rejected("stale")};
     const prepared=prepareRustEvaluation(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined}));
     const receipt=completedStagePointReceiptFor(compiled,target,prepared,candidateEvaluation);
