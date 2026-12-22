@@ -109,7 +109,7 @@ describe("call authoring physical label spans", () => {
     createMap.mockRestore();
   });
 
-  it("builds one canonical map per Reference Pick query regardless of physical-line length", () => {
+  it("reuses the exact compiled map without rebuilding per Reference Pick query regardless of physical-line length", () => {
     const shortTargetLine = "point P = offset(from: @A, dx: 10 + 5, dy: 0)";
     const longTargetLine = "point P = offset(from: @A, dx: " + " ".repeat(128) + "10 + 5, dy: 0)";
     const sourceFor = (targetLine: string): string => [
@@ -134,9 +134,24 @@ describe("call authoring physical label spans", () => {
     for (const query of queries) {
       const result = queryDslReferencePickTargetResolution(query);
       expect(result.kind).toBe("ambiguous");
+      if (result.kind !== "ambiguous") throw new Error("expected multiple targets");
+      expect(result.targets.length).toBeGreaterThan(1);
+      for (const target of result.targets) {
+        expect(target.sourceAnchor).toMatchObject({ statementIndex: 4, sourceRevision: 17 });
+        expect(target.range.from).toBeGreaterThan(query.position);
+        expect(target.range.to).toBeLessThanOrEqual(query.source.normalizedSource.indexOf("\n", query.position));
+      }
+      expect(queryDslReferencePickTargetResolution({
+        ...query, source: { ...query.source, normalizedSource: query.source.normalizedSource.replace("dx: ", "dx:  ") }
+      })).toEqual({ kind: "none" });
+      expect(queryDslReferencePickTargetResolution({
+        ...query, source: { ...query.source, sourceRevision: 18 }
+      })).toEqual({ kind: "none" });
     }
 
-    expect(createMap).toHaveBeenCalledTimes(2);
+    // The compile above already produced the canonical map; even the broad
+    // physical-line fallback must not reconstruct or reuse an inexact map.
+    expect(createMap).not.toHaveBeenCalled();
     createMap.mockRestore();
   });
 });
