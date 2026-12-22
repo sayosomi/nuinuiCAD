@@ -233,7 +233,6 @@ export { compileDslLayerVisibilityValues } from "./dsl/dslLayerVisibility";
 export { compileDslLayerVisibilityCandidate, planDslLayerVisibilityEdit, planDslLayerVisibilityOperation, readDslLocalPublicLayerResetWitness, resolveDslLocalPublicLayerResetTarget } from "./dsl/dslLayerVisibilityEditQuery";
 export type { DslLayerVisibilityEditTarget, DslLayerVisibilityOperation, DslLayerVisibilitySourceEdit, DslLocalPublicLayerResetWitness } from "./dsl/dslLayerVisibilityEditQuery";
 
-export { isOrdinaryExampleDistancePath } from "./dsl/moduleUnassignedReference";
 export { occupiedModuleStagePointSlotForTarget } from "./dsl/moduleStagePointUnassignedReferenceProjection";
 export { rootStageSlotForPick } from "./dsl/dslRootStageUnassignedReference";
 
@@ -244,4 +243,4 @@ export { createSelectedNumericSpanProjection } from "./geometry/selectedNumericS
 
 export { prepareSelectedGeneratedLegacyCoordinateExcerpt, type SelectedGeneratedLegacyCoordinateTarget, type SelectedLegacyCoordinateReferenceTarget } from "./dsl/dslSelectedLegacyNumericProvenance";
 
-export { proveFormalStaticSegmentMoveCorrespondence } from "./dsl/moduleSegmentMoveProof";
+export { proveFormalStaticSegmentMoveCorrespondence, canonicalTransformationStageIdentity } from "./dsl/moduleSegmentMoveProof";

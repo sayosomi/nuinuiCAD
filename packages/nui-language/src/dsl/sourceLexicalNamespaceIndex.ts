@@ -1263,3 +1263,31 @@ export const resolveSourcePublicLayer = (
     instancePath: runtime ? runtime.runtimePathForInstance([], instance) : [instance.statementId]
   };
 };
+
+/** Shortest exact ordinary lexical path to an existing declaration. No
+ * runtime value or displayed name may substitute for the authored ID. */
+export const lexicalReferencePathToDeclaration = (
+  namespace: SourceLexicalNamespaceIndex,
+  useIndex: number,
+  statementId: string
+) => {
+  const declaration = namespace.allDeclarations.find((item) => item.statementId === statementId);
+  if (!declaration) return null;
+  const segments = [declaration.name];
+  const resolves = (absolute: boolean) => {
+    const lookup = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments });
+    return lookup.kind === "resolved" && lookup.declaration.statementId === statementId;
+  };
+  let scopeId: string | null = declaration.scopeId;
+  while (scopeId !== null) {
+    if (resolves(false)) return { path: { absolute: false, segments }, declaration };
+    if (scopeId === namespace.scopeIndex.rootScopeId && resolves(true)) return { path: { absolute: true, segments }, declaration };
+    const scope = namespace.scopeIndex.scopes.get(scopeId);
+    if (!scope || (scope.kind !== "group" && scope.kind !== "extract")) break;
+    const owner = namespace.allDeclarations.find((item) => sourceNamespaceScopeIdForDeclaration(item) === scopeId);
+    if (!owner) break;
+    segments.unshift(owner.name);
+    scopeId = scope.parentId;
+  }
+  return null;
+};

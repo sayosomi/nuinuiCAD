@@ -354,7 +354,7 @@ export const wholeMeasurementCheckedSourceFor = (compiled: CompiledDslDocument, 
   const source = wholeMeasurementSourceOwnerFor(compiled, index);
   const context = compiled.moduleRuntimeContext;
   const graph = context?.graph;
-  const analysis = compiled.moduleSemanticAnalysis;
+  const analysis = compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis;
   if (!source || source.slots.some(slot => slot.state === "hole") || !context || !graph?.valid ||
       !analysis || context.analysis.graph !== graph || context.documentFor(context.rootDocumentId)?.moduleSemanticAnalysis !== analysis ||
       !compiled.document || graph.rootSource.sourceRevision !== source.sourceAnchor.sourceRevision ||

@@ -733,15 +733,21 @@ signature-to-physical-slot projection for a value and a marker; this source
 proof alone is not authorization for a runtime occurrence or a native edit.
 For a whole static scalar measurement, a complete operand and a marker share
 the canonical Source slot owner. The incomplete statement and its typed
-reader closure use an execution-only graph projection; the formal Source
-document remains unavailable until completion. The regular source-anchored
-candidate generator supplies typed candidates and precise value-position
-stages. The measurement receipt intersects the feasible tuple over every
+reader closure use an execution-only graph projection. For static file-root
+and Example measurements, a private whole-call compiler witness proves the
+source-reader closure and retained graph independently of incomplete binding
+analysis. It is not evaluated or published as a candidate. File-root formal
+output remains unavailable until completion; Example-only drafts never enter
+the formal projection. The same source-anchored candidate generator supplies
+typed candidates and precise value-position stages. Positional anonymous
+runtime stage keys compare through the compiler's concrete stage producer
+identity, not their numeric position. The measurement receipt intersects the feasible tuple over every
 authorized runtime occurrence, including derived point selectors, without
 using the shape's name or a finite value as identity. The Host rebuilds the
 candidate against the exact saved graph, verifies the real Rust lowered
-binding/version, every operand's runtime identity and stage, expected scalar
-result, and retained or legitimately released dependency closure before
+immutable declaration or versioned binding, every operand's runtime identity
+and stage, expected scalar result, and required retained or legitimately
+released dependency publications before
 applying one Source edit. Other typed expression, collection, dynamic
 occurrence, and unmigrated legacy reader proofs retain their explicit
 admission boundaries.

@@ -74,19 +74,19 @@ const rawStageKey = (owner: ElementId, occurrence: string | undefined, path: rea
  * correspond across two compiler snapshots. Named stages and both base/final
  * remain literal and their incoming/outgoing edges must still match.
  */
-const canonicalTransformationEvidence = (compiled: TransformProofInput) => {
+const canonicalTransformationEvidence = (compiled: TransformProofInput, allowOrdinaryRoot = false) => {
   const graph = compiled.typedDependencyGraph;
   const materialization = compiled.moduleMaterialization;
   const context = compiled.moduleRuntimeContext;
   const elements = compiled.document?.elements;
-  if (!graph || graph.cycles.length || !materialization || !context?.valid || !elements) return null;
+  if (!graph || graph.cycles.length || (!materialization && !allowOrdinaryRoot) || !context?.valid || !elements) return null;
   const recipes = compiled.runtimeTransformationRecipes ?? compiled.transformationRecipes ?? [];
   const plans = graph.transformationPlans;
   requireEvidence(plans.length === recipes.length);
 
   const runtimeElements = unique(elements, item => item.id);
   const instanceForPath = unique(
-    materialization.executionStatements.filter(entry => entry.type === "moduleInstance"),
+    (materialization?.executionStatements??[]).filter(entry => entry.type === "moduleInstance"),
     entry => key(entry.runtimeInstancePath)
   );
   const planAt = unique(plans, plan => plan.recipeIndex);
@@ -196,6 +196,14 @@ const canonicalTransformationEvidence = (compiled: TransformProofInput) => {
     if (edge.to.kind === "geometry-stage") publishIdentity(edge.to);
   }
   return { identities, plans: canonicalPlans, edges: canonicalEdges, stageIdentity };
+};
+
+/** Compiler-owned checkpoint correspondence shared by source-preserving
+ * projection and native result comparison. Ordinary file/Example graphs
+ * need no Module materialization, but an actual Module recipe still needs
+ * its concrete instance and exact published producer. */
+export const canonicalTransformationStageIdentity=(compiled:TransformProofInput):ReadonlyMap<string,string>|null=>{
+  try{return canonicalTransformationEvidence(compiled,true)?.stageIdentity??null;}catch{return null;}
 };
 
 const statementIndex = (document: CompiledDslDocument, id: string) =>

@@ -1,7 +1,6 @@
-import { moduleMeasurementDraftSourceFor } from "./dslMeasurementDraftSource";
+import { measurementDraftSourceFor } from "./dslMeasurementDraftSource";
 import { geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
-import { authoredRecordImportsForAnalysis, documentRecordTypeIdentity } from "./recordSemanticAnalysis";
-import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
+import { scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { moduleAngleMarkerFor, moduleAnglePointOwnerFor } from "./moduleAngleUnassignedReference";
 import { scalarTypesEqual } from "../scalars/types";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
@@ -14,11 +13,6 @@ import type { ModuleRuntimeContext, ModuleRuntimeDocument } from "./moduleRuntim
 import { provenRootExampleBoundary } from "./exampleSourceProjection";
 import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, isPrivateTextLabel, structuredReferenceMarkersFor, transformCopyUnassignedSlotsFor, unassignedReferenceForOrdinaryArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslUnassignedReference";
-
-type ExampleDistanceOwner = {
-  enclosingStatementId: string;
-  fixedOperandStatementIds: Readonly<Record<number, string>>;
-};
 
 export type ModuleBezierAngleProof = {
   ownerStatementId: string;
@@ -45,10 +39,6 @@ export type GraphUnassignedReferenceTarget = {
   ordinaryExampleCandidatesOnly?: true;
   /** This anchor releases a Text label only after validating its runtime drawable. */
   textLabelAnchor?: true;
-  /** Example distance accepts only ordinary points in one exact saved-graph owner. */
-  exampleDistance?: ExampleDistanceOwner;
-  /** Example pathDistance also proves the ordinary path and on-path candidates. */
-  examplePathDistance?: ExampleDistanceOwner & { allowOpenPolyline: boolean };
   /** Shared literal Text: both exact Example calls read the same authored point. */
   sharedModuleTextAnchor?: true;
   coordinateReceiverProperty?: "x" | "y";
@@ -506,151 +496,6 @@ const resolveExampleSegmentEnd = (
     physicalSpan, range, geometryInterface: "point", role: "geometry" }];
 };
 
-/** Only whole paths declared as an ordinary line in the Example are eligible.
- * Open/closed status is subsequently checked on the exact evaluated geometry. */
-export const isOrdinaryExampleDistancePath = (statement: DslStatement, allowOpenPolyline: boolean): boolean =>
-  statement.kind === "element" && statement.category === "line" &&
-  (statement.construction === "segment" || (allowOpenPolyline && statement.construction === "polyline"));
-
-/** Prove a single point distance or named pathDistance slot in a private Example const. This
- * is an editor-only Graph admission, not a general parser marker. */
-export const exampleScalarDistanceSlotFor = (
-  authored: ParseDslResult, context: ModuleRuntimeContext, index: number
-): GraphUnassignedReferenceTarget | undefined => {
-  const { graph, rootDocumentId } = context;
-  const root = context.documentFor(rootDocumentId);
-  const statement = authored.statements[index];
-  if (!root || !graph.valid || context.analysis.graph !== graph || root.source !== graph.rootSource ||
-      root.source.kind !== "root-current" || root.source.sourceRevision !== authored.sourceRevision ||
-      root.source.normalizedSource !== authored.sourceMap.source || root.statements !== authored.statements ||
-      statement?.kind !== "typedDeclaration" || statement.exported || statement.valueType?.kind !== "number" ||
-      statement.enclosing?.branch !== "then" || !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return;
-  const distanceOperands = scanMeasurementGeometryOperands(statement.initializer, "distance");
-  const operands = distanceOperands ?? scanMeasurementGeometryOperands(statement.initializer);
-  if (operands?.length !== (distanceOperands ? 2 : 3) ||
-      distanceOperands?.some(operand => operand.geometryInterface !== "point")) return;
-  const holes = operands.filter(operand => operand.arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
-  const missing = holes[0];
-  if (holes.length !== 1 || !missing || (!distanceOperands && !missing.arg.key)) return;
-
-  const exampleIndex = provenRootExampleBoundary(authored)?.openerIndex;
-  if (exampleIndex === undefined) return;
-  const exampleId = root.statementIdByStatementIndex.get(exampleIndex);
-  const ownerIndex = statement.enclosing.statementIndex;
-  const ownerId = root.statementIdByStatementIndex.get(ownerIndex);
-  const scopes = root.sourceLexicalNamespace.scopeIndex;
-  const ownerScope = scopes.scopeOfStatement.get(index);
-  if (!exampleId || !ownerId || !ownerScope) return;
-
-  // Follow only authored static Groups and verify each lexical parent against
-  // the source opener. Dynamic occurrences do not share an editable owner.
-  let openerIndex = ownerIndex;
-  let scopeId = ownerScope;
-  for (let depth = 0; ; depth++) {
-    const opener = authored.statements[openerIndex];
-    const scope = scopes.scopes.get(scopeId);
-    if (scope?.openingStatementIndex !== openerIndex) return;
-    if (openerIndex === exampleIndex) {
-      if (scope.kind !== "example" || scope.id !== `example:${exampleId}` || scope.parentId !== scopes.rootScopeId) return;
-      break;
-    }
-    if (depth === 2 || opener?.kind !== "group" || opener.enclosing?.branch !== "then" ||
-        scope.kind !== "group" || !scope.parentId ||
-        scope.id !== `group:${root.statementIdByStatementIndex.get(openerIndex)}`) return;
-    openerIndex = opener.enclosing.statementIndex;
-    scopeId = scope.parentId;
-  }
-
-  const isActualImportUse = (use: DslStatement): boolean => {
-    let enclosing = use.enclosing;
-    if (!enclosing) return true;
-    while (enclosing?.branch === "then") {
-      if (enclosing.statementIndex === exampleIndex) return true;
-      const group: DslStatement | undefined = authored.statements[enclosing.statementIndex];
-      if (group?.kind !== "group") return false;
-      enclosing = group.enclosing;
-    }
-    return false;
-  };
-  const savedAliasTarget = (importId: string) => {
-    const edge = graph.edges.find(edge => edge.status === "resolved" && edge.importerDocumentId === rootDocumentId &&
-      edge.importIdentity.documentId === rootDocumentId && edge.importIdentity.localIdentity === importId);
-    const target = edge?.targetDocumentId;
-    return target && graph.dependencyFingerprints.has(target) ? target : undefined;
-  };
-  const savedPublication = (importId: string, memberName: string) => {
-    const target = savedAliasTarget(importId);
-    const member = target && graph.nodes.get(target)?.publicApi.publicEntriesByName.get(memberName);
-    return member && graph.dependencyFingerprints.has(member.identity.documentId) ? member : undefined;
-  };
-  const exactImportUse = (statement: DslStatement, importIndex: number, importId: string, memberName: string,
-    span: {start: number; end: number}, spelling: string) => {
-    const directive = authored.statements[importIndex];
-    if (directive?.kind !== "import" || root.statementIdByStatementIndex.get(importIndex) !== importId) return false;
-    const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
-    const expectedName = `${directive.alias}::${memberName}`;
-    return logical?.logicalText.slice(span.start, span.end) === spelling &&
-      (spelling === expectedName || spelling === `::${expectedName}`);
-  };
-  const usedSavedImport = root.moduleSemanticAnalysis.instances.some(instance => {
-    const call = root.statements[instance.statementIndex];
-    const defining = instance.callee?.definitionIdentity;
-    const alias = instance.authoredCalleeImport;
-    if (call?.kind !== "moduleInstance" || !isActualImportUse(call) || instance.calleeResolution !== "resolved" ||
-        instance.identity?.documentId !== rootDocumentId || instance.identity.localIdentity !== instance.statementId ||
-        root.statementIdByStatementIndex.get(instance.statementIndex) !== instance.statementId ||
-        !defining || !alias) return false;
-    if (!distanceOperands) return savedAliasTarget(alias.statementId) === defining.documentId;
-    if (!exactImportUse(call, alias.statementIndex, alias.statementId, alias.memberName, alias.span, call.moduleName)) return false;
-    const member = savedPublication(alias.statementId, alias.memberName);
-    return member?.family === "module" && member.identity.documentId === defining.documentId &&
-      member.identity.localIdentity === defining.localIdentity;
-  });
-  const records = distanceOperands ? root.sourceLexicalNamespace.recordSemanticAnalysis : undefined;
-  const usedSavedRecord = !usedSavedImport && records && authoredRecordImportsForAnalysis(records).some(row => {
-    const declaration = authored.statements[row.statementIndex];
-    if (row.ownerIndex !== null || declaration?.kind !== "typedDeclaration" || !isActualImportUse(declaration) ||
-        root.statementIdByStatementIndex.get(row.statementIndex) !== row.statementId ||
-        !exactImportUse(declaration, row.importStatementIndex, row.importStatementId, row.memberName, row.span, row.name)) return false;
-    const member = savedPublication(row.importStatementId, row.memberName);
-    return member?.family === "record" &&
-      documentRecordTypeIdentity(member.identity.documentId, member.identity.localIdentity) === row.nominalIdentity;
-  });
-  if (!usedSavedImport && !usedSavedRecord) return;
-
-  const allowOpenPolyline = root.moduleSemanticAnalysis.definitions.some(definition =>
-    definition.identity?.documentId === rootDocumentId &&
-    root.statementIdByStatementIndex.get(definition.statementIndex) === definition.statementId);
-  const fixedOperandStatementIds: Record<number, string> = {};
-  for (const fixed of operands) {
-    if (fixed === missing) continue;
-    const reference = parseDslSourceReference(fixed.arg.value);
-    if (reference.kind !== "valid" || reference.reference.path.absolute || reference.reference.path.moduleBody ||
-        reference.reference.path.segments.length !== 1 || reference.reference.property !== null ||
-        reference.reference.occurrenceIndex !== null || reference.reference.postfix?.length) return;
-    const resolved = resolveSourceLexicalPath(root.sourceLexicalNamespace, index, reference.reference.path);
-    if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry" ||
-        resolved.declaration.scopeId !== ownerScope) return;
-    const operand = resolved.declaration.statement;
-    if (operand.kind !== "element" ||
-        (fixed.geometryInterface === "point" ? operand.category !== "point" : !isOrdinaryExampleDistancePath(operand, allowOpenPolyline)) ||
-        operand.extractPart || operand.exported || operand.enclosing?.branch !== "then" ||
-        operand.enclosing.statementIndex !== ownerIndex ||
-        root.statementIdByStatementIndex.get(resolved.declaration.statementIndex) !== resolved.declaration.statementId) return;
-    fixedOperandStatementIds[fixed.ordinal] = resolved.declaration.statementId;
-  }
-
-  const initializer = statement.payloadSpans?.initializer;
-  const sourceSlot = initializer && scalarGeometryCallOperandSlot(authored, statement, initializer, statement.initializer, missing);
-  if (!sourceSlot) return;
-  return {
-    label: missing.arg.key ?? `distance ${missing.ordinal + 1}`, ...sourceSlot,
-    structuredSlot: { index: missing.ordinal }, authoredExampleStatementId: exampleId, ordinaryExampleCandidatesOnly: true,
-    ...(distanceOperands ? { exampleDistance: { enclosingStatementId: ownerId, fixedOperandStatementIds } } :
-      { examplePathDistance: { enclosingStatementId: ownerId, allowOpenPolyline, fixedOperandStatementIds } })
-  };
-};
-
 /** One fixed ordinary point in exactly the authored owner's innermost static
  * Group (or root/Example itself). The marker already proved the call shape. */
 const coordinateMeasurementFixedPoint = (root: ModuleRuntimeDocument, index: number,
@@ -677,7 +522,7 @@ export const resolveGraphUnassignedReferences = (
   if (!statement) return [];
   if (statement.kind === "typedDeclaration") {
     const angle = moduleAngleMarkerFor(authored, context, index);
-    return angle ? [angle.slot] : [...moduleMeasurementDraftSourceFor(authored, context, index)?.slots ?? []];
+    return angle ? [angle.slot] : [...measurementDraftSourceFor(authored, context, index)?.slots ?? []];
   }
   if (statement.kind === "moduleInstance") return resolveModuleUnassignedArguments(authored, context, index);
   const slots = statement.kind === "extract" ? resolveExtractHeadUnassignedReferences(authored, context, index)
