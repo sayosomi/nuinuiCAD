@@ -1,3 +1,6 @@
+import { sourceOwnerForRuntimeElementId } from "./sourceOwnership";
+import type { TypedDependencyEndpoint, TypedDependencyEdge } from "../scalars/typedDependencyGraph";
+import type { CadElement } from "../model/cadDocumentTypes";
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
 import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } from "../document/multiDocumentModuleSemantics";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
@@ -13,6 +16,18 @@ import { rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import { resolveTransformationStageSelection, transformationPrefixName } from "./transformationRecipes";
 import { buildSourceLexicalNamespaceIndex, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 
+type SavedStageTarget = { id: string; endpoint?: "start" | "end" };
+type SavedStageReceipt = {
+  moduleId?: string;
+  exampleInstanceId?: string;
+  exampleStatementId?: string;
+  scopeId: string;
+  fixedTargets: ReadonlyMap<number, SavedStageTarget>;
+  fixedPoints: ReadonlyMap<string, string>;
+  potential: ReadonlySet<string>;
+  affected: ReadonlySet<string>;
+};
+
 export type RootStageUnassignedPhase = {
   ownerStatementId: string;
   construction: "edge" | "extend" | "move" | "mirrorMove";
@@ -25,6 +40,8 @@ export type RootStageUnassignedPhase = {
   edgeKnownOwnersByOrdinal?: ReadonlyMap<number, string>;
   pointOwnerIds: ReadonlySet<string>;
   slots: readonly GraphUnassignedReferenceTarget[];
+  /** Exact source and occurrence receipts for a saved-graph stage projection. */
+  savedStage?: SavedStageReceipt;
 };
 
 export const rootStageSlotForPick = (compiled: CompiledDslDocument, target: {
@@ -89,6 +106,185 @@ type Compile = (parsed: ParseDslResult, options: CompileDslDocumentOptions) => C
 const hasProjectionIssues = (compiled: CompiledDslDocument) =>
   [...compiled.diagnostics, ...(compiled.bindingIssueDiagnostics ?? [])].some(diagnostic => diagnostic.severity === "error" || diagnostic.severity === "warning");
 
+const projectSavedStageUnassignedReference = (authored: ParseDslResult, options: CompileDslDocumentOptions, compile: Compile) => {
+  const context = options.moduleRuntimeContext;
+  const root = context?.documentFor(context.rootDocumentId);
+  if (options.sourcePurpose === "formal-output" || !options.stagedRootScalarReferenceRoles || !context?.graph.valid || !context.graph.dependencyFingerprints.size ||
+    !root || context.analysis.graph !== context.graph || root.statements !== authored.statements || root.source !== context.graph.rootSource || context.graph.rootSource.normalizedSource !== authored.sourceMap.source || context.graph.rootSource.sourceRevision !== authored.sourceRevision ||
+    authored.diagnostics.some(x => x.severity === "error")) return;
+  const ops = authored.statements.flatMap((s, i) => s.kind === "transformation" ? [{ s, i }] : []);
+  if (ops.length !== 1) return;
+  const { s: statement, i: statementIndex } = ops[0]!;
+  const construction = statement.construction;
+  if (construction !== "edge" && construction !== "move" && construction !== "mirrorMove" && construction !== "extend") return;
+  const rawSlots = exactStageUnassignedSlots(statement, authored);
+  if (!rawSlots.length || statement.stageName || authored.unassignedReferenceStatementIndexes?.length) return;
+  const stableIds = root.statementIdByStatementIndex, ownerStatementId = stableIds.get(statementIndex);
+  if (!ownerStatementId) return;
+  const namespace = root.sourceLexicalNamespace;
+  const scopeId = namespace.scopeIndex.scopeOfStatement.get(statementIndex);
+  if (!scopeId || namespace.diagnostics.some(diagnostic => diagnostic.severity === "error")) return;
+  let moduleId: string | undefined, exampleInstanceId: string | undefined, exampleStatementId: string | undefined, parent = statement.enclosing, depth = 0;
+  const directGroup = parent?.statementIndex;
+  while (parent && authored.statements[parent.statementIndex]?.kind === "group" && parent.branch === "then" && ++depth <= 2) parent = authored.statements[parent.statementIndex]?.enclosing;
+  if (parent?.branch === "then" && authored.statements[parent.statementIndex]?.kind === "example") {
+    if (authored.statements[parent.statementIndex]!.enclosing || authored.statements.filter(s => s.kind === "example").length !== 1) return;
+    exampleStatementId = stableIds.get(parent.statementIndex); if (!exampleStatementId) return;
+  } else if (parent) {
+    if (parent.branch !== "then" || authored.statements[parent.statementIndex]?.kind !== "moduleDefinition") return;
+    moduleId = stableIds.get(parent.statementIndex); if (!moduleId) return;
+    const def = root.moduleSemanticAnalysis.definitionsByStatementId.get(moduleId);
+    if (!def?.bodyStatementIds.includes(ownerStatementId)) return;
+    const calls = context.analysis.instances.filter(i => i.callee?.definitionIdentity?.documentId === context.rootDocumentId && i.callee.definitionIdentity.localIdentity === moduleId);
+    const call = calls[0], instance = call && authored.statements[call.statementIndex];
+    if (calls.length !== 1 || call?.calleeResolution !== "resolved" || call.identity?.documentId !== context.rootDocumentId || call.identity.localIdentity !== call.statementId || stableIds.get(call.statementIndex) !== call.statementId || instance?.kind !== "moduleInstance" || instance.enclosing?.branch !== "then" ||
+      authored.statements[instance.enclosing.statementIndex]?.kind !== "example" || authored.statements[instance.enclosing.statementIndex]?.enclosing || authored.statements.filter(s => s.kind === "example").length !== 1) return;
+    exampleInstanceId = call.statementId;
+  }
+  const directGroupStatementId = directGroup !== undefined && authored.statements[directGroup]?.kind === "group" ? stableIds.get(directGroup) : undefined;
+  if (directGroup !== undefined && authored.statements[directGroup]?.kind === "group" && !directGroupStatementId) return;
+  const sameScope = (i: number) => namespace.scopeIndex.scopeOfStatement.get(i) === namespace.scopeIndex.scopeOfStatement.get(statementIndex);
+  const slots = rawSlots.map(slot => ({ ...slot, ...(exampleInstanceId ? { exampleInstanceIds: [exampleInstanceId] } : {}) }));
+  const project = (excluded: Set<string>) => {
+    const kept = projectUnassignedAuthoredStatements(authored, stableIds, excluded);
+    if (!kept) return;
+    const ids = projectStatementIndexMap(stableIds, kept.indexes); if (!ids) return;
+    const g = projectAuthoringRootOnSavedGraph(context.graph, kept.parsed, ids, [moduleDeclarationContributor]);
+    if (!g || g.dependencyFingerprints !== context.graph.dependencyFingerprints) return;
+    const rc = createModuleRuntimeContext(g, analyzeMultiDocumentModuleSemantics(g, { stagedRootScalarReferenceRoles: true }));
+    if (!rc.valid) return;
+    const b = compile(kept.parsed, { ...options, assignedStatementIds: ids, assignedElementIds: projectStatementIndexMap(options.assignedElementIds, kept.indexes), assignedIntermediateIds: projectStatementIndexMap(options.assignedIntermediateIds, kept.indexes), moduleRuntimeContext: rc });
+    if (!b.document || !b.typedDependencyGraph || hasProjectionIssues(b) || [...ids].some(([i, k]) => b.statementMap?.statementIdByStatementIndex?.get(i) !== k)) return;
+    return { b: { ...b, document: b.document, typedDependencyGraph: b.typedDependencyGraph }, ids, kept };
+  };
+  // Remove the unfinished stage without substituting any write. The intermediate result is only a proof input.
+  const baseline = project(new Set([ownerStatementId])); if (!baseline) return;
+  const b = baseline.b, originalById = new Map([...stableIds].map(([i, k]) => [k, i]));
+  const owner = (c: CompiledDslDocument, runtimeId: string) => {
+    if (!c.statementMap) return;
+    const resolved = sourceOwnerForRuntimeElementId({ ...c, statementMap: c.statementMap }, runtimeId);
+    if (!resolved) return;
+    if (resolved.origin) {
+      const origin = resolved.origin;
+      return origin.kind === "moduleBody" && origin.sourceDocumentId === context.rootDocumentId &&
+        origin.moduleDefinitionIdentity?.documentId === context.rootDocumentId &&
+        origin.moduleDefinitionIdentity.localIdentity === moduleId &&
+        origin.instancePath.length === 1 && origin.instancePath[0] === exampleInstanceId &&
+        origin.runtimeInstancePath?.length === 1 && origin.runtimeInstancePath[0] === exampleInstanceId
+        ? resolved.sourceStatementId : undefined;
+    }
+    return resolved.kind === "ordinary" &&
+      c.statementMap.statementIdByStatementIndex?.get(resolved.sourceStatementIndex) === resolved.sourceStatementId
+      ? resolved.sourceStatementId : undefined;
+  };
+  const targetOwnerIds = new Set(authored.statements.flatMap((x, i) => {
+    const k = stableIds.get(i); return k && i < statementIndex && sameScope(i) && x.kind === "element" && x.category === "line" && x.construction === "segment" && !x.extractPart && !x.exported ? [k] : [];
+  }));
+  if (targetOwnerIds.size < (construction === "edge" ? 2 : 1) || [...targetOwnerIds].some(id => b.document!.elements.filter(x => owner(b, x.id) === id && x.type === "line").length !== 1)) return;
+  const fixedTargets = new Map<number, SavedStageTarget>();
+  const fixedPoints = new Map<string, string>();
+  for (const [ordinal, t] of statement.targets.entries()) {
+    if (t.source === "<?>") continue;
+    const parsed = parseDslSourceReference(t.source);
+    const ref = construction === "edge" || construction === "extend" ? parseDslAuthoredTransformationTarget(t.source) : parsed.kind === "valid" ? parsed.reference : null;
+    if (!ref || ref.path.absolute || ref.path.segments.length !== 1 || ref.occurrenceIndex !== null) return;
+    const endpoint = construction === "edge" || construction === "extend" ? ref.property ?? undefined : undefined;
+    if ((construction === "edge" || construction === "extend") ? (endpoint !== "start" && endpoint !== "end") : ref.property !== null) return;
+    const r = resolveSourceLexicalPath(namespace, statementIndex, ref.path);
+    if (r.kind !== "resolved" || r.declaration.kind !== "geometry" || !targetOwnerIds.has(r.declaration.statementId) || [...fixedTargets.values()].some(f => f.id === r.declaration.statementId)) return;
+    fixedTargets.set(ordinal, { id: r.declaration.statementId, ...(endpoint === "start" || endpoint === "end" ? { endpoint } : {}) });
+  }
+  // While a target is missing, any eligible owner may be changed by the completed write.
+  const potential = new Set([...fixedTargets.values()].map(f => f.id));
+  if (slots.some(s => s.phase === "stageHeader")) for (const id of targetOwnerIds) potential.add(id);
+  const affected = new Set<string>([ownerStatementId]), priorRefs = new Map<string, Set<string>>();
+  const endpointOwner = (ep: TypedDependencyEndpoint) => ep.kind === "element" ? owner(b, ep.id) : ep.kind === "geometry-stage" ? owner(b, ep.ownerId) : undefined;
+  for (const edge of b.typedDependencyGraph!.edges) {
+    if (edge.reason || edge.to.kind !== "geometry-stage") continue;
+    const prod = endpointOwner(edge.to); if (!prod || !potential.has(prod)) continue;
+    const cons = endpointOwner(edge.from); if (!cons) return;
+    if (prod === cons) continue;
+    const i = originalById.get(cons); if (i === undefined) return;
+    const stage = !edge.to.occurrenceIndex && edge.to.stagePath.length === 1 ? edge.to.stagePath[0] : undefined;
+    const unchangedBase = stage === "base" || stage === "input" || (stage === "final" &&
+      resolveTransformationStageSelection({
+        ownerId: edge.to.ownerId, members: [], recipes: [], useStatementIndex: i,
+        stageDeclarations: [{ ownerId: edge.to.ownerId, stagePath: [transformationPrefixName(statementIndex)] }]
+      }).stagePath[0] === "base");
+    if (unchangedBase) {
+      const readers = priorRefs.get(prod) ?? new Set<string>();
+      readers.add(cons);
+      priorRefs.set(prod, readers);
+    } else affected.add(cons);
+  }
+  for (const prodId of affected) for (const edge of b.typedDependencyGraph!.edges) {
+    if (edge.reason) continue;
+    if (edge.from.kind === "module-occurrence" && moduleId && exampleInstanceId) {
+      const entry = b.moduleMaterialization?.originByRuntimeElementId.get(edge.from.name);
+      if (entry?.kind === "moduleInstance" && entry.sourceStatementId === exampleInstanceId && entry.sourceDocumentId === context.rootDocumentId) continue;
+    }
+    if (endpointOwner(edge.to) !== prodId) continue;
+    const cons = endpointOwner(edge.from); if (!cons) return;
+    affected.add(cons);
+  }
+  // Only the authored stage and its private ordinary drawable readers are
+  // admitted. In particular, never hide a generated/exported part or another
+  // authored obligation just because it is reachable.
+  for (const id of affected) {
+    if (id === ownerStatementId) continue;
+    const index = originalById.get(id);
+    const reader = index === undefined ? undefined : authored.statements[index];
+    if (reader?.kind !== "element" || reader.exported || reader.extractPart || reader.opensBlock) return;
+  }
+  if (moduleId && root.moduleSemanticAnalysis.definitionsByStatementId.get(moduleId)?.exports.some(e => affected.has(e.exportedStatementId) || potential.has(e.exportedStatementId))) return;
+  // Private header selection uses pre-write geometry; the displayed draft withholds possible writes and their downstream readers.
+  const hd = project(affected); if (!hd) return;
+  const hidden = new Set([...potential].filter(id => [...(priorRefs.get(id) ?? [])].some(reader => !affected.has(reader))));
+  const omitted = new Set([...affected, ...[...potential].filter(id => !hidden.has(id))]);
+  const ed = project(omitted); if (!ed) return;
+  const sameRetained = (other: CompiledDslDocument) => {
+    const present = new Set(other.document!.elements.map(e => e.id));
+    const includes = (ep: TypedDependencyEndpoint) => ep.kind === "element" ? present.has(ep.id) : ep.kind === "geometry-stage" ? present.has(ep.ownerId) : true;
+    const identity = (endpoint: TypedDependencyEndpoint) => {
+      const { statementIndex, ...rest } = endpoint;
+      void statementIndex;
+      return rest;
+    };
+    const key = (edge: TypedDependencyEdge) => JSON.stringify([
+      edge.kind, identity(edge.from), identity(edge.to), edge.requiredness, edge.activation, edge.reason
+    ]);
+    const left = b.typedDependencyGraph!.edges.filter(e => includes(e.from) && includes(e.to)).map(key).sort(), right = other.typedDependencyGraph!.edges.map(key).sort();
+    return JSON.stringify(left) === JSON.stringify(right);
+  };
+  if (!sameRetained(hd.b) || !sameRetained(ed.b)) return;
+  // Keep base readers evaluable, but never expose their potentially changed owner as current drawing geometry.
+  const internal = ed.b.document!.elements.filter(x => hidden.has(owner(ed.b, x.id) ?? ""));
+  if (internal.length !== hidden.size || internal.some(x => x.visibleFromScalar)) return;
+  const independent = { ...ed.b, document: { ...ed.b.document!, elements: ed.b.document!.elements.map(x => internal.includes(x) ? { ...x, visible: false, activity: "hidden" as const } : x) } };
+  const pointOwnerIds = new Set(authored.statements.flatMap((x, i) => { const k = stableIds.get(i); return k && i < statementIndex && sameScope(i) && x.kind === "element" && x.category === "point" && !x.exported && !x.extractPart && !affected.has(k) && independent.document.elements.filter(el => owner(independent, el.id) === k).length === 1 ? [k] : [] }));
+  for (const label of rootStageReferenceLayoutFor(construction)!.pointParameters) {
+    const attr = statement.attrs.find(a => a.key === label);
+    if (attr?.value === "<?>") continue;
+    const p = attr && parseDslSourceReference(attr.value);
+    if (p?.kind !== "valid" || p.reference.property !== null || p.reference.occurrenceIndex !== null || p.reference.postfix?.length || p.reference.path.absolute || p.reference.path.segments.length !== 1) return;
+    const r = resolveSourceLexicalPath(namespace, statementIndex, p.reference.path);
+    if (r.kind !== "resolved" || r.declaration.kind !== "geometry" || !pointOwnerIds.has(r.declaration.statementId)) return;
+    fixedPoints.set(label, r.declaration.statementId);
+  }
+  const sourceElements = new Map<number, CadElement>();
+  if (!moduleId) for (const e of hd.b.document!.elements) { const i = originalById.get(owner(hd.b, e.id) ?? ""); if (i !== undefined) sourceElements.set(i, e); }
+  return {
+    statementIndex, stableIds, namespace, sourceElements, draft: {
+      compiled: independent, excludedStatementIds: new Set([...affected, ...potential]),
+      rootStagePhase: {
+        ownerStatementId, construction, directGroupStatementId, exampleStatementId, headerCandidate: hd.b, targetOwnerIds, pointOwnerIds, slots,
+        edgeKnownOwnersByOrdinal: construction === "edge" ? new Map([...fixedTargets].map(([i, f]) => [i, f.id])) : undefined,
+        savedStage: { moduleId, exampleInstanceId, exampleStatementId, scopeId, fixedTargets, fixedPoints, potential, affected }
+      }
+    }
+  };
+};
+
 export const projectRootStageUnassignedReference = (
   authored: ParseDslResult, options: CompileDslDocumentOptions, compile: Compile
 ): {
@@ -99,6 +295,8 @@ export const projectRootStageUnassignedReference = (
   sourceElements: CompiledDslDocument["sourceElementsByStatementIndex"];
   ordinarySlots?: NonNullable<ReturnType<typeof rootOrdinarySegmentDraftSlot>>;
 } | undefined => {
+  const savedStage = projectSavedStageUnassignedReference(authored, options, compile);
+  if (savedStage) return savedStage;
   if (options.sourcePurpose === "formal-output" || authored.diagnostics.some(diagnostic => diagnostic.severity === "error")) return;
   const operations = authored.statements.flatMap((statement, index) => statement.kind === "transformation" ? [{ index, statement }] : []);
   const operation = operations[0];
