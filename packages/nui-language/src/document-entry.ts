@@ -28,3 +28,5 @@ export * from "./document/typedRenameAnalysis";
 export * from "./document/typedRenameSplice";
 
 export { knotIdsForRevision } from "./document/bezierKnotReconciliation";
+
+export { compileSourceSemanticRenameCandidate as compileSameGraphSourceCandidate } from "./document/sourceSemanticRenameCandidate";

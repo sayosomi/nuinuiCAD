@@ -31626,6 +31626,121 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
+  it.each(["complete", "cancel", "newest", "source stale", "dependency stale", "ordinary editable", "both fixed", "zero return", "zero initial"] as const)("#2827 registered isolated locked Bézier candidate %s", async mode => {
+    const initialLength = mode === "zero initial" ? 0 : 25;
+    const source = ["nui 1", 'import "./lib.nui" as lib', "module Shape(X: number) {",
+      "point Start = coordinate(x:X,y:0)", "point End = coordinate(x:X+100,y:0)", "const Theta: number = 15",
+      `curve Bend = bezier(start: Start, startAngle: ${mode === "ordinary editable" ? "30" : "Theta*2"}, startLength: ${mode === "both fixed" ? "25*1" : initialLength}, end: End, endAngle: 0, endLength: .startLength)`,
+      "point Follow = onLine(from:Bend#start, ratio:0.5)", "line Connector = segment(start:Start,end:Follow)",
+      'text Caption = label(text: "length=${Bend#length}", anchor: Start, size: 3)',
+      "}", "example {", "instance A = Shape(X:0)", "instance B = Shape(X:180)", "instance C = lib::Mark()", "}"
+    ].join("\n");
+    await setupNative(source,source.indexOf("startLength: ")+"startLength: ".length,String(initialLength),async({doc,editor,panel,host,replies,rust,patches,savedPath,undo})=>{
+      const { RustEvaluationProcess: NativeProcess } = await import("../../src/node/rustEvaluationProcess");
+      const nativeProcess = new NativeProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string, { localLabelPresentation:true });
+      let resume!: () => void;
+      const held = new Promise<void>(resolve => { resume = resolve; });
+      let started = false, holdNext = false;
+      mocks.evaluateRust = async input => {
+        const payload = await nativeProcess.request(input) as EvaluationPayload;
+        if (holdNext) { holdNext = false; started = true; await held; }
+        return payload;
+      };
+      try {
+        const nativeDoc = doc as unknown as vscode.TextDocument;
+        const handler = rawMessageHandlerFor(panel);
+        const incarnationId = await confirmRawCanvasIncarnation(panel,handler);
+        const state = host.diagnosticsStateFor(nativeDoc);
+        if (state.status !== "current" || state.owner !== "multi-document" || !state.snapshot.compiled || !isLastGoodDslDocument(state.snapshot.compiled)) throw Error("No current graph");
+        const {graph,compiled,graphRevision} = state.snapshot;
+        const projection = projectVscodeMultiDocumentCanvasRuntime({ graph, compiled, graphRevision })!;
+        const frame = { documentVersion: doc.version, graphRevision, sourceRevision: graph.rootSource.sourceRevision, evaluationRequestId:700 };
+        await handler({type:"rustEvaluationRequest",id:700,input:projection.preparedRustEvaluation.input,
+          canvasGraphIdentity:{hostDocumentUri:String(graph.rootDocumentId), documentVersion:frame.documentVersion,graphRevision,sourceRevision:frame.sourceRevision}});
+        const baseReply = replies().find(msg => msg.type === "rustEvaluationResponse" && msg.id === 700);
+        if (baseReply?.type !== "rustEvaluationResponse") throw Error("Missing formal native reply");
+        const base = evaluationPayloadToResult(baseReply.payload as EvaluationPayload);
+        const curve = [...base.preMutationGeometry!.values()].find(g=>g.kind==="bezierCurve" && g.name==="Bend" && g.segments[0]?.start.x===0)!;
+        expect(projection.modulePresentation.lockedBezierStartLengthIds ?? []).toHaveLength(mode === "ordinary editable" || mode === "both fixed" ? 0 : 2);
+        const geometry = (payload: EvaluationPayload, length:number) => {
+          const evaled = evaluationPayloadToResult(payload);
+          expect(evaled.errors).toEqual([]);
+          const curves = [...evaled.preMutationGeometry!.values()].filter(g=>g.name==="Bend");
+          expect(curves).toHaveLength(2);
+          for (const g of curves) {
+            if (g.kind !== "bezierCurve") throw Error("Not curve");
+            expect(g.startHandleAngleDeg).toBe(30); expect(g.endHandleAngleDeg).toBe(0);
+            expect(g.startHandleLength).toBeCloseTo(length,10); expect(g.endHandleLength).toBeCloseTo(length,10);
+          }
+          const dependents = [...evaled.computedGeometry.values()].filter(g=>["Follow","Connector","Caption"].includes(g.name));
+          expect(dependents).toHaveLength(6);
+          for (const dependent of dependents) expect(dependent).not.toEqual(base.computedGeometry.get(dependent.elementId));
+          expect(payload.labelPresentation).toBeDefined();
+          return [...curves,...dependents];
+        };
+        const request = (requestId:number, phase:"preview"|"commit",dx=10,dy=10) => handler({type:"lockedBezierStartLengthRequest",incarnationId,
+          gestureId:1,requestId,phase,elementId:curve.elementId,frame,dx,dy});
+        const result = (requestId:number) => replies().filter(msg=>msg.type==="lockedBezierStartLengthResult" && msg.requestId===requestId);
+        const cancel = () => handler({type:"lockedBezierStartLengthCancel",incarnationId,gestureId:1});
+        const shapeRecord = trackMock(vi.spyOn(host,"recordCanvasEvaluationShapes"));
+        if (mode === "ordinary editable" || mode === "both fixed") {
+          await request(1,"preview");
+          expect(result(1)).toEqual([expect.objectContaining({status:"rejected"})]);
+          expect(patches).toEqual([]); expect(doc.getText()).toBe(source); return;
+        }
+        const expected=initialLength+10*Math.cos(Math.PI/6)+10*Math.sin(Math.PI/6);
+        if (mode === "newest" || mode === "cancel" || mode === "source stale" || mode === "dependency stale") {
+          holdNext=true;
+          const pending=request(1,"preview");
+          await vi.waitFor(()=>expect(started).toBe(true),{timeout:10000});
+          if (mode === "newest") {
+            await request(2,"preview",20,-5);
+            const newResult=result(2).find(msg=>msg.type==="lockedBezierStartLengthResult" && msg.status==="candidate");
+            if (newResult?.type!=="lockedBezierStartLengthResult" || newResult.status!=="candidate") throw Error("No newest candidate");
+            geometry(newResult.payload,25+20*Math.cos(Math.PI/6)-5*Math.sin(Math.PI/6));
+          } else if(mode==="cancel") await cancel();
+          else if(mode==="source stale") {doc.setSourceText(source+"\n// newer");doc.version++;emitDocumentChange(doc);}
+          else await writeFile(savedPath,(await readFile(savedPath,"utf8")).replace("31,y:41","73,y:41"));
+          resume(); await pending;
+          expect(result(1).some(msg=>msg.type==="lockedBezierStartLengthResult"&&msg.status==="candidate")).toBe(false);
+          expect(patches).toEqual([]); expect(editor.edit).not.toHaveBeenCalled();
+          return;
+        }
+        await request(1,"preview");
+        const preview=result(1).find(msg=>msg.type==="lockedBezierStartLengthResult"&&msg.status==="candidate");
+        if(preview?.type!=="lockedBezierStartLengthResult"||preview.status!=="candidate") throw Error("No candidate: "+JSON.stringify(result(1)));
+        const expectedGeometry=geometry(preview.payload,expected);
+        expect(doc.getText()).toBe(source); expect(patches).toEqual([]); expect(shapeRecord).not.toHaveBeenCalled();
+        expect(host.diagnosticsStateFor(nativeDoc)).toMatchObject({status:"current",owner:"multi-document",snapshot:state.snapshot});
+        if (mode === "zero return") {
+          await request(2,"preview",0,0);
+          const reset=result(2).find(msg=>msg.type==="lockedBezierStartLengthResult"&&msg.status==="candidate");
+          if(reset?.type!=="lockedBezierStartLengthResult"||reset.status!=="candidate") throw Error("No reset preview");
+          expect(reset.payload).toEqual(baseReply.payload);
+          await request(3,"preview",20,-5);
+          const next=result(3).find(msg=>msg.type==="lockedBezierStartLengthResult"&&msg.status==="candidate");
+          if(next?.type!=="lockedBezierStartLengthResult"||next.status!=="candidate") throw Error("No second preview");
+          geometry(next.payload,25+20*Math.cos(Math.PI/6)-5*Math.sin(Math.PI/6));
+          await request(4,"commit",0,0);
+          expect(result(4)).toEqual([expect.objectContaining({status:"noop"})]);
+          expect(patches).toEqual([]); expect(doc.getText()).toBe(source); return;
+        }
+        await request(2,"commit");
+        expect(result(2)).toEqual([expect.objectContaining({status:"candidate"}),expect.objectContaining({status:"committed"})]);
+        expect(patches).toHaveLength(1);
+        const changed=doc.getText();
+        expect(changed).not.toBe(source);
+        expect(changed.replace(/startLength: [^,]+,/,`startLength: ${initialLength},`)).toBe(source);
+        const after=await vi.waitFor(async()=>{const d=(await host.languageSemanticSnapshotFor(nativeDoc))?.compiled;
+          if(!d||!isLastGoodDslDocument(d)||d.spans.sourceMap.source!==changed) throw Error("Awaiting current graph");return d;});
+        const finalPayload=await rust.evaluateInput(projectVscodeMultiDocumentCanvasRuntime({graph:after.moduleRuntimeContext!.graph,compiled:after,graphRevision:graphRevision+1})!.preparedRustEvaluation.input);
+        expect([...evaluationPayloadToResult(finalPayload).preMutationGeometry!.values()].filter(g=>g.name==="Bend")).toEqual(expectedGeometry.slice(0,2));
+        expect([...evaluationPayloadToResult(finalPayload).computedGeometry.values()].filter(g=>["Follow","Connector","Caption"].includes(g.name))).toEqual(expectedGeometry.slice(2));
+        await undo(); expect(doc.getText()).toBe(source);
+      } finally { resume(); nativeProcess.dispose(); }
+    });
+  },30000);
+
   it.each(["valid","valid-ja","bad-reference","malformed","other-error","unsupported","formal"] as const)(
     "#2698 registered E1 diagnostic %s",async mode=>{
     const valid=mode==="valid"||mode==="valid-ja";

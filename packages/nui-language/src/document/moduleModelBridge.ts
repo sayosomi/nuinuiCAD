@@ -515,6 +515,36 @@ export const geometryDragSourceProofFor = (
   };
 };
 
+/** Exact authored scope for the ordinary locked-start Bézier gesture. The
+ * inverse of an editable-parameter test cannot prove an expression owner:
+ * missing or ambiguous owners are rejected here, as are omitted lengths. */
+export const lockedBezierStartLengthSourceProof = (compiled: CompiledDslDocument, element: CadElement) => {
+  if (element.type !== "bezierCurve" || !compiled.moduleRuntimeContext?.valid || !compiled.statementMap) return null;
+  const sourceMap = compiled.spans.sourceMap;
+  if (compiled.statementMap.sourceRevision !== sourceMap.sourceRevision) return null;
+  const owner = sourceOwnerForRuntimeElementId({ ...compiled, statementMap: compiled.statementMap }, element.id);
+  if (owner?.kind !== "moduleBody" || owner.source?.kind !== "root-current" ||
+      owner.sourceDocumentId !== compiled.moduleRuntimeContext.rootDocumentId) return null;
+  const source = compiled.statements[owner.sourceStatementIndex];
+  if (source?.kind !== "element" || source.sourceRevision !== sourceMap.sourceRevision) return null;
+  const attribute = (name: string) => {
+    const attrs = source.attrs.filter(attr => attr.key === name);
+    if (attrs.length !== 1 || attrs[0]!.physicalSpan?.sourceRevision !== sourceMap.sourceRevision) return null;
+    const site = singlePhysicalSegment(attrs[0]!.physicalSpan);
+    return site && sourceMap.source.slice(site.from, site.to) === attrs[0]!.value ? { attr: attrs[0]!, site } : null;
+  };
+  const angle = attribute("startAngle"), length = attribute("startLength");
+  if (!angle || !length || authoredNumericLiteralParts(angle.attr.value)) return null;
+  const literal = authoredNumericLiteralParts(length.attr.value);
+  if (!literal || !Number.isFinite(Number(literal.raw))) return null;
+  const binding = (compiled.materializedNumericBindings ?? []).filter(entry =>
+    entry.elementId === element.id && entry.binding.parameterKey === "startHandleAngleDeg");
+  if (binding.length !== 1 || binding[0]!.binding.typedExpression?.type?.kind !== "number") return null;
+  return { sourceStatementId: owner.sourceStatementId, sourceRevision: sourceMap.sourceRevision,
+    angle: angle.attr.value, length: length.attr.value, lengthValue: Number(literal.raw),
+    tokenFrom: length.site.from, tokenTo: length.site.from + literal.raw.length };
+};
+
 /** Serialize one resolved authored owner while preserving its source spans and
  * rejecting any change that cannot be represented as a safe statement edit. */
 export const serializeOwnedElement = (

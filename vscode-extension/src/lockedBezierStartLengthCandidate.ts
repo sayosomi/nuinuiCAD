@@ -1,0 +1,83 @@
+import {
+  buildModuleModelPatch, compileSameGraphSourceCandidate, isLastGoodDslDocument,
+  lockedBezierStartLengthSourceProof, applyLineSplices, type LastGoodDslDocument
+} from "@nuinuicad/nui-language/document";
+import type { EvaluationPayload } from "../../src/geometry/evaluationPayload";
+import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
+import { moveBezierHandleByDeltaInElements } from "../../src/model/elementDragTransforms";
+import { projectVscodeMultiDocumentCanvasRuntime } from "../../src/vscode/multiDocumentRuntimeTransport";
+
+/** Host-only candidate against the positively identified current authored
+ * length token and the current formal Rust result. It has no publication,
+ * diagnostic, copy, pick or source authority. */
+export function prepareLockedBezierStartLengthCandidate(input: {
+  compiled: LastGoodDslDocument;
+  rawSource: string;
+  graphRevision: number;
+  formal: EvaluationPayload;
+  elementId: string;
+  dx: number;
+  dy: number;
+}) {
+  const { compiled, rawSource, graphRevision, formal, elementId, dx, dy } = input;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || formal.errors.length ||
+      (formal.geometryValueErrors?.length ?? 0) || compiled.spans.sourceMap.source !== rawSource) return null;
+  const graph = compiled.moduleRuntimeContext?.graph;
+  if (!graph?.valid || graph.dependencyFingerprints.size === 0) return null;
+  const elements = compiled.document.elements;
+  const element = elements.find(item => item.id === elementId);
+  if (!element) return null;
+  const proof = lockedBezierStartLengthSourceProof(compiled, element);
+  if (!proof) return null;
+  const evaluation = evaluationPayloadToResult(formal);
+  const geometry = evaluation.preMutationGeometry?.get(elementId);
+  if (geometry?.kind !== "bezierCurve" || !Number.isFinite(geometry.startHandleAngleDeg) ||
+      !Number.isFinite(geometry.startHandleLength) || geometry.startHandleLength !== proof.lengthValue ||
+      !geometry.segments[0] || evaluation.geometryMutationExecutions?.some(execution => execution.targetElementIds.includes(elementId))) return null;
+  const affected = elements.flatMap(item => {
+    const owner = lockedBezierStartLengthSourceProof(compiled, item);
+    if (!owner || owner.sourceStatementId !== proof.sourceStatementId) return [];
+    const curve = evaluation.preMutationGeometry?.get(item.id);
+    return curve?.kind === "bezierCurve" ? [{ elementId: item.id, angle: curve.startHandleAngleDeg }] : [];
+  });
+  if (!affected.length || affected.some(item => !Number.isFinite(item.angle))) return null;
+  const nextElements = moveBezierHandleByDeltaInElements(elements, elementId, {
+    role: "start", dx, dy, angleLocked: true, baseEvaluation: evaluation
+  });
+  if (!nextElements) return { status: "noop" as const };
+  const patch = buildModuleModelPatch({ sourceText: rawSource, docText: rawSource, doc: compiled,
+    diagnostics: [], bindingIssueDiagnostics: [] }, { ...compiled.document, elements: nextElements });
+  if (patch.status === "noop") return { status: "noop" as const };
+  if (patch.status !== "ready" || patch.splices.length !== 1) return null;
+  const nextSource = applyLineSplices(rawSource, patch.splices);
+  // Whole-source proof: only the exact physical numeric token can differ.
+  const prefix = rawSource.slice(0, proof.tokenFrom), suffix = rawSource.slice(proof.tokenTo);
+  if (!nextSource.startsWith(prefix) || !nextSource.endsWith(suffix) || nextSource.length < prefix.length + suffix.length) return null;
+  const replacement = nextSource.slice(prefix.length, nextSource.length - suffix.length);
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(replacement) ||
+      !Number.isFinite(Number(replacement))) return null;
+  if (Number(replacement) === proof.lengthValue) return { status: "noop" as const };
+  const candidate = compileSameGraphSourceCandidate(nextSource, compiled);
+  if (!candidate || !isLastGoodDslDocument(candidate) || candidate.diagnostics.some(item => item.severity === "error") ||
+      candidate.moduleRuntimeContext?.graph.dependencyFingerprints !== graph.dependencyFingerprints) return null;
+  const projection = projectVscodeMultiDocumentCanvasRuntime({ graph: candidate.moduleRuntimeContext.graph,
+    compiled: candidate, graphRevision });
+  if (!projection?.preparedRustEvaluation.rustEligible || projection.evaluationOnly || projection.identityOnly) return null;
+  return { status: "ready" as const, sourceText: nextSource, splices: patch.splices, input: projection.preparedRustEvaluation.input, proof, expectedLength: Number(replacement), affected };
+}
+
+/** The changed source must still evaluate to the fixed pre-mutation angle in
+ * all currently materialized occurrences of this authored owner. For example
+ * a source-owned angle expression that itself depends on length cannot be
+ * kept fixed by moving only the length token. */
+export function lockedBezierStartLengthCandidateMatches(
+  candidate: Extract<NonNullable<ReturnType<typeof prepareLockedBezierStartLengthCandidate>>, { status: "ready" }>,
+  result: EvaluationPayload
+): boolean {
+  const geometry = new Map((result.preMutationGeometry ?? []).map(item => [item.elementId,item]));
+  return candidate.affected.every(item => {
+    const shape = geometry.get(item.elementId);
+    return shape?.kind === "bezierCurve" && shape.startHandleAngleDeg === item.angle &&
+      shape.startHandleLength === candidate.expectedLength;
+  });
+}
