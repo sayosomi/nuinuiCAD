@@ -9,6 +9,7 @@ import { rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import type { ParseDslResult } from "./dslTypes";
 import { projectUnassignedAuthoredStatements } from "./dslUnassignedReferenceProjection";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
+import type { DslReferencePickSourceAnchor, DslReferencePickTarget } from "./dslReferencePickQuery";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
@@ -26,6 +27,67 @@ export type ModuleStagePointDraft = {
   };
   predecessorStatementId?: string;
   pointOwnerIds: ReadonlySet<string>;
+};
+
+/** An occupied operand is not a new unassigned marker. Recover its exact cell
+ * from the already-proved fixed point of the existing Module stage draft. */
+export const occupiedModuleStagePointSlotAt = (
+  compiled: CompiledDslDocument, anchor: DslReferencePickSourceAnchor
+) => {
+  const draft = compiled.unassignedReferenceDraft;
+  const stage = draft?.moduleStagePoint;
+  const operation = stage?.operation;
+  const sourceMap = compiled.spans.sourceMap;
+  const namespace = compiled.sourceLexicalNamespace;
+  const statement = compiled.statements[anchor.statementIndex];
+  const graph = compiled.moduleRuntimeContext?.graph;
+  if (!stage || !operation || operation.kind === "extend" || draft?.rootStagePhase ||
+      stage.ownerStatementId !== anchor.statementId || !namespace ||
+      compiled.statementMap?.statementIdByStatementIndex?.get(anchor.statementIndex) !== anchor.statementId ||
+      namespace.scopeIndex.scopeOfStatement.get(anchor.statementIndex) !== anchor.scopeId ||
+      sourceMap.sourceRevision !== anchor.sourceRevision || graph?.rootSource.sourceRevision !== anchor.sourceRevision ||
+      graph.rootSource.normalizedSource !== sourceMap.source ||
+      statement?.kind !== "transformation" || statement.construction !== operation.kind) return null;
+  const layout = rootStageReferenceLayoutFor(operation.kind);
+  const ordinal = operation.fixedPoint.ordinal;
+  const label = layout?.pointParameters[ordinal];
+  const holeLabel = layout?.pointParameters[1 - ordinal];
+  const markers = compiled.graphUnassignedReferenceTargets;
+  const holes = markers?.get(anchor.statementIndex);
+  const hole = holes?.[0];
+  if (!label || !holeLabel || markers?.size !== 1 || holes?.length !== 1 ||
+      hole?.label !== holeLabel || hole.phase !== "stagePoint" || hole.role !== "geometry" ||
+      hole.geometryInterface !== "point" || hole.exampleInstanceIds?.length !== 1 ||
+      hole.exampleInstanceIds[0] !== stage.exampleInstanceId ||
+      hole.physicalSpan.sourceRevision !== anchor.sourceRevision ||
+      hole.physicalSpan.segments.length !== 1 ||
+      hole.physicalSpan.segments[0]?.from !== hole.range.from || hole.physicalSpan.segments[0]?.to !== hole.range.to ||
+      sourceMap.source.slice(hole.range.from, hole.range.to) !== "<?>") return null;
+  const attributes = statement.attrs.filter(item => item.key === label);
+  const attr = attributes[0];
+  const physical = attr?.physicalSpan;
+  const range = physical?.segments[0];
+  if (attributes.length !== 1 || !attr || !range || physical.sourceRevision !== anchor.sourceRevision ||
+      physical.segments.length !== 1 || range.from >= range.to ||
+      range.from < anchor.statementRange.from || range.to > anchor.statementRange.to ||
+      sourceMap.source.slice(range.from, range.to) !== attr.value ||
+      !stage.pointOwnerIds.has(operation.fixedPoint.ownerStatementId)) return null;
+  const parsed = parseDslSourceReference(attr.value);
+  if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
+      parsed.reference.postfix?.length) return null;
+  const resolved = resolveSourceLexicalPath(namespace, anchor.statementIndex, parsed.reference.path);
+  if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry" ||
+      resolved.declaration.statementId !== operation.fixedPoint.ownerStatementId) return null;
+  return { stage, operation, label, range, logicalSpan: { start: attr.valueStart, end: attr.valueEnd } };
+};
+
+export const occupiedModuleStagePointSlotForTarget = (
+  compiled: CompiledDslDocument, target: DslReferencePickTarget
+) => {
+  if (target.syntax === "transformationTarget" || target.multiplicity !== "single" ||
+      target.role !== "geometry" || target.expectedGeometryInterface !== "point") return null;
+  const slot = occupiedModuleStagePointSlotAt(compiled, target.sourceAnchor);
+  return slot && slot.range.from === target.range.from && slot.range.to === target.range.to ? slot : null;
 };
 
 export const projectModuleStagePointDraft = (

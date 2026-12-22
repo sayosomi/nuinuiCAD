@@ -4,7 +4,7 @@ import { dslLintCallsForTest, resetDslLintCallsForTest } from "../../packages/nu
 import "../../packages/nui-language/test-support/mockMultiDocumentSemanticOccurrenceIndex";
 import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/test-support/mockDslCompilerEntry";
 import { setSourceHoverWorkObserverForTest } from "../../packages/nui-language/test-support/observeSourceHoverWork";
-import { referencePickReferenceKey } from "../../src/vscode/referencePickProtocol";
+import { referencePickReferenceKey, type VscodeReferencePickConfirmedResult } from "../../src/vscode/referencePickProtocol";
 import { emptyEvaluationResult, evaluateElementsReference } from "../../src/geometry/evaluationEngine";
 import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
 import { referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
@@ -31104,13 +31104,15 @@ describe("#2565 registered Move to Another Group", () => {
             expect(options).toMatchObject({modal:true});
             expect(choice).toBe(japanese ? "順序の変更を確認して移動" : "Move with these order changes");
             if (japanese) {
-              expect(message).toBe("移動すると Travel が Rail・Pieces.Whole より奥になります。");
-              expect(detail).toMatch(/対象：One、Two/);
+              expect(message).toBe("確認した図形の形状・位置・寸法は変わりません。重なった部分の見た目や、クリック時に選ばれる図形が変わることがあります。");
+              expect(detail).toContain("Travel が Rail・Pieces.Whole より奥");
+              expect(detail.startsWith("影響する実体：One、Two")).toBe(true);
               expect((detail.match(/レイヤー：default/g) ?? [])).toHaveLength(1);
               expect(detail).toContain("縮尺・クリック位置");
               expect(detail).toContain("他ファイルからの実体は未確認");
             } else if(mixed) {
-              expect(message).toContain("Moving puts Travel behind");
+              expect(message).toContain("The checked figures keep their shapes, positions and dimensions.");
+              expect(message).toContain("a click may select a different figure");
               expect(detail).toContain("InkLine");
               expect(detail).toMatch(/Rail/);
               expect(detail).toMatch(/Layers:.*Guide/);
@@ -31120,12 +31122,13 @@ describe("#2565 registered Move to Another Group", () => {
               expect(detail).toContain("Instances: One");
               expect(detail).toContain("Instances: Two");
             } else if(sameNamed) {
-              expect(message).toContain("Between › Rail");
-              expect(message).toContain("BetweenOther › Rail");
-              expect(detail).toContain("Instances: One, Two");
+              expect(detail).toContain("Between › Rail");
+              expect(detail).toContain("BetweenOther › Rail");
+              expect(detail.startsWith("Affected instances: One, Two")).toBe(true);
             } else {
-              expect(message).toBe("Moving puts Travel behind Rail and Pieces.Whole.");
-              expect(detail).toMatch(/Instances:.*One.*Two/);
+              expect(message).toBe(formal ? "The checked figures keep their shapes, positions and dimensions. Overlapping areas in Canvas or formal outputs may look different, or a Canvas click may select a different figure." : "The checked figures keep their shapes, positions and dimensions. Overlapping areas may look different, or a click may select a different figure.");
+              expect(detail).toContain("Travel behind Rail and Pieces.Whole");
+              expect(detail).toMatch(/Affected instances:.*One.*Two/);
               expect((detail.match(/Layers: default/g) ?? [])).toHaveLength(1);
               expect(detail).toContain("zoom and click position");
               expect(detail).toContain("Other importing files not checked");
@@ -33366,7 +33369,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const src = savedStageSource(scope, op), values = savedStageValues(op);
 
     const start = [...src.matchAll(/<\?>/g)][order[0]!]!.index!;
-    await setupNative(src, start, "<?>", async ({ doc, editor, host, rust, run, replies, emit, patches, undo, acknowledge }) => {
+    await setupNative(src, start, "<?>", async ({ doc, editor, host, rust, run, replies, emit, patches, undo, acknowledge, pickListenerCount, waitForPickRetirement }) => {
       let expected = src, prev: number | undefined, stageId: string | undefined, ownerIds: Map<number, string> | undefined;
       const undos = [src], edits = [] as Array<{ from: number; to: number; text: string }>;
       const native = doc as unknown as vscode.TextDocument;
@@ -33415,6 +33418,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           } else expect(state.snapshot.formalOutput?.compiled?.document ?? null).toBeNull();
           expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(state.snapshot.graph.dependencyFingerprints);
         }
+        const idleListenerCount = pickListenerCount();
         await run();
         const req = await vi.waitFor(() => { const m = replies().findLast(x => x.type === "referencePickStartRequest"); if (!m?.graphSnapshot || m.requestId === prev) throw Error("No exact registered stage"); return m; }); prev = req.requestId;
         const result = req.graphSnapshot!.result;
@@ -33454,8 +33458,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const [base, pointKey] = values[ordinal]!.split("#");
         expect(result.candidateReferences).toContainEqual({ base, ...(pointKey ? { pointKey } : {}) });
         expect(result.candidateReferences.some(r => r.base.includes("Decoy") || r.base === "After" || r.base === "Dep")).toBe(false);
-        await emit(result); await emit({ ...result, status: "confirmed", resultKind: "geometry", references: [{ base, ...(pointKey ? { pointKey } : {}) }] });
-        edits.push({ from, to, text: values[ordinal]! }); await vi.waitFor(() => expect(patches).toEqual(edits));
+        await emit(result);
+        // A confirmed result starts the saved-graph/Rust verification
+        // asynchronously. Await this invocation's terminal receipt before
+        // asserting the exact edit or moving on to the next physical slot.
+        const retired = waitForPickRetirement(idleListenerCount);
+        await emit({ ...result, status: "confirmed", resultKind: "geometry", references: [{ base, ...(pointKey ? { pointKey } : {}) }] });
+        await retired;
+        edits.push({ from, to, text: values[ordinal]! });
+        expect(patches).toEqual(edits);
         expected = expected.slice(0, from) + values[ordinal] + expected.slice(to); expect(doc.getText()).toBe(expected); if (step < order.length - 1) undos.push(expected);
       }
       const c = await vi.waitFor(async () => { const s = await host.languageSemanticSnapshotFor(native); if (!s?.compiled || !isLastGoodDslDocument(s.compiled) || s.compiled.spans.sourceMap.source !== expected) throw Error("no complete stage"); return s.compiled; });
@@ -38654,6 +38665,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
     rust: ReturnType<typeof createRustStdioParityClient>;
     acknowledge: () => Promise<unknown>;
     undo: () => Promise<unknown>;
+    redo: () => Promise<unknown>;
   }) => Promise<R>, savedPath?: string) => {
     const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2b2-")));
     const root = savedPath ?? join(dir, "root.nui");
@@ -38679,6 +38691,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       mocks.showTextDocument.mockResolvedValue(editor);
       const patches: {from: number; to: number; text: string}[] = [];
       const undoStack:string[] = [];
+      const redoStack:string[] = [];
       editor.edit.mockImplementation(async (callback, options) => {
         expect(options).toEqual({ undoStopBefore: true, undoStopAfter: true });
         editor.editBuilder.replace.mockClear();
@@ -38687,6 +38700,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
         const [range, text] = editor.editBuilder.replace.mock.calls[0]!;
         const edit = { from: doc.offsetAt(range.start), to: doc.offsetAt(range.end), text };
         undoStack.push(doc.getText());
+        redoStack.length = 0;
         patches.push(edit);
         doc.setSourceText(doc.getText().slice(0, edit.from) + edit.text + doc.getText().slice(edit.to));
         doc.version++;
@@ -38694,9 +38708,11 @@ describe("#2570 S2b2 registered mutation contract", () => {
         return true;
       });
       mocks.executeCommand.mockImplementation(async name=>{
-        if(name!=="undo")return undefined;
-        const source=undoStack.pop();
+        if(name!=="undo" && name!=="redo")return undefined;
+        const fromStack=name==="undo"?undoStack:redoStack, toStack=name==="undo"?redoStack:undoStack;
+        const source=fromStack.pop();
         if(source===undefined)throw new Error("Missing actual committed transaction");
+        toStack.push(doc.getText());
         doc.setSourceText(source);
         doc.version++;
         emitDocumentChange(doc,1);
@@ -38753,6 +38769,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       if (!run) throw Error("Reference Pick was not registered");
       return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust,
         undo: async()=>vscode.commands.executeCommand("undo"),
+        redo: async()=>vscode.commands.executeCommand("redo"),
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
@@ -38910,6 +38927,231 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(patches).toEqual([]);
       }finally{mounted.unmount();viewport.remove();}
     });
+  },20000);
+
+  const occupiedModuleStageRows=[
+    {op:"move",fixed:"from",hole:"to",old:"Zero",other:"Shift",replacement:"Alt",start:4,end:14},
+    {op:"move",fixed:"to",hole:"from",old:"Shift",other:"Zero",replacement:"Alt",start:3,end:13},
+    {op:"mirrorMove",fixed:"axis1",hole:"axis2",old:"Axis0",other:"Axis1",replacement:"Axis2",start: -2,end:-12},
+    {op:"mirrorMove",fixed:"axis2",hole:"axis1",old:"Axis1",other:"Axis0",replacement:"Axis2",start:-2,end:-12}
+  ] as const;
+  it.each(occupiedModuleStageRows.flatMap(row=>["occupied","hole","complete","header",...(row.op==="mirrorMove"&&row.fixed==="axis1"?["cancel","stale-import","stale-source","wrong-kind","wrong-owner","noop","ambiguous","forged"]:[])].map(mode=>({row,mode}))))("#2902 occupied Module stage $row.op $row.fixed $mode",async({row,mode})=>{
+    const dir=realpathSync(await mkdtemp(join(tmpdir(),"nui-2902-")));
+    const root=join(dir,"root.nui"),library=join(dir,"library.nui");
+    const savedLibrary="nui 1\nexport module Public() {\npoint ExternalDatum = coordinate(x:20,y:20)\nexport { mark: ExternalDatum }\n}\n";
+    const a=row.op==="move"?["from","to"]:["axis1","axis2"];
+    const operation=row.op+" A("+a.map(key=>key+": "+(key===row.fixed?row.old:mode==="complete"||mode==="header"?row.other:"<?>")).join(", ")+")";
+    const raw=["nui 1",'import "./library.nui" as lib',"export module Ear() {","group outer {","group shape {",
+      "point Zero = coordinate(x:0,y:0)","point Shift = coordinate(x:3,y:0)","point PreShift = coordinate(x:2,y:0)","point Alt = coordinate(x:1,y:0)",
+      "point Axis0 = coordinate(x:0,y:-20)","point Axis1 = coordinate(x:0,y:15)","point Axis2 = coordinate(x:0,y:-10)",
+      "line A = segment(start:(0,0),end:(10,0))","move A(from: Zero, to: PreShift)","point Prior = offset(from:A#end,dx:0,dy:0)",
+      operation,"point During = offset(from:A#end,dx:0,dy:0)","reverse A()","point After = offset(from:A#start,dx:0,dy:0)","}","group sibling {",
+      "line A = segment(start:(0,20),end:(10,20))","reverse A()","point Kept = offset(from:A#end,dx:0,dy:0)","point "+row.replacement+" = coordinate(x:99,y:99)","}","}","}","example {","instance Demo = Ear()",...(mode==="ambiguous"?["instance Another = Ear()"]:[]),"instance Witness = lib::Public()","point ExternalWitness = offset(from: Witness.mark,dx:0,dy:0)","}"].join("\n");
+    const token=mode==="hole"?"<?>":mode==="header"?"A":row.old;
+    const from=raw.lastIndexOf(operation)+(mode==="header"?operation.indexOf(" A(")+1:operation.indexOf((mode==="hole"?row.hole:row.fixed)+": "+token)+(mode==="hole"?row.hole:row.fixed).length+2);
+    const to=from+token.length;
+    const caret=mode==="occupied"&&row.fixed==="from"?from:mode==="occupied"&&row.fixed==="to"?to:from+Math.floor(token.length/2);
+    let savedPending: string | undefined;
+    try{
+      await writeFile(root,raw); await writeFile(library,savedLibrary);
+      await setupNative(raw,"concrete-edge",token,async({run,replies,host,doc,editor,patches,rust,emit,undo,redo,acknowledge})=>{
+        const anchor=doc.positionAt(caret); Object.assign(editor.selection,{anchor,active:anchor,start:anchor,end:anchor,isEmpty:true});editor.selections=[editor.selection];
+        const native=doc as unknown as vscode.TextDocument;
+        const isDraft=mode!=="complete"&&mode!=="header";
+        const markerPos=raw.indexOf("<?>")+1;
+        const sem=isDraft?await host.unassignedReferencePickSemanticSnapshotFor(native,markerPos):await host.languageSemanticSnapshotFor(native);
+        if(mode==="ambiguous"){
+          expect(sem).toBeNull();
+          await run();
+          expect(replies().findLast(m=>m.type==="referencePickStartRequest")?.mode).not.toBe("target-bound");
+          expect(patches).toEqual([]);
+          return;
+        }
+        if(!sem)throw Error("missing authoritative compiler");
+        const compiled=sem.compiled;
+        const source={normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision};
+        const lang=await import("@nuinuicad/nui-language");
+        const resolution=lang.queryDslReferencePickTargetResolution({source,position:caret,semantic:{compiled,sourceRevision:source.sourceRevision}});
+        const auth=isDraft?await host.unassignedReferencePickSemanticSnapshotFor(native,caret):sem;
+        const stage=compiled.unassignedReferenceDraft?.moduleStagePoint;
+        const markers=[...compiled.graphUnassignedReferenceTargets?.values()??[]].flat();
+        const exe=compiled.unassignedReferenceDraft?.compiled??compiled;
+        if(!isLastGoodDslDocument(exe))throw Error("missing retained executable");
+        const ev=evaluationPayloadToResult(await rust.evaluate(exe.document.elements,buildEvaluationOptions({compiledDocument:exe,evaluationLimitIndex:undefined})));
+        expect(ev.errors).toEqual([]);
+        const coords=(name:string)=>[...ev.computedGeometry.values()].find(g=>g.name===name);
+        expect(coords("Prior")).toMatchObject({x:12,y:0});expect(coords("Kept")).toMatchObject({x:0,y:20});expect(coords("ExternalWitness")).toMatchObject({x:20,y:20});
+        const expectFormalWithheld = () => {
+          const current = host.diagnosticsStateFor(native);
+          if (current.status !== "current" || current.owner !== "multi-document") throw Error("missing formal output state");
+          expect(current.snapshot.formalOutput).toBeDefined();
+          expect(current.snapshot.formalOutput?.compiled?.unassignedReferenceDraft).toBeUndefined();
+          expect(current.snapshot.formalOutput?.compiled?.document?.elements.some(item => item.name === "A") ?? false).toBe(false);
+        };
+        if(isDraft){
+          expect(stage?.operation.kind).toBe(row.op);
+          expect(markers).toHaveLength(1);
+          expect(markers[0]?.label).toBe(row.hole);
+          expect(coords("After")).toBeUndefined();
+          expectFormalWithheld();
+        }
+        if(mode==="occupied") {
+          expect(resolution).toMatchObject({kind:"target",target:{range:{from,to},expectedGeometryInterface:"point",multiplicity:"single"}});
+          expect(auth).not.toBeNull();
+          for(const position of [from,from+Math.floor(token.length/2),to]){
+            expect(lang.queryDslReferencePickTarget({source,position,semantic:{compiled,sourceRevision:source.sourceRevision}}))
+              .toMatchObject({range:{from,to},role:"geometry",expectedGeometryInterface:"point",multiplicity:"single"});
+          }
+        }
+        await run();
+        const request=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m||m.mode!=="target-bound")throw Error("no bound request");return m;});
+        if(mode==="complete"||mode==="header"){expect(request.targetProof?.syntax).toBe("transformationTarget");expect(patches).toEqual([]);return;}
+        expect(request.targetProof).toMatchObject({range:{from,to},oldText:token,multiplicity:"single",expectedGeometryInterface:"point"});
+        expect(request.targetProof?.syntax).not.toBe("transformationTarget");
+        const frame=request.graphSnapshot!;
+        expect(frame).toBeDefined();
+        expect(frame.result.candidateReferences).toContainEqual({base:mode==="occupied"?row.replacement:row.other});
+        expect(frame.result.candidateReferences).not.toContainEqual({base:"ExternalWitness"});
+        if(mode==="hole"){
+          expect(frame.result.candidateReferences).toContainEqual({base:row.other});
+          await emit(frame.result);await emit({...frame.result,status:"canceled"});expect(patches).toEqual([]);return;
+        }
+        const replacement=mode==="noop"?row.old:row.replacement;
+        if(mode==="cancel"){
+          await emit(frame.result);await emit({...frame.result,status:"canceled"});await emit({...frame.result,status:"confirmed",resultKind:"geometry",references:[{base:replacement}]});expect(patches).toEqual([]);return;
+        }
+        if(mode==="stale-import"||mode==="stale-source"||mode==="wrong-kind"||mode==="wrong-owner"){
+          await emit(frame.result);
+          let expected=raw;
+          if(mode==="stale-import")await writeFile(library,savedLibrary+"\n// changed");
+          if(mode==="stale-source"){expected=raw+"\n// changed source";doc.setSourceText(expected);doc.version++;emitDocumentChange(doc,1);}
+          if(mode==="wrong-kind"||mode==="wrong-owner")expect(frame.result.candidateReferences).not.toContainEqual({base:mode==="wrong-kind"?"A":"ExternalWitness"});
+          await emit({...frame.result,status:"confirmed",resultKind:"geometry",references:[{base:mode.startsWith("stale")?replacement:mode==="wrong-kind"?"A":"ExternalWitness"}]});
+          expect(patches).toEqual([]);expect(doc.getText()).toBe(expected);return;
+        }
+        const validate=trackMock(vi.spyOn(host,"verifyUnassignedReferencePickCompletion"));
+        const ctx={source:frame.source,compiled,evaluation:ev,evaluationIsCurrent:false,graph:{rootDocumentId:frame.rootDocumentId,sourceRevision:frame.source.sourceRevision,graphRevision:frame.graphRevision,ready:true}};
+        const api={postMessage:trackMock(vi.fn())};
+        const mounted=renderHook(()=>useVSCodeReferencePickSession({api,currentContextFor:()=>ctx,currentReferencePickAuthorityFor:()=>({documentVersion:doc.version,hostDocumentUri:request.documentUri,normalizedSource:raw})}));
+        let result: VscodeReferencePickConfirmedResult | undefined;
+        try {
+          act(()=>window.dispatchEvent(new MessageEvent("message",{data:request})));
+          const session=mounted.result.current.session;
+          expect(session?.request.requestId).toBe(request.requestId);
+          expect(session?.draft.draftReferences).toEqual([{base:row.old}]);
+          const candidate=session!.candidates.find(c=>c.options.some(o=>o.reference.base===replacement))!;
+          const option=candidate.options.find(o=>o.reference.base===replacement)!;
+          const {referencePickHoverForCanvasOption}=await import("../../src/vscode/referencePickCanvasSession");
+          const hover=referencePickHoverForCanvasOption(candidate,option);
+          act(()=>mounted.result.current.setHover(hover));
+          act(()=>mounted.result.current.select(hover));
+          expect(mounted.result.current.session?.draft.draftReferences).toEqual([{base:replacement}]);
+          act(()=>mounted.result.current.confirm());
+          result=api.postMessage.mock.calls.map(([m])=>m).find(m=>m.status==="confirmed");
+          if(result?.resultKind!=="geometry")throw Error("missing geometry confirmation");
+          expect(result.references).toEqual([{base:replacement}]);expect(mounted.result.current.session).toBeNull();
+        }finally{mounted.unmount();}
+        await emit(frame.result);
+        if(mode==="forged"){
+          const orig=mocks.evaluateRust;
+          let evaluated=0;
+          let forged=false;
+          mocks.evaluateRust=async input=>{
+            const real=await rust.evaluateInput(input);
+            if(input.elements.some(item=>item.name==="Prior")&&!input.elements.some(item=>item.name==="During") && ++evaluated===2){
+              const prior=real.computedGeometry.find(item=>item.name==="Prior");
+              expect(prior).toMatchObject({kind:"point",x:12,y:0});
+              forged=true;
+              return {...real,computedGeometry:real.computedGeometry.map(item=>
+                item.name==="Prior"&&item.kind==="point"?{...item,x:item.x+1}:item)};
+            }
+            return real;
+          };
+          try{
+            await emit(result);
+            await vi.waitFor(()=>expect(validate.mock.calls.length).toBeGreaterThan(0));
+            expect(await validate.mock.results.at(-1)?.value).toBe(false);
+            expect(forged).toBe(true);
+            expect(patches).toEqual([]);
+            expect(doc.getText()).toBe(raw);
+          }finally{mocks.evaluateRust=orig;}
+          return;
+        }
+        await emit(result);
+        await vi.waitFor(()=>expect(validate.mock.calls.length).toBeGreaterThan(0));
+        expect(await validate.mock.results.at(-1)?.value).toBe(true);
+        if(mode==="noop"){
+          expect(patches).toEqual([]);
+          expect(doc.getText()).toBe(raw);
+          expect(mocks.executeCommand).not.toHaveBeenCalledWith("editor.action.insertSnippet",expect.anything());
+          return;
+        }
+        await vi.waitFor(()=>expect(patches).toEqual([{from,to,text:replacement}]));
+        expect(doc.getText()).toBe(raw.slice(0,from)+replacement+raw.slice(to));expect(doc.getText()).toContain(row.hole+": <?>");
+        await acknowledge();
+        const edited=await vi.waitFor(async()=>{const value=await host.unassignedReferencePickSemanticSnapshotFor(native,doc.getText().indexOf("<?>")+1);if(!value||value.documentVersion!==doc.version)throw Error("need exact edited authority");return value;});
+        expect(edited.compiled.unassignedReferenceDraft?.moduleStagePoint?.pointOwnerIds).toEqual(stage!.pointOwnerIds);
+        expectFormalWithheld();
+        const newExe=edited.compiled.unassignedReferenceDraft!.compiled;
+        if(!isLastGoodDslDocument(newExe))throw Error("missing edited executable");
+        const newEv=evaluationPayloadToResult(await rust.evaluate(newExe.document.elements,buildEvaluationOptions({compiledDocument:newExe,evaluationLimitIndex:undefined})));
+        expect(newEv.computedGeometry).toEqual(ev.computedGeometry);
+        expect(newEv.errors).toEqual([]);
+        const pendingText=doc.getText(), holeFrom=pendingText.indexOf("<?>");
+        if(row.op==="mirrorMove"&&row.fixed==="axis1")savedPending=pendingText;
+        const beginHole=async(previous=request.requestId)=>{
+          const cursor=doc.positionAt(holeFrom+1);Object.assign(editor.selection,{anchor:cursor,active:cursor,start:cursor,end:cursor,isEmpty:true});editor.selections=[editor.selection];
+          await run();
+          return vi.waitFor(()=>{const q=replies().findLast(x=>x.type==="referencePickStartRequest");if(!q?.graphSnapshot||q.requestId===previous||q.targetProof?.oldText!=="<?>")throw Error("no remaining hole");return q.graphSnapshot.result;});
+        };
+        let last=await beginHole();
+        if(row.op==="mirrorMove"){
+          let rejected=false;
+          const orig=mocks.evaluateRust;
+          mocks.evaluateRust=async input=>{const r=await rust.evaluateInput(input);if(input.elements.some(e=>e.name==="During")){expect(r.errors.length).toBeGreaterThan(0);rejected=true;}return r;};
+          try{
+            await emit(last);await emit({...last,status:"confirmed",resultKind:"geometry",references:[{base:replacement}]});
+            await vi.waitFor(()=>expect(rejected).toBe(true));expect(patches).toEqual([{from,to,text:replacement}]);expect(doc.getText()).toBe(pendingText);
+          }finally{mocks.evaluateRust=orig;}
+          last=await beginHole(last.requestId);
+        }
+        await emit(last);
+        await emit({...last,status:"confirmed",resultKind:"geometry",references:[{base:row.other}]});
+        await vi.waitFor(()=>expect(patches).toEqual([{from,to,text:replacement},{from:holeFrom,to:holeFrom+3,text:row.other}]));
+        const complete=await vi.waitFor(async()=>{const v=await host.languageSemanticSnapshotFor(native);if(!v||v.documentVersion!==doc.version||!isLastGoodDslDocument(v.compiled))throw Error("missing completed");return v.compiled;});
+        const final=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+        expect(final.errors).toEqual([]);
+        const fg=(name:string)=>[...final.computedGeometry.values()].find(g=>g.name===name);
+        expect(fg("During")).toMatchObject({x:row.end,y:0});expect(fg("After")).toMatchObject({x:row.end,y:0});
+        expect(fg("Prior")).toMatchObject({x:12,y:0});expect(fg("Kept")).toMatchObject({x:0,y:20});expect(fg("ExternalWitness")).toMatchObject({x:20,y:20});
+        const completedText=doc.getText();
+        await undo();expect(doc.getText()).toBe(pendingText);
+        await undo();expect(doc.getText()).toBe(raw);
+        await redo();expect(doc.getText()).toBe(pendingText);
+        await redo();expect(doc.getText()).toBe(completedText);
+        expect(patches).toHaveLength(2);
+      },root);
+      if(savedPending){
+        const saved= savedPending;
+        await writeFile(root,saved);
+        await setupNative(saved,"concrete-edge","<?>",async ({run,replies,doc,host,proof,emit,patches})=>{
+          expect(doc.getText()).toBe(saved);
+          const native=doc as unknown as vscode.TextDocument;
+          const current=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
+          expect(current?.compiled.unassignedReferenceDraft?.moduleStagePoint?.operation.kind).toBe(row.op);
+          await run();
+          const request=await vi.waitFor(()=>{
+            const item=replies().findLast(m=>m.type==="referencePickStartRequest");
+            if(!item?.graphSnapshot||item.targetProof?.oldText!=="<?>")throw Error("missing reopened hole");
+            return item.graphSnapshot.result;
+          });
+          await emit(request);
+          await emit({...request,status:"confirmed",resultKind:"geometry",references:[{base:row.other}]});
+          await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:row.other}]));
+          expect(doc.getText()).toBe(saved.replace("<?>",row.other));
+        },root);
+      }
+    }finally{await rm(dir,{recursive:true,force:true});}
   },20000);
 
   it.each([["module::Rail", 0, false], ["Rail", 8, false], ["module::Rail", 0, true]] as const)(
