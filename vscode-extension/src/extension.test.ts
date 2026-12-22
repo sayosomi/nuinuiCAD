@@ -1252,7 +1252,7 @@ const waitForRegisteredSourceDiagnostics=(
       if(current.documentVersion!==version)return;
       if(current.status==="unavailable"){fail("Exact Source graph unavailable");return;}
       if(current.status!=="current")return;
-      if(current.owner==="multi-document"&&current.snapshot.graph.rootSource.normalizedSource!==expected){
+      if(current.owner==="multi-document"&&current.snapshot.graph.rootSource.normalizedSource!==expected.replace(/\r\n/g,"\n")){
         fail("Current graph did not own exact Source");return;
       }
       finish();resolve(current);
