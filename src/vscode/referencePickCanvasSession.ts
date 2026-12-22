@@ -664,6 +664,10 @@ export const startVscodeReferencePickCanvasSession = ({
   const moduleAnglePointOwners = authoringDraft && candidateTarget.sourceAnchor.statementId ===
     compiled.unassignedReferenceDraft?.missingScalarGeometryOwnerStatementId
     ? compiled.unassignedReferenceDraft?.moduleAnglePointOwners : undefined;
+  const bezierAngleDraft = authoringDraft ? compiled.unassignedReferenceDraft?.moduleBezierAngle : undefined;
+  const moduleMeasurementPointOwners = moduleAnglePointOwners ??
+    (bezierAngleDraft?.proof.ownerStatementId === candidateTarget.sourceAnchor.statementId
+      ? bezierAngleDraft.pointOwnerIds : undefined);
   const pathSlot = exactMarkedSlot?.examplePathDistance;
   const fixed = new Map<number, NonNullable<ReturnType<typeof candidateEvaluation.computedGeometry.get>>>();
   if (graphDraft && pathSlot) {
@@ -741,9 +745,9 @@ export const startVscodeReferencePickCanvasSession = ({
       }
       if (!exampleInstances) return [candidate];
       const localOccurrence = referencePickDraftExampleOccurrenceMatches(graphDraft, candidate.elementId, exampleInstances);
-      if (moduleAnglePointOwners) {
+      if (moduleMeasurementPointOwners) {
         const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
-        if (!localOccurrence || !origin || !moduleAnglePointOwners.has(origin.sourceStatementId)) return [];
+        if (!localOccurrence || !origin || !moduleMeasurementPointOwners.has(origin.sourceStatementId)) return [];
         const options = candidate.options.filter(({ reference }) => reference.pointKey === undefined &&
           reference.occurrenceIndex === undefined && !reference.authoredMember && isUnassignedScalarGeometryName(reference.base));
         return options.length ? [{ ...candidate, options }] : [];
@@ -853,7 +857,7 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = stageSlot || moduleStage || exactMarkedSlot?.ordinaryExampleCandidatesOnly || exactMarkedSlot?.coordinateDistanceFixedPointId ||
+  const browsable = stageSlot || moduleStage || exactMarkedSlot?.moduleBezierAngle || exactMarkedSlot?.ordinaryExampleCandidatesOnly || exactMarkedSlot?.coordinateDistanceFixedPointId ||
     temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates :
     referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);

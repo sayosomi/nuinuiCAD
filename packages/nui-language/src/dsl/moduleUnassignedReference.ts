@@ -1,6 +1,6 @@
 import { authoredRecordImportsForAnalysis, documentRecordTypeIdentity } from "./recordSemanticAnalysis";
 import { scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
-import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
+import { moduleAngleMarkerFor, moduleAnglePointOwnerFor } from "./moduleAngleUnassignedReference";
 import { scalarTypesEqual } from "../scalars/types";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { parseDslSourceReference } from "./dslReferenceTokens";
@@ -18,6 +18,14 @@ type ExampleDistanceOwner = {
   fixedOperandStatementIds: Readonly<Record<number, string>>;
 };
 
+export type ModuleBezierAngleProof = {
+  ownerStatementId: string;
+  definitionId: string;
+  parameterKey: "startHandleAngleDeg" | "endHandleAngleDeg";
+  fixedPointIds: Readonly<Partial<Record<number, string>>>;
+  allowedPointIds: readonly string[];
+};
+
 export type GraphUnassignedReferenceTarget = {
   label: string;
   logicalSpan: DslModuleArgument["valueSpan"];
@@ -27,7 +35,7 @@ export type GraphUnassignedReferenceTarget = {
   range: { from: number; to: number };
   phase?: "stageHeader" | "stagePoint";
   stageOrdinal?: number;
-  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver" | "coordinateReceiver" | "coordinateAngle" | "coordinateDistance"; name?: string };
+  structuredSlot?: { index: number; field?: "point" | "source" | "left" | "right" | "lengthReceiver" | "coordinateReceiver" | "coordinateAngle" | "coordinateDistance" | "bezierAngle"; name?: string };
   exampleInstanceIds?: readonly string[];
   /** The Source slot is owned by this top-level Example, not by an instantiated Module body. */
   authoredExampleStatementId?: string;
@@ -45,6 +53,7 @@ export type GraphUnassignedReferenceTarget = {
   coordinateAngleFixedPointId?: string;
   /** Whole coordinate-distance axis, scoped to ordinary points in the same authored owner. */
   coordinateDistanceFixedPointId?: string;
+  moduleBezierAngle?: ModuleBezierAngleProof;
 };
 
 /**
@@ -173,6 +182,76 @@ const sharedTextAnchorExampleIds = (
   return hasLiteralTextAnchorMarker(statement) ? directIds : null;
 };
 
+/** A whole angle call in a private Bézier field, in one exact static Group
+ * occurrence. This is deliberately not a general scalar-expression marker. */
+const moduleBezierAngleTargets = (
+  authored: ParseDslResult, context: ModuleRuntimeContext, root: ModuleRuntimeDocument,
+  statement: Extract<DslStatement, { kind: "element" }>, index: number, directIds: readonly string[]
+): GraphUnassignedReferenceTarget[] => {
+  const marker = UNASSIGNED_GEOMETRY_REFERENCE_TOKEN;
+  const fields = statement.attrs.filter(a => (a.key === "startAngle" || a.key === "endAngle") && a.value.includes(marker));
+  const field = fields[0];
+  if (statement.category !== "curve" || statement.construction !== "bezier" || statement.extractPart ||
+      !statement.nameSpan || fields.length !== 1 || !field || !/^angle\s*\(/u.test(field.value) ||
+      statement.attrs.filter(a => a.key === field.key).length !== 1 ||
+      statement.attrs.some(a => a !== field && a.value.includes(marker)) ||
+      directIds.length !== 1) return [];
+  const owner = authoredReferenceSlotOwnerFor(authored.statements, statement);
+  if (owner?.kind !== "module") return [];
+  let enclosing = statement.enclosing;
+  let depth = 0;
+  while (enclosing && enclosing.statementIndex !== owner.definitionIndex) {
+    const group = authored.statements[enclosing.statementIndex];
+    if (enclosing.branch !== "then" || group?.kind !== "group" || ++depth > 2) return [];
+    enclosing = group.enclosing;
+  }
+  if (!depth || enclosing?.branch !== "then") return [];
+  const definitionId = root.statementIdByStatementIndex.get(owner.definitionIndex);
+  const ownerStatementId = root.statementIdByStatementIndex.get(index);
+  const definition = definitionId && root.moduleSemanticAnalysis.definitionsByStatementId.get(definitionId);
+  if (!definitionId || !ownerStatementId || !definition ||
+      definition.identity?.documentId !== root.documentId || definition.identity.localIdentity !== definitionId ||
+      !definition.bodyStatementIds.includes(ownerStatementId)) return [];
+  const calls = callsOfDefinition(context, definitionId);
+  const call = calls[0];
+  const boundary = provenRootExampleBoundary(authored);
+  const instance = call && authored.statements[call.statementIndex];
+  if (!boundary || calls.length !== 1 || !call || call.statementId !== directIds[0] ||
+      call.calleeResolution !== "resolved" || call.identity?.documentId !== root.documentId ||
+      call.identity.localIdentity !== call.statementId || root.statementIdByStatementIndex.get(call.statementIndex) !== call.statementId ||
+      instance?.kind !== "moduleInstance" || instance.enclosing?.branch !== "then" ||
+      instance.enclosing.statementIndex !== boundary.openerIndex) return [];
+  const operands = scanUnassignedScalarGeometryCall(field.value);
+  if (!operands || operands.length !== 2 || operands.some(o => o.geometryInterface !== "point")) return [];
+  const pointOwners = moduleAnglePointOwnerFor(authored, root, index, definition.bodyStatementIds, true);
+  if (!pointOwners) return [];
+  const fixedPointIds: Partial<Record<number, string>> = {};
+  const markers: DslStructuredReferenceMarker[] = [];
+  const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if (!logical) return [];
+  for (const { arg, ordinal } of operands) {
+    if (arg.value !== marker) {
+      const parsed = parseDslSourceReference(arg.value);
+      if (parsed.kind !== "valid" || parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null ||
+          parsed.reference.postfix?.length) return [];
+      const id = pointOwners.exactPoint(parsed.reference.path);
+      if (!id) return [];
+      fixedPointIds[ordinal] = id;
+      continue;
+    }
+    const span = { start: field.valueStart + arg.valueSpan.start, end: field.valueStart + arg.valueSpan.end };
+    const physicalSpan = physicalSpanForLogicalRange(authored.sourceMap, logical, span);
+    if (!physicalSpan) return [];
+    markers.push({ field: "bezierAngle", index: ordinal, geometryInterface: "point", span, physicalSpan });
+  }
+  if (!markers.length) return [];
+  const { allowedPointIds } = pointOwners;
+  const proof: ModuleBezierAngleProof = { ownerStatementId, definitionId, fixedPointIds, allowedPointIds,
+    parameterKey: field.key === "startAngle" ? "startHandleAngleDeg" : "endHandleAngleDeg" };
+  const targets = structuredGraphTargets(authored, field.key, markers, directIds);
+  return targets.length === markers.length ? targets.map(slot => ({ ...slot, moduleBezierAngle: proof })) : [];
+};
+
 /** Resolve private authored drawable slots for an exact same-file Example.
  * Only ordinary geometry slots can also use a unique static Group occurrence. */
 export const resolveExampleModuleUnassignedReferences = (
@@ -185,6 +264,10 @@ export const resolveExampleModuleUnassignedReferences = (
       statement?.kind !== "element" || statement.exported || root.statements[statementIndex] !== statement) return [];
   const statementId = root.statementIdByStatementIndex.get(statementIndex);
   const directIds = statementId ? exampleInstancesForBodyStatement(authored, root, statement, statementId) : [];
+  if (statement.category === "curve" && statement.construction === "bezier" &&
+      statement.attrs.some(a => (a.key === "startAngle" || a.key === "endAngle") && a.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) {
+    return moduleBezierAngleTargets(authored, context, root, statement, statementIndex, directIds);
+  }
   const text = isPrivateTextLabel(statement);
   const exampleInstanceIds = directIds.length || text || !statementId ? directIds
     : exampleInstancesForBodyStatement(authored, root, statement, statementId, undefined, "unique-grouped");

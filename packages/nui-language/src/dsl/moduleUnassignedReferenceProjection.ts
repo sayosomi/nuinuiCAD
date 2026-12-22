@@ -238,6 +238,12 @@ export const projectGraphUnassignedReferenceDraft = (
   const markerRanges: { from: number; to: number; allowsScalarMarkerDiagnostic: boolean }[] = [];
   let sharedTextAnchor = false;
   let moduleAngle: ReturnType<typeof moduleAngleMarkerFor>;
+  const allTargets = [...targets.values()].flat();
+  const bezierSlots = allTargets.filter(slot => slot.moduleBezierAngle);
+  const bezierProof = bezierSlots[0]?.moduleBezierAngle;
+  if (bezierProof && (targets.size !== 1 || bezierSlots.length !== allTargets.length ||
+      bezierSlots.length > 2 || new Set(bezierSlots.map(slot => slot.structuredSlot?.index)).size !== bezierSlots.length ||
+      bezierSlots.some(slot => slot.moduleBezierAngle !== bezierProof))) return;
   let solePointMarker: { index: number; marker: GraphUnassignedReferenceTarget } | undefined;
   for (const [index, statement] of authored.statements.entries()) {
     if (statement.kind !== "moduleInstance" && statement.kind !== "element" && statement.kind !== "extract" &&
@@ -270,7 +276,7 @@ export const projectGraphUnassignedReferenceDraft = (
         }
       }
       markerRanges.push(...markers.map(marker => ({ ...marker.range,
-        allowsScalarMarkerDiagnostic: !!angle || !!marker.examplePathDistance || !!marker.exampleDistance || marker.structuredSlot?.field === "lengthReceiver" ||
+        allowsScalarMarkerDiagnostic: !!marker.moduleBezierAngle || !!angle || !!marker.examplePathDistance || !!marker.exampleDistance || marker.structuredSlot?.field === "lengthReceiver" ||
           (marker.structuredSlot?.field === "coordinateReceiver" || marker.structuredSlot?.field === "coordinateAngle" || marker.structuredSlot?.field === "coordinateDistance") })));
     }
   }
@@ -364,6 +370,7 @@ export const projectGraphUnassignedReferenceDraft = (
         !root.moduleSemanticAnalysis.definitionsByStatementId.get(moduleAngle.definitionId)?.bodyStatementIds.includes(id)) return;
     return id;
   })();
+  if (bezierProof && moduleAngle) return;
   if (!seeds.size || (moduleAngle && (seeds.size !== 1 || markerRanges.length !== 1) && !mixedOrdinaryId) ||
       authored.unassignedReferenceStatementIndexes?.some(index => {
     const id = oldIds.get(index);
@@ -378,7 +385,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const scalarClosure = seeds.size === 1 && markerRanges.length === 1 && solePointMarker
     ? scalarClosureForModuleSegment(authored, root, solePointMarker.index, solePointMarker.marker) : null;
   const lengthClosure = scalarClosure?.kind === "length" ? scalarClosure : null;
-  const includeAdditionalConsumers = Boolean(moduleAngle || lengthClosure);
+  const includeAdditionalConsumers = Boolean(moduleAngle || lengthClosure || bezierProof);
   const moduleEdges = importedUnassignedModuleGeometryEdges(context, includeAdditionalConsumers);
   if (!moduleEdges) return;
   const consumers = new Map<string, Set<string>>();
@@ -391,7 +398,7 @@ export const projectGraphUnassignedReferenceDraft = (
     if (exportDocumentId === context.rootDocumentId) link(exportStatementId, consumerId);
   }
   const authoredEdges = authoredGeometryEdges(context);
-  const scalarDefinitionId = moduleAngle?.definitionId ?? scalarClosure?.definitionId;
+  const scalarDefinitionId = moduleAngle?.definitionId ?? scalarClosure?.definitionId ?? bezierProof?.definitionId;
   const scalarEdges = scalarDefinitionId ? authoredModuleScalarEdges(root, scalarDefinitionId, includeAdditionalConsumers) : [];
   if (scalarClosure && !scalarEdges.some(edge => edge.consumer === scalarClosure.readerId &&
       edge.producer === scalarClosure.railId)) return;
@@ -572,6 +579,9 @@ export const projectGraphUnassignedReferenceDraft = (
         hasDraftDependencyCycle(excluded, consumers)) return;
   }
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
+  if (bezierProof && (Object.values(bezierProof.fixedPointIds).some(id => id && excluded.has(id)) ||
+      authoredEdges.some(edge => edge.readsOwnFinalGeometry && excluded.has(edge.consumer)) ||
+      hasDraftDependencyCycle(excluded, consumers))) return;
   if ([...targets.values()].some(slots => slots.some(slot =>
       slot.coordinateDistanceFixedPointId && excluded.has(slot.coordinateDistanceFixedPointId)))) return;
   const indexById = root.statementMap.statementIndexByStatementId;
@@ -740,5 +750,8 @@ export const projectGraphUnassignedReferenceDraft = (
     return { compiled: projected, excludedStatementIds: excluded, missingScalarGeometryOwnerStatementId: distanceOwnerId,
       missingScalarGeometryBindingId: distanceBindingId };
   }
+  if (bezierProof) return { compiled: projected, excludedStatementIds: excluded, moduleBezierAngle: {
+    proof: bezierProof, pointOwnerIds: new Set(bezierProof.allowedPointIds.filter(id => !excluded.has(id)))
+  } };
   return { compiled: projected, excludedStatementIds: excluded };
 };
