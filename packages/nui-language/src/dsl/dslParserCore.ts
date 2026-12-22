@@ -1277,7 +1277,7 @@ const applyBlockStructure = (
         const reference = unassignedReferenceForOrdinaryArgument(statement, attr);
         if (reference) { attr.unassignedReference = reference; marked = true; }
         if (!logical || exampleArgument) continue;
-        const markers = structuredReferenceMarkersFor(statement, attr, span => physicalSpanForLogicalRange(sourceMap, logical, span));
+        const markers = structuredReferenceMarkersFor(logical.logicalText, statement, attr, span => physicalSpanForLogicalRange(sourceMap, logical, span));
         if (markers) { attr.structuredReferenceMarkers = markers; marked = true; }
       }
       if (marked) unassignedReferenceStatementIndexes.push(index);

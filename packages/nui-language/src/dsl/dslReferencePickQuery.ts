@@ -4,6 +4,7 @@ import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParam
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { referencePickStatementIdentityAt } from "./sourceOwnership";
 export { referencePickStatementIdentityAt } from "./sourceOwnership";
+import { structuredMarkersMatch, structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
 import type { StatementIdentity } from "../document/statementIdentity";
 import { getBuiltinFunctionDefinition, type BuiltinParameterType } from "../scalars/builtinFunctions";
@@ -41,7 +42,7 @@ import { occupiedModuleStagePointSlotAt } from "./moduleStagePointUnassignedRefe
 import { stageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import { sameStageMarkerSource, stageReferenceSourceForAnchor, completedStagePointSourceForAnchor } from "./dslStageReferenceSource";
 import { generatedReferenceSourceForAnchor, generatedMarkerSetMatches, sameGeneratedMarkerSource } from "./dslGeneratedReferenceSource";
-import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
+import { parseDslSourceReferenceAt, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN } from "./dslReferenceTokens";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
 
@@ -162,6 +163,7 @@ type StatementReference = { statement: LogicalStatement; statementIndex: number 
 
 type ReferencePickQueryCache = {
   statementsOnLine: readonly StatementReference[];
+  memberChecks: Map<number, boolean>;
   anchors: WeakMap<LogicalStatement, DslReferencePickSourceAnchor | null>;
 };
 
@@ -1210,6 +1212,19 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  const table = compiled.graphUnassignedReferenceTargets;
+  if (authored?.kind === "element" && authored.attrs.some(attr => attr.value.startsWith("[") &&
+      (attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) || attr.structuredReferenceMarkers?.length ||
+        table?.get(anchor.statementIndex)?.some(slot => slot.label === attr.key)))) {
+    const valid = queryCache?.memberChecks.get(anchor.statementIndex) ??
+      structuredMarkersMatch(authored, exact.statement, map,
+        table || compiled.moduleRuntimeContext ? table?.get(anchor.statementIndex) ?? [] : undefined);
+    queryCache?.memberChecks.set(anchor.statementIndex, valid);
+    if (!valid) {
+      noteUnsupportedAuthoredOperand?.();
+      return null;
+    }
+  }
   if (authored?.kind === "extract") {
     const markers = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex);
     if (markers?.length) {
@@ -1386,6 +1401,13 @@ const targetCandidateAt = (
   const knot = bezierKnotAuthoringAt(exact.statement.logicalText, exact.logicalPosition);
   if (knot?.kind === "value" && knot.field === "point") {
     const span = knot.span.start === knot.span.end ? { start: exact.logicalPosition, end: exact.logicalPosition } : knot.span;
+    // Keep the tolerant scanner for unfinished input. For a complete array
+    // the canonical geometry member must agree with the caret projection.
+    const aggregate = authored?.kind === "element" && authored.payloadSpans.intermediates;
+    if (authored?.kind === "element" && aggregate && span.start < span.end) {
+      const members = structuredReferenceSource(authored, "intermediates", exact.statement.logicalText, aggregate);
+      if (members && !members.entries.some(({ leaf }) => leaf.start === span.start && leaf.end === span.end)) return null;
+    }
     const range = physicalRangeForLogical(exact, span, position);
     const region = physicalRangeForLogical(exact, knot.rawSpan, position);
     if (range && region) return { target: targetFromExpectation(anchor, { expectedGeometryInterface: "point", role: "geometry", multiplicity: "single" }, range), region };
@@ -1662,6 +1684,7 @@ export const queryDslReferencePickTargetResolution = ({
   );
   const queryCache: ReferencePickQueryCache = {
     statementsOnLine,
+    memberChecks: new Map(),
     anchors: new WeakMap()
   };
   let unsupportedOperand = false;
