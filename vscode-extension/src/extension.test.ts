@@ -1233,6 +1233,36 @@ const extractModuleHostFor = () => {
   return host;
 };
 
+/** Wait for the registered Host's actual exact-version diagnostics
+ * publication, not a timer around an asynchronous graph query. */
+const waitForRegisteredSourceDiagnostics=(
+  host:VscodeMultiDocumentHost,doc:TestDocument,expected=doc.getText()
+)=>{
+  const native=doc as unknown as vscode.TextDocument,version=doc.version,uri=native.uri.toString();
+  return new Promise<Extract<VscodeMultiDocumentDiagnosticsState,{status:"current"}>>((resolve,reject)=>{
+    let settled=false;
+    const finish=()=>{settled=true;subscription.dispose();};
+    const fail=(message:string)=>{if(!settled){finish();reject(Error(message));}};
+    const observe=()=>{
+      if(settled)return;
+      if(doc.version!==version||doc.getText()!==expected||native.uri.toString()!==uri){
+        fail("Source changed before exact graph publication");return;
+      }
+      const current=host.diagnosticsStateFor(native);
+      if(current.documentVersion!==version)return;
+      if(current.status==="unavailable"){fail("Exact Source graph unavailable");return;}
+      if(current.status!=="current")return;
+      if(current.owner==="multi-document"&&current.snapshot.graph.rootSource.normalizedSource!==expected){
+        fail("Current graph did not own exact Source");return;
+      }
+      finish();resolve(current);
+    };
+    const subscription=host.onDiagnosticsChanged(changed=>{if(changed===uri)observe();});
+    onTestFinished(()=>fail("Test ended before exact Source graph publication"));
+    observe();
+  });
+};
+
 const setup = (
   benchmark = false,
   activeEditor: TestEditor | null = editorFor(),
@@ -39438,6 +39468,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
     acknowledge: () => Promise<unknown>;
     undo: () => Promise<unknown>;
     redo: () => Promise<unknown>;
+    pickListenerCount:()=>number;
+    waitForPickRetirement:(idle:number)=>Promise<void>;
   }) => Promise<R>, savedPath?: string) => {
     const dir = realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2b2-")));
     const root = savedPath ?? join(dir, "root.nui");
@@ -39494,54 +39526,32 @@ describe("#2570 S2b2 registered mutation contract", () => {
       canvas.webview.postMessage.mockResolvedValue(true);
       const receive = messageHandlerFor(canvas);
       const listeners = new Set<(message: unknown) => unknown>();
+      const retirements=new Map<(message:unknown)=>unknown,()=>void>();
       canvas.webview.onDidReceiveMessage.mockImplementation(listener => {
         listeners.add(listener);
-        return { dispose: () => listeners.delete(listener) };
+        return { dispose: () => {
+          listeners.delete(listener);
+          const retired=retirements.get(listener);retirements.delete(listener);retired?.();
+        } };
       });
+      const waitForPickRetirement=(idle:number)=>{
+        expect(listeners.size).toBe(idle+1);
+        const listener=[...listeners].at(-1)!;
+        onTestFinished(()=>{retirements.delete(listener);});
+        return new Promise<void>(resolve=>retirements.set(listener,resolve));
+      };
       const emit = async (data: unknown) => {
         for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
       };
       const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
-      // Observe settlement of this exact Source, including asynchronous saved
-      // dependency reads and formal-output preparation, before acknowledging it.
-      const sourceVersion = doc.version;
-      const sourceUri = doc.uri.toString();
-      const sourceText = doc.getText();
-      let diagnosticsSubscription: vscode.Disposable | undefined;
-      let stopWaiting: (() => void) | undefined;
-      onTestFinished(() => stopWaiting?.());
-      try {
-        const ready = new Promise<void>((resolve, reject) => {
-          stopWaiting = () => {
-            diagnosticsSubscription?.dispose();
-            diagnosticsSubscription = undefined;
-            reject(new Error("Registered mutation fixture finished before diagnostics settled"));
-          };
-          const observe = () => {
-            const state = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
-            if (doc.version !== sourceVersion || doc.uri.toString() !== sourceUri || doc.getText() !== sourceText) {
-              reject(new Error("Registered mutation fixture Source changed before diagnostics settled"));
-            } else if (state.documentVersion === sourceVersion) {
-              if (state.status === "current") resolve();
-              if (state.status === "unavailable") reject(new Error("Registered mutation fixture diagnostics are unavailable"));
-            }
-          };
-          diagnosticsSubscription = host.onDiagnosticsChanged(uri => {
-            if (uri === sourceUri) observe();
-          });
-          observe();
-        });
-        await Promise.all([ready, receive({ type: "webviewReady" })]);
-      } finally {
-        diagnosticsSubscription?.dispose();
-        stopWaiting = undefined;
-      }
+      await Promise.all([waitForRegisteredSourceDiagnostics(host,doc),receive({type:"webviewReady"})]);
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
       return await action({ run, replies, proof: { from, to }, doc, editor, emit, patches, host, rust,
         undo: async()=>vscode.commands.executeCommand("undo"),
         redo: async()=>vscode.commands.executeCommand("redo"),
+        pickListenerCount:()=>listeners.size,waitForPickRetirement,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
@@ -40001,7 +40011,7 @@ describe("#2570 S2b2 registered mutation contract", () => {
       await writeFile(library, savedLibrary);
       const full = raw.replace("<?>", fill);
       await writeFile(root, raw);
-      await setupNative(raw, "concrete-edge", "<?>", async ({run, replies, patches, doc, host, proof, emit, rust, acknowledge, undo}) => {
+      await setupNative(raw, "concrete-edge", "<?>", async ({run, replies, patches, doc, host, proof, emit, rust, acknowledge, undo,pickListenerCount,waitForPickRetirement}) => {
         const nativeDoc = doc as unknown as vscode.TextDocument;
         const currentDraft = () => host.unassignedReferencePickSemanticSnapshotFor(nativeDoc, proof.to);
         const draft = await currentDraft();
@@ -40030,8 +40040,9 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(current.snapshot.formalOutput?.compiled?.document?.elements.some(item=>item.name==="A") ?? false).toBe(false);
         expect(draft?.compiled.graphUnassignedReferenceTargets?.values().next().value?.[0]?.label).toBe(label);
 
+        let idleListenerCount:number;
         const begin = async (previous?: number) => {
-          await run();
+          idleListenerCount=pickListenerCount();await run();
           return vi.waitFor(() => {
             const latest = replies().findLast(message => message.type === "referencePickStartRequest" && message.mode === "target-bound");
             if (latest?.type !== "referencePickStartRequest" || !latest.graphSnapshot || latest.requestId === previous) throw Error("No exact target-bound request");
@@ -40043,7 +40054,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
         expect(canceled.candidateReferences).toContainEqual({base:fill});
         expect(canceled.candidateReferences.some(ref=>/^(?:During|After|External)/.test(ref.base))).toBe(false);
         await emit(canceled);
-        await emit({...canceled,status:"canceled"});
+        const cancelRetired=waitForPickRetirement(idleListenerCount!);
+        await emit({...canceled,status:"canceled"});await cancelRetired;
         await emit({...canceled,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
         expect(patches).toEqual([]);
         const rejected = await begin(canceled.requestId);
@@ -40062,7 +40074,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
             return result;
           };
         } else expect(rejected.candidateReferences).not.toContainEqual({base:bad});
-        await emit({...rejected,status:"confirmed",resultKind:"geometry",references:[{base:bad}]});
+        const rejectRetired=waitForPickRetirement(idleListenerCount!);
+        await emit({...rejected,status:"confirmed",resultKind:"geometry",references:[{base:bad}]});await rejectRetired;
         if (label.startsWith("axis")) {
           await vi.waitFor(()=>expect(rejectedAxisInRust).toBe(true));
           await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(beforeRejected));
@@ -40086,7 +40099,8 @@ describe("#2570 S2b2 registered mutation contract", () => {
             return {...result, computedGeometry:result.computedGeometry.filter(item=>item.elementId!==affected.id)};
           };
           const beforeOmitted = mocks.showErrorMessage.mock.calls.length;
-          await emit({...omitted,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
+          const omitRetired=waitForPickRetirement(idleListenerCount!);
+          await emit({...omitted,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});await omitRetired;
           await vi.waitFor(()=>expect(omittedFromCompletedRust).toBe(true));
           await vi.waitFor(()=>expect(mocks.showErrorMessage.mock.calls.length).toBeGreaterThan(beforeOmitted));
           expect(patches).toEqual([]);
@@ -40095,18 +40109,34 @@ describe("#2570 S2b2 registered mutation contract", () => {
         }
         const accepted = await begin(previous);
         await emit(accepted);
-        await emit({...accepted,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
-        await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:fill}]));
+        const acceptRetired=waitForPickRetirement(idleListenerCount!);
+        // For the failing from-field case, hold an actual completed native
+        // result at the confirmation boundary. A pending evaluator is not a
+        // failed edit: same-request retirement after release must yield one.
+        let release=()=>{};
+        let entered:Promise<void>|undefined;
+        if(label==="from"){
+          let arrived!:()=>void;
+          entered=new Promise<void>(resolve=>{arrived=resolve;});
+          const gate=new Promise<void>(resolve=>{release=resolve;});
+          onTestFinished(release);
+          mocks.evaluateRust=async input=>{
+            const result=await rust.evaluateInput(input);
+            if(input.elements.some(item=>item.name==="During")){
+              expect(result.errors).toEqual([]);arrived();await gate;
+            }
+            return result;
+          };
+        }
+        try{
+          const confirming=emit({...accepted,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
+          if(entered){await entered;expect(pickListenerCount()).toBe(idleListenerCount!+1);expect(patches).toEqual([]);release();}
+          await confirming;await acceptRetired;
+        }finally{release();mocks.evaluateRust=rust.evaluateInput;}
+        expect(patches).toEqual([{...proof,text:fill}]);
         expect(doc.getText()).toBe(full);
-        // Poll for publication of the edited Source, not for the duration of
-        // the subsequent native geometry query. A slow query must run once.
-        await vi.waitFor(() => {
-          const current = host.diagnosticsStateFor(nativeDoc);
-          if (current.status !== "current" || current.owner !== "multi-document" ||
-              current.documentVersion !== doc.version || current.snapshot.graph.rootSource.normalizedSource !== full) {
-            throw Error("Expected the exact committed Source to be current");
-          }
-        });
+        const committedState=await waitForRegisteredSourceDiagnostics(host,doc,full);
+        expect(committedState.owner).toBe("multi-document");
         const semantic = await host.languageSemanticSnapshotFor(nativeDoc);
         const compiled = semantic?.compiled;
         expect(semantic).toMatchObject({ documentVersion: doc.version, sourceText: full });
@@ -40148,11 +40178,13 @@ describe("#2570 S2b2 registered mutation contract", () => {
         await undo();
         await acknowledge();
         expect(doc.getText()).toBe(raw);
-        await vi.waitFor(async()=>expect(await currentDraft()).not.toBeNull());
+        await waitForRegisteredSourceDiagnostics(host,doc,raw);
+        expect(await currentDraft()).not.toBeNull();
         const stale = await begin(accepted.requestId);
         await emit(stale);
         await writeFile(library,"nui 1\nexport module Public() {}\n");
-        await emit({...stale,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});
+        const staleRetired=waitForPickRetirement(idleListenerCount!);
+        await emit({...stale,status:"confirmed",resultKind:"geometry",references:[{base:fill}]});await staleRetired;
         expect(doc.getText()).toBe(raw);
         expect(patches).toHaveLength(1);
       }, root);
@@ -44742,27 +44774,9 @@ describe("#2728 registered F2 for a saved Module Group", () => {
       mocks.displayLanguage = "ja";
       const host = (await import("./multiDocumentHost")).activeVscodeMultiDocumentHost()!;
       const ready=async(expected:string)=>{
-        const version=doc.version,uri=native.uri.toString();
-        const state=await new Promise<Extract<VscodeMultiDocumentDiagnosticsState,{status:"current";owner:"multi-document"}>>((resolve,reject)=>{
-          let settled=false;
-          const finish=()=>{settled=true;subscription.dispose();};
-          const fail=(message:string)=>{if(!settled){finish();reject(Error(message));}};
-          const observe=()=>{
-            if(settled)return;
-            if(doc.version!==version||doc.getText()!==expected||native.uri.toString()!==uri){fail("Source changed before exact saved graph");return;}
-            const current=host.diagnosticsStateFor(native);
-            if(current.documentVersion!==version)return;
-            if(current.status==="unavailable"){fail("Exact saved graph unavailable");return;}
-            if(current.status!=="current")return;
-            if(current.owner!=="multi-document"||current.snapshot.graph.rootSource.normalizedSource!==expected){fail("Current graph did not own exact Source");return;}
-            finish();resolve(current);
-          };
-          // Subscription before first read: asynchronous graph publication,
-          // not elapsed polling time, owns readiness for the exact version.
-          const subscription=host.onDiagnosticsChanged(changed=>{if(changed===uri)observe();});
-          onTestFinished(()=>fail("Test ended before exact saved graph was published"));
-          observe();
-        });
+        const version=doc.version;
+        const state=await waitForRegisteredSourceDiagnostics(host,doc,expected);
+        if(state.owner!=="multi-document")throw Error("Expected exact saved graph authority");
         expect(state.snapshot.graph.valid).toBe(true);
         expect(state.snapshot.graph.dependencyFingerprints.size).toBe(1);
         expect(state.snapshot.diagnostics).toEqual([]);
@@ -45252,15 +45266,18 @@ describe("#2759 registered Source Value Step for materialized declaration boolea
       });
       setup(false, editor, [doc], undefined, () => { registry.start(); host.start(); },
         (context, focus) => { context.subscriptions.push(registry); activate(context, focus, registry); });
-      const getCompiled = async (expected: string) => vi.waitFor(async () => {
-        const state = host.diagnosticsStateFor(native);
-        expect(state.status).toBe("current");
-        const art = (await host.languageSemanticSnapshotFor(native))?.compiled;
+      const getCompiled=async(expected:string)=>{
+        const version=doc.version;
+        const state=await waitForRegisteredSourceDiagnostics(host,doc,expected);
+        if(saved&&state.owner!=="multi-document")throw Error("Expected current saved Source graph");
+        const current=await host.languageSemanticSnapshotFor(native);
+        expect(current).toMatchObject({documentVersion:version,sourceText:expected});
+        const art=current?.compiled;
         expect(art?.spans.sourceMap.source).toBe(expected);
-        expect(art?.diagnostics.filter(item => item.severity === "error")).toEqual([]);
-        if (!art || !isLastGoodDslDocument(art)) throw Error("missing compiled doc");
+        expect(art?.diagnostics.filter(item=>item.severity==="error")).toEqual([]);
+        if(!art||!isLastGoodDslDocument(art)||doc.version!==version)throw Error("missing compiled doc");
         return art;
-      });
+      };
 
       const invalid = ["duplicate","invalid sibling","illegal extract mirrorX"].includes(mode);
       const first = invalid ? undefined : await getCompiled(source);
