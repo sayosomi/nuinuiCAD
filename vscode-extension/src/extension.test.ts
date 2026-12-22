@@ -33002,7 +33002,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const src = savedStageSource(scope, op), values = savedStageValues(op);
 
     const start = [...src.matchAll(/<\?>/g)][order[0]!]!.index!;
-    await setupNative(src, start, "<?>", async ({ doc, editor, host, rust, run, replies, emit, patches, undo, acknowledge }) => {
+    await setupNative(src, start, "<?>", async ({ doc, editor, host, rust, run, replies, emit, patches, undo, acknowledge, pickListenerCount, waitForPickRetirement }) => {
       let expected = src, prev: number | undefined, stageId: string | undefined, ownerIds: Map<number, string> | undefined;
       const undos = [src], edits = [] as Array<{ from: number; to: number; text: string }>;
       const native = doc as unknown as vscode.TextDocument;
@@ -33051,6 +33051,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           } else expect(state.snapshot.formalOutput?.compiled?.document ?? null).toBeNull();
           expect(draft.compiled.moduleRuntimeContext?.graph.dependencyFingerprints).toBe(state.snapshot.graph.dependencyFingerprints);
         }
+        const idleListenerCount = pickListenerCount();
         await run();
         const req = await vi.waitFor(() => { const m = replies().findLast(x => x.type === "referencePickStartRequest"); if (!m?.graphSnapshot || m.requestId === prev) throw Error("No exact registered stage"); return m; }); prev = req.requestId;
         const result = req.graphSnapshot!.result;
@@ -33090,8 +33091,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const [base, pointKey] = values[ordinal]!.split("#");
         expect(result.candidateReferences).toContainEqual({ base, ...(pointKey ? { pointKey } : {}) });
         expect(result.candidateReferences.some(r => r.base.includes("Decoy") || r.base === "After" || r.base === "Dep")).toBe(false);
-        await emit(result); await emit({ ...result, status: "confirmed", resultKind: "geometry", references: [{ base, ...(pointKey ? { pointKey } : {}) }] });
-        edits.push({ from, to, text: values[ordinal]! }); await vi.waitFor(() => expect(patches).toEqual(edits));
+        await emit(result);
+        // A confirmed result starts the saved-graph/Rust verification
+        // asynchronously. Await this invocation's terminal receipt before
+        // asserting the exact edit or moving on to the next physical slot.
+        const retired = waitForPickRetirement(idleListenerCount);
+        await emit({ ...result, status: "confirmed", resultKind: "geometry", references: [{ base, ...(pointKey ? { pointKey } : {}) }] });
+        await retired;
+        edits.push({ from, to, text: values[ordinal]! });
+        expect(patches).toEqual(edits);
         expected = expected.slice(0, from) + values[ordinal] + expected.slice(to); expect(doc.getText()).toBe(expected); if (step < order.length - 1) undos.push(expected);
       }
       const c = await vi.waitFor(async () => { const s = await host.languageSemanticSnapshotFor(native); if (!s?.compiled || !isLastGoodDslDocument(s.compiled) || s.compiled.spans.sourceMap.source !== expected) throw Error("no complete stage"); return s.compiled; });
