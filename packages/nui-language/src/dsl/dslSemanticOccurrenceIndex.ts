@@ -2072,6 +2072,10 @@ const addModuleSemanticPathOccurrences = (compiled: CompiledDslDocument, add: Ad
         }
       }
       addSpecialScalarOccurrences(statementIndex, expression);
+      for (const reference of expression.optionalMembers ?? []) {
+        if (reference.target?.kind === "deferredModuleExportProperty" &&
+            reference.target.optionalUseStatementIndex === statementIndex) addOptionalMember(statementIndex, reference);
+      }
     }
   }
   for (const site of analysis.stylePaintSites ?? []) {

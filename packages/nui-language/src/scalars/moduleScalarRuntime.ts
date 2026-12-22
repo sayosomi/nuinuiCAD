@@ -6743,7 +6743,8 @@ export const compileModuleScalarRuntime = ({
           targetSourceOrder: loweredSourceOrder ?? recordSourceOrder ?? (
             target.kind === "sourceGeometryProperty" || target.kind === "geometryValueProperty"
               ? executionPositionForValue(context.path, target.statementIndex)
-              : -1
+              : target.kind === "deferredModuleExportProperty" && target.optionalUseStatementIndex !== undefined
+                ? executionPositionForValue(context.path, target.optionalUseStatementIndex) : -1
           )
         };
       }
@@ -7738,7 +7739,8 @@ export const compileModuleScalarRuntime = ({
         targetSourceOrder: loweredSourceOrder ?? recordSourceOrder ?? (
           target.kind === "sourceGeometryProperty" || target.kind === "geometryValueProperty"
             ? executionPositionForValue([], target.statementIndex)
-            : -1
+            : target.kind === "deferredModuleExportProperty" && target.optionalUseStatementIndex !== undefined
+              ? executionPositionForValue([], target.optionalUseStatementIndex) : -1
         )
       };
     }
@@ -8841,7 +8843,18 @@ export const compileModuleScalarRuntime = ({
       return left && right ? { kind: "coalesce", left, right } : undefined;
     }
     if (expression.kind === "if") {
-      const condition = expression.condition ? lowerGeometryValueScalar(expression.condition, context) : null;
+      // A conditional public value observes the exact materialized Group
+      // guard, rather than independently resolving (or guessing) its branch.
+      const guard = value.conditionalExportGuard;
+      const condition = guard
+        ? (() => {
+            if (!context) return null;
+            const owner = elementForBody(moduleMaterialization, context.path, guard.guardStatementId);
+            return owner?.statement.kind === "element" && owner.statement.type === "conditionalGroup"
+              ? materializedConditionalGroupConditions.find(candidate => candidate.elementId === owner.elementId)?.expression ?? null
+              : null;
+          })()
+        : expression.condition ? lowerGeometryValueScalar(expression.condition, context) : null;
       const thenBranch = expression.thenBranch
         ? lowerGeometryValueExpression(value, expression.thenBranch, context, executionPosition)
         : undefined;

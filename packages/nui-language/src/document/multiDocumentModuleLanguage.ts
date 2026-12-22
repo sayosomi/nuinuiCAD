@@ -1,3 +1,4 @@
+import type { DslStatement } from "../dsl/dslTypes";
 import { moduleExportShorthandSlotAt, publicSlotTarget } from "../dsl/moduleSemanticEditor";
 import { documentRecordTypeIdentity } from "../dsl/recordSemanticAnalysis";
 import { parseDslReferenceToken, readDslReferencePathSegments } from "../dsl/dslReferenceTokens";
@@ -11,7 +12,7 @@ import {
   type DslSemanticIdentity,
   type DslSemanticOccurrenceIndex
 } from "../dsl/dslSemanticOccurrenceIndex";
-import { moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry, type ResolvedModuleExport } from "../dsl/moduleSemanticTypes";
+import { conditionalPointExportValueId, moduleSemanticIdentityKey, type ModuleDefinitionSemantic, type ModuleSourceExportEntry, type ResolvedModuleExport } from "../dsl/moduleSemanticTypes";
 import type { ModuleSemanticTarget } from "../dsl/moduleSemanticEditor";
 import {
   analyzeModuleSemanticRename,
@@ -270,6 +271,29 @@ const exactPublicExportSlotRange = (
   return artifact.source.normalizedSource.slice(range.from, range.to) === slot.name ? range : null;
 };
 
+const conditionalPointSlotMatches = (
+  entry: ResolvedModuleExport, slot: ModuleSourceExportEntry,
+  ids: ReadonlyMap<number, string> | undefined, statements: readonly DslStatement[]
+): boolean => {
+  const receipt = slot.conditionalPoint;
+  if (!receipt || !slot.optionalMarkerSpan || entry.kind !== "geometry" || entry.category !== null ||
+      entry.interfaceType !== "point" || entry.declaredValueType?.kind !== "optional" ||
+      entry.declaredValueType.valueType.kind !== "point" ||
+      entry.exportedStatementId !== conditionalPointExportValueId(slot) ||
+      entry.exportedStatementIndex !== slot.blockStatementIndex ||
+      entry.backingTarget?.kind !== "geometryValue" || entry.backingTarget.statementId !== entry.exportedStatementId ||
+      slot.declarationStatementIds.length !== 2 || ids?.get(slot.targetStatementIndex) !== slot.targetStatementId ||
+      ids?.get(receipt.guardStatementIndex) !== receipt.guardStatementId) return false;
+  const point = statements[slot.targetStatementIndex];
+  const groupIndex = point?.enclosing?.statementIndex;
+  const group = groupIndex === undefined ? undefined : statements[groupIndex];
+  const guard = statements[receipt.guardStatementIndex];
+  return point?.kind === "element" && point.category === "point" &&
+    group?.kind === "group" && groupIndex !== undefined && ids.get(groupIndex) === slot.declarationStatementIds[0] &&
+    group.enclosing?.statementIndex === receipt.guardStatementIndex && group.enclosing.branch === receipt.branch &&
+    guard?.kind === "element" && guard.type === "conditionalGroup";
+};
+
 const publicModuleMemberDeclarations = (
   compiled: CompiledDslDocument,
   source: MultiDocumentSourceSnapshot
@@ -301,7 +325,9 @@ const publicModuleMemberDeclarations = (
         if (!entry.exportedIdentity || entry.exportedIdentity.documentId !== documentId ||
             entry.exportedIdentity.localIdentity !== entry.exportedStatementId ||
             entry.ownerModuleDefinitionStatementId !== definition.statementId) continue;
-        const operandSlot = entry.kind === "geometry" && entry.backingTarget && entry.sourceSlot?.geometryOperand
+        const operandSlot = entry.kind === "geometry" && entry.backingTarget && entry.sourceSlot &&
+          (entry.sourceSlot.geometryOperand || conditionalPointSlotMatches(entry, entry.sourceSlot,
+            node.artifact.statementIdByStatementIndex, node.artifact.parsed.statements))
           ? entry.sourceSlot : undefined;
         if (operandSlot) {
           const range = exactPublicExportSlotRange(node.artifact, definition, operandSlot);
@@ -1217,7 +1243,8 @@ const provePublicMemberRename = (
         const slot = entry.sourceSlot;
         if (slot) {
           if (!sameIdentity(publicExportSlotIdentity(identity.documentId, definition, slot), identity) ||
-              slot.targetStatementId !== entry.exportedStatementId || slot.name !== entry.name) return [];
+              (slot.targetStatementId !== entry.exportedStatementId && !conditionalPointSlotMatches(entry, slot,
+                compiled.statementMap?.statementIdByStatementIndex, compiled.statements)) || slot.name !== entry.name) return [];
           return [{ entry, target: publicSlotTarget(slot, definition.statementId) }];
         }
         return entry.kind === "geometry" &&

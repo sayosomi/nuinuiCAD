@@ -147,7 +147,7 @@ import type {
   ResolvedModuleParameter,
   ResolvedModuleParameterBinding
 } from "./moduleSemanticTypes";
-import { unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
+import { conditionalPointExportValueId, unwrapModuleGeometrySourceTarget } from "./moduleSemanticTypes";
 import type {
   RecordConstructorFieldSemantic,
   RecordDefinitionSemantic,
@@ -816,6 +816,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         } else {
           slots.push({ ...row.entry, blockStatementId: blockId, blockStatementIndex: table!.block.index, entryIndex: row.entryIndex,
             declarationStatementIds: row.declarations.map(item => item.statementId),
+            ...(row.conditionalPoint ? { conditionalPoint: row.conditionalPoint } : {}),
             targetStatementId: row.target.statementId, targetStatementIndex: row.target.statementIndex });
         }
       }
@@ -994,6 +995,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const table = !callee.definition ? boundExportTableFor(callee.definitionStatementIndex) : undefined;
     const slot = external?.sourceSlot ?? table?.slots.find(item => item.name === name && item.layerKeywordSpan === undefined);
     const operand = table?.operands.find(item => item.sourceSlot === slot);
+    if (slot?.conditionalPoint) return { invalid: true };
     const local = !callee.definition && !operand && slot ? statements[slot.targetStatementIndex] : undefined;
     const localCategory = local?.kind === "element" && isGeometryDeclarationCategory(local.category) ? local.category : null;
     const interfaceType = external?.kind === "geometry" ? external.interfaceType
@@ -2260,6 +2262,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               }
               const exported = qualifiedScalarExportFor(qualified);
               if (exported?.kind !== "geometry") return null;
+              if (isDslOptionalValueType(exported.declaredValueType)) return unsupportedOnKnownGeometry();
               const foreign = exported.exportedIdentity && exported.exportedIdentity.documentId !== input.documentId;
               const numericTarget = exported.category && !foreign
                 ? numericGeometryTargetForExport(exported.category, statements[exported.exportedStatementIndex])
@@ -2531,13 +2534,31 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
   const localModuleExportDeclaration = (definition: DefinitionState | null | undefined, name: string) => {
     if (!definition) return undefined;
     const slot = boundExportTableFor(definition.statementIndex)?.slots.find(candidate => candidate.name === name && candidate.layerKeywordSpan === undefined && !candidate.geometryOperand);
-    return slot ? { statementIndex: slot.targetStatementIndex, statement: statements[slot.targetStatementIndex] } : undefined;
+    return slot ? { statementIndex: slot.targetStatementIndex, statement: statements[slot.targetStatementIndex], slot } : undefined;
+  };
+
+  // A conditional public slot is an immutable value, not its backing drawable.
+  // The slot identity and authored point identity deliberately differ.
+  const conditionalPointType = { kind: "optional", valueType: { kind: "point" } } as const satisfies DslValueType;
+  const conditionalPointDescriptor = (definition: DefinitionState, slot: ModuleSourceExportEntry): ResolvedModuleGeometryExport => {
+    const id = conditionalPointExportValueId(slot);
+    return {
+      kind: "geometry", name: slot.name, ownerModuleDefinitionStatementId: definition.statementId,
+      exportedStatementId: id, exportedStatementIndex: slot.blockStatementIndex, sourceOrder: slot.blockStatementIndex,
+      sourceSlot: slot, category: null, interfaceType: "point", declaredValueType: conditionalPointType,
+      backingTarget: {
+        kind: "geometryValue", statementId: id, statementIndex: slot.blockStatementIndex,
+        declaredInterfaceType: "point", backingTarget: null,
+        ownerModuleDefinitionStatementId: definition.statementId, ownerModuleDefinitionStatementIndex: definition.statementIndex
+      },
+      ...(input.documentId ? { exportedIdentity: qualifySemanticIdentity(input.documentId, id) } : {})
+    };
   };
 
   const qualifiedScalarExportFor = (
     qualified: Extract<QualifiedModuleExportLookup, { kind: "deferred" }>
   ): { kind: "scalar"; exportedStatementId: StatementIdentity; exportedStatementIndex: number; declaredType: ScalarType; exportedIdentity?: ResolvedModuleExport["exportedIdentity"] }
-    | Pick<ResolvedModuleGeometryExport, "kind" | "exportedStatementId" | "exportedStatementIndex" | "category" | "interfaceType" | "exportedIdentity">
+    | Pick<ResolvedModuleGeometryExport, "kind" | "exportedStatementId" | "exportedStatementIndex" | "category" | "interfaceType" | "exportedIdentity" | "declaredValueType">
     | { kind: "private"; exportedStatementIndex: number }
     | null => {
     const instance = instances.find((candidate) => candidate.statementId === qualified.instance.statementId);
@@ -2568,6 +2589,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             exportedStatementIndex: exported.exportedStatementIndex,
             category: exported.category,
             interfaceType: exported.interfaceType,
+            ...(exported.declaredValueType ? { declaredValueType: exported.declaredValueType } : {}),
             // This identity belongs to the resolved export, not the caller's statement map.
             ...(exported.exportedIdentity ? { exportedIdentity: exported.exportedIdentity } : {})
           }
@@ -2582,6 +2604,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           isDirectModuleChild(statement, definition.statementIndex) && statement.name === qualified.exportName);
       return privateMember ? { kind: "private", exportedStatementIndex: privateMember.statementIndex } : null;
     }
+    if (definition && exported.slot.conditionalPoint) return conditionalPointDescriptor(definition, exported.slot);
     if (exported.statement.kind === "typedDeclaration") {
       const declaredType = scalarTypeOfDslValueType(exported.statement.valueType);
       if (declaredType) {
@@ -3729,6 +3752,13 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         return semantic(null, "invalid", null, derivedRole);
       }
       const exported = qualifiedScalarExportFor(qualified);
+      if (exported?.kind === "geometry" && isDslOptionalValueType(exported.declaredValueType) &&
+          (!isDslOptionalValueType(options.expectedValueType) || pointKey)) {
+        addLocal(statementIndex, issue("module-optional-value-required", baseSpan,
+          "optional geometry は使用前に optional value を解決してください。",
+          { presentation: { key: "diagnostic.module-optional-value-required", parameters: { name: base } } }));
+        return semantic(null, "invalid", null, derivedRole);
+      }
       // A saved graph finalizes missing/private exports at the exact
       // source owner, including when a separate layout/Style error exists.
       // Keep early shape validation only for the standalone compile.
@@ -3813,7 +3843,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           "deferred",
           null,
           role,
-          options.captureProvenInterface ? { kind: exported.interfaceType } : undefined
+          exported.declaredValueType ?? (options.captureProvenInterface ? { kind: exported.interfaceType } : undefined)
         );
       }
       return semantic(
@@ -6293,6 +6323,12 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const qualified = resolveQualifiedModuleExport(lookupIndex, ownerIndex, reference.elementName, reference.elementNameSpan);
     if (qualified?.kind === "deferred") {
       const exported = qualifiedScalarExportFor(qualified);
+      if (exported?.kind === "geometry" && isDslOptionalValueType(exported.declaredValueType)) return {
+        target: null, type: null, resolution: "invalid",
+        diagnostic: issue("module-optional-value-required", reference.span,
+          "optional geometry は使用前に optional value を解決してください。",
+          { presentation: { key: "diagnostic.module-optional-value-required", parameters: { name: reference.elementName } } })
+      };
       const numericTarget = exported?.kind === "geometry"
         ? exported.category
           ? numericGeometryTargetForExport(exported.category, statements[exported.exportedStatementIndex])
@@ -6710,6 +6746,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
           { name: reference.receiver.elementName, nameSpan: reference.receiver.elementNameSpan },
           { name: reference.receiver.property, nameRange: reference.receiver.propertySpan })
       : null;
+    const guardedGeometryReceiver = reference.authoredOperator?.role === "geometry" && reference.receiver.kind === "geometryProperty"
+      ? resolveAuthoredInstanceExport(lookupIndex, ownerIndex,
+          { name: reference.receiver.elementName, nameSpan: reference.receiver.elementNameSpan },
+          { name: reference.receiver.property, nameRange: reference.receiver.propertySpan })
+      : null;
+    const guardedGeometry = guardedGeometryReceiver?.kind === "deferred" ? qualifiedScalarExportFor(guardedGeometryReceiver) : null;
+    const optionalPublicGeometry = guardedGeometry?.kind === "geometry" &&
+      isDslOptionalValueType(guardedGeometry.declaredValueType) ? guardedGeometry : null;
     const authoredCollection = authoredReceiver?.kind === "deferred" ? qualifiedCollectionExportFor(authoredReceiver) : null;
     const authoredRecord = authoredReceiver?.kind === "deferred" && reference.receiver.kind === "geometryProperty"
       ? recordSourceLookup(lookupIndex, ownerIndex, `${reference.receiver.elementName}.${reference.receiver.property}`, reference.receiver.span, authoredReceiver)
@@ -6719,7 +6763,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       isDslRecordValueType(authoredRecord.valueType)
       ? recordMemberFor(authoredRecord, publicRecordPath.join("."))
       : null;
-    let receiverType = publicRecordPath ? nestedAuthoredReceiver?.valueType ?? null
+    let receiverType = optionalPublicGeometry?.declaredValueType ?? (publicRecordPath ? nestedAuthoredReceiver?.valueType ?? null
       : authoredCollection?.kind === "collection" ? authoredCollection.declaredValueType ?? authoredCollection.valueType
       : authoredRecord?.kind === "record" ? authoredRecord.valueType ?? null
       : reference.receiver.kind === "geometryProperty"
@@ -6748,7 +6792,7 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
               const type = valueTypeForName(reference.receiver.name, reference.receiver.nameSpan);
               return type && isDslArrayValueType(type) ? type.elementType : null;
           })()
-          : null;
+          : null);
 
     if (receiverType !== null && !isDslOptionalValueType(receiverType)) {
       addLocal(statementIndex, issue(
@@ -6852,7 +6896,27 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
       };
     }
 
-    const resolved = !publicRecordPath && authoredCollection?.kind === "collection" && authoredReceiver?.kind === "deferred"
+    const resolved: ModuleGeometryPropertyReferenceResolution = optionalPublicGeometry && guardedGeometryReceiver?.kind === "deferred"
+      ? (() => {
+          const property = sourceNumericGeometryPropertyForStaticTarget(
+            numericGeometryStaticTargetForModuleInterface(optionalPublicGeometry.interfaceType), [reference.member]);
+          if (!property) return { target: null, type: null, resolution: "invalid",
+            diagnostic: issue("module-unknown-geometry-property", reference.memberSpan,
+              `geometry property「${reference.member}」を解決できません。`,
+              { presentation: { key: "diagnostic.module-unknown-geometry-property", parameters: { property: reference.member } } }) };
+          return {
+            target: {
+              kind: "deferredModuleExportProperty", instanceStatementId: guardedGeometryReceiver.instance.statementId,
+              instanceStatementIndex: guardedGeometryReceiver.instance.statementIndex, instanceName: guardedGeometryReceiver.instanceName,
+              exportName: guardedGeometryReceiver.exportName, property,
+              ...(optionalPublicGeometry.exportedIdentity ? { exportedIdentity: optionalPublicGeometry.exportedIdentity } : {}),
+              referenceSpan: reference.span, instanceSpan: guardedGeometryReceiver.instanceSpan,
+              memberSpan: guardedGeometryReceiver.memberSpan, optionalUseStatementIndex: statementIndex
+            },
+            type: { kind: "number" }, resolution: "deferred"
+          };
+        })()
+      : !publicRecordPath && authoredCollection?.kind === "collection" && authoredReceiver?.kind === "deferred"
       ? resolveGeometryProperty(statementIndex, ownerIndex, { ...memberInput, property: reference.member, propertySpan: reference.memberSpan }, authoredReceiver)
       : authoredRecord?.kind === "record"
       ? (() => {
@@ -10351,6 +10415,8 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
     const table = boundExportTableFor(definition.statementIndex);
     if (table) {
       const explicitExports: ResolvedModuleExport[] = [];
+      const conditionalValues: ModuleGeometryValueSemantic[] = [];
+      let conditionalTableValid = true;
       const geometryById = new Map(body.localGeometryValues.map(value => [value.statementId, value]));
       // A record collection and its synthetic literal member records share
       // the declaration's statement index. Only the exact authored target ID
@@ -10363,6 +10429,46 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
         const statement = statements[index];
         const carrier = { name: slot.name, ownerModuleDefinitionStatementId: definition.statementId,
           exportedStatementId: slot.targetStatementId, exportedStatementIndex: index, sourceOrder: index, sourceSlot: slot };
+        if (slot.conditionalPoint) {
+          const guard = body.bodyStatements.find(candidate =>
+            candidate.statementId === slot.conditionalPoint?.guardStatementId &&
+            candidate.statementIndex === slot.conditionalPoint.guardStatementIndex);
+          const condition = guard?.scalarExpressions.find(site => site.parameterKey === "condition")?.expression;
+          // A well-formed lexical receipt alone cannot publish an unevaluable
+          // guard. Leave the table unpublishable rather than inventing absence.
+          if (condition?.type?.kind !== "boolean" || statement?.kind !== "element" || statement.category !== "point") {
+            reportExportFailure(slot.blockStatementIndex, slot, "ineligible");
+            conditionalTableValid = false;
+            break;
+          }
+          const descriptor = conditionalPointDescriptor(definition, slot);
+          const target: ModuleGeometrySourceTarget = {
+            kind: "sourceGeometry", statementId: slot.targetStatementId, statementIndex: index,
+            category: "point", geometryKind: "point", interfaceType: "point"
+          };
+          const reference: ModuleGeometryReferenceSemantic = {
+            source: slot.targetSegments.map(segment => segment.name).join("::"), span: slot.targetSpan,
+            expectedGeometryKind: "point", role: "pointReference", target, coordinate: null,
+            resolution: "resolved", valueType: { kind: "point" }
+          };
+          // Existing immutable geometry-value lowering owns the typed control
+          // flow and its per-instance capture. No new authored/drawable point.
+          conditionalValues.push({
+            statementId: descriptor.exportedStatementId, statementIndex: slot.blockStatementIndex,
+            name: slot.name, declaredInterfaceType: "point", declaredValueType: conditionalPointType,
+            conditionalExportGuard: slot.conditionalPoint,
+            ownerModuleDefinitionStatementId: definition.statementId, ownerModuleDefinitionStatementIndex: definition.statementIndex,
+            exported: true, initializer: null, construction: null, backingTarget: null,
+            valueExpression: {
+              kind: "if", span: slot.targetSpan, condition,
+              thenBranch: { kind: "reference", span: slot.targetSpan, reference },
+              elseBranch: { kind: "none", span: slot.targetSpan, valueType: conditionalPointType },
+              valueType: conditionalPointType
+            }
+          });
+          explicitExports.push(descriptor);
+          continue;
+        }
         if (statement?.kind === "element" && isGeometryDeclarationCategory(statement.category)) {
           explicitExports.push({ ...carrier, kind: "geometry", category: statement.category,
             interfaceType: moduleGeometryInterfaceTypeOfElement(statement) ?? (statement.category === "point" ? "point" : "path") });
@@ -10398,8 +10504,14 @@ export const analyzeModuleSemantics = (input: ModuleSemanticAnalysisInput): Modu
             "この宣言の値は Module から公開できません。"));
         }
       }
-      explicitExports.push(...table.operands);
-      exportsByDefinition.set(definition.statementIndex, explicitExports);
+      if (conditionalTableValid) {
+        body.localGeometryValues.push(...conditionalValues);
+        explicitExports.push(...table.operands);
+        exportsByDefinition.set(definition.statementIndex, explicitExports);
+      } else {
+        boundExportTables.set(definition.statementIndex, { slots: [], operands: [] });
+        exportsByDefinition.set(definition.statementIndex, []);
+      }
     } else {
       exportsByDefinition.set(definition.statementIndex, []);
     }

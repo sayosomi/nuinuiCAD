@@ -274,7 +274,7 @@ const moduleExportEntrySpans = (logicalText: string, content: DslSpan): DslSpan[
       // Other entries continue to require commas. Physical newlines are
       // separators only after a direct declaration and before an entry.
       if (!/^const\s/.test(raw) ||
-          !/^(?:const\s|(?:layer\s+)?[\p{L}_][\p{L}\p{N}_]*\s*(?::(?!:)|$))/u.test(logicalText.slice(next.start, next.end))) continue;
+          !/^(?:const\s|(?:layer\s+)?[\p{L}_][\p{L}\p{N}_]*\s*(?:\?:|:(?!:)|$))/u.test(logicalText.slice(next.start, next.end))) continue;
       const preceding = trimDslSpan(logicalText, { start, end: next.start });
       const declaration = parseDslTypedDeclarationStatement(logicalText.slice(preceding.start, preceding.end));
       if (!declaration.statement?.initializer || declaration.diagnostics.length) continue;
@@ -355,7 +355,10 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     const parsedName = readDslReferencePathSegments(logicalText, nameStart, span.end);
     const name = parsedName.kind === "valid" && !parsedName.absolute && parsedName.segments.length === 1
       ? parsedName.segments[0] : undefined;
-    const delimiter = name && trimDslSpan(logicalText, { start: name.end, end: span.end }).start;
+    const nameEnd = name && trimDslSpan(logicalText, { start: name.end, end: span.end }).start;
+    const optionalMarkerSpan = nameEnd !== undefined && logicalText.slice(nameEnd, nameEnd + 2) === "?:"
+      ? { start: nameEnd, end: nameEnd + 1 } : undefined;
+    const delimiter = optionalMarkerSpan?.end ?? nameEnd;
     const nameToken = name && logicalText.slice(name.start, name.end);
     if (!name || !name.name || !nameToken ||
         IDENTIFIER_PATTERN.exec(nameToken)?.[0] !== nameToken ||
@@ -395,6 +398,10 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
       diagnostics.push({ code: "module-export-target-invalid", message: "Module 内の宣言を指す参照が必要です。", span: targetSpan });
       continue;
     }
+    if (optionalMarkerSpan && (!bareDeclaration || layerKeywordSpan || shorthand || segments.segments.length !== 2)) {
+      diagnostics.push({ code: "module-export-target-invalid", message: "conditional export には静的 Group 内の point 参照が必要です。", span: targetSpan });
+      continue;
+    }
     const nameKey = moduleExportNameKey(name.name, layerKeywordSpan !== undefined);
     const firstNameSpan = names.get(nameKey);
     if (firstNameSpan) {
@@ -404,6 +411,7 @@ export const parseDslModuleExportBlock = (logicalText: string): DslModuleExportB
     names.set(nameKey, nameSpan);
     entries.push({
       name: name.name, nameSpan, targetSpan,
+      ...(optionalMarkerSpan ? { optionalMarkerSpan } : {}),
       targetSegments: moduleBodyPath ? segments.segments.slice(1) : segments.segments,
       ...(moduleBodyPath ? { moduleBodyPath } : {}),
       ...(referenceOperand ? { referenceOperand } : {}),

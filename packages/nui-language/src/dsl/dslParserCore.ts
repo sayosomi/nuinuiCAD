@@ -1507,6 +1507,7 @@ const decorateStatement = (statement: DslStatement, logical: LogicalStatement, s
   if (statement.kind === "moduleExportBlock") {
     statement.entries = statement.entries.map(entry => ({
       ...entry, namePhysicalSpan: project(entry.nameSpan), targetPhysicalSpan: project(entry.targetSpan),
+      ...(entry.optionalMarkerSpan ? { optionalMarkerPhysicalSpan: project(entry.optionalMarkerSpan) } : {}),
       ...(entry.directConstSpan ? { directConstPhysicalSpan: project(entry.directConstSpan) } : {}),
       ...(entry.publicLayerKeywordSpan ? { publicLayerKeywordPhysicalSpan: project(entry.publicLayerKeywordSpan) } : {}),
       ...(entry.layerKeywordSpan ? { layerKeywordPhysicalSpan: project(entry.layerKeywordSpan) } : {}),

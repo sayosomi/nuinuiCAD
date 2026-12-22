@@ -933,7 +933,7 @@ const targetCandidateAt = (
     const definition = compiled.moduleSemanticAnalysis?.definitions.find(item => item.bodyScopeId === anchor.scopeId);
     const exported = definition?.exports.find(item => {
       const slot = item.sourceSlot;
-      return item.kind === "geometry" && slot && !slot.shorthand && !slot.directConstSpan &&
+      return item.kind === "geometry" && slot && !slot.shorthand && !slot.directConstSpan && !slot.optionalMarkerSpan &&
         slot.blockStatementId === anchor.statementId && slot.blockStatementIndex === anchor.statementIndex &&
         slot.targetSpan.start <= exact.logicalPosition && exact.logicalPosition <= slot.targetSpan.end;
     });

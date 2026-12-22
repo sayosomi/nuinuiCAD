@@ -77,6 +77,7 @@ export type DslCompletionContext =
       authoredGeometryMemberOptional?: true;
       authoredMemberAccess?: true;
       authoredGeometryValueType?: "point" | "line" | "path";
+      authoredGeometryValueOptional?: true;
       authoredGeometryArray?: GeometryArrayCompletionContext;
       authoredGeometrySelectors?: readonly (string | number)[];
       optional?: true;
@@ -1024,7 +1025,8 @@ export const dslCompletionContextAt = (
         return {
           kind: "elementParameter", from: reference.from, to: reference.to, tokenStart: reference.tokenStart,
           elementToken: reference.elementToken, sigil: false, expectedScalarType: null,
-          authoredMemberAccess: true, authoredGeometryValueType: geometryValueContext.declaredType
+          authoredMemberAccess: true, authoredGeometryValueType: geometryValueContext.declaredType,
+          ...(geometryValueContext.optional ? { authoredGeometryValueOptional: true } : {})
         };
       }
     }

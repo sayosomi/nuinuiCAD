@@ -114,14 +114,14 @@ export const typedDeclarationInitializerCompletionContext = (
 export const geometryValueInitializerCompletionContextAt = (
   logicalText: string,
   pos: number
-): { from: number; to: number; declaredType: "point" | "line" | "path" } | null => {
+): { from: number; to: number; declaredType: "point" | "line" | "path"; optional?: true } | null => {
   const { statement } = parseDslTypedDeclarationStatement(logicalText);
   const requiredType = dslRequiredValueTypeOf(statement?.valueType);
   const declaredType = isDslGeometryValueType(requiredType) ? requiredType.kind : null;
   if (!statement || !declaredType) return null;
   const span = initializerSpanIncludingEmpty(logicalText, statement.payloadSpans.initializer);
   if (!span || pos < span.start || pos > span.end) return null;
-  return { from: span.start, to: span.end, declaredType };
+  return { from: span.start, to: span.end, declaredType, ...(isDslOptionalValueType(statement.valueType) ? { optional: true } : {}) };
 };
 
 const topLevelColon = (source: string, from: number, to: number) => {

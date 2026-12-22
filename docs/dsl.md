@@ -97,6 +97,12 @@ A Module can expose a named Layer with `export { layer seam: layer Seam }`.
 For the same name, `export { layer Seam }` is equivalent to
 `export { layer Seam: layer Seam }`. Ordinary exports can use the same
 shorthand: `export { side }` means `export { side: side }`.
+A point in a static Group inside a Module's direct `if` then branch can
+be exposed as an optional public slot:
+`export { annotation?: colored::Label }`. It is a `point?`, present only
+for selected branches; `face.annotation?#x ?? 99` reads it safely.
+It creates no extra drawable, and an invalid selected point remains an
+error. See [Module exports](dsl/en/modules.md#arguments-and-exports).
 A const can be declared once in the Module export table, for example
 `export { const Ink: string = "#D0FBB2" }`. It is also an ordinary
 const inside that Module.

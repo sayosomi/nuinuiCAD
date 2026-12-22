@@ -856,3 +856,25 @@ it("#2403 preserves contextual name settings and separate Layer declarations whe
   expect(compiled.document?.sourceNamedLayerVisibilitySettings).toMatchObject([{ name: "Seam", visibility: true }]);
   expect(compiled.sourceLexicalNamespace?.layerDeclarations.map(layer => layer.name)).toEqual(["all", "Seam"]);
 });
+
+it("#2835 preserves conditional public marker, slot and backing identity when formatting", () => {
+  const source = [
+    "nui 1", "module Piece(show:boolean){", "if(show){", "group G{",
+    "point P = coordinate(x:1,y:2)", "}", "}", "export {", "/// Label when present.",
+    "Label?:G::P, // conditional target", "}", "}",
+    "instance A=Piece(show:true)", "point Read = coordinate(x:A.Label?#x ?? 99,y:0)"
+  ].join("\n");
+  const initial = compileFreshCanonicalText(source, true);
+  expect(initial.diagnostics).toEqual([]);
+  const formatted = formatText(initial.sourceText);
+  expect(formatted).toContain("Label?:G::P, // conditional target");
+  const revised = compileCanonicalText(initial, formatted);
+  expect(revised.diagnostics).toEqual([]);
+  const before = initial.doc.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries?.[0];
+  const after = revised.doc.moduleSemanticAnalysis?.definitions[0]?.sourceExportEntries?.[0];
+  expect(after).toMatchObject({ name: "Label", blockStatementId: before?.blockStatementId,
+    targetStatementId: before?.targetStatementId, declarationStatementIds: before?.declarationStatementIds,
+    conditionalPoint: before?.conditionalPoint });
+  const marker = after?.optionalMarkerPhysicalSpan?.segments[0];
+  expect(marker && formatted.slice(marker.from, marker.to)).toBe("?");
+});
