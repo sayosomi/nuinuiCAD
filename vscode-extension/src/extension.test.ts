@@ -31686,6 +31686,92 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
+  it.each([
+    "example", "root", "key", "cancel", "scalar", "other callee", "path", "saved stale", "start stale", "source stale", "forged", "no-op", "CRLF"
+  ] as const)("#2907 completed external point argument %s", async mode => {
+    const dependency = ["nui 1", "export module Shape(base: point, size: number, track: path) {",
+      "  point Out=offset(from: base, dx: size, dy: 0)", "  export { Out }", "}"].join("\n");
+    const other = ["nui 1", "export module Shape(base: number) {",
+      "  point Other=coordinate(x: base, y: 0)", "}"].join("\n");
+    const raw = ["nui 1", 'import "./lib.nui" as lib', 'import "./other.nui" as other',
+      ...(mode === "root" ? [] : ["example {"]),
+      "point Old=coordinate(x:0,y:0)", "point New=coordinate(x:10,y:6)", "line Rail=segment(start:(0,4),end:(10,4))",
+      "instance Demo=lib::Shape(", "  base: Old, // keep", "  size: 5,", "  track: Rail,", ")",
+      "instance Other=other::Shape(base: 20)", ...(mode === "root" ? [] : ["}"])].join(mode === "CRLF" ? "\r\n" : "\n");
+    const key = mode === "scalar" ? "size" : mode === "path" ? "track" : "base";
+    const old = mode === "scalar" ? "5" : mode === "path" ? "Rail" : mode === "other callee" ? "20" : "Old";
+    await setupNative(raw, key, old, async ({ run, replies, proof, doc, editor, host, rust, emit, patches, undo, savedPath, pickListenerCount, waitForPickRetirement }) => {
+      if (mode === "key") {
+        const caret = doc.positionAt(raw.indexOf("base: Old"));
+        Object.assign(editor.selection, { anchor: caret, active: caret, start: caret, end: caret, isEmpty: true });
+      }
+      const idle = pickListenerCount();
+      if (mode === "start stale") await writeFile(savedPath, dependency.replace("dx: size", "dx: size + 5"));
+      await run();
+      if (mode === "start stale") {
+        await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
+        expect(replies().some(item => item.type === "referencePickStartRequest")).toBe(false);
+        expect(patches).toEqual([]);
+        return;
+      }
+      const request = await vi.waitFor(() => {
+        const message = replies().findLast(item => item.type === "referencePickStartRequest");
+        if (!message?.graphSnapshot) throw new Error("Expected current graph Pick publication");
+        return message;
+      });
+      if (mode === "scalar" || mode === "other callee" || mode === "path") {
+        expect(request).toMatchObject({ mode: "browse", targetProof: null });
+        expect(patches).toEqual([]);
+        return;
+      }
+      const normalizedProof = { from: raw.slice(0, proof.from).replace(/\r\n/g, "\n").length, to: raw.slice(0, proof.to).replace(/\r\n/g, "\n").length };
+      expect(request).toMatchObject({ mode: "target-bound", targetProof: { range: normalizedProof, oldText: "Old", expectedGeometryInterface: "point" } });
+      const started = request.graphSnapshot!.result;
+      expect(started.status).toBe("started");
+      if (started.status !== "started") throw new Error("Missing current target-bound session");
+      expect(request.graphSnapshot!.session.draft.draftReferences).toEqual([{ base: "Old" }]);
+      const candidate = started.candidateReferences.find(ref => ref.base === (mode === "no-op" ? "Old" : "New") && !ref.pointKey);
+      expect(candidate).toBeDefined();
+      expect(patches).toEqual([]);
+      const retired = waitForPickRetirement(idle);
+      await emit(started);
+      if (mode === "cancel") {
+        await emit({ ...started, status: "canceled" });
+        await retired;
+        expect(patches).toEqual([]);
+        return;
+      }
+      if (mode === "saved stale") await writeFile(savedPath, dependency.replace("dx: size", "dx: size + 5"));
+      if (mode === "source stale") {
+        doc.setSourceText(raw + "\n// changed");
+        doc.version++;
+        emitDocumentChange(doc);
+      }
+      await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [mode === "forged" ? { base: "Nonexistent" } : candidate!] });
+      await retired;
+      if (mode === "saved stale" || mode === "source stale" || mode === "forged" || mode === "no-op") {
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(mode === "source stale" ? raw + "\n// changed" : raw);
+        return;
+      }
+      expect(patches).toEqual([{ ...proof, text: "New" }]);
+      const changed = raw.slice(0, proof.from) + "New" + raw.slice(proof.to);
+      expect(doc.getText()).toBe(changed);
+      const compiled = await vi.waitFor(async () => {
+        const result = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        if (!result || !isLastGoodDslDocument(result) || result.spans.sourceMap.source !== changed.replace(/\r\n/g, "\n")) throw new Error("Waiting for edited current graph");
+        return result;
+      });
+      const evaluation = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+        buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+      expect(evaluation.errors).toEqual([]);
+      expect([...evaluation.computedGeometry.values()].find(value => value.name === "Out")).toMatchObject({ kind: "point", x: 15, y: 6 });
+      expect([...evaluation.computedGeometry.values()].find(value => value.name === "Other")).toMatchObject({ kind: "point", x: 20, y: 0 });
+      await undo();
+      expect(doc.getText()).toBe(raw);
+    }, undefined, undefined, dependency, dir => writeFile(join(dir, "other.nui"), other));
+  });
+
   it.each(["valid","valid-ja","bad-reference","malformed","other-error","unsupported","formal"] as const)(
     "#2698 registered E1 diagnostic %s",async mode=>{
     const valid=mode==="valid"||mode==="valid-ja";
