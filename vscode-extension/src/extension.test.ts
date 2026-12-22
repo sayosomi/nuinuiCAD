@@ -32128,7 +32128,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(evaluation.errors).toEqual([]);
         const reader=[...evaluation.computedGeometry.values()].find(g=>g.name==="Reader");
         expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(2*(builtin==="pathDistance"?12:builtin==="angle"?Math.atan2(5,12)*180/Math.PI:13),10);
-        for(const _ of order)await undo();expect(doc.getText()).toBe(source);
+        for(let undoIndex=0;undoIndex<order.length;undoIndex++)await undo();expect(doc.getText()).toBe(source);
       });
     });
 
@@ -32169,7 +32169,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(measured).toBeGreaterThan(12);
         const reader=[...evaluation.computedGeometry.values()].find(g=>g.name==="Reader");
         expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(measured*2,9);
-        for(const _ of order)await undo();expect(doc.getText()).toBe(source);
+        for(let undoIndex=0;undoIndex<order.length;undoIndex++)await undo();expect(doc.getText()).toBe(source);
       });
     });
 
@@ -32222,8 +32222,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             else {
               const rows=result.computedScalarBindings?.filter(row=>row.evaluation.status==="ok"&&row.evaluation.value.kind==="number"&&row.evaluation.value.value===12)??[];
               expect(rows).toHaveLength(1);
-              return {...result,computedScalarBindings:result.computedScalarBindings?.map(row=>row.bindingId===rows[0]!.bindingId?
-                {...row,evaluation:{status:"ok",value:{kind:"number",value:13}}}:row)};
+              return {...result,computedScalarBindings:result.computedScalarBindings?.map(row=>row.bindingId===rows[0]!.bindingId&&row.evaluation.status==="ok"&&row.evaluation.value.kind==="number"?
+                {...row,evaluation:{...row.evaluation,value:{kind:"number",value:13}}}:row)};
             }
           }
           return result;

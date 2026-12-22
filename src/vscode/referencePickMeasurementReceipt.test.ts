@@ -483,7 +483,7 @@ it.each(["file","example"] as const)("document whole-hole %s stays separate from
   const root=compiled.moduleRuntimeContext!.graph.rootSource;
   const graph=await buildMultiDocumentImportGraph({root,rootPurpose:"formal-output",stagedAuthoredEndpoint:true,
     rootStatementIdByStatementIndex:compiled.statementMap?.statementIdByStatementIndex,
-    declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async(_importer,_path)=>{
+    declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async()=>{
       const saved=[...compiled.moduleRuntimeContext!.graph.nodes.values()].find(node=>node.artifact.source.kind==="dependency-saved")?.artifact.source;
       return saved?.kind==="dependency-saved"?{status:"loaded",snapshot:saved}:{status:"failed",reason:"stale"};
     }}});
