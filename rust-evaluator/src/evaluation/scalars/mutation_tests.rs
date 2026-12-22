@@ -42,6 +42,7 @@ fn evaluation_state() -> EvaluationState {
         transformation_dependency_plans: None,
         computed_geometry_order: Vec::new(),
         computed_geometry_values: HashMap::new(),
+        explicit_none_geometry_values: Default::default(),
         lazy_geometry_value_programs: HashMap::new(),
         geometry_input_targets: HashMap::new(),
         geometry_collection_nodes: HashMap::new(),

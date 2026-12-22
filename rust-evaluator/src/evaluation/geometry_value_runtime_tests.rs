@@ -997,6 +997,7 @@ fn point_references_project_drawable_geometry_values_and_selected_stages() {
         completed_transformation_targets: HashMap::new(),
         transformation_dependency_plans: None,
         computed_geometry_order: Vec::new(),
+        explicit_none_geometry_values: Default::default(),
         computed_geometry_values: HashMap::from([(
             source_occurrence.clone(),
             json!({
@@ -1293,6 +1294,7 @@ fn geometry_references_project_selected_drawable_stages_and_immutable_aliases() 
         transformation_dependency_plans: None,
         computed_geometry_order: Vec::new(),
         computed_geometry_values: HashMap::new(),
+        explicit_none_geometry_values: Default::default(),
         geometry_input_targets: HashMap::new(),
         geometry_collection_nodes: HashMap::new(),
         optional_geometry_iteration_sources: Default::default(),
@@ -1667,6 +1669,7 @@ fn geometry_references_project_exact_identity_free_values_from_drawables_and_val
         transformation_dependency_plans: None,
         computed_geometry_order: Vec::new(),
         computed_geometry_values,
+        explicit_none_geometry_values: Default::default(),
         geometry_input_targets: HashMap::new(),
         geometry_collection_nodes: HashMap::new(),
         optional_geometry_iteration_sources: Default::default(),

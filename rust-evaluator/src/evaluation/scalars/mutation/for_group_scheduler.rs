@@ -1085,6 +1085,7 @@ impl ScalarMutationResolver<'_> {
                     .collect::<Vec<_>>();
                 for occurrence in occurrences {
                     state.computed_geometry_values.remove(&occurrence);
+                    state.explicit_none_geometry_values.remove(&occurrence);
                     state
                         .geometry_value_errors
                         .retain(|error| error.occurrence != occurrence);

@@ -125,6 +125,7 @@ export type DocumentGeometryRuntime = {
   baseTransformationGeometry?: ReadonlyMap<ElementId, ComputedGeometry>;
   transformationStageGeometry?: ReadonlyMap<string, ComputedGeometry>;
   computedGeometryValues?: ReadonlyMap<GeometryValueOccurrenceKey, { value: ComputedGeometryValue }>;
+  explicitNoneGeometryValues?: ReadonlyMap<GeometryValueOccurrenceKey, unknown>;
   geometryCarryValues?: ReadonlyMap<BindingId, GeometryBuiltinTargetLookupResult>;
   geometryCollectionNodesByValueId?: ReadonlyMap<string, GeometryInputCollectionNode>;
   elementsById: ReadonlyMap<ElementId, CadElement>;
@@ -804,8 +805,14 @@ export const resolveDocumentGeometryTarget = (
     return resolveDerivedPoint(carried, target.pointKey, new Map(geometry.elementsById)) ?? undefined;
   }
   if (target.kind === "geometryValue") {
-    const entry = geometry.computedGeometryValues?.get(geometryValueOccurrenceKey(target.occurrence));
-    if (!entry) return undefined;
+    const key = geometryValueOccurrenceKey(target.occurrence);
+    const entry = geometry.computedGeometryValues?.get(key);
+    if (!entry) {
+      // Only explicit absence is a successful optional read. Ordinary builtin
+      // lookup retains its unavailable diagnostic for not-yet-evaluated values.
+      return geometry.explicitNoneGeometryValues && !geometry.explicitNoneGeometryValues.has(key)
+        ? { kind: "unavailable", reason: "uncomputed" } : undefined;
+    }
     if (!target.pointKey) return entry.value;
     const point = geometryValuePoint(entry.value, target.pointKey);
     return point ? { kind:"point", x:point.x, y:point.y } : undefined;

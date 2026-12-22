@@ -2409,10 +2409,11 @@ pub(crate) fn evaluate_geometry_value_coalesce_left_at_path(
         state,
         entry.source_execution_position,
     );
+    // A failed left evaluation is not a selected fallback.
     Some(
-        state
-            .computed_geometry_values
-            .contains_key(&entry.occurrence),
+        !state
+            .explicit_none_geometry_values
+            .contains(&entry.occurrence),
     )
 }
 
@@ -2425,6 +2426,29 @@ fn optional_geometry_binder_reference(node: &GeometryValueConstruction) -> Optio
     }
 }
 
+fn geometry_value_target_is_explicit_none(
+    target: &GeometryValueProgramTarget,
+    state: &EvaluationState,
+) -> bool {
+    let GeometryValueProgramTarget::Resolved(target) = target else {
+        return false;
+    };
+    if target.point_key.is_some() {
+        return false;
+    }
+    if let Some(binder_id) = &target.geometry_value_binder_id {
+        return state.explicit_none_geometry_binders.contains(binder_id)
+            || matches!(state.geometry_value_binders.get(binder_id),
+                Some(GeometryInputTarget::GeometryValue { occurrence, .. }
+                    | GeometryInputTarget::GeometryValueMap { occurrence, .. })
+                    if state.explicit_none_geometry_values.contains(occurrence));
+    }
+    target
+        .geometry_value_occurrence
+        .as_ref()
+        .is_some_and(|occurrence| state.explicit_none_geometry_values.contains(occurrence))
+}
+
 fn evaluate_geometry_value_node(
     construction: &GeometryValueConstruction,
     entry: &GeometryValueProgramEntryView<'_>,
@@ -2432,11 +2456,22 @@ fn evaluate_geometry_value_node(
     state: &mut EvaluationState,
     source_order: f64,
 ) {
+    // A new evaluation of this occurrence replaces its prior value/absence.
+    state.computed_geometry_values.remove(entry.occurrence);
+    state.explicit_none_geometry_values.remove(entry.occurrence);
     match construction {
         GeometryValueConstruction::None => {
-            state.computed_geometry_values.remove(entry.occurrence);
+            state
+                .explicit_none_geometry_values
+                .insert(entry.occurrence.clone());
         }
         GeometryValueConstruction::Reference { target } => {
+            if geometry_value_target_is_explicit_none(target, state) {
+                state
+                    .explicit_none_geometry_values
+                    .insert(entry.occurrence.clone());
+                return;
+            }
             if entry.declared_interface_type == "point" || target.is_point() {
                 let Some((x, y)) = target_point(target, resolver, state, source_order) else {
                     append_geometry_value_error(
@@ -2473,24 +2508,13 @@ fn evaluate_geometry_value_node(
                 .insert(entry.occurrence.clone(), value);
         }
         GeometryValueConstruction::Coalesce { left, right } => {
-            if let Some(binder_id) = optional_geometry_binder_reference(left) {
-                let branch = if state.explicit_none_geometry_binders.contains(binder_id) {
-                    right
-                } else {
-                    // Missing availability is a failed left read, not none.
-                    left
-                };
-                evaluate_geometry_value_node(branch, entry, resolver, state, source_order);
-                return;
-            }
             evaluate_geometry_value_node(left, entry, resolver, state, source_order);
             if state
-                .computed_geometry_values
-                .contains_key(entry.occurrence)
+                .explicit_none_geometry_values
+                .contains(entry.occurrence)
             {
-                return;
+                evaluate_geometry_value_node(right, entry, resolver, state, source_order);
             }
-            evaluate_geometry_value_node(right, entry, resolver, state, source_order);
         }
         GeometryValueConstruction::If {
             condition,

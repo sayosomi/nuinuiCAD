@@ -8939,15 +8939,19 @@ export const compileModuleScalarRuntime = ({
       }
     }
     for (const { field, path: fieldPath, valueType } of recordFieldPathsFor(recordDefinition, recordAnalysis)) {
-      if (!isDslGeometryValueType(valueType)) continue;
-      const fieldValue = recordFieldValueExpressionAt(selectedExpression, fieldPath, valueType.kind);
+      // An optional record field uses the same canonical occurrence/program
+      // as an ordinary geometry field. Keep an explicit none producer instead
+      // of implicitly treating a missing runtime value as absence.
+      const requiredType = dslRequiredValueTypeOf(valueType);
+      if (!isDslGeometryValueType(requiredType)) continue;
+      const fieldValue = recordFieldValueExpressionAt(selectedExpression, fieldPath, requiredType.kind);
       if (fieldValue?.kind !== "geometry" || !fieldValue.expression || fieldValue.expression.kind === "reference") continue;
       const occurrence = geometryValueOccurrenceForRecordField(selectedTarget, fieldPath, path);
       const virtualValue: import("../dsl/moduleSemanticTypes").ModuleGeometryValueSemantic = {
         statementId: occurrence.sourceStatementId,
         statementIndex,
         name: `${statementId}.${field.name}`,
-        declaredInterfaceType: valueType.kind,
+        declaredInterfaceType: requiredType.kind,
         ownerModuleDefinitionStatementId: context?.definition.statementId ?? null,
         ownerModuleDefinitionStatementIndex: context?.definition.statementIndex ?? null,
         exported: false,
@@ -8964,7 +8968,7 @@ export const compileModuleScalarRuntime = ({
       geometryValueProgramEntries.push({
         sourceStatementId: occurrence.sourceStatementId,
         sourceStatementIndex: statementIndex,
-        declaredInterfaceType: valueType.kind,
+        declaredInterfaceType: requiredType.kind,
         occurrence,
         sourceExecutionPosition: executionPosition,
         executionPosition,

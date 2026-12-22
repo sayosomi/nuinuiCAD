@@ -477,6 +477,8 @@ pub(crate) struct EvaluationState {
     pub(crate) transformation_dependency_plans: Option<Value>,
     pub(crate) computed_geometry_order: Vec<ElementId>,
     pub(crate) computed_geometry_values: HashMap<GeometryValueOccurrence, Value>,
+    /// Successful absence is distinct from an unavailable or failed occurrence.
+    pub(crate) explicit_none_geometry_values: HashSet<GeometryValueOccurrence>,
     /// Canonical lazy frame entries, indexed for consuming-statement execution.
     pub(crate) lazy_geometry_value_programs: HashMap<GeometryValueOccurrence, Value>,
     pub(crate) geometry_input_targets:
