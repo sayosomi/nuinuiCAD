@@ -1,4 +1,5 @@
-import { isUnassignedScalarGeometryName, scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
+import { parseDslSourceReference } from "./dslReferenceTokens";
+import { scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { createCadElement } from "../model/elementFactory";
@@ -107,8 +108,15 @@ export const exampleCoordinateMarkerFor = (
   const operands = !coordinateReceiverProperty && /^angle\s*\(/u.test(attr.value)
     ? scanUnassignedScalarGeometryCall(attr.value) : null;
   const holes = operands?.filter(operand => operand.arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
-  const angleHole = holes?.length === 1 && operands?.every(operand => operand.geometryInterface === "point" &&
-    (operand === holes[0] || isUnassignedScalarGeometryName(operand.arg.value))) ? holes[0] : undefined;
+  const angleHole = holes?.length === 1 && operands?.every(operand => {
+    if (operand.geometryInterface !== "point") return false;
+    if (operand === holes[0]) return true;
+    // Qualification is spelling only. The saved graph must still prove the
+    // ordinary point and its exact innermost Example owner before admission.
+    const parsed = parseDslSourceReference(operand.arg.value);
+    return parsed.kind === "valid" && !parsed.reference.path.moduleBody && parsed.reference.property === null &&
+      parsed.reference.occurrenceIndex === null && !parsed.reference.postfix?.length;
+  }) ? holes[0] : undefined;
   if (!coordinateReceiverProperty && !angleHole) return;
   const start = attr.valueStart + (angleHole?.arg.valueSpan.start ?? 0);
   const span = { start, end: start + UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length };

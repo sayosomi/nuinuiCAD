@@ -33867,10 +33867,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   ));
   it.each([
     ...exampleCoordinateAngleCases,
+    ...exampleCoordinateAngleCases.filter(({ depth }) => depth > 0).map(entry => ({ ...entry, mode: "qualified fixed" })),
     ...["bad Rust angle", "bad fixed axis", "stale import", "cancel", "forged point"].map(mode =>
       ({ depth: 2, axis: "x" as const, operand: 1, mode }))
   ])("#2628 picks the static Example coordinate angle in Group depth $depth on $axis operand $operand ($mode)", async ({ depth, axis, operand, mode }) => {
-      const expression = operand === 0 ? "angle(<?>, A)" : "angle(A, <?>)";
+      const fixed = mode === "qualified fixed" ? (depth === 2 ? "Work::Detail::A" : "Work::A") : "A";
+      const expression = operand === 0 ? `angle(<?>, ${fixed})` : `angle(${fixed}, <?>)`;
       const coordinate = axis === "x" ? `x: ${expression}, y: 11` : `x: 11, y: ${expression}`;
       const angle = operand === 0 ? 270 : 90;
       const point = axis === "x" ? { x: angle, y: 11 } : { x: 11, y: angle };
@@ -33931,7 +33933,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         };
         await emit({ ...session, status: "confirmed", resultKind: "geometry",
           references: mode === "forged point" ? [{ base: "After" }] : [selected] });
-        if (mode !== "successful") {
+        if (mode !== "successful" && mode !== "qualified fixed") {
           if (corrupted) await vi.waitFor(() => expect(checked && (patches.length > 0 ||
             mocks.showErrorMessage.mock.calls.length > errors ||
             replies().some(message => message.type === "referencePickCancelRequest"))).toBe(true));
@@ -33963,6 +33965,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["compound axis", "2 + angle(<?>, A)", { localModule: true }],
     ["unresolved fixed point", "angle(<?>, Missing)", { localModule: true }],
     ["root fixed point", "angle(<?>, RootOnly)", { localModule: true }],
+    ["qualified sibling fixed point", "angle(<?>, Other::NestedOnly)", { localModule: true }],
+    ["qualified property instead of a point", "angle(<?>, Other::NestedOnly#x)", { localModule: true }],
     ["no local Module", "angle(<?>, A)", {}],
     ["without saved imports", "angle(<?>, A)", { localModule: true, saved: false }],
     ["second marker", "angle(<?>, A)", { localModule: true, secondMarker: true }]
