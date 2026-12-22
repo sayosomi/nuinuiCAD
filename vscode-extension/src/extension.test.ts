@@ -31769,6 +31769,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     host: ReturnType<typeof createVscodeModuleMultiDocumentHost>;
     rust: ReturnType<typeof createRustStdioParityClient>;
     acknowledge: () => Promise<unknown>;
+    currentDraftAt: (offset: number) => Promise<NonNullable<Awaited<ReturnType<VscodeMultiDocumentHost["unassignedReferencePickSemanticSnapshotFor"]>>>>;
+    currentCompleted: (source: string) => Promise<LastGoodDslDocument>;
     savedPath: string;
     pickListenerCount: () => number;
     waitForPickRetirement: (idleListenerCount: number) => Promise<void>;
@@ -31781,6 +31783,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
     let panel: TestPanel | undefined;
+    const diagnosticsWaiters = new Set<() => void>();
+    const cancelDiagnosticsWaiters = () => { for (const stop of diagnosticsWaiters) stop(); };
+    onTestFinished(cancelDiagnosticsWaiters);
     try {
       await writeFile(root, raw);
       await writeFile(lib, savedLibrary);
@@ -31859,47 +31864,80 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         for (const listener of [...listeners]) await listener(JSON.parse(JSON.stringify(data)));
       };
       const replies = () => canvas.webview.postMessage.mock.calls.map(([msg]) => msg as ExtensionToVscodeMessage);
-      // Saved-graph preparation includes asynchronous dependency reads. Wait
-      // for the host's settled publication, not Vitest's default polling window.
-      const sourceVersion = doc.version;
-      const sourceUri = doc.uri.toString();
-      let diagnosticsSubscription: vscode.Disposable | undefined;
-      let stopWaiting: (() => void) | undefined;
-      onTestFinished(() => stopWaiting?.());
-      try {
-        const ready = new Promise<void>((resolve, reject) => {
-          stopWaiting = () => {
-            diagnosticsSubscription?.dispose();
-            diagnosticsSubscription = undefined;
-            reject(new Error("Registered fixture finished before diagnostics settled"));
-          };
+      // All current-graph consumers in this fixture share the same terminal
+      // publication boundary, including subsequent edits and Undo. A Pick's
+      // retired listener proves its edit is finished, not that the next saved
+      // graph has been installed. Never retry a semantic query on a timer.
+      const native = doc as unknown as vscode.TextDocument;
+      const waitForCurrentDiagnostics = () => {
+        const sourceVersion = doc.version;
+        const sourceUri = doc.uri.toString();
+        const rawSource = doc.getText();
+        const normalized = rawSource.replace(/\r\n/g, "\n");
+        return new Promise<Extract<VscodeMultiDocumentDiagnosticsState, { status: "current" }>>((resolve, reject) => {
+          const cleanup = () => { subscription.dispose(); diagnosticsWaiters.delete(stop); };
+          const fail = (message: string) => { cleanup(); reject(Error(message)); };
+          const stop = () => fail("Registered fixture finished before diagnostics settled");
           const observe = () => {
-            const state = host.diagnosticsStateFor(doc as unknown as vscode.TextDocument);
-            if (doc.version !== sourceVersion || doc.uri.toString() !== sourceUri) {
-              reject(new Error("Registered fixture Source changed before diagnostics settled"));
-            } else if (state.documentVersion === sourceVersion) {
-              if (state.status === "current") resolve();
-              if (state.status === "unavailable") reject(new Error("Registered fixture diagnostics are unavailable"));
+            if (doc.version !== sourceVersion || doc.uri.toString() !== sourceUri || doc.getText() !== rawSource) {
+              fail("Registered fixture Source changed before diagnostics settled");
+              return;
+            }
+            const state = host.diagnosticsStateFor(native);
+            if (state.documentVersion !== sourceVersion) return;
+            if (state.status === "unavailable") {
+              fail("Registered fixture diagnostics are unavailable");
+            } else if (state.status === "current") {
+              if (state.owner === "multi-document" && (state.snapshot.documentVersion !== sourceVersion ||
+                  state.snapshot.graph.rootSource.normalizedSource !== normalized)) {
+                fail("Registered fixture graph does not own the captured Source");
+              } else {
+                cleanup();
+                resolve(state);
+              }
             }
           };
-          diagnosticsSubscription = host.onDiagnosticsChanged(uri => {
-            if (uri === sourceUri) observe();
-          });
+          diagnosticsWaiters.add(stop);
+          // Subscribe before the first read to avoid losing a synchronous
+          // terminal event; current-at-entry and subsequent revisions share it.
+          const subscription = host.onDiagnosticsChanged(uri => { if (uri === sourceUri) observe(); });
           observe();
         });
-        await Promise.all([ready, receive({ type: "webviewReady" })]);
-      } finally {
-        diagnosticsSubscription?.dispose();
-        stopWaiting = undefined;
-      }
+      };
+      const currentDraftAt = async (offset: number) => {
+        const state = await waitForCurrentDiagnostics();
+        const snapshot = await host.unassignedReferencePickSemanticSnapshotFor(native, offset);
+        if (state.owner !== "multi-document" || !snapshot?.compiled.unassignedReferenceDraft ||
+            snapshot.documentVersion !== state.documentVersion || snapshot.documentVersion !== doc.version ||
+            snapshot.compiled !== state.snapshot.compiled || snapshot.graphRevision !== state.snapshot.graphRevision ||
+            snapshot.sourceText !== doc.getText().replace(/\r\n/g, "\n")) {
+          throw Error("Missing exact current saved draft at the requested source slot");
+        }
+        return snapshot;
+      };
+      const currentCompleted = async (source: string) => {
+        const state = await waitForCurrentDiagnostics();
+        const snapshot = await host.languageSemanticSnapshotFor(native);
+        if (!snapshot || !isLastGoodDslDocument(snapshot.compiled) ||
+            snapshot.documentVersion !== state.documentVersion || snapshot.documentVersion !== doc.version ||
+            snapshot.sourceText !== source.replace(/\r\n/g, "\n") ||
+            snapshot.sourceText !== doc.getText().replace(/\r\n/g, "\n") ||
+            (state.owner === "multi-document" && (snapshot.compiled !== state.snapshot.compiled ||
+              snapshot.graphRevision !== state.snapshot.graphRevision))) {
+          throw Error("Missing exact current completed Source graph");
+        }
+        return snapshot.compiled;
+      };
+      await Promise.all([waitForCurrentDiagnostics(), receive({ type: "webviewReady" })]);
       await receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version });
       const run = commandHandlerFor("nuinuiCAD.pickReferenceFromCanvas");
       if (!run) throw Error("Reference Pick was not registered");
       return await action({ run, replies, proof: { from, to }, doc, editor, panel: canvas, emit, patches, host, rust, savedPath: lib, undo: async () => vscode.commands.executeCommand("undo"),
-        pickListenerCount: () => listeners.size, waitForPickRetirement,
+        pickListenerCount: () => listeners.size, waitForPickRetirement, currentDraftAt, currentCompleted,
         acknowledge: async () => receive({ type: "webviewAuthoritativeDocumentReady", documentVersion: doc.version })
       });
     } finally {
+      cancelDiagnosticsWaiters();
       panel?.dispose(); host.dispose(); registry.dispose(); await rust.dispose();
       if (!existingDirectory) await rm(dir, {recursive:true,force:true});
     }
@@ -31915,7 +31953,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       'text Caption = label(text: "length=${Bend#length}", anchor: Start, size: 3)',
       "}", "example {", "instance A = Shape(X:0)", "instance B = Shape(X:180)", "instance C = lib::Mark()", "}"
     ].join(mode==="CRLF"?"\r\n":"\n");
-    await setupNative(source,source.indexOf("startLength: ")+"startLength: ".length,String(initialLength),async({doc,editor,panel,host,replies,rust,patches,savedPath,undo})=>{
+    await setupNative(source,source.indexOf("startLength: ")+"startLength: ".length,String(initialLength),async({doc,editor,panel,host,replies,rust,patches,savedPath,undo, currentCompleted})=>{
       const { RustEvaluationProcess: NativeProcess } = await import("../../src/node/rustEvaluationProcess");
       const nativeProcess = new NativeProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string, { localLabelPresentation:true });
       let resume!: () => void;
@@ -32043,8 +32081,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const changed=doc.getText();
         expect(changed).not.toBe(source);
         expect(changed.replace(/startLength: [^,]+,/,`startLength: ${initialLength},`)).toBe(source);
-        const after=await vi.waitFor(async()=>{const d=(await host.languageSemanticSnapshotFor(nativeDoc))?.compiled;
-          if(!d||!isLastGoodDslDocument(d)||d.spans.sourceMap.source!==changed.replace(/\r\n/g,"\n")) throw Error("Awaiting current graph");return d;});
+        const after = await currentCompleted(changed.replace(/\r\n/g,"\n"));
         const finalPayload=await rust.evaluateInput(projectVscodeMultiDocumentCanvasRuntime({graph:after.moduleRuntimeContext!.graph,compiled:after,graphRevision:graphRevision+1})!.preparedRustEvaluation.input);
         expect([...evaluationPayloadToResult(finalPayload).preMutationGeometry!.values()].filter(g=>g.name==="Bend")).toEqual(expectedGeometry.slice(0,2));
         expect([...evaluationPayloadToResult(finalPayload).computedGeometry.values()].filter(g=>["Follow","Connector","Caption"].includes(g.name))).toEqual(expectedGeometry.slice(2));
@@ -32067,7 +32104,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "instance Other=other::Shape(base: 20)", ...(mode === "root" ? [] : ["}"])].join(mode === "CRLF" ? "\r\n" : "\n");
     const key = mode === "shorthand" ? raw.indexOf("  base, // keep") + 2 : mode === "scalar" ? "size" : mode === "path" ? "track" : "base";
     const old = mode === "shorthand" ? "base" : mode === "scalar" ? "5" : mode === "path" ? "Rail" : mode === "other callee" ? "20" : "Old";
-    await setupNative(raw, key, old, async ({ run, replies, proof, doc, editor, host, rust, emit, patches, undo, savedPath, pickListenerCount, waitForPickRetirement }) => {
+    await setupNative(raw, key, old, async ({ run, replies, proof, doc, editor, host, rust, emit, patches, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted }) => {
       if (mode === "key") {
         const caret = doc.positionAt(raw.indexOf("base: Old"));
         Object.assign(editor.selection, { anchor: caret, active: caret, start: caret, end: caret, isEmpty: true });
@@ -32167,11 +32204,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(patches).toEqual([{ ...proof, text: "New" }]);
       const changed = raw.slice(0, proof.from) + "New" + raw.slice(proof.to);
       expect(doc.getText()).toBe(changed);
-      const compiled = await vi.waitFor(async () => {
-        const result = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
-        if (!result || !isLastGoodDslDocument(result) || result.spans.sourceMap.source !== changed.replace(/\r\n/g, "\n")) throw new Error("Waiting for edited current graph");
-        return result;
-      });
+      const compiled = await currentCompleted(changed);
       const evaluation = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
         buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
       expect(evaluation.errors).toEqual([]);
@@ -32195,7 +32228,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point A = coordinate(x:0,y:0)","point B = coordinate(x:40,y:0)",line,"}","}",
       ...(mode==="formal"?["instance Forbidden = Draft()"]:[]),
       "example {","group Nested {","instance Preview = Draft()","}","instance Saved=lib::Mark()","}",""].join("\n");
-    await setupNative(source,source.indexOf(selected),selected,async({doc,host,proof,run,replies,patches,rust,emit,undo})=>{
+    await setupNative(source,source.indexOf(selected),selected,async({doc,host,proof,run,replies,patches,rust,emit,undo, currentCompleted})=>{
       const native=doc as unknown as vscode.TextDocument;
       const id=native.uri.toString();
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
@@ -32244,11 +32277,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if(!selected)throw Error("no exact pick A");
         await emit(result);await emit({...result,status:"confirmed",resultKind:"geometry",references:[selected]});
         await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A"}]));
-        const c=await vi.waitFor(async()=>{
-          const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
-          if(!c||!isLastGoodDslDocument(c))throw Error("no complete graph");
-          return c;
-        });
+        const c = await currentCompleted(source.replace("<?>", "A"));
         const e=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
         expect(e.errors).toEqual([]);
         expect([...e.computedGeometry.values()].find(x=>x.name==="Rail")).toMatchObject({kind:"line",end:{x:40,y:0}});
@@ -32276,7 +32305,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "line Rail = segment(start: <?>, end: B)", "point Kept = coordinate(x:8,y:9)",
       ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
     const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo, currentCompleted})=>{
       const native=doc as unknown as vscode.TextDocument;
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
       const published=await vi.waitFor(()=>{
@@ -32314,11 +32343,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"A"}]));
       const filled=source.replace("<?>","A");
       await vi.waitFor(()=>expect(doc.getText()).toEqual(filled));
-      const completed=await vi.waitFor(async()=>{
-        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
-        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==filled)throw Error("no completed shape");
-        return c;
-      });
+      const completed = await currentCompleted(filled);
       const e=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
       expect(e.errors).toEqual([]);
       expect([...e.computedGeometry.values()].find(g=>g.name==="Rail")).toMatchObject({kind:"line",start:{x:1,y:2},end:{x:6,y:2}});
@@ -32468,7 +32493,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode==="wrong-fixed" ? "line Rail = segment(start: Missing, end: <?>)" : mode==="malformed" ? "line Rail = segment(start: A, end: <?>x)" : "line Rail = segment(start: A, end: <?>)", "point Kept = coordinate(x:8,y:9)",
       ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
     const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo,savedPath})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo,savedPath, currentCompleted})=>{
       const native=doc as unknown as vscode.TextDocument;
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
       const published=await vi.waitFor(()=>{
@@ -32537,11 +32562,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
       const filled=source.replace("<?>","B");
       await vi.waitFor(()=>expect(doc.getText()).toEqual(filled));
-      const completed=await vi.waitFor(async()=>{
-        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
-        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==filled)throw Error("no completed shape");
-        return c;
-      });
+      const completed = await currentCompleted(filled);
       const finalState=host.diagnosticsStateFor(native);
       if(finalState.status!=="current"||finalState.owner!=="multi-document")throw Error("missing current formal projection");
       expect(finalState.snapshot.formalOutput?.compiled?.document?.elements).toEqual(formal?.document?.elements);
@@ -32575,7 +32596,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       mode==="wrong-fixed" ? "line Rail = segment(start: Missing, end: <?>)" : mode==="malformed" ? "line Rail = segment(start: A, end: <?>x)" : "line Rail = segment(start: A, end: <?>)", "point Kept = coordinate(x:8,y:9)",
       ...Array.from({length:depth},()=>"}"),...(example?["}"]:[]),""].join("\n");
     const library="nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo,savedPath})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo,savedPath, currentCompleted})=>{
       const native=doc as unknown as vscode.TextDocument;
       const collection=mocks.diagnosticCollections.find(x=>x.name==="nuinuiCAD")!;
       const published=await vi.waitFor(()=>{
@@ -32651,11 +32672,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
       const filled=source.replace("<?>","B");
       await vi.waitFor(()=>expect(doc.getText()).toEqual(filled));
-      const completed=await vi.waitFor(async()=>{
-        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
-        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==filled)throw Error("no completed shape");
-        return c;
-      });
+      const completed = await currentCompleted(filled);
       const finalState=host.diagnosticsStateFor(native);
       if(finalState.status!=="current"||finalState.owner!=="multi-document")throw Error("missing current formal projection");
       expect(finalState.snapshot.formalOutput?.compiled?.document?.elements).toEqual(formal?.document?.elements);
@@ -32733,7 +32750,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         "example {", "  instance Preview = Draft()", "  instance Saved = lib::Mark()", "}", ""
       ].join("\n");
       let savedCompleted: string | undefined;
-      await setupNative(source, "start", "<?>", async ({ doc, host, rust, run, proof, replies, emit, patches, undo, acknowledge, savedPath }) => {
+      await setupNative(source, "start", "<?>", async ({ doc, host, rust, run, proof, replies, emit, patches, undo, acknowledge, savedPath, currentDraftAt, currentCompleted }) => {
         const native = doc as unknown as vscode.TextDocument;
         const current = host.diagnosticsStateFor(native);
         if (current.status !== "current" || current.owner !== "multi-document") throw new Error("No exact saved Graph");
@@ -32805,12 +32822,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
         const completed = source.slice(0, proof.from) + "A" + source.slice(proof.to);
         savedCompleted = completed;
-        const compiled = await vi.waitFor(async () => {
-          const next = (await host.languageSemanticSnapshotFor(native))?.compiled;
-          if (!next || !isLastGoodDslDocument(next) || next.spans.sourceMap.source !== completed)
-            throw new Error("Missing exact completed compile");
-          return next;
-        });
+        const compiled = await currentCompleted(completed);
         const after = await view(compiled);
         expect(after.get("Rail")).toMatchObject({kind:"line",start:{x:0,y:0},end:{x:40,y:0}});
         expect(after.get("After")).toMatchObject({kind:"point",x:42,y:22});
@@ -32823,7 +32835,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await undo();
         expect(doc.getText()).toBe(source);
         if (depth === 2) {
-          await vi.waitFor(async () => expect((await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to))?.compiled.unassignedReferenceDraft).toBeDefined());
+          await currentDraftAt(proof.to);
           await acknowledge();
           session = await open(session.requestId);
           await emit(session);
@@ -32903,7 +32915,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(result.errors).toEqual([]);
         return [...result.computedGeometry.values()];
       };
-      await setupNative(source, key, "<?>", async ({ doc, host, rust, run, proof, replies, emit, patches, undo, acknowledge, savedPath }) => {
+      await setupNative(source, key, "<?>", async ({ doc, host, rust, run, proof, replies, emit, patches, undo, acknowledge, savedPath, currentDraftAt, currentCompleted }) => {
         const native = doc as unknown as vscode.TextDocument;
         const diagnostics = host.diagnosticsStateFor(native);
         if (diagnostics.status !== "current" || diagnostics.owner !== "multi-document") throw Error("Expected current saved graph");
@@ -32965,20 +32977,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await submit();
         await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: replacement }]));
         expect(doc.getText()).toBe(completed);
-        const compiled = await vi.waitFor(async () => {
-          const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
-          if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== completed)
-            throw Error("Expected completed grouped Module");
-          return current;
-        });
+        const compiled = await currentCompleted(completed);
         const after = await evaluate(compiled, rust);
         expect(after.find(g => g.name === "Rail")).toMatchObject({ kind: "line", start: { x: 0, y: 0 }, end: { x: 40, y: 0 } });
         expect(after.filter(g => g.name === "A" || g.name === "Fixed")).toEqual(independent);
         await undo();
         expect(doc.getText()).toBe(source);
         if (kind === "point") {
-          await vi.waitFor(async () => expect((await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to))
-            ?.compiled.unassignedReferenceDraft).toBeDefined());
+          await currentDraftAt(proof.to);
           await acknowledge();
           session = await open(session.requestId);
           await emit(session);
@@ -33044,7 +33050,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(result.errors).toEqual([]);
       return [...result.computedGeometry.values()];
     };
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, run, replies, proof, patches, emit, undo, acknowledge, savedPath }) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, run, replies, proof, patches, emit, undo, acknowledge, savedPath, currentDraftAt, currentCompleted }) => {
       const native = doc as unknown as vscode.TextDocument;
       const state = host.diagnosticsStateFor(native);
       if (state.status !== "current" || state.owner !== "multi-document") throw Error("Expected current saved graph");
@@ -33100,12 +33106,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await confirm();
       await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
       expect(doc.getText()).toBe(completedSource);
-      const complete = await vi.waitFor(async () => {
-        const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
-        if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== completedSource)
-          throw Error("Expected exact current completion");
-        return current;
-      });
+      const complete = await currentCompleted(completedSource);
       const after = await evalDrawables(complete, rust);
       expect(after).toEqual(expect.arrayContaining([
         expect.objectContaining({ kind: "point", name: "After", x: expected, y: 12 }),
@@ -33119,8 +33120,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await undo();
       expect(doc.getText()).toBe(source);
       if (ordinal === 0) {
-        await vi.waitFor(async () => expect((await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to))
-          ?.compiled.unassignedReferenceDraft).toBeDefined());
+        await currentDraftAt(proof.to);
         await acknowledge();
         session = await open(session.requestId);
         await emit(session);
@@ -33191,7 +33191,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
   it.each(["start","end"] as const)("#2823 registered typed control %s",async side=>{
     const source=bezierAngleAuditSource(side,"angle(A, <?>)",true);
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,host,proof,run,replies,patches,emit,rust,undo})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,host,proof,run,replies,patches,emit,rust,undo, currentCompleted})=>{
       const native=doc as unknown as vscode.TextDocument;
       expect((await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to))?.compiled.unassignedReferenceDraft).toBeDefined();
       await run();
@@ -33206,11 +33206,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await emit({...result,status:"confirmed",resultKind:"geometry",references:[{base:"B"}]});
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"B"}]));
       const complete=source.replace("<?>","B");
-      const compiled=await vi.waitFor(async()=>{
-        const value=(await host.languageSemanticSnapshotFor(native))?.compiled;
-        if(!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source!==complete) throw Error("not ready");
-        return value;
-      });
+      const compiled = await currentCompleted(complete);
       const evaluated=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
       expect(evaluated.errors).toEqual([]);
       const byName=(name:string)=>[...evaluated.computedGeometry.values()].find(g=>g.name===name);
@@ -33221,18 +33217,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   it.each((["start","end"] as const).flatMap(side=>[[0,1],[1,0]].flatMap(order=>[false,true].flatMap(deep=>[true,false].map(saved=>({side,order,deep,saved}))))))("#2823 sequential $side $order deep=$deep saved=$saved",async({side,order,deep,saved})=>{
     const source=bezierAngleAuditSource(side,"angle(<?>, <?>)",false,deep,saved);
     const first=[...source.matchAll(/<\?>/g)][order[0]!]!.index;
-    await setupNative(source,first,"<?>",async({doc,editor,host,run,replies,patches,emit,rust,undo,acknowledge})=>{
+    await setupNative(source,first,"<?>",async({doc,editor,host,run,replies,patches,emit,rust,undo,acknowledge, currentDraftAt, currentCompleted})=>{
       const native=doc as unknown as vscode.TextDocument;
       function select(from:number,to:number){
         const a=doc.positionAt(from),b=doc.positionAt(to);
         Object.assign(editor.selection,{anchor:a,active:b,start:a,end:b,isEmpty:false}); editor.selections=[editor.selection];
       }
-      const draftAt=async(from:number)=>vi.waitFor(async()=>{
-        const auth=await host.unassignedReferencePickSemanticSnapshotFor(native,from+3);
-        const draft=auth?.compiled.unassignedReferenceDraft;
-        if(!auth || !draft || !isLastGoodDslDocument(draft.compiled)) throw Error("expected exact draft");
+      const draftAt=async(from:number)=>{
+        const auth=await currentDraftAt(from+3);
+        const draft=auth.compiled.unassignedReferenceDraft;
+        if(!draft || !isLastGoodDslDocument(draft.compiled)) throw Error("expected exact draft");
         return {auth,draft,projected:draft.compiled};
-      });
+      };
       const evaluate=async(compiled:LastGoodDslDocument)=>{
         const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
         expect(result.errors).toEqual([]);
@@ -33299,11 +33295,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(partial.geometry).toEqual(initial.geometry);
         }
       }
-      const final=await vi.waitFor(async()=>{
-        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
-        if(!c || !isLastGoodDslDocument(c) || c.spans.sourceMap.source!==expectedSource)throw Error("not complete");
-        return c;
-      });
+      const final = await currentCompleted(expectedSource);
       const after=[...await evaluate(final)];
       expect(after.filter(([,g])=>!["Bay","After","Reader"].includes(g.name))).toEqual(initial.geometry);
       const bay=after.find(([,g])=>g.name==="Bay"),dep=after.find(([,g])=>g.name==="After");
@@ -33406,7 +33398,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const dir=realpathSync(await mkdtemp(join(tmpdir(),"audit2823reopen-")));
     const root=join(dir,"root.nui");
     try{
-      await setupNative(partial,from,"<?>",async({doc,host,proof,run,replies,patches,emit,rust,undo})=>{
+      await setupNative(partial,from,"<?>",async({doc,host,proof,run,replies,patches,emit,rust,undo, currentCompleted})=>{
         const native=doc as unknown as vscode.TextDocument;
         const initial=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
         expect(initial?.compiled.unassignedReferenceDraft).toBeDefined();
@@ -33425,11 +33417,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const completed=partial.replace("<?>",selected);
         await writeFile(root,completed);
         expect(await readFile(root,"utf8")).toBe(completed);
-        const c=await vi.waitFor(async()=>{
-          const current=(await host.languageSemanticSnapshotFor(native))?.compiled;
-          if(!current||!isLastGoodDslDocument(current)||current.spans.sourceMap.source!==completed)throw Error("missing completed");
-          return current;
-        });
+        const c = await currentCompleted(completed);
         const result=evaluationPayloadToResult(await rust.evaluate(c.document.elements,buildEvaluationOptions({compiledDocument:c,evaluationLimitIndex:undefined})));
         expect(result.errors).toEqual([]);
         const bay=[...result.computedGeometry.values()].find(x=>x.name==="Bay");
@@ -33460,7 +33448,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await setupNative(original,firstFrom,"<?>",async input=>{
         await pick(input,values[first]!,partial);
         const second=input.doc.getText().indexOf("<?>");
-        const state=await vi.waitFor(async()=>{const result=await input.host.unassignedReferencePickSemanticSnapshotFor(input.doc as unknown as vscode.TextDocument,second+3); if(!result?.compiled.unassignedReferenceDraft)throw Error("missing remaining draft");return result;});
+        const state=await input.currentDraftAt(second+3);
         const remaining=[...(state.compiled.graphUnassignedReferenceTargets??[])].flatMap(([,slots])=>slots);
         expect(remaining).toHaveLength(1);expect(remaining[0]).toMatchObject({label:side+"Angle",range:{from:second,to:second+3},structuredSlot:{index:1-first}});
         await writeFile(root,input.doc.getText());
@@ -33470,8 +33458,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const native=input.doc as unknown as vscode.TextDocument;
         expect((await input.host.unassignedReferencePickSemanticSnapshotFor(native,input.proof.to))?.compiled.unassignedReferenceDraft).toBeDefined();
         await pick(input,values[1-first]!,complete);
-        const compiled=await vi.waitFor(async()=>{const c=(await input.host.languageSemanticSnapshotFor(native))?.compiled;
-          if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==complete)throw Error("not completed");return c;});
+        const compiled=await input.currentCompleted(complete);
         const result=evaluationPayloadToResult(await input.rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
         expect(result.errors).toEqual([]);
         const curve=[...result.computedGeometry.values()].find(x=>x.name==="Bay");
@@ -33492,13 +33479,75 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     return ["nui 1", 'import "./lib.nui" as lib', ...(scope.startsWith("example") ? ["example {", ...groups, ...body, ...ends, "}"] : scope.startsWith("group") ? [...groups, ...body, ...ends] : scope === "file" ? body : ["module Piece() {", ...groups, ...body, ...ends, "}", "example {", "instance P=Piece()", "}"]),
       "group Decoy {", "point A=coordinate(x:90,y:92)", "line Rail=segment(start:(90,90),end:(92,90))", "}", "instance Saved=lib::Mark()", ""].join("\n");
   };
+  it.each(["published", "superseded"] as const)("#2626 shared fixture waits for current saved-graph readiness (%s)", async mode => {
+    const source = savedStageSource("module", "mirrorMove");
+    const partial = source.replace("axis1: <?>", "axis1: A");
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, patches, currentDraftAt }) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const owner = host as unknown as { readSavedSnapshot(uri: vscode.Uri): Promise<DependencySavedSourceSnapshot> };
+      const realRead = owner.readSavedSnapshot.bind(owner);
+      let acquired!: () => void;
+      const readEntered = new Promise<void>(resolve => { acquired = resolve; });
+      let release!: () => void;
+      const heldRead = new Promise<void>(resolve => { release = resolve; });
+      onTestFinished(release);
+      trackMock(vi.spyOn(owner, "readSavedSnapshot")).mockImplementationOnce(async uri => {
+        const result = await realRead(uri);
+        acquired();
+        await heldRead;
+        return result;
+      });
+      const publishSource = (text: string) => {
+        doc.setSourceText(text);
+        doc.version++;
+        emitDocumentChange(doc);
+      };
+      try {
+        publishSource(partial);
+        let settled = false;
+        const offset = partial.indexOf("<?>") + 3;
+        // Start listening while a real saved dependency read is held. No
+        // sleep or default polling deadline decides when the graph is ready.
+        const pending = currentDraftAt(offset).then(
+          result => { settled = true; return { status: "ready" as const, result }; },
+          error => { settled = true; return { status: "rejected" as const, error }; }
+        );
+        await readEntered;
+        expect(host.diagnosticsStateFor(native)).toMatchObject({ status: "building", documentVersion: doc.version });
+        expect(settled).toBe(false);
+        if (mode === "superseded") {
+          publishSource(partial + "// current newer source");
+          const refused = await pending;
+          expect(refused).toMatchObject({ status: "rejected", error: expect.objectContaining({ message: expect.stringContaining("Source changed") }) });
+        }
+        release();
+        const current = mode === "superseded" ? await currentDraftAt(offset) : (await pending);
+        const snapshot = "status" in current ? current.status === "ready" ? current.result : null : current;
+        if (!snapshot) throw Error("Current saved stage must settle after release");
+        expect(snapshot.documentVersion).toBe(doc.version);
+        expect(snapshot.sourceText).toBe(doc.getText());
+        const phase = snapshot.compiled.unassignedReferenceDraft?.rootStagePhase;
+        expect(phase?.slots).toHaveLength(2);
+        if (!phase || !isLastGoodDslDocument(phase.headerCandidate)) throw Error("Missing exact saved-stage header");
+        const evaluated = evaluationPayloadToResult(await rust.evaluate(phase.headerCandidate.document.elements,
+          buildEvaluationOptions({ compiledDocument: phase.headerCandidate, evaluationLimitIndex: undefined })));
+        expect(evaluated.errors).toEqual([]);
+        expect([...evaluated.computedGeometry.values()].find(g => g.name === "Rail" && g.kind === "line" && g.start.x === 0)).toMatchObject({
+          kind: "line", start: { x: 0, y: 0 }, end: { x: 12, y: 0 }
+        });
+        expect(patches).toEqual([]);
+      } finally {
+        release();
+      }
+    });
+  });
   const savedStageValues = (op: string) => op === "move" || op === "mirrorMove" ? ["Rail", "A", "D"] : op === "extend" ? ["Rail#end", "E"] : ["Rail#end", "Next#start"];
   const savedStageExpected = (op: string) => op === "move" ? { x: 12, y: 8 } : op === "mirrorMove" ? { x: -12, y: 0 } : op === "extend" ? { x: 20, y: 0 } : { x: 8, y: 0 };
   it.each(["file", "group1", "group2", "module0", "module", "module2", "example0", "example1", "example2"].flatMap(scope => ["move", "extend", "mirrorMove", "edge"].flatMap(op => (op === "move" || op === "mirrorMove" ? [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] : [[0, 1], [1, 0]]).map(order => ({ scope, op, order })))))(" #2626 permutation $scope $op $order", async ({ scope, op, order }) => {
     const src = savedStageSource(scope, op), values = savedStageValues(op);
 
     const start = [...src.matchAll(/<\?>/g)][order[0]!]!.index!;
-    await setupNative(src, start, "<?>", async ({ doc, editor, host, rust, run, replies, emit, patches, undo, acknowledge, pickListenerCount, waitForPickRetirement }) => {
+    await setupNative(src, start, "<?>", async ({ doc, editor, host, rust, run, replies, emit, patches, undo, acknowledge, pickListenerCount, waitForPickRetirement, currentDraftAt, currentCompleted }) => {
       let expected = src, prev: number | undefined, stageId: string | undefined, ownerIds: Map<number, string> | undefined;
       const undos = [src], edits = [] as Array<{ from: number; to: number; text: string }>;
       const native = doc as unknown as vscode.TextDocument;
@@ -33507,7 +33556,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const rem = order.slice(step).sort((a, b) => a - b), from = [...expected.matchAll(/<\?>/g)][rem.indexOf(ordinal)]!.index!, to = from + 3;
         const anchor = doc.positionAt(from), active = doc.positionAt(to);
         Object.assign(editor.selection, { anchor, active, start: anchor, end: active, isEmpty: false }); editor.selections = [editor.selection]; await acknowledge();
-        const cur = await vi.waitFor(async () => { const s = await host.unassignedReferencePickSemanticSnapshotFor(native, to); if (!s?.compiled.unassignedReferenceDraft?.rootStagePhase) throw Error("No proved saved stage"); return s.compiled; });
+        const cur = (await currentDraftAt(to)).compiled;
+        if (!cur.unassignedReferenceDraft?.rootStagePhase) throw Error("No proved saved stage");
         const draft = cur.unassignedReferenceDraft!, phase = draft.rootStagePhase!;
         expect(cur.spans.sourceMap.source).toBe(expected);
         if (stageId) expect(phase.ownerStatementId).toBe(stageId); else stageId = phase.ownerStatementId;
@@ -33598,7 +33648,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(patches).toEqual(edits);
         expected = expected.slice(0, from) + values[ordinal] + expected.slice(to); expect(doc.getText()).toBe(expected); if (step < order.length - 1) undos.push(expected);
       }
-      const c = await vi.waitFor(async () => { const s = await host.languageSemanticSnapshotFor(native); if (!s?.compiled || !isLastGoodDslDocument(s.compiled) || s.compiled.spans.sourceMap.source !== expected) throw Error("no complete stage"); return s.compiled; });
+      const c = await currentCompleted(expected);
       const ev = await evalDraft(c); expect(ev.errors).toEqual([]);
       if (scope.startsWith("example")) {
         const state = host.diagnosticsStateFor(native);
@@ -33649,7 +33699,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const partial = await readFile(root, "utf8"); expect(partial).toBe(expected);
       await setupNative(partial, partial.indexOf("<?>"), "<?>", async input => {
         await pick(input, { base: "Rail", pointKey: "end" }, "Rail#end");
-        const c = await vi.waitFor(async () => { const v = (await input.host.languageSemanticSnapshotFor(input.doc as unknown as vscode.TextDocument))?.compiled; if (!v || !isLastGoodDslDocument(v)) throw Error("no final reopened stage"); return v; });
+        const c = await input.currentCompleted(expected);
         const ev = evaluationPayloadToResult(await input.rust.evaluate(c.document.elements, buildEvaluationOptions({ compiledDocument: c, evaluationLimitIndex: undefined })));
         expect(ev.errors).toEqual([]); expect([...ev.computedGeometry.values()].find(g => g.name === "After")).toMatchObject({ x: 20, y: 0 });
         await input.undo(); expect(input.doc.getText()).toBe(partial);
@@ -33812,7 +33862,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const fixed = depth === 2 && ordinal === 1 ? "Level0::Level1::B" : undefined;
       const source = moduleAngleInput(depth, ordinal, ["instance Live = Draft()"], fixed);
       const completed = source.replace("<?>", "A");
-      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, proof, run, replies, patches, emit, undo, acknowledge, savedPath }) => {
+      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, rust, proof, run, replies, patches, emit, undo, acknowledge, savedPath, currentDraftAt, currentCompleted }) => {
         const native = doc as unknown as vscode.TextDocument;
         const current = host.diagnosticsStateFor(native);
         if (current.status !== "current" || current.owner !== "multi-document") throw Error("No current saved graph");
@@ -33867,12 +33917,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await submit("A");
         await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
         expect(doc.getText()).toBe(completed);
-        const compiled = await vi.waitFor(async () => {
-          const value = (await host.languageSemanticSnapshotFor(native))?.compiled;
-          if (!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source !== completed)
-            throw Error("Expected exact completed Module angle");
-          return value;
-        });
+        const compiled = await currentCompleted(completed);
         const after = await evaluate(compiled);
         expect(after.find(g => g.name === "After")).toMatchObject({ kind: "point", x: angle, y: 12 });
         expect(after.find(g => g.name === "Tail")).toMatchObject({ kind: "point", x: angle+3, y: 17 });
@@ -33886,8 +33931,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await undo();
         expect(doc.getText()).toBe(source);
         if (depth === 2 && ordinal === 0) {
-          await vi.waitFor(async () => expect((await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to))
-            ?.compiled.unassignedReferenceDraft).toBeDefined());
+          await currentDraftAt(proof.to);
           await acknowledge();
           session = await open(session.requestId);
           await emit(session);
@@ -33993,14 +34037,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ].join("\n");
       const libraryText = ["nui 1", ...(record ? ["export record Config(value: number)"] : provider), ""].join("\n");
       const leafSource = ["nui 1", "export " + child[0]!, ...child.slice(1), ""].join("\n");
-      await setupNative(source, "from", old, async ({ doc, host, rust, run, replies, proof, emit, patches, undo, acknowledge, savedPath }) => {
+      await setupNative(source, "from", old, async ({ doc, rust, run, replies, proof, emit, patches, undo, acknowledge, savedPath, currentCompleted }) => {
         const native = doc as unknown as vscode.TextDocument;
-        const compiled = async (text: string) => vi.waitFor(async () => {
-          const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
-          if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== text)
-            throw Error("Expected exact compiled point publication");
-          return current;
-        });
+        const compiled = currentCompleted;
         const compute = async (current: LastGoodDslDocument) => {
           const value = evaluationPayloadToResult(await rust.evaluate(current.document.elements,
             buildEvaluationOptions({ compiledDocument: current, evaluationLimitIndex: undefined })));
@@ -34177,7 +34216,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const at = (text: string, kind: "ordinary" | "angle") => text.indexOf(kind === "ordinary" ? "start:<?>" : "angle(<?>") + 6;
     const choices = order === "ordinary-first" ? [["ordinary", "SeamStart"], ["angle", "PinA"]] as const :
       [["angle", "PinA"], ["ordinary", "SeamStart"]] as const;
-    await setupNative(raw, at(raw, choices[0][0]), "<?>", async ({ doc, editor, host, run, replies, patches, emit, acknowledge, undo, rust, savedPath, pickListenerCount, waitForPickRetirement }) => {
+    await setupNative(raw, at(raw, choices[0][0]), "<?>", async ({ doc, editor, host, run, replies, patches, emit, acknowledge, undo, rust, savedPath, pickListenerCount, waitForPickRetirement, currentDraftAt, currentCompleted }) => {
       const native = doc as unknown as vscode.TextDocument;
       let lastId: number | undefined;
       let expected = raw;
@@ -34186,8 +34225,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         const anchor = doc.positionAt(from), active = doc.positionAt(to);
         Object.assign(editor.selection, {anchor,active,start:anchor,end:active,isEmpty:false});
         editor.selections = [editor.selection];
-        const draft = await vi.waitFor(async () => {
-          const snapshot = await host.unassignedReferencePickSemanticSnapshotFor(native, to);
+        const draft = await (async () => {
+          const snapshot = await currentDraftAt(to);
           const state = host.diagnosticsStateFor(native);
           if (!snapshot?.compiled.unassignedReferenceDraft || state.status !== "current" || state.owner !== "multi-document")
             throw Error("missing typed mixed draft for "+kind);
@@ -34195,7 +34234,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
           expect(formal?.unassignedReferenceDraft).toBeUndefined();
           expect(formal?.document?.elements.some(element => ["Seam","Read"].includes(element.name)) ?? false).toBe(false);
           return snapshot.compiled.unassignedReferenceDraft.compiled;
-        });
+        })();
         if (!isLastGoodDslDocument(draft)) throw Error("invalid draft");
         const before = await controls(draft, rust);
         const seamReleased = patches.length===1 && order==="ordinary-first";
@@ -34226,11 +34265,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         expect(doc.getText()).toBe(expected);
         await acknowledge();
       }
-      const completed = await vi.waitFor(async () => {
-        const v = (await host.languageSemanticSnapshotFor(native))?.compiled;
-        if (!v || !isLastGoodDslDocument(v) || v.spans.sourceMap.source !== expected) throw Error("missing exact completed Graph");
-        return v;
-      });
+      const completed = await currentCompleted(expected);
       const result = await controls(completed, rust);
       expect(result.find(shape=>shape.name==="Seam")).toMatchObject({start:{x:7,y:0},end:{x:17,y:0}});
       expect(result.find(shape=>shape.name==="Read")).toMatchObject({x:90,y:31});
@@ -34337,7 +34372,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
        expect(e.errors).toEqual([]);
        return [...e.computedGeometry.values()];
     };
-    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo})=>{
+    await setupNative(source,source.indexOf("<?>"),"<?>",async({host,doc,proof,rust,run,replies,emit,patches,undo, currentCompleted})=>{
       const native=doc as unknown as vscode.TextDocument;
       const diag=host.diagnosticsStateFor(native);
       const formal=saved&&diag.status==="current"&&diag.owner==="multi-document"?diag.snapshot.formalOutput?.compiled:
@@ -34384,11 +34419,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await emit(result); await emit({...result,status:"confirmed",resultKind:"geometry",references:[pick]});
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:replacement}]));
       expect(doc.getText()).toBe(completed);
-      const after=await vi.waitFor(async()=>{
-        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
-        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==completed)throw Error("no exact post-edit authority");
-        return c;
-      });
+      const after = await currentCompleted(completed);
       const ag=await evaluate(after,rust);
       if (kind === "parts-point") expect(ag.find(x=>x.name==="Top")).toMatchObject({kind:"point",x:13,y:9});
       else expect(ag.find(x=>x.name==="Dependent")).toMatchObject(kind==="segment"?{x:7,y:3}:kind==="offset"?{x:3,y:5}:{x:16,y:1});
@@ -34411,7 +34442,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point Dependent = offset(from: Trial, dx:1, dy:1)",
       ...Array.from({ length: depth }, () => "}"), "}", ""].join("\n");
     const library = "nui 1\nexport module Other() {\n point ExternalPoint = coordinate(x:90,y:91)\n export { ExternalPoint }\n}\n";
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc, proof, run, replies, emit, patches, host, rust, undo}) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({doc, proof, run, replies, emit, patches, host, rust, undo, currentCompleted}) => {
       const native = doc as unknown as vscode.TextDocument;
       const collection = mocks.diagnosticCollections.find(item => item.name === "nuinuiCAD")!;
       const diagnostics = () => (collection.entries.get(native.uri.toString()) ?? []) as vscode.Diagnostic[];
@@ -34455,11 +34486,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "A" }]));
       const filled = source.replace("<?>", "A");
       expect(doc.getText()).toBe(filled);
-      const after = await vi.waitFor(async () => {
-        const compiled = (await host.languageSemanticSnapshotFor(native))?.compiled;
-        if (!compiled || !isLastGoodDslDocument(compiled) || compiled.spans.sourceMap.source !== filled) throw Error("no current completed Source");
-        return compiled;
-      });
+      const after = await currentCompleted(filled);
       expect((await evaluate(after)).find(shape => shape.name === "Dependent")).toMatchObject({ kind: "point", x: 3, y: 5 });
       await vi.waitFor(() => expect(diagnostics().some(row => row.code === "unassigned-geometry-reference")).toBe(false));
       await undo();
@@ -34820,7 +34847,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...Array.from({ length: depth + Number(dynamic) }, () => "}"),
       ...(mode === "outside-consumer" ? ["point Read = coordinate(x: Work::L,y:42)"] : []), "}", ""
     ].join("\n");
-    await setupNative(raw, raw.indexOf("<?>"), "<?>", async ({doc,host,rust,run,proof,replies,emit,patches,undo,savedPath}) => {
+    await setupNative(raw, raw.indexOf("<?>"), "<?>", async ({doc,host,rust,run,proof,replies,emit,patches,undo,savedPath, currentCompleted}) => {
       const native=doc as unknown as vscode.TextDocument;
       const diag=host.diagnosticsStateFor(native);
       if(diag.status!=="current" || diag.owner!=="multi-document") throw Error("no saved Graph");
@@ -34877,19 +34904,16 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:chosen}]));
       const done=raw.replace("<?>",chosen);
       expect(doc.getText()).toBe(done);
-      const after=await vi.waitFor(async()=>{
-        const c=(await host.languageSemanticSnapshotFor(native))?.compiled;
-        if(!c||!isLastGoodDslDocument(c)||c.spans.sourceMap.source!==done)throw Error("no exact completed graph");
-        const scalar = c.bindingAnalysis?.catalog.bindings.find(item => item.name === "L");
-        expect(scalar).toBeDefined();
-        const frame = evaluationPayloadToResult(await rust.evaluate(c.document.elements,
-          buildEvaluationOptions({ compiledDocument: c, evaluationLimitIndex: undefined })));
-        expect(frame.errors).toEqual([]);
-        expect(frame.computedScalarBindings?.get(scalar!.id)).toMatchObject({
-          status: "ok", value: { kind: "number", value: measured }
-        });
-        return [...frame.computedGeometry.values()];
+      const c = await currentCompleted(done);
+      const scalar = c.bindingAnalysis?.catalog.bindings.find(item => item.name === "L");
+      expect(scalar).toBeDefined();
+      const frame = evaluationPayloadToResult(await rust.evaluate(c.document.elements,
+        buildEvaluationOptions({ compiledDocument: c, evaluationLimitIndex: undefined })));
+      expect(frame.errors).toEqual([]);
+      expect(frame.computedScalarBindings?.get(scalar!.id)).toMatchObject({
+        status: "ok", value: { kind: "number", value: measured }
       });
+      const after = [...frame.computedGeometry.values()];
       if (mode !== "no-reader") expect(after.find(g=>g.name==="Read")).toMatchObject({kind:"point",x:measured,y:42});
       expect(after.filter(g=>g.name!=="Read")).toEqual(before);
       const completedDiagnostics = host.diagnosticsStateFor(native);
@@ -34976,7 +35000,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const instantiateLocal = "instantiateLocal" in input && input.instantiateLocal;
     if (instantiateLocal) source = source.replace("instance Saved = lib::Mark()", "instance LocalExample = Unused()\ninstance Saved = lib::Mark()");
     const point = expected && { x: axis === "x" ? expected[selector] : 11, y: axis === "y" ? expected[selector] : 11 };
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath }) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, currentCompleted }) => {
       const native = doc as unknown as vscode.TextDocument;
       const diagnostic = host.diagnosticsStateFor(native);
       if (diagnostic.status !== "current" || diagnostic.owner !== "multi-document") throw Error("Expected current saved graph");
@@ -35065,13 +35089,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: selection }]));
       const completed = source.replace("<?>", selection);
       expect(doc.getText()).toBe(completed);
-      const compiled = await vi.waitFor(async () => {
-        const current = (await host.languageSemanticSnapshotFor(native))?.compiled;
-        if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== completed) {
-          throw Error("Expected completed coordinate in the current graph");
-        }
-        return current;
-      });
+      const compiled = await currentCompleted(completed);
       const after = await evaluate(compiled);
       const finalState = host.diagnosticsStateFor(native);
       if (finalState.status !== "current" || finalState.owner !== "multi-document") throw Error("Expected completed graph");
@@ -35183,12 +35201,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await vi.waitFor(() => expect(rig.patches).toEqual([{ ...rig.proof, text: "B" }]));
         const complete = reopened.replace("<?>", "B");
         expect(rig.doc.getText()).toBe(complete);
-        const compiled = await vi.waitFor(async () => {
-          const current = (await rig.host.languageSemanticSnapshotFor(rig.doc as unknown as vscode.TextDocument))?.compiled;
-          if (!current || !isLastGoodDslDocument(current) || current.spans.sourceMap.source !== complete)
-            throw Error("Expected fresh compiled coordinate after reopened Pick");
-          return current;
-        });
+        const compiled = await rig.currentCompleted(complete);
         const outcome = evaluationPayloadToResult(await rig.rust.evaluate(compiled.document.elements,
           buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
         expect(outcome.errors).toEqual([]);
@@ -35225,7 +35238,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         `point Measured = coordinate(${coordinate}) // keep`, "point After = offset(from:Measured,dx:2,dy:3)",
         ...Array.from({ length: depth }, () => "}"), "instance Saved = lib::Mark()", "}", ""
       ].join("\n");
-      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath }) => {
+      await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, currentCompleted }) => {
         const native = doc as unknown as vscode.TextDocument;
         const semantic = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
         const draft = semantic?.compiled.unassignedReferenceDraft?.compiled;
@@ -35285,12 +35298,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         await vi.waitFor(() => expect(patches).toEqual([{ ...proof, text: "B" }]));
         const complete = source.replace("<?>", "B");
         expect(doc.getText()).toBe(complete);
-        const compiled = await vi.waitFor(async () => {
-          const value = (await host.languageSemanticSnapshotFor(native))?.compiled;
-          if (!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source !== complete)
-            throw Error("Expected current completed coordinate angle");
-          return value;
-        });
+        const compiled = await currentCompleted(complete);
         const after = await evaluate(compiled);
         expect(await formal()).toEqual(formalBefore);
         expect(after.find(shape => shape.name === "Measured")).toMatchObject(point);
@@ -35348,7 +35356,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       `point Measured = coordinate(${coordinate}) // keep`, "point After = offset(from:Measured,dx:2,dy:3)",
       ...Array.from({ length: depth }, () => "}"), "instance Saved = lib::Mark()", ...(example ? ["}"] : []), ""
     ].join("\n");
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, pickListenerCount, waitForPickRetirement }) => {
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, pickListenerCount, waitForPickRetirement, currentCompleted }) => {
       const native = doc as unknown as vscode.TextDocument;
       const semantic = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
       const draft = semantic?.compiled.unassignedReferenceDraft?.compiled;
@@ -35426,12 +35434,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(patches).toEqual([{ ...proof, text: chosen }]);
       const complete = source.replace("<?>", chosen);
       expect(doc.getText()).toBe(complete);
-      const compiled = await vi.waitFor(async () => {
-        const value = (await host.languageSemanticSnapshotFor(native))?.compiled;
-        if (!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source !== complete)
-          throw Error("Expected completed coordinate distance");
-        return value;
-      });
+      const compiled = await currentCompleted(complete);
       const after = await evaluate(compiled);
       if (mode === "large distance") {
         const measured = after.find(shape => shape.name === "Measured");
