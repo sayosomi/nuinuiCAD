@@ -23,6 +23,7 @@ import type { ReferencePickPointHit } from "../model/referencePickHitTest";
 import {
   referencePickCandidateOptionKey,
   type ReferencePickCandidate,
+  type ReferencePickCandidateOption,
   type ReferencePickNumericPropertyOption
 } from "../model/referencePickCandidates";
 import {
@@ -46,6 +47,7 @@ import { canvasLayerVisibleElementIds, type CanvasLayerPresentation } from "../m
 import {
   referencePickCanvasEvaluationFor,
   referencePickHoverForCanvasOption,
+  type ReferencePickCandidatePreview,
   type VscodeReferencePickCanvasSessionLike
 } from "./referencePickCanvasSession";
 import {
@@ -53,6 +55,14 @@ import {
 } from "./referencePickProtocol";
 
 import type { CanvasHostOverlayLayout } from "../components/canvasHostAdapter";
+
+type HoverCandidatePreview = ReferencePickCandidatePreview & {
+  visibleCandidates: readonly ReferencePickCandidate[];
+  evaluation: EvaluationResult;
+  screenFrame: string;
+  fillAvailable: boolean;
+  paintedFillIsCurrent?: () => boolean;
+};
 
 type VSCodeReferencePickOverlayProps = {
   canvasFocusRef: RefObject<HTMLDivElement | null>;
@@ -67,6 +77,7 @@ type VSCodeReferencePickOverlayProps = {
   session: VscodeReferencePickCanvasSessionLike;
   showCanvasGeometryNames?: boolean;
   rankPointHits?: (hits: ReferencePickPointHit[]) => ReferencePickPointHit[];
+  onCandidatePreview?: (preview: ReferencePickCandidatePreview | null) => void;
   onHover: (hover: ReferencePickHover | null) => void;
   onSelect: (selection: ReferencePickHover | null, paintedFillIsCurrent?: () => boolean) => void;
   onSelectNumericProperty?: (property: NumericComputedGeometryProperty) => void;
@@ -241,6 +252,7 @@ export const VSCodeReferencePickOverlay = ({
   session,
   showCanvasGeometryNames = false,
   rankPointHits,
+  onCandidatePreview,
   onHover,
   onSelect,
   onSelectNumericProperty,
@@ -248,6 +260,10 @@ export const VSCodeReferencePickOverlay = ({
   onCancel,
   presentation
 }: VSCodeReferencePickOverlayProps) => {
+  const candidatePreviewSupported = Boolean(onCandidatePreview && session.target &&
+    session.draft.multiplicity === "single" && session.target.role !== "numericPropertyBase");
+  const [hoverPreview, setHoverPreview] = useState<HoverCandidatePreview | null>(null);
+  const candidateScreenFrame = JSON.stringify([viewportSize.width, viewportSize.height, canvasViewport.zoom, canvasViewport.panX, canvasViewport.panY]);
   const [candidateMenu, setCandidateMenuState] = useState<ReferencePickCandidateMenu | null>(null);
   const [menuRowPreview, setMenuRowPreview] = useState<{
     elementId: string;
@@ -258,6 +274,7 @@ export const VSCodeReferencePickOverlay = ({
   const candidateWheelRemainderRef = useRef(0);
   const setCandidateMenu = useCallback((next: ReferencePickCandidateMenu | null) => {
     const previous = candidateMenuRef.current;
+    if (next || previous) setHoverPreview(null);
     if (!previous || !next || referencePickMenuKey(previous) !== referencePickMenuKey(next)) {
       candidateWheelRemainderRef.current = 0;
       setMenuRowPreview(null);
@@ -376,11 +393,16 @@ export const VSCodeReferencePickOverlay = ({
     }), canvasVisibleCandidates).map(hit => ({ ...hit, paintedFillIsCurrent: bodyHits.get(hit.elementId) }));
   }, [overlay, canvasVisibleCandidates, candidateEvaluation, includePaintedFill, paintedFillHit, wholeGeometryIds]);
 
-  const hitAt = useCallback((screen: { x: number; y: number }): ReferencePickHover | null => {
+  const hitAt = useCallback((screen: { x: number; y: number },
+    unique?: (candidate: ReferencePickCandidate, option: ReferencePickCandidateOption, paintedFillIsCurrent?: () => boolean) => void): ReferencePickHover | null => {
     if (!session.target || session.target.expectedGeometryInterface === "point" && session.target.role !== "numericPropertyBase") {
-      const hit = pointHitsAt(screen)[0];
+      const hits = pointHitsAt(screen);
+      const hit = hits[0];
       const candidate = hit && canvasVisibleCandidates.find((item) => item.elementId === hit.candidateElementId);
-      if (candidate && hit) return referencePickHoverForCanvasOption(candidate, hit.option);
+      if (candidate && hit) {
+        if (hits.length === 1) unique?.(candidate, hit.option);
+        return referencePickHoverForCanvasOption(candidate, hit.option);
+      }
       if (session.target) return null;
     }
     if (session.target?.role === "numericPropertyBase") {
@@ -389,10 +411,12 @@ export const VSCodeReferencePickOverlay = ({
       if (candidate && hit) return referencePickHoverForCanvasOption(candidate, hit.option);
     }
 
-    const hit = geometryHitsAt(screen)[0];
+    const hits = geometryHitsAt(screen);
+    const hit = hits[0];
     if (!hit) return null;
     const candidate = canvasVisibleCandidates.find((item) => item.elementId === hit.elementId);
     const option = candidate ? geometryOptionFor(candidate) : undefined;
+    if (candidate && option && hits.length === 1) unique?.(candidate, option, hit.paintedFillIsCurrent);
     return candidate && option ? referencePickHoverForCanvasOption(candidate, option) : null;
   }, [geometryHitsAt, pointHitsAt, canvasVisibleCandidates, session.target]);
 
@@ -573,14 +597,30 @@ export const VSCodeReferencePickOverlay = ({
     const handlePointerMove = (event: PointerEvent) => {
       if (eventTargetsReferencePickUi(event)) {
         setPointerCandidateCursor(false);
+        setHoverPreview(null);
         return;
       }
-      const next = hitAt(pointerScreenPoint(event, viewport));
+      const preview: { value: HoverCandidatePreview | null } = { value: null };
+      const next = hitAt(pointerScreenPoint(event, viewport), (candidate, option, paintedFillIsCurrent) => {
+        if (candidatePreviewSupported) preview.value = { request: session.request, candidate, option,
+          visibleCandidates: canvasVisibleCandidates, evaluation, screenFrame: candidateScreenFrame,
+          fillAvailable: Boolean(includePaintedFill), paintedFillIsCurrent };
+      });
+      const wanted = preview.value;
+      setHoverPreview(previous => previous?.request === wanted?.request &&
+        previous?.candidate === wanted?.candidate && previous?.option === wanted?.option &&
+        previous?.evaluation === wanted?.evaluation && previous?.screenFrame === wanted?.screenFrame &&
+        previous?.fillAvailable === wanted?.fillAvailable &&
+        previous?.paintedFillIsCurrent === wanted?.paintedFillIsCurrent &&
+        previous?.visibleCandidates.length === wanted?.visibleCandidates.length &&
+        previous?.visibleCandidates.every((candidate,index) => candidate === wanted?.visibleCandidates[index]) !== false
+        ? previous : wanted);
       setPointerCandidateCursor(next !== null);
       if (!sameReferencePickHover(next, session.draft.hover)) onHover(next);
     };
     const handlePointerLeave = () => {
       setPointerCandidateCursor(false);
+      setHoverPreview(null);
       if (session.draft.hover) onHover(null);
     };
     const handlePointerDown = (event: PointerEvent) => {
@@ -834,7 +874,7 @@ export const VSCodeReferencePickOverlay = ({
       viewport.removeEventListener("pointerdown", handlePointerDown, true);
       window.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [
+  }, [candidatePreviewSupported, candidateScreenFrame, evaluation, includePaintedFill,
     activateNumericProperty,
     activateCandidate,
     canvasFocusRef,
@@ -1076,6 +1116,26 @@ export const VSCodeReferencePickOverlay = ({
   const previewOption = previewHit && canvasVisibleCandidates.find(candidate =>
     candidate.elementId === previewHit.candidateElementId
   )?.options.find(option => referencePickCandidateOptionKey(option) === referencePickCandidateOptionKey(previewHit.option));
+  const menuPreviewCandidate = previewHit && canvasVisibleCandidates.find(candidate =>
+    candidate.elementId === previewHit.candidateElementId);
+  const showCandidatePreview = candidatePreviewSupported && session.draft.status === "active";
+  const liveHoverPreview = hoverPreview && hoverPreview.request === session.request &&
+    hoverPreview.evaluation === evaluation && hoverPreview.screenFrame === candidateScreenFrame &&
+    hoverPreview.fillAvailable === Boolean(includePaintedFill) && hoverPreview.paintedFillIsCurrent?.() !== false &&
+    canvasVisibleCandidates.length === hoverPreview.visibleCandidates.length &&
+    canvasVisibleCandidates.every((candidate, index) => candidate === hoverPreview.visibleCandidates[index]) &&
+    canvasVisibleCandidates.includes(hoverPreview.candidate) &&
+    hoverPreview.candidate.options.includes(hoverPreview.option) ? hoverPreview : null;
+  if (hoverPreview && !liveHoverPreview) setHoverPreview(null);
+  const displayCandidate = !showCandidatePreview ? undefined : candidateMenu || numericPropertyMenu
+    ? menuPreviewCandidate : liveHoverPreview?.candidate;
+  const displayOption = !showCandidatePreview ? undefined : candidateMenu || numericPropertyMenu
+    ? previewOption : liveHoverPreview?.option;
+  useLayoutEffect(() => {
+    onCandidatePreview?.(displayCandidate && displayOption && displayOption.kind !== "numericProperty"
+      ? { request:session.request, candidate:displayCandidate, option:displayOption } : null);
+  }, [displayCandidate, displayOption, session.request, onCandidatePreview]);
+  useLayoutEffect(() => () => onCandidatePreview?.(null), [onCandidatePreview]);
   const previewPoint = previewOption && previewOption.kind !== "geometry" && previewOption.point
     ? worldToScreen(previewOption.point, viewportSize, canvasViewport)
     : null;

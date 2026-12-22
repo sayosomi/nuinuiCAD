@@ -17,7 +17,7 @@ import type { NumericComputedGeometryProperty } from "../geometry/numericExpress
 import type { CadElement, ComputedJoinedPath, ComputedLine, EvaluationResult } from "../types/geometry";
 import type { CanvasLayerPresentation } from "../model/canvasLayerPresentation";
 import { webviewPresentationFor } from "../../vscode-extension/src/webviewPresentationLocalization";
-import type { VscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
+import type { ReferencePickCandidatePreview, VscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
 import { webviewCanvasPresentationFor } from "./webviewCanvasPresentation";
 import { VSCodeReferencePickOverlay } from "./VSCodeReferencePickOverlay";
 import { rankReferencePickPointHits } from "./referencePickPointRanking";
@@ -123,6 +123,7 @@ const pointCandidate = ({
 });
 
 type OverlayCallbacks = {
+  onCandidatePreview?: (preview: ReferencePickCandidatePreview | null) => void;
   onHover: (hover: ReferencePickHover | null) => void;
   onSelect: (selection: ReferencePickHover | null) => void;
   onSelectNumericProperty: (property: NumericComputedGeometryProperty) => void;
@@ -149,6 +150,7 @@ const renderOverlay = (
   viewport.tabIndex = 0;
   document.body.append(viewport);
   const callbacks: OverlayCallbacks = {
+    onCandidatePreview: overrides.onCandidatePreview,
     onHover: overrides.onHover ?? vi.fn<(hover: ReferencePickHover | null) => void>(),
     onSelect: overrides.onSelect ?? vi.fn<(selection: ReferencePickHover | null) => void>(),
     onSelectNumericProperty: overrides.onSelectNumericProperty ?? vi.fn<(property: NumericComputedGeometryProperty) => void>(),
@@ -169,6 +171,7 @@ const renderOverlay = (
 
       canvasLayerPresentation: nextSurface.canvasLayerPresentation,
       session: nextSession,
+      onCandidatePreview: callbacks.onCandidatePreview,
       onHover: callbacks.onHover,
       onSelect: callbacks.onSelect,
       onSelectNumericProperty: callbacks.onSelectNumericProperty,
@@ -408,6 +411,47 @@ describe("VSCodeReferencePickOverlay", () => {
     expectBoundedPopup(".canvas-overlap-candidate-menu");
     numeric.view.unmount();
     numeric.viewport.remove();
+  });
+
+  it("#2901 discards a hover receipt on hidden, deleted and replaced candidates without touching the draft", () => {
+    const defaultLayerId = "default", hiddenLayerId = "guide";
+    const a = pointCandidate({elementId:"A",reference:{base:"Shift"},x:0,y:0});
+    const b = pointCandidate({elementId:"B",reference:{base:"Other"},x:40,y:0});
+    const session = sessionFor({expectedGeometryInterface:"point",candidates:[a,b]});
+    const layer:CanvasLayerPresentation = {
+      layers:[{id:defaultLayerId,name:"default",label:"default",isDefault:true},
+        {id:hiddenLayerId,name:"guide",label:"guide",isDefault:false}],
+      hiddenLayerIds:new Set(), layerIdByElementId:new Map([["A",hiddenLayerId],["B",defaultLayerId]]),
+      unmappedModuleDrawableIds:new Set()
+    };
+    const onCandidatePreview=vi.fn<(preview:ReferencePickCandidatePreview|null)=>void>();
+    const evaluation=emptyEvaluationResult([]);
+    const rendered=renderOverlay(session,{onCandidatePreview},{canvasLayerPresentation:layer,evaluation});
+    const move=()=>fireEvent.pointerMove(rendered.viewport,{clientX:320,clientY:240});
+    move();
+    expect(onCandidatePreview).toHaveBeenLastCalledWith({request:session.request,candidate:a,option:a.options[0]});
+    rendered.rerender(session,{canvasLayerPresentation:{...layer,hiddenLayerIds:new Set([hiddenLayerId])},evaluation});
+    expect(onCandidatePreview).toHaveBeenLastCalledWith(null);
+    rendered.rerender(session,{canvasLayerPresentation:layer,evaluation});
+    expect(onCandidatePreview).toHaveBeenLastCalledWith(null); // no stale resurrection
+    move();
+    rendered.rerender({...session,candidates:[b]},{canvasLayerPresentation:layer,evaluation});
+    expect(onCandidatePreview).toHaveBeenLastCalledWith(null);
+    rendered.rerender(session,{canvasLayerPresentation:layer,evaluation});
+    expect(onCandidatePreview).toHaveBeenLastCalledWith(null);
+    move();
+    rendered.rerender({...session,request:{...session.request,requestId:2}},{canvasLayerPresentation:layer,evaluation});
+    expect(onCandidatePreview).toHaveBeenLastCalledWith(null);
+    // A size change without a pointer move invalidates the old hit position.
+    const next={...session,request:{...session.request,requestId:3}};
+    rendered.rerender(next,{canvasLayerPresentation:layer,evaluation});
+    move();
+    expect(onCandidatePreview).toHaveBeenLastCalledWith({request:next.request,candidate:a,option:a.options[0]});
+    rendered.rerender(next,{canvasLayerPresentation:layer,evaluation,viewportSize:{width:800,height:480}});
+    expect(onCandidatePreview).toHaveBeenLastCalledWith(null);
+    expect(rendered.callbacks.onSelect).not.toHaveBeenCalled();
+    expect(rendered.callbacks.onConfirm).not.toHaveBeenCalled();
+    rendered.view.unmount();rendered.viewport.remove();
   });
 
   it("removes newly hidden choices from an already open Pick candidate menu", () => {

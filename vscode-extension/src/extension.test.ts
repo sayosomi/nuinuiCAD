@@ -13,7 +13,7 @@ import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationC
 import { evaluatePreparedRust, prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
 import { worldToScreen } from "../../src/components/canvasViewport";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { createElement } from "react";
+import { createElement, useState } from "react";
 import { readFileSync, realpathSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -38363,6 +38363,155 @@ describe("#2570 S2b2 registered mutation contract", () => {
   };
 
 
+
+  it.each([false,true])("#2901 candidate exact Module Shift (overlap=%s)", async overlap=>{
+    const raw=["nui 1","module M() {","group Work {","point Zero = coordinate(x: -15,y: 0)","point Shift = coordinate(x: 15,y: 4)",
+      "point Other = coordinate(x: 30,y: 12)",...(overlap?["point Twin = coordinate(x: 15,y: 4)"]:[]),
+      "line Guide = segment(start:(40,30),end:(50,30))","line A = segment(start:(0,0),end:(10,0))","move A(from: Zero, to: <?>)","}","group Sibling {","point Shift = coordinate(x: 100,y: 4)","line A=segment(start:(0,20),end:(10,20))","}","}","example {","instance Demo = M()","}"].join("\n");
+    await setupNative(raw,"concrete-edge","<?>",async({run,replies,host,doc,proof,patches,rust,emit})=>{
+      await run();
+      const req=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m?.graphSnapshot || m.mode!=="target-bound")throw Error("missing registered stage");return m;});
+      const g=req.graphSnapshot!;
+      const sem=await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument,proof.to);
+      if(!sem?.compiled.unassignedReferenceDraft)throw Error("missing current draft");
+      const projected=sem.compiled.unassignedReferenceDraft.compiled;
+      if (!isLastGoodDslDocument(projected)) throw Error("No evaluated draft");
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(projected.document!.elements,buildEvaluationOptions({compiledDocument:projected,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const {VSCodeReferencePickModeStatus}=await import("../../src/vscode/VSCodeReferencePickModeStatus");
+      const {VSCodeReferencePickOverlay}=await import("../../src/vscode/VSCodeReferencePickOverlay");
+      const {LEGACY_CANVAS_THEME}=await import("../../src/components/canvasTheme");
+      const {worldToScreen}=await import("../../src/components/canvasViewport");
+      const {referencePickReferenceKey}=await import("../../src/vscode/referencePickProtocol");
+      const ctx={source:g.source,compiled:sem.compiled,evaluation,evaluationIsCurrent:false,graph:{rootDocumentId:g.rootDocumentId,sourceRevision:g.source.sourceRevision,graphRevision:g.graphRevision,ready:true}};
+      let version=doc.version;
+      const contextFor=()=>ctx;
+      const authorityFor=()=>({documentVersion:version,hostDocumentUri:req.documentUri,normalizedSource:raw});
+      const api={postMessage:trackMock(vi.fn())};
+      const viewport=document.createElement("div"); viewport.tabIndex=0;document.body.append(viewport);
+      const viewportSize={width:640,height:480},canvasViewport={panX:0,panY:0,zoom:4};
+      const stateRef:{current:ReturnType<typeof useVSCodeReferencePickSession>|null}={current:null};
+      const App=()=>{
+        const state=useVSCodeReferencePickSession({api,currentContextFor:contextFor,currentReferencePickAuthorityFor:authorityFor});
+        const [candidatePreview,setCandidatePreview]=useState<import("../../src/vscode/referencePickCanvasSession").ReferencePickCandidatePreview|null>(null);
+        stateRef.current=state;
+        if(!state.session)return null;
+        return createElement("div",{},createElement(VSCodeReferencePickModeStatus,{session:state.session,context:ctx,candidatePreview,documentVersion:version,onFinish:state.confirm,onCancel:state.cancel}),
+          createElement(VSCodeReferencePickOverlay,{canvasFocusRef:{current:viewport},viewportSize,canvasViewport,canvasTheme:LEGACY_CANVAS_THEME,elements:projected.document!.elements,evaluation,session:state.session,onCandidatePreview:setCandidatePreview,onHover:state.setHover,onSelect:state.select,onConfirm:state.confirm,onCancel:state.cancel}));
+      };
+      const mounted=render(createElement(App),{container:viewport});
+      try {
+        act(()=>window.dispatchEvent(new MessageEvent("message",{data:req})));
+        const session=stateRef.current!.session!;
+        expect(session?.request.requestId).toBe(req.requestId);
+        const exact=(base:string)=>session.candidates.flatMap(c=>c.options.flatMap(o=>o.kind==="point"?[{c,o}]:[])).find(({o})=>o.reference.base===base);
+        const sh=exact("Shift")!,other=exact("Other")!;
+        expect(sh.o.point).toMatchObject({x:15,y:4});
+        expect(sh.o.label).toBe("Shift");
+        expect(session.candidates.flatMap(c=>c.options).filter(o=>o.kind==="point" && o.reference.base==="Shift")).toHaveLength(1);
+        const point=(o:{point:{x:number;y:number}})=>{const x=worldToScreen(o.point,viewportSize,canvasViewport);return{clientX:x.x,clientY:x.y};};
+        fireEvent.pointerMove(viewport, point(sh.o));
+        const hover=stateRef.current!.session!.draft.hover!;
+        expect(hover).not.toBeNull();
+        const hovered=stateRef.current!.session!.candidates.find(c=>c.elementId===hover.candidateElementId)?.options.filter(o=>referencePickReferenceKey(o.reference)===referencePickReferenceKey(hover.reference));
+        expect(hovered).toHaveLength(1);
+        expect(["Shift",...(overlap?["Twin"]:[])]).toContain(hovered![0]!.label);
+        expect(screen.queryByLabelText("選択した参照")).toBeNull();
+        if(overlap) expect(screen.queryByLabelText("現在の候補")).toBeNull();
+        else expect(screen.getByLabelText("現在の候補")).toHaveTextContent("候補: Shift");
+        expect(stateRef.current!.session!.draft.draftReferences).toEqual([]);
+        expect(api.postMessage.mock.calls.filter(([m])=>m.status==="confirmed")).toEqual([]);
+        fireEvent.pointerDown(viewport,{...point(sh.o),button:0});
+        if(overlap){
+          expect(stateRef.current!.session!.draft.draftReferences).toEqual([]);
+          const row=screen.getAllByText("Shift",{exact:true}).find(element=>element.closest("[data-reference-pick-ui]") && !element.closest("[role=status]"));
+          if(!row)throw Error("actual choice menu missing "+viewport.textContent);
+          fireEvent.pointerEnter(row.closest("button") ?? row);
+          expect(screen.getByLabelText("現在の候補")).toHaveTextContent("Shift");
+          fireEvent.click(row);
+        }
+        expect(stateRef.current!.session!.draft.draftReferences).toEqual([{base:"Shift"}]);
+        expect(screen.getByLabelText("選択した参照")).toHaveTextContent("Shift");
+        fireEvent.pointerMove(viewport,point(other.o));
+        expect(stateRef.current!.session!.draft.hover!.reference.base).toBe("Other");
+        expect(screen.getByLabelText("現在の候補")).toHaveTextContent("候補: Other");
+        expect(screen.getByLabelText("選択した参照")).toHaveTextContent("Shift");
+        fireEvent.pointerLeave(viewport);
+        expect(stateRef.current!.session!.draft.hover).toBeNull();
+        expect(screen.queryByLabelText("現在の候補")).toBeNull();
+        expect(screen.getByLabelText("選択した参照")).toHaveTextContent("Shift");
+        expect(patches).toEqual([]);
+        if(!overlap){
+          fireEvent.keyDown(viewport,{key:"Enter"});
+          expect(stateRef.current!.session).toBeNull();
+          const result=api.postMessage.mock.calls.map(([m])=>m).find(m=>m.status==="confirmed");
+          expect(result?.references).toEqual([{base:"Shift"}]);
+          await emit(g.result);
+          await emit(result);
+          await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:"Shift"}]));
+        } else {
+          fireEvent.pointerMove(viewport,point(other.o));
+          expect(screen.getByLabelText("現在の候補")).toHaveTextContent("Other");
+          version++;
+          mounted.rerender(createElement(App));
+          expect(screen.queryByLabelText("現在の候補")).toBeNull();
+          // A stale confirm must retire the session without a source edit.
+          act(()=>stateRef.current!.confirm());
+          expect(stateRef.current!.session).toBeNull();
+          expect(screen.queryByLabelText("選択した参照")).toBeNull();
+          expect(patches).toEqual([]);
+        }
+      }finally{mounted.unmount();viewport.remove();}
+    });
+  },20000);
+  it("#2901 candidate line Cross with current A seed and hover C",async()=>{
+    const raw=["nui 1","line A = segment(start:(0,0),end:(10,0))","line B = segment(start:(5,-5),end:(5,25))","line C = segment(start:(0,20),end:(10,20))","point Cross = intersection(line1: A, line2: B)"].join("\n");
+    await setupNative(raw,"concrete-edge","A,",async({run,replies,host,doc,patches,rust,editor})=>{
+      const from=raw.lastIndexOf("A,");const to=from+1; const anchor=doc.positionAt(from),active=doc.positionAt(to);
+      Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
+      await run();const req=await vi.waitFor(()=>{const m=replies().findLast(x=>x.type==="referencePickStartRequest");if(!m||m.mode!=="target-bound")throw Error("missing registered line");return m;});
+      expect(req.targetProof).toMatchObject({range:{from,to},oldText:"A",multiplicity:"single"});
+      const sem=await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument);
+      const compiled=sem!.compiled;
+      if (!isLastGoodDslDocument(compiled)) throw Error("No compiled line fixture");
+      const source={normalizedSource:raw,sourceRevision:compiled.spans.sourceMap.sourceRevision};
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document!.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const {VSCodeReferencePickModeStatus}=await import("../../src/vscode/VSCodeReferencePickModeStatus");
+      const {VSCodeReferencePickOverlay}=await import("../../src/vscode/VSCodeReferencePickOverlay");
+      const {LEGACY_CANVAS_THEME}=await import("../../src/components/canvasTheme");
+      const {worldToScreen}=await import("../../src/components/canvasViewport");
+      const ctx={source,compiled,evaluation,evaluationIsCurrent:true};
+      const api={postMessage:trackMock(vi.fn())};
+      const viewport=document.createElement("div"); viewport.tabIndex=0;document.body.append(viewport);
+      const viewportSize={width:640,height:480},canvasViewport={panX:0,panY:0,zoom:10};
+      let state!:ReturnType<typeof useVSCodeReferencePickSession>;
+      const App=()=>{state=useVSCodeReferencePickSession({api,currentContextFor:()=>ctx,currentReferencePickAuthorityFor:()=>({documentVersion:doc.version,hostDocumentUri:req.documentUri,normalizedSource:raw})});
+        const [candidatePreview,setCandidatePreview]=useState<import("../../src/vscode/referencePickCanvasSession").ReferencePickCandidatePreview|null>(null);
+        if(!state.session)return null;
+        return createElement("div",{},createElement(VSCodeReferencePickModeStatus,{session:state.session,context:ctx,candidatePreview,documentVersion:doc.version,onFinish:state.confirm}),
+          createElement(VSCodeReferencePickOverlay,{canvasFocusRef:{current:viewport},viewportSize,canvasViewport,canvasTheme:LEGACY_CANVAS_THEME,elements:compiled.document!.elements,evaluation,session:state.session,onCandidatePreview:setCandidatePreview,onHover:state.setHover,onSelect:state.select,onConfirm:state.confirm,onCancel:state.cancel}));};
+      const mounted=render(createElement(App),{container:viewport});
+      try{
+        act(()=>window.dispatchEvent(new MessageEvent("message",{data:req})));
+        expect(state.session!.draft.draftReferences).toEqual([{base:"A"}]);
+        expect(screen.getByRole("status")).toHaveTextContent("Cross / line1");
+        expect(screen.getByLabelText("選択した参照")).toHaveTextContent("A");
+        const p=worldToScreen({x:2,y:20},viewportSize,canvasViewport);
+        fireEvent.pointerMove(viewport,{clientX:p.x,clientY:p.y});
+        expect(state.session!.draft.hover!.reference.base).toBe("C");
+        expect(screen.getByLabelText("現在の候補")).toHaveTextContent("候補: C");
+        expect(screen.getByLabelText("選択した参照")).toHaveTextContent("A");
+        fireEvent.pointerDown(viewport,{clientX:p.x,clientY:p.y,button:0});
+        expect(screen.getByLabelText("選択した参照")).toHaveTextContent("C");
+        expect(state.session!.draft.draftReferences).toEqual([{base:"C"}]);
+        expect(patches).toEqual([]);
+        fireEvent.keyDown(viewport,{key:"Escape"});
+        expect(state.session).toBeNull();
+        expect(patches).toEqual([]);
+      }finally{mounted.unmount();viewport.remove();}
+    });
+  },20000);
 
   it.each([["module::Rail", 0, false], ["Rail", 8, false], ["module::Rail", 0, true]] as const)(
     "#2733 registered extension checks actual saved graph for %s (stale=%s,%s)", async (base, y, stale) => {
