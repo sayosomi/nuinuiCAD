@@ -1986,7 +1986,8 @@ const queryCandidates = (
         compiled, statementIndex, context.elementToken, context.authoredGeometryMember, optional, context.expectedScalarType
       ).map(moduleCandidate);
       const lookup = resolveSourceLexicalPath(namespace, statementIndex, parseDslReferenceToken(context.elementToken), { authoredRolePath: true });
-      const followingGeometry = /^[\p{L}\p{N}_]*#/u.test(input.lineText.slice(context.to));
+      const followingGeometry = /^[\p{L}\p{N}_]*\??#/u.test(input.lineText.slice(context.to));
+      const followingGuard = /^[\p{L}\p{N}_]*\?#/u.test(input.lineText.slice(context.to));
       if (lookup.kind === "resolved" && lookup.declaration.kind === "extract") {
         if (optional) return [];
         const owner = lookup.declaration;
@@ -2001,7 +2002,8 @@ const queryCandidates = (
         if (optional) return [];
         return moduleAuthoredTerminalMemberCandidates(
           compiled, statementIndex, context.elementToken, context.expectedScalarType,
-          followingGeometry || context.authoredGeometryValueType !== undefined, false, context.authoredGeometryValueType
+          followingGeometry || context.authoredGeometryValueType !== undefined, false, context.authoredGeometryValueType,
+          followingGuard || context.authoredGeometryValueOptional === true
         ).map(moduleCandidate);
       }
       if (lookup.kind === "resolved" && lookup.declaration.kind === "geometry") return [];
@@ -2046,6 +2048,12 @@ const queryCandidates = (
         let identity = lookup.kind === "parameter"
           ? `${lookup.definition.value.statementId}:parameter:${lookup.parameter.index}` : lookup.declaration.statementId;
         const memberName = context.authoredGeometryMember;
+        if (memberName && lookup.kind === "resolved" && lookup.declaration.kind === "moduleInstance" &&
+            !context.authoredGeometryMemberOptional) {
+          return moduleAuthoredGeometryMemberNumericProperties(compiled, statementIndex, context.elementToken, memberName, true)
+            .flatMap(({ property, identity }) => authoredGeometryPropertyCandidate(property, identity, selectors)
+              .map(candidate => ({ ...candidate, label: candidate.label.replaceAll("#", "?#") })));
+        }
         let geometry = isDslOptionalValueType(type) && isDslGeometryValueType(type.valueType) ? type.valueType : null;
         if (memberName) {
           const record = dslRequiredValueTypeOf(type);

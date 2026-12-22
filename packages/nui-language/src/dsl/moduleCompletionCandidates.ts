@@ -350,15 +350,18 @@ export const moduleAuthoredTerminalMemberCandidates = (
   compiled: CompiledDslDocument, statementIndex: number, receiver: string, expected: ScalarType | null,
   geometryOnly = false,
   writablePathOnly = false,
-  expectedGeometry?: "point" | "line" | "path"
+  expectedGeometry?: "point" | "line" | "path",
+  allowOptionalGeometry = false
 ): ModuleCompletionCandidate[] => {
   const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
   if (!definition) return [];
   return definition.exports.flatMap<ModuleCompletionCandidate>(entry => {
     const identity = exportIdentityForCandidate(compiled, definition, entry);
     if (entry.kind === "geometry") return (!expected || geometryOnly) && (!writablePathOnly || entry.interfaceType !== "point") &&
+      (!isDslOptionalValueType(entry.declaredValueType) || allowOptionalGeometry) &&
       (!expectedGeometry || isModuleGeometryInterfaceAssignable(entry.interfaceType, expectedGeometry))
-      ? [{ kind: "geometry", label: entry.name, identity }] : [];
+      ? [{ kind: "geometry", label: entry.name, identity,
+        ...(isDslOptionalValueType(entry.declaredValueType) ? { detail: `${entry.interfaceType}?` } : {}) }] : [];
     if (geometryOnly || entry.kind !== "scalar" || (expected && !isScalarTypeAssignable(entry.declaredType, expected))) return [];
     return [{ kind: "binding", label: entry.name, identity }];
   });
@@ -388,11 +391,11 @@ export const moduleAuthoredStyleDrawableIdentity = (
 
 /** Numeric property catalog for one exact authored public geometry member. */
 export const moduleAuthoredGeometryMemberNumericProperties = (
-  compiled: CompiledDslDocument, statementIndex: number, receiver: string, member: string
+  compiled: CompiledDslDocument, statementIndex: number, receiver: string, member: string, optional = false
 ): { property: NumericComputedGeometryProperty; identity: string }[] => {
   const definition = moduleDefinitionForAuthoredReceiver(compiled, statementIndex, receiver);
   const exported = definition?.exports.find(entry => entry.kind === "geometry" && entry.name === member);
-  if (!definition || exported?.kind !== "geometry") return [];
+  if (!definition || exported?.kind !== "geometry" || isDslOptionalValueType(exported.declaredValueType) !== optional) return [];
   const identity = exportIdentityForCandidate(compiled, definition, exported);
   return numericGeometryPropertiesForStaticTarget({ kind: "module", interfaceType: exported.interfaceType })
     .map(property => ({ property, identity: `${identity}:${property}` }));
@@ -1690,7 +1693,7 @@ const qualifiedGeometryArrayMemberCompletions = (
 ): ModuleCompletionCandidate[] => {
   const statements = definitionDocumentStatements(compiled, definition);
   return definition.exports.flatMap(entry => {
-    if (entry.kind !== "geometry") return [];
+    if (entry.kind !== "geometry" || isDslOptionalValueType(entry.declaredValueType)) return [];
     const actual = entry.sourceSlot ? entry.interfaceType : moduleGeometryInterfaceTypeOfElement(statements[entry.exportedStatementIndex]);
     return actual ? geometryArrayMemberCandidates(entry.name, actual,
       exportIdentityForCandidate(compiled, definition, entry), expected, endpointSeparator) : [];
@@ -1854,6 +1857,7 @@ const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementInde
       const statements = definitionDocumentStatements(compiled, definition);
       return definition.exports
         .filter((entry): entry is Extract<typeof entry, { kind: "geometry" }> => entry.kind === "geometry")
+        .filter((entry) => !isDslOptionalValueType(entry.declaredValueType))
         .filter((entry) => isModuleGeometryInterfaceAssignable(
           entry.sourceSlot ? entry.interfaceType : moduleGeometryInterfaceTypeOfElement(statements[entry.exportedStatementIndex]),
           geometryInterfaceType
@@ -1883,7 +1887,8 @@ const qualifiedMemberCompletions = (compiled: CompiledDslDocument, statementInde
       .map((entry) => ({ kind: "binding" as const, label: entry.name, identity: exportIdentityForCandidate(compiled, definition, entry) }));
   }
   return definition.exports
-    .filter((entry) => entry.kind === "geometry")
+    .filter((entry): entry is Extract<typeof entry, { kind: "geometry" }> => entry.kind === "geometry")
+    .filter((entry) => !isDslOptionalValueType(entry.declaredValueType))
     .filter((entry) => !request.expectedGeometryInterfaceType || isModuleGeometryInterfaceAssignable(
       entry.sourceSlot ? entry.interfaceType :
         moduleGeometryInterfaceTypeOfElement(definitionDocumentStatements(compiled, definition)[entry.exportedStatementIndex]),
