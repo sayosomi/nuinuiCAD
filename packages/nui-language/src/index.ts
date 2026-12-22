@@ -30,6 +30,7 @@ export * from "./dsl/dslGeometryReferenceRetargetQuery";
 export * from "./dsl/dslOutputPreviewRevealQuery";
 export { scanWholeGeometryMeasurement } from "./dsl/dslScalarGeometryCall";
 export * from "./dsl/dslReferencePickQuery";
+export { structuredPickScope } from "./dsl/moduleUnassignedReference";
 export { structuredReplacementMatches } from "./dsl/dslStructuredReferenceSource";
 export * from "./dsl/dslSourceValueStepQuery";
 export * from "./dsl/dslReferenceSpellingQuery";
