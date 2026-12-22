@@ -8,7 +8,7 @@ import {
   queryDslReferencePickTarget,
   concreteEdgeOperandOrdinalAtPickTarget,
   occupiedModuleStagePointSlotForTarget,
-  completedRootStagePointSlotForTarget,
+  completedStagePointSlotForTarget,
   compileDslDocument,
   createLogicalStatementSourceMap,
   parseDslSourceReferenceAt,
@@ -257,7 +257,7 @@ export const planVscodeReferencePickSourceEdit = ({
     }
   });
   if (!targetProof || !target || !referencePickTargetMatchesProof(source.normalizedSource, target, targetProof)) return null;
-  if (completedRootStagePointSlotForTarget(compiled,target) && !requiresGraphDraftValidation) return null;
+  if (completedStagePointSlotForTarget(compiled,target) && !requiresGraphDraftValidation) return null;
   if (targetProof.oldText === "<?>" && (!compiled.unassignedReferenceDraft ||
       !compiled.diagnostics.some(item => item.code === "unassigned-geometry-reference" &&
         item.physicalSpan?.sourceRevision === source.sourceRevision &&
@@ -363,7 +363,7 @@ export const planVscodeReferencePickSourceEdit = ({
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalMeasurement || completedRootStagePointSlotForTarget(compiled,target) || concreteEdgeOperand ? { preserveWhitespace: true } : {})
+    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalMeasurement || completedStagePointSlotForTarget(compiled,target) || concreteEdgeOperand ? { preserveWhitespace: true } : {})
   };
 };
 
