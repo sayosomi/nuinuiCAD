@@ -8,7 +8,7 @@ import { createModuleRuntimeContext, type ModuleRuntimeContext, type ModuleRunti
 import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSemantic, type ModuleScalarExpressionSemantic,
   type ModuleSourceTarget } from "./moduleSemanticTypes";
 import { projectUnassignedAuthoredStatements } from "./dslUnassignedReferenceProjection";
-import { isUnassignedScalarGeometryName } from "./dslScalarGeometryUnassignedCall";
+import { isUnassignedScalarGeometryName } from "./dslScalarGeometryCall";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";

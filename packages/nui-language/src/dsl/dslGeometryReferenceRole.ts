@@ -13,7 +13,7 @@ export type DslGeometryReferenceRole = {
   optional: boolean;
 };
 
-const geometryRoleForValueType = (
+export const geometryReferenceRoleForValueType = (
   type: DslValueType | null | undefined,
   role: DslGeometryReferenceRole["role"] = "geometry"
 ): DslGeometryReferenceRole | null => {
@@ -31,7 +31,7 @@ const geometryRoleForValueType = (
  * the current legacy execution route supports that slot's state. */
 export const geometryReferenceRoleForParameter = (
   parameter: ParameterDefinition | undefined
-): DslGeometryReferenceRole | null => geometryRoleForValueType(
+): DslGeometryReferenceRole | null => geometryReferenceRoleForValueType(
   dslValueTypeForParameterDefinition(parameter),
   parameter?.kind === "lineEndpointReference" ? "endpoint" : "geometry"
 );
@@ -41,5 +41,5 @@ export const geometryReferenceRoleForParameter = (
 export const geometryReferenceRoleForBuiltinParameter = (
   type: BuiltinParameterType
 ): DslGeometryReferenceRole | null => typeof type === "string"
-  ? geometryRoleForValueType({ kind: type })
-  : type.kind === "geometryEndpoint" ? geometryRoleForValueType({ kind: "path" }) : null;
+  ? geometryReferenceRoleForValueType({ kind: type })
+  : type.kind === "geometryEndpoint" ? geometryReferenceRoleForValueType({ kind: "path" }) : null;

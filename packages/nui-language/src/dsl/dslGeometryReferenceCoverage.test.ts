@@ -6,6 +6,7 @@ import { BUILTIN_FUNCTION_DEFINITIONS } from "../scalars/builtinFunctions";
 import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, type DslGeometryReferenceRole } from "./dslGeometryReferenceRole";
 import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
+import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
 import { queryDslReferencePickTarget } from "./dslReferencePickQuery";
 
@@ -173,4 +174,42 @@ describe("canonical geometry-reference role coverage", () => {
     expect(target?.sourceAnchor).toMatchObject({ statementIndex: index, statementId: ids.get(index), sourceRevision: 17 });
     expect(target?.expectedGeometryInterface).toBe(key === "source" ? "line" : "point");
   });
+});
+
+describe("canonical measurement source slots", () => {
+  const forms = ["private", "alias", "direct"] as const;
+  const states = [
+    ["angle(A, B)", ["A", "B"], ["point", "point"]],
+    ["angle(<?>, B)", ["<?>", "B"], ["point", "point"]],
+    ["angle(<?>, <?>)", ["<?>", "<?>"], ["point", "point"]],
+    ["pathDistance(path: G::Rail, point1: G::Rail#start, point2: B)", ["G::Rail", "G::Rail#start", "B"], ["path", "point", "point"]],
+    ["pathDistance(path: <?>, point1: G::Rail#start, point2: <?>)", ["<?>", "G::Rail#start", "<?>"], ["path", "point", "point"]],
+    ["pathDistance(path: <?>, point1: <?>, point2: <?>)", ["<?>", "<?>", "<?>"], ["path", "point", "point"]]
+  ] as const;
+  it.each(forms.flatMap(form => states.map(([expression, values, types]) => ({ form, expression, values, types }))))(
+    "$form: $expression", ({ form, expression, values, types }) => {
+      const declaration = `const Measure: number = ${expression}`;
+      const source = ["nui 1", "module Shape() {",
+        "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)",
+        "group G {", "line Rail=segment(start:A,end:B)", "}",
+        ...(form === "direct" ? [`export { ${declaration} }`] :
+          [declaration, ...(form === "alias" ? ["export { Measure }"] : [])]), "}"].join("\n");
+      const parsed = parseDslSnapshot({ normalizedSource: source, sourceRevision: 24 }, true);
+      const statement = parsed.statements.find(item => item.kind === "typedDeclaration" && item.name === "Measure");
+      if (statement?.kind !== "typedDeclaration" || !statement.payloadSpans.initializer) throw new Error("missing compiler substatement");
+      expect(Boolean(statement.directModuleExportConst)).toBe(form === "direct");
+      const operands = scanMeasurementGeometryOperands(statement.initializer);
+      expect(operands).toHaveLength(values.length);
+      for (const operand of operands!) {
+        const slot = scalarGeometryCallOperandSlot(parsed, statement, statement.payloadSpans.initializer, statement.initializer, operand);
+        expect(slot?.geometryInterface).toBe(types[operand.ordinal]);
+        expect(slot?.physicalSpan.sourceRevision).toBe(24);
+        expect(slot && source.slice(slot.range.from, slot.range.to)).toBe(values[operand.ordinal]);
+        // The exact same spelling in another owner/revision cannot prove a slot.
+        expect(scalarGeometryCallOperandSlot(parsed, { ...statement, sourceRevision: 23 }, statement.payloadSpans.initializer,
+          statement.initializer, operand)).toBeNull();
+        expect(scalarGeometryCallOperandSlot(parsed, statement, { ...statement.payloadSpans.initializer,
+          start: statement.payloadSpans.initializer.start - 1 }, statement.initializer, operand)).toBeNull();
+      }
+    });
 });

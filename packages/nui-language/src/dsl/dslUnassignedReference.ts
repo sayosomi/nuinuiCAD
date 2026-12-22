@@ -1,6 +1,6 @@
 import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
 import { parseDslSourceReference } from "./dslReferenceTokens";
-import { scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
+import { scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { createCadElement } from "../model/elementFactory";
@@ -98,9 +98,9 @@ export const coordinateDraftMarkerFor = (
   const literal = fixed.length === 1 ? authoredNumericLiteralParts(fixed[0]!.value) : null;
   if (!literal || !Number.isFinite(Number(literal.raw))) return;
   const distance = /^distance\s*\(/u.test(attr.value);
-  const operands = distance ? scanUnassignedScalarGeometryCall(attr.value, "distance") :
+  const operands = distance ? scanMeasurementGeometryOperands(attr.value, "distance") :
     owner === "example" && !coordinateReceiverProperty && /^angle\s*\(/u.test(attr.value)
-      ? scanUnassignedScalarGeometryCall(attr.value) : null;
+      ? scanMeasurementGeometryOperands(attr.value) : null;
   const holes = operands?.filter(operand => operand.arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
   const measureHole = holes?.length === 1 && operands?.every(operand => {
     if (operand.geometryInterface !== "point") return false;

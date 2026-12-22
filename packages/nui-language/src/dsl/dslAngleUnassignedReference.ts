@@ -3,12 +3,11 @@ import { analyzeMultiDocumentModuleSemantics, moduleDeclarationContributor } fro
 import { analyzeTypedDeclarations } from "../scalars/typedDeclarationAnalysis";
 import { compileNumericBindings } from "../scalars/numericBindingCompiler";
 import { parsePropertyBindingOccurrenceKey } from "../scalars/propertyBindingCompiler";
-import { isUnassignedScalarGeometryName, scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
-export { isUnassignedScalarGeometryName } from "./dslScalarGeometryUnassignedCall";
+import { isUnassignedScalarGeometryName, scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
+export { isUnassignedScalarGeometryName } from "./dslScalarGeometryCall";
 import type { CompileDslDocumentOptions, CompiledDslDocument } from "./dslDocument";
 import type { DslStatement, ParseDslResult } from "./dslTypes";
 import { projectStatementIndexMap } from "./exampleSourceProjection";
-import { physicalSpanForLogicalRange } from "./logicalStatementSourceMap";
 import { createModuleRuntimeContext } from "./moduleRuntimeContext";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
@@ -54,9 +53,8 @@ export const projectScalarGeometryUnassignedReference = (
   if (declarations.length !== 1) return;
   const { index, expression, span: initial, coordinate } = declarations[0]!;
   const item = authored.statements[index]!;
-  const operands = scanUnassignedScalarGeometryCall(expression);
-  const logical = authored.sourceMap.statements.find(s => s.range.from === item.documentRange?.from);
-  if (!initial || !operands || !logical) return;
+  const operands = scanMeasurementGeometryOperands(expression);
+  if (!initial || !operands) return;
   if (savedImports && (!context || !root || !isSavedRootAngleMarkerOwner(item))) return;
   if (coordinate && (item.kind !== "element" || item.category !== "point" || item.exported ||
       item.extractPart || item.attrs.length !== 2 || new Set(item.attrs.map(attr => attr.key)).size !== 2 ||
@@ -64,7 +62,8 @@ export const projectScalarGeometryUnassignedReference = (
         !/^[-+]?\d+(?:\.\d+)?$/u.test(attr.value)))) return;
   const slots: GraphUnassignedReferenceTarget[] = [];
   const retainedOperands = new Set<number>();
-  for (const { arg, ordinal, geometryInterface } of operands) {
+  for (const operand of operands) {
+    const { arg, ordinal, geometryInterface } = operand;
     if (arg.value !== marker) {
       if (!isUnassignedScalarGeometryName(arg.value)) return;
       const reference = parseDslSourceReference(arg.value);
@@ -77,13 +76,9 @@ export const projectScalarGeometryUnassignedReference = (
       retainedOperands.add(resolution.declaration.statementIndex);
       continue;
     }
-    const logicalSpan = { start: initial.start + arg.valueSpan.start, end: initial.start + arg.valueSpan.end };
-    const physicalSpan = physicalSpanForLogicalRange(authored.sourceMap, logical, logicalSpan);
-    const range = physicalSpan?.segments[0];
-    if (!physicalSpan || physicalSpan.segments.length !== 1 || !range ||
-        authored.sourceMap.source.slice(range.from, range.to) !== marker) return;
-    slots.push({ label: arg.key ?? `angle ${ordinal + 1}`, role: "geometry", geometryInterface,
-      logicalSpan, physicalSpan, range, structuredSlot: { index: ordinal } });
+    const sourceSlot = scalarGeometryCallOperandSlot(authored, item, initial, expression, operand);
+    if (!sourceSlot) return;
+    slots.push({ label: arg.key ?? `angle ${ordinal + 1}`, ...sourceSlot, structuredSlot: { index: ordinal } });
   }
   if (!slots.length || (savedImports && (slots.length !== 1 || authored.unassignedReferenceStatementIndexes?.length))) return;
   const targets = new Map<number, readonly GraphUnassignedReferenceTarget[]>([[index, slots]]);

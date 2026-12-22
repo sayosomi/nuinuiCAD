@@ -1,5 +1,6 @@
+import { geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { authoredRecordImportsForAnalysis, documentRecordTypeIdentity } from "./recordSemanticAnalysis";
-import { scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
+import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
 import { moduleAngleMarkerFor, moduleAnglePointOwnerFor } from "./moduleAngleUnassignedReference";
 import { scalarTypesEqual } from "../scalars/types";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
@@ -110,14 +111,14 @@ export const resolveModuleUnassignedArguments = (
     if (!argument.label || counts.get(argument.label) !== 1 || argument.value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
     const matches = definition.parameters.filter(parameter => parameter.name === argument.label);
     const parameter = matches[0];
-    const kind = parameter?.type?.kind;
-    if (matches.length !== 1 || !parameter?.required || (kind !== "point" && kind !== "line" && kind !== "path")) return [];
+    const role = geometryReferenceRoleForValueType(parameter?.type);
+    if (matches.length !== 1 || !parameter?.required || role?.multiplicity !== "single" || role.optional) return [];
     const physical = argument.valuePhysicalSpan;
     const range = physical?.segments[0];
     if (!range || physical.sourceRevision !== authored.sourceRevision || physical.segments.length !== 1 ||
         source.normalizedSource.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return [];
     return [{ argument, definitionId, parameterIndex: parameter.parameterIndex, label: argument.label,
-      logicalSpan: argument.valueSpan, physicalSpan: physical, geometryInterface: kind, role: "geometry" as const, range, ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
+      logicalSpan: argument.valueSpan, physicalSpan: physical, geometryInterface: role.expectedGeometryInterface, role: role.role, range, ...(exampleInstanceIds ? { exampleInstanceIds } : {}) }];
   });
 };
 
@@ -221,7 +222,7 @@ const moduleBezierAngleTargets = (
       call.identity.localIdentity !== call.statementId || root.statementIdByStatementIndex.get(call.statementIndex) !== call.statementId ||
       instance?.kind !== "moduleInstance" || instance.enclosing?.branch !== "then" ||
       instance.enclosing.statementIndex !== boundary.openerIndex) return [];
-  const operands = scanUnassignedScalarGeometryCall(field.value);
+  const operands = scanMeasurementGeometryOperands(field.value);
   if (!operands || operands.length !== 2 || operands.some(o => o.geometryInterface !== "point")) return [];
   const pointOwners = moduleAnglePointOwnerFor(authored, root, index, definition.bodyStatementIds, true);
   if (!pointOwners) return [];
@@ -523,8 +524,8 @@ export const exampleScalarDistanceSlotFor = (
       root.source.normalizedSource !== authored.sourceMap.source || root.statements !== authored.statements ||
       statement?.kind !== "typedDeclaration" || statement.exported || statement.valueType?.kind !== "number" ||
       statement.enclosing?.branch !== "then" || !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return;
-  const distanceOperands = scanUnassignedScalarGeometryCall(statement.initializer, "distance");
-  const operands = distanceOperands ?? scanUnassignedScalarGeometryCall(statement.initializer);
+  const distanceOperands = scanMeasurementGeometryOperands(statement.initializer, "distance");
+  const operands = distanceOperands ?? scanMeasurementGeometryOperands(statement.initializer);
   if (operands?.length !== (distanceOperands ? 2 : 3) ||
       distanceOperands?.some(operand => operand.geometryInterface !== "point")) return;
   const holes = operands.filter(operand => operand.arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
@@ -639,16 +640,10 @@ export const exampleScalarDistanceSlotFor = (
   }
 
   const initializer = statement.payloadSpans?.initializer;
-  const logical = authored.logicalStatementByRangeFrom.get(statement.documentRange.from);
-  if (!initializer || !logical) return;
-  const { start, end } = missing.arg.valueSpan;
-  const logicalSpan = { start: initializer.start + start, end: initializer.start + end };
-  const physicalSpan = physicalSpanForLogicalRange(authored.sourceMap, logical, logicalSpan);
-  const range = physicalSpan?.segments[0];
-  if (!physicalSpan || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
-      !range || root.source.normalizedSource.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return;
+  const sourceSlot = initializer && scalarGeometryCallOperandSlot(authored, statement, initializer, statement.initializer, missing);
+  if (!sourceSlot) return;
   return {
-    label: missing.arg.key ?? `distance ${missing.ordinal + 1}`, logicalSpan, physicalSpan, range, geometryInterface: missing.geometryInterface, role: "geometry",
+    label: missing.arg.key ?? `distance ${missing.ordinal + 1}`, ...sourceSlot,
     structuredSlot: { index: missing.ordinal }, authoredExampleStatementId: exampleId, ordinaryExampleCandidatesOnly: true,
     ...(distanceOperands ? { exampleDistance: { enclosingStatementId: ownerId, fixedOperandStatementIds } } :
       { examplePathDistance: { enclosingStatementId: ownerId, allowOpenPolyline, fixedOperandStatementIds } })
@@ -661,7 +656,7 @@ const coordinateMeasurementFixedPoint = (root: ModuleRuntimeDocument, index: num
   statement: Extract<DslStatement, { kind: "element" }>, slot: GraphUnassignedReferenceTarget,
   builtin?: "distance"): string | undefined => {
   const axis = statement.attrs.find(attr => attr.key === slot.label);
-  const operands = axis && scanUnassignedScalarGeometryCall(axis.value, builtin);
+  const operands = axis && scanMeasurementGeometryOperands(axis.value, builtin);
   const fixed = operands && operands.find(operand => operand.ordinal !== slot.structuredSlot?.index);
   const parsed = fixed && parseDslSourceReference(fixed.arg.value);
   const resolved = parsed?.kind === "valid" && resolveSourceLexicalPath(root.sourceLexicalNamespace, index, parsed.reference.path);
