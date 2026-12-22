@@ -490,8 +490,14 @@ bounds. The native output font owner resolves a licensed installed fixed-cell
 face and shapes labels into a presentation-only text/cluster receipt
 independent of the evaluator's geometry. The VS Code host attaches that
 receipt to native evaluation results; Canvas and Output Preview use the exact
-local face and resolved cluster advances. Missing or unprovable fonts and
-clusters do not grant label presentation or affected output. SVG encodes
+local face and resolved cluster advances. When a proven Bezier drag changes
+only a decimal run, the native independent-cell certificate permits local
+projection while retaining the existing nonnumeric clusters and anchor. An
+unproved projection is explicitly unavailable. A current Canvas draw awaits
+its visible supported label face or an explicit load failure before settling
+update feedback. Missing or unprovable fonts,
+ambiguous regular-family identities, and clusters do not grant label
+presentation or affected output. SVG encodes
 editable text with the explicit family and no font bytes. PDF verifies the
 same face identity and advances before embedding a used-glyph subset with
 CID-to-glyph and source Unicode mapping. Output planning preserves the authored

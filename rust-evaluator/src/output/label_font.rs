@@ -1,9 +1,9 @@
 //! Presentation-only access to an installed, affirmatively licensed fixed-cell face.
 //! No font bytes cross the host/display protocol or become product assets.
-use fontdb::{Database, Source, Style, Weight};
+use fontdb::{Database, Source, Stretch, Style, Weight};
 use rustybuzz::{
     shape,
-    ttf_parser::{name_id, Face as ParsedFace, GlyphId, Tag},
+    ttf_parser::{gsub::SubstitutionSubtable, name_id, Face as ParsedFace, GlyphId, Tag},
     Face, UnicodeBuffer,
 };
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,7 @@ pub struct LabelPresentation {
     pub texts: Vec<LabelTextReceipt>,
     pub unsupported: Vec<String>,
     pub error: Option<String>,
+    pub numeric_projection_safe: bool,
 }
 
 pub(crate) struct LocalFace {
@@ -49,6 +50,7 @@ pub(crate) struct LocalFace {
     pub index: u32,
     pub data: Vec<u8>,
     modified: Option<std::time::SystemTime>,
+    numeric_projection_safe: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -201,13 +203,171 @@ fn suitable(face: &Face<'_>) -> bool {
                 .all(|(i, x)| x.advances_em == [if i < 6 { 0.5 } else { 1.0 }])
     })
 }
+/// A local drag changes only a nonempty decimal run. Certify that its
+/// ASCII digits and dot are independent fixed half cells, with no applicable
+/// positioning/contextual lookup that could change adjacent static clusters.
+/// Unknown or complex shaping tables do not grant this composition shortcut.
+fn numeric_projection_safe(face: &Face<'_>) -> bool {
+    let alphabet = "0123456789.";
+    let glyphs: Option<Vec<_>> = alphabet.chars().map(|c| face.glyph_index(c)).collect();
+    let Some(glyphs) = glyphs else { return false };
+    if !shape_line(face, alphabet).is_ok_and(|clusters| {
+        clusters.len() == alphabet.len() && clusters.iter().all(|c| c.advances_em == [0.5])
+    }) || [
+        b"GPOS", b"kern", b"kerx", b"morx", b"mort", b"trak", b"Silf",
+    ]
+    .iter()
+    .any(|tag| face.raw_face().table(Tag::from_bytes(tag)).is_some())
+    {
+        return false;
+    }
+    if let Some(table) = face.tables().gsub {
+        // These explicitly discretionary/vertical features are not used by
+        // the default horizontal Canvas text renderer or native shaper.
+        let discretionary = [
+            "aalt", "dlig", "expt", "frac", "fwid", "hojo", "hwid", "jp78", "jp83", "jp90", "nalt",
+            "nlck", "numr", "ruby", "sups", "trad", "vert", "vkna", "vrt2", "zero",
+        ];
+        let mut inactive = BTreeSet::new();
+        let mut active = BTreeSet::new();
+        for feature in table.features {
+            let set = if discretionary
+                .iter()
+                .any(|tag| feature.tag.to_string() == *tag)
+            {
+                &mut inactive
+            } else {
+                &mut active
+            };
+            set.extend(feature.lookup_indices);
+        }
+        // Even normally optional tags can be required by a language system.
+        for script in table.scripts {
+            for lang in script.default_language.into_iter().chain(script.languages) {
+                if let Some(index) = lang.required_feature {
+                    let Some(feature) = table.features.get(index) else {
+                        return false;
+                    };
+                    active.extend(feature.lookup_indices);
+                }
+            }
+        }
+        for index in 0..table.lookups.len() {
+            if inactive.contains(&index) && !active.contains(&index) {
+                continue;
+            }
+            let Some(lookup) = table.lookups.get(index) else {
+                return false;
+            };
+            if lookup.flags.0 != 0 {
+                return false;
+            }
+            for index in 0..lookup.subtables.len() {
+                let Some(subtable) = lookup.subtables.get::<SubstitutionSubtable>(index) else {
+                    return false;
+                };
+                if glyphs.iter().any(|g| subtable.coverage().contains(*g)) {
+                    return false;
+                }
+                match subtable {
+                    SubstitutionSubtable::Single(_) | SubstitutionSubtable::Alternate(_) => {}
+                    SubstitutionSubtable::Ligature(ligature) => {
+                        if ligature.ligature_sets.into_iter().any(|set| {
+                            set.into_iter()
+                                .any(|lig| lig.components.into_iter().any(|g| glyphs.contains(&g)))
+                        }) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+    } else if face.raw_face().table(Tag::from_bytes(b"GSUB")).is_some() {
+        return false;
+    }
+    // Independent single-character native receipts (not just the aggregate).
+    alphabet.chars().all(|c| {
+        shape_line(face, &c.to_string())
+            .is_ok_and(|clusters| clusters.len() == 1 && clusters[0].advances_em == [0.5])
+    })
+}
+
+fn family_key(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    // Conservative compatibility/case normalization of family aliases. In
+    // particular a case-insensitive SVG lookup must not choose another face.
+    name.nfkc()
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
+        .replace('ß', "ss")
+}
+fn identity_unambiguous(
+    database: &Database,
+    chosen: &fontdb::FaceInfo,
+    identity: &LabelFontIdentity,
+) -> bool {
+    let family = family_key(&identity.family);
+    !database
+        .faces()
+        .filter(|other| other.id != chosen.id)
+        .any(|other| {
+            let same_ps = other.post_script_name == chosen.post_script_name;
+            if !same_ps && other.style != Style::Normal {
+                return false;
+            }
+            let catalog_family = other
+                .families
+                .iter()
+                .any(|(name, _)| family_key(name) == family);
+            database
+                .with_face_data(other.id, |bytes, index| {
+                    // fontdb exposes its preferred typographic family OR legacy
+                    // family. CSS/OS readers may also recognize the other alias.
+                    let parsed = ParsedFace::parse(bytes, index).ok();
+                    let matching_family = catalog_family
+                        || parsed.as_ref().is_some_and(|face| {
+                            face.names()
+                                .into_iter()
+                                .filter(|name| {
+                                    matches!(
+                                        name.name_id,
+                                        name_id::FAMILY
+                                            | name_id::TYPOGRAPHIC_FAMILY
+                                            | name_id::WWS_FAMILY
+                                    )
+                                })
+                                .filter_map(|name| name.to_string())
+                                .any(|name| family_key(&name) == family)
+                        });
+                    let regular = other.weight == Weight::NORMAL
+                        || parsed.as_ref().is_some_and(|face| {
+                            face.variation_axes().into_iter().any(|axis| {
+                                axis.tag == Tag::from_bytes(b"wght")
+                                    && axis.min_value <= 400.0
+                                    && axis.max_value >= 400.0
+                            })
+                        });
+                    (same_ps || (matching_family && regular))
+                        && fingerprint(bytes, index) != identity.fingerprint
+                })
+                .unwrap_or(same_ps || (catalog_family && other.weight == Weight::NORMAL))
+        })
+}
+
 fn select_face() -> Result<LocalFace, String> {
     let mut database = Database::new();
     database.load_system_fonts();
+    select_face_from_database(&database)
+}
+fn select_face_from_database(database: &Database) -> Result<LocalFace, String> {
     let mut choices: Vec<_> = database
         .faces()
         .filter(|f| {
-            f.style == Style::Normal && f.weight == Weight::NORMAL && !f.post_script_name.is_empty()
+            f.style == Style::Normal
+                && f.weight == Weight::NORMAL
+                && f.stretch == Stretch::Normal
+                && !f.post_script_name.is_empty()
         })
         .collect();
     // Prefer a confirmed Japanese sans face when present; other installed
@@ -262,27 +422,21 @@ fn select_face() -> Result<LocalFace, String> {
             post_script_name: f.post_script_name.clone(),
             fingerprint: fingerprint(&data, index),
         };
-        // A CSS local(PostScriptName) lookup cannot disambiguate two
-        // different installed faces with the same PostScript name.
-        if database
-            .faces()
-            .filter(|other| other.id != f.id && other.post_script_name == f.post_script_name)
-            .any(|other| match &other.source {
-                Source::File(other_path) => fs::read(other_path).map_or(true, |bytes| {
-                    fingerprint(&bytes, other.index) != identity.fingerprint
-                }),
-                _ => true,
-            })
-        {
+        // Both CSS local(PostScriptName) and editable standalone SVG family
+        // selection must identify the same regular face. Same-name byte
+        // duplicates are harmless; a different regular face is not.
+        if !identity_unambiguous(database, f, &identity) {
             continue;
         }
         let modified = fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        let numeric_projection_safe = numeric_projection_safe(&face);
         return Ok(LocalFace {
             identity,
             path: path.clone(),
             index,
             data,
             modified,
+            numeric_projection_safe,
         });
     }
     Err("No installed, licensed Japanese fixed-cell label font is available. Labels cannot be rendered consistently.".into())
@@ -325,6 +479,7 @@ pub fn label_presentation_for_texts(texts: impl IntoIterator<Item = String>) -> 
                 texts: vec![],
                 unsupported: texts.into_iter().collect(),
                 error: Some(error),
+                numeric_projection_safe: false,
             }
         }
     };
@@ -360,6 +515,7 @@ pub fn label_presentation_for_texts(texts: impl IntoIterator<Item = String>) -> 
         texts: receipts,
         unsupported,
         error: None,
+        numeric_projection_safe: local.numeric_projection_safe,
     }
 }
 
@@ -440,6 +596,130 @@ mod tests {
             0,
             "is licensed under the SIL Open Font License, Version 1.1; embedding prohibited."
         ));
+    }
+    #[test]
+    fn rejects_distinct_regular_family_even_with_different_postscript_name() {
+        use fontdb::{FaceInfo, Language, ID};
+        use std::sync::Arc;
+        let mut database = Database::new();
+        let face = |family: &str, ps: &str, bytes: Vec<u8>, weight| FaceInfo {
+            id: ID::dummy(),
+            source: Source::Binary(Arc::new(bytes)),
+            index: 0,
+            families: vec![(family.into(), Language::English_UnitedStates)],
+            post_script_name: ps.into(),
+            style: Style::Normal,
+            weight,
+            stretch: Stretch::Normal,
+            monospaced: true,
+        };
+        let original = vec![1, 2, 3];
+        let id = database.push_face_info(face(
+            "Example Family",
+            "Example-Regular",
+            original.clone(),
+            Weight::NORMAL,
+        ));
+        let identity = LabelFontIdentity {
+            family: "Example Family".into(),
+            post_script_name: "Example-Regular".into(),
+            fingerprint: fingerprint(&original, 0),
+        };
+        database.push_face_info(face(
+            "Example Family",
+            "Example-Bold",
+            vec![2, 3, 4],
+            Weight::BOLD,
+        ));
+        database.push_face_info(face(
+            "Other Family",
+            "Other-Regular",
+            vec![2, 3, 4],
+            Weight::NORMAL,
+        ));
+        database.push_face_info(face(
+            "Example Family",
+            "Example-Regular",
+            original,
+            Weight::NORMAL,
+        ));
+        assert!(identity_unambiguous(
+            &database,
+            database.face(id).unwrap(),
+            &identity
+        ));
+        let collision = database.push_face_info(face(
+            "example FAMILY",
+            "Example-AnotherRegular",
+            vec![4, 5, 6],
+            Weight::NORMAL,
+        ));
+        assert!(!identity_unambiguous(
+            &database,
+            database.face(id).unwrap(),
+            &identity
+        ));
+        database.remove_face(collision);
+        database.push_face_info(face(
+            "Other Family",
+            "Example-Regular",
+            vec![4, 5, 6],
+            Weight::NORMAL,
+        ));
+        assert!(!identity_unambiguous(
+            &database,
+            database.face(id).unwrap(),
+            &identity
+        ));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn actual_local_face_selection_rejects_ambiguous_catalog_but_allows_identical_file_alias() {
+        let local = match local_face() {
+            Ok(local) => local,
+            Err(error) => {
+                assert_ne!(
+                    std::env::var("NUINUICAD_REQUIRE_LOCAL_LABEL_FONT").as_deref(),
+                    Ok("1"),
+                    "{error}"
+                );
+                return;
+            }
+        };
+        let directory =
+            std::env::temp_dir().join(format!("nui-font-catalog-test-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let alias = directory.join("identical.ttc");
+        // Only a disposable catalog alias, not an installed or copied font.
+        std::os::unix::fs::symlink(&local.path, &alias).unwrap();
+        let mut database = Database::new();
+        database.load_font_file(&local.path).unwrap();
+        database.load_font_file(&alias).unwrap();
+        assert_eq!(
+            select_face_from_database(&database).unwrap().identity,
+            local.identity
+        );
+        let mut conflict = database
+            .faces()
+            .find(|f| {
+                f.index == local.index && f.post_script_name == local.identity.post_script_name
+            })
+            .unwrap()
+            .clone();
+        // Distinct PostScript face in the same regular family. On the Mac
+        // fixture the TTC already has another actual distinct face; use that
+        // byte identity, but model its regular match in this test catalog.
+        if let Some(other) = database.faces().find(|f| f.index != local.index) {
+            conflict.index = other.index;
+            conflict.post_script_name = other.post_script_name.clone();
+        } else {
+            conflict.source = Source::Binary(std::sync::Arc::new(vec![1, 2, 3]));
+            conflict.post_script_name = "Other-Regular".into();
+        }
+        assert_ne!(conflict.post_script_name, local.identity.post_script_name);
+        database.push_face_info(conflict);
+        assert!(select_face_from_database(&database).is_err());
+        fs::remove_dir_all(directory).unwrap();
     }
     #[test]
     fn rejects_forged_layout_receipt_even_with_valid_aggregate_width() {
