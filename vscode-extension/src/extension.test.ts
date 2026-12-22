@@ -30797,18 +30797,24 @@ describe("#2565 registered Move to Another Group", () => {
     }, text);
   });
 
-  it.each(["confirm", "cancel", "dependency drift", "tab departed", "caret departed", "formal outputs", "formal-only point changed", "same Canvas order"] as const)(
+  it.each(["confirm", "cancel", "dependency drift", "tab departed", "caret departed", "formal outputs", "formal-only point changed", "same Canvas order", "Japanese confirm", "mixed layer conditions", "same named owners"] as const)(
     "#2761 registered sibling segment with an overlap-order change: %s", async action => {
       const moving = "    line Travel = segment(start: (2, 0), end: (8, 0))";
       const formal = action === "formal outputs" || action === "formal-only point changed";
       const sameOrder = action === "same Canvas order";
+      const japanese = action === "Japanese confirm";
+      const mixed = action === "mixed layer conditions";
+      const sameNamed = action === "same named owners";
       const text = [
         "nui 1", 'import "./lib.nui" as lib',
-        "module Pattern(X: number) {",
+        "module Pattern(X: number) {", ...(mixed ? ["  layer Guide", "  layer Ink", "  style Paint {", "    fill: #aabbcc,", "  }"] : []),
         "  group Destination {", "    point Mark = coordinate(x: X, y: 4)", "  }",
         "  group Between {", ...(sameOrder ? ["    point Guide = coordinate(x: X, y: 4)"] :
-          ["    line Rail = segment(start: (0, 0), end: (12, 0))",
-            "    extract Pieces(source: Rail, parts: [Whole: start..end])"]), "  }",
+          [mixed ? "    line Rail in Guide = segment(start: (0, 0), end: (12, 0))" : "    line Rail = segment(start: (0, 0), end: (12, 0))",
+            "    extract Pieces(source: Rail, parts: [Whole: start..end])",
+            ...(mixed ? ["    line InkLine in Ink = segment(start: (0, 0), end: (12, 0))",
+              "    line Panel [Paint] = polyline(points: [(0,-1),(12,-1),(12,1),(0,1)], closed:true)"] : [])]), "  }",
+        ...(sameNamed ? ["  group BetweenOther {", "    line Rail = segment(start: (0, 0), end: (12, 0))", "  }"] : []),
         "  group Origin {", moving, "  }",
         "  point Read = offset(from: Origin::Travel#end, dx: X, dy: 1)", "}",
         ...(formal ? ["group G1 {", "  instance One = Pattern(X: 1)", "}", "group G2 {",
@@ -30824,6 +30830,7 @@ describe("#2565 registered Move to Another Group", () => {
           prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string
         });
         const previous = mocks.evaluateRust;
+        if(japanese) mocks.displayLanguage = "ja";
         let forcedFormalChange = false;
         mocks.evaluateRust = async input => {
           const result = await rust.evaluateInput(input);
@@ -30873,18 +30880,43 @@ describe("#2565 registered Move to Another Group", () => {
           }
           if (sameOrder) expect(mocks.showWarningMessage).not.toHaveBeenCalled();
           else {
-            expect(mocks.showWarningMessage).toHaveBeenCalledWith(
-              "If these figures overlap, their front-to-back order changes.",
-              expect.objectContaining({ modal: true, detail: expect.stringMatching(/One.+Rail.+Travel[\s\S]+Two.+Rail.+Travel/) }),
-              "Move with these order changes"
-            );
-            const detail = (mocks.showWarningMessage.mock.calls[0]?.[1] as { detail?: string } | undefined)?.detail;
-            expect(detail).toMatch(/One.*Pieces\.Whole.*Travel/);
-            if (formal) {
-              expect(detail).toMatch(/SVG SOut \/ G1.*Rail.*Travel/);
-              expect(detail).toMatch(/Print POut \/ G2.*Rail.*Travel/);
+            const [message, options, choice] = mocks.showWarningMessage.mock.calls[0]!;
+            const detail = (options as {detail:string;modal:boolean}).detail;
+            expect(options).toMatchObject({modal:true});
+            expect(choice).toBe(japanese ? "順序の変更を確認して移動" : "Move with these order changes");
+            if (japanese) {
+              expect(message).toBe("移動すると Travel が Rail・Pieces.Whole より奥になります。");
+              expect(detail).toMatch(/対象：One、Two/);
+              expect((detail.match(/レイヤー：default/g) ?? [])).toHaveLength(1);
+              expect(detail).toContain("縮尺・クリック位置");
+              expect(detail).toContain("他ファイルからの実体は未確認");
+            } else if(mixed) {
+              expect(message).toContain("Moving puts Travel behind");
+              expect(detail).toContain("InkLine");
+              expect(detail).toMatch(/Rail/);
+              expect(detail).toMatch(/Layers:.*Guide/);
+              expect(detail).toMatch(/Layers:.*Ink/);
+              expect(detail).toContain("Panel");
+              expect(detail).toContain("also depends on fill display");
+              expect(detail).toContain("Instances: One");
+              expect(detail).toContain("Instances: Two");
+            } else if(sameNamed) {
+              expect(message).toContain("Between › Rail");
+              expect(message).toContain("BetweenOther › Rail");
+              expect(detail).toContain("Instances: One, Two");
+            } else {
+              expect(message).toBe("Moving puts Travel behind Rail and Pieces.Whole.");
+              expect(detail).toMatch(/Instances:.*One.*Two/);
+              expect((detail.match(/Layers: default/g) ?? [])).toHaveLength(1);
+              expect(detail).toContain("zoom and click position");
+              expect(detail).toContain("Other importing files not checked");
             }
-            if (action !== "confirm" && !formal) {
+            if (formal) {
+              expect(detail).toMatch(/SVG SOut \/ G1 \(1\)\nTravel behind Rail and Pieces\.Whole/);
+              expect(detail).toMatch(/Print POut \/ G2 \(2\)\nTravel behind Rail and Pieces\.Whole/);
+              expect((detail.match(/Formal outputs \(if overlapping\)/g)??[])).toHaveLength(1);
+            }
+            if (action !== "confirm" && !formal && !japanese && !mixed && !sameNamed) {
               expect(editor.edit).not.toHaveBeenCalled();
               expect(doc.getText()).toBe(text);
               return;
