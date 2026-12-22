@@ -16,7 +16,7 @@ import { loadFreshNuiDocumentSnapshot } from "../../mcp-server/src/documentSnaps
 import { evaluateNuiDocument } from "../../mcp-server/src/documentEvaluation";
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import { analyzeDslLintDiagnostics, compileDslDocument, moduleParameterScalarBindingIdFor, moduleScalarBindingIdFor, planDslRenameEditsResult } from "@nuinuicad/nui-language";
-import { applyLineSplices, buildModuleModelPatch, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { applyLineSplices, buildModuleModelPatch, compileFormalOutputFor, compileFreshCanonicalText, isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { parseDsl } from "@nuinuicad/nui-language";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildOutputPlan, evaluateOutputPlan, PX_TO_MM, type OutputPlan } from "../output/outputCore";
@@ -4997,4 +4997,133 @@ it("#2845 changes only the closing edge of the authored polyline, not a same-nam
   } finally {
     await rust.dispose();
   }
+});
+
+describe("#2893 explicit absence of optional geometry occurrences", () => {
+  const verify = async (source: string, library?: string) => {
+    const main = rootSource("optional-geometry-root", source);
+    const dependency = library === undefined ? new Map() : new Map([
+      [`${main.documentId}|./lib.nui`, savedSource("optional-geometry-library", "optional-geometry-saved", library)]
+    ]);
+    const { compiled, graph } = await compileImported(main, dependency, undefined, undefined, true);
+    expect(graph.valid).toBe(true);
+    expect(compiled.diagnostics).toEqual([]);
+    const formal = compileFormalOutputFor(compiled);
+    if (!isLastGoodDslDocument(formal)) throw new Error("missing formal geometry value compilation");
+    const options = buildEvaluationOptions({ compiledDocument: formal, evaluationLimitIndex: formal.document.evaluationLimitIndex });
+    const prepared = prepareRustEvaluation(formal.document.elements, options);
+    expect(prepared.rustEligible).toBe(true);
+    const injected = inject("rustStdioParityBinaryPath" as never) as unknown;
+    if (typeof injected !== "string") throw new Error("missing production Rust stdio snapshot");
+    const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: injected });
+    try {
+      return [evaluateElements(formal.document.elements, options),
+        evaluationPayloadToResult(await rust.evaluate(formal.document.elements, options))];
+    } finally { await rust.dispose(); }
+  };
+
+  it("propagates root point and path absence through aliases and lazily coalesces", async () => {
+    const results = await verify([
+      "nui 1",
+      "const Nothing: point? = none",
+      "const Alias: point? = Nothing",
+      "const AliasTwice: point? = Alias",
+      "const AbsentPath: path? = none",
+      "const PathAlias: path? = AbsentPath",
+      "const PathTwice: path? = PathAlias",
+      "const Present: point? = coordinate(x: 3, y: 4)",
+      "const PresentAlias: point? = Present",
+      "const PresentPath: path? = segment(start: (0, 0), end: (5, 0))",
+      "const PresentPathAlias: path? = PresentPath",
+      "const Selected: point = AliasTwice ?? coordinate(x: 9,y:8)",
+      "const Keep: point = PresentAlias ?? coordinate(x: 1 / 0,y:8)",
+      "point Read = coordinate(x: Nothing?#x ?? 99,y:1)",
+      "point ReadAlias = from(source:Selected)",
+      "point ReadPresent = from(source:Keep)",
+      "point ReadPath = coordinate(x: PathTwice?#length ?? 17,y:1)",
+      "point ReadPresentPath = coordinate(x: PresentPathAlias?#length ?? 17,y:1)"
+    ].join("\n"));
+    for (const result of results) {
+      expect(result.geometryValueErrors).toEqual([]);
+      expect(result.errors).toEqual([]);
+      const byName = (name: string) => [...result.computedGeometry.values()].find(value => value.name === name);
+      expect(byName("Read")).toMatchObject({ kind: "point", x: 99, y: 1 });
+      expect(byName("ReadAlias")).toMatchObject({ kind: "point", x: 9, y: 8 });
+      expect(byName("ReadPresent")).toMatchObject({ kind: "point", x: 3, y: 4 });
+      expect(byName("ReadPath")).toMatchObject({ kind: "point", x: 17, y: 1 });
+      expect(byName("ReadPresentPath")).toMatchObject({ kind: "point", x: 5, y: 1 });
+      expect(result.computedGeometryValues?.size).toBe(6);
+    }
+    expect(results[1]).toEqual(results[0]);
+  }, 120000);
+
+  it("does not treat an evaluated failure as absence for either coalescing form", async () => {
+    const results = await verify([
+      "nui 1",
+      "const Failed: point? = if (true) { coordinate(x: 1 / 0, y: 8) }",
+      "const Alias: point? = Failed",
+      "const Selected: point = Alias ?? coordinate(x: 9,y:8)",
+      "const Absent: point? = if (false) { coordinate(x: 1 / 0,y:8) }",
+      "const Other: point = Absent ?? coordinate(x: 11,y:12)",
+      "point Read = coordinate(x: Failed?#x ?? 99,y:1)",
+      "point ReadAlias = from(source:Selected)",
+      "point ReadOther = from(source:Other)"
+    ].join("\n"));
+    for (const result of results) {
+      const byName = (name: string) => [...result.computedGeometry.values()].find(value => value.name === name);
+      expect(byName("Read")).toBeUndefined();
+      expect(byName("ReadAlias")).toBeUndefined();
+      expect(byName("ReadOther")).toMatchObject({ kind: "point", x: 11, y: 12 });
+      expect(result.geometryValueErrors?.length).toBeGreaterThan(0);
+      expect([...result.computedGeometryValues?.values() ?? []].some(value =>
+        value.value.kind === "point" && value.value.x === 9)).toBe(false);
+    }
+    expect(results[1]).toEqual(results[0]);
+  }, 120000);
+
+  it.each([false, true].flatMap(imported => [false, true].map(reverse => ({ imported, reverse }))))(
+    "isolates normal export absence per instance (saved=$imported reverse=$reverse)", async ({ imported, reverse }) => {
+      const definition = [
+        "module Piece(flag: boolean, X: number) {",
+        "  point Always = coordinate(x: X, y: 4)",
+        "  const Maybe: point? = if (flag) { Always }",
+        "  line Edge = segment(start: (0, 0), end: (X, 0))",
+        "  const MaybePath: path? = if (flag) { Edge }",
+        "  export { tip: Maybe, outline: MaybePath }",
+        "}"
+      ].join("\n");
+      const callee = imported ? "lib::Piece" : "Piece";
+      const source = [
+        "nui 1", imported ? 'import "./lib.nui" as lib' : definition,
+        `instance A = ${callee}(flag: ${!reverse}, X: 10)`,
+        `instance B = ${callee}(flag: ${reverse}, X: 20)`,
+        "const AP: point? = A.tip",
+        "const BP: point? = B.tip",
+        "const AliasA: point? = AP",
+        "const AliasB: point? = BP",
+        "const RA: point = AliasA ?? coordinate(x: 99,y:8)",
+        "const RB: point = AliasB ?? coordinate(x: 99,y:8)",
+        "const APath: path? = A.outline",
+        "const BPath: path? = B.outline",
+        "const AliasPathA: path? = APath",
+        "const AliasPathB: path? = BPath",
+        "const PathA: path = AliasPathA ?? segment(start: (0,0),end: (99,0))",
+        "const PathB: path = AliasPathB ?? segment(start: (0,0),end: (99,0))",
+        "point ReadA = from(source:RA)",
+        "point ReadB = from(source:RB)",
+        "line ReadPathA = segment(start: PathA#start,end: PathA#end)",
+        "line ReadPathB = segment(start: PathB#start,end: PathB#end)"
+      ].join("\n");
+      const results = await verify(source, imported ? "nui 1\nexport " + definition : undefined);
+      for (const result of results) {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors).toEqual([]);
+        const byName = (name: string) => [...result.computedGeometry.values()].find(value => value.name === name);
+        expect(byName("ReadA")).toMatchObject({ kind: "point", x: reverse ? 99 : 10, y: reverse ? 8 : 4 });
+        expect(byName("ReadB")).toMatchObject({ kind: "point", x: reverse ? 20 : 99, y: reverse ? 4 : 8 });
+        expect(byName("ReadPathA")).toMatchObject({ kind: "line", length: reverse ? 99 : 10 });
+        expect(byName("ReadPathB")).toMatchObject({ kind: "line", length: reverse ? 20 : 99 });
+      }
+      expect(results[1]).toEqual(results[0]);
+    }, 120000);
 });

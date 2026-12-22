@@ -31,7 +31,7 @@ import { computedReferencePathValue } from "../geometry/numericExpressionsRuntim
 export type GeometryBuiltinTargetLookupResult =
   | ComputedGeometry
   | ComputedGeometryValue
-  | { kind: "unavailable"; reason: "disabled" };
+  | { kind: "unavailable"; reason: "disabled" | "uncomputed" };
 
 export type GeometryCollectionEndpointLookupResult =
   | { kind: "resolved"; target: ScalarExpressionResolvedGeometryTarget }
@@ -156,6 +156,7 @@ function* geometryArgument(
     else target = selected.target;
   }
   geometry ??= yield* readBindingDependency(() => environment.lookupGeometryTarget!(target));
+  if (geometry?.kind === "unavailable" && geometry.reason === "uncomputed") return undefined;
   if (geometry?.kind === "unavailable" && argument.target?.kind === "geometryCollectionIndex") {
     return { status:"error", type:{kind:"number"}, issueCode:"evaluation-geometry-builtin-disabled", context:{kind:"geometryBuiltinTarget",targetElementId:target.kind === "forGroupOccurrence" ? target.templateElementId : target.statementId, ...(target.pointKey ? {pointKey:target.pointKey} : {})} };
   }
@@ -517,6 +518,9 @@ function* evaluateGeometryBuiltin(
         target = selected.target;
       }
       const geometry = yield* readBindingDependency(() => environment.lookupGeometryTarget?.(target));
+      if (geometry?.kind === "unavailable" && geometry.reason === "uncomputed") {
+        return { status: "error", type, issueCode: "evaluation-geometry-builtin-unavailable" };
+      }
       if (geometry?.kind === "unavailable") {
         return {
           status: "error",

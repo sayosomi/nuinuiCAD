@@ -1024,6 +1024,7 @@ mod tests {
             base_transformation_geometry: HashMap::new(),
             transformation_stage_geometry: HashMap::new(),
             computed_geometry_values: HashMap::new(),
+            explicit_none_geometry_values: Default::default(),
             lazy_geometry_value_programs: HashMap::new(),
             computed_geometry_order: Vec::new(),
             pre_mutation_geometry: HashMap::new(),

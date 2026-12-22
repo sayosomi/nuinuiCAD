@@ -74,6 +74,7 @@ fn state_with_geometry(
         base_transformation_geometry: HashMap::new(),
         transformation_stage_geometry: HashMap::new(),
         computed_geometry_values: HashMap::new(),
+        explicit_none_geometry_values: Default::default(),
         lazy_geometry_value_programs: HashMap::new(),
         computed_geometry_order: vec![id.to_owned()],
         pre_mutation_geometry: HashMap::new(),
