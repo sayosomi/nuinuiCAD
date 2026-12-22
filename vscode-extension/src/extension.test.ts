@@ -33734,15 +33734,20 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   });
 
   it.each((["bezier","coordinate-distance","coordinate-path"] as const).flatMap(kind=>
-    (["valid","forged-final","forged-capture","forged-both","forged-other-field","missing-publication","stale","cancel","wrong-kind",...(kind==="coordinate-path"?["offpath"]:[])]).map(mode=>({kind,mode}))))("#2916 registered occupied nested parameter $kind $mode",async({kind,mode})=>{
+    (["valid","forged-final","forged-capture","forged-both","forged-other-field","dependent-field","forged-dependent-field","missing-publication","stale","cancel","wrong-kind",...(kind==="coordinate-path"?["offpath"]:kind==="bezier"?["dependent-receiver-field","forged-dependent-receiver-field"]:[])]).map(mode=>({kind,mode}))))("#2916 registered occupied nested parameter $kind $mode",async({kind,mode})=>{
     let source:string,old:string,replacement:string,at:number;
     if(kind==="bezier"){
       source=bezierAngleAuditSource("start","angle(A, B)+15",false,true,true);
+      if(mode.includes("dependent-field"))source=source.replace("endAngle:0","endAngle:A#x-8");
+      if(mode.includes("dependent-receiver-field"))source=source.replace("endAngle:0","endAngle:.startAngle");
       old="A";replacement="C";at=source.indexOf("angle(A, B)")+"angle(".length;
     }else{
       source=documentMeasurementFixture("file","distance",0,true,false).replace("const Measure:number=distance(<?>,<?>)","const Measure:number=distance(A,C)")
         .replace("point Reader=coordinate(x:Twice,y:1)",kind==="coordinate-distance"?"point Reader=coordinate(x:distance(A,C)+3,y:1)":
           "point Reader=coordinate(x:1,y:pathDistance(path:Rail,point1:A,point2:C)+3)");
+      if(mode.includes("dependent-field"))source=kind==="coordinate-distance"?
+        source.replace("coordinate(x:distance(A,C)+3,y:1)","coordinate(x:distance(A,C)+3,y:A#x+1)"):
+        source.replace("coordinate(x:1,y:pathDistance","coordinate(x:A#y+1,y:pathDistance");
       old=kind==="coordinate-distance"?"A":"C";replacement="B";
       at=source.indexOf(kind==="coordinate-distance"?"distance(A,C)":"point2:C",source.indexOf("point Reader"))+
         (kind==="coordinate-distance"?"distance(".length:"point2:".length);
@@ -33772,8 +33777,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
             computedGeometry:result.computedGeometry.filter(g=>g.elementId!==owner.elementId),
             preMutationGeometry:result.preMutationGeometry?.filter(g=>g.elementId!==owner.elementId)};
           const change=(g:typeof owner)=>g.elementId!==owner.elementId?g:g.kind==="bezierCurve"?
-            {...g,...(mode==="forged-other-field"?{endHandleAngleDeg:g.endHandleAngleDeg+1}:{startHandleAngleDeg:g.startHandleAngleDeg+1})}:g.kind==="point"?
-            {...g,...((kind==="coordinate-distance")===(mode!=="forged-other-field")?{x:g.x+1}:{y:g.y+1})}:g;
+            {...g,...((mode==="forged-other-field"||mode==="forged-dependent-field"||mode==="forged-dependent-receiver-field")?{endHandleAngleDeg:g.endHandleAngleDeg+1}:{startHandleAngleDeg:g.startHandleAngleDeg+1})}:g.kind==="point"?
+            {...g,...((kind==="coordinate-distance")===(mode!=="forged-other-field"&&mode!=="forged-dependent-field")?{x:g.x+1}:{y:g.y+1})}:g;
           return {...result,
             computedGeometry:mode==="forged-capture"?result.computedGeometry:result.computedGeometry.map(change),
             preMutationGeometry:mode==="forged-final"?result.preMutationGeometry:result.preMutationGeometry?.map(change)};
@@ -33786,7 +33791,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         else await emit({...started,status:"confirmed",resultKind:"geometry",references:[
           mode==="offpath"?{base:"Outside"}:mode==="wrong-kind"?{base:kind==="bezier"?"Wrong":"Rail"}:selected!]});
         await retired;
-        if(mode!=="valid"){
+        if(mode!=="valid"&&mode!=="dependent-field"&&mode!=="dependent-receiver-field"){
           if(mode.startsWith("forged")||mode==="missing-publication"||mode==="stale")expect(intervened).toBe(true);
           expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
         }
@@ -33798,11 +33803,101 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const result=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
       expect(result.errors).toEqual([]);
       const owner=[...result.computedGeometry.values()].find(g=>g.name===(kind==="bezier"?"Bay":"Reader"));
-      if(kind==="bezier"){expect(owner?.kind).toBe("bezierCurve");if(owner?.kind==="bezierCurve")expect(owner.startHandleAngleDeg).toBeCloseTo(375+Math.atan2(-20,30)*180/Math.PI,10);}
+      if(kind==="bezier"){expect(owner?.kind).toBe("bezierCurve");if(owner?.kind==="bezierCurve"){
+        expect(owner.startHandleAngleDeg).toBeCloseTo(375+Math.atan2(-20,30)*180/Math.PI,10);
+        if(mode==="dependent-receiver-field")expect(owner.endHandleAngleDeg).toBeCloseTo(owner.startHandleAngleDeg,10);
+        else expect(owner.endHandleAngleDeg).toBe(mode==="dependent-field"?10:0);
+      }}
       else expect(owner).toMatchObject(kind==="coordinate-distance"?{kind:"point",x:8,y:1}:{kind:"point",x:1,y:15});
       await undo();expect(doc.getText()).toBe(source);
     });
   });
+
+  it.each((["x","y","start","end"] as const).flatMap(field=>
+    ["valid","forged-final","forged-capture","forged-both",...(field==="start"||field==="end"?["forged-length","forged-anchor","dependent-length","intermediate","forged-intermediate"]:[])].map(mode=>({field,mode})) ))("#2916 registered draft receiver construction $field $mode",async({field,mode})=>{
+      const bezier=field==="start"||field==="end";
+      const source=bezier?bezierAngleAuditSource(field,"angle(<?>, <?>)+15",false,true,true)
+        .replace("endLength:6",mode==="dependent-length"?"endLength:.startLength":
+          mode.includes("intermediate")?"endLength:6,intermediates:[knot(point:C,angle:30,incoming:4,outgoing:5)]":"endLength:6"):
+        ["nui 1","point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","group G {",
+          `point Reader=coordinate(x:${field==="x"?"angle(<?>,<?>)+15":"3"},y:${field==="y"?"angle(<?>,<?>)+15":"3"})`,
+          "point After=offset(from:Reader,dx:2,dy:3)","}"].join("\n");
+      await setupNative(source,source.indexOf("<?>"),"<?>",async({doc,editor,run,replies,patches,emit,
+        pickListenerCount,waitForPickRetirement,acknowledge,currentCompleted,rust,undo})=>{
+        let expected=source,previous:number|undefined;
+        const choose=async(step:number,replacement:string)=>{
+          const offset=doc.getText().indexOf("<?>"),anchor=doc.positionAt(offset),active=doc.positionAt(offset+3);
+          Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
+          await acknowledge();const idle=pickListenerCount();await run();
+          const request=await vi.waitFor(()=>{const latest=replies().findLast(item=>item.type==="referencePickStartRequest");
+            if(latest?.graphSnapshot?.result.status!=="started"||latest.requestId===previous)throw Error("missing exact parameter draft");return latest;},{timeout:5000});
+          previous=request.requestId;expect(request.targetProof).toMatchObject({range:{from:offset,to:offset+3},oldText:"<?>"});
+          const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("parameter draft rejected");
+          const candidate=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);expect(candidate).toBeDefined();
+          await emit(started);const retired=waitForPickRetirement(idle);
+          let tampered=false;
+          if(step===1&&mode.startsWith("forged"))mocks.evaluateRust=async input=>{
+            const actual=await rust.evaluateInput(input);
+            const owner=actual.computedGeometry.find(g=>g.name===(bezier?"Bay":"Reader"));
+            if(owner&&!tampered){
+              tampered=true;expect(actual.evaluatedElementIds).toContain(owner.elementId);
+              expect(actual.preMutationGeometry?.find(g=>g.elementId===owner.elementId)).toEqual(owner);
+              const rewrite=(row:typeof owner):typeof owner=>{
+                if(row.elementId!==owner.elementId)return row;
+                if(row.kind==="point"){
+                  expect(row[field==="x"?"y":"x"]).toBe(3);
+                  return {...row,...(field==="x"?{y:4}:{x:4})};
+                }
+                if(row.kind==="bezierCurve"){
+                  if(mode==="forged-anchor")return {...row,segments:row.segments.map((segment,i)=>i===0?
+                    {...segment,start:{...segment.start,x:segment.start.x+1}}:segment)};
+                  if(mode==="forged-length")return {...row,endHandleLength:row.endHandleLength+1};
+                  if(mode==="forged-intermediate"){
+                    expect(row.segments).toHaveLength(2);
+                    return {...row,segments:row.segments.map((segment,i)=>i===1?
+                      {...segment,control1:{...segment.control1,x:segment.control1.x+1}}:segment)};
+                  }
+                  const other=field==="start"?"endHandleAngleDeg":"startHandleAngleDeg";
+                  expect(row[other]).toBe(0);return {...row,[other]:1};
+                }
+                throw Error("unexpected receipt geometry");
+              };
+              return {...actual,computedGeometry:mode==="forged-capture"?actual.computedGeometry:actual.computedGeometry.map(rewrite),
+                preMutationGeometry:mode==="forged-final"?actual.preMutationGeometry:actual.preMutationGeometry?.map(rewrite)};
+            }
+            return actual;
+          };
+          await emit({...started,status:"confirmed",resultKind:"geometry",references:[candidate!]});await retired;
+          if(step===1&&mode.startsWith("forged")){
+            expect(tampered).toBe(true);expect(patches).toHaveLength(1);expect(doc.getText()).toBe(expected);return;
+          }
+          expected=expected.slice(0,offset)+replacement+expected.slice(offset+3);
+          expect(patches).toHaveLength(step+1);expect(patches[step]).toEqual({from:offset,to:offset+3,text:replacement});
+          expect(doc.getText()).toBe(expected);
+        };
+        await choose(0,"A");await choose(1,"B");
+        if(!mode.startsWith("forged")){
+          const complete=await currentCompleted(expected);
+          const result=evaluationPayloadToResult(await rust.evaluate(complete.document.elements,buildEvaluationOptions({compiledDocument:complete,evaluationLimitIndex:undefined})));
+          expect(result.errors).toEqual([]);
+          const owner=[...result.computedGeometry.values()].find(g=>g.name===(bezier?"Bay":"Reader"));
+          if(bezier){
+            expect(owner?.kind).toBe("bezierCurve");
+            if(owner?.kind==="bezierCurve"){
+              expect(owner[field==="start"?"startHandleAngleDeg":"endHandleAngleDeg"]).toBeCloseTo(Math.atan2(40,30)*180/Math.PI+15,10);
+              expect(owner[field==="start"?"endHandleAngleDeg":"startHandleAngleDeg"]).toBe(0);
+              expect(owner.startHandleLength).toBe(5);expect(owner.endHandleLength).toBe(mode==="dependent-length"?5:6);
+              if(mode==="intermediate"){
+                expect(owner.segments).toHaveLength(2);expect(owner.intermediatePointIds).toHaveLength(1);
+                expect(owner.segments[1]!.control1.x).toBeCloseTo(18+5*Math.cos(Math.PI/6),10);
+              }
+            }
+          }else expect(owner).toMatchObject(field==="x"?{kind:"point",x:15,y:3}:{kind:"point",x:3,y:15});
+          await undo();
+        }
+        await undo();expect(doc.getText()).toBe(source);
+      });
+    });
 
   it("#2916 registered occupied numeric parameter refuses unproved transformed receiver",async()=>{
     const source=bezierAngleAuditSource("start","angle(A, B)+15",false,true,true)

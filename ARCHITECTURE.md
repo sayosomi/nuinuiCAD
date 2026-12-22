@@ -756,7 +756,12 @@ selects the actual lowered numeric binding by receiver occurrence and schema
 parameter key, checks every selected call's operand identities and stages, and
 evaluates the full expression from those actual native values. Direct native
 publication adapters currently verify coordinate x/y and the Bézier handle
-angle fields against both geometry capture and final geometry. An incomplete
+angle fields against both geometry capture and final geometry. The receipt
+materializes all compiled receiver numeric inputs (including dependent
+unselected expressions) and uses the existing direct construction kernels
+with exact retained anchor identities and stages to independently verify both
+publications. Agreement between the two native maps, or a selected numeric
+field alone, is not sufficient proof. An incomplete
 parameter uses the existing exact source and occurrence admission, compares
 the retained native frames after a partial edit, and shares the canonical
 required release census at completion. The legacy static root coordinate
@@ -765,7 +770,8 @@ AST slot source, including their supported nested angle, distance or pathDistanc
 expressions. Their existing candidate-scope restrictions are independent of
 the completed tuple and publication proof. Saved-graph occupied parameters
 share the measurement tuple candidate and prewrite receipt path. Other
-parameter publications, broader partial candidate/occurrence admission,
+parameter publications (including transformed receivers and unproved
+geometry-input sidecar remapping), broader partial candidate/occurrence admission,
 collection, dynamic occurrence, and unmigrated legacy reader proofs retain
 explicit admission boundaries.
 The same command enters target-bound Pick for a uniquely proven operand or

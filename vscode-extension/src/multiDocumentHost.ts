@@ -3103,9 +3103,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
              nextSlot?.source!==edit.replacement||coordinateDraftSource.slots.some(slot=>
                slot!==beforeSlot&&sources[0]!.slots.find(next=>next.ordinal===slot.ordinal)?.source!==slot.source))return false;
         }else if(measuredCoordinate){
-          const point=evaluated.computedGeometry.get(measuredCoordinate.receiverId);
-          if(receipt.definitionId||row.elementId!==measuredCoordinate.receiverId||point?.kind!=="point"||
-             point[measuredCoordinate.fixedAxis]!==measuredCoordinate.fixed||
+          // Both coordinate fields have already been independently
+          // materialized and matched by the common construction receipt.
+          if(receipt.definitionId||row.elementId!==measuredCoordinate.receiverId||
              row.operands.some(operand=>operand.runtimeTarget.statementId!==(operand.ordinal===0?measuredCoordinate.fromId:measuredCoordinate.toId)))return false;
         }
       }

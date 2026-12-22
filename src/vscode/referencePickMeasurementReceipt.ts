@@ -4,16 +4,21 @@ import {
   type CompiledDslDocument, type DslReferencePickTarget,
   type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation, type ScalarExpressionType,type TypedScalarExpression,
   effectiveElementActivityById, activityAllowsDrawing, activityAllowsEvaluation, canonicalTransformationStageIdentity,
-  isPointElement, isLineLikeElement, geometryValueOccurrenceKey, transformationStageKey, scalarValueMatchesType, scalarExpressionTypesEqual, dslValueTypesEqual
+  isPointElement, isLineLikeElement, geometryValueOccurrenceKey, transformationStageKey, scalarValueMatchesType, scalarExpressionTypesEqual, dslValueTypesEqual,
+  getParameterDefinitions,getParameterValue,setParameterValue
 } from "@nuinuicad/nui-language";
 import type { EvaluationResult, ComputedGeometry, ComputedGeometryValue } from "../types/geometry";
 import type { PreparedRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { pathDistance } from "../geometry/extractPathInterval";
 import { referencePickLocalValueStageAt, referencePickSourceIdentityAtTarget, type ReferencePickCandidate } from "../model/referencePickCandidates";
 import { referencePickReferenceKey, referencePickAuthoredText } from "./referencePickProtocol";
-import { resolveDocumentGeometryTarget } from "../geometry/scalarProgramEvaluation";
+import { resolveDocumentGeometryTarget,resolveDocumentGeometryProperty } from "../geometry/scalarProgramEvaluation";
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
 import { materializePropertyBoundElement } from "../geometry/propertyBindingRuntime";
+import { materializeNumericBindingElement } from "../geometry/numericBindingRuntime";
+import { evaluateNumericValue } from "../geometry/numericExpressionsRuntime";
+import { evaluatePointElement } from "../geometry/pointEvaluators";
+import { evaluateLineElement } from "../geometry/lineEvaluators";
 
 type DrawableTarget = Extract<ScalarExpressionResolvedGeometryTarget, { kind?: "drawable" }>;
 type OperandReceipt = {
@@ -232,28 +237,118 @@ export const measurementExecutionReceiptFor = (
   return { source, documentId, ...(definition ? { definitionId: definition.statementId } : {}), occurrences: receipts };
 };
 
-/** A typed numeric parameter's exact native publication. These are existing
- * evaluator-returned construction fields (not reconstructed angles/points).
- * Additional parameters need a verified publication, not a guess from a
- * similarly named computed property. */
-const numericParameterPublication=(compiled:CompiledDslDocument,parameterKey:string,elementId:string,prepared:PreparedRustEvaluation,evaluation:EvaluationResult):number|null=>{
+/** Compare the independently constructed receiver to the native publication.
+ * Coordinates have floating point parity tolerance, not identity tolerance.
+ * Every expected construction field, including anchors, other numeric
+ * fields, and Bézier knot controls, is required. Native may attach extra
+ * presentation metadata, which cannot replace a required field. */
+const sameConstructionPublication=(expected:unknown,actual:unknown):boolean=>{
+  if(typeof expected==="number")return typeof actual==="number"&&Number.isFinite(expected)&&Number.isFinite(actual)&&
+    Math.abs(expected-actual)<=Math.max(1e-10,Math.abs(expected)*Number.EPSILON*4);
+  if(Array.isArray(expected))return Array.isArray(actual)&&expected.length===actual.length&&
+    expected.every((item,index)=>sameConstructionPublication(item,actual[index]));
+  const value=record(expected),native=record(actual);
+  if(value)return !!native&&Object.entries(value).every(([key,item])=>Object.hasOwn(native,key)&&sameConstructionPublication(item,native[key]));
+  return expected===actual;
+};
+
+/** A typed numeric parameter publication is a construction receipt, not
+ * two native maps agreeing on a selected value. Reuse the canonical numeric
+ * materializer and ordinary construction kernels against real retained
+ * runtime inputs. The omitted receiver is never used as its own witness.
+ * This direct adapter deliberately excludes transformed receivers and
+ * geometry-input sidecars that are not already the exact static anchor. */
+const numericParameterPublication=(compiled:CompiledDslDocument,parameterKey:string,elementId:string,sourceOrder:number,
+  prepared:PreparedRustEvaluation,evaluation:EvaluationResult):number|null=>{
   const element=prepared.input.elements.find(item=>item.id===elementId);
   const capture=evaluation.preMutationGeometry?.get(elementId),final=evaluation.computedGeometry.get(elementId);
   if(!element||!capture||!final||capture.elementId!==elementId||final.elementId!==elementId||
-     !evaluation.effectiveEnabledElementIds?.has(elementId)||!evaluation.evaluatedElementIds?.has(elementId))return null;
-  let value:number|undefined,finalValue:number|undefined;
-  if((parameterKey==="x"||parameterKey==="y")&&element.type==="freePoint"&&capture.kind==="point"&&final.kind==="point")
-    {value=capture[parameterKey];finalValue=final[parameterKey];}
-  else if((parameterKey==="startHandleAngleDeg"||parameterKey==="endHandleAngleDeg")&&
-    element.type==="bezierCurve"&&capture.kind==="bezierCurve"&&final.kind==="bezierCurve"){
-      value=capture[parameterKey];finalValue=final[parameterKey];
+     !evaluation.effectiveEnabledElementIds?.has(elementId)||!evaluation.evaluatedElementIds?.has(elementId)||
+     compiled.document?.elements.find(item=>item.id===elementId)!==element||
+     compiled.typedDependencyGraph?.transformationPlans.some(plan=>plan.ownerIds.includes(elementId))||
+     JSON.stringify(capture)!==JSON.stringify(final))return null;
+  if(!(element.type==="freePoint"&&capture.kind==="point"&&(parameterKey==="x"||parameterKey==="y")||
+       element.type==="bezierCurve"&&capture.kind==="bezierCurve"&&
+       (parameterKey==="startHandleAngleDeg"||parameterKey==="endHandleAngleDeg")))return null;
+  const authoredIndex=compiled.statementMap?.byElementId.get(elementId)?.statementIndex;
+  const canonicalLocal=authoredIndex!==undefined&&compiled.statementMap?.elementIdByStatementIndex.get(authoredIndex)===elementId
+    ? [...compiled.numericBindings?.entries()??[]].filter(([key,binding])=>
+      key===propertyBindingOccurrenceKey(authoredIndex,binding.parameterKey)).map(([,binding])=>binding):[];
+  const canonical=[...canonicalLocal,...(compiled.materializedNumericBindings??[]).filter(row=>row.elementId===elementId).map(row=>row.binding)];
+  const entries=prepared.input.scalarExpressionPayload?.numericBindings.filter(row=>row.elementId===elementId)??[];
+  if(canonical.length!==entries.length||new Set(entries.map(row=>row.parameterKey)).size!==entries.length||
+     entries.some(entry=>{
+       const matches=canonical.filter(binding=>binding.parameterKey===entry.parameterKey);
+       return matches.length!==1||matches[0]!.expression!==entry.expression||!entry.typedExpression||
+         matches[0]!.typedExpression!==entry.typedExpression;
+     }))return null;
+  const elementsById=new Map(prepared.input.elements.map(item=>[item.id,item]));
+  const retainedGeometry=new Map(evaluation.computedGeometry);retainedGeometry.delete(elementId);
+  const runtime={computedGeometry:retainedGeometry,baseTransformationGeometry:evaluation.preMutationGeometry,
+    transformationStageGeometry:evaluation.transformationStageGeometry,computedGeometryValues:evaluation.computedGeometryValues,
+    elementsById,activities:new Map()};
+  const resolveBinding=(id:string):ScalarEvaluation=>{
+    const plan=measurementBindingPublicationPlan(compiled,prepared,id);
+    return (plan?.linear&&checkedScalarPublication(evaluation.computedScalarBindings?.get(id),plan.declaredType))||
+      {status:"error",type:{kind:"number"},issueCode:"missing-measurement-construction-binding"};
+  };
+  const materialized=materializeNumericBindingElement(element,entries,resolveBinding,
+    reference=>reference.elementId===elementId?
+      {status:"error",type:{kind:"number"},issueCode:"self-measurement-construction-property"}:
+      resolveDocumentGeometryProperty(runtime,reference,sourceOrder),
+    target=>{
+      const checked=checkedRuntimeTarget(target);
+      return checked&&checked.statementId!==elementId&&evaluation.effectiveEnabledElementIds?.has(checked.statementId)?
+        resolveDocumentGeometryTarget(runtime,checked,sourceOrder):undefined;
+    });
+  if(!materialized.ok)return null;
+  let receiver=materialized.element;
+  // Any remaining numeric expression must be independent of runtime names;
+  // typed geometry/binding reads were materialized above. The existing
+  // numeric evaluator handles literal arithmetic without a second resolver.
+  for(const definition of getParameterDefinitions(receiver)){
+    if(definition.kind!=="number")continue;
+    const raw=getParameterValue(receiver,definition.key);
+    if(typeof raw==="number"){if(!Number.isFinite(raw))return null;continue;}
+    if(typeof raw!=="object"||raw===null||!("kind" in raw)||raw.kind!=="expression")return null;
+    const literal=evaluateNumericValue({value:raw as import("../types/geometry").NumericValue,
+      computedGeometry:new Map(),elementsById:new Map()});
+    if(literal.value===undefined||!Number.isFinite(literal.value))return null;
+    receiver=setParameterValue(receiver,definition.key,literal.value);
+  }
+  // The static anchor modes already encode the resolved drawable/accessor
+  // and stage. A second independently remapped sidecar needs a separate
+  // materialization proof; do not silently fall back to its final drawable.
+  if(compiled.geometryInputTargetsByElementId?.get(elementId)?.size||
+     prepared.input.geometryInputTargets?.some(row=>row.elementId===elementId&&row.parameters.length))return null;
+  if(receiver.type==="bezierCurve"){
+    const stages=new Map<string,readonly string[]>();
+    for(const anchor of [receiver.startPoint,...receiver.intermediatePoints.map(point=>point.point),receiver.endPoint]){
+      if(anchor.mode!=="reference"&&anchor.mode!=="derived")continue;
+      const id=anchor.mode==="reference"?anchor.pointId:anchor.elementId;
+      const path=anchor.stagePath??["final"];
+      if(id===elementId||!evaluation.effectiveEnabledElementIds?.has(id)||!elementsById.has(id)||
+         (stages.has(id)&&!samePath(stages.get(id),path)))return null;
+      stages.set(id,path);
+      const statementIndex=compiled.moduleMaterialization?.originByRuntimeElementId.get(id)?.sourceStatementIndex??
+        compiled.statementMap?.byElementId.get(id)?.statementIndex;
+      if(statementIndex===undefined)return null;
+      const actual=resolveDocumentGeometryTarget(runtime,{statementId:id,statementIndex,
+        geometryType:anchor.mode==="reference"?"point":"path",stagePath:path},sourceOrder);
+      if(!actual||actual.kind==="unavailable"||!("elementId" in actual))return null;
+      retainedGeometry.set(id,actual);
     }
-  // This direct publication adapter does not prove a transformed receiver.
-  // For an ordinary receiver, capture and final must identify the same full
-  // native publication, not merely agree on the selected numeric field.
-  const transformed=compiled.typedDependencyGraph?.transformationPlans.some(plan=>plan.ownerIds.includes(elementId));
-  return !transformed&&typeof value==="number"&&Number.isFinite(value)&&Number.isFinite(finalValue)&&
-    finalValue===value&&JSON.stringify(capture)===JSON.stringify(final)?value:null;
+  }
+  const geometry=new Map(retainedGeometry);
+  const context={computedGeometry:geometry,elementsById,computedGeometryValues:new Map(evaluation.computedGeometryValues),
+    errors:[],warnings:[],disabledByGroupId:new Map(),localVariables:{localVariableValues:new Map(),localVariableNames:new Map()}};
+  if(receiver.type==="freePoint")evaluatePointElement(receiver,context);
+  else if(receiver.type==="bezierCurve")evaluateLineElement(receiver,context);
+  else return null;
+  const expected=geometry.get(elementId);
+  if(context.errors.length||!expected||!sameConstructionPublication(expected,capture)||!sameConstructionPublication(expected,final))return null;
+  const value=record(expected)?.[parameterKey];
+  return typeof value==="number"&&Number.isFinite(value)?value:null;
 };
 const loweredMeasurementCall=(root:TypedScalarExpression,source:WholeMeasurementSourceOwner,shift:number)=>{
   const found:Extract<TypedScalarExpression,{kind:"call"}>[]=[];
@@ -363,7 +458,7 @@ export const measurementParameterExecutionReceiptFor=(
         return operand?resolve(operand,sourceOrder)??undefined:undefined;
       }
     });
-    const published=numericParameterPublication(compiled,key,elementId,prepared,evaluation);
+    const published=numericParameterPublication(compiled,key,elementId,sourceOrder,prepared,evaluation);
     if(actual.status!=="ok"||actual.type.kind!=="number"||actual.value.kind!=="number"||!Number.isFinite(actual.value.value)||
        published===null||Math.abs(published-actual.value.value)>
        (checked.source.builtin==="distance"?Math.max(1e-10,Math.abs(actual.value.value)*Number.EPSILON*4):1e-10))return null;
@@ -634,25 +729,16 @@ export const measurementRetainedEvaluationMatches=(
 )=>retainedAffectedRuntimeMatches(beforeCompiled,beforePrepared,before,afterCompiled,afterPrepared,after,
   measurementAffectedRuntime(beforeCompiled,beforeReceipt),measurementAffectedRuntime(afterCompiled,afterReceipt),equal);
 
+/** The receiver's complete construction has already been checked against
+ * canonical inputs in both receipts. Other numeric parameters may
+ * legitimately re-evaluate through an authored dependency on the selected
+ * parameter; a raw before/after field equality is neither necessary nor
+ * sufficient proof. Retain all independent runtime publications here. */
 export const measurementParameterRetainedEvaluationMatches=(
   beforeCompiled:CompiledDslDocument,beforeReceipt:ParameterMeasurementExecutionReceipt,beforePrepared:PreparedRustEvaluation,before:EvaluationResult,
   afterCompiled:CompiledDslDocument,afterReceipt:ParameterMeasurementExecutionReceipt,afterPrepared:PreparedRustEvaluation,after:EvaluationResult,
   equal:(a:unknown,b:unknown)=>boolean
-)=>beforeReceipt.occurrences.every(row=>{
-  const prior=before.preMutationGeometry?.get(row.elementId),next=after.preMutationGeometry?.get(row.elementId);
-  // A single numeric-field edit cannot authorize unrelated construction
-  // inputs to change. Other parameter dependencies need their own proof.
-  if(!prior||!next||prior.kind!==next.kind)return false;
-  if(prior.kind==="point"&&next.kind==="point")return prior[row.parameterKey==="x"?"y":"x"]===next[row.parameterKey==="x"?"y":"x"];
-  if(prior.kind==="bezierCurve"&&next.kind==="bezierCurve"){
-    const other=row.parameterKey==="startHandleAngleDeg"?"endHandleAngleDeg":"startHandleAngleDeg";
-    return prior[other]===next[other]&&prior.startHandleLength===next.startHandleLength&&prior.endHandleLength===next.endHandleLength&&
-      prior.startPointId===next.startPointId&&prior.endPointId===next.endPointId&&equal(prior.intermediatePointIds,next.intermediatePointIds)&&
-      equal(prior.intermediateSlotIds,next.intermediateSlotIds)&&equal(prior.segments.map(segment=>[segment.start,segment.end]),
-      next.segments.map(segment=>[segment.start,segment.end]));
-  }
-  return false;
-})&&retainedAffectedRuntimeMatches(beforeCompiled,beforePrepared,before,afterCompiled,afterPrepared,after,
+)=>retainedAffectedRuntimeMatches(beforeCompiled,beforePrepared,before,afterCompiled,afterPrepared,after,
   affectedRuntimeFromSeeds(beforeCompiled,{elements:beforeReceipt.occurrences.map(row=>row.elementId)}),
   affectedRuntimeFromSeeds(afterCompiled,{elements:afterReceipt.occurrences.map(row=>row.elementId)}),equal);
 
