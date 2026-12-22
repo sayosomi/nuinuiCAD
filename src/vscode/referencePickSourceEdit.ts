@@ -6,6 +6,7 @@ import type { CompiledDslDocument } from "@nuinuicad/nui-language";
 import {
   queryDslReferencePickTarget,
   concreteEdgeOperandOrdinalAtPickTarget,
+  occupiedModuleStagePointSlotForTarget,
   compileDslDocument,
   createLogicalStatementSourceMap,
   parseDslSourceReferenceAt,
@@ -351,13 +352,14 @@ export const planVscodeReferencePickSourceEdit = ({
     compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.some(slot =>
       slot.range.from === target.range.from && slot.range.to === target.range.to &&
       slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface);
+  const literalOccupiedStage = exactGraphDraftSlot && occupiedModuleStagePointSlotForTarget(compiled, target);
   const literalShadowedModuleLine = shadowedModuleLinePickScope(compiled, target) &&
     allowedCandidateReferences.some(reference => reference.base.startsWith("module::"));
   return {
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || concreteEdgeOperand ? { preserveWhitespace: true } : {})
+    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || concreteEdgeOperand ? { preserveWhitespace: true } : {})
   };
 };
 

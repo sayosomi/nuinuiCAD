@@ -1,7 +1,7 @@
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
 import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable, sharedTextAnchorSlotFor } from "../../src/vscode/referencePickSharedTextAnchor";
-import { atan2Degrees360, isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference } from "@nuinuicad/nui-language";
+import { atan2Degrees360, isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference, occupiedModuleStagePointSlotForTarget } from "@nuinuicad/nui-language";
 import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
@@ -2230,6 +2230,53 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
     if (!isLastGoodDslDocument(execution)) return false;
+    // Replacing the already-proved fixed operand of an incomplete Module
+    // stage must keep its other marker and the exact unpublished stage closure.
+    const occupiedStage = occupiedModuleStagePointSlotForTarget(compiled, target);
+    if (occupiedStage) {
+      const { stage: oldStage, operation } = occupiedStage;
+      const nextDraft = completed.unassignedReferenceDraft;
+      const newStage = nextDraft?.moduleStagePoint;
+      if (openingSlot || remaining.length !== 1 || !evaluateFinalDraft || !newStage ||
+          !isLastGoodDslDocument(beforeDraft.compiled) ||
+          execution.moduleRuntimeContext?.graph.rootSource !== next.rootSource ||
+          execution.moduleRuntimeContext.graph.dependencyFingerprints !== next.dependencyFingerprints) return false;
+      const ref = parseDslSourceReference(edit.replacement);
+      if (ref.kind !== "valid" || ref.reference.property !== null || ref.reference.occurrenceIndex !== null ||
+          ref.reference.postfix?.length) return false;
+      const selected = resolveSourceLexicalPath(compiled.sourceLexicalNamespace!, target.sourceAnchor.statementIndex, ref.reference.path);
+      if (selected.kind !== "resolved" || selected.declaration.kind !== "geometry" ||
+          !oldStage.pointOwnerIds.has(selected.declaration.statementId)) return false;
+      if (!isDeepStrictEqual(newStage, { ...oldStage, operation: { ...operation,
+        fixedPoint: { ...operation.fixedPoint, ownerStatementId: selected.declaration.statementId }
+      } }) || !isDeepStrictEqual(nextDraft?.excludedStatementIds, beforeDraft.excludedStatementIds)) return false;
+
+      // The new fixed operand is not executed yet. The retained construction,
+      // predecessor stages, independent values and drawable visibility must
+      // be the same in the two private real-Rust frames.
+      const prepare = (document: LastGoodDslDocument) => prepareRustEvaluation(document.document.elements,
+        buildEvaluationOptions({ compiledDocument: document, evaluationLimitIndex: document.document.evaluationLimitIndex }));
+      const retained = (result: EvaluationResult) => ({
+        computedGeometry: result.computedGeometry,
+        preMutationGeometry: result.preMutationGeometry,
+        transformationStageGeometry: result.transformationStageGeometry,
+        geometryMutationExecutions: result.geometryMutationExecutions,
+        computedGeometryValues: result.computedGeometryValues,
+        computedScalarBindings: result.computedScalarBindings,
+        effectiveVisibleElementIds: result.effectiveVisibleElementIds,
+        effectiveEnabledElementIds: result.effectiveEnabledElementIds,
+        evaluatedElementIds: result.evaluatedElementIds
+      });
+      try {
+        const before = prepare(beforeDraft.compiled), after = prepare(execution);
+        if (!before.rustEligible || !after.rustEligible) return false;
+        const [oldEvaluation, newEvaluation] = await Promise.all([evaluateFinalDraft(before), evaluateFinalDraft(after)]);
+        if ([oldEvaluation, newEvaluation].some(result => result.errors.length || result.geometryValueErrors?.length) ||
+            !isDeepStrictEqual(retained(oldEvaluation), retained(newEvaluation))) return false;
+        const exact = () => current.isCurrent() && valid();
+        return exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
+      } catch { return false; }
+    }
     const savedStageBefore = beforeDraft.rootStagePhase?.savedStage;
     if (savedStageBefore) {
       const phase = beforeDraft.rootStagePhase!, slot = phase.slots.find(s => s.range.from === edit.range.from && s.range.to === edit.range.to);
