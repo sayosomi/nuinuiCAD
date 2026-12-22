@@ -1,7 +1,7 @@
 import { issue1705AuthoredHandleOracle } from "../../test/fixtures/evaluation/issue1705HandleOracle";
 import { createRef, useState, type ComponentProps, type ReactElement } from "react";
-import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, inject, it, vi } from "vitest";
 import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { evaluateElements } from "../geometry/evaluate";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -3138,6 +3138,103 @@ describe("Canvas drag frame continuity", () => {
     fireEvent.pointerUp(viewport, { buttons: 0, clientX: 305, clientY: 170, pointerId: 10 });
     expect(postCanonicalSourceText).toHaveBeenCalledTimes(1);
     expect(useCadDocumentStore.getState().sourceText).toBe(other);
+  });
+
+  it("#2795 native receipt preserves #1705 live direct and alias label width, stale and cancel", async () => {
+    const drawing = useRealCanvas();
+    const { RustEvaluationProcess } = await import("../node/rustEvaluationProcess");
+    const { evaluateElementsWithRust } = await import("../geometry/evaluationEngine");
+    const { compileFreshCanonicalText } = await import("@nuinuicad/nui-language/document");
+    const { labelReceiptForNumericProjection } = await import("../geometry/labelFontPresentation");
+    const native = new RustEvaluationProcess(inject("rustStdioParityBinaryPath" as never) as unknown as string, { localLabelPresentation: true });
+    const source = dragSource + '\nconst Current: number = Bend#length\nconst Target: number = 120\n' +
+      'text Readout = label(text: "direct=${Bend#length} current=${Current} target=${Target}", anchor: (0, -20), size: 3, anchorPosition: @bottomRight)' +
+      '\ntext Mixed = label(text: "長さ=${Bend#length} Cafe\u0301", anchor: (0, -30), size: 3)';
+    const fontsDescriptor = Object.getOwnPropertyDescriptor(document, "fonts");
+    class LoadedFontFace { async load() { return this; } }
+    vi.stubGlobal("FontFace", LoadedFontFace);
+    Object.defineProperty(document, "fonts", { configurable: true, value: { add() { return this; } } });
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      useCadDocumentStore.getState().replaceTextDocument(source, { currentFilePath: null, dirtySinceSave: false, stagedRootScalarReferenceRoles: true });
+      const state = useCadDocumentStore.getState();
+      const evaluation = await evaluateElementsWithRust(state.doc.document.elements, buildEvaluationOptions({
+        compiledDocument: state.doc, evaluationLimitIndex: undefined
+      }), async input => await native.request(input) as never);
+      expect(evaluation.errors).toEqual([]);
+      const presentation = evaluation.labelPresentation!;
+      expect(presentation).toBeDefined();
+      if (!presentation.face) {
+        expect(presentation.error).toMatch(/font/i);
+        if (process.env.NUINUICAD_REQUIRE_LOCAL_LABEL_FONT === "1") throw new Error("Expected installed local label font");
+        return;
+      }
+      const original = "direct=100 current=100 target=120";
+      expect(presentation.texts.some(text => text.text === original)).toBe(true);
+      const expectedSource = source.replace("startAngle: 0, startLength: 25", `startAngle: ${Math.atan2(30, 55) * 180 / Math.PI}, startLength: ${Math.hypot(55, 30)}`);
+      const compiled = compileFreshCanonicalText(expectedSource);
+      if (compiled.status === "fatal") throw new Error("Missing equivalent authored handle fixture");
+      const expectedNative = await evaluateElementsWithRust(compiled.doc.document.elements, buildEvaluationOptions({compiledDocument:compiled.doc,evaluationLimitIndex:undefined}), async input => await native.request(input) as never);
+      const expectedReceipt = expectedNative.labelPresentation!;
+      const projected = "direct=104.383 current=104.383 target=120";
+      const mixedOriginal = "長さ=100 Cafe\u0301", mixedProjected="長さ=104.383 Cafe\u0301";
+      expect(expectedReceipt.texts.find(r=>r.text===projected)).toBeDefined();
+      expect(labelReceiptForNumericProjection(presentation,original,projected)).toEqual(expectedReceipt.texts.find(r=>r.text===projected));
+      expect(labelReceiptForNumericProjection(presentation,mixedOriginal,mixedProjected)).toEqual(expectedReceipt.texts.find(r=>r.text===mixedProjected));
+      const curve = state.elements.find(element => element.name === "Bend")!;
+      const canvasFocusRef = createRef<HTMLDivElement>();
+      const postCanonicalSourceText = vi.fn();
+      const props = { evaluation, evaluationState: makeEvaluationState(evaluation, state.compiledDocumentRevision, { status: "ready" }),
+        canvasFocusRef, postCanonicalSourceText, currentReferencePickAuthorityFor: () => null, documentVersion: 9 };
+      view = render(<VSCodeDrawingCanvas {...props} />);
+      const viewport = preparePointerCapture(canvasFocusRef.current!);
+      const rendered = () => drawing.fillText.mock.calls.find(([text]) => text.startsWith("direct="));
+      await waitFor(() => expect(rendered()?.[0]).toBe(original));
+      const anchorOffset = () => [...drawing.translate.mock.calls].reverse().find(([x]) => x < 0)?.[0];
+      const originalX = anchorOffset()!;
+      expect(originalX).toBeLessThan(0);
+      act(() => useCadUiStore.getState().setSelectedElementId(curve.id));
+      const drag = (id: number) => {
+        fireEvent.pointerDown(viewport, { button: 0, buttons: 1, clientX: 275, clientY: 200, pointerId: id });
+        fireEvent.pointerMove(viewport, { buttons: 1, clientX: 305, clientY: 170, pointerId: id });
+      };
+      drag(1);
+      expect(rendered()?.[0]).toBe(projected);
+      expect(drawing.fillText.mock.calls.some(([text])=>text===mixedProjected)).toBe(true);
+      // Right anchor moves by exactly eight half-width cells, at size 3.
+      expect(anchorOffset()).toBeCloseTo(originalX - 12, 8);
+      expect(presentation.texts.some(text => text.text === projected)).toBe(false);
+      expect(postCanonicalSourceText).not.toHaveBeenCalled();
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      view.rerender(<VSCodeDrawingCanvas {...props} evaluationState={{ ...props.evaluationState, isStale: true }} />);
+      expect(rendered()?.[0]).toBe(original);
+      view.rerender(<VSCodeDrawingCanvas {...props} />);
+      fireEvent.pointerMove(viewport, { buttons: 1, clientX: 300, clientY: 170, pointerId: 1 });
+      expect(rendered()?.[0]).toBe(original);
+      fireEvent.keyDown(viewport, { key: "Escape" });
+      drag(2);
+      expect(rendered()?.[0]).toBe(projected);
+      fireEvent.pointerCancel(viewport, { pointerId: 2 });
+      expect(rendered()?.[0]).toBe(original);
+      expect(postCanonicalSourceText).not.toHaveBeenCalled();
+      expect(useCadDocumentStore.getState().sourceText).toBe(source);
+      // Same actual formal geometry/face, but without the native proof for
+      // new numeric cells: never synthesize a new string via silent fallback.
+      const unproved = {...evaluation,labelPresentation:{...presentation,numericProjectionSafe:false}};
+      view.rerender(<VSCodeDrawingCanvas {...props} evaluation={unproved}
+        evaluationState={makeEvaluationState(unproved,state.compiledDocumentRevision,{status:"ready"})}/>);
+      expect(rendered()?.[0]).toBe(original);
+      drag(3);
+      expect(rendered()).toBeUndefined();
+      expect(screen.getByRole("alert")).toHaveTextContent(/font unavailable or unsupported/i);
+      fireEvent.pointerCancel(viewport,{pointerId:3});
+      expect(rendered()?.[0]).toBe(original);
+      expect(postCanonicalSourceText).not.toHaveBeenCalled();
+    } finally {
+      view?.unmount(); native.dispose();
+      if (fontsDescriptor) Object.defineProperty(document, "fonts", fontsDescriptor);
+      else Reflect.deleteProperty(document, "fonts");
+    }
   });
 
   it("#1705 previews the actually drawn intermediate Bezier handle only", () => {

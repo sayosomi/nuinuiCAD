@@ -1,3 +1,5 @@
+mod label_font;
+mod label_font_pdf;
 mod payload;
 mod pdf;
 mod svg;
@@ -5,6 +7,7 @@ mod svg;
 use serde::Deserialize;
 use std::fs;
 
+pub use label_font::label_presentation_for_texts;
 pub use payload::{ResolvedPrintOutputPayload, ResolvedSvgOutputPayload};
 
 #[derive(Debug, Deserialize)]
@@ -15,6 +18,26 @@ pub struct ExportOutputInput {
 }
 
 pub fn export_output(input: ExportOutputInput) -> Result<(), String> {
+    export_output_with_label_font(input, false)
+}
+
+/// Native host exports must carry the font identity that actually owned
+/// their preview. Legacy low-level geometry fixture exports remain explicit.
+pub fn export_output_with_label_font(
+    mut input: ExportOutputInput,
+    require_local: bool,
+) -> Result<(), String> {
+    let identity = input
+        .payload
+        .as_object_mut()
+        .and_then(|p| p.remove("labelFont"))
+        .map(serde_json::from_value::<label_font::LabelFontIdentity>)
+        .transpose()
+        .map_err(|e| format!("Invalid label font receipt: {e}"))?;
+    let face = identity
+        .as_ref()
+        .map(label_font::current_face_for)
+        .transpose()?;
     let bytes = match input
         .payload
         .get("kind")
@@ -23,12 +46,38 @@ pub fn export_output(input: ExportOutputInput) -> Result<(), String> {
         Some("svg") => {
             let payload: ResolvedSvgOutputPayload = serde_json::from_value(input.payload)
                 .map_err(|error| format!("Invalid SVG output payload: {error}"))?;
-            svg::encode_svg(&payload)?.into_bytes()
+            if require_local
+                && face.is_none()
+                && payload
+                    .drawables
+                    .iter()
+                    .any(|d| matches!(d, payload::OutputDrawable::Text { .. }))
+            {
+                return Err(
+                    "No current licensed local label font is available for SVG output.".into(),
+                );
+            }
+            svg::encode_svg_with_font(&payload, face)?.into_bytes()
         }
         Some("print") => {
             let payload: ResolvedPrintOutputPayload = serde_json::from_value(input.payload)
                 .map_err(|error| format!("Invalid PDF output payload: {error}"))?;
-            pdf::encode_pdf(&payload)?
+            if require_local
+                && face.is_none()
+                && (payload
+                    .drawables
+                    .iter()
+                    .any(|d| matches!(d, payload::OutputDrawable::Text { .. }))
+                    || payload
+                        .pages
+                        .iter()
+                        .any(|p| p.guides.iter().any(|g| g.label.is_some())))
+            {
+                return Err(
+                    "No current licensed local label font is available for PDF output.".into(),
+                );
+            }
+            pdf::encode_pdf_with_font(&payload, face)?
         }
         Some(kind) => return Err(format!("Unsupported output payload kind: {kind}")),
         None => return Err("Output payload kind is required".to_owned()),

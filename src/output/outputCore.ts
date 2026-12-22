@@ -1,3 +1,4 @@
+import { labelReceiptForText, joiningLabelReceipt, type LabelFontIdentity, type LabelPresentation, type LabelTextReceipt } from "../geometry/labelFontPresentation";
 import { resolveTextBackgroundPaint, WHITE_OUTPUT_BACKDROP } from "../model/textBackgroundPaint";
 import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
@@ -221,6 +222,7 @@ export type OutputPrintPage = {
 export type OutputPrintWarning = { kind: "physical-paper-overflow" };
 
 export type RustOutputPayloadBase = {
+  labelFont?: LabelFontIdentity;
   version: 1;
   bounds: OutputBounds;
   drawables: OutputDrawable[];
@@ -242,6 +244,8 @@ export type RustPrintOutputPayload = RustOutputPayloadBase & {
 };
 
 export type OutputPlan = {
+  /** null is a current native font-unavailable result, undefined a host-neutral fixture. */
+  labelFont?: LabelFontIdentity | null;
   kind: "svg" | "print";
   outputId: string;
   outputName: string;
@@ -489,8 +493,8 @@ export type DeterministicTextLayout = {
  * Fixed output text metrics.  The encoders consume these resolved advances;
  * neither browser layout nor an OS font installation owns output geometry.
  */
-export const deterministicTextLayout = (text: string, fontSizeMm: number): DeterministicTextLayout => {
-  const layout = resolveLogicalTextLayout(text, fontSizeMm);
+export const deterministicTextLayout = (text: string, fontSizeMm: number, receipt?: LabelTextReceipt): DeterministicTextLayout => {
+  const layout = resolveLogicalTextLayout(text, fontSizeMm, receipt);
   const lineAdvancesMm = layout.lines.map((line) => [...line.codepointAdvances]);
   const lineWidthsMm = layout.lines.map((line) => line.width);
   return { lineWidthsMm, lineAdvancesMm, widthMm: layout.width };
@@ -524,12 +528,12 @@ const textBounds = (text: OutputText): OutputBounds => textBoundsFor(text);
 
 /** Extra local breathing room for natural SVG glyphs; PDF and the shared
  * logical label bounds still use the existing deterministic metrics. */
-const svgLabelProtectionBounds = (text: OutputText): OutputBounds => {
+const svgLabelProtectionBounds = (text: OutputText, nativeFixedCell = false): OutputBounds => {
   const { fontSizeMm, lineWidthsMm, lineAdvancesMm, lineHeightMm, anchor, rotationDeg, mirrorX } = text;
   const pad = TEXT_LAYOUT_PROTECTION_PADDING_EM * fontSizeMm;
   const corners = text.text.replace(/\r\n?/g, "\n").split("\n").flatMap((line, index) => {
     if (line.length === 0) return [];
-    const width = protectedTextLineWidth(fontSizeMm, lineWidthsMm[index] ?? 0, lineAdvancesMm[index] ?? []);
+    const width = nativeFixedCell ? lineWidthsMm[index] ?? 0 : protectedTextLineWidth(fontSizeMm, lineWidthsMm[index] ?? 0, lineAdvancesMm[index] ?? []);
     const baselineY = -index * lineHeightMm;
     const top = baselineY + fontSizeMm * OUTPUT_TEXT_ASCENT + pad;
     const bottom = baselineY - fontSizeMm * OUTPUT_TEXT_DESCENT - pad;
@@ -652,7 +656,8 @@ const outputGeometryFor = (
   stroke: OutputStroke,
   fill: OutputFill | undefined,
   backgroundPaint: DrawingModifierBackground | undefined,
-  transform: { origin: OutputPoint; at: OutputPoint; scale: number; angleDeg: number; mirror: boolean }
+  transform: { origin: OutputPoint; at: OutputPoint; scale: number; angleDeg: number; mirror: boolean },
+  labelPresentation?: LabelPresentation
 ): OutputDrawable[] => {
   const finalStroke = { ...stroke };
   const presentation = fill ? { fill } : {};
@@ -680,14 +685,18 @@ const outputGeometryFor = (
   if (geometry.kind === "text" && geometry.anchor) {
     const authoredFontSizeMm = finitePositive(geometry.fontSize, `font size for ${elementId}`);
     const fontSizeMm = authoredFontSizeMm * transform.scale;
-    const textLayout = resolveLogicalTextLayout(geometry.text, fontSizeMm);
+    const receipt = labelReceiptForText(labelPresentation, geometry.text);
+    if (labelPresentation && (!labelPresentation.face || !receipt)) {
+      throw new OutputPlanError(labelPresentation.error ?? "The local label font does not support this output text.");
+    }
+    const textLayout = resolveLogicalTextLayout(geometry.text, fontSizeMm, receipt);
     const paint = resolveTextBackgroundPaint(backgroundPaint, WHITE_OUTPUT_BACKDROP);
-    const background = paint ? textBackgroundBounds(textLayout) : undefined;
+    const background = paint ? textBackgroundBounds(textLayout, receipt !== undefined) : undefined;
     const baselineOffset = fontSizeMm * TEXT_LAYOUT_ASCENT_EM;
     const authoredAnchor = pointOf(geometry.anchor);
     const labelAngle = (geometry.angleDeg ?? 0) % 360;
     const anchorInBlock = geometry.anchorPosition && geometry.anchorPosition !== "topLeft"
-      ? textAnchorInBlock(resolveLogicalTextLayout(geometry.text, authoredFontSizeMm), geometry.anchorPosition)
+      ? textAnchorInBlock(resolveLogicalTextLayout(geometry.text, authoredFontSizeMm, receipt), geometry.anchorPosition)
       : { x: 0, y: 0 };
     const baseline = positionTextLayoutOffset(
       { x: 0, y: -authoredFontSizeMm * TEXT_LAYOUT_ASCENT_EM }, anchorInBlock, labelAngle
@@ -1258,7 +1267,8 @@ const resolvedPlacement = (
         item.stroke,
         item.fill,
         item.background,
-        { origin, at, scale, angleDeg, mirror }
+        { origin, at, scale, angleDeg, mirror },
+        evaluation.labelPresentation
       ));
     }
     return side;
@@ -1285,9 +1295,11 @@ const labelLayout = ({
   center,
   overlapMm,
   paperWidthMm,
-  paperHeightMm
+  paperHeightMm,
+  nativeFixedCell
 }: {
   text: string;
+  nativeFixedCell?: boolean;
   axis: OutputGuide["axis"];
   center: OutputPoint;
   overlapMm: number;
@@ -1299,7 +1311,8 @@ const labelLayout = ({
   const rotationDeg = axis === "vertical" ? 90 : 0;
   const nominalFontSizeMm = OUTPUT_TEXT_NOMINAL_FONT_SIZE_MM;
   const lineHeightMm = nominalFontSizeMm * OUTPUT_TEXT_LINE_HEIGHT;
-  const nominalTextLayout = deterministicTextLayout(text, nominalFontSizeMm);
+  const receipt = nativeFixedCell ? joiningLabelReceipt(text) : undefined;
+  const nominalTextLayout = deterministicTextLayout(text, nominalFontSizeMm, receipt);
   const nominalBounds = textBoundsFor({
     anchor: { x: 0, y: 0 },
     fontSizeMm: nominalFontSizeMm,
@@ -1314,7 +1327,7 @@ const labelLayout = ({
     nominalBounds.height > 0 ? stripHeightMm / nominalBounds.height : 1
   );
   const fontSizeMm = nominalFontSizeMm * fitScale;
-  const textLayout = deterministicTextLayout(text, fontSizeMm);
+  const textLayout = deterministicTextLayout(text, fontSizeMm, receipt);
   return {
     fontSizeMm,
     rotationDeg,
@@ -1339,9 +1352,11 @@ const printPages = ({
   paperWidthMm,
   paperHeightMm,
   overlapMm,
-  empty
+  empty,
+  nativeFixedCell
 }: {
   bounds: OutputBounds;
+  nativeFixedCell?: boolean;
   paperWidthMm: number;
   paperHeightMm: number;
   overlapMm: number;
@@ -1378,7 +1393,7 @@ const printPages = ({
   }): OutputGuide => ({
     axis,
     positionMm,
-    ...(label === undefined ? {} : { label: { text: label, ...labelLayout({ text: label, axis, center, overlapMm, paperWidthMm, paperHeightMm }) } })
+    ...(label === undefined ? {} : { label: { text: label, ...labelLayout({ text: label, axis, center, overlapMm, paperWidthMm, paperHeightMm, nativeFixedCell }) } })
   });
   for (let row = 0; row < rows; row += 1) {
     for (let column = 0; column < columns; column += 1) {
@@ -1427,6 +1442,7 @@ const outputLayout = (compiledDocument: LastGoodDslDocument, layoutId: string) =
 };
 
 type ResolvedOutputPlanMetadata = {
+  labelFont?: LabelFontIdentity | null;
   outputId: string;
   outputName: string;
   layoutId: string;
@@ -1467,7 +1483,7 @@ const outputPlanFromResolvedPlacements = (
   if (metadata.kind === "svg") {
     for (const drawable of drawables) {
       if (drawable.kind !== "text") continue;
-      const protection = svgLabelProtectionBounds(drawable);
+      const protection = svgLabelProtectionBounds(drawable, Boolean(metadata.labelFont));
       if (Number.isFinite(protection.minX)) renderedBounds = mergeBounds(renderedBounds, protection);
     }
     const marginMm = finiteNonNegative(metadata.marginMm, "svg margin");
@@ -1475,6 +1491,7 @@ const outputPlanFromResolvedPlacements = (
     const rustPayload: RustSvgOutputPayload = {
       version: 1,
       kind: "svg",
+      ...(metadata.labelFont && drawables.some(d => d.kind === "text") ? { labelFont: metadata.labelFont } : {}),
       bounds: renderedBounds,
       widthMm: bounds.width,
       heightMm: bounds.height,
@@ -1502,11 +1519,15 @@ const outputPlanFromResolvedPlacements = (
     paperWidthMm: metadata.paperWidthMm,
     paperHeightMm: metadata.paperHeightMm,
     overlapMm: metadata.overlapMm,
-    empty
+    empty,
+    nativeFixedCell: Boolean(metadata.labelFont)
   });
+  const hasOutputText = drawables.some(d => d.kind === "text") || tiling.pages.some(p => p.guides.some(g => g.label));
+  if (hasOutputText && metadata.labelFont === null) throw new OutputPlanError("No installed, licensed local label font for this output.");
   const rustPayload: RustPrintOutputPayload = {
     version: 1,
     kind: "print",
+    ...(metadata.labelFont && hasOutputText ? { labelFont: metadata.labelFont } : {}),
     bounds: renderedBounds,
     drawables,
     paper: { widthMm: metadata.paperWidthMm, heightMm: metadata.paperHeightMm },
@@ -1561,6 +1582,7 @@ export const rebuildOutputPlanFromResolvedPlacements = (
     }
     return outputPlanFromResolvedPlacements({
       kind: "svg",
+      ...(acceptedPlan.labelFont !== undefined ? { labelFont: acceptedPlan.labelFont } : {}),
       outputId: acceptedPlan.outputId,
       outputName: acceptedPlan.outputName,
       layoutId: acceptedPlan.layoutId,
@@ -1572,6 +1594,7 @@ export const rebuildOutputPlanFromResolvedPlacements = (
   if (!print) throw new OutputPlanError("Accepted print output plan has no paper metadata.");
   return outputPlanFromResolvedPlacements({
     kind: "print",
+    ...(acceptedPlan.labelFont !== undefined ? { labelFont: acceptedPlan.labelFont } : {}),
     outputId: acceptedPlan.outputId,
     outputName: acceptedPlan.outputName,
     layoutId: acceptedPlan.layoutId,
@@ -1682,6 +1705,7 @@ export const buildOutputPlan = ({
     const marginMm = resolveNumeric({ value: output.margin, occurrence: propertyBindingOccurrenceKey(outputIndex, "margin"), compiledDocument, evaluation });
     return outputPlanFromResolvedPlacements({
       kind: "svg",
+      ...(evaluation.labelPresentation ? { labelFont: evaluation.labelPresentation.face } : {}),
       outputId: output.id,
       outputName: output.name,
       layoutId: output.layoutId,
@@ -1695,6 +1719,7 @@ export const buildOutputPlan = ({
   const overlapMm = resolveNumeric({ value: output.overlap, occurrence: propertyBindingOccurrenceKey(outputIndex, "overlap"), compiledDocument, evaluation });
   return outputPlanFromResolvedPlacements({
     kind: "print",
+    ...(evaluation.labelPresentation ? { labelFont: evaluation.labelPresentation.face } : {}),
     outputId: output.id,
     outputName: output.name,
     layoutId: output.layoutId,

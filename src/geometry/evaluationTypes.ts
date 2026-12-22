@@ -1,3 +1,4 @@
+import type { LabelPresentation } from "./labelFontPresentation";
 import type { GeneratedLegacyRangeResult } from "./generatedLegacyRangeInspection";
 import type { ModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionBatch";
 import type { LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
@@ -395,6 +396,8 @@ export type GeometryMutationExecution = {
 };
 
 export type EvaluationResult = {
+  /** Host-local text presentation, not evaluator geometry or source identity. */
+  labelPresentation?: LabelPresentation;
   computedGeometry: Map<ElementId, ComputedGeometry>;
   /** Live mirrorCopy presentation, kept outside normal geometry identity and queries. */
   mirrorCopyPreviews?: Map<ElementId, MirrorCopyPreview>;

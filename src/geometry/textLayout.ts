@@ -1,3 +1,4 @@
+import type { LabelTextReceipt } from "./labelFontPresentation";
 import type { TextAnchorPosition } from "@nuinuicad/nui-language";
 
 export const TEXT_LAYOUT_LINE_HEIGHT_EM = 1.2;
@@ -74,15 +75,17 @@ const advanceEmForCodepoint = (codepoint: string): number => {
   return codepoint.codePointAt(0)! > 0x2e80 ? 1 : 0.62;
 };
 
-const freezeEmLayout = (normalizedText: string): EmLayout => {
-  const lines = normalizedText.split("\n").map((line): EmLine => {
+const freezeEmLayout = (normalizedText: string, receipt?: LabelTextReceipt): EmLayout => {
+  const lines = normalizedText.split("\n").map((line, lineIndex): EmLine => {
     const codepointAdvances: number[] = [];
     const graphemeRuns: EmRun[] = [];
     let startX = 0;
 
-    for (const part of graphemeSegmenter.segment(line)) {
+    const clusters = receipt ? receipt.lines[lineIndex].map(cluster => ({ segment: cluster.text, advances: cluster.advancesEm }))
+      : Array.from(graphemeSegmenter.segment(line), part => ({ segment: part.segment, advances: [...part.segment].map(advanceEmForCodepoint) }));
+    for (const part of clusters) {
       const codepoints = [...part.segment];
-      const advances = codepoints.map(advanceEmForCodepoint);
+      const advances = part.advances;
       const advance = stableMetric(advances.reduce((sum, value) => sum + value, 0));
       codepointAdvances.push(...advances);
       graphemeRuns.push(Object.freeze({
@@ -137,12 +140,20 @@ const cachedEmLayoutFor = (text: string): EmLayout => {
  * Resolves deterministic logical text geometry in physical units. The em-unit
  * layout is shared across sizes; only this final projection is size-specific.
  */
-export const resolveLogicalTextLayout = (text: string, fontSize: number): LogicalTextLayout => {
+export const resolveLogicalTextLayout = (text: string, fontSize: number, receipt?: LabelTextReceipt): LogicalTextLayout => {
   if (!Number.isFinite(fontSize) || fontSize < 0) {
     throw new RangeError("text layout font size must be finite and non-negative");
   }
 
-  const emLayout = cachedEmLayoutFor(text);
+  if (receipt && (receipt.text !== text ||
+      receipt.lines.map(line => line.map(cluster => cluster.text).join("")).join("\n") !== normalizeLineEndings(text) ||
+      receipt.lines.some(line => line.some(c => c.advancesEm.length !== [...c.text].length ||
+        c.advancesEm.some(a => ![0, 0.5, 1].includes(a)))))) {
+    throw new Error("The current label layout receipt does not match the source text.");
+  }
+  // Native receipts are revision-specific and never stored in the legacy
+  // deterministic cache shared by host-neutral reference tests.
+  const emLayout = receipt ? freezeEmLayout(normalizeLineEndings(text), receipt) : cachedEmLayoutFor(text);
   const lines = emLayout.lines.map((line, index): TextLayoutLine => {
     const baselineYEm = -TEXT_LAYOUT_ASCENT_EM - index * TEXT_LAYOUT_LINE_HEIGHT_EM;
     return Object.freeze({
@@ -180,12 +191,12 @@ export const protectedTextLineWidth = (
 ): number => Math.max(fontSize, width, codepointAdvances.filter(advance => advance > 0).length * fontSize);
 
 /** One conservative paint rectangle in the label's authored top-left, Y-up coordinates. */
-export const textBackgroundBounds = (layout: LogicalTextLayout): TextLayoutBounds | undefined => {
+export const textBackgroundBounds = (layout: LogicalTextLayout, nativeFixedCell = false): TextLayoutBounds | undefined => {
   if (layout.fontSize <= 0) return undefined;
   let width = 0;
   for (const line of layout.lines) {
     if (line.codepointAdvances.length === 0) continue;
-    width = Math.max(width, protectedTextLineWidth(layout.fontSize, line.width, line.codepointAdvances));
+    width = Math.max(width, nativeFixedCell ? line.width : protectedTextLineWidth(layout.fontSize, line.width, line.codepointAdvances));
   }
   if (width === 0) return undefined;
   const pad = TEXT_LAYOUT_PROTECTION_PADDING_EM * layout.fontSize;

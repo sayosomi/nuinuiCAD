@@ -12,3 +12,9 @@ kurbo = "0.11.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-normalization = "=0.1.25"
+# Host-local face discovery and PDF-only used-glyph embedding. Keep the
+# declared Rust 1.77 floor (verified with these exact compatible releases).
+fontdb = { version = "=0.23.0", default-features = false, features = ["fs"] }
+rustybuzz = { version = "=0.20.1", default-features = false, features = ["std"] }
+subsetter = { version = "=0.2.2", default-features = false }
+sha2 = "=0.10.9"

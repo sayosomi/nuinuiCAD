@@ -1,3 +1,4 @@
+import type { LabelTextReceipt } from "../geometry/labelFontPresentation";
 import type { ComputedText, ElementId } from "../types/geometry";
 import { textHitBounds, textHitCorners, type ScreenPoint } from "./DrawingCanvasHitTest";
 
@@ -26,6 +27,7 @@ export type CanvasRectangleMembershipInput = {
     text: Pick<ComputedText, "elementId" | "text" | "angleDeg" | "anchorPosition">;
     screen: ScreenPoint;
     fontSizePx: number;
+    labelReceipt?: LabelTextReceipt;
   }>;
   points?: ReadonlyArray<{ point: GeometryIdentity; screen: ScreenPoint }>;
 };
@@ -227,14 +229,14 @@ export const canvasRectangleMemberIds = ({
   for (const { polyline, points: sampledPoints } of polylines) {
     addIf(polyline.elementId, polylineMatches(sampledPoints, rectangle, mode));
   }
-  for (const { text, screen, fontSizePx } of texts) {
+  for (const { text, screen, fontSizePx, labelReceipt } of texts) {
     if (text.angleDeg) {
       addIf(text.elementId, polygonMatches(
-        textHitCorners({ text: text.text, screen, fontSizePx, angleDeg: text.angleDeg, anchorPosition: text.anchorPosition }), rectangle, mode
+        textHitCorners({ text: text.text, screen, fontSizePx, labelReceipt, angleDeg: text.angleDeg, anchorPosition: text.anchorPosition }), rectangle, mode
       ));
       continue;
     }
-    const bounds = textHitBounds({ text: text.text, screen, fontSizePx, anchorPosition: text.anchorPosition });
+    const bounds = textHitBounds({ text: text.text, screen, fontSizePx, labelReceipt, anchorPosition: text.anchorPosition });
     const textRectangle = normalizedRectangle({
       left: bounds.left,
       top: bounds.top,

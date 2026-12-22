@@ -1,3 +1,4 @@
+import { labelReceiptForText, type LabelTextReceipt } from "./labelFontPresentation";
 import { resolveTextBackgroundPaint } from "../model/textBackgroundPaint";
 import { LEGACY_CANVAS_THEME } from "../components/canvasTheme";
 import { effectiveVisibleElementIds } from "@nuinuicad/nui-language";
@@ -128,9 +129,9 @@ export const canvasPathSegmentsDrawingBounds = (
   segments: readonly ComputedGeometryValueOffsetLineSegment[]
 ): CanvasDrawingBounds | null => segments.reduce<MutableBounds>(includeOffsetSegment, null);
 
-const canvasTextDrawableExtent = (text: Pick<ComputedText, "text" | "fontSize">) => {
+const canvasTextDrawableExtent = (text: Pick<ComputedText, "text" | "fontSize">, receipt?: LabelTextReceipt) => {
   if (typeof text.text !== "string" || !Number.isFinite(text.fontSize) || text.fontSize <= 0) return null;
-  const layout = resolveLogicalTextLayout(text.text, text.fontSize);
+  const layout = resolveLogicalTextLayout(text.text, text.fontSize, receipt);
   return layout;
 };
 
@@ -387,14 +388,16 @@ export const canvasDrawingBoundsForVisibleIds = ({
         break;
       case "text": {
         if (!geometry.anchor) break;
-        const extent = canvasTextDrawableExtent(geometry);
+        const receipt = labelReceiptForText(evaluation.labelPresentation, geometry.text);
+        if (!receipt && (evaluation.labelPresentation || import.meta.env.VITE_EVALUATION_ENGINE === "rust")) break;
+        const extent = canvasTextDrawableExtent(geometry, receipt);
         if (!extent) break;
         const angle = geometry.angleDeg ?? 0;
         for (const corner of rotatedTextBlockOffsets(extent, angle, geometry.anchorPosition)) {
           bounds = includePoint(bounds, geometry.anchor.x + corner.x, geometry.anchor.y + corner.y);
         }
         const background = resolveTextBackgroundPaint(styles?.get(geometry.elementId)?.background?.value, canvasBackground);
-        const rect = background ? textBackgroundBounds(extent) : undefined;
+        const rect = background ? textBackgroundBounds(extent, receipt !== undefined) : undefined;
         if (rect) {
           const anchor = textAnchorInBlock(extent, geometry.anchorPosition);
           for (const x of [rect.minX, rect.maxX]) for (const y of [rect.minY, rect.maxY]) {

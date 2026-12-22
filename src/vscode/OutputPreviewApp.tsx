@@ -1,3 +1,4 @@
+import { useLocalLabelFont } from "../components/useLocalLabelFont";
 import { outputPlaceSnapPointsFor, outputPlaceSnapSnapshotFor, type OutputPlaceSnapPoint } from "../output/outputPlaceSnap";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
 import { CommandRibbonView } from "../components/CommandRibbonView";
@@ -347,7 +348,8 @@ const outputTextSvg = (
   drawable: OutputText,
   size: OutputPreviewViewportSize,
   viewport: OutputPreviewViewport,
-  occurrenceIndex: number
+  occurrenceIndex: number,
+  fontFamily?: string
 ) => {
   const transform = outputPreviewTextTransformFor(drawable, size, viewport);
   const background = drawable.background;
@@ -362,7 +364,7 @@ const outputTextSvg = (
       fontSize={drawable.fontSizeMm}
       transform={transform}
       fill={drawable.colorHex}
-      fontFamily="HeiseiKakuGo-W5, sans-serif"
+      fontFamily={fontFamily ?? "HeiseiKakuGo-W5, sans-serif"}
       dataOutputPreviewLayer="geometry"
     />
   );
@@ -383,9 +385,10 @@ const drawableSvg = (
   drawable: OutputDrawable,
   size: OutputPreviewViewportSize,
   viewport: OutputPreviewViewport,
-  occurrenceIndex: number
+  occurrenceIndex: number,
+  fontFamily?: string
 ) => {
-  if (drawable.kind === "text") return outputTextSvg(drawable, size, viewport, occurrenceIndex);
+  if (drawable.kind === "text") return outputTextSvg(drawable, size, viewport, occurrenceIndex, fontFamily);
   const path = outputPreviewPathDataFor(drawable, size, viewport);
   if (!path) return null;
   const key = `geometry-${occurrenceIndex}-${drawable.elementId}-${drawable.kind}`;
@@ -425,7 +428,8 @@ const highlightedDrawableSvg = (
   size: OutputPreviewViewportSize,
   viewport: OutputPreviewViewport,
   layer: "place-highlight" | "reveal-highlight",
-  occurrenceIndex: number
+  occurrenceIndex: number,
+  fontFamily?: string
 ) => {
   if (drawable.kind === "text") {
     return (
@@ -438,7 +442,7 @@ const highlightedDrawableSvg = (
         fontSize={drawable.fontSizeMm}
         transform={outputPreviewTextTransformFor(drawable, size, viewport)}
         fill="var(--canvas-selection)"
-        fontFamily="HeiseiKakuGo-W5, sans-serif"
+        fontFamily={fontFamily ?? "HeiseiKakuGo-W5, sans-serif"}
         opacity={0.55}
         pointerEvents="none"
         dataOutputPreviewLayer={layer}
@@ -1502,7 +1506,10 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
     ? evaluationState.plan
     : null;
 
-  const exportablePlan = !placeDragPreview && !placeHistoryProjection
+  const previewFont = useLocalLabelFont(activePlan?.rustPayload.labelFont);
+  const previewFontReady = !activePlan?.rustPayload.labelFont || previewFont?.ready === true;
+  const previewFontFamily = previewFont?.ready ? previewFont.family : undefined;
+  const exportablePlan = previewFontReady && !placeDragPreview && !placeHistoryProjection
     && activePlan
     && !activePlan.empty
     && evaluationState.sourceRevision === currentSourceRevision
@@ -2977,10 +2984,10 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
         onPointerLeave={handlePointerLeave}
         onAuxClick={(event) => event.preventDefault()}
       >
-        {previewError ? (
+        {previewError || (activePlan?.rustPayload.labelFont && previewFont?.error) ? (
           <div className="output-preview-state output-preview-error" role="alert">
             <strong>{webviewPresentationTextFor(webviewPresentation, "output.unavailable", "Output Preview unavailable")}</strong>
-            <span>{previewError}</span>
+            <span>{previewError ?? webviewPresentationTextFor(webviewPresentation, "output.labelFontUnavailable", "The selected installed label font could not be loaded in Output Preview.")}</span>
             {sourceNavigationRange && !placeHistoryProjection ? (
               <button type="button" onClick={() => navigateToSourceRange(sourceNavigationRange)}>
                 {webviewPresentationTextFor(webviewPresentation, "output.goToSource", "Go to source")}
@@ -2988,7 +2995,7 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
             ) : null}
           </div>
         ) : (!sourceIsCurrent && placeDragPreview?.phase !== "commit-pending" && !placeHistoryProjection) ||
-          (sourceIsCurrent && Boolean(selectedCandidate) && !plan) ? (
+          (sourceIsCurrent && Boolean(selectedCandidate) && (!plan || !previewFontReady)) ? (
           <div className="output-preview-state" role="status">
             <strong>{webviewPresentationTextFor(webviewPresentation, "output.evaluating", "Evaluating…")}</strong>
           </div>
@@ -3011,9 +3018,9 @@ export const OutputPreviewApp = ({ api }: { api: VscodeWebviewApi }) => {
             >
               {paperRect ? <rect {...paperRect} data-output-preview-layer="output-fill" fill="#ffffff" /> : null}
               {pageRects.map((page, index) => <rect key={`page-fill-${index}`} {...page} data-output-preview-layer="page-fill" fill="#ffffff" />)}
-              {plan.drawables.map((drawable, index) => drawableSvg(drawable, viewportSize, viewport, index))}
-              {highlightedRevealDrawables.map((drawable, index) => highlightedDrawableSvg(drawable, viewportSize, viewport, "reveal-highlight", index))}
-              {highlightedPlace?.drawables.map((drawable, index) => highlightedDrawableSvg(drawable, viewportSize, viewport, "place-highlight", index))}
+              {plan.drawables.map((drawable, index) => drawableSvg(drawable, viewportSize, viewport, index, previewFontFamily))}
+              {highlightedRevealDrawables.map((drawable, index) => highlightedDrawableSvg(drawable, viewportSize, viewport, "reveal-highlight", index, previewFontFamily))}
+              {highlightedPlace?.drawables.map((drawable, index) => highlightedDrawableSvg(drawable, viewportSize, viewport, "place-highlight", index, previewFontFamily))}
               {pageRects.map((page, index) => <rect key={`page-boundary-${index}`} {...page} data-output-preview-layer="page-boundary" fill="none" stroke="#9aa0a6" strokeWidth={1} />)}
               {guideLines.map((guide, index) => <line key={`guide-${index}`} {...guide} data-output-preview-layer="overlap-guide" stroke="#70757a" strokeWidth={1} strokeDasharray="6 4" />)}
             </svg>
