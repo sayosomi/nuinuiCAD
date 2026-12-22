@@ -1,0 +1,176 @@
+import { describe, expect, it } from "vitest";
+import { allConstructionSpecs } from "./dslConstructions";
+import { createCadElement } from "../model/elementFactory";
+import { getParameterDefinitions } from "../parameters/parameterDefinitions";
+import { BUILTIN_FUNCTION_DEFINITIONS } from "../scalars/builtinFunctions";
+import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, type DslGeometryReferenceRole } from "./dslGeometryReferenceRole";
+import { compileDslDocument } from "./dslDocument";
+import { parseDslSnapshot } from "./dslParser";
+import { exactPhysicalSpan } from "./dslDiagnosticSpan";
+import { queryDslReferencePickTarget } from "./dslReferencePickQuery";
+
+type InventoryRole = {
+  id: string;
+  role: DslGeometryReferenceRole | null;
+  structure: string | null;
+};
+type Disposition = "ordinary-shared-type" | "structured-existing-proof" | "stage-existing-proof" |
+  "builtin-existing-proof" | "builtin-endpoint-selector" | "non-geometry-identity";
+
+type LedgerRow = InventoryRole & { disposition: Disposition; reason: string };
+
+const role = (
+  expectedGeometryInterface: DslGeometryReferenceRole["expectedGeometryInterface"],
+  kind: DslGeometryReferenceRole["role"] = "geometry",
+  multiplicity: DslGeometryReferenceRole["multiplicity"] = "single",
+  optional = false
+): DslGeometryReferenceRole => ({ expectedGeometryInterface, role: kind, multiplicity, optional });
+
+/** This independent ledger records the present migration boundary, not
+ * full runtime coverage. A new registry role or changed interface must be
+ * deliberately classified. It cannot inherit a passing row implicitly. */
+const rows = (
+  ids: string[], type: DslGeometryReferenceRole | null, disposition: Disposition,
+  reason: string, structure: string | null = null
+): LedgerRow[] => ids.map(id => ({ id, role: type, disposition, reason, structure }));
+
+const ordinary = "The ordinary filled and marker type projection is shared; existing source and runtime guards still govern admission.";
+const structured = "Structured authored selectors need their existing per-leaf owner and occurrence/commit proof; only the type role is common.";
+const stage = "Transformation header and argument roles retain stage/occurrence proof; their admission is not implied by this type classification.";
+const builtin = "The existing builtin signature and source expression role own classification; expression-slot and measurement completion proofs remain separate.";
+
+const ledger: readonly LedgerRow[] = [
+  ...rows([
+    "point.from.source", "point.offset.from", "point.polar.from", "point.between.start",
+    "point.between.end", "point.tangentOffset.base", "line.segment.start", "line.segment.end",
+    "line.polar.start", "line.split.at", "line.mirrorCopy.axis1", "line.mirrorCopy.axis2",
+    "curve.bezier.start", "curve.bezier.end", "arc.arc.center", "arc.through.point1",
+    "arc.through.point2", "arc.through.point3", "image.image.origin"
+  ], role("point"), "ordinary-shared-type", ordinary),
+  ...rows(["point.onLine.from", "arc.corner.end1", "arc.corner.end2"],
+    role("point", "endpoint"), "ordinary-shared-type", ordinary),
+  ...rows([
+    "point.intersection.line1", "point.intersection.line2", "point.tangentOffset.line",
+    "point.bezierExtremePoint.source", "point.bezierBulgePoint.source", "line.commonTangent.first",
+    "line.commonTangent.second", "line.split.source", "path.from.source"
+  ], role("path"), "ordinary-shared-type", ordinary),
+  ...rows(["line.from.source"], role("line"), "ordinary-shared-type", ordinary),
+  ...rows(["text.label.anchor"], role("point", "geometry", "single", true),
+    "ordinary-shared-type", "Optional placement is distinct from an actual point; existing private Text anchor admission remains unchanged."),
+  ...rows(["line.offset.sources", "line.join.paths", "line.mirrorCopy.baseLines"],
+    role("path", "geometry", "multiple"), "structured-existing-proof", structured),
+  ...rows(["line.polyline.points"], role("point", "geometry", "multiple"),
+    "structured-existing-proof", structured, "points"),
+  ...rows(["curve.bezier.intermediates"], null,
+    "structured-existing-proof", "The authored knot's nested point field owns its reference separately from numeric handle values.", "intermediates"),
+  ...rows([
+    "transformation.extend.to", "transformation.move.from", "transformation.move.to",
+    "transformation.mirrorMove.axis1", "transformation.mirrorMove.axis2", "mutation.extend.to",
+    "mutation.move.from", "mutation.move.to", "mutation.mirrorMove.axis1", "mutation.mirrorMove.axis2"
+  ], role("point"), "stage-existing-proof", stage),
+  ...rows(["mutation.edge.end1", "mutation.edge.end2", "mutation.extend.end"],
+    role("point", "endpoint"), "stage-existing-proof", stage),
+  ...rows(["mutation.move.targets", "mutation.mirrorMove.targets"],
+    role("path", "geometry", "multiple"), "stage-existing-proof", stage),
+  ...rows(["mutation.reverse.target"], role("path"), "stage-existing-proof", stage),
+  ...rows([
+    "builtin.distance.0.0", "builtin.distance.0.1", "builtin.angle.0.0", "builtin.angle.0.1",
+    "builtin.pathDistance.0.1", "builtin.pathDistance.0.2", "builtin.tangentAngle.0.1", "builtin.lineDistance.0.0"
+  ], role("point"), "builtin-existing-proof", builtin),
+  ...rows(["builtin.pathDistance.0.0", "builtin.tangentAngle.0.0"],
+    role("path"), "builtin-existing-proof", builtin),
+  ...rows(["builtin.lineDistance.0.1"], role("line"), "builtin-existing-proof", builtin),
+  ...rows(["builtin.lineAngle.0.0", "builtin.lineAngle.0.1"], role("path"),
+    "builtin-endpoint-selector", "Existing Pick receiver is path; the builtin separately owns the endpoint selector.", "geometryEndpoint"),
+  ...rows(["builtin.nameOf.0.0", "builtin.sourceName.0.0"], null,
+    "non-geometry-identity", "Identity read can name a non-geometry value; not a geometry-typed Pick argument.", "namedReference")
+];
+
+const registryInventory = (): InventoryRole[] => [
+  ...allConstructionSpecs().flatMap(spec => {
+    const parameters = getParameterDefinitions(createCadElement(spec.elementType, [], { createId: () => "reference-role-schema" }));
+    return spec.args.flatMap(arg => {
+      const type = geometryReferenceRoleForParameter(parameters.find(p => p.key === (arg.parameterKey ?? arg.arg)));
+      return type || arg.special ? [{
+        id: [spec.category, spec.construction, arg.arg].join("."), role: type, structure: arg.special ?? null
+      }] : [];
+    });
+  }),
+  ...BUILTIN_FUNCTION_DEFINITIONS.flatMap(fn => fn.signatures.flatMap((signature, signatureIndex) =>
+    signature.parameters.flatMap((parameter, ordinal) => {
+      const type = geometryReferenceRoleForBuiltinParameter(parameter.type);
+      const structure = typeof parameter.type !== "string" &&
+        (parameter.type.kind === "geometryEndpoint" || parameter.type.kind === "namedReference")
+        ? parameter.type.kind : null;
+      return type || structure ? [{
+        id: ["builtin", fn.name, signatureIndex, ordinal].join("."), role: type, structure
+      }] : [];
+    })))
+];
+
+const verifyLedger = (generated: readonly InventoryRole[], registered: readonly LedgerRow[]) => {
+  for (const [name, collection] of [["registry", generated], ["ledger", registered]] as const) {
+    if (new Set(collection.map(row => row.id)).size !== collection.length) throw new Error(`duplicate ${name} role`);
+  }
+  const entries = new Map(registered.map(row => [row.id, row]));
+  const inventory = new Set(generated.map(row => row.id));
+  for (const row of generated) {
+    const entry = entries.get(row.id);
+    if (!entry) throw new Error(`missing role disposition: ${row.id}`);
+    if (!entry.reason.trim()) throw new Error(`missing role proof disposition: ${row.id}`);
+    if (JSON.stringify(entry.role) !== JSON.stringify(row.role) || entry.structure !== row.structure) {
+      throw new Error(`changed reference role: ${row.id}`);
+    }
+  }
+  for (const row of registered) if (!inventory.has(row.id)) throw new Error(`unknown role: ${row.id}`);
+};
+
+describe("canonical geometry-reference role coverage", () => {
+  it("classifies every construction and builtin registry role with an explicit disposition", () => {
+    verifyLedger(registryInventory(), ledger);
+  });
+
+  it("rejects omitted, duplicated, changed, and unknown dispositions or new unclassified registry roles", () => {
+    const generated = registryInventory(), first = ledger[0]!;
+    const future = { id: "builtin.future.0.0", role: role("point"), structure: null };
+    expect(() => verifyLedger(generated, ledger.slice(1))).toThrow(`missing role disposition: ${first.id}`);
+    expect(() => verifyLedger(generated, [...ledger, first])).toThrow("duplicate ledger role");
+    expect(() => verifyLedger([...generated, generated[0]!], ledger)).toThrow("duplicate registry role");
+    expect(() => verifyLedger(generated, [{ ...first, role: role("line") }, ...ledger.slice(1)])).toThrow("changed reference role");
+    expect(() => verifyLedger(generated, [...ledger, { ...first, id: "unknown" }])).toThrow("unknown role: unknown");
+    expect(() => verifyLedger([...generated, future], ledger)).toThrow("missing role disposition: builtin.future.0.0");
+  });
+
+  it.each([
+    ["point Q = offset(from: A, dx: 1, dy: 0)", "from", "A"],
+    ["point Q = offset(from: <?>, dx: 1, dy: 0)", "from", "<?>"],
+    ["line Q = segment(start: A, end: B)", "start", "A"],
+    ["line Q = segment(start: <?>, end: B)", "start", "<?>"],
+    ["line R = segment(start: A, end: B)\nline Q = from(source: R)", "source", "R"],
+    ["line R = segment(start: A, end: B)\nline Q = from(source: <?>)", "source", "<?>"]
+  ])("uses the exact compiled physical owner of %s", (declaration, key, text) => {
+    const source = ["nui 1", "point A=coordinate(x:0,y:0)", "point B=coordinate(x:10,y:0)", declaration].join("\n");
+    const snapshot = { normalizedSource: source, sourceRevision: 17 };
+    const parsed = parseDslSnapshot(snapshot, true);
+    const ids = new Map(parsed.statements.map((_, index) => [index, `role-proof:${index}`]));
+    const compiled = compileDslDocument(source, {
+      preparsed: parsed, assignedStatementIds: ids, stagedRootScalarReferenceRoles: true
+    });
+    const index = compiled.statements.findIndex(s => s.kind === "element" && s.name === "Q");
+    const statement = compiled.statements[index];
+    if (statement?.kind !== "element") throw new Error("missing owner");
+    const attributes = statement.attrs.filter(arg => arg.key === key);
+    expect(attributes).toHaveLength(1);
+    const attr = attributes[0]!;
+    const physical = exactPhysicalSpan(compiled.spans, statement, { start: attr.valueStart, end: attr.valueEnd });
+    expect(physical?.sourceRevision).toBe(17);
+    expect(physical?.segments).toHaveLength(1);
+    const range = physical!.segments[0]!;
+    expect(source.slice(range.from, range.to)).toBe(text);
+    const target = queryDslReferencePickTarget({ source: snapshot, position: range.from,
+      semantic: { compiled, sourceRevision: 17 } });
+    expect(target?.range).toEqual(range);
+    expect(target?.sourceAnchor).toMatchObject({ statementIndex: index, statementId: ids.get(index), sourceRevision: 17 });
+    expect(target?.expectedGeometryInterface).toBe(key === "source" ? "line" : "point");
+  });
+});

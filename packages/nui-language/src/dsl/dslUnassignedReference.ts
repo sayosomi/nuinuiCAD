@@ -1,9 +1,10 @@
+import { geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
 import { parseDslSourceReference } from "./dslReferenceTokens";
 import { scanUnassignedScalarGeometryCall } from "./dslScalarGeometryUnassignedCall";
 import { authoredNumericLiteralParts } from "./dslNumericLiteralMetadata";
 import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { createCadElement } from "../model/elementFactory";
-import { dslValueTypeForParameterDefinition, findParameterDefinition } from "../parameters/parameterDefinitions";
+import { findParameterDefinition } from "../parameters/parameterDefinitions";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { transformCopyDeclarationArguments } from "./dslExtractParser";
@@ -37,18 +38,9 @@ export const unassignedReferenceForOrdinaryArgument = (
   if (!argument || argument.special) return undefined;
   const template = createCadElement(statement.type, [], { createId: () => "unassigned-reference-parameter-schema" });
   const parameter = findParameterDefinition(template, argument.parameterKey ?? argument.arg);
-  if (parameter?.kind !== "reference" && parameter?.kind !== "lineReference" &&
-      parameter?.kind !== "lineEndpointReference") return undefined;
-  const parameterType = dslValueTypeForParameterDefinition(parameter);
-  const valueType = isTextAnchor(statement, attribute.key) && parameter.kind === "reference" &&
-    parameterType?.kind === "optional" && parameterType.valueType.kind === "point"
-    ? parameterType.valueType : parameterType;
-  if (valueType?.kind !== "point" && valueType?.kind !== "line" && valueType?.kind !== "path") return undefined;
-  return {
-    kind: "unassignedReference",
-    geometryInterface: valueType.kind,
-    role: parameter.kind === "lineEndpointReference" ? "endpoint" : "geometry"
-  };
+  const role = geometryReferenceRoleForParameter(parameter);
+  if (!role || role.multiplicity !== "single" || (role.optional && !isTextAnchor(statement, attribute.key))) return undefined;
+  return { kind: "unassignedReference", geometryInterface: role.expectedGeometryInterface, role: role.role };
 };
 
 type StructuredEntry = { entry: DslSpan; point: DslSpan; field?: "point" };
@@ -71,10 +63,8 @@ const structuredOperand = (statement: Extract<DslStatement, { kind: "element" }>
   if (argument.special && argument.special !== "points") return null;
   const template = createCadElement(statement.type, [], { createId: () => "unassigned-reference-parameter-schema" });
   const parameter = findParameterDefinition(template, argument.parameterKey ?? argument.arg);
-  if (parameter?.kind !== "pointReferenceList" && parameter?.kind !== "lineReferenceList") return null;
-  const valueType = dslValueTypeForParameterDefinition(parameter);
-  if (valueType?.kind !== "array" ||
-      (valueType.elementType.kind !== "point" && valueType.elementType.kind !== "path" && valueType.elementType.kind !== "line")) return null;
+  const role = geometryReferenceRoleForParameter(parameter);
+  if (!role || role.multiplicity !== "multiple" || role.optional) return null;
   const entries: StructuredEntry[] = [];
   const spans = splitDslTopLevelSpans(attr.value, { start: 1, end: attr.value.length - 1 }, ",");
   for (const [index, entry] of spans.entries()) {
@@ -84,7 +74,7 @@ const structuredOperand = (statement: Extract<DslStatement, { kind: "element" }>
     }
     entries.push({ entry, point: entry });
   }
-  return { geometryInterface: valueType.elementType.kind, entries };
+  return { geometryInterface: role.expectedGeometryInterface, entries };
 };
 
 /** Whole-axis typed marker. The other axis is an ordinary finite literal.

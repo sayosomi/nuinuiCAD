@@ -1,3 +1,4 @@
+import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter } from "./dslGeometryReferenceRole";
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
 import type { StatementIdentity } from "../document/statementIdentity";
@@ -354,25 +355,10 @@ const activeCallArgument = (call: DslCallAuthoringContext): ActiveCallArgument |
 const expectationForParameter = (
   parameter: DslCompletionParameter
 ): PickExpectation | "number" | null => {
-  switch (parameter.definition.kind) {
-    case "reference":
-      return { expectedGeometryInterface: "point", role: "geometry", multiplicity: "single" };
-    case "lineEndpointReference":
-      return { expectedGeometryInterface: "point", role: "endpoint", multiplicity: "single" };
-    case "lineReference":
-      // The broad call activation and the exact compiler marker must agree
-      // on the same authored slot, including strict line-only parameters.
-      return { expectedGeometryInterface: parameter.definition.valueType?.kind === "line" ? "line" : "path",
-        role: "geometry", multiplicity: "single" };
-    case "lineReferenceList":
-      return { expectedGeometryInterface: "path", role: "geometry", multiplicity: "multiple" };
-    case "pointReferenceList":
-      return { expectedGeometryInterface: "point", role: "geometry", multiplicity: "multiple" };
-    case "number":
-      return "number";
-    default:
-      return null;
-  }
+  if (parameter.definition.kind === "number") return "number";
+  const role = geometryReferenceRoleForParameter(parameter.definition);
+  return role && { expectedGeometryInterface: role.expectedGeometryInterface, role: role.role,
+    multiplicity: role.multiplicity };
 };
 
 const trimPhysicalCallValueRange = (
@@ -612,14 +598,14 @@ const builtinExpectation = (
 ): PickExpectation | "number" | null => {
   const types = builtinParameterTypes(call, argument);
   if (types.length === 0) return null;
-  if (types.every((type) => typeof type === "string")) {
-    const geometryTypes = [...new Set(types as readonly ModuleGeometryInterfaceType[])];
-    return geometryTypes.length === 1
-      ? { expectedGeometryInterface: geometryTypes[0]!, role: "geometry", multiplicity: "single" }
-      : null;
-  }
-  if (types.every((type) => typeof type !== "string" && type.kind === "geometryEndpoint")) {
-    return { expectedGeometryInterface: "path", role: "geometry", multiplicity: "single" };
+  const roles = types.map(geometryReferenceRoleForBuiltinParameter);
+  const first = roles[0];
+  if (first && roles.every(role => role?.expectedGeometryInterface === first.expectedGeometryInterface &&
+      role.role === first.role && role.multiplicity === first.multiplicity) &&
+      // Endpoint arguments own their selector independently of a plain path.
+      (types.every(type => typeof type === "string") || types.every(type => typeof type !== "string" && type.kind === "geometryEndpoint"))) {
+    return { expectedGeometryInterface: first.expectedGeometryInterface, role: first.role,
+      multiplicity: first.multiplicity };
   }
   return types.every((type) => typeof type !== "string" && type.kind === "number") ? "number" : null;
 };
