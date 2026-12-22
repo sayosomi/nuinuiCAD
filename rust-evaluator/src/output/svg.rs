@@ -192,7 +192,12 @@ fn closed_segmented_path_data(
     Some(data)
 }
 
-fn push_drawable(svg: &mut String, drawable: &OutputDrawable, payload: &ResolvedSvgOutputPayload) {
+fn push_drawable(
+    svg: &mut String,
+    drawable: &OutputDrawable,
+    payload: &ResolvedSvgOutputPayload,
+    font_family: &str,
+) {
     match drawable {
         OutputDrawable::Line {
             start,
@@ -319,9 +324,10 @@ fn push_drawable(svg: &mut String, drawable: &OutputDrawable, payload: &Resolved
             // drafting anchor and rotation, but keep glyph ascent above the
             // baseline and advance subsequent baselines downward.
             svg.push_str(&format!(
-                r##"    <text x="0" y="0" font-size="{}" fill="{}" font-family="{OUTPUT_TEXT_FONT_FAMILY}" dominant-baseline="alphabetic" xml:space="preserve" transform="{transform}">"##,
+                r##"    <text x="0" y="0" font-size="{}" fill="{}" font-family="{}" dominant-baseline="alphabetic" xml:space="preserve" transform="{transform}">"##,
                 svg_number(*font_size_mm),
-                escape_xml(color_hex)
+                escape_xml(color_hex),
+                escape_xml(font_family)
             ));
             let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
             for (index, line) in normalized_text.split('\n').enumerate() {
@@ -336,8 +342,44 @@ fn push_drawable(svg: &mut String, drawable: &OutputDrawable, payload: &Resolved
     }
 }
 
+#[cfg(test)]
 pub fn encode_svg(payload: &ResolvedSvgOutputPayload) -> Result<String, String> {
+    encode_svg_with_font(payload, None)
+}
+pub(super) fn encode_svg_with_font(
+    payload: &ResolvedSvgOutputPayload,
+    face: Option<&super::label_font::LocalFace>,
+) -> Result<String, String> {
     validate_svg_payload(payload)?;
+    if let Some(font) = face {
+        let lines = super::label_font::shape_texts(
+            font,
+            payload.drawables.iter().filter_map(|d| match d {
+                OutputDrawable::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            }),
+        )?;
+        for d in &payload.drawables {
+            if let OutputDrawable::Text {
+                text,
+                font_size_mm,
+                line_widths_mm,
+                line_advances_mm,
+                line_cluster_lengths,
+                ..
+            } = d
+            {
+                super::label_font::verify_layout(
+                    &lines[text],
+                    *font_size_mm,
+                    line_widths_mm,
+                    line_advances_mm,
+                    Some(line_cluster_lengths),
+                )?;
+            }
+        }
+    }
+    let font_family = face.map_or(OUTPUT_TEXT_FONT_FAMILY, |f| f.identity.family.as_str());
     let width = svg_number(payload.width_mm);
     let height = svg_number(payload.height_mm);
     let mut svg = String::new();
@@ -348,7 +390,7 @@ pub fn encode_svg(payload: &ResolvedSvgOutputPayload) -> Result<String, String> 
     ));
     svg.push('\n');
     for drawable in &payload.drawables {
-        push_drawable(&mut svg, drawable, payload);
+        push_drawable(&mut svg, drawable, payload, font_family);
     }
     svg.push_str("</svg>\n");
     Ok(svg)

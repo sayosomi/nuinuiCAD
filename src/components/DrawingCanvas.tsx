@@ -1,3 +1,5 @@
+import { useLocalLabelFont } from "./useLocalLabelFont";
+import { labelReceiptForNumericProjection, labelReceiptForText } from "../geometry/labelFontPresentation";
 import { projectMixedPolarDrag } from "../model/mixedPolarDrag";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
@@ -1092,17 +1094,38 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       ? { ...action, labelPreview: undefined }
       : action);
   }, [labelPreview, labelPreviewCurrent]);
-  const displayOverlayTexts = useMemo(() => {
+  const resolvedLabelFont = useLocalLabelFont(evaluation.labelPresentation?.face);
+  const nativeLabelFontRequired = import.meta.env.VITE_EVALUATION_ENGINE === "rust";
+  const labelFontReady = !evaluation.labelPresentation ? !nativeLabelFontRequired : resolvedLabelFont?.ready === true;
+  const labelFontFamily = resolvedLabelFont?.ready ? resolvedLabelFont.family : undefined;
+  const visibleLabelTexts = [...evaluation.computedGeometry.values()].filter(text =>
+    text.kind === "text" && visibleElementIds.has(text.elementId));
+  // Geometry may already be current while the admitted local face is still
+  // loading in the Webview. The terminal current-frame receipt must describe
+  // the label paint too, or an explicitly unsupported presentation.
+  const labelFontLoading = Boolean(evaluation.labelPresentation?.face && !resolvedLabelFont &&
+    visibleLabelTexts.some(text => text.kind === "text" && labelReceiptForText(evaluation.labelPresentation, text.text)));
+  const labelFontUnavailable = evaluation.labelPresentation ? resolvedLabelFont?.error === true ||
+    !evaluation.labelPresentation.face || visibleLabelTexts.some(text => text.kind === "text" &&
+      !labelReceiptForText(evaluation.labelPresentation, text.text)) : nativeLabelFontRequired;
+  const labelProjection = useMemo(() => {
     const projected = projectedDrawing && "drawnBezier" in projectedDrawing ? projectedDrawing.drawnBezier : null;
-    if (!labelPreview || !labelPreviewCurrent || !projected) return overlayTexts;
+    if (!labelFontReady) return { texts: [], unsupported: false };
+    if (!labelPreview || !labelPreviewCurrent || !projected) return { texts: overlayTexts, unsupported: false };
     const labels = renderBezierDragLabels(labelPreview.plan, projected);
-    return overlayTexts.map(label => {
+    let unsupported = false;
+    const texts = overlayTexts.flatMap(label => {
       // A resize/viewport change rebuilds screen wrappers, not the computed
       // text itself. Only substitute the exact texts proven at drag admission.
       const text = labelPreview.provenTexts.has(label.text) ? labels.get(label.text.elementId) : undefined;
-      return text === undefined ? label : { ...label, text: { ...label.text, text } };
+      if (text === undefined) return [label];
+      const labelReceipt = labelReceiptForNumericProjection(evaluation.labelPresentation, label.text.text, text);
+      if (evaluation.labelPresentation && !labelReceipt) { unsupported = true; return []; }
+      return [{ ...label, labelReceipt, text: { ...label.text, text } }];
     });
-  }, [labelPreview, labelPreviewCurrent, overlayTexts, projectedDrawing]);
+    return { texts, unsupported };
+  }, [labelPreview, labelPreviewCurrent, overlayTexts, projectedDrawing, labelFontReady, evaluation.labelPresentation]);
+  const displayOverlayTexts = labelProjection.texts;
   const displayBezierHandles = useMemo(() => {
     const curve = projectedDrawing?.authored;
     if (!curve) return selectedBezierHandles;
@@ -1480,7 +1503,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     canvas.height = Math.round(viewportSize.height * ratio);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
-    const isCurrent = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision);
+    const isCurrent = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) && !labelFontLoading;
     measureCanvasDraw(
       evaluation,
       isCurrent,
@@ -1500,7 +1523,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           points: projectedDrawing?.points ?? points,
           drawingOrder: canvasPaintOrder,
           texts: displayOverlayTexts,
-          fontFamily: window.getComputedStyle(canvas).fontFamily || undefined,
+          fontFamily: labelFontFamily ?? (window.getComputedStyle(canvas).fontFamily || undefined),
           visibleElementIds,
           selectedElementIdSet: paintedSelection,
           selectedElementId: readOnlyHighlight ?? selectedElementId,
@@ -1564,6 +1587,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     canvasFills,
     canvasPaintOrder,
     displayOverlayTexts,
+    labelFontFamily,
+    labelFontLoading,
     showCanvasFills,
     curves,
     evaluation.effectiveDrawingModifierStrokes,
@@ -4208,6 +4233,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         onPointerLeave={handlePointerLeave}
         onAuxClick={(event) => event.preventDefault()}
       >
+        {(labelFontUnavailable || labelProjection.unsupported) && visibleLabelTexts.length > 0 ? (
+          <div className="canvas-mode-chrome" role="alert" style={{pointerEvents:"none"}}>
+            {hostAdapter.presentation?.text("canvas.labelFontUnavailable", "Local label font unavailable or unsupported; affected labels are not displayed.") ??
+              "Local label font unavailable or unsupported; affected labels are not displayed."}
+          </div>
+        ) : null}
         {hasCanvasModeChrome ? (
           <div
             ref={canvasModeChromeRef}
@@ -4255,6 +4286,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             } : null}
             overlayPoints={displayOverlayPoints}
             overlayTexts={displayOverlayTexts}
+            labelFontFamily={labelFontFamily}
             ordinaryLabelsPainted
             selectedBezierHandles={displayBezierHandles}
             draggablePointIds={draggablePointIds}

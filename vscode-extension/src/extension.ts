@@ -837,7 +837,7 @@ export const activate = (
 
   const terminatedRustProcesses = new WeakSet<RustEvaluationProcess>();
   const rustProcessOwner = new RustEvaluationProcessOwner(onTerminated => {
-    const process = new RustEvaluationProcess(rustBinaryPath(context), { onTerminated: () => {
+    const process = new RustEvaluationProcess(rustBinaryPath(context), { localLabelPresentation: true, onTerminated: () => {
       terminatedRustProcesses.add(process);
       onTerminated();
       for (const session of sessions.values()) {

@@ -1,3 +1,4 @@
+import type { LabelTextReceipt } from "../geometry/labelFontPresentation";
 import type {
   ComputedArcLine,
   ComputedBezierCurve,
@@ -205,11 +206,11 @@ export type ScreenTextHitBounds = {
 
 /** The shared approximate bounds used by both text hit testing and identity labels. */
 export const textHitBounds = (
-  item: { text: string; screen: ScreenPoint; fontSizePx: number; anchorPosition?: TextAnchorPosition }
+  item: { text: string; screen: ScreenPoint; fontSizePx: number; labelReceipt?: LabelTextReceipt; anchorPosition?: TextAnchorPosition }
 ): ScreenTextHitBounds => {
   const screen = safeScreenPoint(item.screen);
   const fontSizePx = Number.isFinite(item.fontSizePx) && item.fontSizePx > 0 ? item.fontSizePx : 0;
-  const layout = resolveLogicalTextLayout(item.text, fontSizePx);
+  const layout = resolveLogicalTextLayout(item.text, fontSizePx, item.labelReceipt);
   const anchor = textAnchorInBlock(layout, item.anchorPosition);
   return {
     left: screen.x - anchor.x,
@@ -220,7 +221,7 @@ export const textHitBounds = (
 };
 
 export const textHitCorners = (
-  item: { text: string; screen: ScreenPoint; fontSizePx: number; angleDeg?: number; anchorPosition?: TextAnchorPosition }
+  item: { text: string; screen: ScreenPoint; fontSizePx: number; labelReceipt?: LabelTextReceipt; angleDeg?: number; anchorPosition?: TextAnchorPosition }
 ): readonly ScreenPoint[] => {
   const { left, top, width, height } = textHitBounds({ ...item, anchorPosition: undefined });
   return rotatedTextBlockOffsets({ width, height }, item.angleDeg ?? 0, item.anchorPosition).map(
@@ -252,7 +253,7 @@ type CanvasGeometryHitTestInput = {
   joinedPaths?: Array<{ line: ComputedJoinedPath; points: ScreenPoint[] }>;
   polylines?: Array<{ polyline: ComputedPolyline; points: ScreenPoint[] }>;
   images?: Array<{ image: { elementId: ElementId; name?: string }; corners: ScreenPoint[] }>;
-  texts?: Array<{ text: { elementId: ElementId; name?: string; text: string; angleDeg?: number; anchorPosition?: TextAnchorPosition }; screen: ScreenPoint; fontSizePx: number }>;
+  texts?: Array<{ text: { elementId: ElementId; name?: string; text: string; angleDeg?: number; anchorPosition?: TextAnchorPosition }; screen: ScreenPoint; fontSizePx: number; labelReceipt?: LabelTextReceipt }>;
   points: Array<{ point: ComputedPoint; screen: ScreenPoint }>;
   isFilledInterior?: (elementId: ElementId, screen: ScreenPoint) => boolean;
   /** Optional fill-only hits appended after existing hit kinds, ordered by actual paint. */
@@ -385,12 +386,12 @@ export const hitTestCanvasGeometry = ({
 
 const pointInTextBounds = (
   point: ScreenPoint,
-  item: { text: { text: string; angleDeg?: number; anchorPosition?: TextAnchorPosition }; screen: ScreenPoint; fontSizePx: number }
+  item: { text: { text: string; angleDeg?: number; anchorPosition?: TextAnchorPosition }; screen: ScreenPoint; fontSizePx: number; labelReceipt?: LabelTextReceipt }
 ) => {
   const bounds = textHitBounds({
     text: item.text.text,
     screen: item.screen,
-    fontSizePx: item.fontSizePx
+    fontSizePx: item.fontSizePx, labelReceipt: item.labelReceipt
   });
   const local = rotateTextLayoutOffset(
     { x: point.x - bounds.left, y: bounds.top - point.y },

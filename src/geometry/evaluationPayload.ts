@@ -1,3 +1,4 @@
+import type { LabelPresentation } from "./labelFontPresentation";
 import { parseGeneratedLegacyRangeResult, type GeneratedLegacyRangeResult } from "./generatedLegacyRangeInspection";
 import type { ModuleLoopInspectionBatchResult } from "../scalars/localLoopInspectionBatch";
 import type { LocalLoopInspectionResult } from "../scalars/localLoopInspectionCapture";
@@ -309,6 +310,7 @@ const parseEffectiveDrawingModifierResolutions = (
 };
 
 export type EvaluationPayload = {
+  labelPresentation?: LabelPresentation;
   computedGeometry: ComputedGeometry[];
   mirrorCopyPreviews?: Array<{ elementId: ElementId; preview: MirrorCopyPreview }>;
   transformationStageGeometry?: Array<{ key: string; geometry: ComputedGeometry }>;
@@ -345,6 +347,7 @@ export const evaluationResultToPayload = (result: EvaluationResult): EvaluationP
   const modifierResolutions = effectiveDrawingModifierResolutionsFromResult(result);
   return {
     computedGeometry: Array.from(result.computedGeometry.values()),
+    ...(result.labelPresentation ? { labelPresentation: result.labelPresentation } : {}),
     mirrorCopyPreviews: result.mirrorCopyPreviews?.size
       ? Array.from(result.mirrorCopyPreviews, ([elementId, preview]) => ({ elementId, preview }))
         .sort((left, right) => left.elementId.localeCompare(right.elementId))
@@ -538,6 +541,7 @@ export const evaluationPayloadToResult = (
     : generatedLegacyRangeFieldFor(payload.generatedLegacyRangeInspectionResult)),
   ...moduleLoopInspectionBatchFieldFor(payload.moduleLoopInspectionBatchResult),
   computedGeometry: new Map(payload.computedGeometry.map((geometry) => [geometry.elementId, geometry])),
+  ...(payload.labelPresentation ? { labelPresentation: payload.labelPresentation } : {}),
   mirrorCopyPreviews: new Map((payload.mirrorCopyPreviews ?? []).map(({ elementId, preview }) => [elementId, preview])),
   transformationStageGeometry: new Map(
     (payload.transformationStageGeometry ?? []).map(({ key, geometry }) => [key, geometry])
