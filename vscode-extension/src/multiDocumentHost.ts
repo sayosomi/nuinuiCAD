@@ -2536,8 +2536,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       : undefined;
     if (requiresAdmittingDefinition && !admittingDefinition) return false;
     const admittingBody = admittingDefinition && new Set(admittingDefinition.bodyStatementIds);
-    const angleDefinitions = beforeDraft.moduleAnglePointOwners && bindingOwner && compiled.moduleSemanticAnalysis?.definitions
-      .filter(definition => definition.bodyStatementIds.includes(bindingOwner));
+    const angleDefinitions = beforeDraft.moduleAnglePointOwners && bindingOwner ? compiled.moduleSemanticAnalysis?.definitions
+      .filter(definition => definition.bodyStatementIds.includes(bindingOwner)) : undefined;
     if (beforeDraft.moduleAnglePointOwners && (!angleDefinitions || angleDefinitions.length !== 1)) return false;
     const lengthClosure = beforeDraft.moduleLengthClosure;
     const lengthDefinition = lengthClosure && compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(lengthClosure.definitionId);
