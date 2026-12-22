@@ -1,7 +1,7 @@
 import { pathDistance } from "../geometry/extractPathInterval";
 import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable } from "./referencePickSharedTextAnchor";
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
-import { hasInvalidClosedExamplePickArgument, ordinaryExamplePickOwnerForReference, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
+import { hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
 import type { ReferencePickPointRankingContext } from "./referencePickPointRanking";
 import { proveTemporarilyCompletedExtract, temporaryExtractExcludedElements, sameSavedCandidateSources } from "./referencePickExtractProjectionProof";
@@ -717,7 +717,7 @@ export const startVscodeReferencePickCanvasSession = ({
           savedRootAnglePoints.get(reference.base) === candidate.elementId);
         return options.length ? [{ ...candidate, options }] : [];
       }
-      if (exactMarkedSlot?.ordinaryExampleCandidatesOnly) {
+      if (exactMarkedSlot?.ordinaryExampleCandidatesOnly || exactMarkedSlot?.coordinateDistanceFixedPointId) {
         const statementMap = graphDraft?.statementMap;
         const index = statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
         const id = index === undefined ? undefined : statementMap?.statementIdByStatementIndex?.get(index);
@@ -736,7 +736,7 @@ export const startVscodeReferencePickCanvasSession = ({
         }
         const options = candidate.options.filter(({ reference }) =>
           !reference.authoredMember && reference.pointKey === undefined && reference.occurrenceIndex === undefined &&
-          ordinaryExamplePickOwnerForReference(compiled, target, reference.base) === id);
+          ordinaryScopedPickOwnerForReference(compiled, target, reference.base) === id);
         return options.length ? [{ ...candidate, options }] : [];
       }
       if (!exampleInstances) return [candidate];
@@ -853,7 +853,7 @@ export const startVscodeReferencePickCanvasSession = ({
       )
     : draft;
   const snapshot = { sourceRevision: candidateCompiled.spans.sourceMap.sourceRevision, matchesCurrentSource: candidateCompiled.spans.sourceMap.source === source.normalizedSource, origin: temporaryTarget ? "temporary-extract" as const : candidateSnapshot ? "pinned" as const : "current" as const };
-  const browsable = stageSlot || moduleStage || exactMarkedSlot?.ordinaryExampleCandidatesOnly ||
+  const browsable = stageSlot || moduleStage || exactMarkedSlot?.ordinaryExampleCandidatesOnly || exactMarkedSlot?.coordinateDistanceFixedPointId ||
     temporaryTarget || candidateSnapshot?.terminalGraphRoot ? candidates :
     referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation, target: null, stagedAuthoredMembers: authoredRoles });
   const presentedCandidates = mergeBrowseCandidates(candidates, browsable, snapshot.matchesCurrentSource);

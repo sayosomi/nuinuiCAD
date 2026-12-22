@@ -271,7 +271,7 @@ export const projectGraphUnassignedReferenceDraft = (
       }
       markerRanges.push(...markers.map(marker => ({ ...marker.range,
         allowsScalarMarkerDiagnostic: !!angle || !!marker.examplePathDistance || !!marker.exampleDistance || marker.structuredSlot?.field === "lengthReceiver" ||
-          (marker.structuredSlot?.field === "coordinateReceiver" || marker.structuredSlot?.field === "coordinateAngle") })));
+          (marker.structuredSlot?.field === "coordinateReceiver" || marker.structuredSlot?.field === "coordinateAngle" || marker.structuredSlot?.field === "coordinateDistance") })));
     }
   }
   if (sharedTextAnchor && markerRanges.length !== 1) return;
@@ -572,6 +572,8 @@ export const projectGraphUnassignedReferenceDraft = (
         hasDraftDependencyCycle(excluded, consumers)) return;
   }
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
+  if ([...targets.values()].some(slots => slots.some(slot =>
+      slot.coordinateDistanceFixedPointId && excluded.has(slot.coordinateDistanceFixedPointId)))) return;
   const indexById = root.statementMap.statementIndexByStatementId;
   if (!indexById) return;
   if (exampleScalarDistance) {

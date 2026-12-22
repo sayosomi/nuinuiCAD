@@ -4,15 +4,15 @@ import type { CompiledDslDocument, DslReferencePickTarget } from "@nuinuicad/nui
 import { evaluateTypedExpression } from "../scalars/expressionEvaluator";
 import type { ElementId } from "../types/geometry";
 
-export const ordinaryExamplePickSlotFor = (compiled: CompiledDslDocument, target: DslReferencePickTarget) =>
+export const ordinaryScopedPickSlotFor = (compiled: CompiledDslDocument, target: DslReferencePickTarget) =>
   compiled.graphUnassignedReferenceTargets?.get(target.sourceAnchor.statementIndex)?.find(slot =>
-    slot.ordinaryExampleCandidatesOnly && slot.authoredExampleStatementId &&
+    (slot.ordinaryExampleCandidatesOnly && slot.authoredExampleStatementId || slot.coordinateDistanceFixedPointId) &&
     slot.range.from === target.range.from && slot.range.to === target.range.to);
 
-export const ordinaryExamplePickOwnerForReference = (
+export const ordinaryScopedPickOwnerForReference = (
   compiled: CompiledDslDocument, target: DslReferencePickTarget, spelling: string
 ): string | null => {
-  const slot = ordinaryExamplePickSlotFor(compiled, target);
+  const slot = ordinaryScopedPickSlotFor(compiled, target);
   const namespace = compiled.sourceLexicalNamespace;
   const parsed = parseDslSourceReference(spelling);
   if (!slot || !namespace || parsed.kind !== "valid" || parsed.reference.property !== null ||
@@ -20,7 +20,8 @@ export const ordinaryExamplePickOwnerForReference = (
   const resolved = resolveSourceLexicalPath(namespace, target.sourceAnchor.statementIndex, parsed.reference.path,
     { authoredRolePath: true });
   if (resolved.kind !== "resolved" || resolved.declaration.kind !== "geometry") return null;
-  const coordinateReceiver = slot.structuredSlot?.field === "coordinateReceiver" || slot.structuredSlot?.field === "coordinateAngle";
+  const coordinateReceiver = slot.structuredSlot?.field === "coordinateReceiver" || slot.structuredSlot?.field === "coordinateAngle" ||
+    slot.structuredSlot?.field === "coordinateDistance";
   if (coordinateReceiver && (parsed.reference.path.absolute || parsed.reference.path.moduleBody ||
       parsed.reference.path.segments.length !== 1 || parsed.reference.postfix?.length)) return null;
   const id = resolved.declaration.statementId;
@@ -52,6 +53,7 @@ export const ordinaryExamplePickOwnerForReference = (
     if (++groupDepth > 2) return null;
     enclosing = compiled.statements[enclosing.statementIndex]?.enclosing;
   }
+  if (slot.coordinateDistanceFixedPointId && !slot.authoredExampleStatementId) return enclosing ? null : id;
   if (enclosing?.branch !== "then" || compiled.statements[enclosing.statementIndex]?.kind !== "example" ||
       compiled.statementMap?.statementIdByStatementIndex?.get(enclosing.statementIndex) !== slot.authoredExampleStatementId) return null;
   return id;
@@ -92,9 +94,9 @@ export const completedExampleCoordinateReceiver = (
 };
 
 /** Confirm both ordered operands against the exact completed coordinate axis. */
-export const completedExampleCoordinateAngle = (
+export const completedCoordinateMeasurement = (
   execution: CompiledDslDocument, statementId: string, selectedPointId: string, parameterKey: string,
-  operand: number, fixedPointId: string
+  operand: number, fixedPointId: string, builtin: "angle" | "distance"
 ): { receiverId: ElementId; fromId: ElementId; toId: ElementId; axis: "x" | "y"; fixedAxis: "x" | "y"; fixed: number } | undefined => {
   if ((parameterKey !== "x" && parameterKey !== "y") || (operand !== 0 && operand !== 1)) return;
   const fixedAxis = parameterKey === "x" ? "y" : "x";
@@ -104,14 +106,14 @@ export const completedExampleCoordinateAngle = (
   const sites = analysis?.rootElementScalarExpressionsByStatementId.get(statementId)?.filter(site => site.parameterKey === parameterKey);
   const expression = sites?.length === 1 ? sites[0]?.expression : undefined;
   if (index === undefined || expression?.type?.kind !== "number" ||
-      expression.ast.kind !== "call" || expression.ast.name !== "angle" ||
+      expression.ast.kind !== "call" || expression.ast.name !== builtin ||
       expression.geometryBuiltinArguments.length !== 2) return;
   const points = [0, 1].map(ordinal => {
     const argument = expression.geometryBuiltinArguments.find(candidate => candidate.argumentIndex === ordinal);
     const reference = argument?.reference;
     const point = reference?.target;
     const expected = operand === ordinal ? selectedPointId : fixedPointId;
-    if (argument?.builtinName !== "angle" || argument.expectedGeometryType !== "point" || argument.endpointKey ||
+    if (argument?.builtinName !== builtin || argument.expectedGeometryType !== "point" || argument.endpointKey ||
         reference?.resolution !== "resolved" || point?.kind !== "sourceGeometry" ||
         point.statementId !== expected || point.identity?.localIdentity !== expected ||
         point.identity.documentId !== analysis?.documentId ||

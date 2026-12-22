@@ -33792,16 +33792,22 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     { axis: "x", selector: "#x", coordinate: "x: <?>#x, y: 11", expected: {x: 8, y: 11} },
     { axis: "y", selector: "#y", coordinate: "x: 11, y: <?>#y", expected: {x: 11, y: 9} },
     { axis: "x", selector: "angle operand 1", coordinate: "x: angle(<?>, A), y: 11", expected: {x: 225, y: 11} },
-    { axis: "y", selector: "angle operand 2", coordinate: "x: 11, y: angle(A, <?>)", expected: {x: 11, y: 45} }
-  ])("#2628 resumes the saved static Example coordinate receiver on $axis with $selector", async ({ coordinate, expected }) => {
+    { axis: "y", selector: "angle operand 2", coordinate: "x: 11, y: angle(A, <?>)", expected: {x: 11, y: 45} },
+    ...([false, true] as const).map(example => ({
+      axis: "x", selector: `distance operand 1 (Example=${example})`, coordinate: "x: distance(<?>, A), y: 11",
+      expected: {x: 5, y: 11}, distanceExample: example
+    }))
+  ])("#2628 resumes the saved static coordinate receiver on $axis with $selector", async ({ coordinate, expected, ...route }) => {
+    const distanceCase = "distanceExample" in route;
+    const example = !distanceCase || route.distanceExample;
     const directory = realpathSync(await mkdtemp(join(tmpdir(), "nui-2628-coordinate-reopen-")));
     const root = join(directory, "root.nui");
     const source = [
-      "nui 1", 'import "./lib.nui" as lib', "module Unused() {", "point Local = coordinate(x:64,y:19)", "}",
-      "example {", "group Work {", "group Detail {",
-      "point A = coordinate(x:3,y:4)", "point B = coordinate(x:8,y:9)",
+      "nui 1", 'import "./lib.nui" as lib', ...(example ? ["module Unused() {", "point Local = coordinate(x:64,y:19)", "}", "example {"] : []),
+      "group Work {", "group Detail {",
+      "point A = coordinate(x:3,y:4)", distanceCase ? "point B = coordinate(x:6,y:8)" : "point B = coordinate(x:8,y:9)",
       `point Measured = coordinate(${coordinate})`, "point After = offset(from:Measured,dx:2,dy:3)",
-      "}", "}", "instance Saved = lib::Mark()", "}", ""
+      "}", "}", "instance Saved = lib::Mark()", ...(example ? ["}"] : []), ""
     ].join("\n");
     const savedSource = source.replace("point Measured", "// saved before finishing the reference\n  point Measured");
     const start = async (rig: { run: NonNullable<ReturnType<typeof commandHandlerFor>>; replies: () => ExtensionToVscodeMessage[] }) => {
@@ -33972,6 +33978,175 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["second marker", "angle(<?>, A)", { localModule: true, secondMarker: true }]
   ] as const)("#2628 rejects a static Example coordinate angle for %s", async (_reason, expression, options) => {
     const source = exampleCoordinateReceiverSource(`point Measured = coordinate(x: ${expression}, y: 11)`, options);
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
+      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+      await run();
+      expect(replies().some(message => message.type === "referencePickStartRequest" && message.graphSnapshot)).toBe(false);
+      expect(patches).toEqual([]);
+      expect(doc.getText()).toBe(source);
+    });
+  });
+
+  const coordinateDistanceCases = ([false, true] as const).flatMap(example =>
+    [0, 1, 2].flatMap(depth => (["x", "y"] as const).flatMap(axis =>
+      ([0, 1] as const).map(operand => ({ example, depth, axis, operand, mode: "successful" })))));
+  it.each([
+    ...coordinateDistanceCases,
+    ...([false, true] as const).flatMap(example => ["qualified fixed", "bad Rust distance", "bad fixed axis",
+      "stale import", "stale source", "cancel", "forged point", "different point", "large distance"].map(mode =>
+        ({ example, depth: 2, axis: "x" as const, operand: 1, mode })))
+  ])("#2628 coordinate distance in example=$example Group $depth axis $axis operand $operand ($mode)", async ({ example, depth, axis, operand, mode }) => {
+    const fixed = mode === "qualified fixed" ? "Work::Detail::A" : "A";
+    const expression = operand === 0 ? `distance(<?>, ${fixed})` : `distance(${fixed}, <?>)`;
+    const coordinate = axis === "x" ? `x: ${expression}, y: 11` : `x: 11, y: ${expression}`;
+    const chosen = mode === "different point" ? "C" : "B";
+    const expected = mode === "large distance" ? 7753244.473815596 : chosen === "C" ? 3 : 5;
+    const point = axis === "x" ? { x: expected, y: 11 } : { x: 11, y: expected };
+    const source = [
+      "nui 1", 'import "./lib.nui" as lib', "point Independent = coordinate(x:42,y:14)",
+      ...(example ? ["module Unused() {", "point Local = coordinate(x:64,y:19)", "}", "example {"] : []),
+      "group Other {", "point Foreign = coordinate(x:80,y:12)", "}",
+      ...(depth ? ["group Work {"] : []), ...(depth === 2 ? ["group Detail {"] : []),
+       "point A = coordinate(x:3,y:4)",
+      mode === "large distance" ? "point B = coordinate(x:1234570.8,y:7654325.8)" : "point B = coordinate(x:6,y:8)",
+      "point C = coordinate(x:3,y:7)",
+      `point Measured = coordinate(${coordinate}) // keep`, "point After = offset(from:Measured,dx:2,dy:3)",
+      ...Array.from({ length: depth }, () => "}"), "instance Saved = lib::Mark()", ...(example ? ["}"] : []), ""
+    ].join("\n");
+    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches, rust, emit, undo, savedPath, pickListenerCount, waitForPickRetirement }) => {
+      const native = doc as unknown as vscode.TextDocument;
+      const semantic = await host.unassignedReferencePickSemanticSnapshotFor(native, proof.to);
+      const draft = semantic?.compiled.unassignedReferenceDraft?.compiled;
+      if (!draft || !isLastGoodDslDocument(draft)) throw Error("Expected the typed coordinate distance draft");
+      const evaluate = async (compiled: LastGoodDslDocument) => {
+        const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+        expect(result.errors).toEqual([]);
+        return [...result.computedGeometry.values()];
+      };
+      const before = await evaluate(draft);
+      expect(before.map(shape => shape.name).sort()).toEqual(["A", "B", "C", "Fixed", "Foreign", "Independent"]);
+      const formal = () => {
+        const state = host.diagnosticsStateFor(native);
+        if (state.status !== "current" || state.owner !== "multi-document") throw Error("Expected current saved graph");
+        const graph = state.snapshot.graph;
+        const artifact = graph.nodes.get(graph.rootDocumentId)!.artifact;
+        return state.snapshot.formalOutput?.compiled ?? compileDslDocument(doc.getText(), {
+          sourcePurpose: "formal-output", stagedRootScalarReferenceRoles: true,
+          preparsed: artifact.parsed, sourceRevision: graph.rootSource.sourceRevision,
+          moduleRuntimeContext: state.snapshot.compiled?.moduleRuntimeContext,
+          assignedStatementIds: artifact.statementIdByStatementIndex
+        });
+      };
+      const unfinished = formal();
+      expect(unfinished.unassignedReferenceDraft).toBeUndefined();
+      if (example) {
+        if (!isLastGoodDslDocument(unfinished)) throw Error("Expected independent formal output");
+        expect((await evaluate(unfinished)).map(shape => shape.name)).toEqual(["Independent"]);
+      } else {
+        expect(unfinished.document).toBeNull();
+        expect(unfinished.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+      }
+      const idle = pickListenerCount();
+      await run();
+      const session = await vi.waitFor(() => {
+        const request = replies().findLast(message => message.type === "referencePickStartRequest");
+        const result = request?.graphSnapshot?.result;
+        if (request?.mode !== "target-bound" || result?.status !== "started") throw Error("Expected registered coordinate distance Pick");
+        expect(request.targetProof).toMatchObject({ range: proof, oldText: "<?>", expectedGeometryInterface: "point" });
+        return result;
+      });
+      expect(session.candidateReferences.map(reference => reference.base).sort())
+        .toEqual(!example && depth === 0 ? ["A", "B", "C", "Independent"] : ["A", "B", "C"]);
+      const selected = session.candidateReferences.find(reference => reference.base === chosen)!;
+      await emit(session);
+      const retired = mode === "cancel" ? undefined : waitForPickRetirement(idle);
+      if (mode === "cancel") await emit({ ...session, status: "canceled" });
+      if (mode === "stale import") await writeFile(savedPath, (await readFile(savedPath, "utf8")).replace("31,y:41", "77,y:41"));
+      if (mode === "stale source") {
+        doc.setSourceText(source + "// changed while Pick was open\n");
+        doc.version++;
+        emitDocumentChange(doc);
+      }
+      const corrupted = mode.startsWith("bad ");
+      let checked = false;
+      if (corrupted) mocks.evaluateRust = async input => {
+        const result = await rust.evaluateInput(input);
+        const receiver = input.elements.find(element => element.name === "Measured");
+        if (!receiver) return result;
+        checked = true;
+        const key = mode === "bad Rust distance" ? axis : axis === "x" ? "y" : "x";
+        return { ...result, computedGeometry: result.computedGeometry.map(shape =>
+          shape.kind === "point" && shape.elementId === receiver.id ? { ...shape, [key]: shape[key] + 1 } : shape) };
+      };
+      await emit({ ...session, status: "confirmed", resultKind: "geometry",
+        references: mode === "forged point" ? [{ base: "Other::Foreign" }] : [selected] });
+      await retired;
+      if (mode !== "successful" && mode !== "qualified fixed" && mode !== "different point" && mode !== "large distance") {
+        if (corrupted) expect(checked).toBe(true);
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(mode === "stale source" ? source + "// changed while Pick was open\n" : source);
+        return;
+      }
+      expect(patches).toEqual([{ ...proof, text: chosen }]);
+      const complete = source.replace("<?>", chosen);
+      expect(doc.getText()).toBe(complete);
+      const compiled = await vi.waitFor(async () => {
+        const value = (await host.languageSemanticSnapshotFor(native))?.compiled;
+        if (!value || !isLastGoodDslDocument(value) || value.spans.sourceMap.source !== complete)
+          throw Error("Expected completed coordinate distance");
+        return value;
+      });
+      const after = await evaluate(compiled);
+      if (mode === "large distance") {
+        const measured = after.find(shape => shape.name === "Measured");
+        const dependent = after.find(shape => shape.name === "After");
+        if (measured?.kind !== "point" || dependent?.kind !== "point") throw Error("Missing completed distance points");
+        expect(measured.x).toBeCloseTo(expected, 8);
+        expect(measured.y).toBe(11);
+        expect(dependent.x).toBeCloseTo(expected + 2, 8);
+        expect(dependent.y).toBe(14);
+      } else {
+        expect(after.find(shape => shape.name === "Measured")).toMatchObject(point);
+        expect(after.find(shape => shape.name === "After")).toMatchObject({ x: point.x + 2, y: point.y + 3 });
+      }
+      expect(after.filter(shape => shape.name !== "Measured" && shape.name !== "After")).toEqual(before);
+      const finalFormal = formal();
+      if (!isLastGoodDslDocument(finalFormal)) throw Error("Expected final formal output");
+      expect(await evaluate(finalFormal)).toEqual(example ? before.filter(shape => shape.name === "Independent") : after);
+      await undo();
+      expect(doc.getText()).toBe(source);
+    });
+  });
+
+  it.each([
+    ...([false, true] as const).flatMap(example => [
+      "both operands", "both axes", "composite", "nonliteral axis", "unknown point", "foreign point",
+      "path endpoint", "cyclic point", "other marker", "third Group", "condition", "without saved import"
+    ].map(mode => ({ example, mode }))),
+    { example: true, mode: "without local Module" },
+    { example: false, mode: "Module body" }
+  ])("#2628 rejects a coordinate distance in example=$example ($mode)", async ({ example, mode }) => {
+    const expression = mode === "both operands" ? "distance(<?>, <?>)" :
+      mode === "composite" ? "distance(<?>, A) + 1" :
+        `distance(<?>, ${mode === "unknown point" ? "Missing" : mode === "foreign point" ? "Other::Foreign" :
+          mode === "path endpoint" ? "Rail#start" : mode === "cyclic point" ? "After" : "A"})`;
+    const y = mode === "both axes" ? "distance(A, <?>)" : mode === "nonliteral axis" ? "2 + 3" : "11";
+    const depth = mode === "third Group" ? 3 : 1;
+    const source = [
+      "nui 1", ...(mode === "without saved import" ? [] : ['import "./lib.nui" as lib', "instance Saved = lib::Mark()"]),
+      ...(example && mode !== "without local Module" ? ["module Unused() {", "point Local = coordinate(x:64,y:19)", "}"] : []),
+      ...(example ? ["example {"] : mode === "Module body" ? ["module Owner() {"] : []),
+      "group Other {", "point Foreign = coordinate(x:80,y:12)", "}",
+      ...(mode === "condition" ? ["if (true) {"] : []),
+      ...Array.from({ length: depth }, (_, i) => `group G${i} {`),
+      "point A = coordinate(x:3,y:4)", "point B = coordinate(x:6,y:8)", "line Rail = segment(start:A,end:B)",
+      `point Measured = coordinate(x: ${expression}, y: ${y})`,
+      "point After = offset(from:Measured,dx:2,dy:3)",
+      ...(mode === "other marker" ? ["point Also = offset(from:<?>,dx:1,dy:1)"] : []),
+      ...Array.from({ length: depth + Number(mode === "condition") }, () => "}"),
+      ...(example || mode === "Module body" ? ["}"] : []), ...(mode === "Module body" ? ["example {", "instance Trial = Owner()", "}"] : []), ""
+    ].join("\n");
     await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
       expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
       await run();

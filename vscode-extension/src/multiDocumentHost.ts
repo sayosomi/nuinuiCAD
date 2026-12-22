@@ -2,7 +2,7 @@ import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
 import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable, sharedTextAnchorSlotFor } from "../../src/vscode/referencePickSharedTextAnchor";
 import { atan2Degrees360, isUnassignedScalarGeometryName, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
-import { completedExampleCoordinateAngle, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryExamplePickOwnerForReference, ordinaryExamplePickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
+import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
   canvasShapeSourceFor, pruneCanvasShapeHistory, reconcileCanvasErrorShapes,
@@ -2154,9 +2154,9 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
-    const ordinaryExample = ordinaryExamplePickSlotFor(compiled, target);
-    const examplePointId = ordinaryExample && ordinaryExamplePickOwnerForReference(compiled, target, edit.replacement);
-    if (ordinaryExample && !examplePointId) return false;
+    const ordinaryScoped = ordinaryScopedPickSlotFor(compiled, target);
+    const scopedPointId = ordinaryScoped && ordinaryScopedPickOwnerForReference(compiled, target, edit.replacement);
+    if (ordinaryScoped && !scopedPointId) return false;
     const beforeDraft = compiled.unassignedReferenceDraft;
     const sharedTextSlot = sharedTextAnchorSlotFor(compiled, target);
     const sharedPoint = sharedTextSlot ? sharedTextAnchorPointOwner(compiled, target, edit.replacement) : null;
@@ -2192,7 +2192,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.examplePathDistance, slot.exampleDistance, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.examplePathDistance, slot.exampleDistance, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2331,7 +2331,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
       for (const owner of moduleOwners) releasedElements.add(owner.id);
-      if ((authoredExampleId || proveReleasedDrawables || releasesModuleMovement || beforeDraft.savedRootAnglePoints ||
+      if ((authoredExampleId || openingSlot?.coordinateDistanceFixedPointId || proveReleasedDrawables || releasesModuleMovement || beforeDraft.savedRootAnglePoints ||
           beforeDraft.moduleAnglePointOwners || lengthClosure) && statement.kind === "element" && statement.type !== null &&
           !isContainerElementType(statement.type) && !elementTypesWithoutOwnDrawableGeometry.has(statement.type)) {
         // The affected authored drawable must have an exact execution owner.
@@ -2458,18 +2458,20 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       completed.unassignedReferenceDraft?.moduleLengthClosure?.readerBindingId;
     const completingScalarGeometry = pendingScalarGeometry && pendingScalarGeometry !== remainingScalarGeometry
       ? pendingScalarGeometry : undefined;
-    const coordinateReceiver = ordinaryExample?.structuredSlot?.field === "coordinateReceiver";
-    const receiverCoordinate = coordinateReceiver && examplePointId
-      ? completedExampleCoordinateReceiver(execution, target.sourceAnchor.statementId, examplePointId, ordinaryExample.label, ordinaryExample.coordinateReceiverProperty)
+    const coordinateReceiver = ordinaryScoped?.structuredSlot?.field === "coordinateReceiver";
+    const receiverCoordinate = coordinateReceiver && scopedPointId
+      ? completedExampleCoordinateReceiver(execution, target.sourceAnchor.statementId, scopedPointId, ordinaryScoped.label, ordinaryScoped.coordinateReceiverProperty)
       : undefined;
     if (coordinateReceiver && !receiverCoordinate) return false;
-    const coordinateAngle = ordinaryExample?.structuredSlot?.field === "coordinateAngle";
-    const angleCoordinate = coordinateAngle && examplePointId && ordinaryExample.coordinateAngleFixedPointId
-      ? completedExampleCoordinateAngle(execution, target.sourceAnchor.statementId, examplePointId,
-        ordinaryExample.label, ordinaryExample.structuredSlot!.index, ordinaryExample.coordinateAngleFixedPointId)
+    const coordinateBuiltin = ordinaryScoped?.structuredSlot?.field === "coordinateAngle" ? "angle" :
+      ordinaryScoped?.structuredSlot?.field === "coordinateDistance" ? "distance" : undefined;
+    const fixedPointId = ordinaryScoped?.coordinateAngleFixedPointId ?? ordinaryScoped?.coordinateDistanceFixedPointId;
+    const measuredCoordinate = coordinateBuiltin && scopedPointId && fixedPointId && ordinaryScoped
+      ? completedCoordinateMeasurement(execution, target.sourceAnchor.statementId, scopedPointId,
+        ordinaryScoped.label, ordinaryScoped.structuredSlot!.index, fixedPointId, coordinateBuiltin)
       : undefined;
-    if (coordinateAngle && !angleCoordinate) return false;
-    const completingCoordinate = receiverCoordinate?.receiverId ?? angleCoordinate?.receiverId ?? (beforeDraft.missingScalarGeometryCoordinateId &&
+    if (coordinateBuiltin && !measuredCoordinate) return false;
+    const completingCoordinate = receiverCoordinate?.receiverId ?? measuredCoordinate?.receiverId ?? (beforeDraft.missingScalarGeometryCoordinateId &&
       (!bindingOwner || bindingOwner === target.sourceAnchor.statementId) &&
       beforeDraft.missingScalarGeometryCoordinateId !== completed.unassignedReferenceDraft?.missingScalarGeometryCoordinateId
       ? beforeDraft.missingScalarGeometryCoordinateId : undefined);
@@ -2573,16 +2575,24 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
               point[axis] !== selected[propertyKey] || point[fixedAxis] !== fixed) return false;
         }
       }
-      if (angleCoordinate) {
-        const from = evaluated.computedGeometry.get(angleCoordinate.fromId);
-        const to = evaluated.computedGeometry.get(angleCoordinate.toId);
-        const point = evaluated.computedGeometry.get(angleCoordinate.receiverId);
+      if (measuredCoordinate) {
+        const from = evaluated.computedGeometry.get(measuredCoordinate.fromId);
+        const to = evaluated.computedGeometry.get(measuredCoordinate.toId);
+        const point = evaluated.computedGeometry.get(measuredCoordinate.receiverId);
         if (from?.kind !== "point" || to?.kind !== "point" || point?.kind !== "point" ||
             ![from.x, from.y, to.x, to.y].every(Number.isFinite) ||
-            point[angleCoordinate.fixedAxis] !== angleCoordinate.fixed) return false;
-        const angle = atan2Degrees360(to.y - from.y, to.x - from.x);
-        const difference = Math.abs(point[angleCoordinate.axis] - angle);
-        if (!Number.isFinite(difference) || difference > 1e-10) return false;
+            point[measuredCoordinate.fixedAxis] !== measuredCoordinate.fixed) return false;
+        const value = coordinateBuiltin === "distance" ? Math.hypot(to.x - from.x, to.y - from.y) :
+          atan2Degrees360(to.y - from.y, to.x - from.x);
+        const difference = Math.abs(point[measuredCoordinate.axis] - value);
+        // The Rust and JavaScript hypot implementations can differ by a few
+        // representable steps. A fixed decimal bound would reject a correct
+        // large distance while permitting much larger relative errors at small
+        // scales. Retain the established absolute bound for angle.
+        const tolerance = coordinateBuiltin === "distance"
+          ? value === 0 ? 0 : Math.max(Number.MIN_VALUE, Math.abs(value) * Number.EPSILON * 4)
+          : 1e-10;
+        if (!Number.isFinite(difference) || difference > tolerance) return false;
       }
       const exact = () => current.isCurrent() && valid();
       return Boolean(enabled && observed &&
