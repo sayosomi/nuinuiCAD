@@ -27,7 +27,7 @@ export type VscodeReferencePickGraphSnapshot = {
   /** Recovery frame scoped to this exact Pick request, never an ordinary Canvas frame. */
   terminalFrame?: ReferencePickFrame;
   /** Exact pre-effect geometry while picking an unfinished root stage header. */
-  stageHeaderFrame?: ReferencePickFrame;
+  stageHeaderFrame?: ReferencePickFrame & { savedStage?: { ownerStatementId: string; scopeId: string; exampleInstanceId?: string } };
 };
 
 export type VscodeReferencePickGraphContext = {
@@ -54,7 +54,7 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
     semantic.compiled.graphUnassignedReferenceTargets ? referencePickDraftExecutionFor(semantic.compiled, request.targetProof) : undefined;
   const stageHeader = Boolean(draft && request.targetProof &&
     rootStageSlotForPick(semantic.compiled, request.targetProof)?.phase === "stageHeader");
-  if (stageHeader && (!phaseRuntime?.unassignedReferenceDraft || !phaseRuntime.rootOnly || !phaseRuntime.evaluationOnly ||
+  if (stageHeader && (!phaseRuntime?.unassignedReferenceDraft || (!phaseRuntime.rootOnly && !semantic.compiled.unassignedReferenceDraft?.rootStagePhase?.savedStage) || !phaseRuntime.evaluationOnly ||
       phaseRuntime.rootDocumentId !== semantic.rootDocumentId || phaseRuntime.graphRevision !== semantic.graphRevision ||
       phaseRuntime.rootSourceRevision !== semantic.sourceRevision)) return null;
   if (draft && evaluation.errors.length) return null;
@@ -91,7 +91,14 @@ export const projectReferencePickGraphSnapshot = ({ request, semantic, evaluatio
     source, session: { ...session, snapshot }, result: { ...started.result, snapshot },
     ...(terminal && candidate ? { terminalFrame: { candidate, runtime: terminal.runtime, evaluation: evaluationResultToPayload(evaluation) } } : {}),
     ...(phaseRuntime && headerCandidate ? {
-      stageHeaderFrame: { candidate: headerCandidate, runtime: phaseRuntime, evaluation: evaluationResultToPayload(evaluation) }
+      stageHeaderFrame: { candidate: headerCandidate, runtime: phaseRuntime, evaluation: evaluationResultToPayload(evaluation),
+      ...(semantic.compiled.unassignedReferenceDraft?.rootStagePhase?.savedStage ? {
+        savedStage: {
+          ownerStatementId: semantic.compiled.unassignedReferenceDraft.rootStagePhase.ownerStatementId,
+          scopeId: semantic.compiled.unassignedReferenceDraft.rootStagePhase.savedStage.scopeId,
+          exampleInstanceId: semantic.compiled.unassignedReferenceDraft.rootStagePhase.savedStage.exampleInstanceId
+        }
+      } : {}) }
     } : {})
   };
 };
@@ -127,13 +134,26 @@ export const referencePickGraphFreshness = (
       ? "ready" : "stale";
   }
   if (snapshot.stageHeaderFrame) {
-    const { candidate, runtime } = snapshot.stageHeaderFrame;
+    const { candidate, runtime, savedStage } = snapshot.stageHeaderFrame;
+    const origins = new Map(runtime.modulePresentation.origins.map(origin => [origin.runtimeElementId, origin]));
+    const sameSavedStage = savedStage &&
+      savedStage.ownerStatementId === snapshot.session.target?.sourceAnchor.statementId &&
+      savedStage.scopeId === snapshot.session.target?.sourceAnchor.scopeId &&
+      snapshot.session.candidates.length > 0 &&
+      snapshot.session.candidates.every(candidate => {
+        const origin = origins.get(candidate.elementId);
+        return savedStage.exampleInstanceId
+          ? origin?.kind === "moduleBody" && origin.sourceDocumentId === graph.rootDocumentId &&
+            origin.instancePath.length === 1 && origin.instancePath[0] === savedStage.exampleInstanceId &&
+            origin.runtimeInstancePath?.length === 1 && origin.runtimeInstancePath[0] === savedStage.exampleInstanceId
+          : !origin;
+      });
     if (request.mode === "browse" || request.targetProof?.oldText !== "<?>" ||
         request.targetProof?.syntax !== "transformationTarget" || !(
           (request.targetProof.role === "endpoint" && request.targetProof.expectedGeometryInterface === "point") ||
           (request.targetProof.role === "geometry" && request.targetProof.expectedGeometryInterface === "path")) ||
         snapshot.result.snapshot.origin !== "pinned" || !snapshot.result.snapshot.matchesCurrentSource ||
-        !runtime.unassignedReferenceDraft || !runtime.rootOnly || !runtime.evaluationOnly ||
+        !runtime.unassignedReferenceDraft || (!runtime.rootOnly && !sameSavedStage) || !runtime.evaluationOnly ||
         runtime.rootDocumentId !== graph.rootDocumentId || runtime.graphRevision !== graph.graphRevision ||
         runtime.rootSourceRevision !== graph.sourceRevision || candidate.sourceRevision !== graph.sourceRevision ||
         candidate.sourceText !== normalizedSource || snapshot.stageHeaderFrame.evaluation.errors.length) return "stale";

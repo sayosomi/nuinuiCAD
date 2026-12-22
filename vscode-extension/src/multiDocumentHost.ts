@@ -1,7 +1,7 @@
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
 import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable, sharedTextAnchorSlotFor } from "../../src/vscode/referencePickSharedTextAnchor";
-import { atan2Degrees360, isUnassignedScalarGeometryName, resolveSourceLexicalPath } from "@nuinuicad/nui-language";
+import { atan2Degrees360, isUnassignedScalarGeometryName, resolveSourceLexicalPath, parseDslAuthoredTransformationTarget, parseDslSourceReference } from "@nuinuicad/nui-language";
 import { completedCoordinateMeasurement, completedExampleCoordinateReceiver, hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, ordinaryScopedPickSlotFor, rootStageSlotForPick, referencePickDraftExampleOccurrenceMatches } from "../../src/vscode/referencePickDraftExecution";
 import { canvasExampleTailCopyLeaf, canvasLocalExampleTailPublicLineCopyLeaf, canvasModuleDefinitionReferenceCopyLeaf } from "../../src/vscode/canvasReferenceCopy";
 import {
@@ -2230,6 +2230,70 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     }
     const execution = completed.unassignedReferenceDraft?.compiled ?? completed;
     if (!isLastGoodDslDocument(execution)) return false;
+    const savedStageBefore = beforeDraft.rootStagePhase?.savedStage;
+    if (savedStageBefore) {
+      const phase = beforeDraft.rootStagePhase!, slot = phase.slots.find(s => s.range.from === edit.range.from && s.range.to === edit.range.to);
+      if (!slot || !evaluateFinalDraft) return false;
+      const parsed = parseDslSourceReference(edit.replacement);
+      const ref = (phase.construction === "edge" || phase.construction === "extend") && slot.phase === "stageHeader"
+        ? parseDslAuthoredTransformationTarget(edit.replacement) : parsed.kind === "valid" ? parsed.reference : null;
+      if (!ref || ref.path.absolute || ref.path.segments.length !== 1 || ref.occurrenceIndex !== null) return false;
+      const selected = resolveSourceLexicalPath(compiled.sourceLexicalNamespace!, target.sourceAnchor.statementIndex, ref.path);
+      if (selected.kind !== "resolved" || selected.declaration.kind !== "geometry") return false;
+      const selectedId = selected.declaration.statementId;
+      const expectedTargets = new Map(savedStageBefore.fixedTargets), expectedPoints = new Map(savedStageBefore.fixedPoints);
+      if (slot.phase === "stageHeader") {
+        if (slot.stageOrdinal === undefined || !phase.targetOwnerIds.has(selectedId) || [...expectedTargets.values()].some(f => f.id === selectedId)) return false;
+        const endpoint = ref.property ?? undefined;
+        if ((phase.construction === "edge" || phase.construction === "extend") ? (endpoint !== "start" && endpoint !== "end") : endpoint !== undefined) return false;
+        expectedTargets.set(slot.stageOrdinal, { id: selectedId, ...(endpoint === "start" || endpoint === "end" ? { endpoint } : {}) });
+      } else {
+        if (ref.property !== null || !phase.pointOwnerIds.has(selectedId)) return false;
+        expectedPoints.set(slot.label, selectedId);
+      }
+      const keys = (m: ReadonlyMap<string | number, unknown>) => JSON.stringify([...m].sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+      const preparedFor = (c: LastGoodDslDocument) => prepareRustEvaluation(c.document.elements, buildEvaluationOptions({ compiledDocument: c, evaluationLimitIndex: c.document.evaluationLimitIndex }));
+      if (remaining.length) {
+        const newPhase = completed.unassignedReferenceDraft?.rootStagePhase, nextProof = newPhase?.savedStage;
+        if (!newPhase || !nextProof || newPhase.ownerStatementId !== phase.ownerStatementId || newPhase.construction !== phase.construction ||
+          newPhase.directGroupStatementId !== phase.directGroupStatementId || nextProof.exampleStatementId !== savedStageBefore.exampleStatementId || nextProof.scopeId !== savedStageBefore.scopeId || nextProof.moduleId !== savedStageBefore.moduleId || nextProof.exampleInstanceId !== savedStageBefore.exampleInstanceId ||
+          keys(expectedTargets) !== keys(nextProof.fixedTargets) || keys(expectedPoints) !== keys(nextProof.fixedPoints) ||
+          ![...newPhase.targetOwnerIds].every(id => phase.targetOwnerIds.has(id)) || newPhase.targetOwnerIds.size !== phase.targetOwnerIds.size ||
+          ![...nextProof.potential].every(id => savedStageBefore.potential.has(id)) ||
+          ![...nextProof.affected].every(id => savedStageBefore.affected.has(id))) return false;
+        if (!isLastGoodDslDocument(phase.headerCandidate) || !isLastGoodDslDocument(newPhase.headerCandidate) || !isLastGoodDslDocument(beforeDraft.compiled)) return false;
+        if (execution.moduleRuntimeContext?.graph.dependencyFingerprints !== next.dependencyFingerprints ||
+          newPhase.headerCandidate.moduleRuntimeContext?.graph.dependencyFingerprints !== next.dependencyFingerprints) return false;
+        try {
+          const headers = [preparedFor(phase.headerCandidate), preparedFor(newPhase.headerCandidate), preparedFor(beforeDraft.compiled), preparedFor(execution)];
+          if (headers.some(p => !p.rustEligible)) return false;
+          const [oldHeader, newHeader, oldFrame, newFrame] = await Promise.all(headers.map(p => evaluateFinalDraft(p)));
+          if ([oldHeader, newHeader, oldFrame, newFrame].some(ev => ev.errors.length || ev.geometryValueErrors?.length)) return false;
+          const stable = (old: EvaluationResult, after: EvaluationResult) => [...old.computedGeometry].every(([id, g]) => JSON.stringify(after.computedGeometry.get(id)) === JSON.stringify(g));
+          if (!stable(oldHeader!, newHeader!) || !stable(oldFrame!, newFrame!)) return false;
+          const exact = () => current.isCurrent() && valid();
+          return exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
+        } catch { return false; }
+      }
+      const recipes = execution.runtimeTransformationRecipes ?? execution.transformationRecipes ?? [];
+      const recipe = recipes.find(r => r.sourceStatementId === phase.ownerStatementId);
+      if (recipes.length !== 1 || !recipe || recipe.construction !== phase.construction || recipe.targets.length !== expectedTargets.size ||
+        (savedStageBefore.exampleInstanceId
+          ? recipe.runtimeInstancePath?.length !== 1 || recipe.runtimeInstancePath[0] !== savedStageBefore.exampleInstanceId
+          : Boolean(recipe.runtimeInstancePath?.length))) return false;
+      const ownerId = (id: ElementId) => {
+        if (savedStageBefore.moduleId) {
+          const o = sourceOwnerForRuntimeElementId(execution, id)?.origin;
+          return o?.kind === "moduleBody" && o.sourceDocumentId === next.rootDocumentId && o.moduleDefinitionIdentity?.documentId === next.rootDocumentId && o.moduleDefinitionIdentity.localIdentity === savedStageBefore.moduleId && o.instancePath.length === 1 && o.instancePath[0] === savedStageBefore.exampleInstanceId && o.runtimeInstancePath?.length === 1 && o.runtimeInstancePath[0] === savedStageBefore.exampleInstanceId ? o.sourceStatementId : undefined;
+        }
+        const i = execution.statementMap.byElementId.get(id)?.statementIndex;
+        return i === undefined ? undefined : execution.statementMap.statementIdByStatementIndex?.get(i);
+      };
+      if (recipe.targets.some((operand, i) => !expectedTargets.has(i) || ownerId(operand.ownerId) !== expectedTargets.get(i)!.id || operand.endpointKey !== expectedTargets.get(i)!.endpoint)) return false;
+      const op = recipe.operation, inputs = op.kind === "move" ? [["from", op.startPoint], ["to", op.endPoint]] : op.kind === "mirrorMove" ? [["axis1", op.axisPoint1], ["axis2", op.axisPoint2]] : op.kind === "extend" ? [["to", op.point]] : [];
+      if (inputs.length !== expectedPoints.size || inputs.some(([label, input]) => typeof label !== "string" || !input || typeof input === "string" || input.mode !== "reference" || ownerId(input.pointId) !== expectedPoints.get(label))) return false;
+    }
+
     if (sharedTextSlot && sharedPoint) {
       const calls = sharedTextSlot.exampleInstanceIds;
       const preview = beforeDraft.compiled;
@@ -2417,6 +2481,14 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     const recipe = moduleStage ? moduleStageRecipes[0] : recipes[0];
     const operation = recipe?.operation;
     const stableIdFor = (id: ElementId) => {
+      if (savedStageBefore?.moduleId) {
+        const origin = sourceOwnerForRuntimeElementId(execution, id)?.origin;
+        if (origin?.kind === "moduleBody" && origin.sourceDocumentId === next.rootDocumentId &&
+          origin.moduleDefinitionIdentity?.documentId === next.rootDocumentId && origin.moduleDefinitionIdentity.localIdentity === savedStageBefore.moduleId && origin.instancePath.length === 1 &&
+          origin.instancePath[0] === savedStageBefore.exampleInstanceId && origin.runtimeInstancePath?.length === 1 &&
+          origin.runtimeInstancePath[0] === savedStageBefore.exampleInstanceId) return origin.sourceStatementId;
+        return undefined;
+      }
       const index = execution.statementMap.byElementId.get(id)?.statementIndex;
       return index === undefined ? undefined : execution.statementMap.statementIdByStatementIndex?.get(index);
     };
@@ -2427,7 +2499,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
         : operation?.kind === "mirrorMove" ? [operation.axisPoint1, operation.axisPoint2] : [];
     if (stagePhase) {
       const authored = recipe && execution.statements[recipe.sourceStatementIndex];
-      const completedGroupIndex = authored?.enclosing?.statementIndex;
+      const completedGroupIndex = savedStageBefore && ["moduleDefinition","example"].includes(execution.statements[authored?.enclosing?.statementIndex ?? -1]?.kind??"") ? undefined : authored?.enclosing?.statementIndex;
       const completedGroupId = completedGroupIndex === undefined ? undefined
         : execution.statementMap.statementIdByStatementIndex?.get(completedGroupIndex);
       let exampleAncestor = authored?.enclosing;
@@ -2541,6 +2613,35 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!prepared.rustEligible) return false;
     try {
       const evaluated = await evaluateFinalDraft(prepared);
+      if (savedStageBefore && stagePhase) {
+        const header = stagePhase.headerCandidate;
+        const preview = beforeDraft.compiled;
+        if (!isLastGoodDslDocument(header) || !isLastGoodDslDocument(preview) ||
+            header.moduleRuntimeContext?.graph.dependencyFingerprints !== graph.dependencyFingerprints ||
+            preview.moduleRuntimeContext?.graph.dependencyFingerprints !== graph.dependencyFingerprints) return false;
+        const preparePrevious = (compiled: LastGoodDslDocument) => prepareRustEvaluation(
+          compiled.document.elements, buildEvaluationOptions({
+            compiledDocument: compiled, evaluationLimitIndex: compiled.document.evaluationLimitIndex
+          }));
+        const inputs = [preparePrevious(header), preparePrevious(preview)];
+        if (inputs.some(input => !input.rustEligible)) return false;
+        const [beforeHeader, beforePreview] = await Promise.all(inputs.map(input => evaluateFinalDraft(input)));
+        if (!beforeHeader || !beforePreview || !current.isCurrent() || !valid() ||
+            beforeHeader.errors.length || beforeHeader.geometryValueErrors?.length ||
+            beforePreview.errors.length || beforePreview.geometryValueErrors?.length) return false;
+        // Compare the pre-write operands with the actual evaluated header, not
+        // merely with a finite value from this completion's Rust response.
+        if (!recipe || recipe.targets.some(target => !isDeepStrictEqual(
+          beforeHeader.computedGeometry.get(target.ownerId), evaluated.preMutationGeometry?.get(target.ownerId)
+        )) || stageInputs.some(input => input.mode !== "reference" || !isDeepStrictEqual(
+          beforeHeader.computedGeometry.get(input.pointId), evaluated.computedGeometry.get(input.pointId)
+        ))) return false;
+        for (const [id, geometry] of beforePreview.computedGeometry) {
+          const owner = sourceOwnerForRuntimeElementId(preview, id);
+          if (owner && savedStageBefore.potential.has(owner.sourceStatementId)) continue;
+          if (!isDeepStrictEqual(geometry, evaluated.computedGeometry.get(id))) return false;
+        }
+      }
       if (stagePhase || moduleStage) {
         const hasFinitePosition = (point: {x: number; y: number}) => Number.isFinite(point.x) && Number.isFinite(point.y);
         if (!recipe?.stageName || evaluated.errors.length || evaluated.geometryValueErrors?.length ||
@@ -2562,9 +2663,13 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             const key = owner.endpointKey;
             if (!key || (edgeEndpoint && !same(edgeEndpoint, stage[key])) ||
                 !same(stage[key === "end" ? "start" : "end"], base[key === "end" ? "start" : "end"])) return false;
+            if (savedStageBefore) {
+              const dx = base.end.x - base.start.x, dy = base.end.y - base.start.y, len = Math.hypot(dx, dy);
+              if (!len || Math.abs((stage[key].x - base.start.x) * dy - (stage[key].y - base.start.y) * dx) / len > 1e-7) return false;
+            }
             edgeEndpoint = stage[key];
           }
-          if (moduleStage && (operation?.kind === "move" || operation?.kind === "mirrorMove")) {
+          if ((moduleStage || savedStageBefore) && (operation?.kind === "move" || operation?.kind === "mirrorMove")) {
             const positions = stageInputs.map(input =>
               input.mode === "reference" ? evaluated.computedGeometry.get(input.pointId) : undefined);
             const [first, second] = positions;
