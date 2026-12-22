@@ -24,7 +24,7 @@ import { sourceTestPanel, sourceTestPosition } from "./sourceEditorTestFixture";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, inject, it, onTestFailed, onTestFinished, vi, type Mock } from "vitest";
+import { afterEach, aroundEach, describe, expect, inject, it, onTestFailed, onTestFinished, vi, type Mock } from "vitest";
 import { AutomationDocument, compileFreshCanonicalText, isLastGoodDslDocument, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import {
   compileDslDocument,
@@ -207,7 +207,7 @@ const testUri = vi.hoisted(() => (value: string, fsPath: string, scheme: string)
 }));
 
 const mocks = vi.hoisted(() => ({
-  writeReferenceClipboard: vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined),
+  writeReferenceClipboard: vi.fn<(text: string) => Promise<void>>(async () => undefined),
   activeTextEditor: null as TestEditor | null,
   displayLanguage: "en",
   windowFocused: true,
@@ -1728,6 +1728,18 @@ afterEach(() => {
   extractModuleHosts.hosts.length = 0;
   observationInstrumentation.diagnosticCallSites.length = 0;
   observationInstrumentation.languageSessions.length = 0;
+});
+
+// Vitest retains dynamically created mocks for the lifetime of this file.
+// Release transport histories and per-fixture implementations after the
+// assertions and onTestFinished/onTestFailed callbacks read their evidence.
+aroundEach(async (run) => {
+  try {
+    await run();
+  } finally {
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+  }
 });
 
 describe("VS Code production document lifecycle", () => {
