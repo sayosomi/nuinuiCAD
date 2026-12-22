@@ -1,3 +1,5 @@
+import { lockedBezierStartLengthCandidateMatches, prepareLockedBezierStartLengthCandidate } from "./lockedBezierStartLengthCandidate";
+import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel } from "../../src/vscode/lockedBezierStartLengthProtocol";
 import { showCanvasLayerDeclarationDefinition } from "./canvasLayerDeclarationDefinition";
 import { canvasLayerViewDefaults, sameCanvasLayerViewFrame, type VscodeCanvasLayerViewRestore } from "../../src/vscode/canvasLayerVisibilityProtocol";
 import {
@@ -4136,8 +4138,9 @@ export const activate = (
     session: DocumentSession,
     message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>,
     placement: ReturnType<typeof captureHiddenDragPlacement>,
-    attempt: DragAttempt | undefined
-  ): Promise<void> => {
+    attempt: DragAttempt | undefined,
+    candidateIsCurrent?: () => boolean
+  ): Promise<boolean | void> => {
     const document = session.document;
     const documentUri = document.uri.toString();
     const sourceText = document.getText();
@@ -4153,7 +4156,7 @@ export const activate = (
     };
     const nativeTimeline = nativeReleaseHostTimelines.get(session);
     const canvasSessionAndDocumentAreCurrent = (): boolean =>
-      !canvasSourceHandoffSession && sessions.get(session.documentUri, "canvas") === session &&
+      (!candidateIsCurrent || candidateIsCurrent()) && !canvasSourceHandoffSession && sessions.get(session.documentUri, "canvas") === session &&
       session.document === document &&
       session.documentUri === documentUri &&
       document.uri.toString() === documentUri &&
@@ -4163,7 +4166,7 @@ export const activate = (
 
     if (
       !canvasSessionAndDocumentAreCurrent() ||
-      (drag !== undefined && (!dragIsCurrent() || typeof message.operationId !== "number" || !Number.isSafeInteger(message.operationId) ||
+      (drag !== undefined && (!dragIsCurrent() || (!candidateIsCurrent && (typeof message.operationId !== "number" || !Number.isSafeInteger(message.operationId))) ||
         message.mutationKind !== "model-patch" || message.hostDocumentUri !== session.hostDocumentUri ||
         message.coordinatePointConversionRequestId !== undefined || !vscode.workspace.textDocuments.includes(document))) ||
       (message.hostDocumentUri !== undefined && message.hostDocumentUri !== session.hostDocumentUri) ||
@@ -4305,6 +4308,7 @@ export const activate = (
       reject();
       return;
     }
+    if (candidateIsCurrent && !canvasSessionAndDocumentAreCurrent()) { reject(); return; }
     let appliedVersion: number | undefined;
     const observeAppliedSource = (changed: vscode.TextDocument) => {
       if (appliedVersion === undefined && changed === document &&
@@ -4360,12 +4364,13 @@ export const activate = (
         return;
       }
       postCanvasCommitResult(session, message, "accepted", appliedVersion);
+      return true;
     } catch {
       reject("canvas.dragSourceEdit");
     }
   };
 
-  const applyCanvasCommit = async (session: DocumentSession, message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>) => {
+  const applyCanvasCommit = async (session: DocumentSession, message: Extract<VscodeToExtensionMessage, { type: "canvasCommit" }>, candidateIsCurrent?: () => boolean) => {
     const attempt: DragAttempt | undefined = message.dragOrigin ? {} : undefined;
     if (attempt) currentDragAttempts.set(session, attempt);
     else currentDragAttempts.delete(session);
@@ -4373,7 +4378,7 @@ export const activate = (
     if (placement) hiddenDragObservers.add(placement);
     canvasCommitsInFlight.set(session, (canvasCommitsInFlight.get(session) ?? 0) + 1);
     try {
-      await applyCanvasCommitWithPlacement(session, message, placement, attempt);
+      return await applyCanvasCommitWithPlacement(session, message, placement, attempt, candidateIsCurrent);
     } finally {
       const remaining = (canvasCommitsInFlight.get(session) ?? 1) - 1;
       if (remaining > 0) canvasCommitsInFlight.set(session, remaining);
@@ -4382,6 +4387,83 @@ export const activate = (
       attempt?.stopObservingSource?.();
       if (attempt && currentDragAttempts.get(session) === attempt) currentDragAttempts.delete(session);
     }
+  };
+
+  // Separate from graphDiagnosticRequest and formal Rust reuse. A late
+  // hypothetical result can never retire or replace real graph authority.
+  const lockedBezierGestures = new WeakMap<DocumentSession, { incarnationId: string; gestureId: number; requestId: number; retired: boolean }>();
+  const cancelLockedBezierGesture = (session: DocumentSession, message: LockedBezierStartLengthCancel) => {
+    if (sessions.get(session.documentUri, "canvas") !== session ||
+        !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId) ||
+        !Number.isSafeInteger(message.gestureId) || message.gestureId <= 0) return;
+    const active = lockedBezierGestures.get(session);
+    if (active?.incarnationId === message.incarnationId && message.gestureId < active.gestureId) return;
+    lockedBezierGestures.set(session, { incarnationId: message.incarnationId, gestureId: message.gestureId,
+      requestId: active?.gestureId === message.gestureId ? active.requestId : 0, retired: true });
+  };
+  const handleLockedBezierStartLengthRequest = async (session: DocumentSession, message: LockedBezierStartLengthRequest) => {
+    if (!message.frame || typeof message.elementId !== "string" || !message.elementId ||
+        !Number.isSafeInteger(message.gestureId) || message.gestureId <= 0 || !Number.isSafeInteger(message.requestId) || message.requestId <= 0 ||
+        (message.phase !== "preview" && message.phase !== "commit") ||
+        !Number.isFinite(message.dx) || !Number.isFinite(message.dy) ||
+        sessions.get(session.documentUri, "canvas") !== session ||
+        !surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId)) return;
+    const previous = lockedBezierGestures.get(session);
+    if (previous?.incarnationId === message.incarnationId && (message.gestureId < previous.gestureId ||
+        (message.gestureId === previous.gestureId && (previous.retired || message.requestId <= previous.requestId)))) return;
+    const active = { incarnationId: message.incarnationId, gestureId: message.gestureId, requestId: message.requestId, retired: false };
+    lockedBezierGestures.set(session, active);
+    const latest = () => lockedBezierGestures.get(session) === active && !active.retired &&
+      sessions.get(session.documentUri, "canvas") === session &&
+      surfaceFeedbackDiagnostics.isConfirmedIncarnation(session.surfaceFeedbackSession, message.incarnationId);
+    const reply = (result: { status: "candidate"; payload: EvaluationPayload } | { status: "rejected" | "committed" | "noop" }) => {
+      if (!latest()) return;
+      return session.panel.webview.postMessage({ type: "lockedBezierStartLengthResult", incarnationId: message.incarnationId,
+        gestureId: message.gestureId, requestId: message.requestId, ...result } satisfies ExtensionToVscodeMessage);
+    };
+    const reject = () => { void reply({ status: "rejected" }); if (latest()) active.retired = true; };
+    const document = session.document, rawSource = document.getText();
+    const host = activeVscodeMultiDocumentHost();
+    const state = host?.diagnosticsStateFor(document);
+    const publication = currentCanvasGraphRuntimePublicationFor(document, state);
+    const formal = session.graphDiagnosticRequest;
+    const frame = message.frame;
+    if (!host || state?.status !== "current" || state.owner !== "multi-document" ||
+        !publication || !formal?.copyResult || formal.publication !== publication || formal.id !== frame.evaluationRequestId ||
+        frame.documentVersion !== document.version || frame.graphRevision !== publication.graph.revision ||
+        frame.sourceRevision !== publication.graph.rootSource.sourceRevision || !state.snapshot.compiled || !isLastGoodDslDocument(state.snapshot.compiled)) { reject(); return; }
+    const snapshot = state.snapshot;
+    const compiled = state.snapshot.compiled;
+    let fence: (() => boolean) | null = null;
+    const current = () => latest() && session.document === document && document.version === frame.documentVersion &&
+      document.getText() === rawSource && vscode.window.state.focused && session.panel.visible &&
+      isOpenDocument(document) && session.graphDiagnosticRequest === formal &&
+      currentCanvasGraphRuntimePublicationFor(document) === publication && !!fence?.();
+    try {
+      fence = await host.verifySavedPickGraph(document, snapshot);
+      if (!current()) { reject(); return; }
+      const candidate = prepareLockedBezierStartLengthCandidate({ compiled, rawSource, graphRevision: frame.graphRevision,
+        formal: formal.copyResult.payload, elementId: message.elementId, dx: message.dx, dy: message.dy });
+      if (!candidate || !current()) { reject(); return; }
+      if (candidate.status === "noop") {
+        if (message.phase === "preview") await reply({ status: "candidate", payload: formal.copyResult.payload });
+        else { void reply({ status: "noop" }); active.retired = true; }
+        return;
+      }
+      const result = await rustProcessOwner.get().request(candidate.input) as EvaluationPayload;
+      if (!current() || result.errors.length || (result.geometryValueErrors?.length ?? 0) ||
+          !lockedBezierStartLengthCandidateMatches(candidate, result) || !await host.verifySavedPickGraph(document, snapshot) || !current()) { reject(); return; }
+      await reply({ status: "candidate", payload: result });
+      if (message.phase !== "commit") return;
+      if (!current()) { reject(); return; }
+      const applied = await applyCanvasCommit(session, { type: "canvasCommit", sourceText: candidate.sourceText,
+        expectedDocumentVersion: frame.documentVersion, hostDocumentUri: session.hostDocumentUri,
+        // Candidate receipt owns the dedicated acknowledgement, not an ordinary Webview edit ID.
+        dragOrigin: { incarnationId: message.incarnationId },
+        graphAuthority: { rootDocumentId: publication.graph.rootDocumentId, graphRevision: frame.graphRevision },
+        mutationKind: "model-patch", splices: candidate.splices }, current);
+      if (latest()) { void reply({ status: applied ? "committed" : "rejected" }); active.retired = true; }
+    } catch { reject(); }
   };
 
   type CanvasSourceHandoffResult = "handed-off" | "busy" | "unavailable" | "read-only" | "no-source-tab" | "failed";
@@ -5625,6 +5707,15 @@ export const activate = (
         // graph evaluation. Keep its Rust result for the next Copy proof.
         session.referenceCopy?.invalidate();
         publishCanvasLayerView(session, message.requestId);
+        return;
+      }
+
+      if (message.type === "lockedBezierStartLengthCancel") {
+        cancelLockedBezierGesture(session, message);
+        return;
+      }
+      if (message.type === "lockedBezierStartLengthRequest") {
+        await handleLockedBezierStartLengthRequest(session, message);
         return;
       }
 

@@ -1,7 +1,7 @@
 import type { NumericBindingRuntimeEntry } from "../geometry/numericBindingRuntime";
 import { canvasExampleCopyOccurrenceFor, type CanvasExampleCopyOccurrence } from "./canvasReferenceCopy";
 import { generatedCanvasReferenceRoots, type GeneratedCanvasReferenceRoot } from "../model/referencePickCandidates";
-import type { LastGoodDslDocument } from "@nuinuicad/nui-language/document";
+import { lockedBezierStartLengthSourceProof, type LastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import type { MultiDocumentImportGraph } from "@nuinuicad/nui-language/workspace";
 import { documentIdFromHost } from "@nuinuicad/nui-language/workspace";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
@@ -149,6 +149,8 @@ export type VscodeMultiDocumentCanvasRuntimeSnapshot = {
     sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
     /** Mirror owners with a proven direct caller in this exact root frame. */
     directExternalMirrorNavigationIds?: readonly ElementId[];
+    /** Host-proven current local authored expression/length sites. */
+    lockedBezierStartLengthIds?: readonly ElementId[];
   };
 };
 
@@ -181,6 +183,7 @@ export type VscodeMultiDocumentCanvasRuntimePresentation = {
   revealMaterialization?: ModuleMaterialization;
   sourceEditing?: VscodeMultiDocumentCanvasSourceEditingDocument;
   polarNumericBindings?: readonly NumericBindingRuntimeEntry[];
+  lockedBezierStartLengthIds?: ReadonlySet<ElementId>;
   savedDependencyCount?: number;
   generatedReferenceRoots?: ReadonlyMap<ElementId, GeneratedCanvasReferenceRoot>;
   sourceOwnership?: DuplicateSnapshotRuntimeSourceOwnership;
@@ -645,6 +648,9 @@ const projectCanvasRuntime = ({
       return target?.source.kind === "root-current" && target.source.documentId === graph.rootDocumentId
         ? [element.id] : [];
     }) : [];
+  const lockedBezierStartLengthIds = !evaluationOnly && !provenMissingSegmentEndpoints?.size && graph.dependencyFingerprints.size > 0
+    ? document.document.elements.filter(element => lockedBezierStartLengthSourceProof(document, element)).map(element => element.id)
+    : [];
   const generatedReferenceRoots = !evaluationOnly && !provenMissingSegmentEndpoints?.size
     ? [...generatedCanvasReferenceRoots(document)]
     : [];
@@ -716,6 +722,7 @@ const projectCanvasRuntime = ({
       ...(!evaluationOnly ? { sourceEditing: serializeSourceEditingDocument(document) } : {}),
       ...(generatedReferenceRoots.length ? { generatedReferenceRoots } : {}),
       sourceOwnership,
+      ...(lockedBezierStartLengthIds.length ? { lockedBezierStartLengthIds } : {}),
       ...(directExternalMirrorNavigationIds.length ? { directExternalMirrorNavigationIds } : {}),
       revealMaterialization: {
         executionStatements: materialization.executionStatements,
@@ -864,6 +871,9 @@ export const canvasRuntimePresentationFor = (
     rootSourceRevision: snapshot.rootSourceRevision,
     elements: snapshot.preparedRustEvaluation.input.elements,
     ...(!snapshot.evaluationOnly && polarNumericBindings?.length ? { polarNumericBindings } : {}),
+    ...(!snapshot.identityOnly && !snapshot.evaluationOnly && !snapshot.partialEvaluation &&
+        snapshot.modulePresentation.lockedBezierStartLengthIds?.length
+      ? { lockedBezierStartLengthIds: new Set(snapshot.modulePresentation.lockedBezierStartLengthIds) } : {}),
     ...(savedDependencyCount !== undefined ? { savedDependencyCount } : {}),
     evaluationLimitIndex: snapshot.preparedRustEvaluation.input.evaluationLimitIndex,
     layerSourceDocuments: [...snapshot.modulePresentation.layerSourceDocuments],
