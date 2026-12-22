@@ -18,7 +18,7 @@ export type UnassignedReferenceDraft = {
   compiled: CompiledDslDocument;
   excludedStatementIds: ReadonlySet<string>;
   rootStagePhase?: RootStageUnassignedPhase;
-  measurementSource?: import("./dslMeasurementDraftSource").ModuleMeasurementDraftSource;
+  measurementSource?: import("./dslMeasurementDraftSource").MeasurementDraftSource;
   moduleStagePoint?: import("./moduleStagePointUnassignedReferenceProjection").ModuleStagePointDraft;
   /** Authored binding retained for analysis only until its direct geometry operands are complete. */
   missingScalarGeometryOwnerStatementId?: string;
@@ -36,20 +36,25 @@ export type UnassignedReferenceDraft = {
 
 type Compile = (parsed: ParseDslResult, options: CompileDslDocumentOptions) => CompiledDslDocument;
 
-const edgeIdentity = (edge: TypedDependencyEdge, ids: ReadonlyMap<number, string>) =>
-  JSON.stringify([
+const edgeIdentity = (edge: TypedDependencyEdge, ids: ReadonlyMap<number, string>, stages?:ReadonlyMap<string,string>) => {
+  const from=edge.from.kind==="geometry-stage"&&stages?stages.get(edge.from.id):edge.from.id;
+  const to=edge.to.kind==="geometry-stage"&&stages?stages.get(edge.to.id):edge.to.id;
+  if(from===undefined||to===undefined)return null;
+  return JSON.stringify([
     edge.kind,
-    ids.get(edge.from.statementIndex), edge.from.kind, edge.from.id,
-    ids.get(edge.to.statementIndex), edge.to.kind, edge.to.id,
-    edge.span, edge.reason ?? null, edge.requiredness
+    ids.get(edge.from.statementIndex), edge.from.kind, from,
+    ids.get(edge.to.statementIndex), edge.to.kind, to,
+    edge.span, edge.reason ?? null, edge.requiredness, stages?edge.activation??null:null
   ]);
+};
 
 export const sameRetainedEdges = (
   before: readonly TypedDependencyEdge[],
   after: readonly TypedDependencyEdge[],
   oldIds: ReadonlyMap<number, string>,
   newIds: ReadonlyMap<number, string>,
-  excluded: ReadonlySet<string>
+  excluded: ReadonlySet<string>,
+  stageIdentity?: {before:ReadonlyMap<string,string>;after:ReadonlyMap<string,string>}
 ) => {
   const retained = new Map<string, number>();
   for (const edge of before) {
@@ -57,11 +62,13 @@ export const sameRetainedEdges = (
     const producer = oldIds.get(edge.to.statementIndex);
     if (consumer && excluded.has(consumer)) continue;
     if (producer && excluded.has(producer)) return false;
-    const key = edgeIdentity(edge, oldIds);
+    const key = edgeIdentity(edge, oldIds,stageIdentity?.before);
+    if(key===null)return false;
     retained.set(key, (retained.get(key) ?? 0) + 1);
   }
   for (const edge of after) {
-    const key = edgeIdentity(edge, newIds);
+    const key = edgeIdentity(edge, newIds,stageIdentity?.after);
+    if(key===null)return false;
     const count = retained.get(key);
     if (!count) return false;
     if (count === 1) retained.delete(key);

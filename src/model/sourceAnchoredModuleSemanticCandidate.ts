@@ -1,5 +1,5 @@
-import { formatDslReferencePath, sourceModuleBodyGeometryScope, resolveSourceLexicalPath, sourceNamespaceScopeIdForDeclaration } from "@nuinuicad/nui-language";
-import type { CompiledDslDocument, DslReferencePickTarget, DslReferencePickSourceAnchor, SourceLexicalNamespaceIndex } from "@nuinuicad/nui-language";
+import { formatDslReferencePath, sourceModuleBodyGeometryScope, resolveSourceLexicalPath, lexicalReferencePathToDeclaration } from "@nuinuicad/nui-language";
+import type { CompiledDslDocument, DslReferencePickTarget, DslReferencePickSourceAnchor } from "@nuinuicad/nui-language";
 import type { ModuleOrigin, ModuleMaterialization } from "@nuinuicad/nui-language";
 import type { ElementId } from "../types/geometry";
 import {
@@ -42,31 +42,6 @@ export const shadowedModuleLinePickScope = (
   return owner?.staticUse && scope?.kind === "group" && scope.parentId === owner.scopeId ? owner.scopeId : null;
 };
 
-const lexicalDeclarationPath = (
-  namespace: SourceLexicalNamespaceIndex,
-  useIndex: number,
-  statementId: string
-) => {
-  const declaration = namespace.allDeclarations.find((item) => item.statementId === statementId);
-  if (!declaration) return null;
-  const segments = [declaration.name];
-  const resolves = (absolute: boolean) => {
-    const lookup = resolveSourceLexicalPath(namespace, useIndex, { absolute, segments });
-    return lookup.kind === "resolved" && lookup.declaration.statementId === statementId;
-  };
-  let scopeId: string | null = declaration.scopeId;
-  while (scopeId !== null) {
-    if (resolves(false)) return { path: { absolute: false, segments }, declaration };
-    if (scopeId === namespace.scopeIndex.rootScopeId && resolves(true)) return { path: { absolute: true, segments }, declaration };
-    const scope = namespace.scopeIndex.scopes.get(scopeId);
-    if (!scope || (scope.kind !== "group" && scope.kind !== "extract")) break;
-    const owner = namespace.allDeclarations.find((item) => sourceNamespaceScopeIdForDeclaration(item) === scopeId);
-    if (!owner) break;
-    segments.unshift(owner.name);
-    scopeId = scope.parentId;
-  }
-  return null;
-};
 
 const proxyTargetOrigin = ({
   candidateOrigin,
@@ -169,7 +144,7 @@ export const sourceReferenceForRuntimeElementAtSourceAnchor = ({
   if (localDefinition === origin.moduleDefinitionStatementId &&
       (originDocumentId === undefined || originDocumentId === context.moduleRuntimeContext?.rootDocumentId)) {
     if (origin.sourceStatementId === target.statementId) return null;
-    const lexical = lexicalDeclarationPath(namespace, target.statementIndex, origin.sourceStatementId);
+    const lexical = lexicalReferencePathToDeclaration(namespace, target.statementIndex, origin.sourceStatementId);
     if (!lexical && shadowedLineScope === `module:${localDefinition}`) {
       const declaration = namespace.allDeclarations.find(item => item.statementId === origin.sourceStatementId);
       if (declaration?.scopeId !== shadowedLineScope || declaration.kind !== "geometry" ||

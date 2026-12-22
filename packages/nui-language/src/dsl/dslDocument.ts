@@ -116,7 +116,8 @@ import { projectGraphUnassignedReferenceDraft } from "./moduleUnassignedReferenc
 import { isSavedRootAngleMarkerOwner, projectScalarGeometryUnassignedReference } from "./dslAngleUnassignedReference";
 import { rootStageUnassignedDiagnostic, projectRootStageUnassignedReference } from "./dslRootStageUnassignedReference";
 import { projectModuleStagePointDraft } from "./moduleStagePointUnassignedReferenceProjection";
-import { exampleScalarDistanceSlotFor, resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
+import { measurementDraftSourceFor } from "./dslMeasurementDraftSource";
+import { resolveGraphUnassignedReferences, type GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
 import { isElementDslStatement, parseDsl, parseDslSnapshot, isTransformationAuthoringDiagnostic } from "./dslParser";
 import { modifierConstReference, modifierPublicColorReference, modifierStylePaintRead } from "./dslModifierAuthoring";
@@ -1196,7 +1197,8 @@ export const compileDslDocument = (
 const compileDslDocumentInternal = (
   source: string,
   options: CompileDslDocumentOptions,
-  unassignedGraphBindingOnly = false
+  unassignedGraphBindingOnly = false,
+  preferLegacyDocumentMeasurement = false
 ): CompiledDslDocument => {
   options = { ...options, stagedRootScalarReferenceRoles: true };
   const normalized = source.replace(/\r\n/g, "\n");
@@ -1256,6 +1258,13 @@ const compileDslDocumentInternal = (
         authored.statements[moduleStage.statementIndex]!.line)]
     };
   }
+  const wholeDocumentMeasurement = !preferLegacyDocumentMeasurement && !options.skipScalarGeometryUnassignedDraft && !unassignedGraphBindingOnly &&
+    options.sourcePurpose!=="formal-output" && options.moduleRuntimeContext &&
+    authored.statements.some((statement,index)=>{
+      if(statement.kind!=="typedDeclaration"||!statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))return false;
+      const proof=measurementDraftSourceFor(authored,options.moduleRuntimeContext!,index);
+      return !!proof&&!proof.definitionId;
+    });
   const markedCoordinate = authored.statements.findIndex(item => {
     if (item.kind !== "element" || item.construction !== "coordinate" || !item.attrs.some(attr =>
       (attr.key === "x" || attr.key === "y") && /^(?:angle|pathDistance)\s*\(/u.test(attr.value) &&
@@ -1267,35 +1276,39 @@ const compileDslDocumentInternal = (
     }
     return true;
   });
-  if (!options.skipScalarGeometryUnassignedDraft && (markedCoordinate >= 0 ||
-      options.sourcePurpose !== "formal-output" && authored.statements.some(item => item.kind === "typedDeclaration" &&
-        /^(?:angle|pathDistance)\s*\(/u.test(item.initializer) && item.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)))) {
-    // Only the audited saved-graph scalar owner may replace the direct-root
-    // analysis probe. Other marker types retain their existing behavior.
-    const savedContext = options.moduleRuntimeContext && options.moduleRuntimeContext.graph.nodes.size > 1 &&
-      authored.statements.some(isSavedRootAngleMarkerOwner) ? options.moduleRuntimeContext : undefined;
-    const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: savedContext,
-      skipScalarGeometryUnassignedDraft: true });
-    const draft = projectScalarGeometryUnassignedReference(authored, options, base,
-      (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed }));
-    if (draft) return {
-      ...base,
-      document: null,
-      statementMap: buildStatementMap(authored.statements, sourceLines.length,
-        new Map([...base.sourceElementsByStatementIndex].map(([index, element]) => [index, element.id])),
-        undefined, undefined, draft.ids),
-      moduleSemanticAnalysis: options.moduleRuntimeContext?.documentFor(options.moduleRuntimeContext.rootDocumentId)?.moduleSemanticAnalysis,
-      moduleRuntimeContext: options.moduleRuntimeContext,
-      graphUnassignedReferenceTargets: draft.targets,
-      unassignedReferenceDraft: draft.draft,
-      diagnostics: [...draft.targets].flatMap(([index, slots]) =>
-        slots.map(slot => rootStageUnassignedDiagnostic(slot, index, authored.statements[index]!.line)))
-    };
-    if (markedCoordinate >= 0) return { ...base, document: null, diagnostics: [...base.diagnostics, {
-      code: UNASSIGNED_GEOMETRY_REFERENCE_CODE, severity: "error", line: authored.statements[markedCoordinate]!.line,
-      column: 1, statementIndex: markedCoordinate, message: "座標式の幾何参照が未指定です。"
-    }] };
-  }
+  const legacyScalarDraft = ():CompiledDslDocument|undefined => {
+    if (!options.skipScalarGeometryUnassignedDraft && (markedCoordinate >= 0 ||
+        options.sourcePurpose !== "formal-output" && authored.statements.some(item => item.kind === "typedDeclaration" &&
+          /^(?:angle|pathDistance)\s*\(/u.test(item.initializer) && item.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)))) {
+      // Only the audited saved-graph scalar owner may replace the direct-root
+      // analysis probe. Other marker types retain their existing behavior.
+      const savedContext = options.moduleRuntimeContext && options.moduleRuntimeContext.graph.nodes.size > 1 &&
+        authored.statements.some(isSavedRootAngleMarkerOwner) ? options.moduleRuntimeContext : undefined;
+      const base = compileDslDocument(normalized, { ...options, preparsed: authored, moduleRuntimeContext: savedContext,
+        skipScalarGeometryUnassignedDraft: true });
+      const draft = projectScalarGeometryUnassignedReference(authored, options, base,
+        (preparsed, projected) => compileDslDocument(normalized, { ...projected, preparsed }));
+      if (draft) return {
+        ...base,
+        document: null,
+        statementMap: buildStatementMap(authored.statements, sourceLines.length,
+          new Map([...base.sourceElementsByStatementIndex].map(([index, element]) => [index, element.id])),
+          undefined, undefined, draft.ids),
+        moduleSemanticAnalysis: options.moduleRuntimeContext?.documentFor(options.moduleRuntimeContext.rootDocumentId)?.moduleSemanticAnalysis,
+        moduleRuntimeContext: options.moduleRuntimeContext,
+        graphUnassignedReferenceTargets: draft.targets,
+        unassignedReferenceDraft: draft.draft,
+        diagnostics: [...draft.targets].flatMap(([index, slots]) =>
+          slots.map(slot => rootStageUnassignedDiagnostic(slot, index, authored.statements[index]!.line)))
+      };
+      if (markedCoordinate >= 0) return { ...base, document: null, diagnostics: [...base.diagnostics, {
+        code: UNASSIGNED_GEOMETRY_REFERENCE_CODE, severity: "error", line: authored.statements[markedCoordinate]!.line,
+        column: 1, statementIndex: markedCoordinate, message: "座標式の幾何参照が未指定です。"
+      }] };
+    }
+    return undefined;
+  };
+  if(!wholeDocumentMeasurement){const draft=legacyScalarDraft();if(draft)return draft;}
   const extractHeadMarkers = normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) ? (() => {
     // The draft projection keeps the Extract head and its original ordinals.
     // An omitted generated interval no longer owns a runtime input or
@@ -1320,16 +1333,8 @@ const compileDslDocumentInternal = (
   })() : [];
   const graphDraftContext = options.moduleRuntimeContext;
   const graphDraftAllowed = options.sourcePurpose !== "formal-output" && !unassignedGraphBindingOnly && graphDraftContext;
-  const exampleScalarDistances = new Map<number, GraphUnassignedReferenceTarget>();
-  if (graphDraftAllowed && normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) {
-    for (const [index, statement] of authored.statements.entries()) {
-      if (statement.kind !== "typedDeclaration") continue;
-      const slot = exampleScalarDistanceSlotFor(authored, graphDraftAllowed, index);
-      if (slot) exampleScalarDistances.set(index, slot);
-    }
-  }
   if (graphDraftAllowed &&
-      (!graphDraftContext.valid || exampleScalarDistances.size || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length ||
+      (!graphDraftContext.valid || wholeDocumentMeasurement || authored.unassignedReferenceStatementIndexes?.length || extractHeadMarkers.length ||
         normalized.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) && authored.statements.some(statement =>
           statement.kind === "element" && statement.category === "line" && statement.construction === "segment" &&
           statement.enclosing && statement.attrs.some(attribute => attribute.key === "end" &&
@@ -1345,8 +1350,7 @@ const compileDslDocumentInternal = (
           : statement.kind === "extract" ? !extractHeadOwners.has(index)
             : statement.kind === "typedDeclaration" ? !statement.initializer.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)
               : statement.kind !== "element" || !statement.attrs.some(attr => attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) continue;
-        const distance = exampleScalarDistances.get(index);
-        const slots = distance ? [distance] : resolveGraphUnassignedReferences(authored, graphDraftContext, index);
+        const slots = resolveGraphUnassignedReferences(authored, graphDraftContext, index);
         if (slots.length) targets.set(index, slots);
       }
       const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
@@ -1374,7 +1378,8 @@ const compileDslDocumentInternal = (
               })
             } : statement)
         } : authored;
-        const base = compileDslDocumentInternal(normalized, { ...options, preparsed: bindingAuthored }, true);
+        const base = compileDslDocumentInternal(normalized, { ...options, preparsed: bindingAuthored,
+          ...(wholeDocumentMeasurement?{skipScalarGeometryUnassignedDraft:true as const}:{}) }, true);
         // Projection omits the unfinished owner. Do not thereby hide a
         // second error authored in one of its already-filled arguments.
         const invalidExactOwner = (exactExampleSlot || exactCoordinateDistance) && [...targets].some(([index, slots]) => {
@@ -1383,8 +1388,7 @@ const compileDslDocumentInternal = (
             if (diagnostic.severity !== "error" || diagnostic.line < statement.line ||
                 diagnostic.line > statement.endLine) return false;
             const span = diagnostic.physicalSpan;
-            return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference" ||
-              diagnostic.code === "unexpected-token" && slots.some(slot => slot.examplePathDistance || slot.exampleDistance)) &&
+            return !((diagnostic.code === UNASSIGNED_GEOMETRY_REFERENCE_CODE || diagnostic.code === "invalid-source-reference") &&
               span?.sourceRevision === authored.sourceRevision && span.segments.length > 0 &&
               span.segments.every(segment => slots.some(slot => segment.from >= slot.range.from && segment.to <= slot.range.to)));
           });
@@ -1440,6 +1444,11 @@ const compileDslDocumentInternal = (
         }
       }
     }
+  }
+  if(wholeDocumentMeasurement){
+    // Unsupported reader/control composition keeps the existing legacy
+    // contract. It is never granted generic authority by the fallback.
+    return compileDslDocumentInternal(normalized,{...options,preparsed:authored},false,true);
   }
   // Remove a proved Example before binding its editor-only slot markers.
   const projection = options.sourcePurpose === "formal-output" && !options.moduleRuntimeContext

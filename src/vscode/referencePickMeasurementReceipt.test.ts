@@ -410,3 +410,127 @@ it("requires each released same-authored drawable occurrence and its constructio
     }
   }finally{rust.dispose();}
 });
+
+const staticDocumentMeasurement=(owner:"file"|"example",builtin:"angle"|"distance"|"pathDistance",depth:number,saved:boolean)=>{
+  const body=[...Array.from({length:depth},(_,i)=>`group G${i} {`),
+    "point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","point C=coordinate(x:12,y:5)",
+    "line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)","line Rail=join(paths:[AB,BC],closed:false)",
+    `const Measure:number=${builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin+"(<?>,<?>)"}`,
+    "const Twice:number=Measure*2","point Reader=coordinate(x:Twice,y:1)","point Independent=coordinate(x:99,y:99)",
+    ...Array.from({length:depth},()=>"}")];
+  return ["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(owner==="example"?["example {"]:[]),...body,
+    ...(saved?["instance Saved=lib::Mark()"]:[]),...(owner==="example"?["}"]:[])].join("\n");
+};
+
+it.each(["file","example"].flatMap(owner=>["angle","distance","pathDistance"].flatMap(builtin=>[0,1,2].flatMap(depth=>[true,false].map(saved=>({owner,builtin,depth,saved}))))))(
+  "static $owner whole $builtin Group depth $depth saved=$saved shares draft receipt", async({owner,builtin,depth,saved})=>{
+    let source=staticDocumentMeasurement(owner as "file"|"example",builtin as "angle"|"distance"|"pathDistance",depth,saved);
+    const picks=builtin==="pathDistance"?["Rail","Rail#start","B"]:["A","C"];
+    let ids:ReadonlyMap<number,string>|undefined,cache:SavedDocumentArtifactCache|undefined;
+    const order=builtin==="pathDistance"?[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]][depth*2+(saved?0:1)]!:(saved?[0,1]:[1,0]);
+    for(const ordinal of order){
+      const current=await compileFixture(source,ids,cache);cache=current.cache;const {compiled}=current;ids=compiled.statementMap?.statementIdByStatementIndex;
+      expect(compiled.document).toBeNull();const projected=compiled.unassignedReferenceDraft?.compiled;
+      if(!projected||!isLastGoodDslDocument(projected))throw Error("missing common document measurement projection");
+      const prepared=prepareRustEvaluation(projected.document.elements,buildEvaluationOptions({compiledDocument:projected,evaluationLimitIndex:undefined}));
+      const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+      try{
+        const evaluation=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+        const receipt=measurementDraftTupleReceiptFor(compiled,prepared,evaluation);
+        const candidate=measurementDraftCandidateCompiled(compiled);
+        if(!receipt||!candidate)throw Error("missing shared draft receipt");
+        expect(receipt.occurrences).toHaveLength(1);expect(receipt.occurrences[0]?.runtimeInstancePath).toEqual([]);
+        const target=receipt.source.slots.find(slot=>slot.ordinal===ordinal)!.target;
+        const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,referencePickCandidates({compiled:candidate,evaluation,target:slot.target,
+          stagedAuthoredMembers:true,excludeCyclicSourceReferences:true})]));
+        const proposals=measurementDraftReplacementProposals(candidate,receipt,target,prepared,evaluation,catalogs);
+        const selected=[...proposals.values()].find(row=>row.replacement===picks[ordinal]);
+        if(!selected)throw Error(`missing candidate ${picks[ordinal]}`);
+        source=source.slice(0,target.range.from)+selected.replacement+source.slice(target.range.to);
+        if(selected.completion){
+          const after=await fixture(source,ids,cache);
+          const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
+          expect(actual?.occurrences[0]?.expectedValue).toBeCloseTo(builtin==="pathDistance"?12:builtin==="angle"?Math.atan2(5,12)*180/Math.PI:13,10);
+          if(!actual)throw Error("missing exact native declaration receipt");
+          const binding=actual.occurrences[0]!.bindingId;
+          const forged=new Map(after.evaluation.computedScalarBindings),value=forged.get(binding);
+          if(value?.status!=="ok"||value.value.kind!=="number")throw Error("missing native scalar publication");
+          forged.set(binding,{...value,value:{kind:"number",value:value.value.value+1}});
+          expect(measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,{...after.evaluation,computedScalarBindings:forged})).toBeNull();
+          expect(actual&&measurementReplacementMatches(receipt,selected.completion,actual)).toBe(true);
+          expect(actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,after.compiled,actual,after.prepared,after.evaluation,isDeepStrictEqual)).toBe(true);
+          const reader=[...after.evaluation.computedGeometry.values()].find(value=>value.name==="Reader");
+          expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(actual!.occurrences[0]!.expectedValue*2,10);
+          const lost=new Map(after.evaluation.computedGeometry);if(!reader)throw Error("missing reader");lost.delete(reader.elementId);
+          expect(actual&&measurementDraftCompletionRetentionMatches(receipt,evaluation,after.compiled,actual,after.prepared,{...after.evaluation,computedGeometry:lost},isDeepStrictEqual)).toBe(false);
+        }else{
+          const next=await compileFixture(source,ids,cache);const execution=next.compiled.unassignedReferenceDraft?.compiled;
+          if(!execution||!isLastGoodDslDocument(execution))throw Error("missing next partial execution");
+          const nextPrepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined}));
+          const after=evaluationPayloadToResult(await rust.evaluateInput(nextPrepared.input));
+          const actual=measurementDraftTupleReceiptFor(next.compiled,nextPrepared,after);
+          expect(actual&&measurementDraftTransitionMatches(receipt,selected,actual,evaluation,after,isDeepStrictEqual)).toBe(true);
+        }
+      }finally{rust.dispose();}
+    }
+  });
+
+
+it.each(["file","example"] as const)("document whole-hole %s stays separate from formal output",async owner=>{
+  const source=staticDocumentMeasurement(owner,"pathDistance",1,true);
+  const {compiled}=await compileFixture(source);
+  expect(compiled.document).toBeNull();expect(compiled.unassignedReferenceDraft?.measurementSource).toBeDefined();
+  const root=compiled.moduleRuntimeContext!.graph.rootSource;
+  const graph=await buildMultiDocumentImportGraph({root,rootPurpose:"formal-output",stagedAuthoredEndpoint:true,
+    rootStatementIdByStatementIndex:compiled.statementMap?.statementIdByStatementIndex,
+    declarationContributors:[moduleDeclarationContributor],loader:{loadSavedDependency:async(_importer,_path)=>{
+      const saved=[...compiled.moduleRuntimeContext!.graph.nodes.values()].find(node=>node.artifact.source.kind==="dependency-saved")?.artifact.source;
+      return saved?.kind==="dependency-saved"?{status:"loaded",snapshot:saved}:{status:"failed",reason:"stale"};
+    }}});
+  const formal=compileDslDocument(source,{sourcePurpose:"formal-output",preparsed:graph.nodes.get(graph.rootDocumentId)!.artifact.parsed,
+    assignedStatementIds:graph.nodes.get(graph.rootDocumentId)!.artifact.statementIdByStatementIndex,sourceRevision:root.sourceRevision,
+    moduleRuntimeContext:createModuleRuntimeContext(graph,analyzeMultiDocumentModuleSemantics(graph,{stagedRootScalarReferenceRoles:true}))});
+  expect(formal.unassignedReferenceDraft).toBeUndefined();
+  if(owner==="file")expect(formal.document).toBeNull();
+  else{
+    expect(formal.document?.elements).toEqual([]);
+    expect(formal.scalarProgram?.statements??[]).toEqual([]);
+  }
+});
+
+
+it.each(["file","example"] as const)("rekeys only proved retained anonymous stage publications in %s",async owner=>{
+  const raw=staticDocumentMeasurement(owner,"pathDistance",1,true)
+    .replace("line Rail=join(paths:[AB,BC],closed:false)","line Rail=join(paths:[AB,BC],closed:false)\nreverse Rail()")
+    .replace("pathDistance(path:<?>,point1:<?>,point2:<?>)","pathDistance(path:Rail,point1:Rail#start,point2:<?>)\nreverse Rail()");
+  const {compiled,cache}=await compileFixture(raw);
+  const execution=compiled.unassignedReferenceDraft?.compiled;
+  if(!execution||!isLastGoodDslDocument(execution))throw Error("missing private stage execution");
+  const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined}));
+  const rust=createRustStdioParityClient(process.cwd(),{prebuiltBinaryPath:inject("rustStdioParityBinaryPath" as never) as unknown as string});
+  try{
+    const evaluation=evaluationPayloadToResult(await rust.evaluateInput(prepared.input));
+    const receipt=measurementDraftTupleReceiptFor(compiled,prepared,evaluation);
+    const candidate=measurementDraftCandidateCompiled(compiled);
+    if(!receipt||!candidate)throw Error("missing exact draft stage receipt");
+    const slot=receipt.source.slots.find(slot=>slot.state==="hole")!;
+    const catalogs=new Map(receipt.source.slots.map(s=>[s.ordinal,referencePickCandidates({compiled:candidate,evaluation,target:s.target,stagedAuthoredMembers:true,excludeCyclicSourceReferences:true})]));
+    const proposal=[...measurementDraftReplacementProposals(candidate,receipt,slot.target,prepared,evaluation,catalogs).values()].find(p=>p.replacement==="Rail#end")?.completion;
+    if(!proposal)throw Error("no exact endpoint proposal");
+    const after=await fixture(raw.replace("point2:<?>","point2:Rail#end"),compiled.statementMap?.statementIdByStatementIndex,cache);
+    const actual=measurementExecutionReceiptFor(after.compiled,after.ownerIndex,after.prepared,after.evaluation);
+    if(!actual)throw Error("missing native final stage scalar");
+    expect(actual.occurrences[0]?.expectedValue).toBe(17);
+    expect(measurementReplacementMatches(receipt,proposal,actual)).toBe(true);
+    const retained=(result:typeof after.evaluation)=>measurementDraftCompletionRetentionMatches(receipt,evaluation,after.compiled,actual,after.prepared,result,isDeepStrictEqual);
+    expect(retained(after.evaluation)).toBe(true);
+    const shifted=[...after.evaluation.transformationStageGeometry??[]].find(([key])=>!evaluation.transformationStageGeometry?.has(key));
+    if(!shifted)throw Error("expected actual physical checkpoint renumbering");
+    const missing=new Map(after.evaluation.transformationStageGeometry);missing.delete(shifted[0]);
+    expect(retained({...after.evaluation,transformationStageGeometry:missing})).toBe(false);
+    const forged=new Map(after.evaluation.transformationStageGeometry);forged.set(shifted[0],{...shifted[1],elementId:"unproved-owner"});
+    expect(retained({...after.evaluation,transformationStageGeometry:forged})).toBe(false);
+    const extra=new Map(after.evaluation.transformationStageGeometry);extra.set(shifted[0]+".unknown",shifted[1]);
+    expect(retained({...after.evaluation,transformationStageGeometry:extra})).toBe(false);
+  }finally{rust.dispose();}
+});

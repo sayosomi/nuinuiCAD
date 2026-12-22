@@ -39,7 +39,7 @@ const ordinary = "The ordinary filled and marker type projection is shared; exis
 const structured = "Structured authored selectors need their existing per-leaf owner and occurrence/commit proof; only the type role is common.";
 const stage = "Transformation header and argument roles retain stage/occurrence proof; their admission is not implied by this type classification.";
 const builtin = "The existing builtin signature and source expression role own classification; expression-slot and measurement completion proofs remain separate.";
-const wholeMeasurement = "Whole static numeric const measurements share source slot and evaluated tuple proof; Module drafts and occupied fields share exact occurrence identity, stage, selectors, and native prewrite verification. Nested/coordinate/collection/dynamic owners and unmigrated legacy reader closures are not implied.";
+const wholeMeasurement = "Whole static numeric const measurements share source slot and evaluated tuple proof; Static file/Example and Module drafts and occupied fields share exact source/occurrence identity, stage, selectors, and native prewrite verification. Document draft closure and actual immutable/versioned scalar publications are separately proved. Nested/coordinate/collection/dynamic owners and unmigrated legacy reader closures are not implied.";
 
 const ledger: readonly LedgerRow[] = [
   ...rows([

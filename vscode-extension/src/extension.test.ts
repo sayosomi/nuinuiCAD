@@ -6,7 +6,9 @@ import { setDslCompilerEntryObserverForTest } from "../../packages/nui-language/
 import { setSourceHoverWorkObserverForTest } from "../../packages/nui-language/test-support/observeSourceHoverWork";
 import { referencePickReferenceKey, type VscodeReferencePickConfirmedResult } from "../../src/vscode/referencePickProtocol";
 import { emptyEvaluationResult, evaluateElementsReference } from "../../src/geometry/evaluationEngine";
-import { sourceReferenceText } from "../../src/model/moduleSemanticCandidateBoundary";
+import { sourceReferenceText, type CanonicalGeometrySourceReference } from "../../src/model/moduleSemanticCandidateBoundary";
+import { pathDistance } from "../../src/geometry/extractPathInterval";
+import type { ComputedGeometry, ComputedPoint } from "../../src/types/geometry";
 import { referencePickIdentityForSelectedElement } from "../../src/model/referencePickCandidates";
 import { evaluationResultToPayload } from "../../src/geometry/evaluationPayload";
 import { buildEvaluationOptions } from "../../src/geometry/productionEvaluationContext";
@@ -37,6 +39,8 @@ import {
   queryDslDefinition,
   readDslEvaluationResult,
   sourceOwnerForRuntimeElementId,
+  lexicalReferencePathToDeclaration,
+  formatDslReferencePath,
   type CompiledDslDocument
 } from "@nuinuicad/nui-language";
 import {
@@ -32081,6 +32085,159 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
+  const documentMeasurementFixture=(owner:"file"|"example",builtin:string,depth:number,saved:boolean,withModule:boolean)=>{
+    const body=[...Array.from({length:depth},(_,i)=>`group G${i} {`),
+      "point A=coordinate(x:0,y:0)","point B=coordinate(x:12,y:0)","point C=coordinate(x:12,y:5)",
+      "line AB=segment(start:A,end:B)","line BC=segment(start:B,end:C)","line Rail=join(paths:[AB,BC],closed:false)",
+      `const Measure:number=${builtin==="pathDistance"?"pathDistance(path:<?>,point1:<?>,point2:<?>)":builtin+"(<?>,<?>)"}`,
+      "const Twice:number=Measure*2","point Reader=coordinate(x:Twice,y:1)","point Outside=coordinate(x:99,y:99)",
+      ...Array.from({length:depth},()=>"}")];
+    return ["nui 1",...(saved?['import "./lib.nui" as lib']:[]),...(withModule?["module Local() {", "point Outside=coordinate(x:44,y:44)","}"]:[]),
+      ...(owner==="example"?["example {"]:[]),...body,...(withModule?["instance LocalInstance=Local()"]:[]),
+      ...(saved?["instance Saved=lib::Mark()"]:[]),...(owner==="example"?["}"]:[])].join("\n");
+  };
+  it.each((["file","example"] as const).flatMap(owner=>["angle","distance","pathDistance"].flatMap(builtin=>[0,1,2].flatMap(depth=>
+    [true,false].map(saved=>({owner,builtin,depth,saved,withModule:owner==="example"&&depth===2,order:builtin==="pathDistance"?[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]][depth*2+(saved?0:1)]!:(saved?[0,1]:[1,0])}))))))(
+    "#2916 registered document $owner whole $builtin depth=$depth saved=$saved order=$order",async({owner,builtin,depth,saved,withModule,order})=>{
+      const source=documentMeasurementFixture(owner,builtin,depth,saved,withModule);
+      const picks=builtin==="pathDistance"?["Rail","Rail#start","B"]:["A","C"];
+      const valuePosition=(text:string,ordinal:number)=>{
+        const start=text.indexOf(builtin+"(",text.indexOf("const Measure"))+builtin.length+1;
+        if(builtin==="pathDistance"){
+          const key=["path","point1","point2"][ordinal]!;return text.indexOf(key+":",start)+key.length+1;
+        }
+        return ordinal===0?start:text.indexOf(",",start)+1;
+      };
+      await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo})=>{
+        let expected=source;let previous:number|undefined;const edits:typeof patches=[];
+        for(const ordinal of order){
+          const at=valuePosition(expected,ordinal),anchor=doc.positionAt(at),active=doc.positionAt(at+3);
+          Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
+          const draft=await currentDraftAt(at+1);expect(draft.compiled.document).toBeNull();expect(draft.compiled.unassignedReferenceDraft?.measurementSource?.scalarId).toBeDefined();
+          const idle=pickListenerCount();await run();
+          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing typed measurement graph");return r;},{timeout:5000});previous=request.requestId;
+          const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("document draft rejected");
+          const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===picks[ordinal]);expect(selected).toBeDefined();
+          await emit(started);const retired=waitForPickRetirement(idle);await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+          expected=expected.slice(0,at)+picks[ordinal]+expected.slice(at+3);edits.push({from:at,to:at+3,text:picks[ordinal]!});
+          expect(doc.getText()).toBe(expected);expect(patches).toEqual(edits);
+        }
+        const completed=await currentCompleted(expected);
+        const evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);
+        const reader=[...evaluation.computedGeometry.values()].find(g=>g.name==="Reader");
+        expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(2*(builtin==="pathDistance"?12:builtin==="angle"?Math.atan2(5,12)*180/Math.PI:13),10);
+        for(const _ of order)await undo();expect(doc.getText()).toBe(source);
+      });
+    });
+
+  it.each((["file","example"] as const).flatMap(owner=>["extract","transformCopy","bezier","prefix"].flatMap(kind=>
+    [[0,1,2],[2,1,0]].map(order=>({owner,kind,order})))))(
+    "#2916 registered static document $owner $kind stages order=$order",async({owner,kind,order})=>{
+      let source=documentMeasurementFixture(owner,"pathDistance",1,true,false);
+      const rail="line Rail=join(paths:[AB,BC],closed:false)";
+      if(kind==="extract")source=source.replace(rail,rail+"\nextract Gen(source:Rail,parts:[Whole:start..end])");
+      if(kind==="transformCopy")source=source.replace(rail,rail+"\ntransformCopy Gen(startPoint:A,endPoint:C,parts:[Whole:Rail])");
+      if(kind==="bezier")source=source.replace(rail,"curve Rail=bezier(start:A,end:B,startAngle:20,startLength:3,endAngle:0,endLength:3)");
+      if(kind==="prefix")source=source.replace(rail,rail+"\nreverse Rail()").replace("point2:<?>)","point2:<?>)\nreverse Rail()");
+      const path=kind==="extract"||kind==="transformCopy"?"G0::Gen.Whole":"Rail";
+      const picks=[path,path+"#start",path+"#end"];
+      const valuePosition=(text:string,ordinal:number)=>{const key=["path","point1","point2"][ordinal]!;
+        return text.indexOf(key+":",text.indexOf("const Measure"))+key.length+1;};
+      await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo})=>{
+        let expected=source;let previous:number|undefined;const edits:typeof patches=[];
+        for(const ordinal of order){
+          const at=valuePosition(expected,ordinal),anchor=doc.positionAt(at),active=doc.positionAt(at+3);
+          Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
+          const draft=await currentDraftAt(at+1);expect(draft.compiled.document).toBeNull();expect(draft.compiled.unassignedReferenceDraft?.measurementSource?.scalarId).toBeDefined();
+          const idle=pickListenerCount();await run();
+          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing typed generated/stage draft");return r;},{timeout:5000});previous=request.requestId;
+          const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("document stage draft rejected");
+          const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===picks[ordinal]);expect(selected).toBeDefined();
+          await emit(started);const retired=waitForPickRetirement(idle);await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+          expected=expected.slice(0,at)+picks[ordinal]+expected.slice(at+3);edits.push({from:at,to:at+3,text:picks[ordinal]!});
+          expect(doc.getText()).toBe(expected);expect(patches).toEqual(edits);
+        }
+        const completed=await currentCompleted(expected);
+        const evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);
+        const pathGeometry=[...evaluation.computedGeometry.values()].find(geometry=>geometry.name===(path.includes(".")?"Whole":"Rail"));
+        if(!pathGeometry||pathGeometry.kind==="point"||pathGeometry.kind==="text"||pathGeometry.kind==="image")throw Error("missing native path");
+        const measured=kind==="bezier"?pathGeometry.length:17;
+        expect(measured).toBeGreaterThan(12);
+        const reader=[...evaluation.computedGeometry.values()].find(g=>g.name==="Reader");
+        expect(reader?.kind).toBe("point");if(reader?.kind==="point")expect(reader.x).toBeCloseTo(measured*2,9);
+        for(const _ of order)await undo();expect(doc.getText()).toBe(source);
+      });
+    });
+
+  it.each((["file","example"] as const).flatMap(owner=>["occupied","forged-scalar","missing-reader","stale-final","offpath","cancel"].map(mode=>({owner,mode}))))(
+    "#2916 registered document $owner partial $mode",async({owner,mode})=>{
+      const source=documentMeasurementFixture(owner,"pathDistance",1,true,false)
+        .replace("path:<?>,point1:<?>,point2:<?>","path:Rail,point1:A,point2:<?>");
+      const occupied=mode==="occupied";
+      const at=source.indexOf(occupied?"point1:A":"point2:<?>",source.indexOf("const Measure"))+"point1:".length;
+      await setupNative(source,at,occupied?"A":"<?>",async({doc,editor,acknowledge,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,rust,savedPath,undo})=>{
+        async function choose(name:string,previous?:number){
+          const idle=pickListenerCount();await run();
+          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing current typed draft");return r;},{timeout:5000});
+          const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("partial rejected");
+          const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===name);
+          expect(selected).toBeDefined();expect(started.candidateReferences.some(ref=>sourceReferenceText(ref,true)==="Outside")).toBe(false);
+          await emit(started);return {started,selected,retired:waitForPickRetirement(idle),request};
+        }
+        if(occupied){
+          const first=await choose("A");expect(first.request.targetProof).toMatchObject({range:{from:at,to:at+1},oldText:"A"});
+          await emit({...first.started,status:"confirmed",resultKind:"geometry",references:[first.selected!]});await first.retired;
+          expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+          const caret=doc.positionAt(at);Object.assign(editor.selection,{anchor:caret,active:caret,start:caret,end:caret,isEmpty:true});editor.selections=[editor.selection];await acknowledge();
+          const next=await choose("B",first.request.requestId);
+          await emit({...next.started,status:"confirmed",resultKind:"geometry",references:[next.selected!]});await next.retired;
+          const partial=source.slice(0,at)+"B"+source.slice(at+1);expect(doc.getText()).toBe(partial);
+          const hole=partial.indexOf("point2:<?>",partial.indexOf("const Measure"))+"point2:".length;
+          expect((await currentDraftAt(hole+1)).compiled.document).toBeNull();
+          const anchor=doc.positionAt(hole),active=doc.positionAt(hole+3);Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
+          const last=await choose("C",next.request.requestId);
+          await emit({...last.started,status:"confirmed",resultKind:"geometry",references:[last.selected!]});await last.retired;
+          const final=partial.slice(0,hole)+"C"+partial.slice(hole+3);expect(doc.getText()).toBe(final);
+          expect(patches).toEqual([{from:at,to:at+1,text:"B"},{from:hole,to:hole+3,text:"C"}]);
+          const completed=await currentCompleted(final);
+          const result=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+          expect(result.errors).toEqual([]);expect([...result.computedGeometry.values()].find(g=>g.name==="Reader")).toMatchObject({x:10,y:1});
+          await undo();await undo();expect(doc.getText()).toBe(source);return;
+        }
+        const {started,selected,retired}=await choose("B");
+        const saved=await readFile(savedPath,"utf8");let intervened=false;
+        if(mode==="forged-scalar"||mode==="missing-reader"||mode==="stale-final")mocks.evaluateRust=async input=>{
+          const result=await rust.evaluateInput(input);
+          const reader=result.computedGeometry.find(g=>g.name==="Reader");
+          if(reader&&!intervened){
+            expect(result.effectiveEnabledElementIds).toContain(reader.elementId);expect(result.evaluatedElementIds).toContain(reader.elementId);
+            intervened=true;
+            if(mode==="stale-final")await writeFile(savedPath,saved+"\n");
+            else if(mode==="missing-reader")return {...result,computedGeometry:result.computedGeometry.filter(g=>g.elementId!==reader.elementId)};
+            else {
+              const rows=result.computedScalarBindings?.filter(row=>row.evaluation.status==="ok"&&row.evaluation.value.kind==="number"&&row.evaluation.value.value===12)??[];
+              expect(rows).toHaveLength(1);
+              return {...result,computedScalarBindings:result.computedScalarBindings?.map(row=>row.bindingId===rows[0]!.bindingId?
+                {...row,evaluation:{status:"ok",value:{kind:"number",value:13}}}:row)};
+            }
+          }
+          return result;
+        };
+        try{
+          if(mode==="cancel")await emit({...started,status:"canceled"});
+          else await emit({...started,status:"confirmed",resultKind:"geometry",references:[mode==="offpath"?{base:"Outside"}:selected!]});
+          await retired;
+          if(mode==="forged-scalar"||mode==="missing-reader"||mode==="stale-final")expect(intervened).toBe(true);
+          expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+        }finally{if(mode==="stale-final")await writeFile(savedPath,saved);}
+      });
+    });
+
   it("#2916 registered existing closed path measurement keeps canonical shortest interval",async()=>{
     const source=sharedMeasurementFixture("direct").replace("line Rail=join(paths:[AB,BC],closed:false)",
       "line CA=segment(start:C,end:A)\nline Rail=join(paths:[AB,BC,CA],closed:true)")
@@ -33406,7 +33563,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ["both missing", "const Turn: number = angle(<?>, <?>)"],
     ["Group-owned", "group Other {\n  const Turn: number = angle(<?>, B)\n}"],
     ["fixed operand from a saved instance", "const Turn: number = angle(<?>, Saved.Public)"],
-  ] as const)("#2628 saved root angle rejects %s without starting an edit", async (_, statement) => {
+  ] as const)("#2628 saved root angle common owner %s", async (kind, statement) => {
     const source = [
       "nui 1", 'import "./lib.nui" as lib',
       "point A = coordinate(x: 0, y: 0)", "point B = coordinate(x: 0, y: 20)",
@@ -33414,12 +33571,38 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     ].join("\n");
     const dependency = library.replace("point Fixed = coordinate(x: 31,y:41)",
       "point Fixed = coordinate(x: 31,y:41)\n export { Public: Fixed }");
-    await setupNative(source, source.indexOf("<?>"), "<?>", async ({ doc, host, proof, run, replies, patches }) => {
-      expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
-      await run();
-      expect(replies().every(message => message.type !== "referencePickStartRequest" || !message.graphSnapshot)).toBe(true);
-      expect(patches).toEqual([]);
-      expect(doc.getText()).toBe(source);
+    await setupNative(source, source.indexOf("<?>"), "<?>", async input => {
+      const {doc,host,proof,run,replies,patches,rust,currentDraftAt,currentCompleted,emit,pickListenerCount,waitForPickRetirement,undo}=input;
+      if(kind==="fixed operand from a saved instance"){
+        expect(await host.unassignedReferencePickSemanticSnapshotFor(doc as unknown as vscode.TextDocument, proof.to)).toBeNull();
+        await run();expect(replies().every(message=>message.type!=="referencePickStartRequest"||!message.graphSnapshot)).toBe(true);
+        expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;
+      }
+      const snap=await currentDraftAt(proof.to);
+      const execution=snap.compiled.unassignedReferenceDraft?.compiled;
+      if(!execution||!isLastGoodDslDocument(execution))throw Error("no current root measurement draft");
+      expect(snap.compiled.document).toBeNull();
+      const native=evaluationPayloadToResult(await rust.evaluate(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined})));
+      expect(native.errors).toEqual([]);const before=[...native.computedGeometry.values()];
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const latest=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(latest?.graphSnapshot?.result.status!=="started")throw Error("no root measurement Pick");return latest;});
+      const pick=request.graphSnapshot!.result;if(pick.status!=="started")throw Error("root measurement rejected");
+      expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>"});
+      expectDocumentMeasurementCandidates(snap.compiled,execution,before,pick.candidateReferences,proof);
+      const selected=pick.candidateReferences.find(reference=>reference.base==="A"&&reference.pointKey===undefined);expect(selected).toBeDefined();
+      await emit(pick);const retired=waitForPickRetirement(idle);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+      expect(patches).toEqual([{...proof,text:"A"}]);let done=source.replace("<?>","A");
+      expect(doc.getText()).toBe(done);
+      if(kind==="both missing"){
+        done=await completeRemainingDocumentMeasurementSlot(input,done,"B",pick.requestId,before);expect(patches).toHaveLength(2);
+      }
+      const compiled=await currentCompleted(done);
+      const result=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+      const binding=compiled.bindingAnalysis?.catalog.bindings.find(binding=>binding.name==="Turn");expect(binding).toBeDefined();
+      expect(result.errors).toEqual([]);expect(result.computedScalarBindings?.get(binding!.id)).toMatchObject({status:"ok",value:{kind:"number",value:90}});
+      expect([...result.computedGeometry.values()]).toEqual(before);
+      await undo();if(kind==="both missing")await undo();expect(doc.getText()).toBe(source);
     }, undefined, undefined, dependency);
   });
 
@@ -34912,21 +35095,90 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     });
   });
 
+  // These old Example fixtures originally admitted only ordinary same-Group
+  // names, open paths, and one marker. The common source owner admits every
+  // exact statically addressable drawable, including qualified sibling/root
+  // and derived endpoints. Census independently from the real native draft
+  // geometry, compiler lexical IDs and the geometric interval kernel; never
+  // take the production candidate list, names or guessed value as the oracle.
+  const expectDocumentMeasurementCandidates=(compiled:CompiledDslDocument,execution:LastGoodDslDocument,
+    geometries:readonly ComputedGeometry[],references:readonly CanonicalGeometrySourceReference[],range:{from:number;to:number})=>{
+    const measurement=compiled.unassignedReferenceDraft?.measurementSource;
+    const namespace=compiled.sourceLexicalNamespace;
+    const owner=measurement&&compiled.statementMap?.statementIndexByStatementId?.get(measurement.scalarId);
+    const slot=measurement?.slots.find(slot=>slot.range.from===range.from&&slot.range.to===range.to);
+    if(!measurement||measurement.definitionId||!namespace||owner===undefined||!slot)throw Error("missing exact common measurement fixture");
+    const points=new Map<string,ComputedPoint>(),paths=new Map<string,ComputedGeometry>();
+    for(const geometry of geometries){
+      const identity=sourceOwnerForRuntimeElementId(execution,geometry.elementId);
+      if(identity?.kind!=="ordinary")continue;
+      const path=lexicalReferencePathToDeclaration(namespace,owner,identity.sourceStatementId);
+      if(!path||path.declaration.kind!=="geometry")continue;
+      expect(compiled.sourceElementsByStatementIndex.get(path.declaration.statementIndex)?.id).toBe(geometry.elementId);
+      const spelling=formatDslReferencePath(path.path);
+      if(geometry.kind==="point")points.set(spelling,geometry);
+      else if(geometry.kind==="line"||geometry.kind==="polyline"){
+        paths.set(spelling,geometry);
+        points.set(spelling+"#start",geometry.start);points.set(spelling+"#end",geometry.end);
+      }else if(geometry.kind!=="text"&&geometry.kind!=="image")throw Error(`unexpected geometry kind in simple lexical fixture: ${geometry.kind}`);
+    }
+    const candidates=slot.geometryInterface==="path"?paths:points;
+    const expected=[...candidates].flatMap(([spelling,value])=>{
+      if(measurement.builtin!=="pathDistance")return [spelling];
+      const tuple=new Map(measurement.fixedOperands.map(operand=>[operand.ordinal,
+        (operand.geometryInterface==="path"?paths:points).get(operand.source)]));
+      tuple.set(slot.structuredSlot!.index,value);
+      const choices=(ordinal:number)=>tuple.has(ordinal)?[tuple.get(ordinal)]:[...(ordinal===0?paths:points).values()];
+      const feasible=choices(0).some(line=>line&&choices(1).some(first=>first?.kind==="point"&&
+        choices(2).some(second=>second?.kind==="point"&&pathDistance(line,first,second).ok)));
+      return feasible?[spelling]:[];
+    });
+    expect(references.map(reference=>sourceReferenceText(reference,true)).sort()).toEqual(expected.sort());
+    // A forged external/member or iteration reference cannot stand in for
+    // an ordinary lexical owner even when its geometry has equal values.
+    expect(references.every(reference=>!reference.authoredMember&&reference.occurrenceIndex===undefined)).toBe(true);
+  };
+
+  const completeRemainingDocumentMeasurementSlot=async(input:Parameters<Parameters<typeof setupNative>[3]>[0],source:string,chosen:string,
+    previous:number,before:readonly ComputedGeometry[])=>{
+    const {doc,editor,run,replies,emit,patches,acknowledge,currentDraftAt,pickListenerCount,waitForPickRetirement,rust}=input;
+    const from=source.indexOf("<?>"),to=from+3;
+    expect(from).toBeGreaterThanOrEqual(0);expect(doc.getText()).toBe(source);
+    const anchor=doc.positionAt(from),active=doc.positionAt(to);
+    Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];
+    await acknowledge();const snap=await currentDraftAt(from+1);
+    expect(snap.compiled.document).toBeNull();
+    const execution=snap.compiled.unassignedReferenceDraft?.compiled;
+    if(!execution||!isLastGoodDslDocument(execution))throw Error("no next private native execution");
+    const evaluation=evaluationPayloadToResult(await rust.evaluate(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined})));
+    expect(evaluation.errors).toEqual([]);expect([...evaluation.computedGeometry.values()]).toEqual(before);
+    const idle=pickListenerCount();await run();
+    const request=await vi.waitFor(()=>{const latest=replies().findLast(item=>item.type==="referencePickStartRequest");
+      if(latest?.graphSnapshot?.result.status!=="started"||latest.requestId===previous)throw Error("no next exact Pick request");return latest;});
+    const pick=request.graphSnapshot!.result;if(pick.status!=="started")throw Error("next draft rejected");
+    expect(request.targetProof).toMatchObject({range:{from,to},oldText:"<?>"});
+    expectDocumentMeasurementCandidates(snap.compiled,execution,[...evaluation.computedGeometry.values()],pick.candidateReferences,{from,to});
+    const selected=pick.candidateReferences.find(reference=>sourceReferenceText(reference,true)===chosen);expect(selected).toBeDefined();
+    await emit(pick);const retired=waitForPickRetirement(idle);await emit({...pick,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+    const done=source.slice(0,from)+chosen+source.slice(to);
+    expect(patches.at(-1)).toEqual({from,to,text:chosen});expect(doc.getText()).toBe(done);return done;
+  };
+
   const exampleDistanceLayouts = ([0, 1, 2] as const).flatMap(ordinal =>
     ([0, 1, 2] as const).flatMap(depth => (["none", "definition", "instance"] as const).map(local => ({
       mode: `position${ordinal}-depth${depth}-${local}`, ordinal, depth, local, outcome: "complete" as const
     }))));
   const examplePolylineLayouts = [
     ...exampleDistanceLayouts.filter(layout => layout.local !== "none").map(layout => ({ ...layout, mode: `polyline-${layout.mode}` })),
-    { mode: "no-local-polyline-candidate", ordinal: 0, depth: 1, local: "none", outcome: "no-write" },
-    { mode: "polyline-no-local-fixed", ordinal: 1, depth: 1, local: "none", outcome: "no-start" },
+    { mode: "no-local-polyline-candidate", ordinal: 0, depth: 1, local: "none", outcome: "complete" },
+    { mode: "polyline-no-local-fixed", ordinal: 1, depth: 1, local: "none", outcome: "complete" },
     { mode: "polyline-indirect-consumer", ordinal: 0, depth: 1, local: "instance", outcome: "complete" },
     { mode: "polyline-line-downstream", ordinal: 1, depth: 2, local: "definition", outcome: "complete" },
     { mode: "polyline-arithmetic-downstream", ordinal: 2, depth: 0, local: "instance", outcome: "complete" },
     { mode: "polyline-scalar-downstream", ordinal: 0, depth: 2, local: "definition", outcome: "complete" },
     { mode: "polyline-invalid-reader", ordinal: 0, depth: 2, local: "definition", outcome: "no-write" },
     { mode: "polyline-invalid-scalar-only", ordinal: 0, depth: 2, local: "definition", outcome: "no-write" },
-    { mode: "polyline-near-seam", ordinal: 0, depth: 2, local: "definition", outcome: "no-write" },
+    { mode: "polyline-near-seam", ordinal: 0, depth: 2, local: "definition", outcome: "complete" },
     { mode: "example-import-path", ordinal: 0, depth: 0, local: "none", outcome: "complete" },
     { mode: "example-import-first", ordinal: 1, depth: 1, local: "none", outcome: "complete" },
     { mode: "example-import-second", ordinal: 2, depth: 2, local: "none", outcome: "complete" },
@@ -34936,14 +35188,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   const exampleDistanceControls = ([
     "first-interior", "second-interior", "first-near", "second-near", "off-line", "first-off-line", "off-path", "no-reader", "outside-consumer", "complex-consumer", "indirect-consumer",
     "first-deep-stale", "first-foreign-fixed", "both-missing", "depth3", "dynamic", "cancel", "stale", "wrong",
-    "source", "foreign-fixed-point", "no-used-import", "foreign-point", "duplicate", "mixed", "expression"
+    "source", "foreign-fixed-point", "no-used-import", "foreign-point", "foreign-bare", "duplicate", "mixed", "expression"
   ] as const).map(mode => ({
     mode,
     ordinal: mode === "off-path" ? 0 : mode.startsWith("first") ? 1 : 2,
     depth: mode === "depth3" ? 3 : mode === "first-deep-stale" ? 2 : 1,
     local: "none",
-    outcome: mode.endsWith("interior") || mode.endsWith("-near") || mode === "no-reader" ? "complete" :
-      ["cancel", "stale", "first-deep-stale", "wrong", "source", "foreign-point", "off-line", "first-off-line", "off-path"].includes(mode) ? "no-write" : "no-start"
+    outcome: mode === "both-missing" ? "multi-complete" : mode.endsWith("interior") || mode.endsWith("-near") ||
+      ["no-reader","outside-consumer","complex-consumer","indirect-consumer","first-foreign-fixed","foreign-fixed-point","depth3","no-used-import","foreign-point"].includes(mode) ? "complete" :
+      ["cancel", "stale", "first-deep-stale", "wrong", "source", "foreign-bare", "off-line", "first-off-line", "off-path"].includes(mode) ? "no-write" : "no-start"
   }));
   it.each([...exampleDistanceLayouts, ...examplePolylineLayouts, ...exampleDistanceControls])(
     "#2628 Example pathDistance filter $mode", async ({ mode, ordinal, depth, local, outcome }) => {
@@ -34955,10 +35208,10 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     const point2 = ordinal === 2 ? "<?>" : ordinal === 1 ? fixedName : "B";
     const args = `point2: ${point2}, path: ${path}, point1: ${point1}`;
     const dynamic = mode === "dynamic";
-    const derived = mode === "polyline-scalar-downstream" || mode === "polyline-arithmetic-downstream";
+    const derived = mode === "polyline-scalar-downstream" || mode === "polyline-arithmetic-downstream" || mode==="complex-consumer";
     const tailLine = mode === "polyline-line-downstream" || mode === "polyline-scalar-downstream";
-    const chosen = mode === "no-local-polyline-candidate" ? "Bent" : mode === "polyline-near-seam" ? "NearSeam" : mode === "off-path" ? "InvalidRail" : mode.endsWith("off-line") ? "Off" : mode.endsWith("-near") ? "Near" : mode.endsWith("interior") ? polyline ? "InBend" : "Interior" : ordinal === 0 ? rail : ordinal === 1 ? "A" : "B";
-    const measured = polyline ? chosen === "InBend" ? ordinal === 1 ? 5 : 15 : 20 : chosen === "Interior" || chosen === "Near" ? ordinal === 1 ? 9 : 3 : 12;
+    const chosen = mode === "foreign-point" ? "Other::Foreign" : mode === "no-local-polyline-candidate" ? "Bent" : mode === "polyline-near-seam" ? "NearSeam" : mode === "off-path" ? "InvalidRail" : mode.endsWith("off-line") ? "Off" : mode.endsWith("-near") ? "Near" : mode.endsWith("interior") ? polyline ? "InBend" : "Interior" : ordinal === 0 ? rail : ordinal === 1 ? "A" : "B";
+    const measured = chosen==="NearSeam"?12:chosen==="Other::Foreign"?7:mode==="first-foreign-fixed"?0:mode==="no-local-polyline-candidate"?20:polyline ? chosen === "InBend" ? ordinal === 1 ? 5 : 15 : 20 : chosen === "Interior" || chosen === "Near" ? ordinal === 1 ? 9 : 3 : 12;
     const raw = [
       "nui 1", 'import "./lib.nui" as lib', ...(mode === "no-used-import" || mode.startsWith("example-import") ? [] : ["instance Saved = lib::Mark()"]),
       ...(local === "none" ? [] : ["module Local() {", "point Own = coordinate(x:71,y:8)", "export { Own: Own }", "}"]),
@@ -34990,7 +35243,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...Array.from({ length: depth + Number(dynamic) }, () => "}"),
       ...(mode === "outside-consumer" ? ["point Read = coordinate(x: Work::L,y:42)"] : []), "}", ""
     ].join("\n");
-    await setupNative(raw, raw.indexOf("<?>"), "<?>", async ({doc,host,rust,run,proof,replies,emit,patches,undo,savedPath,pickListenerCount}) => {
+    await setupNative(raw, raw.indexOf("<?>"), "<?>", async input => {
+      const {doc,host,rust,run,proof,replies,emit,patches,undo,savedPath,pickListenerCount,waitForPickRetirement,currentCompleted}=input;
       const native=doc as unknown as vscode.TextDocument;
       const diag=host.diagnosticsStateFor(native);
       if(diag.status!=="current" || diag.owner!=="multi-document") throw Error("no saved Graph");
@@ -35027,36 +35281,27 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       if(pick.status!=="started")throw Error("not started");
       expect(pickListenerCount()).toBe(idleListenerCount + 1);
       expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>",expectedGeometryInterface: ordinal === 0 ? "path" : "point"});
-      expect(pick.candidateReferences.map(candidate => candidate.base).sort()).toEqual(ordinal === 0 ? [rail] : polyline ? ["A","B","InBend","K"] : ["A","B","Interior","Near"]);
-      const found=pick.candidateReferences.find(r=>r.base===chosen);
-      if (mode.endsWith("off-line") || mode === "off-path" || mode === "polyline-near-seam" || mode === "no-local-polyline-candidate") expect(found).toBeUndefined();
+      expectDocumentMeasurementCandidates(snap!.compiled,projected,before,pick.candidateReferences,proof);
+      const found=pick.candidateReferences.find(r=>sourceReferenceText(r,true)===chosen);
+      if (mode.endsWith("off-line") || mode === "off-path") expect(found).toBeUndefined();
       else expect(found).toBeDefined();
-      expect(pick.candidateReferences.map(r=>r.base)).not.toContain("RootPoint");
-      expect(pick.candidateReferences.some(r=> /Parent|Other|Foreign/.test(r.base))).toBe(false);
-      await emit(pick);
+      await emit(pick);const retired=waitForPickRetirement(idleListenerCount);
       if(mode.endsWith("stale")) await writeFile(savedPath,(await readFile(savedPath,"utf8"))+"// stale\n");
       if(mode==="source") { doc.setSourceText(raw+"// stale\n"); doc.version++; emitDocumentChange(doc); }
       if (mode === "cancel") await emit({ ...pick, status: "canceled" });
-      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[mode==="wrong"?{base:"Rail"}:mode==="foreign-point"?{base:"Other::Foreign"}:found ?? {base:chosen}]});
-      // The webview receiver does not await graph validation. A no-edit
-      // assertion is meaningful only once the command retires its listener.
-      await vi.waitFor(() => expect(pickListenerCount()).toBe(idleListenerCount), { timeout: 10_000 });
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[mode==="wrong"?{base:"Rail"}:mode==="foreign-bare"?{base:"Foreign"}:found ?? {base:chosen}]});
+      await retired;
       if (outcome === "no-write") {
         expect(doc.getText()).toBe(mode === "source" ? raw + "// stale\n" : raw);
         expect(patches).toEqual([]);
         return;
       }
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:chosen}]));
-      const done=raw.replace("<?>",chosen);
-      expect(doc.getText()).toBe(done);
-      // This consumer awaits the captured root's pending build internally.
-      // Neither graph publication nor Rust evaluation belongs in a retry loop.
-      const snapshot = await host.languageSemanticSnapshotFor(native);
-      const completed = snapshot?.compiled;
-      if (!completed || !isLastGoodDslDocument(completed) || completed.spans.sourceMap.source !== done) {
-        throw Error("no exact completed graph");
+      expect(patches).toEqual([{...proof,text:chosen}]);
+      let done=raw.replace("<?>",chosen);expect(doc.getText()).toBe(done);
+      if(outcome==="multi-complete"){
+        done=await completeRemainingDocumentMeasurementSlot(input,done,"A",pick.requestId,before);expect(patches).toHaveLength(2);
       }
-      expect(snapshot?.documentVersion).toBe(doc.version);
+      const completed=await currentCompleted(done);
       const scalar = completed.bindingAnalysis?.catalog.bindings.find(item => item.name === "L");
       expect(scalar).toBeDefined();
       const frame = evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
@@ -35067,9 +35312,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
       const after = [...frame.computedGeometry.values()];
       if (mode !== "no-reader") expect(after.find(g=>g.name==="Read")).toMatchObject({kind:"point",x:measured+Number(derived),y:42});
-      if (mode==="polyline-indirect-consumer") expect(after.find(g=>g.name==="Tail")).toMatchObject({kind:"point",x:measured+1,y:44});
+      if (mode.endsWith("indirect-consumer")) expect(after.find(g=>g.name==="Tail")).toMatchObject({kind:"point",x:measured+1,y:44});
       if (tailLine) expect(after.find(g=>g.name==="Tail")).toMatchObject({kind:"line",start:{x:measured+Number(derived),y:42},end:{x:50,y:44}});
-      expect(after.filter(g=>g.name!=="Read"&&(!(tailLine||mode==="polyline-indirect-consumer")||g.name!=="Tail"))).toEqual(before);
+      expect(after.filter(g=>g.name!=="Read"&&(!(tailLine||mode.endsWith("indirect-consumer"))||g.name!=="Tail"))).toEqual(before);
       const completedDiagnostics = host.diagnosticsStateFor(native);
       if (completedDiagnostics.status !== "current" || completedDiagnostics.owner !== "multi-document") {
         throw Error("no completed saved Graph");
@@ -35077,7 +35322,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const completedFormal = completedDiagnostics.snapshot.formalOutput?.compiled;
       if (!completedFormal || !isLastGoodDslDocument(completedFormal)) throw Error("no completed formal projection");
       expect(await view(completedFormal)).toEqual(published);
-      await undo(); expect(doc.getText()).toBe(raw);
+      await undo();if(outcome==="multi-complete")await undo();expect(doc.getText()).toBe(raw);
     });
   });
   const examplePointDistanceLayouts = ([1, 2] as const).flatMap(ordinal =>
@@ -35087,14 +35332,14 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   const examplePointDistanceControls = ([
     "saved-module-facade", "saved-module-facade-stale", "saved-record-facade", "used-saved-record-type", "used-saved-record", "shadow-branch", "shadow-text", "shadow-instance", "shadow-record", "independent-literal", "wrong-reader-other-axis", "first-interior", "second-interior", "first-example-import", "second-multiline", "wrong-fixed-kind", "no-reader", "outside-consumer", "complex-consumer", "indirect-consumer",
     "first-deep-stale", "first-foreign-fixed", "both-missing", "depth3", "dynamic", "cancel", "stale", "wrong",
-    "source", "foreign-fixed-point", "no-used-import", "foreign-point", "duplicate", "mixed", "expression"
+    "source", "foreign-fixed-point", "no-used-import", "foreign-point", "foreign-bare", "duplicate", "mixed", "expression"
   ] as const).map(mode => ({
     mode,
     ordinal: mode.startsWith("first") ? 1 : 2,
     depth: mode === "depth3" ? 3 : mode === "first-deep-stale" ? 2 : 1,
     local: "none",
-    outcome: mode.endsWith("interior") || ["saved-module-facade", "saved-record-facade", "used-saved-record-type", "used-saved-record", "first-example-import", "second-multiline", "no-reader", "independent-literal"].includes(mode) ? "complete" :
-      ["cancel", "stale", "saved-module-facade-stale", "first-deep-stale", "wrong", "source", "foreign-point"].includes(mode) ? "no-write" : "no-start"
+    outcome: mode==="both-missing" ? "multi-complete" : mode.endsWith("interior") || ["saved-module-facade", "saved-record-facade", "used-saved-record-type", "used-saved-record", "first-example-import", "second-multiline", "no-reader", "independent-literal","outside-consumer","complex-consumer","indirect-consumer","first-foreign-fixed","foreign-fixed-point","depth3","no-used-import","foreign-point"].includes(mode) ? "complete" :
+      ["cancel", "stale", "saved-module-facade-stale", "first-deep-stale", "wrong", "source", "foreign-bare"].includes(mode) ? "no-write" : "no-start"
   }));
   it.each([...examplePointDistanceLayouts, ...examplePointDistanceControls])(
     "#2628 Example distance family $mode", async ({ mode, ordinal, depth, local, outcome }) => {
@@ -35111,8 +35356,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         ["const cfg: lib::Config = lib::Config(x:31)", "point RootPoint = coordinate(x:cfg.x,y:0)"];
     const initializer = mode === "second-multiline" ? `distance(\n    ${fixedName},\n    <?>,\n  )` : `distance(${args})`;
     const dynamic = mode === "dynamic";
-    const chosen = mode.endsWith("interior") ? "Interior" : fixed === "B" ? "A" : "B";
-    const measured = chosen === "Interior" ? ordinal === 1 ? Math.sqrt(97) : 5 : 12;
+    const chosen = mode==="both-missing"?"A":mode==="foreign-point"?"Other::Foreign":mode.endsWith("interior") ? "Interior" : fixed === "B" ? "A" : "B";
+    const measured = mode==="foreign-point"?7:mode==="first-foreign-fixed"?0:chosen === "Interior" ? ordinal === 1 ? Math.sqrt(97) : 5 : 12;
     const raw = [
       "nui 1", 'import "./lib.nui" as lib', ...(rootInstance ? ["instance Saved = lib::Mark()"] : []),
       ...(mode === "shadow-instance" ? ["module Reader(V: number) {", "point Extra = coordinate(x:V,y:17)", "}"] : []),
@@ -35141,7 +35386,8 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       ...Array.from({ length: depth + Number(dynamic) }, () => "}"),
       ...(mode === "outside-consumer" ? ["point Read = coordinate(x: Work::L,y:42)"] : []), "}", ""
     ].join("\n");
-    await setupNative(raw, raw.indexOf("<?>"), "<?>", async ({doc,host,rust,run,proof,replies,emit,patches,undo,savedPath, currentCompleted}) => {
+    await setupNative(raw, raw.indexOf("<?>"), "<?>", async input => {
+      const {doc,host,rust,run,proof,replies,emit,patches,undo,savedPath,currentCompleted,pickListenerCount,waitForPickRetirement}=input;
       const native=doc as unknown as vscode.TextDocument;
       const diag=host.diagnosticsStateFor(native);
       if(diag.status!=="current" || diag.owner!=="multi-document") throw Error("no saved Graph");
@@ -35157,7 +35403,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(published.map(g=>g.name).sort()).toEqual([...(rootInstance ? ["Fixed"] : []),"RootPoint","RootRail"]);
       if (isRecord) expect(published.find(shape => shape.name === "RootPoint")).toMatchObject({kind:"point",x:31,y:0});
       const snap=await host.unassignedReferencePickSemanticSnapshotFor(native,proof.to);
-      await run();
+      const idleListenerCount=pickListenerCount();await run();
       if (outcome === "no-start") {
         expect(snap).toBeNull();
         expect(replies().some(m=>m.type==="referencePickStartRequest"&&m.graphSnapshot)).toBe(false);
@@ -35178,26 +35424,27 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const pick=request.graphSnapshot!.result;
       if(pick.status!=="started")throw Error("not started");
       expect(request.targetProof).toMatchObject({range:proof,oldText:"<?>",expectedGeometryInterface:"point"});
-      expect(pick.candidateReferences.map(candidate => candidate.base).sort()).toEqual(["A","B","Independent","Interior","Off"]);
-      const found=pick.candidateReferences.find(r=>r.base===chosen);
+      expectDocumentMeasurementCandidates(snap!.compiled,projected,before,pick.candidateReferences,proof);
+      const found=pick.candidateReferences.find(r=>sourceReferenceText(r,true)===chosen);
       expect(found).toBeDefined();
-      expect(pick.candidateReferences.map(r=>r.base)).not.toContain("RootPoint");
-      expect(pick.candidateReferences.some(r=> /Parent|Other|Foreign/.test(r.base))).toBe(false);
-      await emit(pick);
+      await emit(pick);const retired=waitForPickRetirement(idleListenerCount);
       if (mode.endsWith("stale")) {
         const changedPath = isFacade ? join(dirname(savedPath), "original.nui") : savedPath;
         await writeFile(changedPath, (await readFile(changedPath, "utf8")) + "// stale\n");
       }
       if(mode==="source") { doc.setSourceText(raw+"// stale\n"); doc.version++; emitDocumentChange(doc); }
       if (mode === "cancel") await emit({ ...pick, status: "canceled" });
-      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[mode==="wrong"?{base:"Rail"}:mode==="foreign-point"?{base:"Other::Foreign"}:found!]});
+      await emit({...pick,status:"confirmed",resultKind:"geometry",references:[mode==="wrong"?{base:"Rail"}:mode==="foreign-bare"?{base:"Foreign"}:found!]});
+      await retired;
       if (outcome === "no-write") {
         expect(patches).toEqual([]);
         return;
       }
-      await vi.waitFor(()=>expect(patches).toEqual([{...proof,text:chosen}]));
-      const done=raw.replace("<?>",chosen);
-      expect(doc.getText()).toBe(done);
+      expect(patches).toEqual([{...proof,text:chosen}]);
+      let done=raw.replace("<?>",chosen);expect(doc.getText()).toBe(done);
+      if(outcome==="multi-complete"){
+        done=await completeRemainingDocumentMeasurementSlot(input,done,"B",pick.requestId,before);expect(patches).toHaveLength(2);
+      }
       const c = await currentCompleted(done);
       const scalar = c.bindingAnalysis?.catalog.bindings.find(item => item.name === "L");
       expect(scalar).toBeDefined();
@@ -35208,8 +35455,9 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         status: "ok", value: { kind: "number", value: measured }
       });
       const after = [...frame.computedGeometry.values()];
-      if (mode !== "no-reader") expect(after.find(g=>g.name==="Read")).toMatchObject({kind:"point",x:measured,y:42});
-      expect(after.filter(g=>g.name!=="Read")).toEqual(before);
+      if (mode !== "no-reader") expect(after.find(g=>g.name==="Read")).toMatchObject({kind:"point",x:measured+Number(mode==="complex-consumer"),y:42});
+      if(mode==="indirect-consumer")expect(after.find(g=>g.name==="Tail")).toMatchObject({kind:"point",x:measured+1,y:44});
+      expect(after.filter(g=>g.name!=="Read"&&(mode!=="indirect-consumer"||g.name!=="Tail"))).toEqual(before);
       const completedDiagnostics = host.diagnosticsStateFor(native);
       if (completedDiagnostics.status !== "current" || completedDiagnostics.owner !== "multi-document") {
         throw Error("no completed saved Graph");
@@ -35217,7 +35465,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       const completedFormal = completedDiagnostics.snapshot.formalOutput?.compiled;
       if (!completedFormal || !isLastGoodDslDocument(completedFormal)) throw Error("no completed formal projection");
       expect(await view(completedFormal)).toEqual(published);
-      await undo(); expect(doc.getText()).toBe(raw);
+      await undo();if(outcome==="multi-complete")await undo();expect(doc.getText()).toBe(raw);
     }, undefined, undefined,
       isFacade ? ['nui 1', 'import "./original.nui" as upstream', `export upstream::${isRecord ? "Config" : "Mark"}`, ""].join("\n") : library,
       isFacade ? dir => writeFile(join(dir, "original.nui"), library) : undefined);

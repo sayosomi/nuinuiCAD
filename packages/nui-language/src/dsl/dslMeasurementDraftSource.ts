@@ -1,7 +1,7 @@
 import { scalarGeometryCallOperandSlot, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
 import { authoredReferenceSlotOwnerFor, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN as marker } from "./dslUnassignedReference";
-import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference } from "./dslReferenceTokens";
-import { resolveSourceGeneratedPart, resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
+import { parseDslAuthoredGeometryOperandReference, parseDslSourceReference, formatDslReferencePath } from "./dslReferenceTokens";
+import { resolveSourceGeneratedPart, resolveSourceLexicalPath, lexicalReferencePathToDeclaration } from "./sourceLexicalNamespaceIndex";
 import { moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import type { ModuleRuntimeContext } from "./moduleRuntimeContext";
 import type { ParseDslResult } from "./dslTypes";
@@ -15,9 +15,9 @@ export type MeasurementDraftFixedOperand = {
   pointKey?: string;
   geometryInterface: "point" | "path";
 };
-export type ModuleMeasurementDraftSource = {
+export type MeasurementDraftSource = {
   documentId: string;
-  definitionId: string;
+  definitionId?: string;
   scalarId: string;
   scopeId: string;
   builtin: GeometryMeasurementBuiltin;
@@ -26,13 +26,13 @@ export type ModuleMeasurementDraftSource = {
   calls: readonly { instanceId: string; runtimeInstancePath: readonly string[] }[];
 };
 
-/** A whole static Module measurement can withhold its one authored scalar
+/** A whole static document or Module measurement can withhold its one authored scalar
  * and typed dependent closure. The exact current parser slot, lexical owner
  * and fixed drawable/accessor/stage are source facts; execution still needs
  * the isolated projection and actual per-instance runtime tuple proof. */
-export const moduleMeasurementDraftSourceFor = (
+export const measurementDraftSourceFor = (
   authored: ParseDslResult, context: ModuleRuntimeContext, index: number
-): ModuleMeasurementDraftSource | undefined => {
+): MeasurementDraftSource | undefined => {
   const { graph, rootDocumentId } = context;
   const root = context.documentFor(rootDocumentId);
   const statement = authored.statements[index];
@@ -42,21 +42,22 @@ export const moduleMeasurementDraftSourceFor = (
       statement.exported || statement.valueType?.kind !== "number" || !statement.payloadSpans?.initializer) return;
   const owner = authoredReferenceSlotOwnerFor(authored.statements,statement);
   const call = scanWholeGeometryMeasurement(statement.initializer);
-  if (owner?.kind !== "module" || !call || !call.operands.some(operand=>operand.arg.value===marker)) return;
+  if (!owner || !call || !call.operands.some(operand=>operand.arg.value===marker)) return;
   const namespace = root.sourceLexicalNamespace;
   const scopeId = namespace.scopeIndex.scopeOfStatement.get(index);
-  const definitionId = root.statementIdByStatementIndex.get(owner.definitionIndex);
   const scalarId = root.statementIdByStatementIndex.get(index);
-  const definition = definitionId && root.moduleSemanticAnalysis.definitionsByStatementId.get(definitionId);
-  if (!definitionId || !scalarId || !scopeId || !definition || definition.identity?.documentId!==rootDocumentId ||
+  if(!scalarId || !scopeId || !isStaticMeasurementSourceOwner(authored.statements,index,
+      owner.kind==="module"?owner.definitionIndex:undefined))return;
+  const definitionId=owner.kind==="module"?root.statementIdByStatementIndex.get(owner.definitionIndex):undefined;
+  const definition=definitionId?root.moduleSemanticAnalysis.definitionsByStatementId.get(definitionId):undefined;
+  if(owner.kind==="module" && (!definitionId||!definition||definition.identity?.documentId!==rootDocumentId ||
       definition.identity.localIdentity!==definitionId || !definition.bodyStatementIds.includes(scalarId) ||
-      !definition.localScalars.some(scalar=>scalar.statementIndex===index && scalar.statementId===scalarId && !scalar.initializer)) return;
-  if(!isStaticMeasurementSourceOwner(authored.statements,index,owner.definitionIndex))return;
-  const instances=root.moduleSemanticAnalysis.instances.filter(instance=>instance.callee?.definitionIdentity?.documentId===rootDocumentId &&
-    instance.callee.definitionIdentity.localIdentity===definitionId);
-  if(!instances.length || instances.some(instance=>instance.calleeResolution!=="resolved" ||
+      !definition.localScalars.some(scalar=>scalar.statementIndex===index && scalar.statementId===scalarId && !scalar.initializer)))return;
+  const instances=definitionId?root.moduleSemanticAnalysis.instances.filter(instance=>instance.callee?.definitionIdentity?.documentId===rootDocumentId &&
+    instance.callee.definitionIdentity.localIdentity===definitionId):[];
+  if(definitionId&&(!instances.length || instances.some(instance=>instance.calleeResolution!=="resolved" ||
       instance.identity?.documentId!==rootDocumentId || instance.identity.localIdentity!==instance.statementId ||
-      root.statementIdByStatementIndex.get(instance.statementIndex)!==instance.statementId || !isStaticMeasurementSourceOwner(authored.statements,instance.statementIndex))) return;
+      root.statementIdByStatementIndex.get(instance.statementIndex)!==instance.statementId || !isStaticMeasurementSourceOwner(authored.statements,instance.statementIndex)))) return;
   const calls=instances.map(instance=>({instanceId:instance.statementId,runtimeInstancePath:context.runtimePathForInstance([],instance)}));
   const slots:GraphUnassignedReferenceTarget[]=[];
   const fixedOperands:MeasurementDraftFixedOperand[]=[];
@@ -65,7 +66,7 @@ export const moduleMeasurementDraftSourceFor = (
     if(!slot)return;
     if(operand.arg.value===marker){
       slots.push({...slot,label:operand.arg.key??`${call.builtin} ${operand.ordinal+1}`,structuredSlot:{index:operand.ordinal},
-        exampleInstanceIds:calls.map(call=>call.instanceId)});
+        ...(definitionId?{exampleInstanceIds:calls.map(call=>call.instanceId)}:{})});
       continue;
     }
     const plain=parseDslSourceReference(operand.arg.value);
@@ -78,10 +79,10 @@ export const moduleMeasurementDraftSourceFor = (
       ? resolveSourceGeneratedPart(namespace,receiver.declaration,member.name):receiver;
     if(lookup.kind!=="resolved" || lookup.declaration.kind!=="geometry")return;
     const declaration=lookup.declaration;
-    if(!definition.bodyStatementIds.includes(declaration.statementId) ||
+    if(definition && !definition.bodyStatementIds.includes(declaration.statementId) ||
        root.statementIdByStatementIndex.get(declaration.statementIndex)!==declaration.statementId ||
        authored.statements[declaration.statementIndex]!==declaration.statement ||
-       !isStaticMeasurementSourceOwner(authored.statements,declaration.statementIndex,owner.definitionIndex))return;
+       !isStaticMeasurementSourceOwner(authored.statements,declaration.statementIndex,definition?.statementIndex))return;
     const actualType=moduleGeometryInterfaceTypeOfElement(declaration.statement);
     const pointKey=reference.property??undefined;
     if(operand.geometryInterface==="point" ? (pointKey?actualType!=="line" && actualType!=="path":actualType!=="point")
@@ -92,5 +93,59 @@ export const moduleMeasurementDraftSourceFor = (
     fixedOperands.push({ordinal:operand.ordinal,source:operand.arg.value,sourceStatementId:declaration.statementId,
       ...(stagePath?{stagePath}:{}),geometryInterface:operand.geometryInterface,...(pointKey?{pointKey}:{})});
   }
-  return {documentId:rootDocumentId,definitionId,scalarId,scopeId,builtin:call.builtin,slots,fixedOperands,calls};
+  return {documentId:rootDocumentId,...(definitionId?{definitionId}:{}),scalarId,scopeId,builtin:call.builtin,slots,fixedOperands,calls};
+};
+
+/** Build a private type-check witness, not an evaluated candidate or edit
+ * authority. A whole-call's dependent source graph is independent of the
+ * operand values, but not of the compiler's lexical binding/type checks.
+ * Prefer a retained previously authored operand, then an exact static
+ * declaration (including a named generated part or endpoint). */
+export const documentMeasurementCompletionWitness = (
+  authored:ParseDslResult,context:ModuleRuntimeContext,proof:MeasurementDraftSource,
+  provisionallyExcluded:ReadonlySet<string>
+):string|null=>{
+  if(proof.definitionId)return null;
+  const root=context.documentFor(context.rootDocumentId);
+  const index=root?.statementMap.statementIndexByStatementId?.get(proof.scalarId);
+  if(!root||index===undefined)return null;
+  const namespace=root.sourceLexicalNamespace;
+  const choices=new Map<"point"|"path",string>();
+  for(const operand of proof.fixedOperands){
+    if(provisionallyExcluded.has(operand.sourceStatementId))return null;
+    choices.set(operand.geometryInterface,operand.source);
+  }
+  // The nearest ordinary spelling is independently resolved to its source
+  // identity. A generated part borrows only its actual authored head.
+  const ordered=[...namespace.allDeclarations].sort((a,b)=>Number(a.statementIndex>=index)-Number(b.statementIndex>=index)||a.statementIndex-b.statementIndex);
+  for(const declaration of ordered){
+    if(choices.has("point")&&choices.has("path"))break;
+    if(declaration.kind!=="geometry"||provisionallyExcluded.has(declaration.statementId)||
+       !isStaticMeasurementSourceOwner(authored.statements,declaration.statementIndex))continue;
+    const type=moduleGeometryInterfaceTypeOfElement(declaration.statement);
+    if(!type)continue;
+    const part=declaration.statement.kind==="element"?declaration.statement.extractPart:undefined;
+    let spelling:string|undefined;
+    if(part){
+      const headId=root.statementIdByStatementIndex.get(part.declarationIndex);
+      const head=headId&&lexicalReferencePathToDeclaration(namespace,index,headId);
+      const proved=head&&resolveSourceGeneratedPart(namespace,head.declaration,declaration.name);
+      if(head&&proved&&proved.kind==="resolved"&&proved.declaration.statementId===declaration.statementId)
+        spelling=`${formatDslReferencePath(head.path)}.${declaration.name}`;
+    }else{
+      const path=lexicalReferencePathToDeclaration(namespace,index,declaration.statementId);
+      if(path)spelling=formatDslReferencePath(path.path);
+    }
+    if(!spelling)continue;
+    if(type==="point"&&!choices.has("point"))choices.set("point",spelling);
+    if(type!=="point"&&!choices.has("path"))choices.set("path",spelling);
+  }
+  if(!choices.has("point")&&choices.has("path"))choices.set("point",`${choices.get("path")}#start`);
+  let source=authored.sourceMap.source;
+  for(const slot of [...proof.slots].sort((a,b)=>b.range.from-a.range.from)){
+    const value=choices.get(slot.geometryInterface as "point"|"path");
+    if(!value||source.slice(slot.range.from,slot.range.to)!==marker)return null;
+    source=source.slice(0,slot.range.from)+value+source.slice(slot.range.to);
+  }
+  return source;
 };

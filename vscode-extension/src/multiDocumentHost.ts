@@ -2329,7 +2329,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           const shift = beforeEdit && slot.range.from >= edit.range.to
             ? edit.replacement.length - (edit.range.to - edit.range.from) : 0;
           return JSON.stringify([document.statementMap?.statementIdByStatementIndex?.get(index), slot.label,
-            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.examplePathDistance, slot.exampleDistance, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
+            slot.geometryInterface, slot.role, slot.exampleInstanceIds, slot.authoredExampleStatementId, slot.ordinaryExampleCandidatesOnly, slot.structuredSlot, slot.phase, slot.stageOrdinal, slot.textLabelAnchor, slot.sharedModuleTextAnchor, slot.coordinateReceiverProperty, slot.coordinateAngleFixedPointId, slot.coordinateDistanceFixedPointId,
             slot.range.from + shift, slot.range.to + shift]);
         })).sort();
     const remaining = remainingMarkers(compiled, true);
@@ -2590,13 +2590,6 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
           releasedNumbers.add(moduleScalarBindingIdFor(context.runtimePathForInstance([], instance), bezierProof.definitionId, id));
         }
       }
-      if ((openingSlot?.examplePathDistance || openingSlot?.exampleDistance) && statement.kind === "typedDeclaration") {
-        const matches = execution.bindingAnalysis?.catalog.bindings.filter(binding =>
-          binding.kind === "typed" && binding.statementIndex === index && binding.name === statement.name &&
-          binding.declaredType?.kind === "number");
-        if (statement.valueType?.kind !== "number" || matches?.length !== 1) return false;
-        releasedNumbers.add(matches[0]!.id);
-      }
       const elementId = execution.statementMap.elementIdByStatementIndex.get(index);
       if (elementId) releasedElements.add(elementId);
       const moduleOwners = releasedModuleOwners.get(id) ?? [];
@@ -2749,7 +2742,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       const call = nextMeasurement.calls[0];
       if (!beforeDraft.moduleAnglePointOwners || !bindingOwner || bindingOwner === target.sourceAnchor.statementId ||
           !beforeSource || !nextSource || nextMeasurement.scalarId !== bindingOwner ||
-          nextMeasurement.documentId !== next.rootDocumentId || nextMeasurement.definitionId !== angleDefinitions?.[0]?.statementId ||
+          nextMeasurement.documentId !== next.rootDocumentId || !nextMeasurement.definitionId || nextMeasurement.definitionId !== angleDefinitions?.[0]?.statementId ||
           nextMeasurement.calls.length !== 1 || !call || !exampleInstances?.has(call.instanceId) ||
           beforeSource.builtin !== nextSource.source.builtin || beforeSource.sourceAnchor.scopeId !== nextSource.source.sourceAnchor.scopeId ||
           beforeSource.slots.length !== nextSource.source.slots.length || beforeSource.slots.some(slot => {
