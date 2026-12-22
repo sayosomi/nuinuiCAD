@@ -31,6 +31,7 @@ import { canvasDirectionArrowGeometryForPath } from "./canvasDirectionArrow";
 import { LabelTextRuns } from "./LabelTextRuns";
 
 type CanvasOverlayProps = {
+  labelFontFamily?: string;
   viewportSize: ViewportSize;
   moduleInstanceSelectionFrames?: readonly ModuleInstanceSelectionFrameOverlay[];
   overlayLines: CanvasOverlayLine[];
@@ -107,6 +108,7 @@ export const CanvasOverlay = ({
   rectangleSelection = null,
   overlayPoints,
   overlayTexts,
+  labelFontFamily,
   ordinaryLabelsPainted = false,
   overlayIdentityCandidates = [],
   mirrorCopyPreviewLabels = [],
@@ -211,13 +213,14 @@ export const CanvasOverlay = ({
   const selectedLabels = selectedElementIdSet.size > 0
     ? overlayTexts.filter(({ text }) => selectedElementIdSet.has(text.elementId))
     : [];
-  const labelTextProps = ({ text, screen, fontSizePx }: CanvasOverlayText) => {
+  const labelTextProps = ({ text, screen, fontSizePx, labelReceipt }: CanvasOverlayText) => {
     const origin = text.anchorPosition && text.anchorPosition !== "topLeft"
-      ? textHitCorners({ text: text.text, screen, fontSizePx, angleDeg: text.angleDeg,
+      ? textHitCorners({ text: text.text, screen, fontSizePx, labelReceipt, angleDeg: text.angleDeg,
         anchorPosition: text.anchorPosition })[0] ?? screen
       : screen;
     return {
       text: text.text,
+      fontFamily: labelFontFamily,
       x: origin.x,
       y: origin.y,
       anchor: "top-left" as const,

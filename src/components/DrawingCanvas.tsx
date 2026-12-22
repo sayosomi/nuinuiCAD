@@ -1,3 +1,5 @@
+import { useLocalLabelFont } from "./useLocalLabelFont";
+import { labelReceiptForText } from "../geometry/labelFontPresentation";
 import { projectMixedPolarDrag } from "../model/mixedPolarDrag";
 import type { CanvasErrorShape } from "../model/canvasOccurrencePresentation";
 import type { NativeReleaseCanvasPointerObservation } from "../performance/nativeCanvasReleaseTrace";
@@ -1092,17 +1094,29 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       ? { ...action, labelPreview: undefined }
       : action);
   }, [labelPreview, labelPreviewCurrent]);
+  const resolvedLabelFont = useLocalLabelFont(evaluation.labelPresentation?.face);
+  const nativeLabelFontRequired = import.meta.env.VITE_EVALUATION_ENGINE === "rust";
+  const labelFontReady = !evaluation.labelPresentation ? !nativeLabelFontRequired : resolvedLabelFont?.ready === true;
+  const labelFontFamily = resolvedLabelFont?.ready ? resolvedLabelFont.family : undefined;
+  const visibleLabelTexts = [...evaluation.computedGeometry.values()].filter(text =>
+    text.kind === "text" && visibleElementIds.has(text.elementId));
+  const labelFontUnavailable = evaluation.labelPresentation ? resolvedLabelFont?.error === true ||
+    !evaluation.labelPresentation.face || visibleLabelTexts.some(text => text.kind === "text" &&
+      !labelReceiptForText(evaluation.labelPresentation, text.text)) : nativeLabelFontRequired;
   const displayOverlayTexts = useMemo(() => {
     const projected = projectedDrawing && "drawnBezier" in projectedDrawing ? projectedDrawing.drawnBezier : null;
+    if (!labelFontReady) return [];
     if (!labelPreview || !labelPreviewCurrent || !projected) return overlayTexts;
     const labels = renderBezierDragLabels(labelPreview.plan, projected);
     return overlayTexts.map(label => {
       // A resize/viewport change rebuilds screen wrappers, not the computed
       // text itself. Only substitute the exact texts proven at drag admission.
       const text = labelPreview.provenTexts.has(label.text) ? labels.get(label.text.elementId) : undefined;
-      return text === undefined ? label : { ...label, text: { ...label.text, text } };
+      if (text === undefined) return label;
+      const labelReceipt = labelReceiptForText(evaluation.labelPresentation, text);
+      return evaluation.labelPresentation && !labelReceipt ? label : { ...label, labelReceipt, text: { ...label.text, text } };
     });
-  }, [labelPreview, labelPreviewCurrent, overlayTexts, projectedDrawing]);
+  }, [labelPreview, labelPreviewCurrent, overlayTexts, projectedDrawing, labelFontReady, evaluation.labelPresentation]);
   const displayBezierHandles = useMemo(() => {
     const curve = projectedDrawing?.authored;
     if (!curve) return selectedBezierHandles;
@@ -1500,7 +1514,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           points: projectedDrawing?.points ?? points,
           drawingOrder: canvasPaintOrder,
           texts: displayOverlayTexts,
-          fontFamily: window.getComputedStyle(canvas).fontFamily || undefined,
+          fontFamily: labelFontFamily ?? (window.getComputedStyle(canvas).fontFamily || undefined),
           visibleElementIds,
           selectedElementIdSet: paintedSelection,
           selectedElementId: readOnlyHighlight ?? selectedElementId,
@@ -1564,6 +1578,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     canvasFills,
     canvasPaintOrder,
     displayOverlayTexts,
+    labelFontFamily,
     showCanvasFills,
     curves,
     evaluation.effectiveDrawingModifierStrokes,
@@ -4208,6 +4223,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         onPointerLeave={handlePointerLeave}
         onAuxClick={(event) => event.preventDefault()}
       >
+        {labelFontUnavailable && visibleLabelTexts.length > 0 ? (
+          <div className="canvas-mode-chrome" role="alert" style={{pointerEvents:"none"}}>
+            {hostAdapter.presentation?.text("canvas.labelFontUnavailable", "Local label font unavailable or unsupported; affected labels are not displayed.") ??
+              "Local label font unavailable or unsupported; affected labels are not displayed."}
+          </div>
+        ) : null}
         {hasCanvasModeChrome ? (
           <div
             ref={canvasModeChromeRef}
@@ -4255,6 +4276,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             } : null}
             overlayPoints={displayOverlayPoints}
             overlayTexts={displayOverlayTexts}
+            labelFontFamily={labelFontFamily}
             ordinaryLabelsPainted
             selectedBezierHandles={displayBezierHandles}
             draggablePointIds={draggablePointIds}

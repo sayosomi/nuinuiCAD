@@ -16952,6 +16952,119 @@ describe("VS Code production document lifecycle", () => {
     }
   }, 30_000);
 
+  it.each([
+    {format:"pdf", imported:false}, {format:"svg", imported:false}, {format:"pdf", imported:true}
+  ] as const)("#2795 registered $format export carries the local label receipt (saved import=$imported)", async ({format,imported}) => {
+    const folder = await mkdtemp(join(realpathSync(tmpdir()), "nui-2795-host-"));
+    const sourcePath = join(folder, "root.nui");
+    const target = join(folder, "label." + format);
+    const label = "iMW09ｱあア漢Ａ・ Café Cafe\u0301 が か\u3099 ｶﾞ";
+    const body = [
+      "  line Rail = segment(start: (0, 0), end: (220, 0))",
+      `  text T = label(text: ${JSON.stringify(label)}, anchor: (20, 40), size: 4)`
+    ];
+    const library = ["nui 1","export module Piece() {","group Draw {",...body,"}","}"].join("\n");
+    if (imported) await writeFile(join(folder,"library.nui"),library);
+    const source = [
+      "nui 1",
+      ...(imported ? ['import "./library.nui" as lib',"instance Piece = lib::Piece()"] : ["group Piece {",...body,"}"]),
+      "layout L {", "  place Piece(at: (0, 0))", "}",
+      format === "pdf" ? "print Paper(layout: L, layers: [default], paper: a4, overlap: 10)" :
+        "svg Vector(layout: L, layers: [default], margin: 1)"
+    ].join("\n");
+    await writeFile(sourcePath, source);
+    const doc = documentFor(sourcePath, `file://${sourcePath}`, source);
+    doc.languageId = "nui";
+    const editor = editorFor(doc);
+    const binary = inject("rustStdioParityBinaryPath" as never) as unknown as string;
+    const { RustEvaluationProcess: NativeProcess } = await import("../../src/node/rustEvaluationProcess");
+    const native = new NativeProcess(binary, { localLabelPresentation: true });
+    const graphHost = imported ? createVscodeModuleMultiDocumentHost() : undefined;
+    const fontsDescriptor = Object.getOwnPropertyDescriptor(document, "fonts");
+    // JSDOM lacks local FontFace. Stub only loading of an already proven
+    // receipt; native Mac Webview exercises actual face selection separately.
+    class LoadedFontFace {
+      status = "unloaded";
+      constructor(public family: string, public source: string) {}
+      async load() { this.status = "loaded"; return this; }
+    }
+    vi.stubGlobal("FontFace", LoadedFontFace);
+    Object.defineProperty(document, "fonts", { configurable:true, value:{add() {return this;}} });
+    let mounted: ReturnType<typeof render> | undefined;
+    let pending: Set<Promise<void>> | undefined;
+    try {
+      const initial = await native.request({elements:[]}) as EvaluationPayload;
+      const face = initial.labelPresentation?.face;
+      expect(initial.labelPresentation).toBeDefined();
+      mocks.evaluateRust = async input => await native.request(input) as EvaluationPayload;
+      setup(false, editor, [doc], undefined, graphHost ? () => graphHost.start() : undefined);
+      const panel = openOutputPreviewPanelFor(editor);
+      const producer = mountOutputPreviewProducerFor(panel, rawMessageHandlerFor(panel));
+      mounted = producer.mounted;
+      pending = producer.pending;
+      if (!face) {
+        if (process.env.NUINUICAD_REQUIRE_LOCAL_LABEL_FONT === "1") throw new Error("Expected installed local label font");
+        const alert = await screen.findByRole("alert", {}, { timeout:10000 });
+        expect(alert.textContent).toMatch(/font/i);
+        expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+        return;
+      }
+      if (imported) {
+        await vi.waitFor(() => {
+          const reply = panel.webview.postMessage.mock.calls.map(([m]) => m).findLast(m => m.type === "outputPreviewPlanResult");
+          if (!reply || reply.type !== "outputPreviewPlanResult" || !("plan" in reply)) throw Error("Expected actual saved Graph label plan: " + JSON.stringify(reply));
+          expect(reply.plan.rustPayload.labelFont).toEqual(face);
+        }, {timeout:10000});
+      }
+      const planOrError = imported ? null : await vi.waitFor(() => {
+        const message = panel.webview.postMessage.mock.calls.map(([m]) => m).findLast(m => m.type === "rustEvaluationResponse");
+        if (!message || message.type !== "rustEvaluationResponse") throw Error("Expected actual native label evaluation");
+        expect(message.payload.labelPresentation?.face).toEqual(face);
+        return message.payload.labelPresentation!;
+      }, {timeout:10000});
+      if (planOrError?.unsupported.includes(label)) {
+        if (process.env.NUINUICAD_REQUIRE_LOCAL_LABEL_FONT === "1") throw new Error("Expected fixture text coverage");
+        expect(await screen.findByRole("alert")).toBeDefined();
+        expect(mocks.showSaveDialog).not.toHaveBeenCalled();
+        return;
+      }
+      const button = await screen.findByRole("button", { name: format === "pdf" ? "Export PDF" : "Export SVG" }, { timeout:10000 });
+      await waitFor(() => expect(button).toBeEnabled(), {timeout:10000});
+      const rendered = mounted.container.querySelector(".output-preview-plane text");
+      expect(rendered?.getAttribute("font-family")).toBe(`nuinui-label-${face.fingerprint}`);
+      expect(rendered?.textContent).toBe(label);
+      mocks.rustProcesses[0]!.exportOutput.mockImplementation(async frame => await native.exportOutput(frame) as {exported:true});
+      mocks.showSaveDialog.mockResolvedValueOnce({scheme:"file",fsPath:target});
+      fireEvent.click(button);
+      await vi.waitFor(() => expect(panel.webview.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type:"outputPreviewExportResult",status:"saved"
+      })), {timeout:10000});
+      const request=producer.rendererMessages.findLast(message=>message.type==="outputPreviewExportRequest");
+      expect(request).toMatchObject({format,payload:{labelFont:face}});
+      const bytes=await readFile(target);
+      if (format==="svg") {
+        expect(bytes.toString("utf8")).toContain(`font-family="${face.family}"`);
+        expect(bytes.toString("utf8")).toContain(label);
+      } else {
+        expect(bytes.toString("latin1")).toContain("/CIDToGIDMap");
+        expect(bytes.toString("latin1")).toContain("/ToUnicode");
+        expect(bytes.toString("latin1")).toContain("/FontFile2");
+      }
+      expect(await readFile(sourcePath,"utf8")).toBe(source);
+      if (imported) expect(await readFile(join(folder,"library.nui"),"utf8")).toBe(library);
+      expect(producer.bridgeErrors).toEqual([]);
+    } finally {
+      mounted?.unmount();
+      if (pending) await Promise.allSettled(pending);
+      graphHost?.dispose();
+      native.dispose();
+      if (fontsDescriptor) Object.defineProperty(document,"fonts",fontsDescriptor);
+      else Reflect.deleteProperty(document,"fonts");
+      vi.unstubAllGlobals();
+      await rm(folder,{recursive:true,force:true});
+    }
+  }, 30_000);
+
   it.each(["same-version resync", "formal edit", "example-only error", "edge hole"] as const)(
     "allows the first standalone SVG only after current Host acceptance following %s",
     async scenario => {

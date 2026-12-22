@@ -2613,19 +2613,23 @@ block provides approximate bounds for Canvas selection and fitting; selection
 uses the rotated block, not its axis-aligned enclosing rectangle. The label
 rotation applies before the existing Output placement transform (including
 its mirror, scale, and rotation).
-Canvas, previews, and SVG lay out each complete line in the renderer's normal
-text flow using the existing font. They do not force individual glyph advances.
+Canvas, Output Preview, SVG, and PDF use the same eligible installed
+fixed-cell label face in the current host environment. Its actual shaped
+clusters determine horizontal logical advances (half-width 0.5em and
+full-width 1em). The face must have affirmative permission for PDF subset
+embedding, coverage for the source clusters, and valid cell advances.
+An unavailable face or unsupported cluster does not silently qualify through
+a proportional or different-face fallback. The host reports unsupported
+labels and refuses affected formal outputs. Shapes of supported labels are
+not required to coincide across different operating environments.
+
 Lines retain spaces and empty rows; CRLF and CR are treated as line breaks for
 layout. The authored source text itself remains unchanged. Placement transforms
-apply to the baseline and glyphs exactly once. The existing PDF encoder and
-its physical text metrics are independent of browser shaping. At PDF encoding
-only, a non-mark followed by zero-advance combining marks on the same line may
-be encoded as one canonically equivalent character if the entire sequence has
-a one-character NFC form supported by the PDF font mapping. The original
-combined advance, line widths, and placement are preserved. Unsupported or
-non-composable sequences keep their original encoding and coverage checks;
-unsupported characters still reject PDF export. This does not normalize source
-text or change Canvas, preview, or SVG rendering.
+apply to the baseline and glyphs exactly once. SVG retains editable text with
+the explicit local font family, without embedding font data. PDF retains
+searchable/selectable text with the actual used-glyph subset, precise
+CID-to-glyph mapping and source Unicode mapping, including composed and
+decomposed cluster spellings. No font is distributed with the application.
 
 ## Print layout source model
 

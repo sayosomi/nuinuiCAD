@@ -1,3 +1,4 @@
+import type { LabelTextReceipt } from "../geometry/labelFontPresentation";
 import type { BezierHandleRole as CommandBezierHandleRole } from "../commands/commands";
 import type { CanvasSelectionMode } from "../commands/selectionCommands";
 import type { CanonicalGeometrySourceReference } from "../model/moduleSemanticCandidateBoundary";
@@ -69,6 +70,7 @@ export type CanvasOverlayImage = {
 };
 
 export type CanvasOverlayText = {
+  labelReceipt?: LabelTextReceipt;
   text: ComputedText;
   screen: ScreenPoint;
   fontSizePx: number;

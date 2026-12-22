@@ -83,12 +83,13 @@ For example, `label(text: "DMC300", anchor: Guide, size: 5, anchorPosition: @top
 places its top-right at `Guide`. The alternatives are `@topLeft`, `@bottomLeft`,
 `@topRight`, `@bottomRight`, `@topCenter`, and `@bottomCenter`. They position
 the whole block, without changing line alignment. Rotation keeps the chosen
-point fixed in Y-up coordinates. Canvas, previews, and SVG draw whole lines with natural glyph shapes
-and spacing from the current font; selection bounds remain approximate. The
-PDF encoder keeps its deterministic metrics. Placement transforms the baseline
-and text once. In PDF only, a supported precomposed character can represent a
-base letter and its combining marks without changing spacing, the Source text,
-or SVG. Characters still outside PDF coverage are rejected.
+point fixed in Y-up coordinates. Canvas, Output Preview, SVG, and PDF use the same eligible installed fixed-cell
+font and shaped cluster advances within one host environment; selection bounds
+remain logical. Missing fonts or unsupported clusters are reported. Placement
+transforms the baseline and text once. SVG retains editable text with the
+explicit local family. PDF embeds only the licensed used-glyph subset and
+retains Unicode text, including composed/decomposed cluster spellings.
+No font is bundled with the application.
 See the normative [nui1 text label layout contract](nui1/spec.md#text-label-layout).
 
 ## Layer declarations

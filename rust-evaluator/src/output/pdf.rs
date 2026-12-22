@@ -3,6 +3,10 @@ use super::payload::{
     OutputPathSegment, OutputPoint, OutputStroke, ResolvedPrintOutputPayload,
     OUTPUT_TEXT_LINE_HEIGHT,
 };
+use super::{
+    label_font::{self, LocalFace},
+    label_font_pdf::{unicode_hex, PdfEmbeddedFont},
+};
 use std::f64::consts::PI;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -500,6 +504,7 @@ fn push_text(
     placement: PdfTextPlacement,
     color_hex: &str,
     origin: OutputPoint,
+    embedded: Option<&PdfEmbeddedFont>,
 ) -> Result<(), String> {
     let angle = placement.rotation_deg * PI / 180.0;
     let sign = if placement.mirror_x { -1.0 } else { 1.0 };
@@ -508,7 +513,8 @@ fn push_text(
     let c = -angle.sin();
     let d = angle.cos();
     let size = pdf_number(pt(placement.font_size_mm));
-    for (index, ((line, width_mm), advances_mm)) in text
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    for (index, ((line, width_mm), advances_mm)) in normalized
         .split('\n')
         .zip(&placement.line_widths_mm)
         .zip(&placement.line_advances_mm)
@@ -520,7 +526,35 @@ fn push_text(
             -(index as f64) * placement.line_height_mm,
             origin,
         );
-        let text_array = pdf_text_array(line, advances_mm, *width_mm, placement.font_size_mm)?;
+        let text_array = if let Some(font) = embedded {
+            let mut commands = String::new();
+            let mut simple = String::new();
+            for cluster in &font.lines[text][index] {
+                let codes: String = cluster
+                    .glyphs
+                    .iter()
+                    .map(|g| format!("{:04X}", font.cid(g.id, &g.unicode)))
+                    .collect();
+                if cluster.glyphs.len() > 1 {
+                    if !simple.is_empty() {
+                        commands.push_str(&format!("<{simple}> Tj\n"));
+                        simple.clear();
+                    }
+                    commands.push_str(&format!(
+                        "/Span << /ActualText <FEFF{}> >> BDC\n<{codes}> Tj\nEMC\n",
+                        unicode_hex(&cluster.text)
+                    ));
+                } else {
+                    simple.push_str(&codes);
+                }
+            }
+            if !simple.is_empty() {
+                commands.push_str(&format!("<{simple}> Tj\n"));
+            }
+            commands
+        } else {
+            pdf_text_array(line, advances_mm, *width_mm, placement.font_size_mm)?
+        };
         content.push_str(&format!(
             "BT {} /F1 {size} Tf {} {} {} {} {} {} Tm {} ET\n",
             non_stroking_color_operator(color_hex),
@@ -540,6 +574,7 @@ fn push_drawable(
     content: &mut String,
     drawable: &OutputDrawable,
     origin: OutputPoint,
+    embedded: Option<&PdfEmbeddedFont>,
 ) -> Result<(), String> {
     match drawable {
         OutputDrawable::Line {
@@ -678,13 +713,7 @@ fn push_drawable(
                 }
                 content.push_str("h f\nQ\n");
             }
-            push_text(
-                content,
-                &text.replace("\r\n", "\n").replace('\r', "\n"),
-                placement,
-                color_hex,
-                origin,
-            )
+            push_text(content, text, placement, color_hex, origin, embedded)
         }
     }
 }
@@ -694,6 +723,7 @@ fn push_guide(
     guide: &OutputGuide,
     paper_width_mm: f64,
     paper_height_mm: f64,
+    embedded: Option<&PdfEmbeddedFont>,
 ) -> Result<(), String> {
     let guide_x = if guide.axis == "vertical" {
         guide.position_mm
@@ -745,13 +775,18 @@ fn push_guide(
             },
             "#31322f",
             OutputPoint { x: 0.0, y: 0.0 },
+            embedded,
         )?;
     }
     content.push_str("Q\n");
     Ok(())
 }
 
-fn page_content(payload: &ResolvedPrintOutputPayload, page_index: usize) -> Result<String, String> {
+fn page_content(
+    payload: &ResolvedPrintOutputPayload,
+    page_index: usize,
+    embedded: Option<&PdfEmbeddedFont>,
+) -> Result<String, String> {
     let page = &payload.pages[page_index];
     let width = pdf_number(pt(payload.paper.width_mm));
     let height = pdf_number(pt(payload.paper.height_mm));
@@ -759,7 +794,7 @@ fn page_content(payload: &ResolvedPrintOutputPayload, page_index: usize) -> Resu
     content.push_str("q\n");
     content.push_str(&format!("0 0 {width} {height} re W n\n"));
     for drawable in &payload.drawables {
-        push_drawable(&mut content, drawable, page.origin)?;
+        push_drawable(&mut content, drawable, page.origin, embedded)?;
     }
     content.push_str("Q\n");
     for guide in &page.guides {
@@ -768,6 +803,7 @@ fn page_content(payload: &ResolvedPrintOutputPayload, page_index: usize) -> Resu
             guide,
             payload.paper.width_mm,
             payload.paper.height_mm,
+            embedded,
         )?;
     }
     Ok(content)
@@ -808,15 +844,74 @@ fn stream_object(content: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+#[cfg(test)]
 pub fn encode_pdf(payload: &ResolvedPrintOutputPayload) -> Result<Vec<u8>, String> {
+    encode_pdf_with_font(payload, None)
+}
+
+pub(super) fn encode_pdf_with_font(
+    payload: &ResolvedPrintOutputPayload,
+    local: Option<&LocalFace>,
+) -> Result<Vec<u8>, String> {
     validate_print_payload(payload)?;
+    let texts: Vec<_> = payload
+        .drawables
+        .iter()
+        .filter_map(|d| match d {
+            OutputDrawable::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .chain(payload.pages.iter().flat_map(|p| {
+            p.guides
+                .iter()
+                .filter_map(|g| g.label.as_ref().map(|l| l.text.clone()))
+        }))
+        .collect();
+    let embedded = match (local, texts.is_empty()) {
+        (Some(face), false) => Some(PdfEmbeddedFont::new(face, texts)?),
+        _ => None,
+    };
+    if let Some(font) = &embedded {
+        for d in &payload.drawables {
+            if let OutputDrawable::Text {
+                text,
+                font_size_mm,
+                line_widths_mm,
+                line_advances_mm,
+                line_cluster_lengths,
+                ..
+            } = d
+            {
+                label_font::verify_layout(
+                    &font.lines[text],
+                    *font_size_mm,
+                    line_widths_mm,
+                    line_advances_mm,
+                    Some(line_cluster_lengths),
+                )?;
+            }
+        }
+        for l in payload
+            .pages
+            .iter()
+            .flat_map(|p| p.guides.iter().filter_map(|g| g.label.as_ref()))
+        {
+            label_font::verify_layout(
+                &font.lines[&l.text],
+                l.font_size_mm,
+                &[l.width_mm],
+                std::slice::from_ref(&l.advances_mm),
+                None,
+            )?;
+        }
+    }
     let page_count = payload.pages.len();
     let catalog_id = 1usize;
     let pages_id = 2usize;
     let first_page_id = 3usize;
     let font_id = first_page_id + page_count;
     let cid_font_id = font_id + 1;
-    let first_content_id = cid_font_id + 1;
+    let first_content_id = font_id + if embedded.is_some() { 6 } else { 2 };
     let fill_opacities = fill_opacities(payload);
     let first_fill_state_id = first_content_id + page_count;
     let mut objects = Vec::<Vec<u8>>::new();
@@ -853,14 +948,22 @@ pub fn encode_pdf(payload: &ResolvedPrintOutputPayload) -> Result<Vec<u8>, Strin
             "<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {media_width} {media_height}] /Resources << /Font << /F1 {font_id} 0 R >>{ext_gstate_resources} >> /Contents {content_id} 0 R >>"
         )));
     }
-    objects.push(pdf_object(&format!(
+    if let Some(font) = &embedded {
+        objects.extend(font.objects(font_id));
+    } else {
+        objects.push(pdf_object(&format!(
         "<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiKakuGo-W5 /Encoding /UniJIS-UCS2-H /DescendantFonts [{cid_font_id} 0 R] >>"
     )));
-    objects.push(pdf_object(
+        objects.push(pdf_object(
         "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiKakuGo-W5 /DW 1000 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /FontDescriptor << /Type /FontDescriptor /FontName /HeiseiKakuGo-W5 /Flags 4 /FontBBox [-92 -250 1010 922] /ItalicAngle 0 /Ascent 752 /Descent -221 /CapHeight 737 /StemV 80 >> >>",
     ));
+    }
     for page_index in 0..page_count {
-        objects.push(stream_object(&page_content(payload, page_index)?));
+        objects.push(stream_object(&page_content(
+            payload,
+            page_index,
+            embedded.as_ref(),
+        )?));
     }
     for opacity in fill_opacities {
         objects.push(pdf_object(&format!(
