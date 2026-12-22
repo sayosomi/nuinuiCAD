@@ -73,7 +73,7 @@ import {
   parseModifierWidthValue
 } from "./dslModifierAuthoring";
 import { dslStatementKeywords } from "./dslStatementKeywords";
-import { authoredReferenceSlotOwnerFor, exampleCoordinateMarkerFor, exampleOrdinaryUnassignedArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, structuredReferenceMarkersFor, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
+import { authoredReferenceSlotOwnerFor, coordinateDraftMarkerFor, exampleOrdinaryUnassignedArgument, UNASSIGNED_GEOMETRY_REFERENCE_TOKEN, structuredReferenceMarkersFor, unassignedReferenceForOrdinaryArgument } from "./dslUnassignedReference";
 
 export { dslStatementKeywordCompletions, dslStatementKeywords } from "./dslStatementKeywords";
 
@@ -1268,14 +1268,12 @@ const applyBlockStructure = (
       const logical = logicalByRange.get(statement.documentRange.from);
       let marked = false;
       for (const attr of statement.attrs) {
-        if (owner?.kind !== "file" && attr !== exampleArgument) {
-          if (logical && owner?.kind === "example") {
-            const marker = exampleCoordinateMarkerFor(statement, attr,
-              span => physicalSpanForLogicalRange(sourceMap, logical, span));
-            if (marker) { attr.structuredReferenceMarkers = [marker]; marked = true; }
-          }
-          continue;
+        if (logical && (owner?.kind === "file" || owner?.kind === "example")) {
+          const marker = coordinateDraftMarkerFor(statement, attr, owner.kind,
+            span => physicalSpanForLogicalRange(sourceMap, logical, span));
+          if (marker) { attr.structuredReferenceMarkers = [marker]; marked = true; continue; }
         }
+        if (owner?.kind !== "file" && attr !== exampleArgument) continue;
         const reference = unassignedReferenceForOrdinaryArgument(statement, attr);
         if (reference) { attr.unassignedReference = reference; marked = true; }
         if (!logical || exampleArgument) continue;

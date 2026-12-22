@@ -87,17 +87,19 @@ const structuredOperand = (statement: Extract<DslStatement, { kind: "element" }>
   return { geometryInterface: valueType.elementType.kind, entries };
 };
 
-/** The caller has identified Example ownership. The suffix is syntax,
- * not part of the edit span, and the other axis is an ordinary finite literal. */
-export const exampleCoordinateMarkerFor = (
+/** Whole-axis typed marker. The other axis is an ordinary finite literal.
+ * The retained operand's authored identity is proved later in the saved graph. */
+export const coordinateDraftMarkerFor = (
   statement: Extract<DslStatement, { kind: "element" }>, attr: DslAttribute,
-  project: (span: DslSpan) => DslPhysicalSpan | null
+  owner: "file" | "example", project: (span: DslSpan) => DslPhysicalSpan | null
 ): DslStructuredReferenceMarker | undefined => {
   const axis = attr.key;
   if (axis !== "x" && axis !== "y") return;
   const opposite = axis === "x" ? "y" : "x";
-  const coordinateReceiverProperty = attr.value === `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#x` ? "x" :
-    attr.value === `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#y` ? "y" : undefined;
+  const coordinateReceiverProperty = owner === "example"
+    ? attr.value === `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#x` ? "x" :
+      attr.value === `${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#y` ? "y" : undefined
+    : undefined;
   if (!statement.nameSpan || statement.exported || statement.extractPart || !statement.type ||
       statement.category !== "point" || statement.construction !== "coordinate" ||
       statement.attrs.filter(argument => argument.key === axis).length !== 1 ||
@@ -105,24 +107,27 @@ export const exampleCoordinateMarkerFor = (
   const fixed = statement.attrs.filter(argument => argument.key === opposite);
   const literal = fixed.length === 1 ? authoredNumericLiteralParts(fixed[0]!.value) : null;
   if (!literal || !Number.isFinite(Number(literal.raw))) return;
-  const operands = !coordinateReceiverProperty && /^angle\s*\(/u.test(attr.value)
-    ? scanUnassignedScalarGeometryCall(attr.value) : null;
+  const distance = /^distance\s*\(/u.test(attr.value);
+  const operands = distance ? scanUnassignedScalarGeometryCall(attr.value, "distance") :
+    owner === "example" && !coordinateReceiverProperty && /^angle\s*\(/u.test(attr.value)
+      ? scanUnassignedScalarGeometryCall(attr.value) : null;
   const holes = operands?.filter(operand => operand.arg.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN);
-  const angleHole = holes?.length === 1 && operands?.every(operand => {
+  const measureHole = holes?.length === 1 && operands?.every(operand => {
     if (operand.geometryInterface !== "point") return false;
     if (operand === holes[0]) return true;
     // Qualification is spelling only. The saved graph must still prove the
-    // ordinary point and its exact innermost Example owner before admission.
+    // ordinary point and its exact innermost authored owner before admission.
     const parsed = parseDslSourceReference(operand.arg.value);
     return parsed.kind === "valid" && !parsed.reference.path.moduleBody && parsed.reference.property === null &&
       parsed.reference.occurrenceIndex === null && !parsed.reference.postfix?.length;
   }) ? holes[0] : undefined;
-  if (!coordinateReceiverProperty && !angleHole) return;
-  const start = attr.valueStart + (angleHole?.arg.valueSpan.start ?? 0);
+  if (!coordinateReceiverProperty && !measureHole) return;
+  const start = attr.valueStart + (measureHole?.arg.valueSpan.start ?? 0);
   const span = { start, end: start + UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length };
   const physicalSpan = project(span);
   if (!physicalSpan || physicalSpan.segments.length !== 1) return;
-  return angleHole ? { index: angleHole.ordinal, field: "coordinateAngle", geometryInterface: "point", span, physicalSpan } :
+  return measureHole ? { index: measureHole.ordinal, field: distance ? "coordinateDistance" : "coordinateAngle",
+    geometryInterface: "point", span, physicalSpan } :
     { index: 0, field: "coordinateReceiver", coordinateReceiverProperty, geometryInterface: "point", span, physicalSpan };
 };
 
@@ -325,7 +330,7 @@ export const unassignedReferenceBindingInput = (authored: ParseDslResult) => {
       }
       for (const marker of markers) publish(marker.span, marker.physicalSpan);
       if (statement.kind !== "element") return [];
-      if (markers.some(marker => marker.field === "lengthReceiver" || marker.field === "coordinateReceiver" || marker.field === "coordinateAngle")) { removedPayload.add(attr.key); return []; }
+      if (markers.some(marker => marker.field === "lengthReceiver" || marker.field === "coordinateReceiver" || marker.field === "coordinateAngle" || marker.field === "coordinateDistance")) { removedPayload.add(attr.key); return []; }
       const operand = structuredOperand(statement, attr);
       const hidden = new Set(markers.map(marker => marker.index));
       const retained = operand?.entries.filter((_, index) => !hidden.has(index)) ?? [];

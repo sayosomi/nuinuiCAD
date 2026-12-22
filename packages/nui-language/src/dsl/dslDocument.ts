@@ -1350,7 +1350,8 @@ const compileDslDocumentInternal = (
         if (slots.length) targets.set(index, slots);
       }
       const exactExampleSlot = [...targets.values()].some(slots => slots.some(slot => slot.authoredExampleStatementId));
-      if (targets.size && (!exactExampleSlot || (targets.size === 1 && [...targets.values()][0]?.length === 1))) {
+      const exactCoordinateDistance = [...targets.values()].some(slots => slots.some(slot => slot.coordinateDistanceFixedPointId));
+      if (targets.size && (!(exactExampleSlot || exactCoordinateDistance) || (targets.size === 1 && [...targets.values()][0]?.length === 1))) {
         // Only the graph-proved Example endpoint borrows an ordinary
         // marker during this private dependency binding pass. The authored
         // parse and unsupported diagnostic path never see this annotation.
@@ -1376,7 +1377,7 @@ const compileDslDocumentInternal = (
         const base = compileDslDocumentInternal(normalized, { ...options, preparsed: bindingAuthored }, true);
         // Projection omits the unfinished owner. Do not thereby hide a
         // second error authored in one of its already-filled arguments.
-        const invalidExampleOwner = exactExampleSlot && [...targets].some(([index, slots]) => {
+        const invalidExactOwner = (exactExampleSlot || exactCoordinateDistance) && [...targets].some(([index, slots]) => {
           const statement = authored.statements[index]!;
           return [...base.diagnostics, ...base.bindingIssueDiagnostics ?? []].some(diagnostic => {
             if (diagnostic.severity !== "error" || diagnostic.line < statement.line ||
@@ -1388,7 +1389,7 @@ const compileDslDocumentInternal = (
               span.segments.every(segment => slots.some(slot => segment.from >= slot.range.from && segment.to <= slot.range.to)));
           });
         });
-        const draft = !invalidExampleOwner && projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, targets, options,
+        const draft = !invalidExactOwner && projectGraphUnassignedReferenceDraft(authored, base, graphDraftContext, targets, options,
           (preparsed, projectedOptions) => compileDslDocument(preparsed.sourceMap.source, { ...projectedOptions, preparsed }));
         if (draft) {
           const projectedMap = draft.compiled.statementMap;
