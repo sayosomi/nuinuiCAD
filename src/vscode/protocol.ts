@@ -1,3 +1,4 @@
+import type { LockedBezierStartLengthRequest, LockedBezierStartLengthCancel, LockedBezierStartLengthResult } from "./lockedBezierStartLengthProtocol";
 import type { GeometryRetargetCanvasCandidateProof } from "./geometryReferenceRetargetCanvasProof";
 import type { VscodeCanvasLayerDeclarationDefinition, VscodeCanvasLayerBindingDefinition, VscodeCanvasLayerViewUpdate, VscodeCanvasLayerViewRestore } from "./canvasLayerVisibilityProtocol";
 import type { NativeReleaseHostEvidence } from "../performance/nativeCanvasReleaseHostTimeline";
@@ -381,6 +382,8 @@ export type GeometryReferenceRetargetCanvasResult = GeometryReferenceRetargetCan
 );
 
 export type VscodeToExtensionMessage =
+  | LockedBezierStartLengthRequest
+  | LockedBezierStartLengthCancel
   | VscodeCanvasLayerViewUpdate
   | VscodeCanvasLayerDeclarationDefinition
   | VscodeCanvasLayerBindingDefinition
@@ -566,6 +569,7 @@ export type VscodeBenchmarkConfig = {
 export type VscodeCanvasImageResources = Readonly<Record<string, string>>;
 
 export type ExtensionToVscodeMessage =
+  | LockedBezierStartLengthResult
   | VscodeCanvasHoverReceipt
   | VscodeCanvasLayerViewRestore
   | { type: "nativeReleaseHostEvidence"; runId: string; evidence: NativeReleaseHostEvidence }

@@ -1,0 +1,31 @@
+import type { EvaluationPayload } from "../geometry/evaluationPayload";
+
+/** Hypothetical drawing lane, separate from formal Rust evaluation and graph
+ * publication. IDs are per Webview incarnation; neither is a source revision. */
+export type LockedBezierStartLengthRequest = {
+  type: "lockedBezierStartLengthRequest";
+  incarnationId: string;
+  gestureId: number;
+  requestId: number;
+  phase: "preview" | "commit";
+  elementId: string;
+  dx: number;
+  dy: number;
+  frame: {
+    documentVersion: number;
+    graphRevision: number;
+    sourceRevision: number;
+    evaluationRequestId: number;
+  };
+};
+export type LockedBezierStartLengthCancel = {
+  type: "lockedBezierStartLengthCancel";
+  incarnationId: string;
+  gestureId: number;
+};
+export type LockedBezierStartLengthResult = {
+  type: "lockedBezierStartLengthResult";
+  incarnationId: string;
+  gestureId: number;
+  requestId: number;
+} & ({ status: "candidate"; payload: EvaluationPayload } | { status: "rejected" | "committed" | "noop" });

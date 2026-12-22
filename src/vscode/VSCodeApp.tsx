@@ -2962,6 +2962,10 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
     const onMessage = (event: MessageEvent<ExtensionToVscodeMessage>) => {
       const message = event.data;
       if (rustTransport.handleMessage(message)) return;
+      if (message.type === "lockedBezierStartLengthResult") {
+        drawingCanvasRef.current?.receiveLockedBezierStartLength?.(message);
+        return;
+      }
       if (message.type === "canvasOperationRefusalCheck") {
         const carriesDefinitionSelection = message.reason === "no-definition-selection" ||
           message.reason === "multi-definition-selection";
@@ -4517,6 +4521,7 @@ export const VSCodeApp = ({ api }: { api: VscodeWebviewApi }) => {
         onToggleCanvasGrid={() => api.postMessage({ type: "toggleCanvasGrid" })}
         onConfigureCanvasGrid={() => api.postMessage({ type: "configureCanvasGrid" })}
         onToggleCanvasGridSnap={() => api.postMessage({ type: "toggleCanvasGridSnap" })}
+        postLockedBezierStartLength={benchmarkConfig ? undefined : api.postMessage}
         postCanvasReferenceCopy={benchmarkConfig ? undefined : postCanvasReferenceCopy}
         publishGeneratedSelection={benchmarkConfig ? undefined : publishGeneratedSelection}
         generatedLocalGraphIdentityOnly={multiDocumentGraphPublication?.status === "current" &&

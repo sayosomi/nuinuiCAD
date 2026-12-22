@@ -84,6 +84,8 @@ export type CanvasPointDragAction = {
 export type CanvasBezierHandleDragAction = {
   elementId: ElementId;
   bezierHandleRole: BezierHandleRole;
+  /** A bounded Host-evaluated, drawing-only authored start-length gesture. */
+  lockedBezierGestureId?: number;
   intermediatePointId?: string;
   dx: number;
   dy: number;
@@ -228,6 +230,8 @@ export type CanvasHostAdapter = {
   clearCanvasSelection: () => unknown;
   movePointElementByDelta: (action: CanvasPointDragAction) => unknown;
   moveBezierHandleByDelta: (action: CanvasBezierHandleDragAction) => unknown;
+  lockedBezierStartLengthIds?: ReadonlySet<ElementId>;
+  cancelLockedBezierStartLength?: (gestureId?: number) => boolean;
   applyPickedNumericReference: (numericReferenceExpression: string, candidateElementId?: ElementId) => unknown;
   applyNumericExpressionReference: (action: {
     elementId: ElementId;

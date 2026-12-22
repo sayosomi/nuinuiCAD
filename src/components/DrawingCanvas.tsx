@@ -1,3 +1,5 @@
+import type { LockedBezierDrawing } from "../vscode/lockedBezierStartLengthClient";
+import { emptyEvaluationResult } from "../geometry/evaluationEngine";
 import { useLocalLabelFont } from "./useLocalLabelFont";
 import { labelReceiptForNumericProjection, labelReceiptForText } from "../geometry/labelFontPresentation";
 import { projectMixedPolarDrag } from "../model/mixedPolarDrag";
@@ -150,6 +152,7 @@ type DrawingCanvasProps = {
   nativePointerBoundaryFallback?: boolean;
   suppressEvaluationCountOverlay?: boolean;
   renderDragProjection?: boolean;
+  lockedBezierDrawing?: LockedBezierDrawing | null;
   cancelHostDragPreview?: () => void;
   canRenderReleasedDrag?: (receipt: CanvasDragReleaseReceipt) => boolean;
   formalReleasedPoint?: (receipt: CanvasDragReleaseReceipt, originalId: ElementId) => ElementId | undefined;
@@ -210,6 +213,7 @@ type BezierHandleDragState = DragBase & {
   elementId: ElementId;
   role: CommandBezierHandleRole;
   labelPreview?: BezierLabelPreview;
+  lockedBezierGestureId?: number;
   intermediatePointId?: string;
   startClientX: number;
   startClientY: number;
@@ -233,6 +237,10 @@ type CanvasOverlapSessionState = CanvasOverlapCandidateSession & {
 
 // Monotonic across Canvas remounts inside this webview incarnation.
 let nextOverlapMenuToken = 0;
+let nextLockedBezierGestureId = 0;
+const EMPTY_LOCKED_BEZIER_EVALUATION = emptyEvaluationResult([]);
+const EMPTY_LOCKED_BEZIER_ELEMENTS: CadElement[] = [];
+const EMPTY_LOCKED_BEZIER_PICK = [] as const;
 
 type CanvasRectangleSelectionSessionState = {
   pointerId: number;
@@ -565,6 +573,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   suppressEvaluationCountOverlay = false,
   retainedErrorGeometry,
   renderDragProjection = false,
+  lockedBezierDrawing,
   cancelHostDragPreview,
   canRenderReleasedDrag,
   formalReleasedPoint,
@@ -948,6 +957,20 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) ? hostAdapter.draggableSourceProof : undefined,
     resolveImageSourceUrl: retainedImageSourceUrl ?? hostAdapter.resolveImageSourceUrl
   });
+  // Hypothetical candidate arrays are only visual. The original hook above
+  // remains the sole owner of selection, hit testing, Pick and Reveal.
+  const lockedCandidateEvaluation = lockedBezierDrawing?.evaluation ?? null;
+  const lockedOverlay = useCanvasOverlayData({
+    evaluation: lockedCandidateEvaluation ?? EMPTY_LOCKED_BEZIER_EVALUATION,
+    elements: lockedCandidateEvaluation ? elements : EMPTY_LOCKED_BEZIER_ELEMENTS,
+    selectedElementId: lockedCandidateEvaluation ? selectedElementId : null,
+    pointPickCandidates: EMPTY_LOCKED_BEZIER_PICK,
+    viewportSize, canvasViewport, canvasLayerPresentation: hostAdapter.canvasLayerPresentation,
+    moduleMaterialization: canvasModuleMaterialization ?? moduleSemanticContext.moduleMaterialization,
+    showCanvasPoints, resolveImageSourceUrl: retainedImageSourceUrl ?? hostAdapter.resolveImageSourceUrl
+  });
+  const paintEvaluation = lockedCandidateEvaluation ?? evaluation;
+  const paintVisibleElementIds = lockedCandidateEvaluation ? lockedOverlay.visibleElementIds : visibleElementIds;
   // The eligible owners belong to the current rendered frame, not to the
   // viewport or provisional selection used to display the overlap menu.
   const currentMirrorFrame = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) &&
@@ -1094,20 +1117,20 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       ? { ...action, labelPreview: undefined }
       : action);
   }, [labelPreview, labelPreviewCurrent]);
-  const resolvedLabelFont = useLocalLabelFont(evaluation.labelPresentation?.face);
+  const resolvedLabelFont = useLocalLabelFont(paintEvaluation.labelPresentation?.face);
   const nativeLabelFontRequired = import.meta.env.VITE_EVALUATION_ENGINE === "rust";
-  const labelFontReady = !evaluation.labelPresentation ? !nativeLabelFontRequired : resolvedLabelFont?.ready === true;
+  const labelFontReady = !paintEvaluation.labelPresentation ? !nativeLabelFontRequired : resolvedLabelFont?.ready === true;
   const labelFontFamily = resolvedLabelFont?.ready ? resolvedLabelFont.family : undefined;
-  const visibleLabelTexts = [...evaluation.computedGeometry.values()].filter(text =>
-    text.kind === "text" && visibleElementIds.has(text.elementId));
+  const visibleLabelTexts = [...paintEvaluation.computedGeometry.values()].filter(text =>
+    text.kind === "text" && paintVisibleElementIds.has(text.elementId));
   // Geometry may already be current while the admitted local face is still
   // loading in the Webview. The terminal current-frame receipt must describe
   // the label paint too, or an explicitly unsupported presentation.
-  const labelFontLoading = Boolean(evaluation.labelPresentation?.face && !resolvedLabelFont &&
-    visibleLabelTexts.some(text => text.kind === "text" && labelReceiptForText(evaluation.labelPresentation, text.text)));
-  const labelFontUnavailable = evaluation.labelPresentation ? resolvedLabelFont?.error === true ||
-    !evaluation.labelPresentation.face || visibleLabelTexts.some(text => text.kind === "text" &&
-      !labelReceiptForText(evaluation.labelPresentation, text.text)) : nativeLabelFontRequired;
+  const labelFontLoading = Boolean(paintEvaluation.labelPresentation?.face && !resolvedLabelFont &&
+    visibleLabelTexts.some(text => text.kind === "text" && labelReceiptForText(paintEvaluation.labelPresentation, text.text)));
+  const labelFontUnavailable = paintEvaluation.labelPresentation ? resolvedLabelFont?.error === true ||
+    !paintEvaluation.labelPresentation.face || visibleLabelTexts.some(text => text.kind === "text" &&
+      !labelReceiptForText(paintEvaluation.labelPresentation, text.text)) : nativeLabelFontRequired;
   const labelProjection = useMemo(() => {
     const projected = projectedDrawing && "drawnBezier" in projectedDrawing ? projectedDrawing.drawnBezier : null;
     if (!labelFontReady) return { texts: [], unsupported: false };
@@ -1125,8 +1148,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     });
     return { texts, unsupported };
   }, [labelPreview, labelPreviewCurrent, overlayTexts, projectedDrawing, labelFontReady, evaluation.labelPresentation]);
-  const displayOverlayTexts = labelProjection.texts;
+  const displayOverlayTexts = useMemo(() => lockedCandidateEvaluation ? (labelFontReady ? lockedOverlay.overlayTexts : []) : labelProjection.texts,
+    [lockedCandidateEvaluation, labelFontReady, lockedOverlay.overlayTexts, labelProjection.texts]);
   const displayBezierHandles = useMemo(() => {
+    if (lockedCandidateEvaluation) return lockedOverlay.selectedBezierHandles;
     const curve = projectedDrawing?.authored;
     if (!curve) return selectedBezierHandles;
     return selectedBezierHandles.map((handle) => {
@@ -1138,20 +1163,22 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         outgoing ? segment.control1 : segment.control2, viewportSize, canvasViewport
       ) };
     });
-  }, [canvasViewport, projectedDrawing, selectedBezierHandles, viewportSize]);
+  }, [canvasViewport, projectedDrawing, selectedBezierHandles, viewportSize, lockedCandidateEvaluation, lockedOverlay.selectedBezierHandles]);
   const displayBezierEditingHelper = useMemo(() => {
+    if (lockedCandidateEvaluation) return lockedOverlay.selectedBezierEditingHelper;
     const curve = projectedDrawing?.authored;
     if (!curve || selectedBezierEditingHelper?.curve.elementId !== curve.elementId) return selectedBezierEditingHelper;
     return { curve, points: sampleBezierCurveScreenPoints(curve, (point) => worldToScreen(point, viewportSize, canvasViewport)) };
-  }, [canvasViewport, projectedDrawing, selectedBezierEditingHelper, viewportSize]);
+  }, [canvasViewport, projectedDrawing, selectedBezierEditingHelper, viewportSize, lockedCandidateEvaluation, lockedOverlay.selectedBezierEditingHelper]);
   const displayOverlayPoints = useMemo(() => {
+    if (lockedCandidateEvaluation) return lockedOverlay.overlayPoints;
     if (!projectedDrawing || !visualDragAction || "bezierHandleRole" in visualDragAction) return overlayPoints;
     const movedPoint = projectedDrawing.points.find((point) => point.elementId === visualDragAction.elementId);
     return movedPoint ? overlayPoints.map((entry) => entry.point.elementId === movedPoint.elementId
       ? { point: movedPoint, screen: worldToScreen(movedPoint, viewportSize, canvasViewport) }
       : entry
     ) : overlayPoints;
-  }, [canvasViewport, overlayPoints, projectedDrawing, viewportSize, visualDragAction]);
+  }, [canvasViewport, overlayPoints, projectedDrawing, viewportSize, visualDragAction, lockedCandidateEvaluation, lockedOverlay.overlayPoints]);
   const moduleInstanceSelectionFrames = useMemo(() => moduleInstanceSelectionFrameOverlays({
     selectedElementIds,
     elements,
@@ -1328,6 +1355,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   [displayIdentityName, generatedDisplayNames, overlapCandidateSession]);
   const canvasFills = useMemo(() => projectCanvasFills(evaluation), [evaluation]);
   const canvasPaintOrder = useMemo(() => canvasAuthoredPaintOrder(elements, evaluation), [elements, evaluation]);
+  const paintFills = useMemo(() => lockedCandidateEvaluation ? projectCanvasFills(lockedCandidateEvaluation) : canvasFills, [lockedCandidateEvaluation,canvasFills]);
+  const paintOrder = useMemo(() => lockedCandidateEvaluation ? canvasAuthoredPaintOrder(elements,lockedCandidateEvaluation) : canvasPaintOrder, [lockedCandidateEvaluation,elements,canvasPaintOrder]);
   const isFilledInterior = useMemo(() => canvasFillInteriorHitTest(
     canvasFills, viewportSize, canvasViewport, () => canvasRef.current?.getContext("2d") ?? null
   ), [canvasFills, viewportSize, canvasViewport]);
@@ -1335,16 +1364,16 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   // passive canvas draw replaces the pixels.
   const fillFrameKey = useMemo(() => ({
     canvasViewport, viewportSize, canvasFills, canvasPaintOrder, visibleElementIds, evaluationState,
-    compiledDocumentRevision, showCanvasFills, projectedDrawing
+    compiledDocumentRevision, showCanvasFills, projectedDrawing, lockedBezierDrawing
   }), [
     canvasViewport, viewportSize, canvasFills, canvasPaintOrder, visibleElementIds, evaluationState,
-    compiledDocumentRevision, showCanvasFills, projectedDrawing
+    compiledDocumentRevision, showCanvasFills, projectedDrawing, lockedBezierDrawing
   ]);
   const { zoom: fillZoom, panX: fillPanX, panY: fillPanY } = canvasViewport;
   const { width: fillWidth, height: fillHeight } = viewportSize;
   // A semantically identical redraw may renew the receipt, but a change of
   // Source/Graph revision, Fill state or CSS viewport retires old gestures.
-  const fillDrawMayAuthorize = showCanvasFills && !projectedDrawing &&
+  const fillDrawMayAuthorize = showCanvasFills && !projectedDrawing && !lockedBezierDrawing &&
     evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision);
   const fillGestureScope = useMemo(() => ({
     compiledDocumentRevision, fillDrawMayAuthorize, fillZoom, fillPanX, fillPanY, fillWidth, fillHeight
@@ -1503,7 +1532,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     canvas.height = Math.round(viewportSize.height * ratio);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
 
-    const isCurrent = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) && !labelFontLoading;
+    const isCurrent = evaluationStateIsCurrentFor(evaluationState, compiledDocumentRevision) && !labelFontLoading && !lockedBezierDrawing;
     measureCanvasDraw(
       evaluation,
       isCurrent,
@@ -1512,24 +1541,24 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           ctx,
           size: viewportSize,
           viewport: canvasViewport,
-          lines: projectedDrawing?.lines ?? lines,
-          arcs,
-          curves: projectedDrawing?.curves ?? curves,
-          offsetLines,
-          joinedPaths,
-          polylines,
-          mirrorCopyPreviews: evaluation.mirrorCopyPreviews,
-          images: overlayImages,
-          points: projectedDrawing?.points ?? points,
-          drawingOrder: canvasPaintOrder,
+          lines: lockedCandidateEvaluation ? lockedOverlay.lines : projectedDrawing?.lines ?? lines,
+          arcs: lockedCandidateEvaluation ? lockedOverlay.arcs : arcs,
+          curves: lockedCandidateEvaluation ? lockedOverlay.curves : projectedDrawing?.curves ?? curves,
+          offsetLines: lockedCandidateEvaluation ? lockedOverlay.offsetLines : offsetLines,
+          joinedPaths: lockedCandidateEvaluation ? lockedOverlay.joinedPaths : joinedPaths,
+          polylines: lockedCandidateEvaluation ? lockedOverlay.polylines : polylines,
+          mirrorCopyPreviews: paintEvaluation.mirrorCopyPreviews,
+          images: lockedCandidateEvaluation ? lockedOverlay.overlayImages : overlayImages,
+          points: lockedCandidateEvaluation ? lockedOverlay.points : projectedDrawing?.points ?? points,
+          drawingOrder: paintOrder,
           texts: displayOverlayTexts,
           fontFamily: labelFontFamily ?? (window.getComputedStyle(canvas).fontFamily || undefined),
-          visibleElementIds,
+          visibleElementIds: paintVisibleElementIds,
           selectedElementIdSet: paintedSelection,
           selectedElementId: readOnlyHighlight ?? selectedElementId,
-          effectiveDrawingModifierStrokes: evaluation.effectiveDrawingModifierStrokes,
-          effectiveDrawingModifierResolutions: effectiveDrawingModifierResolutionsFromResult(evaluation),
-          canvasFills,
+          effectiveDrawingModifierStrokes: paintEvaluation.effectiveDrawingModifierStrokes,
+          effectiveDrawingModifierResolutions: effectiveDrawingModifierResolutionsFromResult(paintEvaluation),
+          canvasFills: paintFills,
           showCanvasFills,
           canvasTheme,
           canvasGridSettings,
@@ -1548,24 +1577,24 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         }
         if (onProductionDrawCompleted) {
           const drawablePrimitiveCount = [
-            ...(projectedDrawing?.lines ?? lines),
-            ...arcs,
-            ...(projectedDrawing?.curves ?? curves),
-            ...offsetLines,
-            ...joinedPaths,
-            ...polylines,
-            ...(projectedDrawing?.points ?? points)
-          ].filter((primitive) => visibleElementIds.has(primitive.elementId)).length;
-          const visibleMirrorCopyPrimitiveCount = [...(evaluation.mirrorCopyPreviews ?? [])].reduce((sum, [ownerId, preview]) =>
-            sum + (visibleElementIds.has(ownerId)
+            ...(lockedCandidateEvaluation ? lockedOverlay.lines : projectedDrawing?.lines ?? lines),
+            ...(lockedCandidateEvaluation ? lockedOverlay.arcs : arcs),
+            ...(lockedCandidateEvaluation ? lockedOverlay.curves : projectedDrawing?.curves ?? curves),
+            ...(lockedCandidateEvaluation ? lockedOverlay.offsetLines : offsetLines),
+            ...(lockedCandidateEvaluation ? lockedOverlay.joinedPaths : joinedPaths),
+            ...(lockedCandidateEvaluation ? lockedOverlay.polylines : polylines),
+            ...(lockedCandidateEvaluation ? lockedOverlay.points : projectedDrawing?.points ?? points)
+          ].filter((primitive) => paintVisibleElementIds.has(primitive.elementId)).length;
+          const visibleMirrorCopyPrimitiveCount = [...(paintEvaluation.mirrorCopyPreviews ?? [])].reduce((sum, [ownerId, preview]) =>
+            sum + (paintVisibleElementIds.has(ownerId)
               ? preview.groups.reduce((groupSum, group) => groupSum + (
-                  group.sourceElementId && !visibleElementIds.has(group.sourceElementId) ? 0 : group.segments.length
+                  group.sourceElementId && !paintVisibleElementIds.has(group.sourceElementId) ? 0 : group.segments.length
                 ), 0)
               : 0), 0);
           onProductionDrawCompleted({
             drawablePrimitiveCount: drawablePrimitiveCount + visibleMirrorCopyPrimitiveCount,
             isCurrentDraw: isCurrent,
-            isProjectedDraw: Boolean(projectedDrawing)
+            isProjectedDraw: Boolean(projectedDrawing || lockedBezierDrawing)
           });
         }
         if (projectedDrawing) onProjectedReleaseDraw?.();
@@ -1589,6 +1618,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     displayOverlayTexts,
     labelFontFamily,
     labelFontLoading,
+    lockedBezierDrawing, lockedCandidateEvaluation, lockedOverlay.lines, lockedOverlay.arcs, lockedOverlay.curves,
+    lockedOverlay.offsetLines, lockedOverlay.joinedPaths, lockedOverlay.polylines, lockedOverlay.overlayImages, lockedOverlay.points,
+    paintEvaluation, paintVisibleElementIds, paintFills, paintOrder,
     showCanvasFills,
     curves,
     evaluation.effectiveDrawingModifierStrokes,
@@ -1632,11 +1664,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const cancelGeometryDrag = useCallback((pointerId?: number) => {
     const drag = pointDragRef.current ?? bezierHandleDragRef.current;
     if (!drag) {
+      if (pointerId === undefined && hostAdapter.cancelLockedBezierStartLength?.()) return true;
       if (pointerId !== undefined || !releasedDrag) return false;
       discardReleasedDrag();
       return true;
     }
     if (pointerId !== undefined && drag.pointerId !== pointerId) return false;
+    if (bezierHandleDragRef.current?.lockedBezierGestureId !== undefined) hostAdapter.cancelLockedBezierStartLength?.(bezierHandleDragRef.current.lockedBezierGestureId);
     discardReleasedDrag();
     pointDragRef.current = null;
     bezierHandleDragRef.current = null;
@@ -1647,7 +1681,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     setVisualDragAction(null);
     cancelHostDragPreview?.();
     return true;
-  }, [cancelHostDragPreview, captureLedger, clearPointDragFeedback, discardReleasedDrag, releasedDrag]);
+  }, [cancelHostDragPreview, captureLedger, clearPointDragFeedback, discardReleasedDrag, releasedDrag, hostAdapter]);
 
   useLayoutEffect(() => {
     const drag = pointDragRef.current ?? bezierHandleDragRef.current;
@@ -1701,15 +1735,17 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     const action: CanvasBezierHandleDragAction = {
       elementId: drag.elementId,
       bezierHandleRole: drag.role,
+      lockedBezierGestureId: drag.lockedBezierGestureId,
       intermediatePointId: drag.intermediatePointId,
       dx: (clientX - drag.startClientX) / drag.zoom,
       dy: -(clientY - drag.startClientY) / drag.zoom,
-      angleLocked: shiftKeyRef.current,
+      angleLocked: drag.lockedBezierGestureId !== undefined || shiftKeyRef.current,
       distanceLocked: false,
       commitMode,
       baseElements: drag.baseElements,
       baseEvaluation: drag.baseEvaluation
     };
+    if (drag.lockedBezierGestureId !== undefined) return hostAdapter.moveBezierHandleByDelta(action);
     if (commitMode === "preview" && renderDragProjection) {
       if (hostAdapter.runtimeElementIds?.has(action.elementId)) {
         cancelGeometryDrag(drag.pointerId);
@@ -1770,6 +1806,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         ? { ...feedback, shiftKey: false }
         : feedback);
       const bezierHandleDrag = bezierHandleDragRef.current;
+      if (bezierHandleDrag?.lockedBezierGestureId !== undefined) {
+        cancelGeometryDrag(bezierHandleDrag.pointerId);
+        return;
+      }
+      // After pointer-up the dedicated Host commit may still be pending.
+      // Losing window focus retires that gesture as well, not ordinary drags.
+      if (!bezierHandleDrag && hostAdapter.cancelLockedBezierStartLength?.()) return;
       if (shiftWasPressed && bezierHandleDrag) {
         previewBezierHandleDragAtLastPointer(bezierHandleDrag);
       }
@@ -1786,7 +1829,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       window.removeEventListener("keyup", onKeyUp, { capture: true });
       window.removeEventListener("blur", clearDragLockKeys);
     };
-  }, [previewBezierHandleDragAtLastPointer, previewPointDragAtLastPointer]);
+  }, [previewBezierHandleDragAtLastPointer, previewPointDragAtLastPointer, cancelGeometryDrag, hostAdapter]);
 
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     if (hostAdapter.canvasReferenceCopyPopupOpen) return;
@@ -2894,6 +2937,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         scheduleEditorFocus(intent.pointerId, intent.pointerReleased);
         return;
       }
+      const lockedBezierGestureId = handle.role === "start" && hostAdapter.lockedBezierStartLengthIds?.has(handle.curveId)
+        ? ++nextLockedBezierGestureId : undefined;
       if (intent.pointerReleased) {
         const shiftHeldAtRelease = deferredPointerReleaseShiftRef.current?.pointerId === intent.pointerId
           ? deferredPointerReleaseShiftRef.current.shiftKey
@@ -2905,10 +2950,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           hostAdapter.moveBezierHandleByDelta({
             elementId: handle.curveId,
             bezierHandleRole: handle.role,
+            lockedBezierGestureId,
             intermediatePointId: handle.intermediatePointId,
             dx: (intent.latest.clientX - intent.start.clientX) / canvasViewport.zoom,
             dy: -(intent.latest.clientY - intent.start.clientY) / canvasViewport.zoom,
-            angleLocked: shiftHeldAtRelease,
+            angleLocked: lockedBezierGestureId !== undefined || shiftHeldAtRelease,
             distanceLocked: false,
             commitMode: "commit",
             baseElements: dragBase.baseElements,
@@ -2921,12 +2967,13 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       scheduleEditorFocus(intent.pointerId, false);
       beginCapture();
       const compiled = hostAdapter.compiledDocument;
-      const plan = renderDragProjection && !hostAdapter.runtimeElementIds?.has(handle.curveId) &&
+      const plan = lockedBezierGestureId === undefined && renderDragProjection && !hostAdapter.runtimeElementIds?.has(handle.curveId) &&
         (!evaluationState || evaluationState.status === "ready" || evaluationState.status === "idle")
         ? prepareBezierDragLabels(compiled, dragBase.visualBaseEvaluation, handle.curveId,
             new Set(overlayTexts.map(label => label.text.elementId)))
         : null;
       bezierHandleDragRef.current = {
+        lockedBezierGestureId,
         labelPreview: plan ? {
           plan, compiled, formalTexts: overlayTexts,
           provenTexts: new Set(overlayTexts.filter(({ text }) => plan.has(text.elementId)).map(({ text }) => text)),
@@ -4269,12 +4316,12 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           <CanvasOverlay
             viewportSize={viewportSize}
             moduleInstanceSelectionFrames={moduleInstanceSelectionFrames}
-            overlayLines={overlayLines}
-            overlayArcs={overlayArcs}
-            overlayCurves={overlayCurves}
-            overlayOffsetLines={overlayOffsetLines}
-            overlayJoinedPaths={overlayJoinedPaths}
-            overlayPolylines={overlayPolylines}
+            overlayLines={lockedCandidateEvaluation ? lockedOverlay.overlayLines : overlayLines}
+            overlayArcs={lockedCandidateEvaluation ? lockedOverlay.overlayArcs : overlayArcs}
+            overlayCurves={lockedCandidateEvaluation ? lockedOverlay.overlayCurves : overlayCurves}
+            overlayOffsetLines={lockedCandidateEvaluation ? lockedOverlay.overlayOffsetLines : overlayOffsetLines}
+            overlayJoinedPaths={lockedCandidateEvaluation ? lockedOverlay.overlayJoinedPaths : overlayJoinedPaths}
+            overlayPolylines={lockedCandidateEvaluation ? lockedOverlay.overlayPolylines : overlayPolylines}
             rectangleSelection={rectangleSelectionSession?.activated ? {
               rectangle: screenSelectionRectangleBetween(
                 rectangleSelectionSession.start,
@@ -4308,8 +4355,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
             pickCandidateLineIds={pickCandidateLineIds}
             selectedElementId={primaryIdentityLabelId}
             canvasTheme={canvasTheme}
-            effectiveDrawingModifierStrokes={evaluation.effectiveDrawingModifierStrokes}
-            overlayIdentityCandidates={displayOverlayIdentityCandidates}
+            effectiveDrawingModifierStrokes={paintEvaluation.effectiveDrawingModifierStrokes}
+            overlayIdentityCandidates={lockedCandidateEvaluation ? lockedOverlay.overlayIdentityCandidates : displayOverlayIdentityCandidates}
             mirrorCopyPreviewLabels={mirrorCopyPreviewLabels}
             mirrorCopySelectionPaths={mirrorNavigation.selectionPaths}
             showCanvasPointNames={showCanvasPointNames}
