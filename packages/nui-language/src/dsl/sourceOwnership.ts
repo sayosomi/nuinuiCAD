@@ -1,6 +1,7 @@
 import type { ElementId } from "../types/geometry";
 import type { StatementIdentity } from "../document/statementIdentity";
 import type { CompiledDslDocument, StatementInfo, StatementMap } from "./dslDocument";
+import type { DslReferencePickSourceAnchor } from "./dslReferencePickQuery";
 import type { ModuleMaterialization, ModuleOrigin } from "./moduleMaterialization";
 import type {
   DocumentId,
@@ -18,6 +19,27 @@ export const referencePickStatementIdentityAt = (compiled: CompiledDslDocument, 
     compiled.transformationRecipes?.find(recipe => recipe.sourceStatementIndex === statementIndex)?.id
   ].filter((value): value is string => value !== undefined))];
   return unique.length === 1 ? unique[0]! : null;
+};
+
+/** Protocol anchors carry physical/index facts; local IDs/revisions/scopes
+ * are checked only when supplied by this compiler session. */
+export type ReferencePickCurrentSourceAnchor = Pick<DslReferencePickSourceAnchor, "statementIndex" | "statementRange"> &
+  Partial<Pick<DslReferencePickSourceAnchor, "statementId" | "sourceRevision" | "scopeId">>;
+export const referencePickSourceOwnerForAnchor = (compiled: CompiledDslDocument, anchor: ReferencePickCurrentSourceAnchor) => {
+  if (!anchor?.statementRange) return null;
+  const statement = compiled.statements[anchor.statementIndex];
+  const id = referencePickStatementIdentityAt(compiled, anchor.statementIndex);
+  const range = statement?.documentRange;
+  const map = compiled.spans.sourceMap;
+  const scope = compiled.sourceLexicalNamespace?.scopeIndex.scopeOfStatement.get(anchor.statementIndex) ??
+    compiled.sourceLexicalNamespace?.scopeIndex.rootScopeId;
+  if (!statement || !range || !id || range.sourceRevision !== map.sourceRevision ||
+      range.from !== anchor.statementRange.from || range.to !== anchor.statementRange.to ||
+      range.startLine !== anchor.statementRange.startLine || range.endLine !== anchor.statementRange.endLine ||
+      (anchor.statementId !== undefined && anchor.statementId !== id) ||
+      (anchor.sourceRevision !== undefined && anchor.sourceRevision !== map.sourceRevision) ||
+      (anchor.scopeId !== undefined && anchor.scopeId !== scope)) return null;
+  return { statement, statementId: id };
 };
 
 export type SourceOwnerKind = "ordinary" | "moduleInstance" | "moduleBody";

@@ -40,6 +40,7 @@ import { sourceNumericGeometryPropertyFromSelectors } from "../geometry/numericG
 import { occupiedModuleStagePointSlotAt } from "./moduleStagePointUnassignedReferenceProjection";
 import { stageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
 import { sameStageMarkerSource, stageReferenceSourceForAnchor } from "./dslStageReferenceSource";
+import { generatedReferenceSourceForAnchor, generatedMarkerSetMatches, sameGeneratedMarkerSource } from "./dslGeneratedReferenceSource";
 import { parseDslSourceReferenceAt } from "./dslReferenceTokens";
 import { resolveModuleLexicalDeclaration } from "./moduleLexicalResolution";
 import { enclosingExampleIndex, exampleAllowsTransformationOwner } from "./exampleSourceProjection";
@@ -1209,6 +1210,15 @@ const targetCandidateAt = (
   if (!anchor) return null;
 
   const authored = compiled.statements[anchor.statementIndex];
+  if (authored?.kind === "extract") {
+    const markers = compiled.graphUnassignedReferenceTargets?.get(anchor.statementIndex);
+    if (markers?.length) {
+      const owner = generatedReferenceSourceForAnchor(compiled, anchor);
+      // A mismatched leaf receipt cannot activate a neighbouring part by
+      // ordinary line fallback. The whole head's ordered marker set is exact.
+      if (!owner || !generatedMarkerSetMatches(owner.slots, markers)) return null;
+    }
+  }
   const occupiedStagePoint = occupiedModuleStagePointSlotAt(compiled, anchor);
   if (occupiedStagePoint && exact.logicalPosition >= occupiedStagePoint.logicalSpan.start &&
       exact.logicalPosition <= occupiedStagePoint.logicalSpan.end) {
@@ -1242,12 +1252,15 @@ const targetCandidateAt = (
       exact.logicalPosition >= slot.logicalSpan.start && exact.logicalPosition <= slot.logicalSpan.end);
     if (marker) {
       if (marker.phase && !stageReferenceSourceForAnchor(compiled, anchor)?.slots.some(slot => sameStageMarkerSource(slot, marker))) return null;
+      const generated = authored?.kind === "extract"
+        ? generatedReferenceSourceForAnchor(compiled, anchor)?.slots.filter(slot => sameGeneratedMarkerSource(slot, marker)) : undefined;
+      if (authored?.kind === "extract" && generated?.length !== 1) return null;
       const range = physicalRangeForLogical(exact, marker.logicalSpan, position);
       if (range && range.from === marker.range.from && range.to === marker.range.to) {
         const target = targetFromExpectation(anchor, {
           expectedGeometryInterface: marker.geometryInterface, role: marker.role, multiplicity: "single"
         }, range);
-        if (authored?.kind === "extract" && authored.declaration === "transformCopy" && marker.structuredSlot?.field === "source") target.copySource = true;
+        if (generated?.[0]?.copySource) target.copySource = true;
         return { target, region: range, ...(marker.structuredSlot ? { exactStructuredMarker: true } : {}) };
       }
     }
@@ -1325,22 +1338,25 @@ const targetCandidateAt = (
     }
   }
   if (authored?.kind === "extract") {
-    const slot = (span: DslSpan, expectedGeometryInterface: "path" | "point", regionSpan = span): ReferencePickTargetCandidate | null => {
-      if (exact.logicalPosition < regionSpan.start || exact.logicalPosition > regionSpan.end) return null;
-      const range = physicalRangeForLogical(exact, span, position), region = physicalRangeForLogical(exact, regionSpan, position);
-      return range && region ? { target: targetFromExpectation(anchor, { expectedGeometryInterface, role: "geometry", multiplicity: "single" }, range), region } : null;
+    const generated = generatedReferenceSourceForAnchor(compiled, anchor);
+    const leafAt = (parts: boolean): ReferencePickTargetCandidate | null => {
+      const slots = generated?.slots.filter(slot => !!slot.structuredSlot === parts &&
+        exact.logicalPosition >= slot.activationSpan.start && exact.logicalPosition <= slot.activationSpan.end) ?? [];
+      const slot = slots.length === 1 ? slots[0] : undefined;
+      if (!slot) return null;
+      // Empty template cells retain their exact physical insertion point at
+      // the caret; occupied and marker values use the compiler-owned token.
+      const range = slot.state === "empty" ? physicalRangeForLogical(exact, slot.logicalSpan, position) : slot.range;
+      const region = physicalRangeForLogical(exact, slot.activationSpan, position);
+      if (!range || !region) return null;
+      const target = targetFromExpectation(anchor, {
+        expectedGeometryInterface: slot.geometryInterface, role: slot.role, multiplicity: "single"
+      }, range);
+      if (slot.copySource) target.copySource = true;
+      return { target, region };
     };
-    const sourceAttr = authored.attrs.find(a => a.key === "source");
-    if (sourceAttr) {
-      const target = slot({ start: sourceAttr.valueStart, end: sourceAttr.valueEnd }, "path", { start: sourceAttr.keyStart, end: sourceAttr.valueEnd });
-      if (target) return target;
-    }
-    for (const key of ["startPoint", "endPoint"]) {
-      const point = authored.payloadSpans[key];
-      if (!point) continue;
-      const target = slot(point, "point");
-      if (target) return target;
-    }
+    const named = leafAt(false);
+    if (named) return named;
     if (authored.declaration === "transformCopy") {
       for (const attr of authored.attrs) {
         if (attr.key !== "angleDeg" && attr.key !== "scale") continue;
@@ -1362,18 +1378,7 @@ const targetCandidateAt = (
         if (target) return { target, region: { from: delimiter.to, to: at.to } };
       }
     }
-    for (const part of authored.parts) {
-      if (part.kind === "source") {
-        const target = slot(part.sourceSpan, "path", { start: part.colonSpan.end, end: part.sourceSpan.end });
-        if (target) return { ...target, target: { ...target.target, copySource: true } };
-        continue;
-      }
-      const left = slot(part.leftSpan, "point", { start: part.colonSpan.start + 1, end: part.leftSpan.end });
-      if (left) return left;
-      const right = slot(part.rightSpan, "point");
-      if (right) return right;
-    }
-    return null;
+    return leafAt(true);
   }
 
   const knot = bezierKnotAuthoringAt(exact.statement.logicalText, exact.logicalPosition);

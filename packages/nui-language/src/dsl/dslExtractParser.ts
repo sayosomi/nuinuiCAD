@@ -11,29 +11,8 @@ const trim = (source: string, start: number, end: number): DslSpan => {
   return { start, end };
 };
 
-const extractDeclarationOptions = [
-  { name: "enabled", type: "boolean", optional: true, defaultValue: "true" },
-  { name: "visible", type: "boolean", optional: true, defaultValue: "true" }
-] as const;
-
-const extractDeclarationArguments = [
-  { name: "source", optional: false },
-  { name: "parts", optional: false },
-  ...extractDeclarationOptions
-] as const;
-
-export const transformCopyDeclarationArguments = [
-  { name: "startPoint", type: "point", optional: false },
-  { name: "endPoint", type: "point", optional: true, defaultValue: "startPoint" },
-  { name: "scale", type: "number", optional: true, defaultValue: "1" },
-  { name: "angleDeg", type: "number", optional: true, defaultValue: "0" },
-  { name: "mirrorX", type: "boolean", optional: true, defaultValue: "false" },
-  { name: "parts", optional: false },
-  ...extractDeclarationOptions
-] as const;
-
-export const extractDeclarationArgumentsFor = (declaration: "extract" | "transformCopy") =>
-  declaration === "transformCopy" ? transformCopyDeclarationArguments : extractDeclarationArguments;
+import { extractDeclarationArgumentsFor } from "./dslExtractDeclarationSchema";
+export { extractDeclarationArgumentsFor, transformCopyDeclarationArguments } from "./dslExtractDeclarationSchema";
 
 /** The extract grammar extends the shared declaration-head and argument
  * scanners. Interval punctuation is confined to the authored parts list. */

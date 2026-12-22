@@ -7,7 +7,7 @@ import { createCadElement } from "../model/elementFactory";
 import { findParameterDefinition } from "../parameters/parameterDefinitions";
 import { constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import { MISSING_ATTRIBUTE_VALUE_CODE } from "./dslArgScanner";
-import { transformCopyDeclarationArguments } from "./dslExtractParser";
+import { generatedReferenceRoleDescriptorsFor, generatedReferenceSlotsInHead } from "./dslGeneratedReferenceSource";
 import { parseBezierKnots } from "./dslBezierKnots";
 import { splitDslTopLevelSpans } from "./dslParameterSpanScanner";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
@@ -167,9 +167,8 @@ type TransformCopyUnassignedSlot = {
   structuredSlot?: { index: number; field: "source"; name: string };
 };
 
-const transformCopyPointArgumentNames = transformCopyDeclarationArguments.flatMap(argument =>
-  "type" in argument && argument.type === "point" ? [argument.name] : []);
-const transformCopyPointArgumentKeys = new Set<string>(transformCopyPointArgumentNames);
+const transformCopyPointArgumentNames = () => generatedReferenceRoleDescriptorsFor("transformCopy")
+  .filter(descriptor => !descriptor.field && descriptor.role.expectedGeometryInterface === "point").map(descriptor => descriptor.label);
 
 /** The lexical publishing scope shared by ordinary and generated authored slots. */
 export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[], statement: DslStatement) => {
@@ -193,7 +192,7 @@ export const transformCopyHeadFor = (authored: ParseDslResult, index: number) =>
   const names = new Set(statement.parts.map(part => part.name));
   if (!statement.parts.length || names.size !== statement.parts.length ||
       statement.parts.some(part => part.kind !== "source" || !part.nameSpan) ||
-      transformCopyPointArgumentNames.some(key => statement.attrs.filter(attribute => attribute.key === key).length > 1)) return null;
+      transformCopyPointArgumentNames().some(key => statement.attrs.filter(attribute => attribute.key === key).length > 1)) return null;
   return statement;
 };
 
@@ -217,26 +216,17 @@ export const transformCopyUnassignedSlotsFor = (
 ): TransformCopyUnassignedSlot[] => {
   const statement = transformCopyHeadFor(authored, index);
   if (!statement) return [];
-  const targets: TransformCopyUnassignedSlot[] = [];
-  const collect = (label: string, value: string, logicalSpan: TransformCopyUnassignedSlot["logicalSpan"],
-    physicalSpan: DslPhysicalSpan | null | undefined,
-    geometryInterface: TransformCopyUnassignedSlot["geometryInterface"], structuredSlot?: TransformCopyUnassignedSlot["structuredSlot"]) => {
-    if (value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return true;
-    const range = physicalSpan?.segments[0];
-    if (!range || physicalSpan.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
-        authored.sourceMap.source.slice(range.from, range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
-    targets.push({ label, logicalSpan, physicalSpan, range, geometryInterface, role: "geometry", ...(structuredSlot ? { structuredSlot } : {}) });
-    return true;
-  };
-  for (const attribute of statement.attrs) {
-    if (!transformCopyPointArgumentKeys.has(attribute.key)) continue;
-    if (!collect(attribute.key, attribute.value, { start: attribute.valueStart, end: attribute.valueEnd },
-      attribute.physicalSpan, "point")) return [];
-  }
-  for (const [ordinal, part] of statement.parts.entries()) {
-    if (part.kind !== "source" || !collect("parts", part.source, part.sourceSpan, part.sourcePhysicalSpan,
-      "path", { index: ordinal, field: "source", name: part.name })) return [];
-  }
+  const leaves = generatedReferenceSlotsInHead(authored, statement);
+  const holes = leaves.filter(leaf => leaf.state === "hole");
+  const expected = statement.attrs.filter(attr => transformCopyPointArgumentNames().some(key => key === attr.key) &&
+    attr.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN).length +
+    statement.parts.filter(part => part.kind === "source" && part.source === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN).length;
+  if (holes.length !== expected) return [];
+  const targets: TransformCopyUnassignedSlot[] = holes.flatMap(({label,logicalSpan,physicalSpan,range,geometryInterface,structuredSlot}) =>
+    (geometryInterface === "point" || geometryInterface === "path") && (!structuredSlot || structuredSlot.field === "source")
+      ? [{label,logicalSpan,physicalSpan,range,geometryInterface,role:"geometry" as const,
+        ...(structuredSlot ? { structuredSlot: { ...structuredSlot, field: "source" as const } } : {})}] : []);
+  if (targets.length !== holes.length) return [];
   const scope = authoredReferenceSlotOwnerFor(authored.statements, statement);
   if (scope?.kind === "example" &&
       (targets.length !== 1 || !targets[0]?.structuredSlot ||
@@ -261,25 +251,18 @@ export const extractUnassignedSlotsFor = (authored: ParseDslResult, index: numbe
       new Set(head.parts.map(part => part.name)).size !== head.parts.length) return [];
   const source = head.attrs.filter(attribute => attribute.key === "source");
   if (source.length !== 1) return [];
-  const slots: ExtractUnassignedSlot[] = [];
-  const collect = (label: string, value: string, logicalSpan: DslSpan, physicalSpan: DslPhysicalSpan | null | undefined,
-    geometryInterface: ExtractUnassignedSlot["geometryInterface"], structuredSlot?: ExtractUnassignedSlot["structuredSlot"]) => {
-    if (value !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return true;
-    const range = physicalSpan?.segments[0];
-    if (!range || physicalSpan?.sourceRevision !== authored.sourceRevision || physicalSpan.segments.length !== 1 ||
-        authored.sourceMap.source.slice(range.from,range.to) !== UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) return false;
-    slots.push({ label, logicalSpan, physicalSpan, range, geometryInterface, role:"geometry",
-      ...(structuredSlot ? { structuredSlot } : {}) });
-    return true;
-  };
-  const shared = source[0]!;
-  if (!collect("source",shared.value,{start:shared.valueStart,end:shared.valueEnd},shared.physicalSpan,"path")) return [];
-  for (const [ordinal, part] of head.parts.entries()) {
-    if (part.kind !== "interval") return [];
-    if (!collect("parts",part.left,part.leftSpan,part.leftPhysicalSpan,"point",{index:ordinal,field:"left",name:part.name}) ||
-        !collect("parts",part.right,part.rightSpan,part.rightPhysicalSpan,"point",{index:ordinal,field:"right",name:part.name})) return [];
-  }
-  return slots;
+  const leaves = generatedReferenceSlotsInHead(authored, head);
+  const holes = leaves.filter(leaf => leaf.state === "hole");
+  const expected = (source[0]?.value === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN ? 1 : 0) +
+    head.parts.reduce((count, part) => part.kind === "interval" ? count +
+      Number(part.left === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) + Number(part.right === UNASSIGNED_GEOMETRY_REFERENCE_TOKEN) : count, 0);
+  if (holes.length !== expected) return [];
+  const slots: ExtractUnassignedSlot[] = holes.flatMap(({label,logicalSpan,physicalSpan,range,geometryInterface,structuredSlot}) =>
+    (geometryInterface === "point" || geometryInterface === "path") && (!structuredSlot || structuredSlot.field !== "source")
+      ? [{label,logicalSpan,physicalSpan,range,geometryInterface,role:"geometry" as const,
+        ...(structuredSlot ? { structuredSlot: { ...structuredSlot, field: structuredSlot.field as "left" | "right" } } : {})}] : []);
+  return slots.length === holes.length ? slots : [];
+
 };
 
 export const UNASSIGNED_GEOMETRY_REFERENCE_CODE = "unassigned-geometry-reference";

@@ -1,3 +1,4 @@
+import type { GeneratedDeclarationKind } from "./dslExtractDeclarationSchema";
 import type { DocumentQualifiedSourceLocation } from "../document/multiDocumentPrimitives";
 import type {
   CadElement,
@@ -418,7 +419,7 @@ export type DslStatement =
     })
   | (DslStatementBase & {
       kind: "extract";
-      declaration: "extract" | "transformCopy";
+      declaration: GeneratedDeclarationKind;
       parts: readonly DslExtractPart[];
       layerReference?: string;
       layerReferenceSpan?: DslSpan;
@@ -445,7 +446,7 @@ export type DslStatement =
       /** Exact physical source range of the Layer reference token. */
       layerReferencePhysicalSpan?: DslPhysicalSpan | null;
       /** Parser-owned projection of an authored member, never a callable builtin. */
-      extractPart?: { declarationIndex: number; partIndex: number; declaration: "extract" | "transformCopy" };
+      extractPart?: { declarationIndex: number; partIndex: number; declaration: GeneratedDeclarationKind };
       /** Present only on statement-for headers. */
       forSource?: string;
       forSourceSpan?: DslSpan;
