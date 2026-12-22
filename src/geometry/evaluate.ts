@@ -333,6 +333,7 @@ export const evaluateElements = (
   const computedGeometry = new Map<ElementId, ComputedGeometry>();
   const mirrorCopyPreviews: MirrorCopyPreviewEvaluationContext["mirrorCopyPreviews"] = new Map();
   const computedGeometryValues = new Map<import("@nuinuicad/nui-language").GeometryValueOccurrenceKey, ComputedGeometryValueEntry>();
+  const explicitNoneGeometryValues = new Map<import("@nuinuicad/nui-language").GeometryValueOccurrenceKey, import("@nuinuicad/nui-language").GeometryValueOccurrence>();
   const lazyFrameGeometryValues = new Map(options.geometryValueProgram?.filter(entry => entry.lazy && entry.occurrence.mappedMemberIndex === undefined)
     .map(entry => [geometryValueOccurrenceKey(entry.occurrence), entry]));
   const geometryCarryValues = new Map<BindingId, GeometryBuiltinTargetLookupResult>();
@@ -461,6 +462,7 @@ export const evaluateElements = (
     baseTransformationGeometry,
     transformationStageGeometry,
     computedGeometryValues,
+    explicitNoneGeometryValues,
     geometryCarryValues,
     elementsById: runtimeElementsById,
     get activities() { return activities; },
@@ -1949,29 +1951,35 @@ export const evaluateElements = (
         dependencyExecutionPosition
       }, dependencyReadyVersionIds, dependencyScheduledPrerequisiteVersionIdsByVersionId);
     }
+    const occurrenceKey = geometryValueOccurrenceKey(entry.occurrence);
+    computedGeometryValues.delete(occurrenceKey);
+    explicitNoneGeometryValues.delete(occurrenceKey);
     if (entry.construction.kind === "none") {
-      computedGeometryValues.delete(geometryValueOccurrenceKey(entry.occurrence));
+      explicitNoneGeometryValues.set(occurrenceKey, entry.occurrence);
       return;
     }
     if (entry.construction.kind === "coalesce") {
       const { left, right } = entry.construction;
-      if (left.kind === "reference" && left.target.kind === "geometryValueForBinder") {
-        const id = left.target.binderId;
-        if (explicitNoneGeometryBinders.has(id)) {
-          evaluateGeometryValueEntry({ ...entry, construction: right }, schedulerSourceOrder, skipLinearAdvance);
-        } else {
-          // A missing live member is not explicit none; do not evaluate the fallback.
-          evaluateGeometryValueEntry({ ...entry, construction: left }, schedulerSourceOrder, skipLinearAdvance);
-        }
-        return;
-      }
       evaluateGeometryValueEntry({ ...entry, construction: left }, schedulerSourceOrder, skipLinearAdvance);
-      if (computedGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence))) return;
-      evaluateGeometryValueEntry({ ...entry, construction: entry.construction.right }, schedulerSourceOrder, skipLinearAdvance);
+      if (explicitNoneGeometryValues.has(occurrenceKey)) {
+        evaluateGeometryValueEntry({ ...entry, construction: right }, schedulerSourceOrder, skipLinearAdvance);
+      }
       return;
     }
     if (entry.construction.kind === "reference") {
-      const geometry = resolveGeometryValueProgramTarget(entry.construction.target, sourceOrder);
+      const target = entry.construction.target;
+      const bound = target.kind === "geometryValueForBinder" ? activeGeometryMembersByBinderId.get(target.binderId) : undefined;
+      const explicitlyAbsent = target.kind === "geometryValue" && !target.pointKey &&
+        explicitNoneGeometryValues.has(geometryValueOccurrenceKey(target.occurrence)) ||
+        target.kind === "geometryValueForBinder" && !target.pointKey && (
+          explicitNoneGeometryBinders.has(target.binderId) ||
+          bound?.kind === "geometryValue" &&
+          explicitNoneGeometryValues.has(geometryValueOccurrenceKey(bound.occurrence)));
+      if (explicitlyAbsent) {
+        explicitNoneGeometryValues.set(occurrenceKey, entry.occurrence);
+        return;
+      }
+      const geometry = resolveGeometryValueProgramTarget(target, sourceOrder);
       const value = geometry && geometry.kind !== "unavailable" ? identityFreeGeometryValue(geometry) : undefined;
       if (!value) {
         appendGeometryValueError(entry, "Geometry value reference is unavailable at runtime.");
@@ -3802,6 +3810,7 @@ export const evaluateElements = (
               const key = geometryValueOccurrenceKey(entry.occurrence);
               computedGeometryValues.delete(key);
               attemptedGeometryMapOccurrences.delete(key);
+              explicitNoneGeometryValues.delete(key);
               for (let index = geometryValueErrors.length - 1; index >= 0; index -= 1) {
                 if (geometryValueOccurrenceKey(geometryValueErrors[index]!.occurrence) === key) geometryValueErrors.splice(index, 1);
               }
@@ -5131,7 +5140,7 @@ export const evaluateElements = (
           // once-per-document controller before the binder is live.
           if (coalesce.left.kind === "reference" && coalesce.left.target.kind === "geometryValueForBinder") continue;
           evaluateGeometryValueEntry({ ...entry, construction: coalesce.left });
-          const selected = computedGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence));
+          const selected = !explicitNoneGeometryValues.has(geometryValueOccurrenceKey(entry.occurrence));
           conditionalBranchSelections.set(candidate.controllerId, selected ? "left" : "right");
           if (selected && entryIndex !== undefined) evaluatedGeometryValueEntries.add(entryIndex);
           changed = true;
@@ -5216,6 +5225,12 @@ export const evaluateElements = (
     const path = entry.occurrence.instancePath;
     if (path.length >= instancePath.length && instancePath.every((part, index) => path[index] === part)) {
       computedGeometryValues.delete(key);
+    }
+  }
+  for (const [key, occurrence] of explicitNoneGeometryValues) {
+    const path = occurrence.instancePath;
+    if (path.length >= instancePath.length && instancePath.every((part, index) => path[index] === part)) {
+      explicitNoneGeometryValues.delete(key);
     }
   }
   for (let index = geometryMutationExecutions.length - 1; index >= 0; index -= 1) {
