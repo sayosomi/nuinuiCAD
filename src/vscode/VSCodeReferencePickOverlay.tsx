@@ -393,6 +393,37 @@ export const VSCodeReferencePickOverlay = ({
     }), canvasVisibleCandidates).map(hit => ({ ...hit, paintedFillIsCurrent: bodyHits.get(hit.elementId) }));
   }, [overlay, canvasVisibleCandidates, candidateEvaluation, includePaintedFill, paintedFillHit, wholeGeometryIds]);
 
+  // A drawable hit can expose several authored choices (including bulk
+  // versus an occurrence). The existing click classification is also the
+  // authority for deciding whether a hover has one exact option to display.
+  const geometryChoicesForHits = useCallback((geometryHits: ReturnType<typeof geometryHitsAt>) => {
+    if (session.target?.syntax === "transformationTarget" && session.target?.role === "geometry") {
+      const hitCandidates = geometryHits.flatMap((hit) => {
+        const candidate = canvasVisibleCandidates.find((item) => item.elementId === hit.elementId);
+        return candidate ? [candidate] : [];
+      });
+      const candidatePresentation = referencePickCandidatePresentationForHits(hitCandidates);
+      const withPaintAuthority = (hit: PointerCandidateHit) => ({
+        ...hit, paintedFillIsCurrent: geometryHits.find(geometry => geometry.elementId === hit.candidateElementId)?.paintedFillIsCurrent
+      });
+      return {
+        hits: candidatePresentation.primary.map(presentedHit).map(withPaintAuthority),
+        detailHits: candidatePresentation.details.map(presentedHit).map(withPaintAuthority)
+      };
+    }
+    const seen = new Set<string>();
+    const hits = geometryHits.flatMap(hit => {
+      const candidate = canvasVisibleCandidates.find(item => item.elementId === hit.elementId);
+      return candidate?.options.flatMap(option => {
+        if (option.kind !== "geometry") return [];
+        const key = referencePickDraftKey(option.reference);
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [{ candidateElementId: candidate.elementId, option, paintedFillIsCurrent: hit.paintedFillIsCurrent }];
+      }) ?? [];
+    });
+    return { hits, detailHits: [] };
+  }, [canvasVisibleCandidates, session.target]);
   const hitAt = useCallback((screen: { x: number; y: number },
     unique?: (candidate: ReferencePickCandidate, option: ReferencePickCandidateOption, paintedFillIsCurrent?: () => boolean) => void): ReferencePickHover | null => {
     if (!session.target || session.target.expectedGeometryInterface === "point" && session.target.role !== "numericPropertyBase") {
@@ -416,9 +447,15 @@ export const VSCodeReferencePickOverlay = ({
     if (!hit) return null;
     const candidate = canvasVisibleCandidates.find((item) => item.elementId === hit.elementId);
     const option = candidate ? geometryOptionFor(candidate) : undefined;
-    if (candidate && option && hits.length === 1) unique?.(candidate, option, hit.paintedFillIsCurrent);
+    if (unique && candidate && hits.length === 1 && session.target && session.target.role !== "numericPropertyBase") {
+      const choices = geometryChoicesForHits(hits);
+      const exact = choices.hits[0] ?? choices.detailHits[0];
+      if (choices.hits.length + choices.detailHits.length === 1 && exact?.candidateElementId === candidate.elementId) {
+        unique(candidate, exact.option, exact.paintedFillIsCurrent);
+      }
+    }
     return candidate && option ? referencePickHoverForCanvasOption(candidate, option) : null;
-  }, [geometryHitsAt, pointHitsAt, canvasVisibleCandidates, session.target]);
+  }, [geometryHitsAt, geometryChoicesForHits, pointHitsAt, canvasVisibleCandidates, session.target]);
 
   const numericPropertyForHit = useCallback((hover: ReferencePickHover | null) => {
     if (!hover) return null;
@@ -601,11 +638,11 @@ export const VSCodeReferencePickOverlay = ({
         return;
       }
       const preview: { value: HoverCandidatePreview | null } = { value: null };
-      const next = hitAt(pointerScreenPoint(event, viewport), (candidate, option, paintedFillIsCurrent) => {
-        if (candidatePreviewSupported) preview.value = { request: session.request, candidate, option,
+      const next = hitAt(pointerScreenPoint(event, viewport), candidatePreviewSupported ? (candidate, option, paintedFillIsCurrent) => {
+        preview.value = { request: session.request, candidate, option,
           visibleCandidates: canvasVisibleCandidates, evaluation, screenFrame: candidateScreenFrame,
           fillAvailable: Boolean(includePaintedFill), paintedFillIsCurrent };
-      });
+      } : undefined);
       const wanted = preview.value;
       setHoverPreview(previous => previous?.request === wanted?.request &&
         previous?.candidate === wanted?.candidate && previous?.option === wanted?.option &&
@@ -681,54 +718,14 @@ export const VSCodeReferencePickOverlay = ({
         }
       } else {
         if (session.target?.role !== "numericPropertyBase") {
-          if (session.target?.syntax === "transformationTarget" && session.target?.role === "geometry") {
-            const geometryHits = geometryHitsAt(screen);
-            const hitCandidates = geometryHits.flatMap((hit) => {
-              const candidate = canvasVisibleCandidates.find((item) => item.elementId === hit.elementId);
-              return candidate ? [candidate] : [];
-            });
-            const candidatePresentation = referencePickCandidatePresentationForHits(hitCandidates);
-            const withPaintAuthority = (hit: PointerCandidateHit) => ({
-              ...hit, paintedFillIsCurrent: geometryHits.find(geometry => geometry.elementId === hit.candidateElementId)?.paintedFillIsCurrent
-            });
-            const hits = candidatePresentation.primary.map(presentedHit).map(withPaintAuthority);
-            const detailHits = candidatePresentation.details.map(presentedHit).map(withPaintAuthority);
-            if (hits.length + detailHits.length > 1) {
-              setCandidateMenu({
-                anchor: screen,
-                hits,
-                detailHits,
-                detailsExpanded: false,
-                requestId: session.request.requestId
-              });
-            } else {
-              const hit = hits[0] ?? detailHits[0];
-              const candidate = hit && canvasVisibleCandidates.find((item) => item.elementId === hit.candidateElementId);
-              const hover = candidate && hit ? referencePickHoverForCanvasOption(candidate, hit.option) : null;
-              if (hit?.paintedFillIsCurrent) onSelect(hover, hit.paintedFillIsCurrent);
-              else onSelect(hover);
-            }
-            viewport.focus();
-            return;
-          }
-          const seen = new Set<string>();
-          const hits = geometryHitsAt(screen).flatMap(hit => {
-            const candidate = canvasVisibleCandidates.find(item => item.elementId === hit.elementId);
-            return candidate?.options.flatMap(option => {
-              if (option.kind !== "geometry") return [];
-              const key = referencePickDraftKey(option.reference);
-              if (seen.has(key)) return [];
-              seen.add(key);
-              return [{ candidateElementId: candidate.elementId, option, paintedFillIsCurrent: hit.paintedFillIsCurrent }];
-            }) ?? [];
-          });
-          if (hits.length > 1) {
+          const { hits, detailHits } = geometryChoicesForHits(geometryHitsAt(screen));
+          if (hits.length + detailHits.length > 1) {
             setCandidateMenu({
-              anchor: screen, hits, detailHits: [], detailsExpanded: false,
+              anchor: screen, hits, detailHits, detailsExpanded: false,
               requestId: session.request.requestId
             });
           } else {
-            const hit = hits[0];
+            const hit = hits[0] ?? detailHits[0];
             const candidate = hit && canvasVisibleCandidates.find(item => item.elementId === hit.candidateElementId);
             const hover = candidate && hit ? referencePickHoverForCanvasOption(candidate, hit.option) : null;
             if (hit?.paintedFillIsCurrent) onSelect(hover, hit.paintedFillIsCurrent);
@@ -882,6 +879,7 @@ export const VSCodeReferencePickOverlay = ({
     cycleCandidate,
     hitAt,
     geometryHitsAt,
+    geometryChoicesForHits,
     navigateBrowseCandidate,
     numericPropertyForHit,
     onCancel,

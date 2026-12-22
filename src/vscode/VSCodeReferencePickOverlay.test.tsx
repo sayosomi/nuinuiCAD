@@ -662,15 +662,23 @@ describe("VSCodeReferencePickOverlay", () => {
         { kind: "geometry", label: "Base#end", reference: { base: "Base", pointKey: "end" } },
         { kind: "geometry", label: "Base", reference: { base: "Base" } }
       ] };
-    const { viewport, callbacks, view } = renderOverlay(sessionFor({ candidates: [candidate] }), {}, {
+    const onCandidatePreview = vi.fn<(preview: ReferencePickCandidatePreview | null) => void>();
+    const session = sessionFor({ candidates: [candidate] });
+    const { viewport, callbacks, view } = renderOverlay(session, {onCandidatePreview}, {
       elements: [numericLineElement], evaluation: numericLineEvaluation
     });
+    fireEvent.pointerMove(viewport, {clientX:320,clientY:240});
+    expect(onCandidatePreview).toHaveBeenLastCalledWith(null);
     fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
     expect(screen.getAllByRole("option").map(option => option.querySelector("strong")!.textContent))
       .toEqual(["Base", "Base#end"]);
+    expect(onCandidatePreview).toHaveBeenLastCalledWith({request:session.request,candidate,option:candidate.options[0]});
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(onCandidatePreview).toHaveBeenLastCalledWith({request:session.request,candidate,option:candidate.options[1]});
     expect(callbacks.onSelect).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
+    expect(onCandidatePreview).toHaveBeenLastCalledWith(null);
     expect(callbacks.onCancel).not.toHaveBeenCalled();
     expect(callbacks.onSelect).not.toHaveBeenCalled();
     expect(callbacks.onConfirm).not.toHaveBeenCalled();
@@ -681,6 +689,22 @@ describe("VSCodeReferencePickOverlay", () => {
     expect(callbacks.onConfirm).not.toHaveBeenCalled();
     view.unmount();
     viewport.remove();
+  });
+
+  it.each([undefined, "transformationTarget"] as const)("#2901 duplicate canonical geometry options remain a unique hover (%s)", syntax => {
+    const option = {kind:"geometry" as const,label:"Base",reference:{base:"Base"}};
+    const candidate:ReferencePickCandidate = {elementId:"Base",actualGeometryInterface:"line",options:[option,{...option}]};
+    const session=sessionFor({syntax,candidates:[candidate]});
+    const onCandidatePreview=vi.fn<(preview:ReferencePickCandidatePreview|null)=>void>();
+    const {viewport,callbacks,view}=renderOverlay(session,{onCandidatePreview},{elements:[numericLineElement],evaluation:numericLineEvaluation});
+    fireEvent.pointerMove(viewport,{clientX:320,clientY:240});
+    expect(onCandidatePreview).toHaveBeenLastCalledWith({request:session.request,candidate,option});
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+    fireEvent.pointerDown(viewport,{button:0,clientX:320,clientY:240});
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(callbacks.onSelect).toHaveBeenCalledExactlyOnceWith({candidateElementId:"Base",reference:{base:"Base"}});
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+    view.unmount();viewport.remove();
   });
 
   it("keeps bulk selection in Details and never activates a hidden option on collapse", () => {
@@ -694,14 +718,19 @@ describe("VSCodeReferencePickOverlay", () => {
         { kind: "geometry", label: "Mark[1]#end", reference: { base: "Mark", occurrenceIndex: 1, pointKey: "end" } }
       ]
     };
+    const onCandidatePreview = vi.fn<(preview: ReferencePickCandidatePreview | null) => void>();
+    const session = sessionFor({ syntax: "transformationTarget", candidates: [candidate] });
     const { viewport, callbacks, view } = renderOverlay(
-      sessionFor({ syntax: "transformationTarget", candidates: [candidate] }),
-      {},
+      session,
+      {onCandidatePreview},
       { elements: [numericLineElement], evaluation: numericLineEvaluation },
       webviewCanvasPresentationFor(webviewPresentationFor("en"))
     );
 
+    fireEvent.pointerMove(viewport, {clientX:320,clientY:240});
+    expect(onCandidatePreview).toHaveBeenLastCalledWith(null);
     fireEvent.pointerDown(viewport, { button: 0, clientX: 320, clientY: 240 });
+    expect(onCandidatePreview).toHaveBeenLastCalledWith({request:session.request,candidate,option:candidate.options[2]});
     const listbox = screen.getByRole("listbox", { name: "Reference Pick geometry candidates" });
     const labels = () => screen.getAllByRole("option").map(option => option.querySelector("strong")!.textContent);
     expect(labels()).toEqual(["Mark[1]", "Mark[1]#end"]);
@@ -720,11 +749,13 @@ describe("VSCodeReferencePickOverlay", () => {
     fireEvent.keyDown(window, { key: "ArrowDown" });
     fireEvent.keyDown(window, { key: "ArrowDown" });
     expect(screen.getAllByRole("option")[3]).toHaveAttribute("aria-selected", "true");
+    expect(onCandidatePreview).toHaveBeenLastCalledWith({request:session.request,candidate,option:candidate.options[1]});
     disclosure.focus();
     fireEvent.keyDown(disclosure, { key: " " });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(labels()).toEqual(["Mark[1]", "Mark[1]#end"]);
     expect(screen.getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
+    expect(onCandidatePreview).toHaveBeenLastCalledWith({request:session.request,candidate,option:candidate.options[2]});
     expect(document.activeElement).toBe(viewport);
 
     fireEvent.keyDown(window, { key: "Enter" });
