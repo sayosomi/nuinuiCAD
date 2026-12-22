@@ -1,10 +1,11 @@
+import { affectedRuntimeFromSeeds, retainedAffectedRuntimeMatches, runtimeBindingPublicationPlan, checkedScalarPublication } from "./referencePickRuntimeRetention";
 import {
   atan2Degrees360, bindingIdForStableStatementId, moduleScalarBindingIdFor,
-  moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, measurementCheckedSourceFor,measurementSourceOwnersFor,propertyBindingOccurrenceKey, typedDependencyEndpointId, sourceOwnerForRuntimeElementId,
+  moduleScalarDeclarationVersionIdFor, wholeMeasurementCheckedSourceFor, wholeMeasurementSourceOwnerFor, measurementCheckedSourceFor,measurementSourceOwnersFor,propertyBindingOccurrenceKey, sourceOwnerForRuntimeElementId,
   type CompiledDslDocument, type DslReferencePickTarget,
-  type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation, type ScalarExpressionType,type TypedScalarExpression,
+  type ScalarExpressionResolvedGeometryTarget, type WholeMeasurementSourceOwner, type ScalarEvaluation,type TypedScalarExpression,
   effectiveElementActivityById, activityAllowsDrawing, activityAllowsEvaluation, canonicalTransformationStageIdentity,
-  isPointElement, isLineLikeElement, geometryValueOccurrenceKey, transformationStageKey, scalarValueMatchesType, scalarExpressionTypesEqual, dslValueTypesEqual,
+  isPointElement, isLineLikeElement, geometryValueOccurrenceKey, transformationStageKey,
   getParameterDefinitions,getParameterValue,setParameterValue
 } from "@nuinuicad/nui-language";
 import type { EvaluationResult, ComputedGeometry, ComputedGeometryValue } from "../types/geometry";
@@ -108,47 +109,6 @@ const checkedValue = (
   return Number.isFinite(result) ? result : null;
 };
 
-/** Both native static schedules are compiler-owned: the versioned runtime
- * and the ordinary immutable scalar program. The latter publishes a
- * binding, not a fabricated runtime version; its stable authored declaration
- * identity comes from the canonical catalog and actual program statement. */
-const measurementBindingPublicationPlan = (
-  compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,bindingId:string
-) => {
-  const versions=prepared.input.bindingVersions?.versions;
-  if(versions){
-    const matches=versions.filter(version=>version.bindingId===bindingId),version=matches[0];
-    if(matches.length!==1||!version||typeof version.versionId!=="string"||typeof version.sourceOrder!=="number")return null;
-    const canonical=compiled.bindingVersions?.versionsById.get(version.versionId);
-    if(!canonical||canonical.bindingId!==bindingId||canonical.sourceOrder!==version.sourceOrder||
-       canonical.initializer!==version.initializer||canonical.declaredType!==version.declaredType)return null;
-    return {declarationId:canonical.id,sourceOrder:canonical.sourceOrder,initializer:canonical.initializer,
-      declaredType:canonical.declaredType,linear:canonical.control.kind==="linear"};
-  }
-  const binding=compiled.bindingAnalysis?.catalog.bindingsById.get(bindingId);
-  const declarationId=binding && compiled.statementMap?.statementIdByStatementIndex?.get(binding.statementIndex);
-  const program=prepared.input.scalarProgram;
-  const matches=program?.statements.filter(statement=>statement.bindingId===bindingId);
-  const statement=matches?.[0];
-  if(!binding||binding.kind!=="typed"||binding.mutability!=="const"||!declarationId||
-     bindingId!==bindingIdForStableStatementId(declarationId)||!statement||matches?.length!==1||
-     program!==compiled.scalarProgram||statement.scopeId!==binding.effectiveScopeId||statement.iterationOwnerBindingId||
-     !binding.declaredType||!dslValueTypesEqual(binding.declaredType,statement.declaration.declaredType))return null;
-  return {declarationId,sourceOrder:statement.sourceOrder,initializer:statement.declaration.initializer,
-    declaredType:statement.declaration.declaredType,linear:true};
-};
-
-/** A native result may be internally valid (for example number? with a
- * present number) while claiming the wrong authored declaration type. Bind
- * the status, actual type and value to the independently checked compiler
- * declaration, not merely to the result's own type tag. */
-const checkedScalarPublication = (
-  actual:ScalarEvaluation|undefined,declaredType:ScalarExpressionType,
-  equal:(a:ScalarExpressionType,b:ScalarExpressionType)=>boolean=scalarExpressionTypesEqual
-):Extract<ScalarEvaluation,{status:"ok"}>|null =>
-  actual?.status==="ok"&&equal(actual.type,declaredType)&&scalarValueMatchesType(declaredType,actual.value)&&
-  (actual.value.kind!=="number"||Number.isFinite(actual.value.value))?actual:null;
-
 type CheckedMeasurementSource=NonNullable<ReturnType<typeof measurementCheckedSourceFor>>;
 type MeasurementOccurrenceIdentity={sourceInstancePath:readonly string[];runtimeInstancePath:readonly string[]};
 
@@ -220,7 +180,7 @@ export const measurementExecutionReceiptFor = (
   }
   const receipts: MeasurementOccurrenceReceipt[] = [];
   for (const occurrence of occurrences) {
-    const version=measurementBindingPublicationPlan(compiled,prepared,occurrence.bindingId);
+    const version=runtimeBindingPublicationPlan(compiled,prepared,occurrence.bindingId);
     const initializer = record(version?.initializer);
     const builtin = record(initializer?.target);
     const lowered = initializer?.args;
@@ -289,7 +249,7 @@ const numericParameterPublication=(compiled:CompiledDslDocument,parameterKey:str
     transformationStageGeometry:evaluation.transformationStageGeometry,computedGeometryValues:evaluation.computedGeometryValues,
     elementsById,activities:new Map()};
   const resolveBinding=(id:string):ScalarEvaluation=>{
-    const plan=measurementBindingPublicationPlan(compiled,prepared,id);
+    const plan=runtimeBindingPublicationPlan(compiled,prepared,id);
     return (plan?.linear&&checkedScalarPublication(evaluation.computedScalarBindings?.get(id),plan.declaredType))||
       {status:"error",type:{kind:"number"},issueCode:"missing-measurement-construction-binding"};
   };
@@ -488,7 +448,7 @@ export const measurementParameterExecutionReceiptFor=(
     const resolve=measurementOperandValueResolver(prepared,evaluation);
     const actual=evaluateTypedExpression(root,{
       lookupBinding:id=>{
-        const plan=measurementBindingPublicationPlan(compiled,prepared,id);
+        const plan=runtimeBindingPublicationPlan(compiled,prepared,id);
         return (plan?.linear&&checkedScalarPublication(evaluation.computedScalarBindings?.get(id),plan.declaredType))||
           {status:"error",type:{kind:"number"},issueCode:"missing-measurement-parameter-binding"};
       },
@@ -692,76 +652,8 @@ export const measurementParameterReplacementMatches=(
       return !!next&&sameOperandReceipts(call.operands,next.operands);});
 });
 
-/** Static dependency closure from the canonical runtime graph, not a read
- * of source names or a geometry-equality heuristic. Dynamic control closure
- * is outside this static completion proof. */
-const affectedRuntimeFromSeeds=(compiled:CompiledDslDocument,seeds:{
-  bindings?:readonly string[];versions?:readonly string[];elements?:readonly string[];
-})=>{
-  const graph=compiled.typedDependencyGraph;
-  if(!graph)return null;
-  const bindings=new Set(seeds.bindings),versions=new Set(seeds.versions),elements=new Set(seeds.elements);
-  const stages=new Set<string>(),values=new Set<string>();
-  const queue=[...bindings].map(id=>`binding:${id}`).concat([...versions].map(id=>`version:${id}`),[...elements].map(id=>`element:${id}`));
-  const seen = new Set(queue);
-  for (let i = 0; i < queue.length; i++) {
-    for (const edge of graph.reverseByEndpointId.get(queue[i]!) ?? []) {
-      if (edge.reason) return null;
-      if (edge.requiredness === "conditional") {
-        if (edge.activation?.guards.some(guard => guard.staticSelection === "unselected")) continue;
-        if (!edge.activation?.guards.every(guard => guard.staticSelection === "selected")) return null;
-      }
-      const key = typedDependencyEndpointId(edge.from);
-      if (seen.has(key)) continue;
-      seen.add(key); queue.push(key);
-      if (edge.from.kind === "binding") bindings.add(edge.from.id);
-      else if (edge.from.kind === "version") { versions.add(edge.from.id); bindings.add(edge.from.bindingId); }
-      else if (edge.from.kind === "element") elements.add(edge.from.id);
-      else if (edge.from.kind === "geometry-stage") { elements.add(edge.from.ownerId); stages.add(edge.from.id); }
-      else if (edge.from.kind === "geometry-value") values.add(edge.from.id);
-    }
-  }
-  return { bindings, versions, elements, stages, values };
-};
-
 const measurementAffectedRuntime=(compiled:CompiledDslDocument,receipt:MeasurementExecutionReceipt)=>
   affectedRuntimeFromSeeds(compiled,{bindings:receipt.occurrences.map(o=>o.bindingId),versions:receipt.occurrences.map(o=>o.declarationId)});
-
-/** Only the actual static dependent closure may change after a shared
- * measurement replacement. All unaffected publications remain identical. */
-const retainedAffectedRuntimeMatches=(
-  beforeCompiled:CompiledDslDocument,beforePrepared:PreparedRustEvaluation,before:EvaluationResult,
-  afterCompiled:CompiledDslDocument,afterPrepared:PreparedRustEvaluation,after:EvaluationResult,
-  a:ReturnType<typeof affectedRuntimeFromSeeds>,b:ReturnType<typeof affectedRuntimeFromSeeds>,equal:(a:unknown,b:unknown)=>boolean
-):boolean=>{
-  if (!a || !b || before.errors.length || after.errors.length || before.geometryValueErrors?.length || after.geometryValueErrors?.length) return false;
-  // Affected scalar rows may change value, not their independently
-  // declared type or validity. Retained unpublished rows still use the
-  // existing exact key census; no synthetic publication is required.
-  const checkAffected=(compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,evaluation:EvaluationResult,affected:ReadonlySet<string>)=>
-    prepared.rustEligible&&[...evaluation.computedScalarBindings??[]].every(([id,actual])=>{
-      if(!affected.has(id))return true;
-      const plan=measurementBindingPublicationPlan(compiled,prepared,id);
-      return !!plan&&!!checkedScalarPublication(actual,plan.declaredType,equal);
-    });
-  if(!checkAffected(beforeCompiled,beforePrepared,before,a.bindings)||
-     !checkAffected(afterCompiled,afterPrepared,after,b.bindings))return false;
-  const retainMap = <K extends string, V>(
-    old: ReadonlyMap<K,V> | undefined, next: ReadonlyMap<K,V> | undefined, oldAffected: ReadonlySet<string>, nextAffected: ReadonlySet<string>
-  ) => {
-    if (!old || !next) return old === next;
-    if (old.size !== next.size || [...old.keys()].some(key => !next.has(key))) return false;
-    return [...old].every(([key,value]) => oldAffected.has(key) && nextAffected.has(key) || equal(value,next.get(key)));
-  };
-  return retainMap(before.computedGeometry, after.computedGeometry, a.elements, b.elements) &&
-    retainMap(before.preMutationGeometry, after.preMutationGeometry, a.elements, b.elements) &&
-    retainMap(before.transformationStageGeometry, after.transformationStageGeometry, a.stages, b.stages) &&
-    retainMap(before.computedGeometryValues, after.computedGeometryValues, a.values, b.values) &&
-    retainMap(before.computedScalarBindings, after.computedScalarBindings, a.bindings, b.bindings) &&
-    equal(before.evaluatedElementIds, after.evaluatedElementIds) &&
-    equal(before.effectiveEnabledElementIds, after.effectiveEnabledElementIds) &&
-    equal(before.effectiveVisibleElementIds, after.effectiveVisibleElementIds);
-};
 
 export const measurementRetainedEvaluationMatches=(
   beforeCompiled:CompiledDslDocument,beforeReceipt:MeasurementExecutionReceipt,beforePrepared:PreparedRustEvaluation,before:EvaluationResult,
@@ -1074,7 +966,7 @@ const measurementReleasePublicationsMatch = (
   // materializer using the actual immutable native binding publications. A
   // deferred/mutable/dynamic binding without a linear version is not proof.
   const resolveBinding=(id:string):ScalarEvaluation=>{
-    const binding=measurementBindingPublicationPlan(completed,prepared,id);
+    const binding=runtimeBindingPublicationPlan(completed,prepared,id);
     const actual=binding?.linear&&checkedScalarPublication(after.computedScalarBindings?.get(id),binding.declaredType,equal);
     if(actual)return actual;
     return {status:"error",type:{kind:"boolean"},issueCode:"missing-release-gate-binding"};
@@ -1126,7 +1018,7 @@ const measurementReleasePublicationsMatch = (
   }
   for(const id of affected.bindings){
     if(before.computedScalarBindings?.has(id))continue;
-    const binding=measurementBindingPublicationPlan(completed,prepared,id);
+    const binding=runtimeBindingPublicationPlan(completed,prepared,id);
     if(!binding)return false;
     if(!checkedScalarPublication(after.computedScalarBindings?.get(id),binding.declaredType,equal))return false;
   }

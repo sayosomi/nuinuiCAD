@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { compileDslDocument } from "./dslDocument";
 import { parseDslSnapshot } from "./dslParser";
 import { stageReferenceLayoutFor, rootStageReferenceLayoutFor } from "./dslRootStageReferenceLayout";
-import { stageReferenceSlotsInStatement, stageReferenceSourceForAnchor } from "./dslStageReferenceSource";
+import { stageReferenceSlotsInStatement, stageReferenceSourceForAnchor, completedRootStagePointSlotForTarget } from "./dslStageReferenceSource";
 import { queryDslReferencePickTarget } from "./dslReferencePickQuery";
 import { rootStageSlotForPick } from "./dslRootStageUnassignedReference";
 
@@ -81,12 +81,22 @@ describe("canonical stage reference role and physical leaf ownership", () => {
         }
       } else {
         const target=queryDslReferencePickTarget({source:snapshot,position:slot.range.from,semantic:{compiled,sourceRevision:17}});
-        // A completed stage retains its existing whole-header activation.
-        // The exact named leaf is known, but completion of a named-point
-        // replacement has not been authorized by the existing stage proof.
-        expect(target).toMatchObject({expectedGeometryInterface:row.header,role:row.role,multiplicity:row.multiplicity,selectionCount:row.count,
-          syntax:"transformationTarget"});
         if(!target)throw Error("missing completed stage owner");
+        if(slot.phase==="stagePoint"){
+          expect(target).toMatchObject({range:slot.range,expectedGeometryInterface:"point",role:"geometry",multiplicity:"single"});
+          const receipt=completedRootStagePointSlotForTarget(compiled,target);
+          expect(receipt?.slot).toEqual(slot);
+          expect(completedRootStagePointSlotForTarget(compiled,{...target,sourceAnchor:{...target.sourceAnchor,statementId:"forged"}})).toBeNull();
+          expect(completedRootStagePointSlotForTarget(compiled,{...target,range:{from:slot.range.from,to:slot.range.to+1}})).toBeNull();
+          const recipe=receipt?.source.recipe;
+          if(!recipe)throw Error("missing canonical recipe");
+          const wrongPlan={...compiled,typedDependencyGraph:{...compiled.typedDependencyGraph!,
+            transformationPlans:compiled.typedDependencyGraph!.transformationPlans.map(plan=>plan.recipeId===recipe.id?{...plan,argumentDependencies:[]}:plan)}};
+          expect(completedRootStagePointSlotForTarget(wrongPlan,target)).toBeNull();
+        }else{
+          expect(target).toMatchObject({expectedGeometryInterface:row.header,role:row.role,multiplicity:row.multiplicity,selectionCount:row.count,
+            syntax:"transformationTarget"});
+        }
         expect(stageReferenceSourceForAnchor(compiled,target.sourceAnchor)?.slots).toEqual(slots);
       }
     }

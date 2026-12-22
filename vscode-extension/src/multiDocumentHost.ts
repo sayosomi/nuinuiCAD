@@ -1,3 +1,5 @@
+import { completedRootStagePointSlotForTarget } from "@nuinuicad/nui-language";
+import { completedStagePointReceiptFor, completedStagePointProposals, completedStagePointReplacementMatches } from "../../src/vscode/referencePickStageReceipt";
 import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, parameterMeasurementDraftTupleReceiptFor, parameterMeasurementDraftTransitionMatches,parameterMeasurementDraftCompletionMatches, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches,measurementReleasedDraftPublicationsMatch,measurementParameterExecutionReceiptFor,measurementDraftRetainedRuntimeMatches,measurementParameterReplacementProposals,measurementParameterReplacementMatches,measurementParameterRetainedEvaluationMatches } from "../../src/vscode/referencePickMeasurementReceipt";
 import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
@@ -2144,6 +2146,75 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     return { documentVersion: current.documentVersion, sourceDocumentUri: current.documentUri, rootDocumentId: String(documentId),
       graphRevision: current.graphRevision, sourceRevision: graph.rootSource.sourceRevision,
       sourceText: graph.rootSource.normalizedSource, compiled };
+  }
+
+  /** A completed import-free document retains local diagnostic ownership,
+   * while an exact graph consumer can still verify its immutable root. */
+  async verifyLocalCompletedPickGraph(document: vscode.TextDocument,
+    semantic: VscodeMultiDocumentLanguageSemanticSnapshot): Promise<(() => boolean) | null> {
+    const current=await this.currentRootSemanticStateFor(document);
+    if(!current?.isCurrent())return null;
+    const {graph,compiled}=current;
+    if(!compiled||!isLastGoodDslDocument(compiled)||compiled!==semantic.compiled||
+       graph.rootDocumentId!==semantic.rootDocumentId||current.graphRevision!==semantic.graphRevision||
+       current.documentVersion!==semantic.documentVersion||current.documentUri!==semantic.sourceDocumentUri||
+       graph.rootSource.sourceRevision!==semantic.sourceRevision||graph.rootSource.normalizedSource!==semantic.sourceText||
+       !graph.valid||graph.nodes.size!==1||graph.edges.length||graph.dependencyFingerprints.size||
+       compiled.moduleRuntimeContext?.graph!==graph||!compiled.moduleRuntimeContext.valid)return null;
+    return current.isCurrent;
+  }
+
+  /** Completed named stage point uses the same exact saved-graph fence and
+   * actual native prewrite as the other completed typed operand families. */
+  async verifyCompletedStagePointReferencePickCompletion(document: vscode.TextDocument, edit: {
+    range: { from: number; to: number }; replacement: string;
+  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+    const current = await this.currentRootSemanticStateFor(document);
+    if(!current?.isCurrent()||!this.options.semanticRootCompiler)return false;
+    const {graph,compiled}=current;
+    const artifact=graph.nodes.get(graph.rootDocumentId)?.artifact;
+    if(!compiled||!isLastGoodDslDocument(compiled)||artifact?.source!==graph.rootSource||!edit.replacement)return false;
+    const target=queryDslReferencePickTarget({source:graph.rootSource,position:edit.range.from,
+      semantic:{compiled,sourceRevision:graph.rootSource.sourceRevision}});
+    if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to||
+       !completedRootStagePointSlotForTarget(compiled,target))return false;
+    const valid=await this.verifyLocalCompletedPickGraph(document,{
+      compiled,documentVersion:current.documentVersion,sourceDocumentUri:current.documentUri,
+      rootDocumentId:String(graph.rootDocumentId),graphRevision:current.graphRevision,
+      sourceRevision:graph.rootSource.sourceRevision,sourceText:graph.rootSource.normalizedSource
+    });
+    if(!valid?.()||!current.isCurrent())return false;
+    const prepare=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({
+      compiledDocument:value,evaluationLimitIndex:undefined
+    }));
+    try{
+      const before=prepare(compiled);
+      if(!before.rustEligible)return false;
+      const previous=await evaluate(before);
+      if(!current.isCurrent())return false;
+      const receipt=completedStagePointReceiptFor(compiled,target,before,previous);
+      if(!receipt)return false;
+      const candidates=referencePickCandidates({compiled,evaluation:previous,target,excludeCyclicSourceReferences:true,
+        stagedAuthoredMembers:compiled.stagedRootScalarReferenceRoles});
+      const proposals=[...completedStagePointProposals(compiled,receipt,candidates,previous).values()]
+        .filter(proposal=>proposal.replacement===edit.replacement);
+      if(proposals.length!==1)return false;
+      const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
+      const text=graph.rootSource.normalizedSource;
+      const next=await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
+      if(!next||!current.isCurrent())return false;
+      const completed=this.options.semanticRootCompiler(next);
+      if(!completed||!isLastGoodDslDocument(completed)||completed.moduleRuntimeContext?.graph!==next)return false;
+      const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:edit.range.from,
+        semantic:{compiled:completed,sourceRevision:next.rootSource.sourceRevision}});
+      if(!nextTarget||nextTarget.range.from!==edit.range.from||nextTarget.range.to!==edit.range.from+edit.replacement.length)return false;
+      const after=prepare(completed);
+      if(!after.rustEligible)return false;
+      const final=await evaluate(after);
+      const actual=completedStagePointReceiptFor(completed,nextTarget,after,final);
+      return !!actual&&completedStagePointReplacementMatches(receipt,actual,compiled,before,previous,completed,after,final,proposals[0]!.candidateId)&&
+        current.isCurrent()&&valid();
+    }catch{return false;}
   }
 
   /** Whole occupied measurement replacement: one native Source edit stays
