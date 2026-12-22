@@ -30885,13 +30885,15 @@ describe("#2565 registered Move to Another Group", () => {
             expect(options).toMatchObject({modal:true});
             expect(choice).toBe(japanese ? "順序の変更を確認して移動" : "Move with these order changes");
             if (japanese) {
-              expect(message).toBe("移動すると Travel が Rail・Pieces.Whole より奥になります。");
-              expect(detail).toMatch(/対象：One、Two/);
+              expect(message).toBe("確認した図形の形状・位置・寸法は変わりません。重なった部分の見た目や、クリック時に選ばれる図形が変わることがあります。");
+              expect(detail).toContain("Travel が Rail・Pieces.Whole より奥");
+              expect(detail.startsWith("影響する実体：One、Two")).toBe(true);
               expect((detail.match(/レイヤー：default/g) ?? [])).toHaveLength(1);
               expect(detail).toContain("縮尺・クリック位置");
               expect(detail).toContain("他ファイルからの実体は未確認");
             } else if(mixed) {
-              expect(message).toContain("Moving puts Travel behind");
+              expect(message).toContain("The checked figures keep their shapes, positions and dimensions.");
+              expect(message).toContain("a click may select a different figure");
               expect(detail).toContain("InkLine");
               expect(detail).toMatch(/Rail/);
               expect(detail).toMatch(/Layers:.*Guide/);
@@ -30901,12 +30903,13 @@ describe("#2565 registered Move to Another Group", () => {
               expect(detail).toContain("Instances: One");
               expect(detail).toContain("Instances: Two");
             } else if(sameNamed) {
-              expect(message).toContain("Between › Rail");
-              expect(message).toContain("BetweenOther › Rail");
-              expect(detail).toContain("Instances: One, Two");
+              expect(detail).toContain("Between › Rail");
+              expect(detail).toContain("BetweenOther › Rail");
+              expect(detail.startsWith("Affected instances: One, Two")).toBe(true);
             } else {
-              expect(message).toBe("Moving puts Travel behind Rail and Pieces.Whole.");
-              expect(detail).toMatch(/Instances:.*One.*Two/);
+              expect(message).toBe(formal ? "The checked figures keep their shapes, positions and dimensions. Overlapping areas in Canvas or formal outputs may look different, or a Canvas click may select a different figure." : "The checked figures keep their shapes, positions and dimensions. Overlapping areas may look different, or a click may select a different figure.");
+              expect(detail).toContain("Travel behind Rail and Pieces.Whole");
+              expect(detail).toMatch(/Affected instances:.*One.*Two/);
               expect((detail.match(/Layers: default/g) ?? [])).toHaveLength(1);
               expect(detail).toContain("zoom and click position");
               expect(detail).toContain("Other importing files not checked");
