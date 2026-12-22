@@ -1167,7 +1167,7 @@ describe("#2894 safe property reads retain exact optional geometry alias receipt
       }
     } finally { await rust.dispose(); }
   });
-  it.each([[true,false],[false,true]] as const)("retains exact source receipt when flags are %s/%s (absence semantics owned by #2893)", async (a,b) => {
+  it.each([[true,false],[false,true]] as const)("retains exact source receipt and independent absent/present reads when flags are %s/%s", async (a,b) => {
     const binary = inject("rustStdioParityBinaryPath" as never) as unknown;
     if (typeof binary !== "string") throw Error("missing persistent Rust binary");
     const rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: binary });
@@ -1175,12 +1175,13 @@ describe("#2894 safe property reads retain exact optional geometry alias receipt
       for (const imported of [false,true]) {
         const fixture = await prepare(imported,[a,b]);
         aliasesFor(fixture);
-        // The other contract independently repairs absence propagation. Here
-        // require admission of the untouched real payload and a correct present
-        // sibling, not a successful absent evaluation on the old evaluator.
-        const result = await rust.evaluateInput(fixture.wire);
-        expect(result.computedGeometry.find(shape => shape.name === (a ? "ReadA" : "ReadB")))
-          .toMatchObject({ kind: "point", x: a ? 10 : 20, y: a ? 1 : 2 });
+        const expected = rows.map(([name,,instance,,x,y]) =>
+          [name, instance === "A" && !a || instance === "B" && !b ? 99 : x, y]);
+        for (const payload of [evaluateElementsReferencePayload(fixture.elements, fixture.options), await rust.evaluateInput(fixture.wire)]) {
+          expect(payload.errors).toEqual([]);
+          expect(payload.geometryValueErrors ?? []).toEqual([]);
+          expect(payload.computedGeometry.flatMap(shape => shape.kind === "point" && rows.some(row => row[0] === shape.name) ? [[shape.name,shape.x,shape.y]] : [])).toEqual(expected);
+        }
       }
     } finally { await rust.dispose(); }
   });
