@@ -32054,19 +32054,19 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
   },30000);
 
   it.each([
-    "example", "root", "key", "cancel", "scalar", "other callee", "path", "saved stale", "start stale", "source stale", "forged", "no-op", "CRLF"
+    "example", "root", "key", "cancel", "scalar", "other callee", "path", "saved stale", "start stale", "source stale", "forged", "no-op", "CRLF", "shorthand", "optional", "invalid default"
   ] as const)("#2907 completed external point argument %s", async mode => {
-    const dependency = ["nui 1", "export module Shape(base: point, size: number, track: path) {",
-      "  point Out=offset(from: base, dx: size, dy: 0)", "  export { Out }", "}"].join("\n");
+    const dependency = ["nui 1", `export module Shape(base: ${mode === "optional" ? "point?" : mode === "invalid default" ? "point = (1,2)" : "point"}, size: number, track: path) {`,
+      mode === "optional" ? "  point Out=coordinate(x: size, y: 0)" : "  point Out=offset(from: base, dx: size, dy: 0)", "  export { Out }", "}"].join("\n");
     const other = ["nui 1", "export module Shape(base: number) {",
       "  point Other=coordinate(x: base, y: 0)", "}"].join("\n");
     const raw = ["nui 1", 'import "./lib.nui" as lib', 'import "./other.nui" as other',
       ...(mode === "root" ? [] : ["example {"]),
-      "point Old=coordinate(x:0,y:0)", "point New=coordinate(x:10,y:6)", "line Rail=segment(start:(0,4),end:(10,4))",
-      "instance Demo=lib::Shape(", "  base: Old, // keep", "  size: 5,", "  track: Rail,", ")",
+      `point ${mode === "shorthand" ? "base" : "Old"}=coordinate(x:0,y:0)`, "point New=coordinate(x:10,y:6)", "line Rail=segment(start:(0,4),end:(10,4))",
+      "instance Demo=lib::Shape(", mode === "shorthand" ? "  base, // keep" : "  base: Old, // keep", "  size: 5,", "  track: Rail,", ")",
       "instance Other=other::Shape(base: 20)", ...(mode === "root" ? [] : ["}"])].join(mode === "CRLF" ? "\r\n" : "\n");
-    const key = mode === "scalar" ? "size" : mode === "path" ? "track" : "base";
-    const old = mode === "scalar" ? "5" : mode === "path" ? "Rail" : mode === "other callee" ? "20" : "Old";
+    const key = mode === "shorthand" ? raw.indexOf("  base, // keep") + 2 : mode === "scalar" ? "size" : mode === "path" ? "track" : "base";
+    const old = mode === "shorthand" ? "base" : mode === "scalar" ? "5" : mode === "path" ? "Rail" : mode === "other callee" ? "20" : "Old";
     await setupNative(raw, key, old, async ({ run, replies, proof, doc, editor, host, rust, emit, patches, undo, savedPath, pickListenerCount, waitForPickRetirement }) => {
       if (mode === "key") {
         const caret = doc.positionAt(raw.indexOf("base: Old"));
@@ -32083,6 +32083,18 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         });
       }
       await run();
+      if (mode === "invalid default") {
+        // Geometry defaults are invalid in the saved provider. Never turn
+        // the occupied caller token into an authorized completed point slot.
+        await vi.waitFor(() => {
+          const request = replies().findLast(item => item.type === "referencePickStartRequest");
+          expect(Boolean(request || mocks.showErrorMessage.mock.calls.length)).toBe(true);
+        });
+        expect(replies().some(item => item.type === "referencePickStartRequest" && item.mode === "target-bound")).toBe(false);
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(raw);
+        return;
+      }
       if (mode === "start stale") {
         await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
         expect(replies().some(item => item.type === "referencePickStartRequest")).toBe(false);
@@ -32094,6 +32106,29 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         if (!message?.graphSnapshot) throw new Error("Expected current graph Pick publication");
         return message;
       });
+      if (mode === "shorthand" || mode === "optional") {
+        const compiled = (await host.languageSemanticSnapshotFor(doc as unknown as vscode.TextDocument))?.compiled;
+        expect(compiled && isLastGoodDslDocument(compiled)).toBe(true);
+        if (!compiled || !isLastGoodDslDocument(compiled)) throw Error("Missing valid saved graph");
+        const evaluation = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
+        expect(evaluation.errors).toEqual([]);
+        expect([...evaluation.computedGeometry.values()].find(g => g.name === "Out")).toMatchObject({ kind: "point", x: 5, y: 0 });
+        expect(request).toMatchObject({ mode: "browse", targetProof: null });
+        const started = request.graphSnapshot!.result;
+        if (started.status !== "started") throw Error("Missing Browse session");
+        expect(started.sessionMode).toBe("browse");
+        expect([...evaluation.computedGeometry.values()].find(g => g.name === "New")).toMatchObject({ kind: "point", x: 10, y: 6 });
+        const retired = waitForPickRetirement(idle);
+        await emit(started);
+        // Forge a target-bound confirmation using a real evaluated point.
+        // Browse must never acquire implicit permission to replace its slot.
+        await emit({ ...started, status: "confirmed", resultKind: "geometry", references: [{ base: "New" }] });
+        await retired;
+        expect(patches).toEqual([]);
+        expect(doc.getText()).toBe(raw);
+        return;
+      }
       if (mode === "scalar" || mode === "other callee" || mode === "path") {
         expect(request).toMatchObject({ mode: "browse", targetProof: null });
         expect(patches).toEqual([]);

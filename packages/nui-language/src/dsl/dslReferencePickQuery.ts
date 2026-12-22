@@ -26,6 +26,7 @@ import {
   type ModuleGeometryInterfaceType
 } from "./moduleGeometryInterfaces";
 import { parseDslTypedDeclarationStatement } from "./dslDeclarationParser";
+import { isModuleShorthandArgument } from "./dslModuleParser";
 import { scalarTypeOfDslValueType } from "./dslValueTypes";
 import type { DslSpan, DslModuleParameterType } from "./dslTypes";
 import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -919,8 +920,17 @@ const completedSavedExternalPointArgumentRanges = (
   return authored.arguments.flatMap((argument, argumentIndex) => {
     const physical = argument.valuePhysicalSpan;
     const segment = physical?.segments[0];
-    if (!argument.label || !argument.value || !segment || physical?.sourceRevision !== anchor.sourceRevision ||
-        physical.segments.length !== 1 || compiled.spans.sourceMap.source.slice(segment.from, segment.to) !== argument.value ||
+    const labelPhysical = argument.labelPhysicalSpan;
+    const labelSegment = labelPhysical?.segments[0];
+    // A bare shorthand identifier is both the key and value; replacing it
+    // would change the parameter binding, not just its occupied RHS.
+    if (!argument.label || !argument.value || isModuleShorthandArgument(argument) ||
+        !argument.labelSpan || argument.labelSpan.end > argument.valueSpan.start ||
+        !labelSegment || labelPhysical?.sourceRevision !== anchor.sourceRevision || labelPhysical.segments.length !== 1 ||
+        !segment || labelSegment.to > segment.from ||
+        compiled.spans.sourceMap.source.slice(labelSegment.from, labelSegment.to) !== argument.label ||
+        physical?.sourceRevision !== anchor.sourceRevision || physical.segments.length !== 1 ||
+        compiled.spans.sourceMap.source.slice(segment.from, segment.to) !== argument.value ||
         authored.arguments.filter(item => item.label === argument.label).length !== 1) return [];
     const bindings = instance.parameterBindings.filter(binding => binding.argumentLabel === argument.label &&
       binding.argumentIndex === argumentIndex && binding.argumentSpan?.start === argument.valueSpan.start &&
@@ -928,8 +938,10 @@ const completedSavedExternalPointArgumentRanges = (
     const binding = bindings[0];
     const parameter = binding && definition.parameters.find(item => item.parameterIndex === binding.parameterIndex);
     const reference = binding?.value?.kind === "geometry" ? binding.value.reference : null;
-    if (bindings.length !== 1 || binding?.state !== "supplied" || binding.parameterName !== argument.label ||
-        binding.parameterType?.kind !== "point" || parameter?.name !== binding.parameterName || parameter.type?.kind !== "point" ||
+    if (bindings.length !== 1 || binding?.state !== "supplied" || binding.usesDefault ||
+        binding.parameterName !== argument.label || binding.parameterType?.kind !== "point" ||
+        binding.parameterValueType?.kind !== "point" || parameter?.name !== binding.parameterName ||
+        parameter.type?.kind !== "point" || parameter.valueType?.kind !== "point" || !parameter.required ||
         !reference || reference.resolution !== "resolved" || reference.expectedGeometryKind !== "point" ||
         !reference.target || reference.source !== argument.value) return [];
     return [{ from: segment.from, to: segment.to }];
