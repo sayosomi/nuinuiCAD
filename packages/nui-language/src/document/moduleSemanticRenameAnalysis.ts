@@ -406,7 +406,12 @@ export const moduleSemanticStableFingerprint = (compiled: CompiledDslDocument, r
         segments: slot.declarationStatementIds
       }] : []),
       exports: definition.exports.map((entry) => entry.kind === "geometry"
-        ? { id: entry.exportedStatementId, kind: entry.kind, category: entry.category }
+        ? { id: entry.exportedStatementId, kind: entry.kind, category: entry.category,
+            ...(entry.sourceSlot?.conditionalPoint ? {
+              declaredValueType: entry.declaredValueType, guard: entry.sourceSlot.conditionalPoint.guardStatementId,
+              branch: entry.sourceSlot.conditionalPoint.branch, target: entry.sourceSlot.targetStatementId,
+              path: entry.sourceSlot.declarationStatementIds
+            } : {}) }
         : entry.kind === "record"
           ? { id: entry.exportedStatementId, kind: entry.kind, typeIdentity: entry.typeIdentity }
           : entry.kind === "scalar"

@@ -488,6 +488,8 @@ export type ModuleGeometryPropertySourceTarget =
     }
   | {
       kind: "deferredModuleExportProperty";
+      /** Source occurrence of a direct guarded public geometry read. */
+      optionalUseStatementIndex?: number;
       instanceStatementId: StatementIdentity;
       instanceStatementIndex: number;
       instanceName: string;
@@ -941,6 +943,8 @@ export type ModuleGeometryValueSemantic = {
   name: string;
   /** Bare static path alias of one required field of a required Record parameter. */
   directRequiredRecordPathAlias?: true;
+  /** Compiler-owned conditional export reuses the actual materialized guard. */
+  conditionalExportGuard?: ConditionalPointExportReceipt;
   /** Compiler-owned argument occurrence; not an authored or exported name. */
   inlinePointOffset?: true;
   declaredInterfaceType: ModuleGeometryInterfaceType;
@@ -1031,6 +1035,8 @@ export type ResolvedModuleGeometryExport = ResolvedModuleExportBase & {
   kind: "geometry";
   category: DslGeometryDeclarationCategory | null;
   interfaceType: ModuleGeometryInterfaceType;
+  /** Public value type including the optional wrapper of a conditional point slot. */
+  declaredValueType?: DslValueType;
   backingTarget?: ModuleGeometrySourceTarget;
 };
 
@@ -1163,6 +1169,12 @@ export type ExternalModuleSemanticTarget = {
 
 /** The source slot is distinct from the declaration whose value it exposes.
  * Neither identity is the instance-specific runtime identity. */
+export type ConditionalPointExportReceipt = {
+  guardStatementId: StatementIdentity;
+  guardStatementIndex: number;
+  branch: "then";
+};
+
 export type ModuleSourceExportEntry = DslModuleExportEntry & {
   blockStatementId: StatementIdentity;
   blockStatementIndex: number;
@@ -1170,9 +1182,16 @@ export type ModuleSourceExportEntry = DslModuleExportEntry & {
   declarationStatementIds: readonly StatementIdentity[];
   targetStatementId: StatementIdentity;
   targetStatementIndex: number;
+  /** Branch authority for the exact authored Group/point path in this slot. */
+  conditionalPoint?: ConditionalPointExportReceipt;
   /** Canonical ordinary read at the RHS, not the public slot identity. */
   geometryOperand?: ModuleGeometryReferenceSemantic;
 };
+
+/** Identity of the compiler-owned immutable value behind a conditional
+ * public slot. The owning document qualifies this local slot identity. */
+export const conditionalPointExportValueId = (slot: Pick<ModuleSourceExportEntry, "blockStatementId" | "entryIndex">): StatementIdentity =>
+  `module-export-optional:${JSON.stringify([slot.blockStatementId, slot.entryIndex])}`;
 
 export type ModuleDefinitionSemantic = {
   statementId: StatementIdentity;

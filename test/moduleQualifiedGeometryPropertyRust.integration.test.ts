@@ -1,8 +1,9 @@
 import { buildRecordImport } from "./issue1439Support";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { compileDslDocument, createModuleRuntimeContext, emptyDocument, moduleScalarBindingIdFor, queryDslEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
+import { compileDslDocument, createModuleRuntimeContext, emptyDocument, moduleScalarBindingIdFor, planDslRenameEditsResult, queryDslCompletion, queryDslReferencePickTarget, queryDslEvaluationResult, readDslEvaluationResult } from "@nuinuicad/nui-language";
 import { compileCanonicalText, compileFormalOutputFor, isLastGoodDslDocument, regenerateCanonicalFromModel } from "@nuinuicad/nui-language/document";
-import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, documentIdFromHost,
+import { analyzeMultiDocumentModuleSemantics, buildMultiDocumentImportGraph, buildMultiDocumentSemanticOccurrenceIndex, createMultiDocumentModuleRenameDocumentProof, documentIdFromHost, planMultiDocumentRename,
+  projectMultiDocumentModuleSemanticDocumentView, queryMultiDocumentDefinition, queryMultiDocumentReferences,
   moduleDeclarationContributor, savedSourceFingerprintFromHost } from "@nuinuicad/nui-language/workspace";
 import { buildRustEvaluationInput } from "../src/geometry/rustEvaluationInput";
 import { buildEvaluationOptions } from "../src/geometry/productionEvaluationContext";
@@ -1184,5 +1185,290 @@ describe("#2894 safe property reads retain exact optional geometry alias receipt
         }
       }
     } finally { await rust.dispose(); }
+  });
+});
+
+describe("#2835 conditional point exports", () => {
+  const group = [
+    "group colored {",
+    "  point annotation_dark = coordinate(x:n/denom,y:8)",
+    "  point annotation_light = coordinate(x:n/denom+1,y:9)",
+    "}"
+  ].join("\n");
+  const normalExports = "export { annotation_dark?: colored::annotation_dark, annotation_light?: colored::annotation_light, regular: Always }";
+  type Mode = "normal" | "reverse" | "bad";
+  const fixture = async (imported: boolean, mode: Mode, variant = "normal") => {
+    let body = "if(flag) {\n" + group + "\n}";
+    let exports = normalExports;
+    if (variant === "typo") exports = exports.replace("colored::annotation_dark", "colored::typo");
+    if (variant === "wrong-type") body = body.replace("point annotation_dark = coordinate(x:n/denom,y:8)", "line annotation_dark = segment(start:(0,0),end:(1,2))");
+    if (variant === "ambiguous") body += "\n" + body;
+    if (variant === "duplicate-key") exports = exports.replace("annotation_light?:", "annotation_dark?:");
+    if (variant === "duplicate-target") exports = exports.replace("colored::annotation_light", "colored::annotation_dark");
+    if (variant === "else") body = "if(flag) {\npoint Other = coordinate(x:0,y:0)\n} else {\n" + group + "\n}";
+    if (variant === "ordinary-conditional") exports = exports.replaceAll("?:", ":");
+    if (variant === "outside-branch") body += "\npoint Outside = from(source:colored::annotation_dark)";
+    if (variant === "ordinary-unconditional") {
+      body = group;
+      exports = exports.replaceAll("?:", ":");
+    }
+    const definition = [
+      "module Eye(flag:boolean,n:number,denom:number) {",
+      ...(variant === "table-first" ? [exports] : []),
+      "point Always = coordinate(x:n,y:4)", body, ...(variant === "table-first" ? [] : [exports]), "}"
+    ].join("\n");
+    const call = imported ? "lib::" : "";
+    const consumer = variant === "ordinary-unconditional" ? [
+      "point ReadA = from(source:A.annotation_dark)", "point ReadB = from(source:B.annotation_dark)", "point Regular = from(source:A.regular)"
+    ] : variant === "unsafe" ? ["point Unsafe = coordinate(x:A.annotation_dark#x,y:0)"]
+      : variant === "required" ? ["const P:point = A.annotation_dark"]
+      : variant === "required-drawable" ? ["point P = from(source:A.annotation_dark)"]
+      : variant === "wrong-accessor" ? ["point Unsafe = coordinate(x:A.annotation_dark?#length ?? 99,y:0)"] : [
+        "const AP:point? = A.annotation_dark", "const BP:point? = B.annotation_dark", "const Chain:point? = AP",
+        "point ReadA = coordinate(x: AP?#x ?? 99,y:1)", "point ReadB = coordinate(x: BP?#x ?? 99,y:2)",
+        "point ReadDirectA = coordinate(x: A.annotation_dark?#x ?? 99,y:3)",
+        "point ReadDirectB = coordinate(x: B.annotation_dark?#x ?? 99,y:4)",
+        "point ReadLightA = coordinate(x: A.annotation_light?#x ?? 99,y:5)",
+        "point ReadLightB = coordinate(x: B.annotation_light?#x ?? 99,y:6)",
+        "point ReadChain = coordinate(x: Chain?#x ?? 99,y:7)", "point Regular = from(source:A.regular)"
+      ];
+    const [a,b] = variant === "ordinary-unconditional" ? ["flag:true,n:10,denom:1","flag:false,n:20,denom:1"]
+      : mode === "reverse" ? ["flag:false,n:10,denom:0","flag:true,n:20,denom:1"]
+      : mode === "bad" ? ["flag:true,n:10,denom:0","flag:false,n:20,denom:0"]
+      : ["flag:true,n:10,denom:1","flag:false,n:20,denom:0"];
+    const source = [
+      "nui 1", imported ? 'import "./provider.nui" as lib' : definition,
+      `instance A = ${call}Eye(${a})`, `instance B = ${call}Eye(${b})`, ...consumer
+    ].join("\n");
+    const root = documentIdFromHost("file:///graph-2835/main.nui");
+    const provider = documentIdFromHost("file:///graph-2835/provider.nui");
+    const graph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: root, normalizedSource: source, sourceRevision: 1 },
+      stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+      loader: { async loadSavedDependency() {
+        return { status: "loaded", snapshot: { kind: "dependency-saved", documentId: provider,
+          normalizedSource: "nui 1\nexport " + definition, savedSourceFingerprint: savedSourceFingerprintFromHost("provider-2835") } };
+      } }
+    });
+    const artifact = graph.nodes.get(root)!.artifact;
+    const context = createModuleRuntimeContext(graph, analyzeMultiDocumentModuleSemantics(graph, { stagedRootScalarReferenceRoles: true }));
+    const compiled = compileDslDocument(source, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 1,
+      moduleRuntimeContext: context, stagedRootScalarReferenceRoles: true
+    });
+    const owner = graph.nodes.get(imported ? provider : root)?.artifact;
+    const callerId = (name: string) => artifact.statementIdByStatementIndex.get(artifact.parsed.statements.findIndex(statement => statement.name === name))!;
+    const def = context.definitionFor(context.instanceFor({ documentId: root, localIdentity: callerId("A") })?.callee?.definitionIdentity);
+    return { graph, compiled, owner, def, callerId, source, root, provider };
+  };
+  const prepare = (compiled: ReturnType<typeof compileDslDocument>) => {
+    const formal = compileFormalOutputFor(compiled);
+    if (!isLastGoodDslDocument(formal)) throw Error("expected valid formal output");
+    const options = buildEvaluationOptions({ compiledDocument: formal, evaluationLimitIndex: formal.document.evaluationLimitIndex });
+    return { formal, options, wire: buildRustEvaluationInput(formal.document.elements, options) };
+  };
+  const matrix = [false, true].flatMap(imported => [
+    [imported,"normal","normal"], [imported,"reverse","normal"], [imported,"bad","normal"], [imported,"normal","table-first"]
+  ] as const);
+  it.each(matrix)("actual source optional export with runtime saved=%s mode=%s variant=%s", async (imported, mode, variant) => {
+    const f = await fixture(imported, mode, variant);
+    expect(f.graph.valid).toBe(true);
+    if (!f.owner) throw Error("expected source owner");
+    expect(f.owner.parsed.diagnostics).toEqual([]);
+    expect(f.compiled.diagnostics).toEqual([]);
+    const definition = f.def!;
+    expect(definition.exports.map(entry => [entry.name, entry.sourceSlot?.entryIndex,
+      entry.kind === "geometry" ? entry.category : null,
+      entry.kind === "geometry" ? entry.declaredValueType : null
+    ])).toEqual([
+      ["annotation_dark",0,null,{kind:"optional",valueType:{kind:"point"}}],
+      ["annotation_light",1,null,{kind:"optional",valueType:{kind:"point"}}], ["regular",2,"point",undefined]
+    ]);
+    const { formal, options, wire } = prepare(f.compiled);
+    const optional = wire.geometryValueProgram?.filter(entry => entry.sourceStatementId.startsWith("module-export-optional:")) ?? [];
+    expect(optional).toHaveLength(4);
+    expect(new Set(optional.map(entry => JSON.stringify(entry.occurrence))).size).toBe(4);
+    // A marker is independent of both the public key and the backing path.
+    // Bind to exact author statement IDs and both caller occurrences.
+    for (const entry of definition.exports.slice(0, 2)) {
+      const slot = entry.sourceSlot!;
+      const marker = slot.optionalMarkerPhysicalSpan?.segments[0];
+      const name = slot.namePhysicalSpan?.segments[0];
+      expect(marker && f.owner.source.normalizedSource.slice(marker.from, marker.to)).toBe("?");
+      expect(name && f.owner.source.normalizedSource.slice(name.from, name.to)).toBe(slot.name);
+      expect(marker?.from).toBe(name?.to);
+      expect(slot.conditionalPoint?.branch).toBe("then");
+      expect(f.owner.statementIdByStatementIndex.get(slot.conditionalPoint!.guardStatementIndex)).toBe(slot.conditionalPoint?.guardStatementId);
+      expect(f.owner.statementIdByStatementIndex.get(slot.targetStatementIndex)).toBe(slot.targetStatementId);
+      expect(entry.exportedStatementId).not.toBe(slot.targetStatementId);
+      expect(entry.exportedIdentity?.documentId).toBe(imported ? f.provider : f.root);
+      for (const name of ["A","B"]) {
+        const value = optional.find(candidate => candidate.sourceStatementId === entry.exportedStatementId &&
+          candidate.occurrence.instancePath[0] === f.callerId(name));
+        expect(value?.occurrence.instancePath).toEqual([f.callerId(name)]);
+        expect(value?.construction.kind).toBe("if");
+        if (value?.construction.kind !== "if" || value.construction.thenBranch?.kind !== "reference")
+          throw Error("expected canonical selected point producer");
+        const origin = formal.moduleMaterialization?.originByRuntimeElementId.get(value.construction.thenBranch.target.statementId);
+        expect(origin).toMatchObject({ sourceStatementId: slot.targetStatementId,
+          sourceDocumentId: imported ? f.provider : f.root, instancePath: [f.callerId(name)] });
+        const guard = formal.moduleMaterialization?.executionStatements.find(statement =>
+          statement.sourceStatementId === slot.conditionalPoint?.guardStatementId &&
+          statement.instancePath.join("/") === value.occurrence.instancePath.join("/"));
+        expect(guard).toBeDefined();
+        expect(value.construction.condition).toEqual(wire.conditionExpressions?.find(item => item.elementId === guard?.runtimeElementId)?.expression);
+      }
+    }
+    for (const [reader, slotIndex, caller] of [
+      ["ReadDirectA",0,"A"],["ReadDirectB",0,"B"],["ReadLightA",1,"A"],["ReadLightB",1,"B"]
+    ] as const) {
+      const readerIndex = formal.statements.findIndex(statement => statement.name === reader);
+      const readerId = formal.statementMap.elementIdByStatementIndex.get(readerIndex)!;
+      const target = wire.scalarExpressionPayload?.numericBindings.find(binding => binding.elementId === readerId && binding.parameterKey === "x")?.typedExpression;
+      if (target?.kind !== "binary" || target.left.kind !== "optionalMember" || target.left.target?.kind !== "geometryProperty")
+        throw Error("expected guarded numeric reader");
+      const receipt = target.left.target;
+      const occurrence = { sourceStatementId: definition.exports[slotIndex]?.exportedStatementId, instancePath: [f.callerId(caller)] };
+      const position = formal.scalarExecutionPositionByRuntimeElementId.get(readerId);
+      expect(position).toBeGreaterThanOrEqual(0);
+      expect(receipt.reference).toMatchObject({ kind: "geometryValue", occurrence, targetSourceOrder: position });
+      expect(receipt.receiver).toMatchObject({ kind: "geometryValue", target: { occurrence, statementIndex: position, geometryType: "point" } });
+    }
+    const rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: inject("rustStdioParityBinaryPath") });
+    try {
+      for (const result of [evaluateElementsReferencePayload(formal.document.elements, options), await rust.evaluateInput(wire)]) {
+        const reads = result.computedGeometry.flatMap(shape => shape.kind === "point" && shape.name.startsWith("Read") ? [[shape.name,shape.x,shape.y]] : []);
+        const draw = result.computedGeometry.flatMap(shape => shape.kind === "point" &&
+          (shape.name === "annotation_dark" || shape.name === "annotation_light") ? [[shape.name,shape.x,shape.y]] : []);
+        if (mode === "bad") {
+          expect(result.errors.length).toBeGreaterThan(0);
+          expect(result.geometryValueErrors?.length ?? 0).toBeGreaterThan(0);
+          expect(reads).toEqual([["ReadB",99,2],["ReadDirectB",99,4],["ReadLightB",99,6]]);
+          expect(draw).toEqual([]);
+        } else {
+          expect(result.errors).toEqual([]);
+          expect(result.geometryValueErrors ?? []).toEqual([]);
+          const a = mode === "reverse" ? 99 : 10, b = mode === "reverse" ? 20 : 99;
+          expect(reads).toEqual([["ReadA",a,1],["ReadB",b,2],["ReadDirectA",a,3],["ReadDirectB",b,4],
+            ["ReadLightA",a === 99 ? 99 : 11,5],["ReadLightB",b === 99 ? 99 : 21,6],["ReadChain",a,7]]);
+          expect(draw).toEqual([["annotation_dark",mode === "reverse" ? 20 : 10,8],["annotation_light",mode === "reverse" ? 21 : 11,9]]);
+          expect(result.computedGeometry.flatMap(shape => shape.kind === "point" && shape.name === "Regular" ? [[shape.x,shape.y]] : [])).toEqual([[10,4]]);
+          expect(result.computedGeometry.length).toBe(12);
+        }
+      }
+    } finally { await rust.dispose(); }
+  });
+  const invalidTable = ["typo","wrong-type","ambiguous","ordinary-conditional","duplicate-key","duplicate-target","else"];
+  it.each([false,true].flatMap(imported => [...invalidTable,"outside-branch","unsafe","required","required-drawable","wrong-accessor"]
+    .map(variant => [imported,variant] as const)))("strict negative saved=%s variant=%s", async (imported, variant) => {
+    const f = await fixture(imported, "normal", variant);
+    expect(f.compiled.diagnostics.some(diagnostic => diagnostic.severity === "error")).toBe(true);
+    if (invalidTable.includes(variant)) expect(f.def?.exports ?? []).toEqual([]);
+  });
+  it.each([false,true])("ordinary required Group export real source unaffected (saved=%s)", async imported => {
+    const f = await fixture(imported, "normal", "ordinary-unconditional");
+    expect(f.compiled.diagnostics).toEqual([]);
+    expect(f.def!.exports.map(entry => [entry.name, entry.kind === "geometry" ? entry.category : null,
+      entry.kind === "geometry" ? entry.declaredValueType : null])).toEqual([
+      ["annotation_dark","point",undefined],["annotation_light","point",undefined],["regular","point",undefined]
+    ]);
+    const { formal, options, wire } = prepare(f.compiled);
+    expect(wire.geometryValueProgram?.filter(entry => entry.sourceStatementId.startsWith("module-export-optional:")) ?? []).toHaveLength(0);
+    const rust = createRustStdioParityClient(repoRoot, { prebuiltBinaryPath: inject("rustStdioParityBinaryPath") });
+    try {
+      for (const result of [evaluateElementsReferencePayload(formal.document.elements, options), await rust.evaluateInput(wire)]) {
+        expect(result.errors).toEqual([]);
+        expect(result.geometryValueErrors ?? []).toEqual([]);
+        expect(result.computedGeometry.flatMap(shape => shape.kind === "point" && ["ReadA","ReadB","Regular"].includes(shape.name)
+          ? [[shape.name,shape.x,shape.y]] : [])).toEqual([["ReadA",10,8],["ReadB",20,8],["Regular",10,4]]);
+      }
+    } finally { await rust.dispose(); }
+  });
+  it("proves coordinated saved public Rename without changing the backing point or marker", async () => {
+    const f = await fixture(true, "normal");
+    if (!f.owner) throw Error("expected saved provider");
+    const providerGraph = await buildMultiDocumentImportGraph({
+      root: { kind: "root-current", documentId: f.provider, normalizedSource: f.owner.source.normalizedSource, sourceRevision: 7 },
+      rootStatementIdByStatementIndex: f.owner.statementIdByStatementIndex,
+      stagedAuthoredEndpoint: true, declarationContributors: [moduleDeclarationContributor],
+      loader: { async loadSavedDependency() { throw Error("unexpected dependency"); } }
+    });
+    const providerAnalysis = analyzeMultiDocumentModuleSemantics(providerGraph, { stagedRootScalarReferenceRoles: true });
+    const artifact = providerGraph.nodes.get(f.provider)!.artifact;
+    const providerCompiled = compileDslDocument(artifact.source.normalizedSource, {
+      preparsed: artifact.parsed, assignedStatementIds: artifact.statementIdByStatementIndex, sourceRevision: 7,
+      moduleRuntimeContext: createModuleRuntimeContext(providerGraph, providerAnalysis), stagedRootScalarReferenceRoles: true
+    });
+    const rootView = projectMultiDocumentModuleSemanticDocumentView({ source: f.graph.rootSource, compiled: f.compiled });
+    const providerView = projectMultiDocumentModuleSemanticDocumentView({ source: providerGraph.rootSource, compiled: providerCompiled });
+    const index = buildMultiDocumentSemanticOccurrenceIndex({ graph: f.graph, documentViews: [rootView] });
+    const providerIndex = buildMultiDocumentSemanticOccurrenceIndex({ graph: providerGraph, documentViews: [providerView] });
+    const use = f.source.indexOf("A.annotation_dark?#x") + "A.".length;
+    const proveDocument = createMultiDocumentModuleRenameDocumentProof({
+      graph: providerGraph, analysis: providerAnalysis, graphs: [f.graph],
+      compiledByDocument: new Map([[f.root, f.compiled], [f.provider, providerCompiled]])
+    });
+    const plan = planMultiDocumentRename({ index, documentId: f.root, position: use + 1, newName: "NewLabel",
+      reverseImporters: { status: "complete", indexes: [providerIndex] }, proveDocument });
+    expect(plan.status).toBe("ok");
+    if (plan.status !== "ok") return;
+    expect(plan.plan.documents.find(doc => doc.source.documentId === f.provider)?.edits).toEqual([{
+      from: f.owner.source.normalizedSource.indexOf("annotation_dark?:"),
+      to: f.owner.source.normalizedSource.indexOf("annotation_dark?:") + "annotation_dark".length,
+      expectedText: "annotation_dark", newText: "NewLabel"
+    }]);
+    expect(plan.plan.documents.find(doc => doc.source.documentId === f.root)?.edits).toHaveLength(4);
+  });
+  it("does not offer ordinary RHS Pick for a conditional slot", async () => {
+    const f = await fixture(false, "normal");
+    const query = (position: number) => queryDslReferencePickTarget({
+      source: { normalizedSource: f.source, sourceRevision: 1 }, position,
+      semantic: { sourceRevision: 1, compiled: f.compiled }
+    });
+    expect(query(f.source.indexOf("colored::annotation_dark") + 2)).toBeNull();
+    expect(query(f.source.indexOf("regular: Always") + "regular: ".length + 1)).not.toBeNull();
+    const normal = await fixture(false, "normal", "ordinary-unconditional");
+    expect(queryDslReferencePickTarget({
+      source: { normalizedSource: normal.source, sourceRevision: 1 },
+      position: normal.source.indexOf("colored::annotation_dark") + 2,
+      semantic: { sourceRevision: 1, compiled: normal.compiled }
+    })).not.toBeNull();
+  });
+  it.each([false,true])("F12 and references target the public key, not backing point or marker (saved=%s)", async imported => {
+    const f = await fixture(imported, "normal");
+    const view = projectMultiDocumentModuleSemanticDocumentView({ source: f.graph.rootSource, compiled: f.compiled });
+    const index = buildMultiDocumentSemanticOccurrenceIndex({ graph: f.graph, documentViews: [view] });
+    const slot = f.def?.sourceExportEntries?.[0];
+    const key = slot?.namePhysicalSpan?.segments[0];
+    if (!key) throw Error("expected public key");
+    const use = f.source.indexOf("A.annotation_dark?#x") + "A.".length;
+    const request = { index, documentId: f.root, position: use + 1 };
+    expect(queryMultiDocumentDefinition(request)?.target).toMatchObject({
+      source: { documentId: imported ? f.provider : f.root }, range: key
+    });
+    const references = queryMultiDocumentReferences({ ...request, reverseImporters: { status: "complete", indexes: [] } });
+    expect(references?.references.map(ref => ref.range.from)).toEqual([
+      f.source.indexOf("A.annotation_dark") + 2, f.source.indexOf("B.annotation_dark") + 2,
+      use, f.source.indexOf("B.annotation_dark?#x") + 2
+    ]);
+    const completion = queryDslCompletion({ source: { normalizedSource: f.source, sourceRevision: 1 },
+      semantic: { sourceRevision: 1, compiled: f.compiled }, position: use + "annotation_dark?#".length });
+    expect(completion?.candidates.map(candidate => candidate.label)).toEqual(expect.arrayContaining(["x","y"]));
+    if (!imported) {
+      const result = planDslRenameEditsResult({ source: { normalizedSource: f.source, sourceRevision: 1 },
+        semantic: { sourceRevision: 1, compiled: f.compiled } }, use + 1, "NewLabel");
+      expect(result.status).toBe("ok");
+      if (result.status !== "ok") return;
+      expect(result.plan.edits.map(edit => edit.from).sort((a,b) => a-b)).toEqual([key.from, ...references!.references.map(ref => ref.range.from)].sort((a,b) => a-b));
+      expect(result.plan.edits.every(edit => edit.expectedText === "annotation_dark")).toBe(true);
+      const pointName = f.source.indexOf("point annotation_dark") + "point ".length;
+      const backing = planDslRenameEditsResult({ source: { normalizedSource: f.source, sourceRevision: 1 },
+        semantic: { sourceRevision: 1, compiled: f.compiled } }, pointName + 1, "InnerLabel");
+      expect(backing.status).toBe("ok");
+      if (backing.status !== "ok") return;
+      expect(backing.plan.edits.map(edit => edit.from).sort((a,b) => a-b)).toEqual([
+        pointName, f.source.indexOf("colored::annotation_dark") + "colored::".length
+      ]);
+    }
   });
 });

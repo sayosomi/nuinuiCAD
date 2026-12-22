@@ -549,3 +549,24 @@ it.each(["", "  "])("#2393 accepts a comma-less Layer when the Module has its ow
   expect(parsed.statements.filter(row => row.kind === "blockEnd").map(row => row.line)).toEqual([7]);
   expect(parsed.statements.find(row => row.name === "Outside")?.enclosing).toBeFalsy();
 });
+
+describe("#2835 conditional point export marker", () => {
+  it("preserves names and entry order alongside direct const and ordinary mappings", () => {
+    const text = "export { const Ink: string = \"dark\"\nlabel?: colored::P, regular: Q }";
+    const result = parseDslModuleExportBlock(text)!;
+    expect(result.diagnostics).toEqual([]);
+    expect(result.entries.map(entry => entry.name)).toEqual(["Ink","label","regular"]);
+    const entry = result.entries[1]!;
+    expect(entry.optionalMarkerSpan && text.slice(entry.optionalMarkerSpan.start, entry.optionalMarkerSpan.end)).toBe("?");
+    expect(text.slice(entry.nameSpan.start, entry.nameSpan.end)).toBe("label");
+    expect(text.slice(entry.targetSpan.start, entry.targetSpan.end)).toBe("colored::P");
+    expect(result.entries[2]?.optionalMarkerSpan).toBeUndefined();
+  });
+  it.each([
+    "export { label?: P }", "export { label?: colored::nested::P }",
+    "export { layer label?: layer P }", "export { label?: colored::P#x }",
+    "export { label? }", "export { label?: colored::P, label: P }"
+  ])("rejects unsupported or duplicate marker syntax %s", text => {
+    expect(parseDslModuleExportBlock(text)?.diagnostics.length).toBeGreaterThan(0);
+  });
+});
