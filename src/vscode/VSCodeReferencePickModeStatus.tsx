@@ -1,5 +1,5 @@
 import { PickModeStatusView } from "../components/PickModeStatus";
-import type { VscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
+import type { ReferencePickCandidatePreview, VscodeReferencePickCanvasSession } from "./referencePickCanvasSession";
 import {
   referencePickModeStatusModelFor,
   type VSCodeReferencePickModeStatusContext
@@ -8,6 +8,8 @@ import {
 export const VSCodeReferencePickModeStatus = ({
   session,
   context,
+  candidatePreview,
+  documentVersion,
   onFinish,
   onMoveDraftEntry,
   onRemoveDraftEntry,
@@ -18,6 +20,8 @@ export const VSCodeReferencePickModeStatus = ({
 }: {
   session: VscodeReferencePickCanvasSession;
   context: VSCodeReferencePickModeStatusContext | null;
+  candidatePreview?: ReferencePickCandidatePreview | null;
+  documentVersion?: number | null;
   onFinish: () => void;
   onBrowse?: () => void;
   onCopy?: () => void;
@@ -34,6 +38,7 @@ export const VSCodeReferencePickModeStatus = ({
       <PickModeStatusView model={referencePickModeStatusModelFor({
         session,
         context,
+        candidatePreview: documentVersion === undefined || documentVersion === session.request.documentVersion ? candidatePreview : null,
         onFinish,
         onBrowse,
         onCopy,
