@@ -4,7 +4,7 @@ import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParam
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { referencePickStatementIdentityAt } from "./sourceOwnership";
 export { referencePickStatementIdentityAt } from "./sourceOwnership";
-import { structuredMarkersMatch, structuredReferenceSource } from "./dslStructuredReferenceSource";
+import { occupiedStructuredSource, structuredMarkersMatch, structuredReferenceSource } from "./dslStructuredReferenceSource";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
 import type { StatementIdentity } from "../document/statementIdentity";
 import { getBuiltinFunctionDefinition, type BuiltinParameterType } from "../scalars/builtinFunctions";
@@ -164,6 +164,7 @@ type StatementReference = { statement: LogicalStatement; statementIndex: number 
 type ReferencePickQueryCache = {
   statementsOnLine: readonly StatementReference[];
   memberChecks: Map<number, boolean>;
+  occupied: Map<string, ReturnType<typeof occupiedStructuredSource>>;
   anchors: WeakMap<LogicalStatement, DslReferencePickSourceAnchor | null>;
 };
 
@@ -882,13 +883,26 @@ const numericTargetInSpan = (
   }) : null;
 };
 
+const occupiedArgument = (
+  compiled: CompiledDslDocument, index: number, exact: ExactPosition, key: string, cache?: ReferencePickQueryCache
+) => {
+  const statement = compiled.statements[index];
+  if (statement?.kind !== "element") return null;
+  const id = index + ":" + key;
+  if (cache?.occupied.has(id)) return cache.occupied.get(id) ?? null;
+  const operand = occupiedStructuredSource(statement, key, exact.statement, exact.map);
+  cache?.occupied.set(id, operand);
+  return operand;
+};
+
 const targetForCall = (
   source: SourceSnapshot,
   position: number,
   exact: ExactPosition,
   compiled: CompiledDslDocument,
   anchor: DslReferencePickSourceAnchor,
-  call: DslCallAuthoringContext
+  call: DslCallAuthoringContext,
+  cache?: ReferencePickQueryCache
 ): DslReferencePickTarget | null => {
   if (call.sourceRevision !== source.sourceRevision || call.sourceOrderAnchor.statementIndex !== exact.statementIndex) return null;
   const argument = activeCallArgument(call);
@@ -905,11 +919,20 @@ const targetForCall = (
   if (!expectation) return null;
 
   if (expectation !== "number" && expectation.multiplicity === "multiple" && argument.scanned) {
-    const value = argument.scanned.valueSpan;
+    const scanned = argument.scanned;
+    const complete = compiled.document && call.kind === "construction" && scanned.valueSpan.start < scanned.valueSpan.end;
+    const operand = complete && scanned.key ? occupiedArgument(compiled, anchor.statementIndex, exact, scanned.key, cache) : null;
+    if (complete && (!operand || operand.geometryInterface !== expectation.expectedGeometryInterface ||
+        operand.span.start !== scanned.valueSpan.start || operand.span.end !== scanned.valueSpan.end ||
+        operand.keyStart !== scanned.keySpan?.start)) {
+      exact.noteUnsupportedAuthoredOperand?.();
+      return null;
+    }
+    const value = operand?.span ?? scanned.valueSpan;
     // Only a balanced inline list occupying the complete canonical argument
     // may bridge source-map gaps. No other operand gains a spanning edit.
     if (call.logicalText[value.start] === "[" && matchingDslDelimiter(call.logicalText, value.start) === value.end - 1) {
-      const segments = physicalSpanForLogicalRange(exact.map, exact.statement, value)?.segments;
+      const segments = operand?.physical.segments ?? physicalSpanForLogicalRange(exact.map, exact.statement, value)?.segments;
       const first = segments?.[0];
       const last = segments?.at(-1);
       if (first && last && source.normalizedSource[first.from] === "[" && source.normalizedSource[last.to - 1] === "]") {
@@ -1400,17 +1423,26 @@ const targetCandidateAt = (
 
   const knot = bezierKnotAuthoringAt(exact.statement.logicalText, exact.logicalPosition);
   if (knot?.kind === "value" && knot.field === "point") {
-    const span = knot.span.start === knot.span.end ? { start: exact.logicalPosition, end: exact.logicalPosition } : knot.span;
-    // Keep the tolerant scanner for unfinished input. For a complete array
-    // the canonical geometry member must agree with the caret projection.
-    const aggregate = authored?.kind === "element" && authored.payloadSpans.intermediates;
-    if (authored?.kind === "element" && aggregate && span.start < span.end) {
-      const members = structuredReferenceSource(authored, "intermediates", exact.statement.logicalText, aggregate);
-      if (members && !members.entries.some(({ leaf }) => leaf.start === span.start && leaf.end === span.end)) return null;
+    // The tolerant scanner locates the caret in unfinished calls and
+    // expression branches. A completed direct knot uses its typed leaf.
+    const direct = knot.span.start < knot.span.end && authored?.kind === "element" && authored.type === "bezierCurve";
+    const operand = direct && compiled.document
+      ? occupiedArgument(compiled, anchor.statementIndex, exact, "intermediates", queryCache)
+      : direct && authored.payloadSpans.intermediates
+        ? structuredReferenceSource(authored, "intermediates", exact.statement.logicalText, authored.payloadSpans.intermediates)
+        : null;
+    const member = operand?.entries.find(({ leaf }) => leaf.start === knot.span.start && leaf.end === knot.span.end);
+    if (direct && (compiled.document || operand) && member?.field !== "point") {
+      noteUnsupportedAuthoredOperand?.();
+      return null;
     }
+    const span = member?.leaf ?? (knot.span.start === knot.span.end
+      ? { start: exact.logicalPosition, end: exact.logicalPosition } : knot.span);
     const range = physicalRangeForLogical(exact, span, position);
     const region = physicalRangeForLogical(exact, knot.rawSpan, position);
-    if (range && region) return { target: targetFromExpectation(anchor, { expectedGeometryInterface: "point", role: "geometry", multiplicity: "single" }, range), region };
+    if (range && region) return { target: targetFromExpectation(anchor, {
+      expectedGeometryInterface: operand?.geometryInterface ?? "point", role: "geometry", multiplicity: "single"
+    }, range), region };
   }
   const transformationTarget = transformationTargetFor(source, position, exact, compiled, anchor);
   if (transformationTarget) {
@@ -1428,7 +1460,7 @@ const targetCandidateAt = (
   });
   for (const call of [primary]) {
     if (!call) continue;
-    const target = targetForCall(source, position, exact, compiled, anchor, call);
+    const target = targetForCall(source, position, exact, compiled, anchor, call, queryCache);
     if (!target) continue;
     if (target.multiplicity === "multiple" && target.activationRange) {
       return { target, region: target.activationRange };
@@ -1685,6 +1717,7 @@ export const queryDslReferencePickTargetResolution = ({
   const queryCache: ReferencePickQueryCache = {
     statementsOnLine,
     memberChecks: new Map(),
+    occupied: new Map(),
     anchors: new WeakMap()
   };
   let unsupportedOperand = false;

@@ -18,6 +18,11 @@ type Member = { entry: DslSpan; leaf: DslSpan; field?: "point" };
  * binding, while only its geometry leaf is editable as an individual hole. */
 export const structuredReferenceSource = (
   statement: ElementStatement, key: string, text: string, value: DslSpan, permitSinglePath = false
+) => readStructuredSource(statement, key, text, value, permitSinglePath ? "single-path" : "members");
+
+const readStructuredSource = (
+  statement: ElementStatement, key: string, text: string, value: DslSpan,
+  mode: "members" | "single-path" | "compiled-aggregate"
 ) => {
   if (!statement.type || statement.extractPart || !isGeometryDeclarationCategory(statement.category)) return null;
   const argument = constructionFor(statement.category, statement.construction)?.args.find(arg => arg.arg === key && !arg.positional);
@@ -39,7 +44,11 @@ export const structuredReferenceSource = (
   const role = geometryReferenceRoleForParameter(findParameterDefinition(template, argument.parameterKey ?? key));
   if (!role || role.multiplicity !== "multiple" || role.optional) return null;
   if (text[span.start] !== "[") {
-    if (!permitSinglePath || role.expectedGeometryInterface !== "path" || span.start >= span.end) return null;
+    if (span.start >= span.end) return null;
+    // Pick replaces the complete expression. Never synthesize a member
+    // from a collection name or decide the referenced value's type here.
+    if (mode === "compiled-aggregate") return { geometryInterface: role.expectedGeometryInterface, entries };
+    if (mode !== "single-path" || role.expectedGeometryInterface !== "path") return null;
     entries.push({ entry: span, leaf: span });
   } else {
     if (text[span.end - 1] !== "]") return null;
@@ -51,6 +60,30 @@ export const structuredReferenceSource = (
     }
   }
   return { geometryInterface: role.expectedGeometryInterface, entries };
+};
+
+/** A complete direct argument has one compiler-owned value, even when a
+ * whole-list edit bridges comments or continuation lines. Keep the logical
+ * members and the physical projection together for caret queries. */
+export const occupiedStructuredSource = (
+  statement: ElementStatement, key: string, logical: LogicalStatement, map: LogicalStatementSourceMap
+) => {
+  const attrs = statement.attrs.filter(attr => attr.key === key);
+  const attr = attrs.length === 1 ? attrs[0] : undefined;
+  const span = statement.payloadSpans[key];
+  if (!attr?.physicalSpan || !span || statement.sourceRevision !== map.sourceRevision ||
+      logical.logicalText.slice(attr.keyStart, attr.keyStart + key.length) !== key || attr.valueStart !== span.start || attr.valueEnd !== span.end ||
+      logical.logicalText.slice(span.start, span.end) !== attr.value || attr.structuredReferenceMarkers?.length ||
+      attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) return null;
+  const physical = physicalSpanForLogicalRange(map, logical, span);
+  if (!physical) return null;
+  for (const recorded of [attr.physicalSpan, statement.payloadPhysicalSpans?.[key]]) {
+    if (!recorded || recorded.sourceRevision !== physical.sourceRevision ||
+        recorded.segments.length !== physical.segments.length || physical.segments.some(({ from, to }, i) =>
+          recorded.segments[i]?.from !== from || recorded.segments[i]?.to !== to)) return null;
+  }
+  const operand = readStructuredSource(statement, key, logical.logicalText, span, "compiled-aggregate");
+  return operand && { ...operand, span, physical, keyStart: attr.keyStart };
 };
 
 export const structuredMemberMarkers = (
