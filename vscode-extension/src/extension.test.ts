@@ -31943,6 +31943,268 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
     }
   };
 
+  const sharedMeasurementFixture = (form: "direct" | "alias" | "private") => {
+    const measurement = "const Measure:number=pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end)";
+    return ["nui 1", 'import "./lib.nui" as lib', "module Shape(base:point,len:number) {",
+      "point A=from(source:base)", "point B=offset(from:A,dx:len,dy:0)", "point C=offset(from:B,dx:0,dy:5)",
+      "point Outside=offset(from:A,dx:2,dy:-8)", "group Parts {", "line AB=segment(start:A,end:B)",
+      "line BC=segment(start:B,end:C)", "line Rail=join(paths:[AB,BC],closed:false)", "}",
+      ...(form === "direct" ? [`export { ${measurement} }`] : [measurement, ...(form === "alias" ? ["export { Measure }"] : [])]),
+      "}", "example {", "instance One=Shape(base:(0,0),len:10)", "instance Two=Shape(base:(30,40),len:35)",
+      ...(form === "private" ? [] : ["point First=coordinate(x:One.Measure,y:1)", "point Second=coordinate(x:Two.Measure,y:2)"]),
+      "instance Saved=lib::Mark()", "}"].join("\n");
+  };
+  it.each([
+    {form:"direct",mode:"valid",ordinal:2},{form:"alias",mode:"valid",ordinal:2},{form:"private",mode:"valid",ordinal:2},
+    ...["offpath","wrong-owner","wrong-kind","stale","cancel","noop"].map(mode => ({form:"direct",mode,ordinal:2})),
+    {form:"direct",mode:"cancel",ordinal:0},{form:"direct",mode:"cancel",ordinal:1},
+  ] as const)("#2916 registered occupied measurement $form $mode $ordinal", async ({form,mode,ordinal}) => {
+    const source=sharedMeasurementFixture(form as "direct"|"alias"|"private");
+    const values=["Parts::Rail","Parts::Rail#start","Parts::Rail#end"], keys=["path","point1","point2"];
+    const old=values[ordinal]!;
+    const at=source.indexOf(keys[ordinal]+":"+old,source.indexOf("const Measure"))+keys[ordinal]!.length+1;
+    await setupNative(source,at+1,"",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,savedPath,undo})=>{
+      const idle=pickListenerCount(); await run();
+      const req=await vi.waitFor(()=>{
+        const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+        if(!r?.graphSnapshot) throw Error("No exact registered measurement Pick");
+        return r;
+      },{timeout:5000});
+      expect(req.mode).toBe("target-bound");
+      expect(req.targetProof).toMatchObject({range:{from:at,to:at+old.length},oldText:old});
+      const started=req.graphSnapshot!.result;
+      if(started.status!=="started") throw Error("missing current measurement candidate proof");
+      const spelling=mode==="noop"?old:"B";
+      const picked=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===spelling);
+      expect(started.candidateReferences.some(ref=>sourceReferenceText(ref,true)==="Outside")).toBe(false);
+      if(mode==="valid"||mode==="noop"||mode==="stale")expect(picked).toBeDefined();
+      await emit(started);const retired=waitForPickRetirement(idle);
+      if(mode==="cancel"){await emit({...started,status:"canceled"});await retired;}
+      else {
+        const beforeSaved=await readFile(savedPath,"utf8");
+        if(mode==="stale")await writeFile(savedPath,beforeSaved+"\n");
+        try { await emit({...started,status:"confirmed",resultKind:"geometry",references:[
+          mode==="offpath"?{base:"Outside"}:mode==="wrong-owner"?{base:"Sibling::Rail",pointKey:"end"}:
+          mode==="wrong-kind"?{base:"Parts::Rail"}:picked! ]}); await retired; }
+        finally {if(mode==="stale")await writeFile(savedPath,beforeSaved);}
+      }
+      if(mode!=="valid"){expect(patches).toEqual([]);expect(doc.getText()).toBe(source);return;}
+      const edited=source.slice(0,at)+spelling+source.slice(at+old.length);
+      expect(patches).toEqual([{from:at,to:at+old.length,text:spelling}]);expect(doc.getText()).toBe(edited);
+      const completed=await currentCompleted(edited);
+      const evaluated=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,
+        buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+      expect(evaluated.errors).toEqual([]);
+      if(form!=="private"){
+        expect([...evaluated.computedGeometry.values()].find(g=>g.name==="First")).toMatchObject({x:10,y:1});
+        expect([...evaluated.computedGeometry.values()].find(g=>g.name==="Second")).toMatchObject({x:35,y:2});
+      }
+      await undo();expect(doc.getText()).toBe(source);
+    });
+  });
+
+  it.each((["joined","extract","transformCopy"] as const).flatMap(kind=>[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]].map(order=>({kind,order}))))(
+    "#2916 registered shared measurement all-hole $kind $order",async({kind,order})=>{
+      const [a,b,c]=order;
+      let source=sharedMeasurementFixture("direct").replace("path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end",
+        "path:<?>,point1:<?>,point2:<?>");
+      if(kind!=="joined")source=source.replace("line Rail=join(paths:[AB,BC],closed:false)",
+        "line Rail=join(paths:[AB,BC],closed:false)\n"+(kind==="extract"?
+          "extract Gen(source:Rail,parts:[Whole:start..end])":"transformCopy Gen(startPoint:A,endPoint:C,parts:[Whole:Rail])"));
+      const keys=["path","point1","point2"],picks=kind==="joined"?["Parts::Rail","Parts::Rail#start","B"]:
+        ["Parts::Gen.Whole","Parts::Gen.Whole#start","Parts::Gen.Whole#end"];
+      const position=(text:string,ordinal:number)=>text.indexOf(keys[ordinal]+":<?>",text.indexOf("const Measure"))+keys[ordinal]!.length+1;
+      await setupNative(source,position(source,a!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust,undo})=>{
+        let expected=source;let last:number|undefined;const edits:typeof patches=[];
+        for(const ordinal of [a!,b!,c!]){
+          const at=position(expected,ordinal),anchor=doc.positionAt(at),active=doc.positionAt(at+3);
+          Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
+          const opening=await currentDraftAt(at+1);expect(opening.compiled.document).toBeNull();
+          const idle=pickListenerCount();await run();
+          const request=await vi.waitFor(()=>{
+            const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+            if(!r?.graphSnapshot||r.requestId===last)throw Error("missing exact current draft measurement");
+            return r;
+          },{timeout:5000});last=request.requestId;
+          expect(request.mode).toBe("target-bound");
+          expect(request.targetProof).toMatchObject({range:{from:at,to:at+3},oldText:"<?>"});
+          const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("draft rejected");
+          const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===picks[ordinal]);
+          expect(selected).toBeDefined();
+          expect(started.candidateReferences.some(ref=>sourceReferenceText(ref,true)==="Outside")).toBe(false);
+          await emit(started);const retired=waitForPickRetirement(idle);
+          await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+          expected=expected.slice(0,at)+picks[ordinal]+expected.slice(at+3);edits.push({from:at,to:at+3,text:picks[ordinal]!});
+          expect(doc.getText()).toBe(expected);expect(patches).toEqual(edits);
+        }
+        const compiled=await currentCompleted(expected);
+        const evaluation=evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
+          buildEvaluationOptions({compiledDocument:compiled,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);
+        expect([...evaluation.computedGeometry.values()].find(g=>g.name==="First")).toMatchObject({x:kind==="joined"?10:15,y:1});
+        expect([...evaluation.computedGeometry.values()].find(g=>g.name==="Second")).toMatchObject({x:kind==="joined"?35:40,y:2});
+        for(let i=0;i<3;i++)await undo();expect(doc.getText()).toBe(source);
+      });
+    });
+  it.each(["angle","distance"].flatMap(builtin=>[true,false].flatMap(saved=>[1,2].flatMap(count=>
+    [[0,1],[1,0]].map(order=>({builtin,saved,count,order}))))))(
+    "#2916 registered whole $builtin saved=$saved count=$count order=$order",async({builtin,saved,count,order})=>{
+      let source=sharedMeasurementFixture("direct").replace("pathDistance(path:Parts::Rail,point1:Parts::Rail#start,point2:Parts::Rail#end",builtin+"(<?>,<?>");
+      if(!saved)source=source.replace('import "./lib.nui" as lib\n',"").replace("instance Saved=lib::Mark()\n","");
+      if(count===1)source=source.replace("instance Two=Shape(base:(30,40),len:35)\n","").replace("point Second=coordinate(x:Two.Measure,y:2)\n","");
+      const picks=["A","C"];
+      const valuePosition=(text:string,ordinal:number)=>{
+        const start=text.indexOf(builtin+"(",text.indexOf("const Measure"))+builtin.length+1;
+        return ordinal===0?start:text.indexOf(",",start)+1;
+      };
+      await setupNative(source,valuePosition(source,order[0]!),"<?>",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,currentCompleted,acknowledge,rust})=>{
+        let expected=source;let previous:number|undefined;const edits:typeof patches=[];
+        for(const ordinal of order){
+          const at=valuePosition(expected,ordinal),anchor=doc.positionAt(at),active=doc.positionAt(at+3);
+          Object.assign(editor.selection,{anchor,active,start:anchor,end:active,isEmpty:false});editor.selections=[editor.selection];await acknowledge();
+          expect((await currentDraftAt(at+1)).compiled.document).toBeNull();
+          const idle=pickListenerCount();await run();
+          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing typed measurement graph");return r;},{timeout:5000});previous=request.requestId;
+          const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("measurement draft rejected");
+          const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===picks[ordinal]);expect(selected).toBeDefined();
+          await emit(started);const retired=waitForPickRetirement(idle);await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+          expected=expected.slice(0,at)+picks[ordinal]+expected.slice(at+3);edits.push({from:at,to:at+3,text:picks[ordinal]!});
+          expect(doc.getText()).toBe(expected);expect(patches).toEqual(edits);
+        }
+        const completed=await currentCompleted(expected);
+        const evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(evaluation.errors).toEqual([]);
+        const first=[...evaluation.computedGeometry.values()].find(g=>g.name==="First");
+        expect(first?.kind).toBe("point");
+        if(first?.kind==="point")expect(first.x).toBeCloseTo(builtin==="angle"?Math.atan2(5,10)*180/Math.PI:Math.hypot(10,5),10);
+      });
+    });
+
+  it("#2916 registered existing closed path measurement keeps canonical shortest interval",async()=>{
+    const source=sharedMeasurementFixture("direct").replace("line Rail=join(paths:[AB,BC],closed:false)",
+      "line CA=segment(start:C,end:A)\nline Rail=join(paths:[AB,BC,CA],closed:true)")
+      .replace("point1:Parts::Rail#start,point2:Parts::Rail#end","point1:A,point2:B");
+    const at=source.indexOf("point2:B",source.indexOf("const Measure"))+"point2:".length;
+    await setupNative(source,at,"B",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust})=>{
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+        if(!r?.graphSnapshot)throw Error("missing exact closed measurement");return r;},{timeout:5000});
+      const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("closed rejected");
+      const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="C");
+      expect(selected).toBeDefined();expect(started.candidateReferences.some(ref=>sourceReferenceText(ref,true)==="Outside")).toBe(false);
+      await emit(started);const retired=waitForPickRetirement(idle);
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+      const edited=source.slice(0,at)+"C"+source.slice(at+1);
+      expect(patches).toEqual([{from:at,to:at+1,text:"C"}]);expect(doc.getText()).toBe(edited);
+      const completed=await currentCompleted(edited);
+      const evaluation=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+      expect(evaluation.errors).toEqual([]);
+      const first=[...evaluation.computedGeometry.values()].find(g=>g.name==="First");
+      expect(first?.kind).toBe("point");if(first?.kind==="point")expect(first.x).toBeCloseTo(Math.hypot(10,5),10);
+    });
+  });
+
+  it.each(["offpath","wrong-owner","wrong-kind","stale-final","forged-scalar","missing-first-release","missing-second-release","cancel"] as const)(
+    "#2916 registered partial measurement refuses %s",async mode=>{
+      const source=sharedMeasurementFixture("direct").replace("point2:Parts::Rail#end","point2:<?>");
+      const at=source.indexOf("point2:<?>",source.indexOf("const Measure"))+"point2:".length;
+      await setupNative(source,at,"<?>",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,rust,savedPath})=>{
+        const idle=pickListenerCount();await run();
+        const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+          if(!r?.graphSnapshot)throw Error("missing partial measurement graph");return r;},{timeout:5000});
+        const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("partial rejected");
+        const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Parts::Rail#end");
+        expect(selected).toBeDefined();
+        expect(started.candidateReferences.some(ref=>sourceReferenceText(ref,true)==="Outside")).toBe(false);
+        await emit(started);const retired=waitForPickRetirement(idle);
+        const saved=await readFile(savedPath,"utf8");let intervened=false;let removedRelease=false;
+        if(mode==="stale-final"||mode==="forged-scalar"||mode==="missing-first-release"||mode==="missing-second-release")mocks.evaluateRust=async input=>{
+          const result=await rust.evaluateInput(input);
+          const measurements=input.bindingVersions?.versions.filter(version=>
+            (version.initializer as {target?:{name?:string}}|undefined)?.target?.name==="pathDistance")??[];
+          if(measurements.length===2&&!intervened){
+            intervened=true;
+            if(mode==="stale-final")await writeFile(savedPath,saved+"\n");
+            else if(mode==="missing-first-release"||mode==="missing-second-release"){
+              const name=mode==="missing-first-release"?"First":"Second";
+              const removed=result.computedGeometry.filter(row=>row.name===name);
+              removedRelease=removed.length===1&&result.effectiveEnabledElementIds.includes(removed[0]!.elementId)&&
+                result.evaluatedElementIds.includes(removed[0]!.elementId);
+              return {...result,computedGeometry:result.computedGeometry.filter(row=>row.name!==name)};
+            }else{
+              const id=measurements[1]!.bindingId;
+              return {...result,computedScalarBindings:result.computedScalarBindings?.map(row=>
+                row.bindingId===id&&row.evaluation.status==="ok"&&row.evaluation.value.kind==="number"
+                  ?{...row,evaluation:{...row.evaluation,value:{kind:"number",value:row.evaluation.value.value+1}}}:row)};
+            }
+          }
+          return result;
+        };
+        try{
+          if(mode==="cancel")await emit({...started,status:"canceled"});
+          else await emit({...started,status:"confirmed",resultKind:"geometry",references:[
+            mode==="offpath"?{base:"Outside"}:mode==="wrong-owner"?{base:"Sibling::Rail",pointKey:"end"}:
+            mode==="wrong-kind"?{base:"Parts::Rail"}:selected!]});
+          await retired;
+          if(mode==="stale-final"||mode==="forged-scalar"||mode==="missing-first-release"||mode==="missing-second-release")expect(intervened).toBe(true);
+          if(mode==="missing-first-release"||mode==="missing-second-release")expect(removedRelease).toBe(true);
+          expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+        }finally{if(mode==="stale-final")await writeFile(savedPath,saved);}
+      });
+    });
+
+  it("#2916 registered partial occupied reselect, no-op, save/reopen and final one-edit Undo",async()=>{
+    const dir=realpathSync(await mkdtemp(join(tmpdir(),"nui-2916-measurement-reopen-")));
+    const source=sharedMeasurementFixture("direct").replace("point2:Parts::Rail#end","point2:<?>");
+    const old="Parts::Rail#start",at=source.indexOf("point1:"+old,source.indexOf("const Measure"))+"point1:".length;
+    let original:TestDocument|undefined;
+    try{
+      await setupNative(source,at+1,"",async({doc,editor,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,acknowledge,currentDraftAt})=>{
+        original=doc;let previous:number|undefined;
+        for(const replacement of [old,"B"]){
+          const idle=pickListenerCount();await run();
+          const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+            if(!r?.graphSnapshot||r.requestId===previous)throw Error("missing occupied partial graph");return r;},{timeout:5000});
+          previous=request.requestId;
+          expect(request.targetProof).toMatchObject({range:{from:at,to:at+old.length},oldText:old});
+          const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("partial rejected");
+          const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)===replacement);expect(selected).toBeDefined();
+          await emit(started);const retired=waitForPickRetirement(idle);
+          await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+          if(replacement===old){expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+            const caret=doc.positionAt(at+1);Object.assign(editor.selection,{anchor:caret,active:caret,start:caret,end:caret,isEmpty:true});
+            editor.selections=[editor.selection];await acknowledge();}
+        }
+        const saved=source.slice(0,at)+"B"+source.slice(at+old.length);
+        expect(patches).toEqual([{from:at,to:at+old.length,text:"B"}]);expect(doc.getText()).toBe(saved);
+        const partial=await currentDraftAt(saved.indexOf("point2:<?>",saved.indexOf("const Measure"))+"point2:".length+1);
+        expect(partial.compiled.document).toBeNull();
+        await writeFile(join(dir,"root.nui"),saved);
+      },dir);
+      const saved=await readFile(join(dir,"root.nui"),"utf8");
+      const hole=saved.indexOf("point2:<?>",saved.indexOf("const Measure"))+"point2:".length;
+      await setupNative(saved,hole,"<?>",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentCompleted,rust,undo})=>{
+        expect(doc).not.toBe(original);expect(doc.uri.toString()).toBe(original?.uri.toString());
+        const idle=pickListenerCount();await run();
+        const request=await vi.waitFor(()=>{const r=replies().findLast(q=>q.type==="referencePickStartRequest");
+          if(!r?.graphSnapshot)throw Error("missing saved resumed graph");return r;},{timeout:5000});
+        const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("resume rejected");
+        const selected=started.candidateReferences.find(ref=>sourceReferenceText(ref,true)==="Parts::Rail#end");expect(selected).toBeDefined();
+        await emit(started);const retired=waitForPickRetirement(idle);
+        await emit({...started,status:"confirmed",resultKind:"geometry",references:[selected!]});await retired;
+        const final=saved.slice(0,hole)+"Parts::Rail#end"+saved.slice(hole+3);
+        expect(patches).toEqual([{from:hole,to:hole+3,text:"Parts::Rail#end"}]);expect(doc.getText()).toBe(final);
+        const completed=await currentCompleted(final);
+        const evaluated=evaluationPayloadToResult(await rust.evaluate(completed.document.elements,buildEvaluationOptions({compiledDocument:completed,evaluationLimitIndex:undefined})));
+        expect(evaluated.errors).toEqual([]);
+        expect([...evaluated.computedGeometry.values()].find(g=>g.name==="First")).toMatchObject({x:5,y:1});
+        expect([...evaluated.computedGeometry.values()].find(g=>g.name==="Second")).toMatchObject({x:5,y:2});
+        await undo();expect(doc.getText()).toBe(saved);
+      },dir);
+    }finally{await rm(dir,{recursive:true,force:true});}
+  });
+
   it.each(["complete", "cancel", "newest", "source stale", "dependency stale", "ordinary editable", "both fixed", "zero return", "zero initial", "negative initial", "angle depends on length", "hidden source", "hidden source stale", "two instance angles", "CRLF", "commit cancel", "commit stale"] as const)("#2827 registered isolated locked Bézier candidate %s", async mode => {
     const initialLength = mode === "zero initial" ? 0 : mode === "negative initial" ? -25 : 25;
     const source = ["nui 1", 'import "./lib.nui" as lib', "module Shape(X: number) {",
@@ -34189,10 +34451,7 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       });
     });
 
-  const mixedAngleCases = (["ordinary-first", "angle-first"] as const)
-    .flatMap(order => [false, true].map(withLength => ({ order, withLength })));
-  it.each(mixedAngleCases)("#2627 mixed Module angle audit ($order, length=$withLength)", async ({ order, withLength }) => {
-    const raw = [
+  const mixedAngleSource=(withLength:boolean)=>[
       "nui 1", 'import "./lib.nui" as lib',
       "module Pattern() {", "group Outer {", "group Inner {",
       "point SeamStart = coordinate(x:7,y:0)", "point SeamEnd = coordinate(x:17,y:0)",
@@ -34203,7 +34462,12 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       "point Kept = coordinate(x:36,y:39)", "}", "}", "}",
       "example {", "instance Current = Pattern()", "instance Neighbor = lib::Mark()",
       "group Other {", "point SeamStart = coordinate(x:-999,y:76)", "}", "}", ""
-    ].join("\n");
+  ].join("\n");
+
+  const mixedAngleCases = (["ordinary-first", "angle-first"] as const)
+    .flatMap(order => [false, true].map(withLength => ({ order, withLength })));
+  it.each(mixedAngleCases)("#2627 mixed Module angle audit ($order, length=$withLength)", async ({ order, withLength }) => {
+    const raw=mixedAngleSource(withLength);
     const controls = async (compiled: LastGoodDslDocument, rust: ReturnType<typeof createRustStdioParityClient>) => {
       const result = evaluationPayloadToResult(await rust.evaluate(compiled.document.elements,
         buildEvaluationOptions({ compiledDocument: compiled, evaluationLimitIndex: undefined })));
@@ -34326,6 +34590,36 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
       expect(doc.getText()).toBe(raw);
     });
   });
+  it.each(["pending-scalar","missing-released-drawable"] as const)("#2627 mixed Module angle transition refuses $mode",async mode=>{
+    const source=mixedAngleSource(true),at=source.indexOf("start:<?>")+6;
+    await setupNative(source,at,"<?>",async({doc,run,replies,patches,emit,pickListenerCount,waitForPickRetirement,currentDraftAt,rust})=>{
+      const draft=await currentDraftAt(at+1);
+      const pending=draft.compiled.unassignedReferenceDraft?.missingScalarGeometryBindingId;
+      expect(pending).toBeDefined();
+      const idle=pickListenerCount();await run();
+      const request=await vi.waitFor(()=>{const latest=replies().findLast(item=>item.type==="referencePickStartRequest");
+        if(latest?.graphSnapshot?.result.status!=="started")throw Error("missing mixed ordinary Pick");return latest;});
+      const started=request.graphSnapshot!.result;if(started.status!=="started")throw Error("mixed rejected");
+      const choice=started.candidateReferences.find(ref=>ref.base==="SeamStart");expect(choice).toBeDefined();
+      await emit(started);const retired=waitForPickRetirement(idle);
+      let tampered=false;
+      mocks.evaluateRust=async input=>{
+        const result=await rust.evaluateInput(input);
+        const seam=result.computedGeometry.find(row=>row.name==="Seam");
+        if(seam?.elementId&&result.effectiveEnabledElementIds.includes(seam.elementId)&&result.evaluatedElementIds.includes(seam.elementId)&&
+          pending&&!result.computedScalarBindings?.some(row=>row.bindingId===pending)){
+          tampered=true;
+          return mode==="pending-scalar"?{...result,computedScalarBindings:[...result.computedScalarBindings??[],{
+            bindingId:pending,evaluation:{status:"ok",type:{kind:"number"},value:{kind:"number",value:90}}
+          }]}:{...result,computedGeometry:result.computedGeometry.filter(row=>row.elementId!==seam.elementId)};
+        }
+        return result;
+      };
+      await emit({...started,status:"confirmed",resultKind:"geometry",references:[choice!]});await retired;
+      expect(tampered).toBe(true);expect(patches).toEqual([]);expect(doc.getText()).toBe(source);
+    });
+  });
+
   const unsupportedMixedAngleCases = (["start:<?>", "angle(<?>"] as const)
     .flatMap(at => (["shared", "unsupported-scalar", "unsupported-standalone-tail"] as const).map(reason => ({ at, reason })));
   it.each(unsupportedMixedAngleCases)("#2627 mixed Module angle audit rejects $reason ($at)", async ({ at, reason }) => {

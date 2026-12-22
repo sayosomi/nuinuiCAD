@@ -29,6 +29,8 @@ import {
 } from "@nuinuicad/nui-language";
 import {
   isCompletedSavedExternalPointArgumentPickTarget,
+  wholeMeasurementCheckedSourceAtTarget,
+  wholeMeasurementDraftSourceAtTarget,
   queryDslReferencePickTarget,
   queryDslReferencePickTargetResolution,
   type DslReferencePickTarget,
@@ -1298,8 +1300,12 @@ export const registerVscodeReferencePickFeature = ({
     // Keep this separate from draft authorization and independent of UI text.
     const completedSavedGraphPick = !!(graphSemantic && freshTarget && expected &&
       isCompletedSavedExternalPointArgumentPickTarget(graphSemantic.compiled, freshTarget));
+    const measurementPick = !!(graphSemantic && freshTarget && expected &&
+      wholeMeasurementCheckedSourceAtTarget(graphSemantic.compiled,freshTarget));
+    const measurementDraftPick = !!(graphSemantic && freshTarget && expected &&
+      wholeMeasurementDraftSourceAtTarget(graphSemantic.compiled,freshTarget));
     let hasSavedForwardedPointCandidate = false;
-    if ((partialRepair || graphDraftPick || completedSavedGraphPick) && !current.endpoint.verifyPreparedGraph) {
+    if ((partialRepair || graphDraftPick || completedSavedGraphPick || measurementPick) && !current.endpoint.verifyPreparedGraph) {
       clearActive(false);
       return;
     }
@@ -1317,7 +1323,11 @@ export const registerVscodeReferencePickFeature = ({
         ? { initialNumericPropertyDraft: current.initialNumericPropertyDraft }
         : {}),
       ...(current.expectedTargetProof ? { expectedTargetProof: current.expectedTargetProof } : {}),
-      ...(completedSavedGraphPick ? { preserveUnchangedSource: true as const } : {}),
+      ...((completedSavedGraphPick || measurementPick || measurementDraftPick) ? { preserveUnchangedSource: true as const } : {}),
+      ...(measurementPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
+        !!rustTransport && await host.verifyWholeMeasurementReferencePickCompletion(current.editor.document,plan,
+          prepared=>evaluatePreparedRust(prepared,rustTransport)) && active === current &&
+          current.editor.document.getText() === capturedSource && current.endpoint.isAuthoritativeReady() } : {}),
       ...(graphDraftPick && host ? { validateGraphDraftEdit: async (plan: { range: { from: number; to: number }; replacement: string }) =>
         await host.verifyUnassignedReferencePickCompletion(current.editor.document, plan,
           rustTransport ? prepared => evaluatePreparedRust(prepared, rustTransport) : undefined) && active === current &&
@@ -1334,7 +1344,7 @@ export const registerVscodeReferencePickFeature = ({
               latest.graphRevision !== graphSemantic.graphRevision || latest.documentVersion !== current.documentVersion) return false;
           const verifyShadowedModuleLine = freshTarget && shadowedModuleLinePickScope(graphSemantic.compiled, freshTarget) &&
             current.graphPickResult?.candidateReferences.some(candidate => candidate.base.startsWith("module::"));
-          if (!partialRepair && !graphDraftPick && !hasSavedForwardedPointCandidate && !verifyShadowedModuleLine && !completedSavedGraphPick) return true;
+          if (!partialRepair && !graphDraftPick && !hasSavedForwardedPointCandidate && !verifyShadowedModuleLine && !completedSavedGraphPick && !measurementPick) return true;
           const verified = await current.endpoint.verifyPreparedGraph?.(graphSemantic);
           return active === current && current.editor.document.version === current.documentVersion &&
             current.editor.document.getText() === capturedSource && Boolean(verified?.());
@@ -1376,7 +1386,7 @@ export const registerVscodeReferencePickFeature = ({
         const runtime = projectVscodeMultiDocumentCanvasRuntime({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision
         });
-        if (!runtime && !completedSavedGraphPick && (!savedRootOffsetFrom || projectVscodeMultiDocumentCanvasIdentity({
+        if (!runtime && !completedSavedGraphPick && !measurementPick && (!savedRootOffsetFrom || projectVscodeMultiDocumentCanvasIdentity({
           graph: runtimeContext.graph, compiled: pickCompiled, graphRevision: graphSemantic.graphRevision,
           requireLocalEvaluation: true
         }))) return current.endpoint.panel.webview.postMessage(message);
@@ -1384,7 +1394,7 @@ export const registerVscodeReferencePickFeature = ({
         void (async () => {
           if (!runtime || !rustTransport) throw new Error("Graph runtime transport unavailable");
           const reusable = isReferencePickGraphRuntimeReusable(runtime, runtimeContext.graph.dependencyFingerprints.size);
-          const verify = reusable || partialRepair || graphDraftPick || completedSavedGraphPick ? current.endpoint.verifyPreparedGraph : undefined;
+          const verify = reusable || partialRepair || graphDraftPick || completedSavedGraphPick || measurementPick ? current.endpoint.verifyPreparedGraph : undefined;
           if (verify) {
             const currentGraph = await verify(graphSemantic);
             if (active !== current) return;

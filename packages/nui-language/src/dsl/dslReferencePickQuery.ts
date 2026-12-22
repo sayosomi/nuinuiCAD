@@ -1,4 +1,5 @@
-import { scalarGeometryCallOperandSlot, scanMeasurementGeometryOperands } from "./dslScalarGeometryCall";
+import type { ModuleGeometryBuiltinArgumentSemantic } from "./moduleSemanticTypes";
+import { scalarGeometryCallOperandSlot, scanWholeGeometryMeasurement, isStaticMeasurementSourceOwner, type GeometryMeasurementBuiltin } from "./dslScalarGeometryCall";
 import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType } from "./dslGeometryReferenceRole";
 import { classifyDslCaretHit, preferredDslCaretHits } from "./dslCaretTarget";
 import { bezierKnotAuthoringAt } from "./dslBezierKnots";
@@ -264,15 +265,15 @@ export const referencePickStatementIdentityAt = (compiled: CompiledDslDocument, 
   ]);
 };
 
-const sourceAnchorFor = (
-  compiled: CompiledDslDocument,
-  exact: ExactPosition
+const sourceAnchorForLogical = (
+  compiled: CompiledDslDocument, logical: LogicalStatement
 ): DslReferencePickSourceAnchor | null => {
-  if (compiled.spans.logicalStatementByRangeFrom.get(exact.statement.range.from) !== exact.statement) return null;
+  if (compiled.spans.logicalStatementByRangeFrom.get(logical.range.from) !== logical ||
+      logical.range.sourceRevision !== compiled.spans.sourceMap.sourceRevision) return null;
   const statementIndices = compiled.statements.flatMap((statement, statementIndex) =>
     !(statement.kind === "element" && statement.extractPart) &&
-    statement.documentRange.from === exact.statement.range.from &&
-    statement.documentRange.to === exact.statement.range.to
+    statement.documentRange.from === logical.range.from &&
+    statement.documentRange.to === logical.range.to
       ? [statementIndex]
       : []
   );
@@ -289,18 +290,143 @@ const sourceAnchorFor = (
   if (!statementId || !scopeId) return null;
 
   return {
-    sourceRevision: exact.map.sourceRevision,
+    sourceRevision: compiled.spans.sourceMap.sourceRevision,
     statementId,
     statementIndex,
     sourceOrderIndex: statementIndex,
     scopeId,
     statementRange: {
-      from: exact.statement.range.from,
-      to: exact.statement.range.to,
-      startLine: exact.statement.range.startLine,
-      endLine: exact.statement.range.endLine
+      from: logical.range.from,
+      to: logical.range.to,
+      startLine: logical.range.startLine,
+      endLine: logical.range.endLine
     }
   };
+};
+
+const sourceAnchorFor = (compiled: CompiledDslDocument, exact: ExactPosition) =>
+  sourceAnchorForLogical(compiled, exact.statement);
+
+export type WholeMeasurementSourceSlot = {
+  ordinal: number;
+  source: string;
+  state: "hole" | "occupied";
+  logicalSpan: DslSpan;
+  target: DslReferencePickTarget;
+};
+
+export type WholeMeasurementSourceOwner = {
+  builtin: GeometryMeasurementBuiltin;
+  sourceAnchor: DslReferencePickSourceAnchor;
+  slots: readonly WholeMeasurementSourceSlot[];
+};
+
+/** Canonical source owner of a whole numeric measurement. In particular a
+ * direct export-table const has its own compiler substatement. This read-only
+ * receipt grants no runtime/Canvas/mutation authority, even for a filled slot.
+ */
+export const wholeMeasurementSourceOwnerFor = (
+  compiled: CompiledDslDocument, statementIndex: number
+): WholeMeasurementSourceOwner | null => {
+  const statement = compiled.statements[statementIndex];
+  if (statement?.kind !== "typedDeclaration" || statement.valueType?.kind !== "number" || !statement.payloadSpans?.initializer) return null;
+  const logical = compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  const sourceAnchor = logical && sourceAnchorForLogical(compiled, logical);
+  if (!sourceAnchor || sourceAnchor.statementIndex !== statementIndex) return null;
+  const call = scanWholeGeometryMeasurement(statement.initializer);
+  if (!call) return null;
+  const slots: WholeMeasurementSourceSlot[] = [];
+  for (const operand of call.operands) {
+    const sourceSlot = scalarGeometryCallOperandSlot(compiled.spans, statement, statement.payloadSpans.initializer, statement.initializer, operand);
+    if (!sourceSlot) return null;
+    slots.push({ ordinal: operand.ordinal, source: operand.arg.value,
+      state: operand.arg.value === "<?>" ? "hole" : "occupied", logicalSpan: sourceSlot.logicalSpan,
+      target: { sourceAnchor, range: sourceSlot.range, expectedGeometryInterface: sourceSlot.geometryInterface,
+        role: sourceSlot.role, multiplicity: "single" } });
+  }
+  return { builtin: call.builtin, sourceAnchor, slots };
+};
+
+/** The presently supported static source owner uses the same exact typed
+ * occurrence operands for candidate generation and prewrite verification.
+ * Other semantic value/collection owners retain their existing proof routes. */
+export const wholeMeasurementCheckedSourceFor = (compiled: CompiledDslDocument, index: number) => {
+  const source = wholeMeasurementSourceOwnerFor(compiled, index);
+  const context = compiled.moduleRuntimeContext;
+  const graph = context?.graph;
+  const analysis = compiled.moduleSemanticAnalysis;
+  if (!source || source.slots.some(slot => slot.state === "hole") || !context || !graph?.valid ||
+      !analysis || context.analysis.graph !== graph || context.documentFor(context.rootDocumentId)?.moduleSemanticAnalysis !== analysis ||
+      !compiled.document || graph.rootSource.sourceRevision !== source.sourceAnchor.sourceRevision ||
+      graph.rootSource.normalizedSource !== compiled.spans.sourceMap.source) return null;
+  const documentId = context.rootDocumentId;
+  const ownerId = source.sourceAnchor.statementId;
+  const definitions = analysis.definitions.filter(definition => definition.localScalars.some(
+    scalar => scalar.statementId === ownerId && scalar.statementIndex === index));
+  if (definitions.length > 1) return null;
+  const definition = definitions[0];
+  const semantic = definition
+    ? definition.localScalars.find(scalar => scalar.statementId === ownerId && scalar.statementIndex === index)?.initializer
+    : analysis.rootScalarExpressionsByStatementId.get(ownerId)?.expression;
+  if (!semantic || semantic.ast.kind !== "call" || semantic.ast.name !== source.builtin || semantic.type?.kind !== "number" ||
+      semantic.geometryBuiltinArguments.length !== source.slots.length ||
+      !isStaticMeasurementSourceOwner(compiled.statements,index,definition?.statementIndex)) return null;
+  const args = new Map<number, ModuleGeometryBuiltinArgumentSemantic>();
+  for (const slot of source.slots) {
+    const matches = semantic.geometryBuiltinArguments.filter(arg => arg.argumentIndex === slot.ordinal);
+    const arg = matches[0];
+    if (matches.length !== 1 || !arg || arg.builtinName !== source.builtin ||
+        arg.expectedGeometryType !== slot.target.expectedGeometryInterface || arg.endpointKey || arg.reference.source !== slot.source ||
+        arg.span.start !== slot.logicalSpan.start || arg.span.end !== slot.logicalSpan.end ||
+        arg.reference.resolution !== "resolved" || arg.reference.target?.kind !== "sourceGeometry" ||
+        arg.reference.target.identity?.documentId !== documentId ||
+        arg.reference.target.identity.localIdentity !== arg.reference.target.statementId ||
+        !arg.reference.target.stagePath) return null;
+    args.set(slot.ordinal, arg);
+  }
+  const calls = definition ? analysis.instances.filter(instance => instance.callee?.definitionIdentity?.documentId === documentId &&
+    instance.callee.definitionIdentity.localIdentity === definition.statementId) : [];
+  if (definition && (definition.identity?.documentId !== documentId || definition.identity.localIdentity !== definition.statementId ||
+      !calls.length || calls.some(instance => instance.calleeResolution !== "resolved" ||
+        instance.identity?.documentId !== documentId || instance.identity.localIdentity !== instance.statementId ||
+        !isStaticMeasurementSourceOwner(compiled.statements,instance.statementIndex)))) return null;
+  return { source, context, documentId, definition, args, calls };
+};
+
+export const wholeMeasurementCheckedSourceAtTarget = (compiled: CompiledDslDocument, target: DslReferencePickTarget) => {
+  const checked = wholeMeasurementCheckedSourceFor(compiled, target.sourceAnchor.statementIndex);
+  return checked && checked.source.sourceAnchor.statementId === target.sourceAnchor.statementId &&
+    checked.source.sourceAnchor.sourceRevision === target.sourceAnchor.sourceRevision &&
+    checked.source.slots.some(slot => sameRange(slot.target.range, target.range) &&
+      slot.target.expectedGeometryInterface === target.expectedGeometryInterface && slot.target.role === target.role &&
+      slot.target.multiplicity === target.multiplicity) ? checked : null;
+};
+
+/** The execution-only measurement uses the exact same authored source owner
+ * for every empty or already filled role. A proven omitted scalar is not
+ * permission to edit another statement, or a different operand range. */
+export const wholeMeasurementDraftSourceFor = (compiled:CompiledDslDocument,index:number) => {
+  const draft=compiled.unassignedReferenceDraft;
+  const proof=draft?.measurementSource;
+  const source=wholeMeasurementSourceOwnerFor(compiled,index);
+  if(!draft||!proof||!source||compiled.document!==null||proof.scalarId!==source.sourceAnchor.statementId||
+     proof.scopeId!==source.sourceAnchor.scopeId||proof.builtin!==source.builtin||
+     !draft.excludedStatementIds.has(proof.scalarId))return null;
+  const markers=compiled.graphUnassignedReferenceTargets?.get(index);
+  const holes=source.slots.filter(slot=>slot.state==="hole");
+  if(!markers||markers.length!==holes.length||holes.length!==proof.slots.length||
+    holes.some(slot=>!markers.some(marker=>marker.range.from===slot.target.range.from&&marker.range.to===slot.target.range.to&&
+      marker.geometryInterface===slot.target.expectedGeometryInterface&&marker.structuredSlot?.index===slot.ordinal)))return null;
+  return {source,proof};
+};
+
+export const wholeMeasurementDraftSourceAtTarget = (compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const draft=wholeMeasurementDraftSourceFor(compiled,target.sourceAnchor.statementIndex);
+  return draft&&draft.source.sourceAnchor.statementId===target.sourceAnchor.statementId&&
+    draft.source.sourceAnchor.sourceRevision===target.sourceAnchor.sourceRevision&&
+    draft.source.slots.some(slot=>sameRange(slot.target.range,target.range)&&
+      slot.target.expectedGeometryInterface===target.expectedGeometryInterface&&slot.target.role===target.role&&
+      slot.target.multiplicity===target.multiplicity)?draft:null;
 };
 
 const cachedSourceAnchorFor = (
@@ -714,19 +840,17 @@ const targetForCall = (
     // expression forms retain their existing independent owner proofs.
     const statement = compiled.statements[anchor.statementIndex];
     if (call.kind === "builtin" && statement?.kind === "typedDeclaration" && statement.payloadSpans?.initializer) {
-      const initializer = statement.payloadSpans.initializer;
-      const expression = statement.initializer;
-      const operands = scanMeasurementGeometryOperands(expression, "distance") ?? scanMeasurementGeometryOperands(expression);
-      if (operands && argument.scanned) {
-        const matches = operands.filter(operand =>
-          initializer.start + operand.arg.valueSpan.start === argument.scanned!.valueSpan.start &&
-          initializer.start + operand.arg.valueSpan.end === argument.scanned!.valueSpan.end);
-        const operand = matches.length === 1 ? matches[0] : undefined;
-        const slot = operand && scalarGeometryCallOperandSlot(compiled.spans, statement, initializer, expression, operand);
-        if (!slot || slot.geometryInterface !== expectation.expectedGeometryInterface ||
+      const call = scanWholeGeometryMeasurement(statement.initializer);
+      if (call && argument.scanned) {
+        const measurement = wholeMeasurementSourceOwnerFor(compiled, anchor.statementIndex);
+        const matches = measurement?.slots.filter(slot =>
+          slot.logicalSpan.start === argument.scanned!.valueSpan.start &&
+          slot.logicalSpan.end === argument.scanned!.valueSpan.end) ?? [];
+        const slot = matches.length === 1 ? matches[0]?.target : undefined;
+        if (!slot || slot.expectedGeometryInterface !== expectation.expectedGeometryInterface ||
             slot.role !== expectation.role || expectation.multiplicity !== "single" ||
             slot.range.from !== range.from || slot.range.to !== range.to) return null;
-        return targetFromExpectation(anchor, expectation, slot.range);
+        return slot;
       }
     }
     return targetFromExpectation(anchor, expectation, range);
@@ -1364,9 +1488,20 @@ export const queryDslReferencePickTargetAtOccurrence = (
   const compiled = exactCompiledSemantic(source, semantic);
   if (!compiled) return null;
   const map = compiled.spans.sourceMap;
-  const target = targetCandidateAt(source, position, compiled, map)?.target;
+  const target = checkedMeasurementTargetAt(compiled, position) ?? targetCandidateAt(source, position, compiled, map)?.target;
   return target && target.sourceAnchor.statementIndex === statementIndex &&
     target.range.from <= occurrence.from && target.range.to >= occurrence.to ? target : null;
+};
+
+/** The compiler can project logical substatements inside an authored
+ * envelope. A physically exact checked measurement slot is a stronger owner
+ * than that envelope; the same authority applies to ordinary body consts. */
+const checkedMeasurementTargetAt = (compiled: CompiledDslDocument, position: number) => {
+  const matches = compiled.statements.flatMap((statement,index) =>
+    statement.kind === "typedDeclaration" && position >= statement.documentRange.from && position <= statement.documentRange.to
+      ? (wholeMeasurementCheckedSourceFor(compiled,index) ?? wholeMeasurementDraftSourceFor(compiled,index))?.source.slots.map(slot => slot.target) ?? [] : []);
+  const exact = preferredDslCaretHits(matches, target => target.range, position, compiled.spans.sourceMap.source.length);
+  return exact.length === 1 ? exact[0]! : null;
 };
 
 /**
@@ -1400,6 +1535,9 @@ export const queryDslReferencePickTargetResolution = ({
   const compiled = exactCompiledSemantic(source, semantic);
   if (!compiled) return { kind: "none" };
   const map = compiled.spans.sourceMap;
+  const checkedTarget = checkedMeasurementTargetAt(compiled, position);
+  if (checkedTarget && !map.statements.some(statement => statement.range.from === checkedTarget.sourceAnchor.statementRange.from &&
+      statement.range.to === checkedTarget.sourceAnchor.statementRange.to)) return { kind: "target", target: checkedTarget };
   const line = lineRangeAt(source.normalizedSource, position);
   const statementsOnLine = map.statements.flatMap((statement, statementIndex) =>
     statement.range.from <= line.to && statement.range.to >= line.from
@@ -1442,7 +1580,8 @@ export const queryDslReferencePickTargetResolution = ({
   }
   const candidates = targetCandidatesOnLine(source, position, compiled, map, queryCache)
     .filter(candidate => candidate.target.multiplicity !== "multiple" || !candidate.target.activationRange);
-  return targetResolutionForCandidates(source, position, exactCandidate, candidates);
+  const resolved = targetResolutionForCandidates(source, position, exactCandidate, candidates);
+  return resolved.kind === "none" && checkedTarget ? { kind: "target", target: checkedTarget } : resolved;
 };
 
 export type { SourceRevision, SourceSnapshot } from "./logicalStatementSourceMap";

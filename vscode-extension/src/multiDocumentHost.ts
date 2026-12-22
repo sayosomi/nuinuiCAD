@@ -1,3 +1,5 @@
+import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementReplacementMatches, measurementRetainedEvaluationMatches, measurementDraftCandidateCompiled, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftTransitionMatches, measurementDraftCompletionRetentionMatches } from "../../src/vscode/referencePickMeasurementReceipt";
+import { referencePickCandidates } from "../../src/model/referencePickCandidates";
 import type { PublicAliasDiscoveryRejection } from "./renameLocalization";
 import { isDeepStrictEqual } from "node:util";
 import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable, sharedTextAnchorSlotFor } from "../../src/vscode/referencePickSharedTextAnchor";
@@ -30,6 +32,10 @@ import {
   planDslRenameEditsResult,
   queryDslRenameTarget,
   queryDslReferencePickTarget,
+  wholeMeasurementCheckedSourceAtTarget,
+  wholeMeasurementDraftSourceAtTarget,
+  wholeMeasurementDraftSourceFor,
+  wholeMeasurementSourceOwnerFor,
   sourceOwnerForRuntimeElementId,
   transformationStageKey,
   type DslRenameRejection,
@@ -2140,6 +2146,116 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       sourceText: graph.rootSource.normalizedSource, compiled };
   }
 
+  /** Whole occupied measurement replacement: one native Source edit stays
+   * behind the exact saved graph, independent runtime tuple and scalar proof. */
+  async verifyWholeMeasurementReferencePickCompletion(document: vscode.TextDocument, edit: {
+    range: { from: number; to: number }; replacement: string;
+  }, evaluate: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
+    const current = await this.currentRootSemanticStateFor(document);
+    if (!current?.isCurrent() || !this.options.semanticRootCompiler) return false;
+    const { graph, compiled } = current;
+    const artifact = graph.nodes.get(graph.rootDocumentId)?.artifact;
+    if (!compiled || !isLastGoodDslDocument(compiled) || artifact?.source !== graph.rootSource || !edit.replacement) return false;
+    const target = queryDslReferencePickTarget({ source: graph.rootSource, position: edit.range.from,
+      semantic: { compiled, sourceRevision: graph.rootSource.sourceRevision } });
+    if (!target || target.range.from !== edit.range.from || target.range.to !== edit.range.to ||
+        !wholeMeasurementCheckedSourceAtTarget(compiled,target)) return false;
+    const state = this.diagnosticsStateFor(document);
+    if (state.status !== "current" || state.owner !== "multi-document" || state.snapshot.compiled !== compiled ||
+        !await this.isSavedGraphSnapshotCurrent(document,state.snapshot) || !current.isCurrent()) return false;
+    const prepare = (value: LastGoodDslDocument) => prepareRustEvaluation(value.document.elements, buildEvaluationOptions({
+      compiledDocument: value, evaluationLimitIndex: undefined
+    }));
+    const before = prepare(compiled);
+    if (!before.rustEligible) return false;
+    try {
+      const oldEvaluation = await evaluate(before);
+      if (!current.isCurrent()) return false;
+      const oldReceipt = measurementExecutionReceiptFor(compiled,target.sourceAnchor.statementIndex,before,oldEvaluation);
+      if (!oldReceipt) return false;
+      const candidates = referencePickCandidates({ compiled, evaluation: oldEvaluation, target,
+        excludeCyclicSourceReferences: true, stagedAuthoredMembers: compiled.stagedRootScalarReferenceRoles });
+      const proposals = [...measurementReplacementProposals(compiled,oldReceipt,target,before,oldEvaluation,candidates).values()]
+        .filter(proposal => proposal.replacement === edit.replacement);
+      if (proposals.length !== 1) return false;
+      const rebuild = savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
+      const text = graph.rootSource.normalizedSource;
+      const next = await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
+      if (!next || !current.isCurrent()) return false;
+      const completed = this.options.semanticRootCompiler(next);
+      if (!completed || !isLastGoodDslDocument(completed) || completed.moduleRuntimeContext?.graph !== next ||
+          completed.diagnostics.some(diagnostic=>diagnostic.severity==="error")) return false;
+      const after = prepare(completed);
+      if (!after.rustEligible) return false;
+      const nextEvaluation = await evaluate(after);
+      const receipt = measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,nextEvaluation);
+      return !!receipt && measurementReplacementMatches(oldReceipt,proposals[0]!,receipt) &&
+        measurementRetainedEvaluationMatches(compiled,oldReceipt,oldEvaluation,completed,receipt,nextEvaluation,isDeepStrictEqual) &&
+        current.isCurrent() && await this.isSavedGraphSnapshotCurrent(document,state.snapshot) && current.isCurrent();
+    } catch { return false; }
+  }
+
+  private async verifyWholeMeasurementDraftCompletion(document:vscode.TextDocument,edit:{
+    range:{from:number;to:number};replacement:string;
+  },evaluate:(prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>):Promise<boolean>{
+    const current=await this.currentRootSemanticStateFor(document);
+    if(!current?.isCurrent()||!this.options.semanticRootCompiler)return false;
+    const {graph,compiled}=current;
+    const artifact=graph.nodes.get(graph.rootDocumentId)?.artifact;
+    if(!compiled||artifact?.source!==graph.rootSource||!edit.replacement)return false;
+    const target=queryDslReferencePickTarget({source:graph.rootSource,position:edit.range.from,
+      semantic:{compiled,sourceRevision:graph.rootSource.sourceRevision}});
+    if(!target||target.range.from!==edit.range.from||target.range.to!==edit.range.to||
+       !wholeMeasurementDraftSourceAtTarget(compiled,target))return false;
+    const execution=compiled.unassignedReferenceDraft?.compiled;
+    if(!execution||!isLastGoodDslDocument(execution))return false;
+    const state=this.diagnosticsStateFor(document);
+    if(state.status!=="current"||state.owner!=="multi-document"||state.snapshot.compiled!==compiled)return false;
+    const valid=await this.verifySavedUnassignedPickGraph(document,state.snapshot);
+    if(!valid?.()||!current.isCurrent())return false;
+    const prepare=(value:LastGoodDslDocument)=>prepareRustEvaluation(value.document.elements,buildEvaluationOptions({
+      compiledDocument:value,evaluationLimitIndex:undefined
+    }));
+    try{
+      const before=prepare(execution);if(!before.rustEligible)return false;
+      const oldEvaluation=await evaluate(before);
+      const receipt=measurementDraftTupleReceiptFor(compiled,before,oldEvaluation);
+      const candidateCompiled=measurementDraftCandidateCompiled(compiled);
+      if(!receipt||!candidateCompiled||!current.isCurrent()||!valid())return false;
+      const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,referencePickCandidates({
+        compiled:candidateCompiled,evaluation:oldEvaluation,target:slot.target,excludeCyclicSourceReferences:true,
+        stagedAuthoredMembers:compiled.stagedRootScalarReferenceRoles
+      })]));
+      const proposals=[...measurementDraftReplacementProposals(candidateCompiled,receipt,target,before,oldEvaluation,catalogs).values()]
+        .filter(proposal=>proposal.replacement===edit.replacement);
+      if(proposals.length!==1)return false;
+      const proposal=proposals[0]!;
+      const rebuild=savedReferencePickGraphRebuilder(graph,this.options.declarationContributors,this.options.stagedRootScalarReferenceRoles);
+      const text=graph.rootSource.normalizedSource;
+      const next=await rebuild?.(text.slice(0,edit.range.from)+edit.replacement+text.slice(edit.range.to),artifact.statementIdByStatementIndex);
+      if(!next||!current.isCurrent()||!valid())return false;
+      const completed=this.options.semanticRootCompiler(next);
+      if(!completed||completed.moduleRuntimeContext?.graph!==next)return false;
+      let accepted=false;
+      if(proposal.completion){
+        if(!isLastGoodDslDocument(completed)||completed.diagnostics.some(item=>item.severity==="error"))return false;
+        const after=prepare(completed);if(!after.rustEligible)return false;
+        const final=await evaluate(after);
+        const actual=measurementExecutionReceiptFor(completed,target.sourceAnchor.statementIndex,after,final);
+        accepted=!!actual&&measurementReplacementMatches(receipt,proposal.completion,actual)&&
+          measurementDraftCompletionRetentionMatches(receipt,oldEvaluation,completed,actual,after,final,isDeepStrictEqual);
+      }else{
+        const nextExecution=completed.unassignedReferenceDraft?.compiled;
+        if(completed.document!==null||!nextExecution||!isLastGoodDslDocument(nextExecution))return false;
+        const after=prepare(nextExecution);if(!after.rustEligible)return false;
+        const partial=await evaluate(after);
+        const actual=measurementDraftTupleReceiptFor(completed,after,partial);
+        accepted=!!actual&&measurementDraftTransitionMatches(receipt,proposal,actual,oldEvaluation,partial,isDeepStrictEqual);
+      }
+      return accepted&&current.isCurrent()&&valid()&&!!(await this.verifySavedUnassignedPickGraph(document,state.snapshot))&&current.isCurrent()&&valid();
+    }catch{return false;}
+  }
+
   async verifyUnassignedReferencePickCompletion(document: vscode.TextDocument, edit: {
     range: { from: number; to: number }; replacement: string;
   }, evaluateFinalDraft?: (prepared: PreparedRustEvaluation) => Promise<EvaluationResult>): Promise<boolean> {
@@ -2155,6 +2271,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     if (!target || target.multiplicity !== "single" || (target.syntax === "transformationTarget" && !rootStageSlotForPick(compiled, target)) ||
         target.role === "numericPropertyBase" || target.range.from !== edit.range.from || target.range.to !== edit.range.to) return false;
     if (hasInvalidClosedExamplePickArgument(compiled, target)) return false;
+    if(wholeMeasurementDraftSourceAtTarget(compiled,target))
+      return !!evaluateFinalDraft && this.verifyWholeMeasurementDraftCompletion(document,edit,evaluateFinalDraft);
     const ordinaryScoped = ordinaryScopedPickSlotFor(compiled, target);
     const scopedPointId = ordinaryScoped && ordinaryScopedPickOwnerForReference(compiled, target, edit.replacement);
     if (ordinaryScoped && !scopedPointId) return false;
@@ -2418,8 +2536,8 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       : undefined;
     if (requiresAdmittingDefinition && !admittingDefinition) return false;
     const admittingBody = admittingDefinition && new Set(admittingDefinition.bodyStatementIds);
-    const angleDefinitions = beforeDraft.moduleAnglePointOwners && bindingOwner && compiled.moduleSemanticAnalysis?.definitions
-      .filter(definition => definition.bodyStatementIds.includes(bindingOwner));
+    const angleDefinitions = beforeDraft.moduleAnglePointOwners && bindingOwner ? compiled.moduleSemanticAnalysis?.definitions
+      .filter(definition => definition.bodyStatementIds.includes(bindingOwner)) : undefined;
     if (beforeDraft.moduleAnglePointOwners && (!angleDefinitions || angleDefinitions.length !== 1)) return false;
     const lengthClosure = beforeDraft.moduleLengthClosure;
     const lengthDefinition = lengthClosure && compiled.moduleSemanticAnalysis?.definitionsByStatementId.get(lengthClosure.definitionId);
@@ -2614,8 +2732,36 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
     // No new effect is published while one of its proved inputs remains
     // draft-only. Ordinary marker edits still use only the compiler gate.
     const pendingScalarGeometry = beforeDraft.missingScalarGeometryBindingId ?? lengthClosure?.readerBindingId;
-    const remainingScalarGeometry = completed.unassignedReferenceDraft?.missingScalarGeometryBindingId ??
+    let remainingScalarGeometry = completed.unassignedReferenceDraft?.missingScalarGeometryBindingId ??
       completed.unassignedReferenceDraft?.moduleLengthClosure?.readerBindingId;
+    // A legacy mixed draft can release its disjoint ordinary slot first.
+    // The remaining whole measurement then acquires the common tuple owner,
+    // rather than the legacy single-binding marker metadata. This is still a
+    // withheld scalar, not a completed result. Join the old and new source
+    // owners and exact occurrence binding before accepting that transition.
+    let continuingMeasurement: string | undefined;
+    const nextMeasurement = completed.unassignedReferenceDraft?.measurementSource;
+    if (pendingScalarGeometry && nextMeasurement) {
+      const beforeIndex = bindingOwner && compiled.statementMap?.statementIndexByStatementId?.get(bindingOwner);
+      const nextIndex = completed.statementMap?.statementIndexByStatementId?.get(nextMeasurement.scalarId);
+      const beforeSource = typeof beforeIndex === "number" ? wholeMeasurementSourceOwnerFor(compiled, beforeIndex) : null;
+      const nextSource = nextIndex === undefined ? null : wholeMeasurementDraftSourceFor(completed, nextIndex);
+      const call = nextMeasurement.calls[0];
+      if (!beforeDraft.moduleAnglePointOwners || !bindingOwner || bindingOwner === target.sourceAnchor.statementId ||
+          !beforeSource || !nextSource || nextMeasurement.scalarId !== bindingOwner ||
+          nextMeasurement.documentId !== next.rootDocumentId || nextMeasurement.definitionId !== angleDefinitions?.[0]?.statementId ||
+          nextMeasurement.calls.length !== 1 || !call || !exampleInstances?.has(call.instanceId) ||
+          beforeSource.builtin !== nextSource.source.builtin || beforeSource.sourceAnchor.scopeId !== nextSource.source.sourceAnchor.scopeId ||
+          beforeSource.slots.length !== nextSource.source.slots.length || beforeSource.slots.some(slot => {
+            const nextSlot = nextSource.source.slots.find(candidate => candidate.ordinal === slot.ordinal);
+            return nextSlot?.source !== slot.source || nextSlot.state !== slot.state ||
+              nextSlot.target.expectedGeometryInterface !== slot.target.expectedGeometryInterface;
+          }) || [...completed.unassignedReferenceDraft!.excludedStatementIds].some(id => !previouslyExcluded.has(id))) return false;
+      const binding = moduleScalarBindingIdFor(call.runtimeInstancePath, nextMeasurement.definitionId, nextMeasurement.scalarId);
+      if (binding !== pendingScalarGeometry || remainingScalarGeometry && remainingScalarGeometry !== binding) return false;
+      continuingMeasurement = binding;
+      remainingScalarGeometry = binding;
+    }
     const completingScalarGeometry = pendingScalarGeometry && pendingScalarGeometry !== remainingScalarGeometry
       ? pendingScalarGeometry : undefined;
     const coordinateReceiver = ordinaryScoped?.structuredSlot?.field === "coordinateReceiver";
@@ -2636,7 +2782,7 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
       beforeDraft.missingScalarGeometryCoordinateId !== completed.unassignedReferenceDraft?.missingScalarGeometryCoordinateId
       ? beforeDraft.missingScalarGeometryCoordinateId : undefined);
     if (!completedPartElements.length && !completedTextLabels.length && !releasedDrawables.size &&
-        !stagePhase && !moduleStage && !completingScalarGeometry && !completingCoordinate && !releasedNumbers.size) {
+        !stagePhase && !moduleStage && !completingScalarGeometry && !continuingMeasurement && !completingCoordinate && !releasedNumbers.size) {
       if (!bezierProof) return true;
       const exact = () => current.isCurrent() && valid();
       return remaining.length === 1 && exact() && await this.savedGraphSourcesCurrent(graph, exact) && exact();
@@ -2822,6 +2968,12 @@ export class VscodeMultiDocumentHost implements vscode.Disposable {
             if (!same(stage[key], point) || !same(stage[other], base[other])) return false;
           }
         }
+      }
+      if (continuingMeasurement) {
+        const pending = measurementDraftTupleReceiptFor(completed, prepared, evaluated);
+        if (!pending || pending.occurrences.length !== 1 || pending.occurrences[0]?.bindingId !== continuingMeasurement ||
+            pending.source.sourceAnchor.statementId !== bindingOwner || evaluated.computedScalarBindings?.has(continuingMeasurement) ||
+            evaluated.errors.length || evaluated.geometryValueErrors?.length) return false;
       }
       if (completingScalarGeometry) {
         const scalar = evaluated.computedScalarBindings?.get(completingScalarGeometry);

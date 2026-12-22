@@ -1,3 +1,4 @@
+import { moduleMeasurementDraftSourceFor } from "./dslMeasurementDraftSource";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
 import { authoredReferenceSlotOwnerFor, extractUnassignedSlotsFor, transformCopyHeadFor } from "./dslUnassignedReference";
 import { projectAuthoringRootOnSavedGraph } from "../document/multiDocumentImportGraph";
@@ -14,7 +15,7 @@ import { unwrapModuleGeometrySourceTarget, type ModuleGeometryReferenceSite, typ
 import { moduleAngleMarkerFor } from "./moduleAngleUnassignedReference";
 import { moduleScalarBindingIdFor } from "../scalars/moduleScalarRuntime";
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
-import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
+import { isModuleGeometryInterfaceAssignable, moduleGeometryInterfaceTypeOfElement } from "./moduleGeometryInterfaces";
 import type { ParseDslResult } from "./dslTypes";
 
 const authoredGeometryEdges = (context: ModuleRuntimeContext) => {
@@ -238,6 +239,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const markerRanges: { from: number; to: number; allowsScalarMarkerDiagnostic: boolean }[] = [];
   let sharedTextAnchor = false;
   let moduleAngle: ReturnType<typeof moduleAngleMarkerFor>;
+  let wholeMeasurement: ReturnType<typeof moduleMeasurementDraftSourceFor>;
   const allTargets = [...targets.values()].flat();
   const bezierSlots = allTargets.filter(slot => slot.moduleBezierAngle);
   const bezierProof = bezierSlots[0]?.moduleBezierAngle;
@@ -252,6 +254,13 @@ export const projectGraphUnassignedReferenceDraft = (
     if (angle) {
       if (moduleAngle) return;
       moduleAngle = angle;
+    }
+    if (statement.kind === "typedDeclaration") {
+      const measurement = moduleMeasurementDraftSourceFor(authored,context,index);
+      if (measurement) {
+        if (wholeMeasurement) return;
+        wholeMeasurement = measurement;
+      }
     }
     const markers = targets.get(index) ?? [];
     if (markers.length) {
@@ -276,7 +285,7 @@ export const projectGraphUnassignedReferenceDraft = (
         }
       }
       markerRanges.push(...markers.map(marker => ({ ...marker.range,
-        allowsScalarMarkerDiagnostic: !!marker.moduleBezierAngle || !!angle || !!marker.examplePathDistance || !!marker.exampleDistance || marker.structuredSlot?.field === "lengthReceiver" ||
+        allowsScalarMarkerDiagnostic: !!marker.moduleBezierAngle || !!angle || !!wholeMeasurement || !!marker.examplePathDistance || !!marker.exampleDistance || marker.structuredSlot?.field === "lengthReceiver" ||
           (marker.structuredSlot?.field === "coordinateReceiver" || marker.structuredSlot?.field === "coordinateAngle" || marker.structuredSlot?.field === "coordinateDistance") })));
     }
   }
@@ -370,7 +379,12 @@ export const projectGraphUnassignedReferenceDraft = (
         !root.moduleSemanticAnalysis.definitionsByStatementId.get(moduleAngle.definitionId)?.bodyStatementIds.includes(id)) return;
     return id;
   })();
-  if (bezierProof && moduleAngle) return;
+  // The legacy mixed ordinary/angle transaction is not one whole
+  // measurement. Keep its independent closure proof until it migrates.
+  if(mixedOrdinaryId && wholeMeasurement?.scalarId===moduleAngle?.scalarId)wholeMeasurement=undefined;
+  if (bezierProof && (moduleAngle || wholeMeasurement) || wholeMeasurement &&
+      (moduleAngle && moduleAngle.scalarId!==wholeMeasurement.scalarId || seeds.size!==1 ||
+      markerRanges.length!==wholeMeasurement.slots.length)) return;
   if (!seeds.size || (moduleAngle && (seeds.size !== 1 || markerRanges.length !== 1) && !mixedOrdinaryId) ||
       authored.unassignedReferenceStatementIndexes?.some(index => {
     const id = oldIds.get(index);
@@ -385,7 +399,7 @@ export const projectGraphUnassignedReferenceDraft = (
   const scalarClosure = seeds.size === 1 && markerRanges.length === 1 && solePointMarker
     ? scalarClosureForModuleSegment(authored, root, solePointMarker.index, solePointMarker.marker) : null;
   const lengthClosure = scalarClosure?.kind === "length" ? scalarClosure : null;
-  const includeAdditionalConsumers = Boolean(moduleAngle || lengthClosure || bezierProof);
+  const includeAdditionalConsumers = Boolean(moduleAngle || wholeMeasurement || lengthClosure || bezierProof);
   const moduleEdges = importedUnassignedModuleGeometryEdges(context, includeAdditionalConsumers);
   if (!moduleEdges) return;
   const consumers = new Map<string, Set<string>>();
@@ -398,7 +412,7 @@ export const projectGraphUnassignedReferenceDraft = (
     if (exportDocumentId === context.rootDocumentId) link(exportStatementId, consumerId);
   }
   const authoredEdges = authoredGeometryEdges(context);
-  const scalarDefinitionId = moduleAngle?.definitionId ?? scalarClosure?.definitionId ?? bezierProof?.definitionId;
+  const scalarDefinitionId = wholeMeasurement?.definitionId ?? moduleAngle?.definitionId ?? scalarClosure?.definitionId ?? bezierProof?.definitionId;
   const scalarEdges = scalarDefinitionId ? authoredModuleScalarEdges(root, scalarDefinitionId, includeAdditionalConsumers) : [];
   if (scalarClosure && !scalarEdges.some(edge => edge.consumer === scalarClosure.readerId &&
       edge.producer === scalarClosure.railId)) return;
@@ -578,6 +592,7 @@ export const projectGraphUnassignedReferenceDraft = (
     if (authoredEdges.some(edge => edge.readsOwnFinalGeometry && excluded.has(edge.consumer)) ||
         hasDraftDependencyCycle(excluded, consumers)) return;
   }
+  if (wholeMeasurement?.fixedOperands.some(operand=>excluded.has(operand.sourceStatementId))) return;
   if (moduleAngle && excluded.has(moduleAngle.fixedPointId)) return;
   if (bezierProof && (Object.values(bezierProof.fixedPointIds).some(id => id && excluded.has(id)) ||
       authoredEdges.some(edge => edge.readsOwnFinalGeometry && excluded.has(edge.consumer)) ||
@@ -727,6 +742,36 @@ export const projectGraphUnassignedReferenceDraft = (
     }
   }
   if (sharedTextAnchor && excluded.size !== 1) return;
+  if (wholeMeasurement) {
+    // The static tuple projection admits exactly numeric const and drawable
+    // release owners. Preserve the established one-hole angle path for other
+    // reader families until their runtime closure proof also migrates.
+    const staticClosure = [...excluded].every(id=>{
+      const index=indexById.get(id);
+      const owner=index===undefined?undefined:authored.statements[index];
+      return owner?.kind==="typedDeclaration" && owner.valueType?.kind==="number" ||
+        owner?.kind==="element" && !!moduleGeometryInterfaceTypeOfElement(owner) && !owner.extractPart;
+    });
+    if(!staticClosure){
+      if(!moduleAngle)return;
+      wholeMeasurement=undefined;
+    }
+  }
+  if (wholeMeasurement) {
+    const useIndex = root.statementMap.statementIndexByStatementId?.get(wholeMeasurement.scalarId);
+    if (useIndex === undefined) return;
+    const select = bindingAnalysis.sourceLexicalNamespace?.geometryArraySemanticAnalysis?.resolveGeometryStageSelection;
+    const fixedOperands = wholeMeasurement.fixedOperands.map(operand => {
+      const statementIndex = root.statementMap.statementIndexByStatementId?.get(operand.sourceStatementId);
+      const stagePath = operand.stagePath ?? (select && statementIndex !== undefined ? select({
+        statementId: operand.sourceStatementId, statementIndex, useStatementIndex: useIndex, members: []
+      }).stagePath : undefined);
+      return {...operand,stagePath};
+    });
+    if (fixedOperands.some(operand=>!operand.stagePath)) return;
+    return { compiled: projected, excludedStatementIds: excluded,
+      measurementSource: {...wholeMeasurement,fixedOperands}, missingScalarGeometryOwnerStatementId: wholeMeasurement.scalarId };
+  }
   if (moduleAngle) {
     const instanceId = moduleAngle.slot.exampleInstanceIds?.[0];
     const instance = instanceId && root.moduleSemanticAnalysis.instancesByStatementId.get(instanceId);

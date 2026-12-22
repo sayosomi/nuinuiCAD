@@ -1,3 +1,7 @@
+import { measurementExecutionReceiptFor, measurementReplacementProposals, measurementDraftTupleReceiptFor, measurementDraftReplacementProposals, measurementDraftCandidateCompiled } from "./referencePickMeasurementReceipt";
+import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
+import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
+import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
 import { pathDistance } from "../geometry/extractPathInterval";
 import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable } from "./referencePickSharedTextAnchor";
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
@@ -10,6 +14,8 @@ import {
   isUnassignedScalarGeometryName,
   moduleSemanticIdentityKey,
   queryDslReferencePickTarget,
+  wholeMeasurementCheckedSourceAtTarget,
+  wholeMeasurementDraftSourceAtTarget,
   referencePickStatementIdentityAt,
   type DslReferencePickTarget,
   type SourceSnapshot
@@ -666,7 +672,7 @@ export const startVscodeReferencePickCanvasSession = ({
   const markedSlot = exactMarkedSlot ?? scopedMarkers?.[0];
   const exampleInstances = markedSlot?.exampleInstanceIds && new Set(markedSlot.exampleInstanceIds);
   const candidateCompiled = authoringDraft && candidateSnapshot
-    ? { ...compiled, document: candidateSnapshot.compiled.document,
+    ? measurementDraftCandidateCompiled(compiled) ?? { ...compiled, document: candidateSnapshot.compiled.document,
         ...(graphDraft ? {
           moduleMaterialization: graphDraft.moduleMaterialization,
           moduleGeometryRuntime: graphDraft.moduleGeometryRuntime
@@ -714,7 +720,7 @@ export const startVscodeReferencePickCanvasSession = ({
   const sharedTextCalls = sharedText ? exactMarkedSlot.exampleInstanceIds : undefined;
   const sharedTextOccurrences = sharedTextCalls && graphDraft ? indexSharedTextAnchorOccurrences(graphDraft, sharedTextCalls) : null;
   const sharedTextCandidates = new Map<string, ReadonlySet<string> | null>();
-  const candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
+  let candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
     .flatMap(candidate => {
@@ -792,6 +798,41 @@ export const startVscodeReferencePickCanvasSession = ({
         nestedSavedDraftExportAllowed(compiled, graphDraft, target, exampleInstances, candidate, option));
       return options.length ? [{ ...candidate, options }] : [];
     });
+  const measurementDraft = wholeMeasurementDraftSourceAtTarget(compiled,target);
+  if (measurementDraft) {
+    const execution=compiled.unassignedReferenceDraft?.compiled;
+    if(!authoringDraft||!execution||!isLastGoodDslDocument(execution))return {session:null,result:rejected("stale")};
+    const prepared=prepareRustEvaluation(execution.document.elements,buildEvaluationOptions({compiledDocument:execution,evaluationLimitIndex:undefined}));
+    const receipt=measurementDraftTupleReceiptFor(compiled,prepared,candidateEvaluation);
+    if(!receipt)return {session:null,result:rejected("rejected")};
+    const catalogs=new Map(receipt.source.slots.map(slot=>[slot.ordinal,
+      slot.target.range.from===target.range.from&&slot.target.range.to===target.range.to?candidates:referencePickCandidates({
+        compiled:candidateCompiled,evaluation:candidateEvaluation,target:slot.target,excludeCyclicSourceReferences:true,stagedAuthoredMembers:authoredRoles
+      })]));
+    const proposals=measurementDraftReplacementProposals(candidateCompiled,receipt,target,prepared,candidateEvaluation,catalogs);
+    candidates=candidates.flatMap(candidate=>{
+      const options=candidate.options.filter(option=>proposals.get(referencePickReferenceKey(option.reference))?.candidateIds.has(candidate.elementId));
+      return options.length?[{...candidate,options}]:[];
+    });
+    if(!candidates.length)return {session:null,result:rejected("rejected")};
+  }
+  if (wholeMeasurementCheckedSourceAtTarget(compiled, target)) {
+    // Graph-backed exact measurements use the same actual stage/occurrence
+    // tuple proof at presentation and at native prewrite. No seed-only bypass.
+    if (candidateCompiled !== compiled || !isLastGoodDslDocument(compiled))
+      return { session: null, result: rejected("stale") };
+    const prepared = prepareRustEvaluation(compiled.document.elements, buildEvaluationOptions({
+      compiledDocument: compiled, evaluationLimitIndex: undefined
+    }));
+    const receipt = measurementExecutionReceiptFor(compiled, target.sourceAnchor.statementIndex, prepared, candidateEvaluation);
+    if (!receipt) return { session: null, result: rejected("rejected") };
+    const proposals = measurementReplacementProposals(compiled, receipt, target, prepared, candidateEvaluation, candidates);
+    candidates = candidates.flatMap(candidate => {
+      const options = candidate.options.filter(option => proposals.get(referencePickReferenceKey(option.reference))?.candidateIds.has(candidate.elementId));
+      return options.length ? [{ ...candidate, options }] : [];
+    });
+    if (!candidates.length) return { session: null, result: rejected("rejected") };
+  }
   const authorizedCandidateReferences = referencePickCandidateReferences(candidates);
   if (candidateSnapshot && !candidateSnapshot.terminalGraphRoot && proveTerminalTangentLineHole(source, compiled, target)) {
     const first = authorizedCandidateReferences[0];

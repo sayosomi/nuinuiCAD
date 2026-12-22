@@ -1,3 +1,4 @@
+import { wholeMeasurementCheckedSourceAtTarget, wholeMeasurementDraftSourceAtTarget } from "@nuinuicad/nui-language";
 import { shadowedModuleLinePickScope } from "../model/sourceAnchoredModuleSemanticCandidate";
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
 import { rootStageSlotForPick } from "./referencePickDraftExecution";
@@ -353,13 +354,14 @@ export const planVscodeReferencePickSourceEdit = ({
       slot.range.from === target.range.from && slot.range.to === target.range.to &&
       slot.role === target.role && slot.geometryInterface === target.expectedGeometryInterface);
   const literalOccupiedStage = exactGraphDraftSlot && occupiedModuleStagePointSlotForTarget(compiled, target);
+  const literalMeasurement = wholeMeasurementCheckedSourceAtTarget(compiled,target) || wholeMeasurementDraftSourceAtTarget(compiled,target);
   const literalShadowedModuleLine = shadowedModuleLinePickScope(compiled, target) &&
     allowedCandidateReferences.some(reference => reference.base.startsWith("module::"));
   return {
     range: { ...target.range },
     replacement,
     caretNormalizedOffset: target.range.from + replacement.length,
-    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || concreteEdgeOperand ? { preserveWhitespace: true } : {})
+    ...(literalShadowedModuleLine || isMultilineList || terminalHole || stageSlot || literalDraftMarker || literalOccupiedStage || literalMeasurement || concreteEdgeOperand ? { preserveWhitespace: true } : {})
   };
 };
 

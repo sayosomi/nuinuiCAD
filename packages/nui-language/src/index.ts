@@ -28,6 +28,7 @@ export * from "./dsl/dslFoldingQuery";
 export * from "./dsl/dslFormattingQuery";
 export * from "./dsl/dslGeometryReferenceRetargetQuery";
 export * from "./dsl/dslOutputPreviewRevealQuery";
+export { scanWholeGeometryMeasurement } from "./dsl/dslScalarGeometryCall";
 export * from "./dsl/dslReferencePickQuery";
 export * from "./dsl/dslSourceValueStepQuery";
 export * from "./dsl/dslReferenceSpellingQuery";

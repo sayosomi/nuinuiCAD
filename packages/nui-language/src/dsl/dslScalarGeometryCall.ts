@@ -6,14 +6,17 @@ import { matchingDslDelimiter, scanCallArgs } from "./dslArgScanner";
 
 export const isUnassignedScalarGeometryName = (value: string) => /^[\p{ID_Start}_][\p{ID_Continue}]*$/u.test(value);
 
-/** Shape and source ranges only. The caller proves the owner, marker and retained bindings. */
-export const scanMeasurementGeometryOperands = (source: string, requiredBuiltin?: "distance") => {
+export type GeometryMeasurementBuiltin = "angle" | "pathDistance" | "distance";
+
+/** Whole checked-signature shape, regardless of whether the arguments contain
+ * values or markers. Execution admission remains the caller's responsibility. */
+export const scanWholeGeometryMeasurement = (source: string) => {
   const open = /^(angle|pathDistance|distance)\s*\(/u.exec(source);
-  if (!open || (requiredBuiltin ? open[1] !== requiredBuiltin : open[1] === "distance")) return null;
+  if (!open) return null;
   const close = matchingDslDelimiter(source, open[0].length - 1);
   if (close !== source.length - 1) return null;
   const { args, errors } = scanCallArgs(source, { start: open[0].length, end: close });
-  const builtin = open[1] === "distance" ? "distance" : open[1] === "pathDistance" ? "pathDistance" : "angle";
+  const builtin: GeometryMeasurementBuiltin = open[1] === "distance" ? "distance" : open[1] === "pathDistance" ? "pathDistance" : "angle";
   const signatures = BUILTIN_FUNCTIONS.get(builtin)?.signatures;
   const signature = signatures?.[0];
   if (errors.length || signatures?.length !== 1 || !signature || args.length !== signature.parameters.length) return null;
@@ -32,7 +35,15 @@ export const scanMeasurementGeometryOperands = (source: string, requiredBuiltin?
     const geometryInterface = role.expectedGeometryInterface;
     operands.push({ arg, ordinal, geometryInterface });
   }
-  return operands;
+  return { builtin, operands };
+};
+
+/** Preserve existing admission policy for the legacy measurement draft
+ * callers. Both use the same whole-call signature and role facts. */
+export const scanMeasurementGeometryOperands = (source: string, requiredBuiltin?: "distance") => {
+  const call = scanWholeGeometryMeasurement(source);
+  return call && (requiredBuiltin ? call.builtin === requiredBuiltin : call.builtin !== "distance")
+    ? call.operands : null;
 };
 
 /** Project the same signature operand whether it contains a marker or a
@@ -59,4 +70,26 @@ export const scalarGeometryCallOperandSlot = (
       physicalSpan.segments.length !== 1 || !range ||
       spans.sourceMap.source.slice(range.from, range.to) !== operand.arg.value) return null;
   return { logicalSpan, physicalSpan, range, geometryInterface: operand.geometryInterface, role: "geometry" as const };
+};
+
+/** Static lexical owner of a measurement or one of its drawable operands.
+ * A Group is a namespace, not a runtime occurrence. Dynamic branches do
+ * not inherit this static proof. */
+export const isStaticMeasurementSourceOwner = (statements:readonly DslStatement[],index:number,stop?:number)=>{
+  const item=statements[index];
+  const part=item?.kind==="element"?item.extractPart:undefined;
+  const head=part&&statements[part.declarationIndex];
+  // A generated static part's synthetic enclosure is its exact authored
+  // extract/copy head, not a new lexical or runtime instance scope.
+  if(part && (head?.kind!=="extract"||head.declaration!==part.declaration||
+    item?.enclosing?.statementIndex!==part.declarationIndex||item.enclosing.branch!=="then"))return false;
+  let parent=(part?head:item)?.enclosing;
+  while(parent){
+    if(parent.branch!=="then")return false;
+    if(parent.statementIndex===stop)return true;
+    const owner=statements[parent.statementIndex];
+    if(owner?.kind!=="group"&&owner?.kind!=="example")return false;
+    parent=owner.enclosing;
+  }
+  return stop===undefined;
 };
