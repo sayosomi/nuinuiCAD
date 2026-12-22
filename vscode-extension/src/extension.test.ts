@@ -31706,7 +31706,15 @@ describe("#2570 S2a registered transformCopy slot command (contract fixture)", (
         Object.assign(editor.selection, { anchor: caret, active: caret, start: caret, end: caret, isEmpty: true });
       }
       const idle = pickListenerCount();
-      if (mode === "start stale") await writeFile(savedPath, dependency.replace("dx: size", "dx: size + 5"));
+      if (mode === "start stale") {
+        // Change the dependency after the Host captures the saved snapshot,
+        // at the actual verification boundary rather than racing its watcher.
+        const verify = host.verifySavedPickGraph.bind(host);
+        trackMock(vi.spyOn(host, "verifySavedPickGraph")).mockImplementationOnce(async (document, snapshot) => {
+          await writeFile(savedPath, dependency.replace("dx: size", "dx: size + 5"));
+          return verify(document, snapshot);
+        });
+      }
       await run();
       if (mode === "start stale") {
         await vi.waitFor(() => expect(mocks.showErrorMessage).toHaveBeenCalled());
