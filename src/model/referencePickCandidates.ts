@@ -543,7 +543,10 @@ const geometryForValueUse = (
   if (!context.target) return candidate.geometry;
   const phase = context.compiled.unassignedReferenceDraft?.rootStagePhase;
   if (phase && rootStageSlotForPick(context.compiled, context.target)?.phase === "stagePoint" &&
-      candidate.geometry.kind === "point" && entry.instancePath.length === 0 &&
+      candidate.geometry.kind === "point" && (entry.instancePath.length === 0 ||
+        (entry.origin?.kind === "moduleBody" &&
+          entry.origin.sourceDocumentId === context.compiled.moduleRuntimeContext?.rootDocumentId &&
+          entry.instancePath.length === 1 && rootStageSlotForPick(context.compiled, context.target)?.exampleInstanceIds?.includes(entry.instancePath[0]!))) &&
       phase.pointOwnerIds.has(entry.sourceStatementId)) return candidate.geometry;
   const stagePath = stageForValueUse(entry, context, context.target);
   if (!stagePath) return undefined;
