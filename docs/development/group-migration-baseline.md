@@ -134,5 +134,32 @@ serialization, not a geometric epsilon policy.
 | `place Group`, direct Module place, public origin, explicit Layer selection | Select actual evaluated drawable occurrences; origin is a separate point dependency, not part-count proof. Existing same-scope and same-instance restrictions are current spec; migration needs exact caller/public binding and geometry equivalence (#2967). |
 | Direct/inherited Style or Layer and repeated apply | Existing lexical Layer and Style namespaces are separate; nearest explicit Group and Module inheritance and per-property Style cascade must be compared against proposed source-order apply semantics. A rewrite is not safe solely because selected element names match. |
 
-No new grammar, compatibility parser, evaluation semantics or per-command
-feature migration is introduced here. No live user pattern is modified.
+The initial #2963 inventory introduced no grammar, compatibility parser or
+per-command migration. Subsequent stages preserve the baseline as a
+comparison, not as a list of desired implementation limits. No live user
+pattern is modified.
+
+### Stage 6 source operation handoff
+
+Internal canonical documents and saved graphs now retain their interpretation
+through both successful and fatal edited revisions and every private candidate
+compile. The exact named lexical path does not depend on a Group drawable.
+Registered tests exercise F2, F12/Shift+F12, spelling edits and Undo; Step
+Value at depth 0/1/5, source point conversion, completion/signature, ordinary
+namespace movement, const conversion, calculation display, cross-namespace
+Pick, occupied and draft construction Pick, parameter measurement and staged
+transform Pick. The selected-set negative controls require no edit when
+moving a drawable or converting it to a const would change wildcard membership.
+Tests use actual independent coordinates and separate saved Module instances
+where those are involved.
+
+The original public Group ceilings are explicitly retained behind the old
+interpretation until #2971. The internal interpretation admits arbitrary
+static named nesting, without changing the existing dynamic-control,
+generated occurrence, visibility, native evaluation, saved dependency or
+exact physical edit proofs. The census must still track the legacy guards for
+removal at cutover. Canvas tree, copy/reveal and interaction ownership beyond
+the Source Pick transaction are #2970; cross-stage migration and public
+compatibility are #2971. Inline/Extract Module reconstructions and their
+contract-specific edits must not be inferred safe from a namespace move;
+re-audit those independently when the final public language is available.

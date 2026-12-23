@@ -49,7 +49,7 @@ import {
   resolveSourcePublicStyleColorConst,
   resolveSourceStylePaletteReceiver,
   resolveSourceLexicalDeclaration,
-  sourceNamespaceScopeIdForDeclaration
+  sourceNamespaceScopeIdForDeclaration, lexicalReferencePathToDeclaration, sourceNamedScopePath
 } from "./sourceLexicalNamespaceIndex";
 import {
   moduleCompletionCandidates,
@@ -84,7 +84,7 @@ import {
   documentationForModuleParameterMetadata,
   type ModuleDocumentation
 } from "./moduleDocumentation";
-import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
+import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import { indexedForGroupTemplateDeclarationsAt, isMaterializedForGroupTemplate, moduleOwnerIndexOf } from "./moduleSemanticAnalysis";
 import type { BindingAnalysis } from "../scalars/bindingAnalysis";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
@@ -503,6 +503,13 @@ const sourceGeometryDeclarations = (
   const candidates: DslCompletionCandidate[] = [];
   for (const declaration of namespace.allDeclarations) {
     if (declaration.kind !== "geometry") continue;
+    if (namespace.namespaceTransition) {
+      const proof = lexicalReferencePathToDeclaration(namespace, statementIndex, declaration.statementId);
+      if (!proof) continue;
+      const name = formatDslReferencePath(proof.path);
+      candidates.push(...sourceGeometryCandidatesForDeclaration(name, declaration.statementId, declaration.statement, kind));
+      continue;
+    }
     const lookup = resolveSourceLexicalDeclaration(namespace, statementIndex, declaration.name);
     if (lookup.kind !== "resolved" || lookup.declaration.statementId !== declaration.statementId) continue;
     candidates.push(...sourceGeometryCandidatesForDeclaration(declaration.name, declaration.statementId, declaration.statement, kind));
@@ -748,6 +755,20 @@ const sourceGeometryQualifiedMembers = (
   const statement = compiled.statements[statementIndex];
   const allowMirrorGroups = statement?.kind === "element" && statement.type === "symmetricCopyLine" &&
     expectedGeometryKind === "lineReferenceList";
+  if (namespace.namespaceTransition && container.declaration.kind === "namespace") {
+    return namespace.allDeclarations.flatMap(declaration => {
+      if (declaration.kind !== "geometry") return [];
+      const suffix = sourceNamedScopePath(compiled.statements, namespace, declaration.scopeId, scopeId);
+      if (!suffix) return [];
+      const path = [...suffix, declaration.name];
+      const lookup = resolveSourceLexicalPath(namespace, statementIndex, {
+        absolute: qualifierPath.absolute, segments: [...qualifierPath.segments, ...path]
+      });
+      if (lookup.kind !== "resolved" || lookup.declaration.statementId !== declaration.statementId) return [];
+      return sourceGeometryCandidatesForDeclaration(formatDslReferencePath({absolute:false,segments:path}),
+        declaration.statementId, declaration.statement, expectedGeometryKind);
+    });
+  }
   const members = namespace.declarationsByScope.get(scopeId) ?? [];
   return members
     .filter((declaration) => declaration.kind === "geometry" || (
@@ -1549,7 +1570,7 @@ const canCompleteEmptyRootNumericInitializer = (compiled: CompiledDslDocument, p
     declaration => [declaration.statementIndex, declaration.statementId] as const
   ));
   const probe = compileDslDocument(source.slice(0, position) + " 0" + source.slice(position), {
-    sourceRevision, assignedStatementIds
+    ...sourceInterpretationFor(compiled), sourceRevision, assignedStatementIds
   });
   const proven = probe.document !== null && !probe.diagnostics.some(diagnostic => diagnostic.severity === "error");
   rootInitializerValidityProof.set(compiled, { position, proven });
@@ -1808,7 +1829,7 @@ const queryCandidates = (
           parsed.reference.property !== null || parsed.reference.occurrenceIndex !== null) return [];
       const lookup = resolveSourceLexicalPathSegments(namespace, statementIndex, parsed.reference.path, { authoredRolePath: true });
       if (lookup.lookup.kind !== "resolved" || lookup.segments[0]?.scopeId !== scope ||
-          lookup.segments.some(segment => segment.kind !== "group")) return [];
+          lookup.segments.some(segment => segment.kind !== "group" && !(namespace.namespaceTransition && segment.kind === "namespace"))) return [];
       const child = sourceNamespaceScopeIdForDeclaration(lookup.lookup.declaration);
       if (!child) return [];
       layerScope = child;
@@ -2577,6 +2598,22 @@ export const queryDslCompletion = ({ source, position, semantic, recovery: reque
     // The receiver, comma and next array member stay outside the edit.
     const endpoint = input.lineText.slice(logicalRange.to).match(/^#(?:start|end)(?![\p{L}\p{N}_#])/u);
     logicalRange.to += endpoint?.[0].length ?? 0;
+  }
+  if (compiled?.namespaceTransition && exact && context.kind === "moduleQualifiedMember" && !context.authoredModuleMember) {
+    const namespace = compiled.sourceLexicalNamespace;
+    const qualifier = namespace && resolveSourceLexicalPath(namespace, statementIndex,
+      parseDslReferenceToken(context.qualifiedInstanceName));
+    if (qualifier?.kind === "resolved" && qualifier.declaration.kind === "namespace") {
+      // A namespace member candidate may itself contain several path segments.
+      // Consume the entire existing member path, never its adjacent argument.
+      const member = parseDslSourceReferenceAt(input.lineText, logicalRange.from, input.lineText.length,
+        { rolePostfix: true, allowIncompleteProperty: true });
+      if (member.kind === "valid") {
+        logicalRange.to = Math.max(logicalRange.to, member.reference.pathRange.end);
+        if (context.expectedGeometryKind === "lineEndpointReference" &&
+            member.reference.property !== null) logicalRange.to = Math.max(logicalRange.to, member.end);
+      }
+    }
   }
   const replacementRange = input.authoring
     ? projectDslCallAuthoringRange(input.authoring, logicalRange)

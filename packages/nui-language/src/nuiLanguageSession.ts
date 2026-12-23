@@ -242,6 +242,7 @@ const completionRecoveryFor = (
 
   try {
     const reconciled = reconcileStatements({
+      namespaceTransition: state.doc.namespaceTransition,
       oldStatements: state.doc.statements,
       oldLines: state.doc.sourceLines,
       oldElementIds: state.doc.statementMap.elementIdByStatementIndex,
@@ -270,8 +271,8 @@ export class NuiLanguageSession {
   private readonly document: AutomationDocument;
   private typoSuggestionCache: TypoSuggestionCache | null = null;
 
-  constructor(sourceText: string, options?: { stagedRootScalarReferenceRoles?: true }) {
-    this.document = AutomationDocument.fromSource(sourceText, options?.stagedRootScalarReferenceRoles);
+  constructor(sourceText: string, options?: { stagedRootScalarReferenceRoles?: true; namespaceTransition?: true }) {
+    this.document = AutomationDocument.fromSource(sourceText, options?.stagedRootScalarReferenceRoles, options?.namespaceTransition);
     registerNuiLanguageSessionDocument(this, this.document);
   }
 
@@ -647,5 +648,5 @@ export class NuiLanguageSession {
 }
 
 export const createNuiLanguageSession = (
-  sourceText: string, options?: { stagedRootScalarReferenceRoles?: true }
+  sourceText: string, options?: { stagedRootScalarReferenceRoles?: true; namespaceTransition?: true }
 ): NuiLanguageSession => new NuiLanguageSession(sourceText, options);

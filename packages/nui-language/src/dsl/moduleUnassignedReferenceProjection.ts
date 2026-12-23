@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { canonicalTransformationStageIdentity } from "./moduleSegmentMoveProof";
@@ -113,7 +114,7 @@ const scalarClosureForModuleSegment = (
   let depth = 0;
   while (enclosing && enclosing.statementIndex !== owner.definitionIndex) {
     const group = authored.statements[enclosing.statementIndex];
-    if (group?.kind !== "group" || enclosing.branch !== "then" || ++depth > 2) return null;
+    if (!isStaticNamedAuthoredScope(group) || enclosing.branch !== "then" || (++depth > 2 && !authored.namespaceTransition)) return null;
     enclosing = group.enclosing;
   }
   if (!enclosing || enclosing.branch !== "then") return null;

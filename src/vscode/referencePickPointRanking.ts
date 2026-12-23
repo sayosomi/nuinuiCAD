@@ -1,5 +1,5 @@
 import {
-  parseDslReferenceToken,
+  parseDslReferenceToken, staticSourceOwnerForScope,
   resolveSourceLexicalPath,
   type SourceLexicalNamespaceIndex
 } from "@nuinuicad/nui-language";
@@ -12,6 +12,10 @@ export type ReferencePickPointRankingContext = {
 };
 
 const ordinaryScopeChain = (namespace: SourceLexicalNamespaceIndex, scopeId: string): string[] | null => {
+  if (namespace.namespaceTransition) {
+    const owner = staticSourceOwnerForScope(namespace, scopeId);
+    return owner?.boundary.kind === "root" ? [...owner.scopes.map(scope=>scope.id),owner.boundary.id] : null;
+  }
   const chain: string[] = [];
   let current: string | null = scopeId;
   while (current !== null) {

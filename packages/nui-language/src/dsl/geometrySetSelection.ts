@@ -42,6 +42,31 @@ export type GeometrySetSourcePlan = {
 const keyOf=(atom:GeometrySetSourceAtom):string =>
   JSON.stringify([atom.kind,atom.statementId,atom.kind==="publicMember"?atom.memberName:null]);
 
+/** A Source refactor is not an implicit geometry-set membership edit.
+ * Compare the compiler-owned, ordered identities and composition route,
+ * ignoring statement positions and spelling which the refactor may change. */
+export const preservesGeometrySetSelections = (
+  before: SourceLexicalNamespaceIndex | undefined,
+  after: SourceLexicalNamespaceIndex | undefined
+): boolean => {
+  const previous = before?.geometrySetPlans;
+  const next = after?.geometrySetPlans;
+  if (!previous?.size && !next?.size) return true;
+  if (!previous || !next || previous.size !== next.size) return false;
+  const key = (plan: GeometrySetSourcePlan) => JSON.stringify([
+    plan.status,
+    plan.members.map(member => [keyOf(member.atom), member.via]),
+    plan.selectors.map(selector => [selector.targetStatementId,
+      selector.publicMember ? keyOf(selector.publicMember) : null])
+  ]);
+  for (const [id, plan] of previous) {
+    const candidate = next.get(id);
+    if (!candidate || plan.status === "invalid" || candidate.status === "invalid" ||
+        key(plan) !== key(candidate)) return false;
+  }
+  return true;
+};
+
 /** Build the ordered source membership plan once from canonical declaration
  * and scope identities. No geometry is evaluated here. Runtime aggregate
  * and public-member projection must consume this plan, not reparse spelling.

@@ -31,6 +31,8 @@ import { createStatementIdentity, type StatementIdentity } from "./statementIden
 // identityを継承する。
 
 export type ReconcileInput = {
+  /** Exact Source interpretation for private semantic rename proofs. */
+  namespaceTransition?: true;
   oldStatements: readonly DslStatement[];
   /** 旧テキストの行配列(改行正規化済み)。CompiledDslDocument.sourceLines。 */
   oldLines: readonly string[];
@@ -173,6 +175,22 @@ const statementText = (statements: readonly DslStatement[], lines: readonly stri
   );
 };
 
+/** Only an exact semantic rename of this compiled source can witness a
+ * relocation with rewritten references. Used in both directions. */
+const exactSemanticRenameProduces = (
+  compiled: ReturnType<typeof compileDslDocument>, source: string, expected: string, nameFrom: number, newName: string
+): boolean => {
+  if (compiled.diagnostics.some(item => item.severity === "error")) return false;
+  const sourceRevision = compiled.spans.sourceMap.sourceRevision;
+  const rename = planDslRenameEditsResult({
+    source: { normalizedSource: source, sourceRevision },
+    semantic: { compiled, sourceRevision }
+  }, nameFrom, newName);
+  return rename.status === "ok" &&
+    [...rename.plan.edits].sort((a,b)=>b.from-a.from).reduce((text,edit)=>
+      text.slice(0,edit.from)+edit.newText+text.slice(edit.to),source)===expected;
+};
+
 export const reconcileStatements = (
   input: ReconcileInput,
   options: ReconcileOptions = {}
@@ -290,17 +308,9 @@ export const reconcileStatements = (
       // (which could change another slot, shadowed name, comment or string).
       const compiled = beforeRename ??= compileDslDocument(oldSource, {
         assignedStatementIds: oldStatementIds,
-        stagedRootScalarReferenceRoles: true
+        stagedRootScalarReferenceRoles: true, namespaceTransition: input.namespaceTransition
       });
-      if (compiled.diagnostics.some(item => item.severity === "error")) return false;
-      const sourceRevision = compiled.spans.sourceMap.sourceRevision;
-      const rename = planDslRenameEditsResult({
-        source: { normalizedSource: oldSource, sourceRevision },
-        semantic: { compiled, sourceRevision }
-      }, nameFrom, newName);
-      if (rename.status !== "ok") return false;
-      return [...rename.plan.edits].sort((a, b) => b.from - a.from).reduce((source, edit) =>
-        source.slice(0, edit.from) + edit.newText + source.slice(edit.to), oldSource) === newSource;
+      return exactSemanticRenameProduces(compiled, oldSource, newSource, nameFrom, newName);
     };
     const proposals: Array<{ oldConst: number; newConst: number; oldTable: number; newTable: number }> = [];
     for (const [newTableIndex, table] of newStatements.entries()) {
@@ -362,6 +372,55 @@ export const reconcileStatements = (
       if (!ready(oldConst, newConst) || !ready(oldTable, newTable)) continue;
       if (newResidue.has(newConst)) match(oldConst, newConst, 2);
       if (newResidue.has(newTable)) match(oldTable, newTable, 2);
+    }
+  }
+  // Reverse the exact direct-export backing relocation during an Undo in
+  // the transition interpretation. The same semantic command must reproduce
+  // every prior byte. A coincidental same name or moved declaration alone is
+  // never identity evidence; no persistent text-to-ID guess is needed.
+  if (input.namespaceTransition && newStatements.some((statement,index) =>
+      statement.kind === "typedDeclaration" && statement.directModuleExportConst && newResidue.has(index))) {
+    const priorText = oldLines.join("\n"), restoredText = newLines.join("\n");
+    let restored: ReturnType<typeof compileDslDocument> | undefined;
+    const proposals: Array<{ oldConst: number; newConst: number; oldTable: number; newTable: number }> = [];
+    for (const [newConst, direct] of newStatements.entries()) {
+      if (direct.kind !== "typedDeclaration" || !direct.directModuleExportConst ||
+          !direct.namePhysicalSpan || !newResidue.has(newConst) || !direct.enclosing) continue;
+      const oldOwner = oldBlockByNewBlock.get(direct.enclosing.statementIndex);
+      if (oldOwner === undefined || oldStatements[oldOwner]?.kind !== "moduleDefinition") continue;
+      const oldTables = oldStatements.flatMap((statement,index) => statement.kind === "moduleExportBlock" &&
+        statement.enclosing?.statementIndex === oldOwner ? [{statement,index}] : []);
+      const newTables = newStatements.flatMap((statement,index) => statement.kind === "moduleExportBlock" &&
+        statement.enclosing?.statementIndex === direct.enclosing!.statementIndex ? [{statement,index}] : []);
+      if (oldTables.length !== 1 || newTables.length !== 1) continue;
+      const {statement:oldTable,index:oldTableIndex} = oldTables[0]!;
+      const {index:newTableIndex} = newTables[0]!;
+      const mappings = oldTable.entries.filter(entry=>entry.name === direct.name && !entry.shorthand &&
+        !entry.directConstSpan && !entry.layerKeywordSpan && entry.targetSegments.length === 1);
+      if (mappings.length !== 1) continue;
+      const backingName = mappings[0]!.targetSegments[0]!.name;
+      const oldMatches = oldStatements.flatMap((statement,index)=>statement.kind === "typedDeclaration" &&
+        !statement.directModuleExportConst && !statement.exported && statement.name === backingName &&
+        statement.enclosing?.statementIndex === oldOwner && statement.endLine + 1 === oldTable.line &&
+        oldResidue.has(index) ? [index] : []);
+      if (oldMatches.length !== 1 || backingName === direct.name) continue;
+      const compiled = restored ??= compileDslDocument(restoredText, {
+        stagedRootScalarReferenceRoles:true, namespaceTransition:input.namespaceTransition,
+        assignedStatementIds:new Map(newStatements.map((_,index)=>[index,`inverse-backing:${index}`]))
+      });
+      const nameAt = direct.namePhysicalSpan.segments[0]?.from;
+      if (nameAt === undefined || !exactSemanticRenameProduces(compiled,restoredText,priorText,nameAt,backingName)) continue;
+      proposals.push({oldConst:oldMatches[0]!,newConst,oldTable:oldTableIndex,newTable:newTableIndex});
+    }
+    for (const proposal of proposals) {
+      const {oldConst,newConst,oldTable,newTable}=proposal;
+      if(proposals.filter(candidate=>candidate.oldConst===oldConst||candidate.newConst===newConst||
+          candidate.oldTable===oldTable||candidate.newTable===newTable).length!==1)continue;
+      const ready=(before:number,after:number)=>
+        oldResidue.has(before)&&newResidue.has(after)||assignedIds.get(after)===oldStatementIds.get(before);
+      if(!ready(oldConst,newConst)||!ready(oldTable,newTable))continue;
+      if(newResidue.has(newConst))match(oldConst,newConst,2);
+      if(newResidue.has(newTable))match(oldTable,newTable,2);
     }
   }
   // ==== スコープキー(親の対応が変わるまでのみ再利用) ====

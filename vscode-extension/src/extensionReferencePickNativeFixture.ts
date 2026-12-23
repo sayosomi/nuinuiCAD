@@ -44,10 +44,10 @@ export const setupNative = async <R>(raw: string, key: string | number, value: s
     waitForPickRetirement: (idleListenerCount: number) => Promise<void>;
     undo: () => Promise<unknown>;
   }) => Promise<R>, existingDirectory?: string, rootOnDisk?: string, savedLibrary = library,
-  prepareSavedDependencies?: (dir: string) => Promise<void>) => {
+  prepareSavedDependencies?: (dir: string) => Promise<void>, options?: { namespaceTransition?: true }) => {
     const dir = existingDirectory ?? realpathSync(await mkdtemp(join(tmpdir(), "nui-2570-s2a-")));
     const root = rootOnDisk ?? join(dir, "root.nui"), lib = join(dir, "lib.nui");
-    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true });
+    const registry = createOpenDocumentAnalysisRegistry({ stagedRootScalarReferenceRoles: true, namespaceTransition: options?.namespaceTransition });
     const host = createVscodeModuleMultiDocumentHost(registry, true);
     const rust = createRustStdioParityClient(process.cwd(), { prebuiltBinaryPath: inject("rustStdioParityBinaryPath" as never) as unknown as string });
     let panel: TestPanel | undefined;

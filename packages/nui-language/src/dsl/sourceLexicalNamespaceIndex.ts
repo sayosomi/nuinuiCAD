@@ -14,7 +14,7 @@ import type { DslDiagnostic, DslSpan, DslStatement } from "./dslTypes";
 import type { DslPhysicalSpan } from "./logicalStatementSourceMap";
 import { analyzeRecordSemantics, type RecordSemanticAnalysis, type RecordSemanticAnalysisInput } from "./recordSemanticAnalysis";
 import { analyzeGeometryArraySemantics, type GeometryArraySemanticAnalysis, type GeometryArraySemanticAnalysisInput } from "./geometryArraySemanticAnalysis";
-import { scopeChain, type IncludeStatement, type LexicalScopeIndex, type ScopeId } from "../scalars/lexicalScopeIndex";
+import { scopeChain, type IncludeStatement, type LexicalScope, type LexicalScopeIndex, type ScopeId } from "../scalars/lexicalScopeIndex";
 import { getBuiltinConstantDefinition } from "../scalars/builtinConstants";
 import { dslRequiredValueTypeOf, isDslArrayValueType, isDslGeometryValueType, nominalRecordTypeOfDslValueType, scalarTypeOfDslValueType } from "./dslValueTypes";
 
@@ -1041,6 +1041,52 @@ export const sourceModuleBodyGeometryScope = (
  * resolved by the preceding segment. Import aliases use this same first-step
  * lexical rule and delegate only their public member lookup through the
  * optional external namespace resolver. */
+/** Named lexical path from an exact scope to its proved ancestor. No
+ * runtime container lookup, and no fixed number of intermediate scopes. */
+export const sourceNamedScopePath = (
+  statements: readonly DslStatement[], namespace: SourceLexicalNamespaceIndex,
+  scopeId: ScopeId | undefined, boundary = namespace.scopeIndex.rootScopeId, includeNamedExtract = true
+): string[] | null => {
+  const names: string[] = [];
+  const index = namespace.scopeIndex;
+  while (scopeId !== boundary) {
+    const scope = scopeId === undefined ? undefined : index.scopes.get(scopeId);
+    const pureNamespace = namespace.namespaceTransition && scope?.kind === "namespace";
+    if ((!pureNamespace && scope?.kind !== "group" && (!includeNamedExtract || scope?.kind !== "extract")) ||
+        !scope || scope.openingStatementIndex === null || scope.parentId === null) return null;
+    const opener = statements[scope.openingStatementIndex];
+    if ((opener?.kind !== "group" && opener?.kind !== "extract" && !(pureNamespace && opener?.kind === "namespace")) || !opener?.name) return null;
+    names.push(opener.name);
+    scopeId = scope.parentId;
+  }
+  return names.reverse();
+};
+
+/** Exact static lexical owner for source operations. Named namespace depth
+ * is arbitrary; dynamic branch/iteration/layout/part scopes are deliberately
+ * not interchangeable with static ownership. The consumer applies its own
+ * operation safety policy to the returned owner, never a runtime parent ID. */
+export const staticSourceOwnerForScope = (
+  index: Pick<SourceLexicalNamespaceIndex, "scopeIndex" | "namespaceTransition">,
+  start: ScopeId | undefined, spendWork?: (units: number) => boolean
+): { boundary: LexicalScope; scopes: readonly LexicalScope[] } | null => {
+  if (!start) return null;
+  const scopes: LexicalScope[] = [];
+  for (const id of scopeChain(index.scopeIndex, start, spendWork)) {
+    const scope = index.scopeIndex.scopes.get(id);
+    if (!scope) return null;
+    if (scope.kind === "root" || scope.kind === "module" || scope.kind === "example") return { boundary: scope, scopes };
+    if (scope.kind !== "group" && !(index.namespaceTransition && scope.kind === "namespace")) return null;
+    scopes.push(scope);
+  }
+  return null;
+};
+
+export const staticSourceOwnerForStatement = (
+  index: SourceLexicalNamespaceIndex, statementIndex: number, spendWork?: (units: number) => boolean
+): { boundary: LexicalScope; scopes: readonly LexicalScope[] } | null =>
+  staticSourceOwnerForScope(index, index.scopeIndex.scopeOfStatement.get(statementIndex), spendWork);
+
 /** Absolute lookup's lexical root, not a runtime instance or container. */
 export const sourceAbsoluteRootScope = (
   index: Pick<SourceLexicalNamespaceIndex, "scopeIndex" | "namespaceTransition">,

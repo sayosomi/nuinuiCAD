@@ -1,7 +1,7 @@
 import { sourceDeclarationsInNamespace } from "./sourceLexicalNamespaceIndex";
 import { moduleExportShorthandSlotAt, moduleSemanticTargetKey, moduleShorthandParameterTargetAt } from "./moduleSemanticEditor";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
-import { compileDslDocument, type CompiledDslDocument } from "./dslDocument";
+import { compileDslDocument, sourceInterpretationFor, type CompiledDslDocument } from "./dslDocument";
 import {
   createDslSemanticOccurrenceIndex,
   dslSemanticIdentityKey,
@@ -437,7 +437,7 @@ const projectModuleElementRenameEdits = (
   const after = compiled.moduleRuntimeContext
     ? compileSourceSemanticRenameCandidate(candidateSource, compiled)
     : compileDslDocument(candidateSource, {
-        stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
+        ...sourceInterpretationFor(compiled),
         sourceRevision: nextSourceRevision,
         assignedElementIds: beforeStatementMap.elementIdByStatementIndex,
         assignedStatementIds: beforeStatementMap.statementIdByStatementIndex
@@ -532,7 +532,7 @@ const projectElementSemanticRenameEdits = (
     sourceText
   );
   const after = compileDslDocument(candidateSource, {
-    stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
+    ...sourceInterpretationFor(compiled),
     assignedElementIds: beforeStatementMap.elementIdByStatementIndex,
     assignedStatementIds: beforeStatementMap.statementIdByStatementIndex
   });
@@ -577,6 +577,7 @@ const projectSourceRenameEdits = (
   const declaration = compiled.sourceLexicalNamespace?.allDeclarations.find(
     (candidate) => candidate.statementId === statementId && (
       candidate.kind === "extract" ||
+      (compiled.namespaceTransition && (candidate.kind === "namespace" || candidate.kind === "geometrySet")) ||
       candidate.kind === "layer" ||
       candidate.kind === "layout" ||
       candidate.kind === "print" ||
@@ -617,7 +618,7 @@ const projectSourceRenameEdits = (
   const after = compiled.moduleRuntimeContext
     ? compileSourceSemanticRenameCandidate(candidateSource, compiled)
     : compileDslDocument(candidateSource, {
-        stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
+        ...sourceInterpretationFor(compiled),
         sourceRevision: nextSourceRevision,
         assignedElementIds: beforeStatementMap.elementIdByStatementIndex,
         assignedStatementIds: beforeStatementMap.statementIdByStatementIndex
@@ -711,7 +712,7 @@ const projectValueForBinderRenameEdits = (
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
   const after = compileDslDocument(candidateSource, {
-    stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
+    ...sourceInterpretationFor(compiled),
     assignedElementIds: compiled.statementMap.elementIdByStatementIndex,
     assignedStatementIds: compiled.statementMap.statementIdByStatementIndex
   });
@@ -775,7 +776,7 @@ const projectCarryRenameEdits = (
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
   const after = compileDslDocument(candidateSource, {
-    stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
+    ...sourceInterpretationFor(compiled),
     assignedElementIds: compiled.statementMap.elementIdByStatementIndex,
     assignedStatementIds: compiled.statementMap.statementIdByStatementIndex
   });
@@ -869,7 +870,7 @@ const projectTransformationStageRenameEdits = (
     .sort((left, right) => right.from - left.from || right.to - left.to)
     .reduce((source, edit) => `${source.slice(0, edit.from)}${edit.newText}${source.slice(edit.to)}`, sourceText);
   const after = compileDslDocument(candidateSource, {
-    stagedRootScalarReferenceRoles: (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
+    ...sourceInterpretationFor(compiled),
     assignedElementIds: compiled.statementMap?.elementIdByStatementIndex,
     assignedStatementIds: compiled.statementMap?.statementIdByStatementIndex
   });

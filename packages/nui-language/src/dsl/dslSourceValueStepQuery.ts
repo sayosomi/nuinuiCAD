@@ -19,7 +19,7 @@ import {
 import { authoredNumericLiteralParts, scanDslNumericLiteralMetadata } from "./dslNumericLiteralMetadata";
 import type { DslNumericLiteralOptions } from "./dslNumericTypeOptions";
 import type { DslSpan, DslStatement } from "./dslTypes";
-import { resolveSourceLexicalDeclaration } from "./sourceLexicalNamespaceIndex";
+import { resolveSourceLexicalDeclaration, staticSourceOwnerForStatement } from "./sourceLexicalNamespaceIndex";
 import { dslRequiredValueTypeOf, type DslRequiredValueType } from "./dslValueTypes";
 import { parseGeometryArrayExpression } from "./geometryArrayExpression";
 import {
@@ -220,6 +220,11 @@ export const queryDslSourceValueStep = ({
 };
 
 const authoredDrawableModuleScope = (compiled: CompiledDslDocument, statement: DslStatement, index: number) => {
+  if (compiled.namespaceTransition && compiled.sourceLexicalNamespace) {
+    const owner = staticSourceOwnerForStatement(compiled.sourceLexicalNamespace, index);
+    if (owner?.boundary.kind !== "module" || owner.boundary.openingStatementIndex === null) return null;
+    return { moduleIndex: owner.boundary.openingStatementIndex, groupDepth: owner.scopes.length };
+  }
   let groupDepth = 0;
   for (let enclosing = statement.enclosing, child = index; enclosing;) {
     if (enclosing.branch !== "then" || enclosing.statementIndex >= child) return null;
@@ -236,6 +241,9 @@ const authoredDrawableModuleScope = (compiled: CompiledDslDocument, statement: D
 const isSupportedExtractAuthoringScope = (
   compiled: CompiledDslDocument, statement: Extract<DslStatement, { kind: "extract" }>
 ): boolean => {
+  if (compiled.namespaceTransition && compiled.sourceLexicalNamespace) {
+    return staticSourceOwnerForStatement(compiled.sourceLexicalNamespace, compiled.statements.indexOf(statement)) !== null;
+  }
   const edge = statement.enclosing;
   if (!edge) return true;
   if (edge.branch !== "then") return false;
@@ -707,11 +715,11 @@ export const queryDslSourceValueStepIntent = (
             return [{ attribute, choices: anchorChoices, prefix: "@" }];
           }
 
-          // This offset choice is available through at most two static Group
-          // hops. Keep the existing admission rules for other parameters.
+          // Legacy public admission remains bounded until cutover. The
+          // internal mode uses the same exact Module owner at any static lexical depth.
           const definition = offsetLineSideParameterDefinition;
           const choices: readonly string[] = definition.choiceOptions;
-          return spec.elementType === "offsetLine" && statement.name && groupDepth <= 2 &&
+          return spec.elementType === "offsetLine" && statement.name && (compiled.namespaceTransition || groupDepth <= 2) &&
             key === definition.key && token.startsWith("@") && choices.includes(token.slice(1))
             ? [{ attribute, choices, prefix: "@" }]
             : [];

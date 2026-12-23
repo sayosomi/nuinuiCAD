@@ -12,6 +12,12 @@ import {
   type DocumentSourceIdentity
 } from "../document/multiDocumentPrimitives";
 
+/** A namespace is a named source owner, not a runtime Group. The parser
+ * only publishes namespace statements under the transition interpretation. */
+export const isStaticNamedAuthoredScope = (statement: DslStatement | undefined):
+  statement is Extract<DslStatement, {kind: "group" | "namespace"}> =>
+  statement?.kind === "group" || statement?.kind === "namespace";
+
 /** The lexical publishing scope shared by ordinary and generated authored slots. */
 export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[], statement: DslStatement,allowStableControl=false) => {
   let enclosing = statement.enclosing;
@@ -21,7 +27,7 @@ export const authoredReferenceSlotOwnerFor = (statements: readonly DslStatement[
       return { kind: "module" as const, definitionIndex: enclosing.statementIndex };
     }
     if (owner?.kind === "example" && !owner.enclosing) return { kind: "example" as const, exampleIndex: enclosing.statementIndex };
-    if (owner?.kind !== "group" && !(allowStableControl&&owner?.kind==="element"&&(owner.type==="conditionalGroup"||owner.type==="forGroup"))) return null;
+    if (!isStaticNamedAuthoredScope(owner) && !(allowStableControl&&owner?.kind==="element"&&(owner.type==="conditionalGroup"||owner.type==="forGroup"))) return null;
     enclosing = owner.enclosing;
   }
   return { kind: "file" as const };

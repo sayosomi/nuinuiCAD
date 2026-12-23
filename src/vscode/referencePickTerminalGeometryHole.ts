@@ -1,5 +1,5 @@
 import {
-  compileDslDocument,
+  compileDslDocument, sourceInterpretationFor,
   logicalOffsetToPhysical,
   referencePickStatementIdentityAt,
   type CompiledDslDocument,
@@ -66,7 +66,7 @@ export const localTerminalGeometryCompletionIsValid = (
       compiled.statements.some(statement => statement.kind === "import")) return false;
   const completed = compileDslDocument(
     source.normalizedSource.slice(0, target.range.from) + replacement + source.normalizedSource.slice(target.range.to),
-    { sourceRevision: source.sourceRevision + 1, stagedRootScalarReferenceRoles: compiled.stagedRootScalarReferenceRoles }
+    { ...sourceInterpretationFor(compiled), sourceRevision: source.sourceRevision + 1 }
   );
   const owner = completed.sourceElementsByStatementIndex.get(target.sourceAnchor.statementIndex);
   if (!completed.document || owner?.type !== "lineTangentOffsetPoint" ||

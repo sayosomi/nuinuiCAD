@@ -1,3 +1,4 @@
+import { preservesGeometrySetSelections } from "./geometrySetSelection";
 import { proveModuleOnLineConstBindings } from "./moduleOnLineConstProof";
 import { classifyDslAuthoredStatementCaret } from "./dslCaretTarget";
 import { DEFAULT_SOURCE_LAYER_ID, resolveSourceStyleDeclaration } from "./sourceLexicalNamespaceIndex";
@@ -5,7 +6,7 @@ import { compileSourceSemanticRenameCandidate } from "../document/sourceSemantic
 import { geometryValueOccurrenceKey } from "../model/geometryValueOccurrence";
 import type { OutputLayerSelector } from "../model/cadDocumentTypes";
 import type { TypedDependencyEdge, TypedDependencyEndpoint } from "../scalars/typedDependencyGraph";
-import { compileDslDocument } from "./dslDocument";
+import { compileDslDocument, sourceInterpretationFor } from "./dslDocument";
 import type { LastGoodDslDocument } from "../document/canonicalDocument";
 import type { DslDiagnostic, DslStatement } from "./dslTypes";
 import { exactPhysicalSpan } from "./dslDiagnosticSpan";
@@ -792,7 +793,7 @@ export const verifyGeometryConstConversionSemantics = (
     : compileDslDocument(proposedSource, {
         assignedStatementIds: ids,
         sourceRevision: revision,
-        stagedRootScalarReferenceRoles: compiled.stagedRootScalarReferenceRoles
+        ...sourceInterpretationFor(compiled)
       });
   if (!exactDocument(after) || after.spans.sourceMap.sourceRevision !== revision ||
       after.spans.sourceMap.source !== proposedSource ||
@@ -808,6 +809,7 @@ export const verifyGeometryConstConversionSemantics = (
   const reject = rejected("semantic-proof-failed");
   if (!preservesSavedGraph(compiled, after)) return reject;
   if (!preservesOutputOwners(compiled, after, edit)) return reject;
+  if (!preservesGeometrySetSelections(compiled.sourceLexicalNamespace, after.sourceLexicalNamespace)) return reject;
   if (!preservesStyleSelectors(compiled, after, edit)) return reject;
   const index = edit.statementIndex;
   if (direction === "to-const" && !compiled.statementMap.elementIdByStatementIndex.has(index)) {

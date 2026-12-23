@@ -138,6 +138,7 @@ export const assertReconcileSane = (
 
   const prevDoc = prevCompiled.document;
   const result = reconcileStatements({
+    namespaceTransition: prevCompiled.namespaceTransition,
     oldStatements: prevCompiled.statements,
     oldLines: prevCompiled.sourceLines,
     oldElementIds: prevCompiled.statementMap.elementIdByStatementIndex,

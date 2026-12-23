@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "@nuinuicad/nui-language";
 import type { OpenDocumentAnalysisRegistry } from "./openDocumentAnalysisRegistry";
 import { knotIdsForRevision, untouchedBezierKnotIdsForCandidate } from "@nuinuicad/nui-language/document";
 import { compileDslDocument, scanWholeGeometryMeasurement } from "@nuinuicad/nui-language";
@@ -108,6 +109,7 @@ const moduleRootCompilationFor = (
   const compiled = compileDslDocument(graph.rootSource.normalizedSource, {
     assignedIntermediateIds: counterfactualIds ?? knots?.ids,
     preparsed: rootNode.artifact.parsed,
+    namespaceTransition: rootNode.artifact.parsed.namespaceTransition,
     sourceRevision: graph.rootSource.sourceRevision,
     stagedRootScalarReferenceRoles,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex,
@@ -209,6 +211,7 @@ const completionModuleRootCompile = (stagedRootScalarReferenceRoles?: true): Vsc
 
   const compiled = compileDslDocument(source.normalizedSource, {
     preparsed: rootNode.artifact.parsed,
+    namespaceTransition: rootNode.artifact.parsed.namespaceTransition,
     sourceRevision: source.sourceRevision,
     stagedRootScalarReferenceRoles,
     assignedStatementIds: rootNode.artifact.statementIdByStatementIndex
@@ -363,8 +366,8 @@ export const projectVscodeModuleDiagnostics = (
   const slot = roots?.[1].length === 1 ? roots[1][0] : undefined;
   let authored = owner?.enclosing;
   let depth = 0;
-  while (authored && compiled?.statements[authored.statementIndex]?.kind === "group" &&
-      authored.branch === "then" && depth < 3) {
+  while (authored && isStaticNamedAuthoredScope(compiled?.statements[authored.statementIndex]) &&
+      authored.branch === "then" && (depth < 3 || compiled?.namespaceTransition)) {
     depth++;
     authored = compiled?.statements[authored.statementIndex]?.enclosing;
   }

@@ -108,10 +108,11 @@ export const compileCanonicalText = (
       : current.doc.statementMap.sourceRevision);
   const revision = currentRevision + (current.sourceText === sourceText ? 0 : 1);
   const normalizedSource = sourceText.replace(/\r\n/g, "\n");
-  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: revision }, stagedRootScalarReferenceRoles);
+  const parsed = parseDslSnapshot({ normalizedSource, sourceRevision: revision }, stagedRootScalarReferenceRoles, current.doc.namespaceTransition);
   const createdElementIds = [...(options.createdElementIds ?? [])];
   const reconciliationBase = errorRecoveryReconciliationBase.get(current.doc) ?? current.doc;
   const reconciled = reconcileStatements({
+    namespaceTransition: reconciliationBase.namespaceTransition,
     oldStatements: reconciliationBase.statements,
     oldLines: reconciliationBase.sourceLines,
     oldElementIds: reconciliationBase.statementMap.elementIdByStatementIndex,
@@ -127,6 +128,7 @@ export const compileCanonicalText = (
     // For additions relative to that base, preserve any unclaimed identity
     // inherited by the same reconciler from the live compiled document.
     const live = reconcileStatements({
+      namespaceTransition: current.doc.namespaceTransition,
       oldStatements: current.doc.statements,
       oldLines: current.doc.sourceLines,
       oldElementIds: current.doc.statementMap.elementIdByStatementIndex,
@@ -151,6 +153,7 @@ export const compileCanonicalText = (
     assignedElementIds: reconciled.assignedIds,
     assignedStatementIds: reconciled.assignedIds,
     preparsed: parsed,
+    namespaceTransition: parsed.namespaceTransition,
     sourceRevision: revision,
     stagedRootScalarReferenceRoles
   });
@@ -194,10 +197,11 @@ const compileZippedModelText = (
   afterDocument: DslDocumentData,
   sourceRevision = 0,
   previous?: LastGoodDslDocument,
-  stagedRootScalarReferenceRoles?: true
+  stagedRootScalarReferenceRoles?: true,
+  namespaceTransition = previous?.namespaceTransition
 ): { ok: true; doc: LastGoodDslDocument } | { ok: false; reason: string } => {
   const sourceText = normalizedText(text);
-  const parsed = parseDslSnapshot({ normalizedSource: sourceText.replace(/\r\n/g, "\n"), sourceRevision }, stagedRootScalarReferenceRoles);
+  const parsed = parseDslSnapshot({ normalizedSource: sourceText.replace(/\r\n/g, "\n"), sourceRevision }, stagedRootScalarReferenceRoles, namespaceTransition);
   // Same missing-attribute-value carve-out as dslDocument.ts/dslCompiler.ts:
   // this model-diff recompile path must stay consistent with the line-splice
   // path (compileCanonicalText), || a document containing an intentionally-
@@ -215,6 +219,7 @@ const compileZippedModelText = (
   // remain reconciler-owned && are never synthesized from the source text.
   const assignedStatementIds = previous
     ? reconcileStatements({
+        namespaceTransition: previous.namespaceTransition,
         oldStatements: previous.statements,
         oldLines: previous.sourceLines,
         oldElementIds: previous.statementMap.elementIdByStatementIndex,
@@ -233,6 +238,7 @@ const compileZippedModelText = (
     assignedElementIds,
     assignedStatementIds,
     preparsed: parsed,
+    namespaceTransition: parsed.namespaceTransition,
     sourceRevision,
     stagedRootScalarReferenceRoles
   });
@@ -419,12 +425,13 @@ export const commitLineSplicePatch = (
 export const regenerateCanonicalFromModel = (
   document: DslDocumentData,
   majorVersion: DslMajorVersion,
-  _stagedRootScalarReferenceRoles?: true
+  _stagedRootScalarReferenceRoles?: true,
+  namespaceTransition?: true
 ): CanonicalDocumentValue => {
   void _stagedRootScalarReferenceRoles;
   assertDslLayerVisibilityRegenerable(document);
   const sourceText = serializeDocumentToDsl(document, majorVersion, { stagedAuthoredEndpoints: true });
-  const compiled = compileZippedModelText(sourceText, document, 0, undefined, true);
+  const compiled = compileZippedModelText(sourceText, document, 0, undefined, true, namespaceTransition);
   if (!compiled.ok) throw new Error(compiled.reason);
   return {
     sourceText,
@@ -447,9 +454,9 @@ const emptyFileSnapshot = (): DslDocumentData => ({
 });
 
 export const compileFreshCanonicalText = (
-  sourceText: string, stagedRootScalarReferenceRoles: true = true
+  sourceText: string, stagedRootScalarReferenceRoles: true = true, namespaceTransition?: true
 ): TextCompileResult => {
-  const baseline = regenerateCanonicalFromModel(emptyFileSnapshot(), NEW_DOCUMENT_DSL_MAJOR_VERSION, stagedRootScalarReferenceRoles);
+  const baseline = regenerateCanonicalFromModel(emptyFileSnapshot(), NEW_DOCUMENT_DSL_MAJOR_VERSION, stagedRootScalarReferenceRoles, namespaceTransition);
   return compileCanonicalText(baseline, sourceText);
 };
 
@@ -464,7 +471,7 @@ export const compileFormalOutputFor = (current: CompiledDslDocument): CompiledDs
   const result = compileDslDocument(source, {
     sourceRevision,
     sourcePurpose: "formal-output",
-    namespaceTransition: current.sourceLexicalNamespace?.namespaceTransition,
+    namespaceTransition: current.namespaceTransition,
     stagedRootScalarReferenceRoles: (current.moduleSemanticAnalysis ?? current.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles,
     assignedStatementIds: current.statementMap?.statementIdByStatementIndex,
     assignedIntermediateIds: new Map([...current.sourceElementsByStatementIndex].flatMap(([index, element]) =>

@@ -1,3 +1,4 @@
+import { isStaticNamedAuthoredScope } from "./sourceOwnership";
 import { compileGeometrySetEffectiveAttributes } from "./geometrySetEffectiveAttributes";
 import { geometrySetPublicMemberDiagnostics } from "./geometrySetRuntimeSelection";
 import { readableRecordFields } from "./recordSemanticAnalysis";
@@ -282,6 +283,8 @@ export type StatementMap = {
 };
 
 export type CompiledDslDocument = {
+  /** Interpretation of this exact Source, even when semantic analysis is unavailable. */
+  namespaceTransition?: true;
   /** Parser mode of this exact Source, even when diagnostics prevent semantic analysis. */
   stagedRootScalarReferenceRoles?: true;
   document: DslDocumentData | null;
@@ -1199,13 +1202,32 @@ const sourceElementsFor = (compiled: {
 export const compileDslDocument = (
   source: string,
   options: CompileDslDocumentOptions = {}
-): CompiledDslDocument => compileDslDocumentInternal(source, options);
+): CompiledDslDocument => {
+  return compileDslDocumentInternal(source, options);
+};
+
+/** All source edit/candidate consumers retain the originating interpretation. */
+export const sourceInterpretationFor = (compiled: CompiledDslDocument) => ({
+  namespaceTransition: compiled.namespaceTransition,
+  stagedRootScalarReferenceRoles: compiled.stagedRootScalarReferenceRoles ??
+    (compiled.moduleSemanticAnalysis ?? compiled.sourceSemanticAnalysis)?.stagedRootScalarReferenceRoles
+});
 
 const compileDslDocumentInternal = (
   source: string,
   options: CompileDslDocumentOptions,
   unassignedGraphBindingOnly = false,
   preferLegacyDocumentMeasurement = false
+): CompiledDslDocument => {
+  const compiled = compileDslDocumentCore(source, options, unassignedGraphBindingOnly, preferLegacyDocumentMeasurement);
+  return options.namespaceTransition ? { ...compiled, namespaceTransition: true } : compiled;
+};
+
+const compileDslDocumentCore = (
+  source: string,
+  options: CompileDslDocumentOptions,
+  unassignedGraphBindingOnly: boolean,
+  preferLegacyDocumentMeasurement: boolean
 ): CompiledDslDocument => {
   options = { ...options, stagedRootScalarReferenceRoles: true,
     ...(options.moduleRuntimeContext?.graph.rootPurpose==="formal-output"?{sourcePurpose:"formal-output" as const}:{}) };
@@ -1328,7 +1350,7 @@ const compileDslDocumentInternal = (
         call.slots.some(slot=>slot.source===UNASSIGNED_GEOMETRY_REFERENCE_TOKEN))) return false;
     for (let parent = item.enclosing; parent;) {
       const owner = authored.statements[parent.statementIndex];
-      if (parent.branch !== "then" || owner?.kind !== "group") return false;
+      if (parent.branch !== "then" || !isStaticNamedAuthoredScope(owner)) return false;
       parent = owner.enclosing;
     }
     return true;
