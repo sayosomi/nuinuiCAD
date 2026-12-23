@@ -206,8 +206,15 @@ describe("Issue #1697 Reference Pick source cutover", () => {
       references: [],
       allowedCandidateReferences,
       numericProperty: { reference: { base: "CD" }, property: "length" },
-      allowedNumericCandidates
+      allowedNumericCandidates,
+      requiresGraphDraftValidation: true
     });
+    expect(planVscodeReferencePickSourceEdit({
+      source: { normalizedSource: source, sourceRevision: REVISION },
+      compiled, normalizedSourceOffset, targetProof: proof, references: [],
+      allowedCandidateReferences, numericProperty: { reference: { base: "CD" }, property: "length" },
+      allowedNumericCandidates
+    })).toBeNull(); // A captured candidate alone no longer authorizes a numeric Source write.
     expect(plan).toMatchObject({
       range: expectedRange,
       replacement: "CD#length",
@@ -225,7 +232,8 @@ describe("Issue #1697 Reference Pick source cutover", () => {
       references: [],
       allowedCandidateReferences,
       numericProperty: { reference: { base: "Forged" }, property: "length" },
-      allowedNumericCandidates
+      allowedNumericCandidates,
+      requiresGraphDraftValidation: true
     })).toBeNull();
 
     const staleSource = source.replace("AB#length", "CD#length");
@@ -237,7 +245,8 @@ describe("Issue #1697 Reference Pick source cutover", () => {
       references: [],
       allowedCandidateReferences,
       numericProperty: { reference: { base: "AB" }, property: "length" },
-      allowedNumericCandidates
+      allowedNumericCandidates,
+      requiresGraphDraftValidation: true
     })).toBeNull();
   });
 

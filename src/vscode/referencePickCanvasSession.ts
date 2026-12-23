@@ -4,7 +4,6 @@ import { measurementExecutionReceiptFor, measurementReplacementProposals, measur
 import { prepareRustEvaluation } from "../geometry/rustEvaluationRunner";
 import { buildEvaluationOptions } from "../geometry/productionEvaluationContext";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { indexSharedTextAnchorOccurrences, sharedTextAnchorPointOwner, sharedTextAnchorPointsAreDrawable } from "./referencePickSharedTextAnchor";
 import { candidateReferenceForSeed } from "./referencePickSeedIdentity";
 import { hasInvalidClosedExamplePickArgument, ordinaryScopedPickOwnerForReference, rootStageSlotForPick, referencePickDraftExecutionFor, referencePickDraftExampleOccurrenceMatches } from "./referencePickDraftExecution";
 import { localTerminalGeometryCompletionIsValid, proveTerminalTangentLineHole, type TerminalGeometryHoleParserEvidence } from "./referencePickTerminalGeometryHole";
@@ -710,29 +709,10 @@ export const startVscodeReferencePickCanvasSession = ({
   const moduleMeasurementPointOwners = moduleAnglePointOwners ??
     (bezierAngleDraft?.proof.ownerStatementId === candidateTarget.sourceAnchor.statementId
       ? bezierAngleDraft.pointOwnerIds : undefined);
-  const sharedText = exactMarkedSlot?.sharedModuleTextAnchor;
-  const sharedTextCalls = sharedText ? exactMarkedSlot.exampleInstanceIds : undefined;
-  const sharedTextOccurrences = sharedTextCalls && graphDraft ? indexSharedTextAnchorOccurrences(graphDraft, sharedTextCalls) : null;
-  const sharedTextCandidates = new Map<string, ReadonlySet<string> | null>();
   let candidates = referencePickCandidates({ compiled: candidateCompiled, evaluation: candidateEvaluation,
     target: candidateTarget, excludeCyclicSourceReferences: true, stagedAuthoredMembers: authoredRoles })
     .filter(temporaryTarget ? temporaryExtractCandidateFilter(candidateCompiled, candidateTarget) : () => true)
     .flatMap(candidate => {
-      if (sharedText) {
-        if (!sharedTextOccurrences) return [];
-        const options = candidate.options.filter(option => {
-          const ref = option.reference;
-          if (option.kind !== "point" || ref.pointKey !== undefined || ref.occurrenceIndex !== undefined || ref.authoredMember) return false;
-          if (!sharedTextCandidates.has(ref.base)) {
-            const owner = sharedTextAnchorPointOwner(compiled, target, ref.base);
-            const ids = owner && sharedTextOccurrences(owner);
-            sharedTextCandidates.set(ref.base, ids && sharedTextAnchorPointsAreDrawable(ids, candidateEvaluation)
-              ? new Set(ids.values()) : null);
-          }
-          return sharedTextCandidates.get(ref.base)?.has(candidate.elementId) === true;
-        });
-        return options.length ? [{ ...candidate, options }] : [];
-      }
       if (phaseOwners) {
         const index = compiled.statementMap?.byElementId.get(candidate.elementId)?.statementIndex;
         const origin = graphDraft?.moduleMaterialization?.originByRuntimeElementId.get(candidate.elementId);
@@ -807,7 +787,7 @@ export const startVscodeReferencePickCanvasSession = ({
     completedModuleArgumentSourceAt(compiled,target)||occupiedConstructionPickSource(compiled,target);
   const context=graphDraft?.moduleRuntimeContext??candidateCompiled.moduleRuntimeContext;
   const authoredScope=construction&&compiled.moduleRuntimeContext?structuredAuthoredPickScope(
-    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId,!authoringDraft):null;
+    compiled.moduleRuntimeContext,target.sourceAnchor.statementIndex,target.sourceAnchor.statementId,!authoringDraft,!authoringDraft):null;
   if(authoredScope?.kind==="module"&&("runtimePaths" in authoredScope||authoredScope.calls.length>1)){
     const paths="runtimePaths" in authoredScope?authoredScope.runtimePaths:undefined;
     const expectedCalls=new Set(paths?paths.map(path=>JSON.stringify(path)):authoredScope.calls);
@@ -826,23 +806,31 @@ export const startVscodeReferencePickCanvasSession = ({
          !candidateEvaluation.evaluatedElementIds?.has(id))return null;
       return call;
     };
+    const optionKey=(option:ReferencePickCandidate["options"][number],property?:string)=>
+      JSON.stringify([referencePickReferenceKey(option.reference),property??null]);
     for(const candidate of candidates){
       const call=callFor(candidate.elementId);
       if(!call)continue;
       for(const option of candidate.options){
-        const key=referencePickReferenceKey(option.reference);
-        const byCall=callsByReference.get(key)??new Map<string,Set<string>>();
-        const ids=byCall.get(call)??new Set<string>();
-        ids.add(candidate.elementId);byCall.set(call,ids);callsByReference.set(key,byCall);
+        const keys=option.kind==="numericProperty"?option.properties.map(property=>optionKey(option,property)):[optionKey(option)];
+        for(const key of keys){
+          const byCall=callsByReference.get(key)??new Map<string,Set<string>>();
+          const ids=byCall.get(call)??new Set<string>();
+          ids.add(candidate.elementId);byCall.set(call,ids);callsByReference.set(key,byCall);
+        }
       }
     }
     candidates=candidates.flatMap(candidate=>{
       const call=callFor(candidate.elementId);
       if(!call)return [];
-      const options=candidate.options.filter(option=>{
-        const calls=callsByReference.get(referencePickReferenceKey(option.reference));
-        return !!calls&&calls.size===expectedCalls.size&&[...expectedCalls].every(id=>calls.get(id)?.size===1)&&
-          calls.get(call)?.has(candidate.elementId);
+      const matches=(key:string)=>{
+        const calls=callsByReference.get(key);
+        return !!calls&&calls.size===expectedCalls.size&&[...expectedCalls].every(id=>calls.get(id)?.size===1)&&calls.get(call)?.has(candidate.elementId);
+      };
+      const options=candidate.options.flatMap<ReferencePickCandidateOption>(option=>{
+        if(option.kind!=="numericProperty")return matches(optionKey(option))?[option]:[];
+        const properties=option.properties.filter(property=>matches(optionKey(option,property)));
+        return properties.length?[{...option,properties}]:[];
       });
       return options.length?[{...candidate,options}]:[];
     });

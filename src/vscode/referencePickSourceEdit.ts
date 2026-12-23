@@ -266,6 +266,8 @@ export const planVscodeReferencePickSourceEdit = ({
         item.physicalSpan.segments[0]?.to === target.range.to))) return null;
   const authoredRoles = compiled.stagedRootScalarReferenceRoles;
   if (target.role === "numericPropertyBase") {
+    const numericSource=occupiedConstructionPickSource(compiled,target);
+    if((numericSource?.slotKind==="numericProperty"||numericSource?.slotKind==="numericBinding")&&!requiresGraphDraftValidation)return null;
     if (
       !target.numericProperty ||
       !numericProperty ||

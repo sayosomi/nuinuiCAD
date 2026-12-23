@@ -1,3 +1,5 @@
+import { parseDslAuthoredTransformationTarget, parseDslSourceReference } from "./dslReferenceTokens";
+import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { canonicalTransformationStageIdentity } from "./moduleSegmentMoveProof";
 import { measurementDraftSourceFor,parameterMeasurementSourceFor, documentMeasurementCompletionWitness } from "./dslMeasurementDraftSource";
 import { bindingIdForStableStatementId } from "../scalars/bindingCatalog";
@@ -257,7 +259,6 @@ export const projectGraphUnassignedReferenceDraft = (
   const extractSeeds = new Map<number, ReturnType<typeof extractUnassignedSlotsFor>>();
   const copyMembers = new Set<string>();
   const markerRanges: { from: number; to: number; allowsScalarMarkerDiagnostic: boolean }[] = [];
-  let sharedTextAnchor = false;
   let moduleAngle: ReturnType<typeof moduleAngleMarkerFor>;
   let wholeMeasurement: ReturnType<typeof measurementDraftSourceFor>;
   let parameterMeasurement: ReturnType<typeof parameterMeasurementSourceFor>;
@@ -292,7 +293,6 @@ export const projectGraphUnassignedReferenceDraft = (
       parameterMeasurement=proof;
     }
     if (markers.length) {
-      if (markers.some(marker => marker.sharedModuleTextAnchor)) sharedTextAnchor = true;
       if (markers.length === 1 && markers[0]!.label === "start" && statement.kind === "element") {
         solePointMarker = { index, marker: markers[0]! };
       }
@@ -318,7 +318,6 @@ export const projectGraphUnassignedReferenceDraft = (
           (marker.structuredSlot?.field === "coordinateReceiver" || marker.structuredSlot?.field === "coordinateAngle" || marker.structuredSlot?.field === "coordinateDistance") })));
     }
   }
-  if (sharedTextAnchor && markerRanges.length !== 1) return;
   const copyOwners = new Map<number, { id: string; members: readonly string[] }>();
   // A complete copy can transitively read an ordinary incomplete Module
   // drawable. Index its exact head/parts before building the closure, even
@@ -418,6 +417,33 @@ export const projectGraphUnassignedReferenceDraft = (
       edge.producer === scalarClosure.railId)) return;
   for (const { producer, consumer } of scalarEdges) link(producer, consumer);
   for (const { producer, consumer } of authoredEdges) link(producer, consumer);
+  // Static recipe headers are authored consumers of their target owners.
+  // A reached recipe omits all its exact targets together, so a partially
+  // filled multi-target stage cannot publish an untransformed target.
+  const stageTargets=new Map<string,readonly string[]>();
+  for(const [index,statement] of authored.statements.entries()){
+    if(statement.kind!=="transformation")continue;
+    const id=oldIds.get(index),scope=authoredReferenceSlotOwnerFor(authored.statements,statement);
+    if(!id||!scope||!statement.targets.length)continue;
+    const endpoint=statement.construction==="extend"||statement.construction==="edge";
+    const owners=statement.targets.map(item=>{
+      const ordinary=parseDslSourceReference(item.source);
+      const parsed=endpoint?parseDslAuthoredTransformationTarget(item.source):ordinary.kind==="valid"?ordinary.reference:null;
+      if(!parsed||parsed.occurrenceIndex!==null||parsed.path.absolute||
+         (endpoint?parsed.property!=="start"&&parsed.property!=="end":parsed.property!==null))return null;
+      const found=resolveSourceLexicalPath(root.sourceLexicalNamespace,index,parsed.path);
+      if(found.kind!=="resolved"||found.declaration.kind!=="geometry"||
+         found.declaration.statementIndex>=index||oldIds.get(found.declaration.statementIndex)!==found.declaration.statementId)return null;
+      const owner=authored.statements[found.declaration.statementIndex];
+      if(owner?.kind!=="element"||owner.exported||owner.extractPart||
+        JSON.stringify(authoredReferenceSlotOwnerFor(authored.statements,owner))!==JSON.stringify(scope))return null;
+      return found.declaration.statementId;
+    });
+    if(owners.some(owner=>!owner))continue;
+    const checked=owners.filter((owner):owner is string=>!!owner);
+    stageTargets.set(id,checked);
+    for(const owner of checked)link(owner,id);
+  }
   // Module-occurrence rows aggregate value/drawable publications for base
   // snapshot evaluation; they are not authored consumers to be omitted.
   // Confirm the exact terminal aggregate membership in the canonical
@@ -497,6 +523,7 @@ export const projectGraphUnassignedReferenceDraft = (
   function* downstreamForOmission(producer: string) {
     yield* consumers.get(producer) ?? [];
     yield* copyOmissions.get(producer) ?? [];
+    yield* stageTargets.get(producer) ?? [];
   }
 
   for (const {id,members} of extractOwners.values()) for (const member of members) link(id,member);
@@ -563,7 +590,8 @@ export const projectGraphUnassignedReferenceDraft = (
     if (!statement || statement.opensBlock || (statement.kind !== "moduleInstance" &&
       !((statement.kind === "element" && !statement.exported && (!statement.extractPart || copyMembers.has(id) || extractMembers.has(id))) ||
         (statement.kind === "extract" && index !== undefined && (copyOwners.get(index)?.id === id || extractOwners.get(index)?.id === id)) ||
-        (statement.kind === "typedDeclaration" && !statement.exported)))) return;
+        (statement.kind === "typedDeclaration" && !statement.exported) ||
+        (statement.kind === "transformation" && stageTargets.get(id)?.every(target=>excluded.has(target)))))) return;
   }
   const retained = projectUnassignedAuthoredStatements(authored, oldIds, excluded);
   if (!retained) return;
@@ -682,7 +710,6 @@ export const projectGraphUnassignedReferenceDraft = (
           graph.geometryValueExecutionPositionByOccurrence.get(key) !== value.executionPosition) return;
     }
   }
-  if (sharedTextAnchor && excluded.size !== 1) return;
   if (activeMeasurement) {
     // The static tuple projection admits exactly numeric const and drawable
     // release owners. Preserve the established one-hole angle path for other

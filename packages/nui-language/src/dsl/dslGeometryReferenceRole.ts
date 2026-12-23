@@ -1,6 +1,6 @@
 import { createCadElement } from "../model/elementFactory";
-import { findParameterDefinition } from "../parameters/parameterDefinitions";
-import { constructionFor } from "./dslConstructions";
+import { findParameterDefinition, getParameterDefinitions } from "../parameters/parameterDefinitions";
+import { allConstructionSpecs, constructionFor, isGeometryDeclarationCategory } from "./dslConstructions";
 import type { DslStatement } from "./dslTypes";
 import { dslValueTypeForParameterDefinition, type ParameterDefinition } from "../parameters/parameterDefinitions";
 import type { BuiltinParameterType } from "../scalars/builtinFunctions";
@@ -61,3 +61,16 @@ export const geometryReferenceRoleForBuiltinParameter = (
 ): DslGeometryReferenceRole | null => typeof type === "string"
   ? geometryReferenceRoleForValueType({ kind: type })
   : type.kind === "geometryEndpoint" ? geometryReferenceRoleForValueType({ kind: "path" }) : null;
+
+/** Canonical inventory used by the role ledger and registered execution
+ * fixture census. A future argument cannot silently inherit test coverage.
+ */
+export const geometryConstructionReferenceInventory=()=>allConstructionSpecs().flatMap(spec=>{
+  if(!isGeometryDeclarationCategory(spec.category))return [];
+  const definitions=getParameterDefinitions(createCadElement(spec.elementType,[],{createId:()=>"geometry-reference-inventory"}));
+  return spec.args.flatMap(arg=>{
+    const role=geometryReferenceRoleForParameter(definitions.find(item=>item.key===(arg.parameterKey??arg.arg)));
+    if(!role&&arg.special!=="intermediates")return [];
+    return [{id:[spec.category,spec.construction,arg.arg].join("."),role,structure:arg.special??null}];
+  });
+});

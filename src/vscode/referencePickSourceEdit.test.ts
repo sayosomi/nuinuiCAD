@@ -267,6 +267,7 @@ describe("planVscodeReferencePickSourceEdit", () => {
       references: [],
       allowedCandidateReferences: [{ base: "Base" }, { base: "Other" }],
       numericProperty: { reference: { base: "Other" }, property: "length" },
+      requiresGraphDraftValidation:true,
       allowedNumericCandidates: [
         { reference: { base: "Base" }, properties: ["length"] },
         { reference: { base: "Other" }, properties: ["length"] }
@@ -360,6 +361,7 @@ describe("planVscodeReferencePickSourceEdit", () => {
       references: [],
       allowedCandidateReferences: [{ base: "Base" }],
       numericProperty: { reference: { base: "Base" }, property: "length" },
+      requiresGraphDraftValidation:true,
       allowedNumericCandidates: [{ reference: { base: "Base" }, properties: ["length"] }]
     });
     expect(plan).toMatchObject({ replacement: "Base#length" });

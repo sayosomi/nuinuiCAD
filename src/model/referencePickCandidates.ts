@@ -1,3 +1,4 @@
+import { runtimeGeometryStagePublication } from "../geometry/runtimeGeometryStagePublication";
 import { isUnassignedScalarGeometryName, rootStageSlotForPick } from "@nuinuicad/nui-language";
 import type { DslReferencePickTarget } from "@nuinuicad/nui-language";
 import type { CompiledDslDocument } from "@nuinuicad/nui-language";
@@ -546,9 +547,8 @@ const geometryAtPickStage = (
 ) => {
   const owner = candidate.geometry.elementId;
   if (stagePath.length === 1 && stagePath[0] === "final") return candidate.geometry;
-  if (stagePath.length === 1 && stagePath[0] === "base") return pickGeometryForOwner(evaluation.preMutationGeometry, owner);
-  return pickGeometryForOwner(evaluation.transformationStageGeometry, owner,
-    transformationStageKey(owner, undefined, stagePath));
+  const publication=runtimeGeometryStagePublication(evaluation,owner,stagePath);
+  return publication?.elementId===owner?publication:undefined;
 };
 
 const geometryForValueUse = (

@@ -136,7 +136,10 @@ export const retainedAffectedRuntimeMatches=(
   const retainMap = <K extends string, V>(
     old: ReadonlyMap<K,V> | undefined, next: ReadonlyMap<K,V> | undefined, oldAffected: ReadonlySet<string>, nextAffected: ReadonlySet<string>
   ) => {
-    if (!old || !next) return old === next;
+    // Individually verified frames may omit an empty optional publication
+    // when no runtime program needs it. A newly active scalar expression
+    // can publish that empty map without adding or dropping any row.
+    if (!old || !next) return (old?.size ?? 0) === 0 && (next?.size ?? 0) === 0;
     if (old.size !== next.size || [...old.keys()].some(key => !next.has(key))) return false;
     return [...old].every(([key,value]) => oldAffected.has(key) && nextAffected.has(key) || equal(value,next.get(key)));
   };
@@ -154,11 +157,24 @@ export const retainedAffectedRuntimeMatches=(
       oldElements.add(id);nextElements.add(id);
     }
   }
+  // A linear immutable binding can have an authored declaration history
+  // even when the graph uses a binding edge rather than a version edge.
+  // Derive the permitted history IDs from the canonical program, not rows.
+  const affectedVersions=(compiled:CompiledDslDocument,prepared:PreparedRustEvaluation,closure:NonNullable<ReturnType<typeof affectedRuntimeFromSeeds>>)=>{
+    const ids=new Set(closure.versions);
+    for(const binding of closure.bindings){
+      const plan=runtimeBindingPublicationPlan(compiled,prepared,binding);
+      if(plan?.linear)ids.add(plan.declarationId);
+    }
+    return ids;
+  };
   return retainMap(before.computedGeometry, after.computedGeometry, oldElements, nextElements) &&
     retainMap(before.preMutationGeometry, after.preMutationGeometry, oldElements, nextElements) &&
     retainMap(before.transformationStageGeometry, after.transformationStageGeometry, a.stages, b.stages) &&
     retainMap(before.computedGeometryValues, after.computedGeometryValues, a.values, b.values) &&
     retainMap(before.computedScalarBindings, after.computedScalarBindings, a.bindings, b.bindings) &&
+    retainMap(before.computedScalarBindingVersions, after.computedScalarBindingVersions, affectedVersions(beforeCompiled,beforePrepared,a), affectedVersions(afterCompiled,afterPrepared,b)) &&
+    retainMap(before.effectiveDrawingModifierStrokes, after.effectiveDrawingModifierStrokes, oldElements, nextElements) &&
     equal(before.evaluatedElementIds, after.evaluatedElementIds) &&
     equal(before.effectiveEnabledElementIds, after.effectiveEnabledElementIds) &&
     equal(before.effectiveVisibleElementIds, after.effectiveVisibleElementIds);

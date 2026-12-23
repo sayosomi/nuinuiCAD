@@ -1,3 +1,6 @@
+import { verifyOccupiedConstructionPickCompletion } from "../../src/vscode/referencePickStructuredReceipt";
+import type { PreparedRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
+import type { EvaluationResult } from "../../src/types/geometry";
 import { createRustStdioParityClient } from "../../test/evaluationParitySupport";
 import { evaluationPayloadToResult } from "../../src/geometry/evaluationPayload";
 import { prepareRustEvaluation } from "../../src/geometry/rustEvaluationRunner";
@@ -5,7 +8,7 @@ import { projectIncompleteReferencePickCandidate } from "../../src/vscode/refere
 import { startVscodeReferencePickCanvasSession } from "../../src/vscode/referencePickCanvasSession";
 import type { VscodeReferencePickStartRequest } from "../../src/vscode/referencePickProtocol";
 import { isLastGoodDslDocument } from "@nuinuicad/nui-language/document";
-import { buildTerminalReferencePickGraph } from "./referencePickTerminalGraph";
+import { buildTerminalReferencePickGraph, savedReferencePickGraphRebuilder } from "./referencePickTerminalGraph";
 import { beforeEach, describe, expect, inject, it, vi } from "vitest";
 import type * as vscode from "vscode";
 import type { VscodeReferencePickAppliedHandoff } from "./referencePickSourceBridge";
@@ -1408,6 +1411,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(ambiguousSource);
+    const authority=await useStaticGraphCommandFixture(editor,languageSession);
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
@@ -1415,14 +1419,16 @@ group Outer {
     const ensureCanvas = vi.fn(() => ({
       document: editor.document,
       panel,
-      isAuthoritativeReady: () => true
+      isAuthoritativeReady: () => true,verifyPreparedGraph:authority.verifyPreparedGraph
     }));
     const feature = registerVscodeReferencePickFeature({
       languageAnalysisSessionFor: () => languageSession,
+      rustTransport:authority.rustTransport,
       ensureCanvas
     });
 
     await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
+    await vi.waitFor(()=>expect(mocks.bridgeFactory).toHaveBeenCalled());
 
     expect(mocks.showQuickPick).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ label: "A" })]),
@@ -1620,6 +1626,7 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(duplicateSource);
+    const authority=await useStaticGraphCommandFixture(editor,languageSession);
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
@@ -1635,14 +1642,16 @@ group Outer {
     });
     const feature = registerVscodeReferencePickFeature({
       languageAnalysisSessionFor: () => languageSession,
+      rustTransport:authority.rustTransport,
       ensureCanvas: vi.fn(() => ({
         document: editor.document,
         panel,
-        isAuthoritativeReady: () => true
+        isAuthoritativeReady: () => true,verifyPreparedGraph:authority.verifyPreparedGraph
       }))
     });
 
     await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
+    await vi.waitFor(()=>expect(mocks.bridgeFactory).toHaveBeenCalled());
 
     expect(quickPickItems).toHaveLength(2);
     expect(quickPickItems.map((item) => item.label)).toEqual(["10", "10"]);
@@ -1705,19 +1714,22 @@ group Outer {
     mocks.activeTextEditor = editor;
     mocks.showTextDocument.mockResolvedValue(editor);
     const languageSession = createLanguageAnalysisSession(numericSource, { stagedRootScalarReferenceRoles: true });
+    const authority=await useStaticGraphCommandFixture(editor,languageSession);
     const { panel } = createPanel();
     const bridge = createBridge();
     mocks.bridgeFactory.mockReturnValue(bridge);
     const feature = registerVscodeReferencePickFeature({
       languageAnalysisSessionFor: () => languageSession,
+      rustTransport:authority.rustTransport,
       ensureCanvas: vi.fn(() => ({
         document: editor.document,
         panel,
-        isAuthoritativeReady: () => true
+        isAuthoritativeReady: () => true,verifyPreparedGraph:authority.verifyPreparedGraph
       }))
     });
 
     await mocks.commands.get(VSCODE_REFERENCE_PICK_COMMAND_ID)?.();
+    await vi.waitFor(()=>expect(mocks.bridgeFactory).toHaveBeenCalled());
 
     expect(mocks.bridgeFactory).toHaveBeenCalledWith(expect.objectContaining({
       normalizedSourceOffset: propertyOffset,
@@ -2697,7 +2709,22 @@ it.each([
   const currentGraph = vi.fn(async () => semantic);
   mocks.activeTextEditor = editor;
   mocks.showTextDocument.mockResolvedValue(editor);
-  mocks.multiDocumentHost = { languageSemanticSnapshotFor: currentGraph };
+  mocks.multiDocumentHost = {languageSemanticSnapshotFor:currentGraph,
+    verifyOccupiedConstructionReferencePickCompletion:async(_document,edit,evaluate)=>{
+      const before=await currentGraph();
+      const exact=()=>source===before.sourceText&&document.version===before.documentVersion;
+      if(!exact()||!isLastGoodDslDocument(before.compiled))return false;
+      const target=queryDslReferencePickTarget({source:before.graph.rootSource,position:edit.range.from,semantic:{compiled:before.compiled,sourceRevision:before.graph.rootSource.sourceRevision}});
+      const root=before.graph.nodes.get(before.graph.rootDocumentId)?.artifact;
+      const next=await savedReferencePickGraphRebuilder(before.graph,[moduleDeclarationContributor],true)?.(source.slice(0,edit.range.from)+edit.replacement+source.slice(edit.range.to),root!.statementIdByStatementIndex);
+      if(!target||!next||!exact())return false;
+      const artifact=next.nodes.get(next.rootDocumentId)?.artifact;if(!artifact)return false;
+      const completed=compileDslDocument(next.rootSource.normalizedSource,{preparsed:artifact.parsed,sourceRevision:next.rootSource.sourceRevision,
+        assignedStatementIds:artifact.statementIdByStatementIndex,stagedRootScalarReferenceRoles:true,moduleRuntimeContext:createModuleRuntimeContext(next,analyzeMultiDocumentModuleSemantics(next))});
+      if(!isLastGoodDslDocument(completed))return false;
+      const nextTarget=queryDslReferencePickTarget({source:next.rootSource,position:edit.range.from,semantic:{compiled:completed,sourceRevision:next.rootSource.sourceRevision}});
+      return !!nextTarget&&await verifyOccupiedConstructionPickCompletion(before.compiled,completed,target,nextTarget,evaluate as (prepared:PreparedRustEvaluation)=>Promise<EvaluationResult>,exact)&&exact();
+    }};
   const language = createLanguageAnalysisSession(original, { stagedRootScalarReferenceRoles: true });
   const { panel, webviewListeners } = createPanel();
   const actual = await vi.importActual<typeof import("./referencePickSourceBridge")>("./referencePickSourceBridge");
@@ -2723,7 +2750,7 @@ it.each([
   const transport = vi.fn(rust.evaluateInput);
   const feature = registerVscodeReferencePickFeature({
     languageAnalysisSessionFor: () => language,
-    ensureCanvas: () => ({ document, panel, isAuthoritativeReady: () => true }),
+    ensureCanvas: () => ({ document,panel,isAuthoritativeReady:()=>true,verifyPreparedGraph:async snapshot=>{const now=await currentGraph();return now===snapshot?()=>source===snapshot.sourceText&&document.version===snapshot.documentVersion:null;} }),
     rustTransport: transport
   });
   const prepareLocal = (compiled: nuiLanguage.CompiledDslDocument | undefined) => {
@@ -2744,22 +2771,7 @@ it.each([
       return frame;
     });
     expect(request.mode).toBe("target-bound");
-    let started = request.graphSnapshot?.result;
-    if (!imported) {
-      expect(started).toBeUndefined();
-      const sourceSnapshot = { normalizedSource: source, sourceRevision: language.getSourceRevision() };
-      const compiled = currentCompiledSemanticSnapshotFor(language, sourceSnapshot)?.compiled;
-      if (!compiled) throw new Error("Missing root semantic receipt");
-      const prepared = prepareLocal(compiled);
-      if (!prepared.rustEligible) throw new Error("Missing root Canvas Rust input");
-      const evaluation = evaluationPayloadToResult(await transport(prepared.input));
-      const local = startVscodeReferencePickCanvasSession({
-        request, source: sourceSnapshot, compiled, evaluation, evaluationIsCurrent: true,
-        authoritativeDocumentUri: document.uri.toString(), authoritativeDocumentVersion: document.version
-      }).result;
-      if (local.status !== "started") throw new Error("Missing Rust-backed root Pick receipt");
-      started = local;
-    }
+    const started=request.graphSnapshot?.result;
     if (!started) throw new Error("Missing Rust-backed graph Pick receipt");
     expect(started.targetProof).toMatchObject({ role: "numericPropertyBase", oldText: operand, range: { from, to } });
     expect(started.numericCandidates).toContainEqual({

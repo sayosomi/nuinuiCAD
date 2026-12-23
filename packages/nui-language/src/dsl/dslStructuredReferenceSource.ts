@@ -1,3 +1,4 @@
+import { scanLabelTextTemplate } from "../scalars/textTemplateScan";
 import { completedGeneratedReferenceSourceAt } from "./dslGeneratedReferenceSource";
 import { getPointAnchor } from "../parameters/parameterAccess";
 import { parseBezierKnots } from "./dslBezierKnots";
@@ -9,13 +10,36 @@ import { authoredReferenceSlotOwnerFor, referencePickSourceOwnerForAnchor, sourc
 import { resolveSourceLexicalPath } from "./sourceLexicalNamespaceIndex";
 import { isModuleGeometryInterfaceAssignable } from "./moduleGeometryInterfaces";
 import type { CompiledDslDocument } from "./dslDocument";
-import type { DslReferencePickTarget } from "./dslReferencePickQuery";
+import { queryDslReferencePickTarget, type DslReferencePickTarget } from "./dslReferencePickQuery";
+import { numericReferenceSourceSitesInStatement } from "./dslScalarGeometryCall";
 import type { DslSpan, DslStatement, DslStructuredReferenceMarker } from "./dslTypes";
 import { physicalSpanForLogicalRange, type LogicalStatement, type LogicalStatementSourceMap } from "./logicalStatementSourceMap";
 import type { GraphUnassignedReferenceTarget } from "./moduleUnassignedReference";
 
 type ElementStatement = Extract<DslStatement, { kind: "element" }>;
 type Member = { entry: DslSpan; leaf: DslSpan; field?: "point" };
+
+export const isPrivateTextLabel=(statement:ElementStatement)=>
+  !statement.exported&&!statement.extractPart&&statement.category==="text"&&statement.construction==="label"&&statement.type==="text";
+
+/** Text interpolation uses its parser segment ordinal, not string search
+ * across the whole label. Literal marker-shaped text is never editable. */
+export const textLengthReceiverMarkersFor=(statement:ElementStatement,attr:ElementStatement["attrs"][number],
+  project:(span:DslSpan)=>ReturnType<typeof physicalSpanForLogicalRange>):readonly DslStructuredReferenceMarker[]|undefined=>{
+  if(!isPrivateTextLabel(statement)||attr.key!=="text")return undefined;
+  const scan=scanLabelTextTemplate(attr.value,{start:0,end:attr.value.length});
+  if(!scan||scan.kind==="error"||scan.concatenated)return undefined;
+  const markers:DslStructuredReferenceMarker[]=[];
+  for(const [index,segment] of scan.segments.entries()){
+    if(segment.kind!=="hole"||segment.stringOperand||attr.value.slice(segment.contentSpan.start,segment.contentSpan.end)!==`${UNASSIGNED_GEOMETRY_REFERENCE_TOKEN}#length`)continue;
+    const start=attr.valueStart+segment.contentSpan.start,span={start,end:start+UNASSIGNED_GEOMETRY_REFERENCE_TOKEN.length};
+    const physicalSpan=project(span);
+    if(!physicalSpan||physicalSpan.segments.length!==1)return undefined;
+    markers.push({index,field:"lengthReceiver",geometryInterface:"path",span,physicalSpan});
+  }
+  return markers.length?markers:undefined;
+};
+
 
 /** Spans are in the supplied logical text. The entry is omitted during draft
  * binding, while only its geometry leaf is editable as an individual hole. */
@@ -122,17 +146,19 @@ export const structuredMarkersMatch = (
   graph: readonly GraphUnassignedReferenceTarget[] | undefined
 ) => {
   const expected: { label: string; marker: DslStructuredReferenceMarker }[] = [];
-  for (const attr of statement.attrs) {
-    if (!attr.value.startsWith("[")) continue;
-    if (!attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)) {
-      if (attr.structuredReferenceMarkers?.length) return false;
+  for(const attr of statement.attrs){
+    const list=attr.value.startsWith("["),text=isPrivateTextLabel(statement)&&attr.key==="text";
+    if(!list&&!text)continue;
+    if(!attr.value.includes(UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)){
+      if(attr.structuredReferenceMarkers?.length)return false;
       continue;
     }
-    const span = { start: attr.valueStart, end: attr.valueEnd };
-    if (logical.logicalText.slice(span.start, span.end) !== attr.value) return false;
-    const markers = structuredMemberMarkers(statement, attr.key, logical.logicalText, span,
-      leaf => physicalSpanForLogicalRange(map, logical, leaf));
-    if (!markers || statement.attrs.filter(item => item.key === attr.key).length !== 1) return false;
+    const span={start:attr.valueStart,end:attr.valueEnd};
+    if(logical.logicalText.slice(span.start,span.end)!==attr.value)return false;
+    const project=(leaf:DslSpan)=>physicalSpanForLogicalRange(map,logical,leaf);
+    const markers=text?textLengthReceiverMarkersFor(statement,attr,project):structuredMemberMarkers(statement,attr.key,logical.logicalText,span,project);
+    if(text&&!markers&&!attr.structuredReferenceMarkers?.length)continue;
+    if(!markers||statement.attrs.filter(item=>item.key===attr.key).length!==1)return false;
     const local = attr.structuredReferenceMarkers;
     if ((!graph && !local) || (local && local.length !== markers.length)) return false;
     for (const [i, marker] of markers.entries()) {
@@ -201,9 +227,7 @@ export const occupiedStructuredPickSource = (compiled: CompiledDslDocument, targ
 
 const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslReferencePickTarget,draft:boolean)=>{
   const owner=constructionSourceOwner(compiled,target,draft);
-  const execution=compiled.unassignedReferenceDraft?.compiled??compiled;
-  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||target.multiplicity!=="single"||
-     execution.runtimeTransformationRecipes?.length)return null;
+  if(!owner||!isGeometryDeclarationCategory(owner.statement.category)||target.multiplicity!=="single")return null;
   return owner;
 };
 
@@ -213,13 +237,22 @@ const staticOrdinaryConstructionOwner=(compiled:CompiledDslDocument,target:DslRe
  * editing. This static proof covers a single withheld construction. */
 export const ordinaryConstructionDraftOwnerAt=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
   const owner=staticOrdinaryConstructionOwner(compiled,target,true);
-  if(!owner||compiled.graphUnassignedReferenceTargets?.size!==1)return null;
+  if(!owner||!compiled.graphUnassignedReferenceTargets?.size)return null;
+  // Several independent withheld constructions share the same transaction
+  // and exact remaining marker roster. Mixed measurement/stage/generated
+  // obligations still have their distinct runtime closure proofs.
+  if([...compiled.graphUnassignedReferenceTargets].some(([index,markers])=>{
+    const statement=compiled.statements[index];
+    return statement?.kind!=="element"||statement.exported||statement.extractPart||
+      !isGeometryDeclarationCategory(statement.category)||!markers.length||markers.some(slot=>slot.phase||slot.parameterMeasurement||
+        slot.structuredSlot?.field!==undefined&&slot.structuredSlot.field!=="point"&&!(isPrivateTextLabel(statement)&&slot.structuredSlot.field==="lengthReceiver"));
+  }))return null;
   const slots=compiled.graphUnassignedReferenceTargets.get(owner.anchor.statementIndex);
   // Only direct construction arguments and their array/point members use
   // this execution proof. A composite expression marker has a separate
   // receiver publication contract until that contract is migrated.
   if(!slots?.length||slots.some(slot=>slot.phase||slot.parameterMeasurement||
-     slot.structuredSlot?.field!==undefined&&slot.structuredSlot.field!=="point"))return null;
+     slot.structuredSlot?.field!==undefined&&slot.structuredSlot.field!=="point"&&!(isPrivateTextLabel(owner.statement)&&slot.structuredSlot.field==="lengthReceiver")))return null;
   const {statement,logical}=owner;
   const candidates=statement.attrs.filter(attr=>{
     const schema=geometryReferenceRoleForConstructionArgument(statement,attr.key);
@@ -276,12 +309,44 @@ export const ordinaryConstructionDraftReplacementMatches=(before:CompiledDslDocu
   return old.attrs.every((attr,i)=>next.attrs[i]?.key===attr.key&&next.attrs[i]?.value===(attr.key===proof.label?replacement:attr.value));
 };
 
+/** Completed numeric-property selection is one exact scalar source leaf
+ * owned by its checked construction parameter or Text template segment.
+ * The same property picker can change the selector; neither spelling nor
+ * expected geometry interface is the identity of that source location. */
+export const occupiedNumericConstructionSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  if(!compiled.document||compiled.unassignedReferenceDraft||target.role!=="numericPropertyBase"||!target.numericProperty||target.multiplicity!=="single")return null;
+  const anchor=target.sourceAnchor,owner=referencePickSourceOwnerForAnchor(compiled,anchor),statement=owner?.statement;
+  const scope=statement&&authoredReferenceSlotOwnerFor(compiled.statements,statement);
+  if(!statement||!scope)return null;
+  if(statement.kind!=="typedDeclaration"&&(statement.kind!=="element"||!statement.type||statement.extractPart||!isGeometryDeclarationCategory(statement.category)))return null;
+  if(statement.kind==="typedDeclaration"&&(statement.valueType?.kind!=="number"||statement.directModuleExportConst))return null;
+  const logical=compiled.spans.logicalStatementByRangeFrom.get(statement.documentRange.from);
+  if(!logical)return null;
+  const normalizedSource=compiled.spans.sourceMap.source,sourceRevision=compiled.spans.sourceMap.sourceRevision;
+  const current=queryDslReferencePickTarget({source:{normalizedSource,sourceRevision},position:target.range.from,semantic:{compiled,sourceRevision}});
+  if(current?.role!=="numericPropertyBase"||current.sourceAnchor.statementId!==anchor.statementId||
+     current.range.from!==target.range.from||current.range.to!==target.range.to)return null;
+  const sites=numericReferenceSourceSitesInStatement(statement).filter(site=>{
+    const physical=physicalSpanForLogicalRange(compiled.spans.sourceMap,logical,site.span);
+    return physical?.segments.some(segment=>target.range.from>=segment.from&&target.range.to<=segment.to)&&
+      logical.logicalText.slice(site.span.start,site.span.end)===site.expression;
+  });
+  const site=sites.length===1?sites[0]:undefined;
+  if(!site)return null;
+  if(statement.kind==="typedDeclaration")return site.kind==="binding"?{slotKind:"numericBinding" as const,statementId:anchor.statementId,type:null,scope,scopeId:anchor.scopeId,label:"initializer",ordinal:undefined}:null;
+  if(site.kind==="binding")return null;
+  return {slotKind:"numericProperty" as const,statementId:anchor.statementId,type:statement.type,scope,scopeId:anchor.scopeId,
+    label:site.label,ordinal:site.kind==="textTemplate"?site.ordinal:undefined,
+    parameterKey:site.kind==="parameter"?site.parameterKey:undefined};
+};
+
 /** Ordinary construction parameters use the very same physical
  * argument owner and the registry's typed role as empty markers. The
  * static authored file, Example and Module slots use the same occurrence
- * owner as structured arguments. Dynamic control and transformation
- * recipes require their existing separate proof. */
+ * owner as structured arguments. Dynamic control and transformation recipes are admitted only when
+ * the common execution receipt proves the actual affected stage closure. */
 export const occupiedConstructionPickSource=(compiled:CompiledDslDocument,target:DslReferencePickTarget)=>{
+  const numeric=occupiedNumericConstructionSource(compiled,target);if(numeric)return numeric;
   const generated=completedGeneratedReferenceSourceAt(compiled,target);
   if(generated)return {slotKind:"generated" as const,statementId:generated.statementId,type:null,scope:generated.scope,scopeId:target.sourceAnchor.scopeId,
     geometryInterface:target.expectedGeometryInterface,label:generated.slot.label,ordinal:generated.slot.structuredSlot?.index,field:generated.slot.structuredSlot?.field};
@@ -347,6 +412,15 @@ export const structuredReplacementMatches = (
   if (!slot || ordinal === undefined || old?.kind !== "element" || next?.kind !== "element" ||
       old.type !== next.type || old.name !== next.name || old.construction !== next.construction ||
       after.statementMap?.statementIdByStatementIndex?.get(index) !== statementId) return false;
+  if(slot.structuredSlot?.field==="lengthReceiver"){
+    const source=constructionSourceOwner(before,target,true);
+    if(!source||!isPrivateTextLabel(old)||!structuredMarkersMatch(old,source.logical,before.spans.sourceMap,before.graphUnassignedReferenceTargets?.get(statementIndex)))return false;
+    const attr=old.attrs.find(item=>item.key===slot.label);
+    if(!attr||slot.label!=="text"||old.attrs.length!==next.attrs.length)return false;
+    const start=slot.logicalSpan.start-attr.valueStart,end=slot.logicalSpan.end-attr.valueStart;
+    if(attr.value.slice(start,end)!==UNASSIGNED_GEOMETRY_REFERENCE_TOKEN)return false;
+    return old.attrs.every((item,i)=>next.attrs[i]?.key===item.key&&next.attrs[i]?.value===(item===attr?attr.value.slice(0,start)+replacement+attr.value.slice(end):item.value));
+  }
   const members = (owner: ElementStatement) => {
     const attrs = owner.attrs.filter(attr => attr.key === slot.label);
     const text = attrs[0]?.value;

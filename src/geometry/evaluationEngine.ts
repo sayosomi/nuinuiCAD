@@ -1,3 +1,4 @@
+import { normalizeEvaluationPayloadForComparison } from "./evaluationParityNormalization";
 import type { CadElement, EvaluationResult } from "../types/geometry";
 import { evaluateElements, type EvaluateElementsOptions } from "./evaluate";
 import {
@@ -90,25 +91,6 @@ export const evaluateElementsWithRust = async (
   const result = await evaluatePreparedRust(prepared, transport);
   finishRustRoundTrip(rustAttempt, result);
   return result;
-};
-
-const normalizeEvaluationPayloadForComparison = (value: unknown): unknown => {
-  if (typeof value === "number") {
-    const normalized = Math.round(value * 1e7) / 1e7;
-    return Object.is(normalized, -0) ? 0 : normalized;
-  }
-  if (Array.isArray(value)) {
-    return value.map(normalizeEvaluationPayloadForComparison);
-  }
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([, nested]) => nested !== undefined)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([key, nested]) => [key, normalizeEvaluationPayloadForComparison(nested)])
-    );
-  }
-  return value;
 };
 
 const payloadForComparison = (result: EvaluationResult) =>

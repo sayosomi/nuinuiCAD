@@ -721,7 +721,7 @@ line H = segment(start: ${reference}, end: (10, 20))
     });
   });
 
-  it("applies a numeric confirmation as one complete Source edit and restores the final caret", async () => {
+  it.each(["accepted", "rejected", "missing"] as const)("numeric confirmation: %s graph validation and final caret", async (mode) => {
     const source = [
       "nui 1",
       "point A = coordinate(x: 0, y: 0)",
@@ -734,13 +734,14 @@ line H = segment(start: ${reference}, end: (10, 20))
     mocks.textDocuments = [document];
     const postMessage = vi.fn();
     const position = source.indexOf("20") + 1;
+    const validateGraphDraftEdit = vi.fn(async () => mode === "accepted");
     const bridge = createVscodeReferencePickSourceBridge({
       editor: editor as never,
       stagedAuthoredGeometry: true,
       languageAnalysisSession: createLanguageAnalysisSession(source, { stagedRootScalarReferenceRoles: true }),
       requestId: 21,
       normalizedSourceOffset: position,
-      postMessage
+      postMessage, ...(mode === "missing" ? {} : { validateGraphDraftEdit })
     });
     const request = bridge.start();
     expect(request).not.toBeNull();
@@ -765,8 +766,16 @@ line H = segment(start: ${reference}, end: (10, 20))
       resultKind: "numericProperty",
       reference: { base: "Base" },
       property: "length"
-    })).toBe("applied");
+    })).toBe(mode === "accepted" ? "applied" : "rejected");
 
+    if (mode !== "accepted") {
+      expect(validateGraphDraftEdit).toHaveBeenCalledTimes(mode === "missing" ? 0 : 1);
+      expect(editor.edit).not.toHaveBeenCalled();
+      expect(mocks.executeCommand).not.toHaveBeenCalled();
+      expect(document.getText()).toBe(source);
+      return;
+    }
+    expect(validateGraphDraftEdit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ replacement: "Base#length" }));
     expect(editor.edit).not.toHaveBeenCalled();
     expect(mocks.executeCommand).toHaveBeenCalledWith(
       "editor.action.insertSnippet",
@@ -962,11 +971,12 @@ it("#2320 writes the exact published numeric candidate into the authored target"
   const compiled = compile(normalized);
   expect(compiled.diagnostics).toEqual([]);
   const documentUri = document.uri.toString();
+  const validateGraphDraftEdit = vi.fn(async () => true);
   const bridge = createVscodeReferencePickSourceBridge({ editor: editor as never,
     languageAnalysisSession: session, requestId: 1842, normalizedSourceOffset: normalized.indexOf("#length") + 2,
     semanticSnapshot: { sourceDocumentUri: documentUri, rootDocumentId: documentUri, graphRevision: 1,
       documentVersion: document.version, sourceText: normalized, sourceRevision, compiled },
-    validateSemanticSnapshot: async () => true, postMessage: vi.fn() });
+    validateSemanticSnapshot: async () => true, validateGraphDraftEdit, postMessage: vi.fn() });
   const request = bridge.start();
   expect(request?.targetProof?.oldText).toBe("Base#length");
   if (!request) throw new Error("Expected an exact authored pick request");
@@ -977,6 +987,7 @@ it("#2320 writes the exact published numeric candidate into the authored target"
     numericCandidates: [{ reference, properties: ["endPoint.x"] }] })).toBe("started");
   expect(await bridge.handleResult({ ...base, status: "confirmed", resultKind: "numericProperty",
     reference: { base: "Use::Edge" }, property: "endPoint.x" })).toBe("applied");
+  expect(validateGraphDraftEdit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ replacement: "Use.Edge#end#x" }));
   const expected = source.replace("Base#length", "Use.Edge#end#x");
   expect(document.getText()).toBe(expected);
   expect(mocks.executeCommand).toHaveBeenCalledExactlyOnceWith("editor.action.insertSnippet",

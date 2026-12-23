@@ -1,9 +1,10 @@
+import { NUMERIC_COMPUTED_GEOMETRY_PROPERTIES, isNumericComputedGeometryProperty } from "../geometry/numericGeometryProperties";
 import { describe, expect, it } from "vitest";
-import { allConstructionSpecs, isGeometryDeclarationCategory } from "./dslConstructions";
+import { allConstructionSpecs } from "./dslConstructions";
 import { createCadElement } from "../model/elementFactory";
 import { getParameterDefinitions } from "../parameters/parameterDefinitions";
 import { BUILTIN_FUNCTION_DEFINITIONS } from "../scalars/builtinFunctions";
-import { geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType, type DslGeometryReferenceRole } from "./dslGeometryReferenceRole";
+import { geometryConstructionReferenceInventory, geometryReferenceRoleForBuiltinParameter, geometryReferenceRoleForParameter, geometryReferenceRoleForValueType, type DslGeometryReferenceRole } from "./dslGeometryReferenceRole";
 import { generatedReferenceRoleDescriptorsFor } from "./dslGeneratedReferenceSource";
 import { generatedDeclarationKinds } from "./dslExtractDeclarationSchema";
 import { compileDslDocument } from "./dslDocument";
@@ -38,9 +39,9 @@ const rows = (
   reason: string, structure: string | null = null
 ): LedgerRow[] => ids.map(id => ({ id, role: type, disposition, reason, structure }));
 
-const ordinary = "Single construction roles share typed/physical source ownership and native before/after publication proof for occupied arguments, markers and occupied arguments of the same withheld construction in static file/Group/Example/Module scope, including saved imports, unrelated materialized instances and the complete current Module occurrence roster, including nested static Example call paths and formal occurrences for non-Text slots, without transformation recipes; stable conditional/iteration control uses independently checked generated occurrence schedules. Single- and multiple-marker completion, including mixed structured members, use exact retained/released publications. Candidates in shared Example calls must have exact visible occurrences. Existing optional anchors must be present; mutation inputs derive from canonical consumer policy and their old/new dependency closure. Occupied and marker edits under stable condition/iteration schedules use exact generated template ownership, independent native frame, retained occurrence roster and source proof; changes to iteration/branch schedule, dynamic Module call sites, zero-iteration withheld templates, recipes, composite/multi-owner drafts and Text-specific nested scopes still require separate proof.";
-const structured = "Array members share typed source spans, ordinal and exact marker checks with completed spelling. File and direct Example Module holes check native retention and release across materialized calls, including mirror previews. Completed file/static Group/Example/direct same-file Module whole lists and individual knot leaves now use the same native edit proof, with exact affected and retained publications across all materialized calls. Nested static Module calls use the same exact authored path intersection and publication proof. Stable control is verified for ordinary construction slots; dynamic structured member releases and non-graph scopes require separate proof.";
-const stage = "Transformation header and named argument roles derive from the same mutation/construction registry and ParameterDefinition as ordinary source slots. Edge/Extend/Move/MirrorMove draft leaves and the previously proved occupied Module point use the same compiler-owned physical slot and statement identity; completed whole header activation and native draft guards remain unchanged. Completed static import-free root and saved or import-free file/static Group/Example/Module named Move/MirrorMove/Extend operands use the same source leaf and actual recipe/plan, native prewrite full publication proof where independent reference/native arithmetic is exact. A non-exact derived terminal line measurement may be independently re-evaluated from exact reference endpoints using a canonical isolated native witness (no numeric observer, exact native result and retained publication); all other non-exact arithmetic still requires separate proof. The multi-instance/nested static named-stage recipe proof compares every actual plan, operand, candidate and publication, including formal calls. Reverse has a completed header role only; external operand identity, multiple targets, dynamic stage controls and generated collections require separate proof.";
+const ordinary = "Single construction roles share typed/physical source ownership and native before/after publication proof for occupied arguments, markers and occupied arguments of the same withheld construction in static file/Group/Example/Module scope, including saved imports, unrelated materialized instances and the complete current Module occurrence roster, including nested static Example call paths and formal occurrences; occupied ordinary and numeric slots admit related and unrelated static transformation recipes using the same exact affected stage closure; stable conditional/iteration control uses independently checked generated occurrence schedules. Single- and multiple-marker completion, including independent ordinary construction owners and mixed structured members/Text property receivers, use exact retained/released publications. Candidates in shared Example calls must have exact visible occurrences. Existing optional anchors must be present; mutation inputs derive from canonical consumer policy and their old/new dependency closure. Static direct recipe headers make their target roster an atomic withheld closure, with canonical stage identities, exact release and retained readers (single/multiple target, independent marker order). Occupied and marker edits under stable condition/iteration schedules use exact generated template ownership, independent native frame, retained occurrence roster and source proof; changes to iteration/branch schedule, dynamic Module call sites, zero-iteration withheld templates, dynamic recipe omission, composite/mixed measurement drafts and remaining dynamic Text scopes still require separate proof.";
+const structured = "Array members share typed source spans, ordinal and exact marker checks with completed spelling. File and direct Example Module holes check native retention and release across materialized calls, including mirror previews. Completed file/static Group/Example/direct same-file Module whole lists and individual knot leaves now use the same native edit proof, with exact affected and retained publications across all materialized calls. Nested static Module calls use the same exact authored path intersection and publication proof. Stable control is verified for ordinary construction slots. Cross-kernel arithmetic discrepancies require a separately recompiled exact native frame, with exact retained publication; dynamic structured member releases and non-graph scopes require separate proof.";
+const stage = "Transformation header and named argument roles derive from the same mutation/construction registry and ParameterDefinition as ordinary source slots. Edge/Extend/Move/MirrorMove draft leaves and the previously proved occupied Module point use the same compiler-owned physical slot and statement identity; completed whole header activation and native draft guards remain unchanged. Completed static import-free root and saved or import-free file/static Group/Example/Module named Move/MirrorMove/Extend operands use the same source leaf and actual recipe/plan, native prewrite full publication proof where independent reference/native arithmetic is exact. A non-exact derived terminal line measurement may be independently re-evaluated from exact reference endpoints using a canonical isolated native witness (no numeric observer, exact native result and retained publication); all other non-exact arithmetic still requires separate proof. The multi-instance/nested static named-stage recipe proof compares every actual plan, operand, candidate and publication, including formal calls. Reverse has a completed header role only; external operand identity, re-Pick of multiple-target headers, dynamic stage controls and generated collections require separate proof; static multi-target recipe release from ordinary construction markers uses the common withheld closure.";
 const generatedHead = "Extract and transformCopy use the authored head's typed physical leaf in empty, marker and occupied state; generated member IDs are separately proved by head, ordinal and name. Static file/Example/Module admission uses the exact parser head and member ordinal roster, including nested calls, multiple visible occurrences and saved dependencies. Native draft retained/release and occupied affected/retained receipts share compiler-owned member-value seeds and full authored census even for a partial head. A copy source accepts point and path via its existing wire capability; endpoint/dynamic/collection extensions and unsupported Example Extract are not implied.";
 const builtin = "The existing builtin signature and source expression role own classification; expression-slot and measurement completion proofs remain separate.";
 const wholeMeasurement = "Static numeric const and parameter measurements share canonical AST slots, exact source/occurrence and stage/selector identity, actual tuple feasibility and native prewrite verification. Scalar bindings/versioned declarations and lowered numeric receiver publications retain their distinct real runtime witnesses. Saved or import-free file/Example and static nested same-file Module parameter drafts support all operand orders for angle/distance/pathDistance (including joined path endpoints), partial occupied re-Pick, shared occurrence agreement, formal isolation and required release publication; whole receiver construction independently proves unselected fields. Existing graph-backed occupied coordinate x/y and Bézier angle receivers remain proved. Other parameter publications, concurrent call markers, collections, external operand identity, dynamic measurement occurrences and remaining Text/structured/mixed legacy reader closures are not implied.";
@@ -62,7 +63,7 @@ const ledger: readonly LedgerRow[] = [
   ...rows(["line.split.source","path.from.source"],role("path"),"ordinary-static-construction-proof",ordinary),
   ...rows(["line.from.source"],role("line"),"ordinary-static-construction-proof",ordinary),
   ...rows(["text.label.anchor"], role("point", "geometry", "single", true),
-    "ordinary-static-construction-proof",ordinary+" Optional placement is not an occupied point when the anchor is absent."),
+    "ordinary-static-construction-proof",ordinary+" Optional placement is not an occupied point when the anchor is absent. Literal and admitted length-measured Text anchors share the generic nested static occurrence proof; the dedicated shared anchor route is removed."),
   ...rows(["line.offset.sources", "line.join.paths", "line.mirrorCopy.baseLines"],
     role("path", "geometry", "multiple"), "structured-shared-source", structured),
   ...rows(["line.polyline.points"], role("point", "geometry", "multiple"),
@@ -143,7 +144,51 @@ const verifyLedger = (generated: readonly InventoryRole[], registered: readonly 
   for (const row of registered) if (!inventory.has(row.id)) throw new Error(`unknown role: ${row.id}`);
 };
 
+/** Numeric property choice owns a different role from a point/path
+ * reference. List canonical vocabulary explicitly so future property
+ * additions cannot silently inherit the legacy execution disposition. */
+const numericPropertyLedger={
+  length:"Text length marker shares typed property leaf and native construction release; occupied static typed binding, parameter and Text leaf use the common native receipt. Static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited.",
+  startAngleDeg:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  endAngleDeg:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  "startPoint.x":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  "startPoint.y":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  "endPoint.x":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  "endPoint.y":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  radius:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  sweepAngleDeg:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  startRadiusAngleDeg:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  endRadiusAngleDeg:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  "centerPoint.x":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  "centerPoint.y":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  startHandleLength:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  endHandleLength:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  x:"occupied static typed binding, parameter and Text leaf use common native receipt; coordinate marker still requires shared property proof",
+  y:"occupied static typed binding, parameter and Text leaf use common native receipt; coordinate marker still requires shared property proof",
+  "originPoint.x":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  "originPoint.y":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  widthMm:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  heightMm:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  scale:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  angleDeg:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  naturalWidthPx:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  naturalHeightPx:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  sourceDpi:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  targetPixelsPerMm:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  "anchorPoint.x":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  "anchorPoint.y":"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited",
+  fontSize:"occupied static typed binding, parameter and Text leaf use common native receipt; static recipe scopes use the same affected closure; dynamic/indexed combinations remain proof-limited"
+};
+
 describe("canonical geometry-reference role coverage", () => {
+  it("classifies each canonical numeric property separately from geometry arguments",()=>{
+    expect(Object.keys(numericPropertyLedger).sort()).toEqual([...NUMERIC_COMPUTED_GEOMETRY_PROPERTIES].sort());
+    for(const reason of Object.values(numericPropertyLedger))expect(reason.trim()).not.toBe("");
+    for(const member of ["x","y","incomingHandleAngleDeg","incomingHandleLength","outgoingHandleAngleDeg","outgoingHandleLength"]){
+      // Dynamic knot member index and final property are one selector chain.
+      expect(isNumericComputedGeometryProperty(`intermediatePoints[1].${member}`)).toBe(true);
+    }
+  });
   it("classifies every construction and builtin registry role with an explicit disposition", () => {
     verifyLedger(registryInventory(), ledger);
   });
@@ -162,15 +207,7 @@ describe("canonical geometry-reference role coverage", () => {
   });
 
   it("requires explicit runtime proof disposition for every ordinary single reference role",()=>{
-    const single=allConstructionSpecs().flatMap(spec=>{
-      if(!isGeometryDeclarationCategory(spec.category))return [];
-      const parameters=getParameterDefinitions(createCadElement(spec.elementType,[],{createId:()=>"pure-reference-role-schema"}));
-      return spec.args.flatMap(arg=>{
-        const role=geometryReferenceRoleForParameter(parameters.find(item=>item.key===(arg.parameterKey??arg.arg)));
-        return !arg.special&&role?.multiplicity==="single"?
-          [[spec.category,spec.construction,arg.arg].join(".")]:[];
-      });
-    });
+    const single=geometryConstructionReferenceInventory().filter(item=>!item.structure&&item.role?.multiplicity==="single").map(item=>item.id);
     expect(ledger.filter(item=>item.disposition==="ordinary-static-construction-proof").map(item=>item.id).sort()).toEqual(single.sort());
   });
 
