@@ -5575,6 +5575,41 @@ describe("VS Code multi-document host lifecycle", () => {
     } finally {host.dispose();}
   });
 
+  it.each([0,1,2,3,4])("#2943 native F2 rewrites only the qualified const leaf through %i Group levels",async depth=>{
+    const rootPath="/workspace/2943-const.nui",libPath="/workspace/2943-const-lib.nui";
+    const groups=Array.from({length:depth},(_,index)=>"G"+index);
+    const path=[...groups,"upper"].join("::");
+    const text=["nui 1",'import "./2943-const-lib.nui" as lib',
+      "module Other() {","point upper=coordinate(x:1,y:2)","point Use=offset(from:upper,dx:2,dy:0)","}",
+      "module Shape() {",...groups.map(group=>"group "+group+" {"),
+      "const upper: path=polar(start:(0,0),angle:0,length:10)","// upper is a note",
+      ...groups.map(()=>"}"),
+      "line Rail=segment(start:(5,-1),end:(5,1))",
+      "point Hit=intersection(line1:"+path+",line2:Rail,index:0)","}",
+      "example {","instance A=Shape()","instance B=Other()","instance C=lib::Mark()","}"
+    ].join("\n");
+    const libraryText=["nui 1","export module Mark() {","point P=coordinate(x:99,y:98)","}"].join("\n");
+    const root=documentFor(rootPath,text),library=documentFor(libPath,libraryText);
+    mocks.files.set(libPath,encoder.encode(libraryText));mocks.files.set(rootPath,encoder.encode(text));
+    mocks.textDocuments=[root];mocks.findFiles.mockResolvedValue([root.uri,library.uri]);
+    const host=createVscodeModuleMultiDocumentHost(undefined,true);host.start();
+    try {
+      await vi.waitFor(()=>expect(host.diagnosticsStateFor(root)).toMatchObject({status:"current",owner:"multi-document"}));
+      const snapshot=await host.languageSemanticSnapshotFor(root);
+      expect(snapshot?.compiled.diagnostics.filter(item=>item.severity==="error")).toEqual([]);
+      const declaration=text.indexOf("const upper:")+"const ".length,reference=text.indexOf("line1:"+path)+"line1:".length+path.length-5;
+      const provider=createNuiRenameProvider(doc=>createLanguageAnalysisSession(doc.getText(),{stagedRootScalarReferenceRoles:true}));
+      for(const offset of [declaration,reference]){
+        expect(await provider.prepareRename!(root,root.positionAt(offset+1),undefined as never)).toMatchObject({placeholder:"upper"});
+        const edits=await provider.provideRenameEdits!(root,root.positionAt(offset+1),"Renamed",undefined as never);
+        expect(edits).toBeInstanceOf(vscode.WorkspaceEdit);
+        const replacements=(edits as unknown as {replacements:{range:vscode.Range;newText:string;uri:vscode.Uri}[]}).replacements;
+        expect(replacements.map(edit=>[edit.uri.fsPath,root.offsetAt(edit.range.start),root.offsetAt(edit.range.end),edit.newText]))
+          .toEqual([[rootPath,declaration,declaration+5,"Renamed"],[rootPath,reference,reference+5,"Renamed"]]);
+      }
+    } finally {host.dispose();}
+  });
+
   it.each([false, true])("#1967 navigates from saved geometry to the current public export slot (facade=%s)", async facade => {
     const rootPath = "/workspace/1967-root.nui";
     const libraryPath = "/workspace/1967-library.nui";
