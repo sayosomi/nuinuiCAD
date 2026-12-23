@@ -1,3 +1,4 @@
+import type { OrderedStyleContribution } from "./cadDocumentTypes";
 import type { ExampleDrawingStyleContext } from "./cadDocumentTypes";
 import type {
   CadElementType,
@@ -28,6 +29,7 @@ type ActivityElement = {
   visible?: boolean;
   modifierNames?: readonly string[];
   modifierSourceIdentities?: readonly string[];
+  orderedStyleContributions?: readonly OrderedStyleContribution[];
   exampleDrawingStyle?: ExampleDrawingStyleContext;
   parentGroupId?: ElementId;
 };
@@ -261,7 +263,12 @@ export const effectiveDrawingModifierRuntimeById = <T extends ActivityElement>(
           modifierName: modifier.name, modifierSourceIdentity: identity });
       }
     }
-    for (const owner of modifierOwnersFor(element, byId)) {
+    if(element.orderedStyleContributions){
+      for(const entry of element.orderedStyleContributions){
+        const modifier=modifierById.get(entry.modifierSourceIdentity);
+        if(modifier)apply(modifier,winnerFor(entry.ownerElementId,modifier));
+      }
+    } else for (const owner of modifierOwnersFor(element, byId)) {
       const bindings = owner.modifierSourceIdentities;
       for (const key of bindings ?? owner.modifierNames ?? []) {
         const modifier = (bindings ? modifierById : modifierByName).get(key);

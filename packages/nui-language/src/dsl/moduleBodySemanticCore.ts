@@ -108,7 +108,7 @@ export type ModuleBodySemanticResult = {
 };
 
 const isAllowedModuleBodyStatement = (statement: DslStatement): boolean => {
-  if (statement.kind === "typedDeclaration" || statement.kind === "group" || statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "layerDeclaration") return true;
+  if (statement.kind === "typedDeclaration" || statement.kind === "group" || statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "layerDeclaration") return true;
   if (statement.kind === "modifierDefinition" || statement.kind === "modifierProperty" || statement.kind === "modifierProfileBlock") return true;
   if (statement.kind === "next") return true;
   if (statement.kind === "moduleDefinition" || statement.kind === "moduleInstance") return true;

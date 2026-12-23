@@ -1,3 +1,4 @@
+import { compileGeometrySetEffectiveAttributes } from "./geometrySetEffectiveAttributes";
 import { geometrySetPublicMemberDiagnostics } from "./geometrySetRuntimeSelection";
 import { readableRecordFields } from "./recordSemanticAnalysis";
 import { independentCompilerDiagnostics, type IndependentDiagnosticContext } from "./independentCompilerDiagnostics";
@@ -1681,7 +1682,7 @@ const compileDslDocumentInternal = (
     (statement, statementIndex) =>
       (statement.kind === "typedDeclaration" && isCanonicalValueBindingDeclaration(parsed.statements, statementIndex)) ||
       (includeStatement(statement, statementIndex) &&
-        (statement.kind === "recordDefinition" || statement.kind === "example" || statement.kind === "namespace" || statement.kind === "geometrySet" ||
+        (statement.kind === "recordDefinition" || statement.kind === "example" || statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" ||
           statement.kind === "import" ||
           statement.kind === "extract" || statement.kind === "layerDeclaration" ||
           statement.kind === "group" ||
@@ -1723,7 +1724,7 @@ const compileDslDocumentInternal = (
       if ((statement.kind === "layout" || statement.kind === "print" || statement.kind === "svg" || statement.kind === "place") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
-      if ((statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
+      if ((statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
           statement.kind === "moduleExportBlock") && !stableStatementIdByIndex.has(statementIndex)) {
         stableStatementIdByIndex.set(statementIndex, createStatementIdentity(statement.kind));
       }
@@ -1766,7 +1767,7 @@ const compileDslDocumentInternal = (
     includeStatement
   );
   const sourceNamespaceRequiresIdentity = (statement: DslStatement) =>
-    statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
+    statement.kind === "namespace" || statement.kind === "geometrySet" || statement.kind === "geometrySetApply" || statement.kind === "extract" || statement.kind === "layerDeclaration" || statement.kind === "modifierDefinition" || statement.kind === "example" ||
     statement.kind === "recordDefinition" ||
     statement.kind === "moduleDefinition" ||
     statement.kind === "moduleInstance" ||
@@ -7518,8 +7519,23 @@ const compileDslDocumentInternal = (
     if (index !== undefined && binding.typedExpression)
       graphNumericBindings.set(propertyBindingOccurrenceKey(index, binding.parameterKey), binding);
   }
+  // Resolve authored apply contributions before constructing style-property
+  // dependencies. The dependency owner and both evaluators must observe the
+  // same winning Style, including paint reads. Keep source elements unchanged.
+  const applyProjection=options.namespaceTransition&&!allDiagnostics.some(item=>item.severity==="error")
+    ? compileGeometrySetEffectiveAttributes({
+        document:{elements:compiled.elements,modifiers:compiled.modifiers},
+        statements:parsed.statements,statementMap:currentSourceStatementMap(),diagnostics:allDiagnostics,
+        sourceLexicalNamespace,moduleSemanticAnalysis:moduleSemanticCompilation,moduleRuntimeContext,
+        moduleMaterialization:compiled.moduleMaterialization
+      }) : undefined;
+  const effectiveElements=applyProjection?.attributes.size?compiled.elements.map(element=>{
+    const effective=applyProjection.attributes.get(element.id);
+    return effective?{...element,...(effective.style?{orderedStyleContributions:effective.style}:{}),
+      ...(effective.layer?{effectiveApplyLayer:effective.layer}:{})}:element;
+  }):compiled.elements;
   const typedDependencyGraph = buildTypedDependencyGraph({
-    elements: compiled.elements,
+    elements: effectiveElements,
     drawingModifiers: compiled.modifiers,
     elementIdByStatementIndex: compiled.elementIdsByStatementIndex ?? new Map(),
     statementIdByStatementIndex: stableStatementIdByIndex,
@@ -7551,6 +7567,7 @@ const compileDslDocumentInternal = (
     ) ?? entry.executionPosition
   }));
   const finalDiagnostics = [
+    ...(applyProjection?.diagnostics??[]),
     ...extractHeadMarkers.map(({ slot, statementIndex, line }) => ({
       severity: "error" as const, code: UNASSIGNED_GEOMETRY_REFERENCE_CODE,
       message: `引数「${slot.label}」の参照が未指定です。`, line, column: 1, statementIndex,
@@ -7783,7 +7800,7 @@ const compileDslDocumentInternal = (
     });
   }
   const document: DslDocumentData = {
-    elements: compiled.elements,
+    elements: effectiveElements,
     ...(layerVisibility.values.size ? { sourceLayerVisibilityValues: layerVisibility.values } : {}),
     ...(namedLayerVisibility.settings.length ? { sourceNamedLayerVisibilitySettings: namedLayerVisibility.settings } : {}),
     ...(publicLayerVisibility.configurations.length ? { sourcePublicLayerVisibilityConfigurations: publicLayerVisibility.configurations } : {}),

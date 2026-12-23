@@ -362,6 +362,7 @@ export type DslStatement =
   /** Transitional pure lexical scope; it is never a runtime CAD element. */
   | (DslStatementBase & { kind: "namespace" })
   | (DslStatementBase & { kind: "geometrySet"; selectors: DslGeometrySetSelector[] })
+  | (DslStatementBase & { kind: "geometrySetApply"; target: DslGeometrySetSelector; attributes: { role:"layer"|"style"; selector:DslGeometrySetSelector }[] })
   | (DslStatementBase & { kind: "layerDeclaration"; configuration?: DslLayerConfiguration })
   | (DslStatementBase & { kind: "layout" })
   | (DslStatementBase & { kind: "print" })

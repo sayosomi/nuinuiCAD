@@ -258,3 +258,5 @@ export { geometryConstructionReferenceInventory } from "./dsl/dslGeometryReferen
 export * from "./dsl/geometrySetSelection";
 
 export * from "./dsl/geometrySetRuntimeSelection";
+
+export * from "./dsl/geometrySetApplyPlan";

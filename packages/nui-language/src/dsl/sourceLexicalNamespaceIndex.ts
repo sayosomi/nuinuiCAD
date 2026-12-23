@@ -1,3 +1,4 @@
+import { buildGeometrySetApplyPlans, type GeometrySetApplySourcePlan } from "./geometrySetApplyPlan";
 import { buildGeometrySetSourcePlans, type GeometrySetSourcePlan } from "./geometrySetSelection";
 import { encodeIdentityTuple } from "../document/identityTuple";
 import { resolveModuleLexicalDeclaration, resolveModuleLexicalPath, moduleExplicitExportTargets } from "./moduleLexicalResolution";
@@ -65,6 +66,7 @@ export type SourceLexicalNamespaceIndex = {
   namespaceTransition?: true;
   /** Internal ordered source selection, prior to materialized occurrence proof. */
   geometrySetPlans?: ReadonlyMap<string, GeometrySetSourcePlan>;
+  geometrySetApplyPlans?: ReadonlyMap<string, GeometrySetApplySourcePlan>;
   scopeIndex: LexicalScopeIndex;
   declarationsByScope: ReadonlyMap<ScopeId, readonly SourceLexicalDeclaration[]>;
   declarationsByScopeAndName: ReadonlyMap<ScopeId, ReadonlyMap<string, readonly SourceLexicalDeclaration[]>>;
@@ -293,8 +295,8 @@ export type ResolveSourceLexicalPathOptions = {
   externalNamespaceResolver?: SourceLexicalExternalNamespaceResolver;
   /** During the coordinated cutover, an authored lexical path cannot cross generated-member namespaces. */
   authoredRolePath?: true;
-  /** Output selectors traverse ordinary containers and name a Layer only at the leaf. */
-  terminalNamespace?: "layer";
+  /** Drawing attribute selectors traverse ordinary containers and name a Layer/Style only at the leaf. */
+  terminalNamespace?: "layer"|"style";
   /** Admit the explicit root only for a typed whole-geometry operand or an explicit ordinary geometry export. */
   moduleBodyGeometry?: true;
 };
@@ -906,9 +908,12 @@ export const buildSourceLexicalNamespaceIndex = (
       });
     }
   }
+  const applyAnalysis=options.namespaceTransition&&statements.some(statement=>statement.kind==="geometrySetApply")
+    ? buildGeometrySetApplyPlans(statements,stableStatementIdByIndex,{...baseIndex,geometrySetPlans}) : undefined;
   return {
     ...baseIndex,
-    diagnostics: [...diagnostics, ...layerDiagnostics, ...recordSemanticAnalysis.diagnostics, ...geometryArraySemanticAnalysis.diagnostics, ...selectionDiagnostics],
+    diagnostics: [...diagnostics, ...layerDiagnostics, ...recordSemanticAnalysis.diagnostics, ...geometryArraySemanticAnalysis.diagnostics, ...selectionDiagnostics,...applyAnalysis?.diagnostics??[]],
+    ...(applyAnalysis?{geometrySetApplyPlans:applyAnalysis.plans}:{}),
     ...(geometrySetPlans ? { geometrySetPlans } : {}),
     recordSemanticAnalysis,
     geometryArraySemanticAnalysis
@@ -1086,7 +1091,7 @@ export function resolveSourceLexicalPath(
     return type !== null && (staticUse || type === "point") ? { kind: "resolved", declaration } : { kind: "undefined" };
   }
   if (path.segments.length === 0) return { kind: "undefined" };
-  if (path.segments.length === 1 && options.terminalNamespace === "layer") {
+  if (path.segments.length === 1 && options.terminalNamespace) {
     const start = index.scopeIndex.scopeOfStatement.get(statementIndex);
     const absoluteRoot = path.absolute ? sourceAbsoluteRootScope(index, statementIndex, options.spendWork) : null;
     const scopes = path.absolute ? absoluteRoot ? [absoluteRoot] : [] : start
@@ -1094,7 +1099,7 @@ export function resolveSourceLexicalPath(
     for (const scopeId of scopes) {
       const bucket = index.declarationsByScopeAndName.get(scopeId)?.get(path.segments[0]!) ?? [];
       if (options.spendWork && !options.spendWork(1 + bucket.length)) return { kind: "undefined" };
-      const declarations = sourceDeclarationsInNamespace(bucket, "layer");
+      const declarations = sourceDeclarationsInNamespace(bucket, options.terminalNamespace);
       if (declarations.length === 1) return { kind: "resolved", declaration: declarations[0]! };
       if (declarations.length > 1) return { kind: "ambiguous", scopeId, declarations };
     }
